@@ -103,9 +103,7 @@ impl RefSeq for &MockFasta {
 ///
 /// Exhaustive on the **matched** side, so a variant added to production's enum
 /// stops this compiling rather than falling into a catch-all that reports the
-/// wrong failure mode. `OutOfPattern` belongs to the streaming fetcher and
-/// `MockFasta` never mints it; it is mapped rather than ignored so the match can
-/// stay exhaustive without a wildcard.
+/// wrong failure mode.
 ///
 /// `chrom_name` is discarded: it is a string the double synthesises from the id
 /// this function already has, and `RefSeqError` names contigs by [`ContigId`].
@@ -133,10 +131,6 @@ fn to_ref_seq_error(
             RefSeqError::UnknownContig(contig)
         }
         ChromRefFetchError::Io { source, .. } => RefSeqError::Io { contig, source },
-        ChromRefFetchError::OutOfPattern { .. } => RefSeqError::Io {
-            contig,
-            source: std::io::Error::other("MockFasta cannot report OutOfPattern"),
-        },
     }
 }
 
