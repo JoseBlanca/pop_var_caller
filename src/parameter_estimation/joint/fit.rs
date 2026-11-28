@@ -2759,9 +2759,15 @@ impl Alternation<'_, '_> {
 
     /// **The rest of a SQUAREM cycle** from `start`, whose plain step reached `first`: the second
     /// plain step, the jump — shortened towards the plain step while it lands below
-    /// `start_log_likelihood` — and the step that steadies it. Returns where
-    /// the cycle landed and the log-likelihood there. `reach`, how far the jump may go, is carried
-    /// from cycle to cycle ([`maximise`]).
+    /// `start_log_likelihood` — and the step that steadies it. `reach`, how far the jump may go, is
+    /// carried from cycle to cycle ([`maximise`]).
+    ///
+    /// **Returns where the cycle landed, one plain step past the last point a pass measured, and
+    /// that point's log-likelihood**: the jumped-to point's, steadied by one step; or, when the
+    /// passes run out before a jump holds, `first`'s, stepped once to `second`. Until 2026-11-28
+    /// the second case was labelled with `start_log_likelihood`, a number no pass had measured at
+    /// `first` or past it, so the last cycle of a fit at the pass limit printed a gain of exactly
+    /// zero.
     fn squarem_jump(
         &mut self,
         start: &Parameters,
@@ -2769,7 +2775,7 @@ impl Alternation<'_, '_> {
         start_log_likelihood: f64,
         reach: &mut f64,
     ) -> (Parameters, f64) {
-        let (second, _) = self.step(first, false);
+        let (second, at_first) = self.step(first, false);
         let mut alpha = squarem_step_length(start, first, &second).clamp(1.0, *reach);
         loop {
             let jumped = if alpha > 1.0 {
@@ -2808,7 +2814,7 @@ impl Alternation<'_, '_> {
             if alpha < 1.01 || self.passes >= self.config.max_passes {
                 alpha = 1.0;
                 if self.passes >= self.config.max_passes {
-                    break (second.clone(), start_log_likelihood);
+                    break (second.clone(), at_first.log_likelihood);
                 }
             }
         }
@@ -6307,6 +6313,181 @@ mod whole_fit_tests {
                 })
                 .expect("a drawn cohort lends its sections");
         }
+    }
+
+    /// **The ten-sample cohort and the deliberately wrong start of
+    /// `a_cohort_drawn_without_inbreeding_does_not_invent_it`** (density shapes 1.5 and 1.0, against
+    /// 0.7 and 2.5 drawn), lent to `body` with what a pass over it reads and the start's parameters.
+    fn on_the_cohort_started_far_off(
+        max_passes: u32,
+        body: impl FnOnce(
+            &[SampleGenericSections<'_>],
+            DepthCap,
+            &JointFitConfig,
+            &[Vec<usize>],
+            &[f64],
+            Parameters,
+        ),
+    ) {
+        let drawn = draw_cohort(
+            10,
+            3_000,
+            8.0,
+            (0.002, 0.06, 0.02),
+            FrequencyDensity {
+                p_invariant: 0.90,
+                p_fixed_alt: 0.01,
+                a: 0.7,
+                b: 2.5,
+            },
+            0.0,
+            0x51_ED_27_09,
+        );
+        let mut cohort = as_cohort(&drawn.samples);
+        let groups: Vec<ReadGroupId> = cohort.read_groups().to_vec();
+        let cap = cohort
+            .terms()
+            .map_or(DepthCap::MAX, |terms| terms.depth_cap);
+        let start = StartingPoint {
+            clean: 0.002,
+            noisy: 0.06,
+            noisy_share: 0.02,
+            p_invariant: 0.9,
+            p_fixed_alt: 0.01,
+            a: 1.5,
+            b: 1.0,
+            duplicated_share: 0.001,
+            carrier_a: 1.2,
+            carrier_b: 9.5,
+        };
+        let config = JointFitConfig {
+            quadrature_nodes: 12,
+            starting_points: vec![start],
+            max_passes,
+            ..JointFitConfig::default()
+        };
+        cohort
+            .with_generic(&groups, |lent| {
+                let group_index: Vec<Vec<usize>> = lent
+                    .iter()
+                    .map(|sections| {
+                        sections
+                            .iter()
+                            .map(|(id, _)| groups.iter().position(|g| g == id).expect("listed"))
+                            .collect()
+                    })
+                    .collect();
+                let coverage = EvidenceCursor::mean_depth_of_each_library(
+                    lent,
+                    &group_index,
+                    groups.len(),
+                    &config.edges,
+                    cap,
+                );
+                let parameters = Parameters::at_start(&start, groups.len(), lent.len(), &config);
+                body(lent, cap, &config, &group_index, &coverage, parameters);
+            })
+            .expect("a drawn cohort lends its sections");
+    }
+
+    /// **A plain pass from a start far from the maximum does not lower the log-likelihood.** From
+    /// [`on_the_cohort_started_far_off`]'s start, until 2026-11-28 the shapes' Newton step took the
+    /// first shape from 1.5 to 0.072, where the fit converges at about 0.8, and the pass lost 16.8
+    /// log-likelihood units — against SQUAREM's assumption that a plain step never falls.
+    #[test]
+    fn a_plain_pass_from_a_far_start_does_not_lower_the_log_likelihood() {
+        on_the_cohort_started_far_off(
+            200,
+            |lent, cap, config, group_index, coverage, mut parameters| {
+                let at_start = expectation(lent, cap, config, group_index, coverage, &parameters);
+                maximisation(&mut parameters, &at_start, config);
+                let after_one = expectation(lent, cap, config, group_index, coverage, &parameters);
+                assert!(
+                    after_one.log_likelihood >= at_start.log_likelihood,
+                    "one plain pass took the log-likelihood from {} to {}, the shapes to ({}, {})",
+                    at_start.log_likelihood,
+                    after_one.log_likelihood,
+                    parameters.density.a,
+                    parameters.density.b
+                );
+            },
+        );
+    }
+
+    /// **A SQUAREM cycle the pass limit cuts short reports a log-likelihood a pass measured.** The
+    /// cycle begins five plain steps into the fit and is judged against a log-likelihood a million
+    /// units above its start's, so its jump fails as a jump that lands below the start does, and
+    /// the pass limit — three passes after those five: the first plain step, the second, the jump —
+    /// is reached before any retry. The cycle then hands back
+    /// the second plain step, and the log-likelihood it reports must be the one the pass measured at
+    /// the first, the point that step started from. Until 2026-11-28 it reported the start's
+    /// log-likelihood, here the inflated one.
+    #[test]
+    fn a_cycle_cut_short_by_the_pass_limit_reports_a_measured_log_likelihood() {
+        const PLAIN_STEPS_FIRST: u32 = 5;
+        on_the_cohort_started_far_off(
+            PLAIN_STEPS_FIRST + 3,
+            |lent, cap, config, group_index, coverage, start| {
+                let names: Vec<String> = (0..lent.len()).map(|s| format!("sample{s}")).collect();
+                let stage = StageProgress::begin("a cycle cut short by the pass limit");
+                let which = WhichStart {
+                    number: 1,
+                    of: 1,
+                    stride: 1,
+                    finishing: false,
+                    continuing: false,
+                    earlier: None,
+                    sample_names: &names,
+                    stage: &stage,
+                };
+                let mut alternation = Alternation {
+                    samples: lent,
+                    depth_cap: cap,
+                    config,
+                    group_index,
+                    coverage,
+                    which: &which,
+                    stride: 1,
+                    passes: 0,
+                    judging_passes: 0,
+                    judging_took: std::time::Duration::ZERO,
+                    trace: Vec::new(),
+                };
+                // Five plain steps first: from the start itself the two steps do not shrink, the
+                // jump's length is one, and no jump is tried.
+                let mut start = start;
+                for _ in 0..PLAIN_STEPS_FIRST {
+                    start = alternation.step(&start, false).0;
+                }
+                let (first, at_start) = alternation.step(&start, false);
+                // The second step, taken outside the alternation so that no pass is counted.
+                let mut second = first.clone();
+                maximisation(
+                    &mut second,
+                    &expectation(lent, cap, config, group_index, coverage, &first),
+                    config,
+                );
+                assert!(
+                    squarem_step_length(&start, &first, &second) > 1.0,
+                    "the jump must reach past the second step for this test to try it"
+                );
+                // Room for the jump to reach past the second step.
+                let mut reach = 4.0;
+                let (_, reported) = alternation.squarem_jump(
+                    &start,
+                    &first,
+                    at_start.log_likelihood + 1e6,
+                    &mut reach,
+                );
+                assert_eq!(alternation.passes, config.max_passes);
+                let (_, at_first) = alternation.step(&first, false);
+                assert_eq!(
+                    reported, at_first.log_likelihood,
+                    "the cycle reported {reported}; the pass at its first step measured {}",
+                    at_first.log_likelihood
+                );
+            },
+        );
     }
 
     /// **The shapes come to rest where the likelihood's slope in them is zero, at a bound too.** A
