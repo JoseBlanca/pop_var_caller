@@ -40,7 +40,7 @@ differ with the cohort:
 
 | simulated outbred cohort | pvc version | refinement off → on |
 |---|---|---|
-| 400 samples from a coalescent simulation (msprime), 100 each at 30×, 10×, 5× and 2× | 2026-11-08 | SNP genotypes missed at 2×: 12,220 → 1,546; fewer at every depth below 30× ([Accuracy](accuracy.md#imputation-genotype-refinement-and-filling)) |
+| 400 samples from a coalescent simulation (msprime), 100 each at 30×, 10×, 5× and 2× | 2026-11-28 | SNP genotypes missed at 2×: 12,220 → 1,506; fewer at every depth below 30× ([Accuracy](accuracy.md#imputation-genotype-refinement-and-filling)) |
 | 40 samples from the same simulation, all at 2× | 2026-11-07 | genotypes right 29,381 → 31,378, but heterozygotes right 7,521 → 7,042 |
 | 50 samples at 3×, mosaics of 16 founder haplotypes | 2026-11-28 | wrong genotypes where samples had reads: 4,959 → 1,814 (63% fewer) |
 | 50 samples at 3×, mosaics of 64 founder haplotypes | 2026-11-28 | the same: 5,031 → 4,149 (18% fewer) |
@@ -49,10 +49,10 @@ differ with the cohort:
 The cohorts differ in more than their size. The 400-sample cohort holds 100 samples at 30×,
 whose haplotypes are good templates; in the others every sample is shallow. And with 64
 founders and 10 samples, a sample's haplotype at a given place is often carried by no other
-sample, so there is little to copy. The code differs too: the first two rows were measured
+sample, so there is little to copy. The code differs too: the second row was measured
 before a change on 2026-11-28 that stopped the refinement from making small cohorts at 3× worse
 (with 10 samples from 64 founders, it had raised the wrong genotypes from 973 to 1,088), and
-they have not been run again. Cohorts of real outbred species, such as human, cattle or outbred
+it has not been run again. Cohorts of real outbred species, such as human, cattle or outbred
 crops, have not been measured at all. For those, an imputation tool built for outbred
 populations, such as Beagle or GLIMPSE ([Methods § References](methods.md#references)), is the
 safer choice.
@@ -104,8 +104,8 @@ simulated cohorts at 3× (some samples at 30×), mosaics of 16 or 64 founder hap
 last two rows. The refinement phases few genotypes there, but those it does phase are wrong far
 more often than elsewhere. These cohorts were not run again after the changes of 2026-11-06 and
 2026-11-07. In the 400-sample outbred population of [Accuracy](accuracy.md#imputation-genotype-refinement-and-filling),
-with 100 samples at 30×, pvc of 2026-11-08 phased 121,492 of 145,951 heterozygotes right, and
-7 of its 94,860 links were wrong.
+with 100 samples at 30×, pvc of 2026-11-28 phased 125,916 of 145,951 heterozygotes right, and
+15 of its 100,369 links were wrong.
 
 `--phase-min-path-agreement` (default `0.8`) is the share of the drawn estimates that must agree for
 a link to be written. Lower values give longer phase sets with more wrong links.

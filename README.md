@@ -14,7 +14,7 @@ samples.
   30×, against 82% for GATK ([accuracy](doc/user/accuracy.md)).
 - **Imputation**, optional, fills and corrects genotypes from the haplotypes the samples share
   (the technical pages call it refinement). In a simulated F2 of 100 plants at 1×, it cut the wrong
-  SNP genotypes about tenfold, from 15,249 to 1,451
+  SNP genotypes about tenfold, from 15,260 to 1,508
   ([imputation](doc/user/neighbour_evidence.md)).
 - **Overlapping variants**, such as a SNP inside a deletion, are written as one record whose
   alleles are the whole haplotypes, so pvc never needs the `*` allele, which causes information
@@ -22,10 +22,10 @@ samples.
 
 > **Status: beta.** pvc gives good results on our benchmarks, but we have only started testing it
 > on real projects. There is no release yet: the results quoted here were measured on git
-> commit 909ea135, and options and the output format may still change. No paper describes pvc
-> yet, so there is nothing to cite. We welcome feedback and bug reports: please open an
-> [issue](https://github.com/JoseBlanca/pop_var_caller/issues) with what you ran and what you
-> saw.
+> commit 909ea135 (imputation figures on b25f1b87), and options and the output format may still
+> change. No paper describes pvc yet, so there is nothing to cite. We welcome feedback and bug
+> reports: please open an [issue](https://github.com/JoseBlanca/pop_var_caller/issues) with what
+> you ran and what you saw.
 
 Supported on Linux and macOS. Licence: MIT.
 
