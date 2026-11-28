@@ -6309,6 +6309,87 @@ mod whole_fit_tests {
         }
     }
 
+    /// **A plain pass from a start far from the maximum does not lower the log-likelihood.** The
+    /// ten-sample cohort and the deliberately wrong start of
+    /// `a_cohort_drawn_without_inbreeding_does_not_invent_it` (density shapes 1.5 and 1.0, against
+    /// 0.7 and 2.5 drawn): until 2026-11-28 the shapes' Newton step took the first shape from 1.5 to
+    /// 0.072, where the fit converges at about 0.8, and the pass lost 16.8 log-likelihood units —
+    /// against SQUAREM's assumption that a plain step never falls.
+    #[test]
+    fn a_plain_pass_from_a_far_start_does_not_lower_the_log_likelihood() {
+        let drawn = draw_cohort(
+            10,
+            3_000,
+            8.0,
+            (0.002, 0.06, 0.02),
+            FrequencyDensity {
+                p_invariant: 0.90,
+                p_fixed_alt: 0.01,
+                a: 0.7,
+                b: 2.5,
+            },
+            0.0,
+            0x51_ED_27_09,
+        );
+        let mut cohort = as_cohort(&drawn.samples);
+        let groups: Vec<ReadGroupId> = cohort.read_groups().to_vec();
+        let cap = cohort
+            .terms()
+            .map_or(DepthCap::MAX, |terms| terms.depth_cap);
+        let start = StartingPoint {
+            clean: 0.002,
+            noisy: 0.06,
+            noisy_share: 0.02,
+            p_invariant: 0.9,
+            p_fixed_alt: 0.01,
+            a: 1.5,
+            b: 1.0,
+            duplicated_share: 0.001,
+            carrier_a: 1.2,
+            carrier_b: 9.5,
+        };
+        let config = JointFitConfig {
+            quadrature_nodes: 12,
+            starting_points: vec![start],
+            ..JointFitConfig::default()
+        };
+        cohort
+            .with_generic(&groups, |lent| {
+                let group_index: Vec<Vec<usize>> = lent
+                    .iter()
+                    .map(|sections| {
+                        sections
+                            .iter()
+                            .map(|(id, _)| groups.iter().position(|g| g == id).expect("listed"))
+                            .collect()
+                    })
+                    .collect();
+                let coverage = EvidenceCursor::mean_depth_of_each_library(
+                    lent,
+                    &group_index,
+                    groups.len(),
+                    &config.edges,
+                    cap,
+                );
+                let mut parameters =
+                    Parameters::at_start(&start, groups.len(), lent.len(), &config);
+                let at_start =
+                    expectation(lent, cap, &config, &group_index, &coverage, &parameters);
+                maximisation(&mut parameters, &at_start, &config);
+                let after_one =
+                    expectation(lent, cap, &config, &group_index, &coverage, &parameters);
+                assert!(
+                    after_one.log_likelihood >= at_start.log_likelihood,
+                    "one plain pass took the log-likelihood from {} to {}, the shapes to ({}, {})",
+                    at_start.log_likelihood,
+                    after_one.log_likelihood,
+                    parameters.density.a,
+                    parameters.density.b
+                );
+            })
+            .expect("a drawn cohort lends its sections");
+    }
+
     /// **The shapes come to rest where the likelihood's slope in them is zero, at a bound too.** A
     /// cohort of 20 samples at 3 reads drawn with the density's second shape at 150, above its bound
     /// of 50: the fit returns that shape at the bound, and one more pass at the returned values
