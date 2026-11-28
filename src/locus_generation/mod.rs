@@ -1399,6 +1399,17 @@ pub struct GeneratorSet {
     /// [`begin_region_followed_by`](Self::begin_region_followed_by) hands the next region as
     /// the tract before it, if it touches.
     last_tract: Option<(ContigId, AdjacentTract)>,
+    /// **The ground the run calls**, sorted, when the run says it
+    /// ([`calling_over`](Self::calling_over)); empty means every tract is called.
+    ///
+    /// A cohort locus belongs to the run whose analysed ground holds its first base, so a tract
+    /// that starts before a requested region — typing hands it to the walk whole — is walked but
+    /// never called by this run. The generic region after it must then not give the tract an
+    /// insertion's leading units: nobody would count them (HG002 chr13:36,219,100, an `A16`
+    /// tract two bases before its benchmark region, whose `AAAAAG` insertion lost its five `A`s).
+    /// Such a tract is left out of [`AdjacentTracts`], and the generic region keeps the whole
+    /// insertion, as before the rewrite.
+    called_ground: Vec<GenomeRegion>,
 }
 
 impl GeneratorSet {
@@ -1416,6 +1427,7 @@ impl GeneratorSet {
             current: None,
             repeat_ground_reach: None,
             last_tract: None,
+            called_ground: Vec::new(),
         }
     }
 
@@ -1428,6 +1440,32 @@ impl GeneratorSet {
             GeneratorSlot::Unfilled(UnhandledReason::NotImplemented),
             GeneratorSlot::Unfilled(UnhandledReason::NotImplemented),
         )
+    }
+
+    /// This set, told the ground the run calls: its analysed regions
+    /// ([`Segmentation::analysed_regions`](crate::run::segments::Segmentation::analysed_regions)).
+    /// See `called_ground`.
+    #[must_use]
+    pub fn calling_over(mut self, analysed_regions: &[GenomeRegion]) -> Self {
+        self.called_ground = analysed_regions.to_vec();
+        self.called_ground
+            .sort_by_key(|region| (region.contig, region.start.get()));
+        self
+    }
+
+    /// Whether this run calls a locus starting at `start` on `contig`: a run told no ground
+    /// calls every one.
+    fn calls_a_locus_starting_at(&self, contig: ContigId, start: u64) -> bool {
+        if self.called_ground.is_empty() {
+            return true;
+        }
+        let after = self
+            .called_ground
+            .partition_point(|region| (region.contig, region.start.get()) <= (contig, start));
+        after
+            .checked_sub(1)
+            .and_then(|at| self.called_ground.get(at))
+            .is_some_and(|region| region.contig == contig && start <= region.end.get())
     }
 
     /// The running tally — readable at any point, final once the stream is exhausted.
@@ -1518,6 +1556,13 @@ impl GeneratorSet {
                 }
                 _ => None,
             }),
+        };
+        // Only a tract this run calls ([`Self::called_ground`]).
+        let called =
+            |tract: &AdjacentTract| self.calls_a_locus_starting_at(geometry.contig, tract.start);
+        let tracts = AdjacentTracts {
+            before: tracts.before.filter(called),
+            after: tracts.after.filter(called),
         };
         self.last_tract = match &region.kind {
             RegionKind::SsrSegment(segment) => Some((geometry.contig, AdjacentTract::of(segment))),

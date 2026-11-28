@@ -48,8 +48,8 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use crate::locus_generation::pileup::{PileupGenerator, PileupGeneratorConfig};
-use crate::locus_generation::ssr::{SsrGenerator, SsrGeneratorConfig};
 use crate::locus_generation::ssr::bundle::SsrBundleGenerator;
+use crate::locus_generation::ssr::{SsrGenerator, SsrGeneratorConfig};
 use crate::locus_generation::{
     GeneratorSet, GeneratorSlot, LocusCounts, LocusGenerationError, SampleLocusObservations,
     SampleLocusObservationsIterator, UnhandledReason,
@@ -190,6 +190,7 @@ impl AlignmentFilesWalker<RunSegments> {
         reads: SampleReads,
         generators: GeneratorSet,
     ) -> Self {
+        let generators = generators.calling_over(segmentation.analysed_regions());
         Self::new(RunSegments::of(segmentation), reads, generators)
     }
 }

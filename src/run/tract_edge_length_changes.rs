@@ -79,6 +79,9 @@ struct Fixture {
     /// The tract, 1-based inclusive.
     tract: (u64, u64),
     motif: &'static [u8],
+    /// The ground the run is asked to call, 1-based inclusive on chr1; `None` is the whole
+    /// contig.
+    asked: Option<(u32, u32)>,
 }
 
 impl Fixture {
@@ -149,11 +152,22 @@ impl Fixture {
             length: 100,
         }];
         let (tract_start, tract_end) = self.tract;
-        let segments = vec![
-            TypedRegion {
-                region: chr1(1, tract_start - 1),
+        // Typing hands the walk a tract that straddles a requested region's start whole, and
+        // cuts the generic ground to the request: no generic region before such a tract.
+        let mut segments = Vec::new();
+        if self
+            .asked
+            .is_none_or(|(from, _)| u64::from(from) < tract_start)
+        {
+            segments.push(TypedRegion {
+                region: chr1(
+                    self.asked.map_or(1, |(from, _)| u64::from(from)),
+                    tract_start - 1,
+                ),
                 kind: RegionKind::Generic,
-            },
+            });
+        }
+        segments.extend([
             TypedRegion {
                 region: chr1(tract_start, tract_end),
                 kind: RegionKind::SsrSegment(
@@ -171,10 +185,22 @@ impl Fixture {
                 region: chr1(tract_end + 1, 100),
                 kind: RegionKind::Generic,
             },
-        ];
+        ]);
+        let analysed = match self.asked {
+            None => GenomeRegions::whole_contigs(&bounds),
+            Some((start, end)) => GenomeRegions::from_normalized_spans(
+                vec![crate::regions::Region {
+                    chrom_id: 0,
+                    start,
+                    end,
+                }],
+                &bounds,
+            )
+            .expect("one span inside chr1"),
+        };
         Segmentation::build(
             segments.into_iter().map(Ok),
-            GenomeRegions::whole_contigs(&bounds),
+            analysed,
             RepeatCatalogHeader {
                 contigs: Vec::new(),
                 reference_md5: [7; 16],
@@ -375,6 +401,7 @@ fn a_unit_inserted_three_bases_before_the_tract_with_a_flank_snp_is_the_tracts()
         chr1: CASE1_CHR1,
         tract: (41, 58),
         motif: b"AC",
+        asked: None,
     };
     let sequence = [
         fixture.window(READ_START, 38),
@@ -431,6 +458,7 @@ fn an_edge_insertion_starting_with_a_repeat_unit_is_split_between_tract_and_flan
         chr1: CASE2_CHR1,
         tract: (41, 54),
         motif: b"A",
+        asked: None,
     };
     let sequence = [
         fixture.window(READ_START, 54),
@@ -516,6 +544,7 @@ fn a_length_change_aligned_two_ways_within_one_sample_is_counted_once() {
         chr1: CASE3_CHR1,
         tract: (41, 54),
         motif: b"AT",
+        asked: None,
     };
     let in_the_flank = [
         fixture.window(READ_START, 38),
@@ -569,4 +598,67 @@ fn a_length_change_aligned_two_ways_within_one_sample_is_counted_once() {
         "the tract's alternative is three `AT` units longer than its reference",
     );
     assert_called_homozygous_alternative(tract, "the tract locus");
+}
+
+/// **Case 2's reads, with the run asked to call from chr1:43 — inside the tract.** A tract that
+/// starts before the requested ground is walked whole but called by no part of the run, since a
+/// locus belongs to the ground holding its first base. Splitting the `ATCT` insertion would hand
+/// its leading `A` to a record nobody writes, as it did at HG002 chr13:36,219,100. So the flank
+/// keeps the whole insertion — **one locus, starting on the flank's first base, its allele
+/// `ATCT` before the reference bases with the `T>C`** — and the tract is not called.
+#[test]
+fn an_edge_insertion_beside_a_tract_this_run_does_not_call_is_left_whole() {
+    let fixture = Fixture {
+        chr1: CASE2_CHR1,
+        tract: (41, 54),
+        motif: b"A",
+        asked: Some((43, 100)),
+    };
+    let sequence = [
+        fixture.window(READ_START, 54),
+        b"ATCT".to_vec(),
+        b"C".to_vec(),
+        fixture.window(56, READ_END),
+    ]
+    .concat();
+    let reads = copies_of("case2-cut", 4, |name| {
+        read(
+            name,
+            &[(Kind::Match, 35), (Kind::Insertion, 4), (Kind::Match, 26)],
+            sequence.clone(),
+        )
+    });
+
+    let called = fixture.called(reads, "case2_cut.bam");
+
+    let variants = variant_loci(&called);
+    assert_eq!(
+        variants.len(),
+        1,
+        "the flank locus alone, and the run called variants at {:?}",
+        regions_of(&variants),
+    );
+    let flank = variants[0];
+    let (start, end) = (
+        flank.region.start.get() as usize,
+        flank.region.end.get() as usize,
+    );
+    assert_eq!(
+        start, 55,
+        "the flank locus starts on the flank's first base"
+    );
+    let mut read_bases = fixture.window(start, end);
+    read_bases[0] = b'C';
+    assert_eq!(
+        flank
+            .alleles()
+            .iter()
+            .map(<[u8]>::to_vec)
+            .collect::<Vec<_>>(),
+        vec![
+            fixture.window(start, end),
+            [b"ATCT".to_vec(), read_bases].concat()
+        ],
+        "the flank's allele keeps the whole insertion, its leading `A` included",
+    );
 }
