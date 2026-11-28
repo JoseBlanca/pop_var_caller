@@ -454,6 +454,42 @@ fn a_refusal_that_happened_shows_a_handful_of_spans_and_what_to_do() {
     );
 }
 
+/// **At its ceiling the bound is not something to raise**: at `--max-locus-span 5000` the report
+/// says a longer deletion is a structural variant, instead of advising a value the command line
+/// would refuse.
+#[test]
+fn a_refusal_at_the_widest_span_does_not_advise_raising_it() {
+    let (_zeta, _alpha, read_groups) = a_cohorts_read_groups();
+    let written = a_run(
+        3,
+        0,
+        vec![region(0, 100, 5_200)],
+        Vec::new(),
+        vec![walked("zeta", ground_mostly_called(), Vec::new())],
+    );
+    let contigs = contigs();
+    let ground = ground_of(10_000);
+    let text = RunReport::of(
+        &written,
+        &contigs,
+        &read_groups,
+        &a_defaults_runs_parameters(&read_groups),
+        &ground,
+        BoundsTheRunCalledUnder {
+            max_cohort_locus_span: crate::cli::parsers::WIDEST_LOCUS_SPAN_BP,
+            ..shipped_bounds()
+        },
+    )
+    .lines()
+    .join("\n");
+
+    assert!(
+        text.contains("the bound is --max-locus-span 5000, the widest it can be"),
+        "{text}",
+    );
+    assert!(!text.contains("raise it"), "{text}");
+}
+
 /// **A sample with no reads in the analysed ground is named**, because in the VCF it looks
 /// exactly like a sample that matched the reference everywhere.
 ///

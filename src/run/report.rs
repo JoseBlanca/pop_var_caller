@@ -423,15 +423,28 @@ impl<'a> RunReport<'a> {
             }
         }
 
+        // **Raising the bound is advice only below its ceiling.** At 5,000 a locus is already as
+        // wide as the longest record the walk builds, and a longer deletion is a structural
+        // variant, which pvc does not call.
+        let what_to_do_about_wide_loci =
+            if self.max_cohort_locus_span < crate::cli::parsers::WIDEST_LOCUS_SPAN_BP {
+                format!(
+                    "the bound is --max-locus-span {}; raise it and call again if the \
+                     lengths above cluster just past it",
+                    self.max_cohort_locus_span,
+                )
+            } else {
+                format!(
+                    "the bound is --max-locus-span {}, the widest it can be: a longer deletion \
+                     is a structural variant, which pvc does not call",
+                    self.max_cohort_locus_span,
+                )
+            };
         self.refused_loci(
             lines,
             "loci the merge declined to assemble for being too wide",
             &self.calling.loci_too_wide_to_assemble,
-            &format!(
-                "the bound is --max-locus-span {}; raise it and call again if the \
-                 lengths above cluster just past it",
-                self.max_cohort_locus_span,
-            ),
+            &what_to_do_about_wide_loci,
         );
         self.refused_loci(
             lines,

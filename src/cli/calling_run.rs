@@ -379,7 +379,7 @@ pub struct AdvancedCallingFlags {
     /// The widest locus assembled, in reference bases — and so the longest deletion called.
     ///
     /// The run's log says how many loci were too wide and how long they were. Long reads want a
-    /// larger value than short ones. At most 65,535.
+    /// larger value than short ones. At most 5,000.
     #[arg(
         long,
         default_value_t = crate::run::cohort_merge::DEFAULT_MAX_COHORT_LOCUS_SPAN,

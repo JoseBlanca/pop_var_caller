@@ -43,6 +43,24 @@ use crate::window_coverage::WindowCoverage;
 /// bases (`FlankDeletion` counts in a byte); one more for the padding base.
 const HOLD_REACH: u64 = 256;
 
+/// **The widths [`build_merged_record`] narrows to `u16` fit at the widest `--max-locus-span`.**
+///
+/// The merged record's flank widths, `left` and `right`, are the STR record's own widening — at
+/// most the STR locus's flank, [`DEFAULT_BUNDLE_THRESHOLD`] bases, which every calling run
+/// fetches (`SsrGeneratorConfig::default`) — plus the part of an overlapping generic record
+/// past it, at most one locus span. An allele's flank bases are at most the two together. So
+/// the widest is `2 × (flank + span)`: 10,030 at a span of 5,000, and the `expect`s cannot fire.
+///
+/// Bases a generic allele inserts are not in this sum; they are bounded by read length alone.
+///
+/// [`DEFAULT_BUNDLE_THRESHOLD`]: crate::region_typing::segment_criteria::DEFAULT_BUNDLE_THRESHOLD
+const _: () = assert!(
+    2 * (crate::region_typing::segment_criteria::DEFAULT_BUNDLE_THRESHOLD
+        + crate::cli::parsers::WIDEST_LOCUS_SPAN_BP as u64)
+        <= u16::MAX as u64,
+    "a merged record's flank widths must fit u16 at the widest --max-locus-span",
+);
+
 /// What the pass changed, for the run's report.
 ///
 /// **The per-sample counts are per sample and generic record**: a sample at an STR record that
