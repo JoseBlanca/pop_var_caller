@@ -9,14 +9,14 @@
 # Usage:
 #
 #   scripts/code_quality_oracle.sh              # check against scripts/code_quality_oracle.baseline
-#   scripts/code_quality_oracle.sh --identity   # one pass, outputs only, no timing (about 2 min)
+#   scripts/code_quality_oracle.sh --identity   # one pass, outputs only, no timing (about 2.5 min)
 #   scripts/code_quality_oracle.sh --record     # run five times and write a new baseline
 #
 # Exit status: 0 identical and within noise; 1 an output differs from the baseline, or two passes
 # of the same build disagree; 3 outputs identical but a step got slower or larger; 2 the run could
 # not be made (missing input, failed build, a step that exited non-zero).
 #
-# **What runs.** One pass is thirteen steps, each a separate `pvc` process, at --threads 4:
+# **What runs.** One pass is twenty-three steps, each a separate `pvc` process, at --threads 4:
 #
 #   catalog-tomato, catalog-grch38       repeat-catalog over the whole tomato and human references
 #   tomato16-*                           16 tomato accessions over one 100 kb region: generate-psps,
@@ -29,11 +29,49 @@
 #                                        benchmark regions (317 kb): generate-psps, a one-sample
 #                                        estimate-parameters, call-from-psps and
 #                                        call-from-alignments with that fit
+#   tomato3x-*                           one sample at about 3 reads a position: accession
+#                                        SRR7279529 over the first 4 regions (400 kb), read once
+#                                        from its CRAM and once from a BAM copy — generate-psps
+#                                        from each, a one-sample estimate-parameters,
+#                                        call-from-psps, call-from-alignments from each
+#   tomato285-*                          285 samples at about 3 reads a position over 30 kb:
+#                                        generate-psps, call-from-psps and call-from-alignments
+#                                        with --defaults, call-from-psps with --refine-genotypes on
 #
 # The tomato reads are those of benchmarks/tomato1 (about 11 reads a sample at a called record in
 # these regions); the human reads are benchmarks/human_genome_bottle's. Both are git-ignored, so
 # they are read from the main checkout (`CQ_DATA`, default the `benchmarks/` beside the git common
 # directory); references come from `CQ_GENOMES` (default ~/genomes).
+#
+# **The two cases at the ends of the input range** read tomato1's `crams_nobaq` (the same reads
+# without the BAQ rewrite of their base qualities, which pvc does not support), and their inputs
+# are made by this script with `samtools`, which must be on the PATH:
+#
+#   tomato3x   SRR7279529 is the accession nearest 3× in these regions (3.0 reads a position over
+#              the first region; the 63 range from 2.4 to 30, mean 10.5). Its BAM is the whole
+#              CRAM decoded and rewritten (`samtools view -b`); before it is used, its records
+#              are checked equal to the CRAM's, so any difference in pvc's outputs is pvc's.
+#   tomato285  five copies of each of the 63 accessions over the first 30 kb of the first region,
+#              copy k a different 30% of the reads (`samtools view -s k.3`, which keeps or drops a
+#              whole pair by a hash of its name, so it is the same subset on every machine) and
+#              its read group and sample renamed `<name>_c<k>`. 315 files; the 6 accessions whose
+#              runs share a sample name merge into one sample each, so 285 samples at about 3×
+#              each. The copies are related (each pair of copies shares about 30% of its reads),
+#              which is fine for a gate: it checks that outputs do not move, not that they are
+#              right.
+#
+# Both are made once into `CQ_WORK/in` and remade when their recipe or their source files change.
+# Every pass checks them: the checksum of their decoded records (`samtools view`, so a samtools that
+# compresses differently does not count as a change) is one of the compared digests.
+#
+# **What the gate does not cover**, so a change touching these needs its own test:
+#
+#   - thousands of samples (285 is the most here), and a fit (estimate-parameters) over more than 16;
+#   - read lengths other than 2 × 150 Illumina, and so the caps that only long reads reach;
+#   - many read groups in one sample (every sample here has one; HG002's file has one);
+#   - log text, warnings, errors and `--help`; every run here succeeds;
+#   - a CRAM written by a tool other than samtools, and a CRAM 3.1 file;
+#   - thread counts other than 4 (scripts/run_invariance_oracle.sh covers that).
 #
 # **What is compared, and what is left out of it.** Checksums of: both catalogs; every psp; both
 # parameters files; every VCF; the window coverage and per-sample histograms each calling step
@@ -49,7 +87,10 @@
 # same in every worktree. Two checks come free with the passes: each pass after the first must
 # reproduce the first pass's checksums (a run-to-run difference is exit 1), and the two calling
 # routes must agree with each other (call-from-psps and call-from-alignments with one parameters
-# file write the same VCF, on both tomato16 and hg002).
+# file, or both with --defaults, write the same VCF, on tomato16, hg002, tomato3x and tomato285).
+# A third check is tomato3x's: the CRAM and its BAM copy must give byte-identical psps (but for
+# the header's `input-alignments` line, which names the input file, and the two lines left out
+# above) and the same VCF, window coverage and histograms.
 #
 # **How time and memory are judged.** Every step is measured with /usr/bin/time: wall seconds, peak
 # resident memory, and on macOS the CPU instructions retired, which hardly move with machine load
@@ -140,6 +181,10 @@ for needed in "$tomato_fa" "$tomato_fa.fai" "$human_fa" "$human_fa.fai" "$tomato
 done
 tomato_count=$(ls "$tomato_crams"/*.bench.cram | wc -l | tr -d ' ')
 [ "$tomato_count" = 63 ] || die "expected 63 tomato CRAMs in $tomato_crams, found $tomato_count"
+nobaq_crams=$data/tomato1/crams_nobaq
+nobaq_count=$(ls "$nobaq_crams"/*.bench.cram 2>/dev/null | wc -l | tr -d ' ')
+[ "$nobaq_count" = 63 ] || die "expected 63 tomato CRAMs in $nobaq_crams, found $nobaq_count"
+command -v samtools >/dev/null 2>&1 || die "samtools is not on the PATH (it makes tomato3x's and tomato285's inputs)"
 
 in=$work/in
 mkdir -p "$in/tomato" "$in/hg002" "$work/bin"
@@ -155,6 +200,65 @@ head -n 1 "$tomato_bed" > "$in/tomato/regions1.bed"
 head -n 2 "$tomato_bed" > "$in/tomato/regions2.bed"
 cp "$tomato_bed" "$in/tomato/regions80.bed"
 head -n 50 "$hg002_bed" > "$in/hg002/regions50.bed"
+
+# The inputs this script makes: tomato3x's BAM copy and tomato285's 315 files (see the header).
+# Each directory keeps the recipe it was made by; a different recipe, or a source file of another
+# size, remakes it.
+size_of() { wc -c < "$1" | tr -d ' '; }
+# The checksum of the files' headers and records as samtools decodes them, in the order given.
+decoded() {
+  local f
+  for f in "$@"; do samtools view -h --no-PG --reference "$tomato_fa" "$f"; done | md5_stdin
+}
+mkdir -p "$in/tomato3x" "$in/tomato285"
+
+# The BAM's name is as long as the CRAM's, and so are the two psp directories (psps_c, psps_b):
+# a psp header records its input's name and its command line, and a header of another length
+# moves every offset in the block index, so equal lengths leave those two lines the only bytes
+# that differ.
+x3_cram=SRR7279529.p1.bench.cram
+x3_bam=SRR7279529.p1.as_bam.bam
+head -n 4 "$tomato_bed" > "$in/tomato3x/regions4.bed"
+ln -sf "$nobaq_crams/$x3_cram" "$nobaq_crams/$x3_cram.crai" "$in/tomato3x/"
+recipe="bam copy, version 1: samtools view -b --no-PG to $x3_bam; source $(size_of "$nobaq_crams/$x3_cram") bytes"
+if [ "$(cat "$in/tomato3x/recipe" 2>/dev/null || true)" != "$recipe" ]; then
+  echo "=== making tomato3x's BAM copy of $x3_cram ==="
+  rm -f "$in/tomato3x/recipe" "$in/tomato3x"/*.bam "$in/tomato3x"/*.bam.bai
+  samtools view -b --no-PG --reference "$tomato_fa" -o "$in/tomato3x/$x3_bam" "$in/tomato3x/$x3_cram" \
+    && samtools index "$in/tomato3x/$x3_bam" || die "samtools could not make $x3_bam"
+  [ "$(decoded "$in/tomato3x/$x3_cram")" = "$(decoded "$in/tomato3x/$x3_bam")" ] \
+    || die "the BAM copy of $x3_cram does not hold the same records"
+  echo "$recipe" > "$in/tomato3x/recipe"
+fi
+tomato3x_reads=$(decoded "$in/tomato3x/$x3_bam")
+
+read -r cohort_chrom cohort_start _ < "$tomato_bed"
+cohort_end=$((cohort_start + 30000))
+printf '%s\t%d\t%d\n' "$cohort_chrom" "$cohort_start" "$cohort_end" > "$in/tomato285/region.bed"
+recipe="copies, version 1: k = 1..5, samtools view -s k.3 $cohort_chrom:$((cohort_start + 1))-$cohort_end, read group and sample renamed <name>_c<k>; sources $(for f in "$nobaq_crams"/*.bench.cram; do size_of "$f"; done | md5_stdin)"
+if [ "$(cat "$in/tomato285/recipe" 2>/dev/null || true)" != "$recipe" ]; then
+  echo "=== making tomato285's 315 files ==="
+  rm -f "$in/tomato285/recipe" "$in/tomato285"/*.bam "$in/tomato285"/*.bam.bai
+  for cram in "$nobaq_crams"/*.bench.cram; do
+    name=$(basename "$cram" .p1.bench.cram)
+    for k in 1 2 3 4 5; do
+      out=$in/tomato285/${name}_c$k.bam
+      # Renames the read group's ID and SM in the header, and the RG tag of every record.
+      samtools view -h --no-PG --reference "$tomato_fa" -s "$k.3" "$cram" \
+          "$cohort_chrom:$((cohort_start + 1))-$cohort_end" \
+        | awk -v k="$k" 'BEGIN { OFS = FS = "\t" }
+            /^@RG/ { for (i = 2; i <= NF; i++) if ($i ~ /^(ID|SM):/) $i = $i "_c" k; print; next }
+            /^@/ { print; next }
+            { for (i = 12; i <= NF; i++) if ($i ~ /^RG:Z:/) $i = $i "_c" k; print }' \
+        | samtools view -b --no-PG -o "$out" - \
+        && samtools index "$out" || die "samtools could not make $out"
+    done
+  done
+  echo "$recipe" > "$in/tomato285/recipe"
+fi
+tomato285_files=$(cd "$in/tomato285" && ls *.bam | wc -l | tr -d ' ')
+[ "$tomato285_files" = 315 ] || die "expected 315 BAMs in $in/tomato285, found $tomato285_files"
+tomato285_reads=$(cd "$in/tomato285" && decoded *.bam)
 
 # ---------------------------------------------------------------------------------------------
 # The binary
@@ -232,6 +336,12 @@ tomato63_alignments=""
 for cram in $(cd "$in/tomato" && ls *.bench.cram); do
   tomato63_alignments="$tomato63_alignments --alignment $T/$cram"
 done
+X=../in/tomato3x
+C=../in/tomato285
+tomato285_alignments=""
+for bam in $(cd "$in/tomato285" && ls *.bam); do
+  tomato285_alignments="$tomato285_alignments --alignment $C/$bam"
+done
 
 # A psp's header: the 4-byte magic, the TOML body's length as a little-endian u64, the body. The
 # body's text, for reading keys out of it.
@@ -241,18 +351,22 @@ psp_header() {
   head -c $((12 + length)) "$1" | tail -c +13
 }
 
-# The tomato16 psps as --psp arguments **in the order their alignments were given**, read from each
-# header's `input-alignments`, so call-from-psps writes its sample columns in call-from-alignments'
-# order and the two VCFs can be compared whole.
-tomato16_psps() {
-  local cram psp pairs=$run/logs/psp_alignments.txt
-  : > "$pairs"
-  for psp in tomato16/psps/*.psp; do
-    echo "$(psp_header "$psp" | sed -n 's/^input-alignments = \["\(.*\)"\]$/\1/p') $psp" >> "$pairs"
-  done
-  for cram in $(cd "$in/tomato" && ls *.bench.cram | head -n 16); do
-    awk -v c="$cram" '$1 == c { printf " --psp %s", $2 }' "$pairs"
-  done
+# psps_in_order DIR ALIGNMENT... — the psps in DIR as --psp arguments **in the order their
+# alignments were given**, read from the first file each header's `input-alignments` names (a
+# sample read from several files names them all), so call-from-psps writes its sample columns in
+# call-from-alignments' order and the two VCFs can be compared whole.
+psps_in_order() {
+  local dir=$1 psp tag
+  shift
+  tag=$(echo "$dir" | tr / _)
+  for psp in "$dir"/*.psp; do
+    # The list is on one line for one file, one file a line for several.
+    echo "$(psp_header "$psp" | awk '/^input-alignments = / { list = 1 }
+             list && match($0, /"[^"]*"/) { print substr($0, RSTART + 1, RLENGTH - 2); exit }') $psp"
+  done > "$run/logs/$tag.alignments"
+  printf '%s\n' "$@" > "$run/logs/$tag.order"
+  awk 'NR == FNR { psp[$1] = $2; next } $1 in psp { printf " --psp %s", psp[$1] }' \
+    "$run/logs/$tag.alignments" "$run/logs/$tag.order"
 }
 
 # shellcheck disable=SC2086  # the argument strings above are split on purpose
@@ -270,7 +384,7 @@ one_pass() {
   step tomato16-generate-psps pvc generate-psps $tomato_ref $tomato16_alignments \
     --regions $T/regions1.bed --output-dir tomato16/psps --force --quiet
   local psps
-  psps=$(tomato16_psps)
+  psps=$(psps_in_order tomato16/psps $(cd "$in/tomato" && ls *.bench.cram | head -n 16))
   [ "$(echo $psps | wc -w | tr -d ' ')" = 32 ] || die "expected 16 tomato16 psps, found: $psps"
   step tomato16-estimate-parameters pvc estimate-parameters $tomato_ref $psps \
     --output tomato16/parameters.toml --threads $threads --force --quiet \
@@ -313,6 +427,51 @@ one_pass() {
     --alignment $H/HG002_reads_selected_1000_rg.cram --regions $H/regions50.bed \
     --parameters hg002/parameters.toml --threads $threads --output hg002/from_alignments.vcf \
     --force --quiet --log logs/hg002-call-from-alignments.pvc.log
+
+  # One sample at about 3×, its CRAM and its BAM copy side by side.
+  mkdir -p tomato3x tomato285
+  step tomato3x-generate-psps pvc generate-psps $tomato_ref --alignment $X/$x3_cram \
+    --regions $X/regions4.bed --output-dir tomato3x/psps_c --force --quiet
+  step tomato3x-generate-psps-bam pvc generate-psps $tomato_ref --alignment $X/$x3_bam \
+    --regions $X/regions4.bed --output-dir tomato3x/psps_b --force --quiet
+  psps=$(psps_in_order tomato3x/psps_c $x3_cram)
+  [ "$(echo $psps | wc -w | tr -d ' ')" = 2 ] || die "expected 1 tomato3x psp, found: $psps"
+  step tomato3x-estimate-parameters pvc estimate-parameters $tomato_ref $psps \
+    --output tomato3x/parameters.toml --threads $threads --force --quiet \
+    --log logs/tomato3x-estimate-parameters.pvc.log
+  NG_WINDOW_COVERAGE_FILE=tomato3x/from_psps.windows \
+  step tomato3x-call-from-psps pvc call-from-psps $tomato_ref $psps \
+    --parameters tomato3x/parameters.toml --threads $threads --output tomato3x/from_psps.vcf \
+    --force --quiet --log logs/tomato3x-call-from-psps.pvc.log
+  NG_WINDOW_COVERAGE_FILE=tomato3x/from_alignments.windows \
+  step tomato3x-call-from-alignments pvc call-from-alignments $tomato_ref \
+    --alignment $X/$x3_cram --regions $X/regions4.bed --parameters tomato3x/parameters.toml \
+    --threads $threads --output tomato3x/from_alignments.vcf --force --quiet \
+    --log logs/tomato3x-call-from-alignments.pvc.log
+  NG_WINDOW_COVERAGE_FILE=tomato3x/from_bam.windows \
+  step tomato3x-call-from-bam pvc call-from-alignments $tomato_ref \
+    --alignment $X/$x3_bam --regions $X/regions4.bed --parameters tomato3x/parameters.toml \
+    --threads $threads --output tomato3x/from_bam.vcf --force --quiet \
+    --log logs/tomato3x-call-from-bam.pvc.log
+
+  # 285 samples at about 3×, with the defaults (a fit over this many would take minutes).
+  step tomato285-generate-psps pvc generate-psps $tomato_ref $tomato285_alignments \
+    --regions $C/region.bed --output-dir tomato285/psps --force --quiet
+  psps=$(psps_in_order tomato285/psps $(cd "$in/tomato285" && ls *.bam))
+  [ "$(echo $psps | wc -w | tr -d ' ')" = 570 ] \
+    || die "expected 285 tomato285 psps, found $(echo $psps | wc -w | tr -d ' ') words"
+  NG_WINDOW_COVERAGE_FILE=tomato285/from_psps.windows \
+  step tomato285-call-from-psps pvc call-from-psps $tomato_ref $psps --defaults \
+    --threads $threads --output tomato285/from_psps.vcf --force --quiet \
+    --log logs/tomato285-call-from-psps.pvc.log
+  NG_WINDOW_COVERAGE_FILE=tomato285/from_alignments.windows \
+  step tomato285-call-from-alignments pvc call-from-alignments $tomato_ref $tomato285_alignments \
+    --regions $C/region.bed --defaults --threads $threads \
+    --output tomato285/from_alignments.vcf --force --quiet \
+    --log logs/tomato285-call-from-alignments.pvc.log
+  step tomato285-call-refined pvc call-from-psps $tomato_ref $psps --defaults \
+    --refine-genotypes on --threads $threads --output tomato285/refined.vcf --force --quiet \
+    --log logs/tomato285-call-refined.pvc.log
   cd "$root"
 }
 
@@ -330,6 +489,22 @@ normalise() {
       head -c 12 "$2"
       psp_header "$2" | grep -v '^created = \|^command-line = '
       tail -c +$((13 + length)) "$2"
+      ;;
+    # A psp read from another file of the same reads: as `psp`, without the header's
+    # `input-alignments` line too. Used only to compare tomato3x's CRAM and BAM psps.
+    psp_any_input)
+      local length
+      length=$(od -An -t u8 -j 4 -N 8 "$2" | tr -d ' ')
+      head -c 12 "$2"
+      psp_header "$2" | grep -v '^created = \|^command-line = \|^input-alignments = '
+      tail -c +$((13 + length)) "$2"
+      ;;
+    # A directory of psps: one `name checksum` line each, so a difference names the psp.
+    psps)
+      local psp
+      for psp in "$2"/*.psp; do
+        echo "$(basename "$psp") $(normalise psp "$psp" | md5_stdin)"
+      done
       ;;
     windows) LC_ALL=C sort "$2" ;;
     file) cat "$2" ;;
@@ -353,6 +528,18 @@ artefacts() {
   echo "vcf tomato1/from_alignments.vcf"
   echo "psp hg002/psps/HG002.psp"
   echo "file hg002/parameters.toml"
+  for psp in $(cd "$run" && ls tomato3x/psps_c/*.psp tomato3x/psps_b/*.psp); do
+    echo "psp $psp"
+  done
+  echo "file tomato3x/parameters.toml"
+  for side in tomato3x/from_psps tomato3x/from_alignments tomato3x/from_bam \
+              tomato285/from_psps tomato285/from_alignments; do
+    echo "vcf $side.vcf"
+    echo "windows $side.windows"
+    echo "file $side.windows.histograms"
+  done
+  echo "psps tomato285/psps"
+  echo "vcf tomato285/refined.vcf"
 }
 
 # digests OUT [KEEP_DIR] — one `digest NAME MD5` line per output, and the slice the run walked; with
@@ -373,6 +560,13 @@ digests() {
       echo "digest $path $(normalise "$kind" "$run/$path" | md5_stdin)" >> "$out"
     fi
   done
+  # The inputs of the two cases at the ends of the range, after the outputs so that the lines
+  # above keep the places they had before these cases were added.
+  for bed in tomato3x/regions4.bed tomato285/region.bed; do
+    echo "digest in/$bed $(md5_stdin < "$in/$bed")" >> "$out"
+  done
+  echo "digest in/tomato3x/reads $tomato3x_reads" >> "$out"
+  echo "digest in/tomato285/reads $tomato285_reads" >> "$out"
 }
 
 # What changed in one output, read against the baseline's copy of it when this worktree has one.
@@ -429,7 +623,7 @@ for rep in $(seq 1 "$reps"); do
     rm -rf "$work/outputs/current"
     digests "$work/digests.txt" "$work/outputs/current"
     # The two calling routes, handed one parameters file, must write the same VCF.
-    for cohort in tomato16 hg002; do
+    for cohort in tomato16 hg002 tomato3x tomato285; do
       for what in vcf windows windows.histograms; do
         if ! cmp -s "$work/outputs/current/$cohort/from_psps.$what" \
                     "$work/outputs/current/$cohort/from_alignments.$what"; then
@@ -437,6 +631,22 @@ for rep in $(seq 1 "$reps"); do
           status=1
         fi
       done
+    done
+    # One sample's CRAM and its BAM copy must give the same psp and the same calls.
+    for what in vcf windows windows.histograms; do
+      if ! cmp -s "$work/outputs/current/tomato3x/from_alignments.$what" \
+                  "$work/outputs/current/tomato3x/from_bam.$what"; then
+        echo "DIFFERS: tomato3x's call-from-alignments wrote different .$what from the CRAM and the BAM"
+        status=1
+      fi
+    done
+    for psp in "$run"/tomato3x/psps_c/*.psp; do
+      other=$run/tomato3x/psps_b/$(basename "$psp")
+      if [ ! -s "$other" ] || ! cmp -s <(normalise psp_any_input "$psp") \
+                                       <(normalise psp_any_input "$other"); then
+        echo "DIFFERS: tomato3x's generate-psps wrote different $(basename "$psp") from the CRAM and the BAM"
+        status=1
+      fi
     done
     if [ "$mode" != record ]; then
       [ -r "$baseline" ] || die "no baseline at $baseline; record one with --record"
