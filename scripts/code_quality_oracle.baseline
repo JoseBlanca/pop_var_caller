@@ -1,6 +1,7 @@
 # Baseline for scripts/code_quality_oracle.sh. Re-record with --record only when an output is meant
 # to change (say in the commit which lines moved and why) or the timing moved for a reason outside
 # the code. Recorded 2026-11-28T21:04Z from e050f438, 5 passes.
+# Lines for tomato3x and tomato285 added 2026-11-28T22:10Z from 4239b7d3 (5 passes); TOTAL = old TOTAL + their sums.
 #
 # perf lines: step, then min median max of wall seconds, of peak resident MB, and of instructions
 # retired. They are compared only on the host and thread count below.
@@ -48,6 +49,30 @@ digest tomato16/refined.vcf d5db8dc7ef41d45d48c8f127a64e1977
 digest tomato1/from_alignments.vcf bdd5dbeb9118f65df9736dbbed3773bf
 digest hg002/psps/HG002.psp b3a6cc502edb2c8abd858856879f9632
 digest hg002/parameters.toml d93782f99c4582cf8d1f783630c6c804
+digest tomato3x/psps_b/SRS3394641.psp 41d8273a5be27019ea571ea0f4e56e7d
+digest tomato3x/psps_c/SRS3394641.psp 3cbb75244fcda064ad997c4f2096b858
+digest tomato3x/parameters.toml ce605ceb35042c93d098ba1bdc6f9f15
+digest tomato3x/from_psps.vcf b58e1d96961ac441b382d976bc61886d
+digest tomato3x/from_psps.windows f6c85f009c261c0183487222d8da268d
+digest tomato3x/from_psps.windows.histograms 0b9c7204b1656794cf42a7a9f21f9249
+digest tomato3x/from_alignments.vcf b58e1d96961ac441b382d976bc61886d
+digest tomato3x/from_alignments.windows f6c85f009c261c0183487222d8da268d
+digest tomato3x/from_alignments.windows.histograms 0b9c7204b1656794cf42a7a9f21f9249
+digest tomato3x/from_bam.vcf b58e1d96961ac441b382d976bc61886d
+digest tomato3x/from_bam.windows f6c85f009c261c0183487222d8da268d
+digest tomato3x/from_bam.windows.histograms 0b9c7204b1656794cf42a7a9f21f9249
+digest tomato285/from_psps.vcf 3cbc37bc6e7d5cf9b102687b4b363173
+digest tomato285/from_psps.windows 16f69ab89bcd454f8acaf38502be55ba
+digest tomato285/from_psps.windows.histograms a72afcdf7ae4470629f8976ab263d924
+digest tomato285/from_alignments.vcf 3cbc37bc6e7d5cf9b102687b4b363173
+digest tomato285/from_alignments.windows 16f69ab89bcd454f8acaf38502be55ba
+digest tomato285/from_alignments.windows.histograms a72afcdf7ae4470629f8976ab263d924
+digest tomato285/psps e8d5bef4ace3e1facb2de9d911879303
+digest tomato285/refined.vcf 916e86b9391be2cdf94a14e46124f333
+digest in/tomato3x/regions4.bed 6084e618ceff39a370b4246cc1117327
+digest in/tomato285/region.bed 70e6a42150f317b5569d9bb7de3f6a50
+digest in/tomato3x/reads 89940ec6f6abab7fd0481768cc318165
+digest in/tomato285/reads 6d5dd7ce7f021140e49946a9afbb1c86
 perf catalog-tomato 3.670 3.770 3.910 1267.8 1294.4 1327.5 154658674330 154678892759 154706206385
 perf catalog-grch38 14.120 14.480 14.580 3417.9 3545.9 3611.4 589064966558 589179994395 589281887500
 perf tomato16-generate-psps 3.330 3.350 3.470 213.0 247.7 293.1 69450782313 69471560121 69506923921
@@ -61,4 +86,14 @@ perf hg002-generate-psps 12.200 12.270 12.370 279.8 283.6 291.7 291768650508 291
 perf hg002-estimate-parameters 10.930 11.330 11.470 66.3 68.1 69.0 737775752784 737844435983 737868659742
 perf hg002-call-from-psps 4.260 4.370 4.410 97.2 99.4 100.2 54367426888 54376525725 54384043279
 perf hg002-call-from-alignments 10.490 10.660 10.790 272.6 298.3 304.2 211607738749 211613889115 211652997833
-perf TOTAL 107.54 110.6 111.85 0 0 0 0 0 0
+perf tomato3x-generate-psps 1.650 1.680 1.680 238.4 240.0 240.5 37794196656 37795918099 37798305807
+perf tomato3x-generate-psps-bam 1.600 1.620 1.620 71.0 71.0 71.0 34648273871 34650073785 34651229332
+perf tomato3x-estimate-parameters 6.210 6.270 6.280 34.1 34.1 34.2 631661045517 631663879735 631671078948
+perf tomato3x-call-from-psps 1.100 1.120 1.120 50.4 50.9 51.8 15020892919 15022683499 15028032767
+perf tomato3x-call-from-alignments 1.250 1.260 1.270 219.9 219.9 219.9 18915569180 18916717555 18916994169
+perf tomato3x-call-from-bam 1.130 1.140 1.140 50.6 50.7 50.7 15759527713 15759742993 15763108411
+perf tomato285-generate-psps 7.030 7.100 7.230 51.3 61.8 65.1 114454641679 114466679308 114473734245
+perf tomato285-call-from-psps 1.770 1.780 1.800 330.2 337.3 342.6 56033176973 56077352992 56117676331
+perf tomato285-call-from-alignments 2.710 2.710 2.720 494.8 500.1 500.5 76520867424 76583471637 76662363176
+perf tomato285-call-refined 3.150 3.170 3.240 309.7 312.3 316.8 205361927827 206285510432 206954369378
+perf TOTAL 135.14 138.45 139.95 0 0 0 0 0 0
