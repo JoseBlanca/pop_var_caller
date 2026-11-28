@@ -6,7 +6,7 @@
 
 use crate::types::Ploidy;
 
-use super::beta_quadrature::{BetaQuadrature, trigamma};
+use super::beta_quadrature::{BetaQuadrature, digamma, trigamma};
 use super::expectation::{
     candidate_read_probability, count_times_ln, genotype_frequencies, reference_read_probability,
 };
@@ -280,7 +280,76 @@ pub(super) fn golden_section(score: &dyn Fn(f64) -> f64, low: f64, high: f64) ->
 /// assumes both shapes move (plan step A7's review, where a density wanting its second shape above
 /// 50 stopped its first 4.1 units from the maximum and lost log-likelihood from pass to pass). A
 /// slope that is not a number moves nothing.
+///
+/// **The step is halved while it lowers the shapes' own part of the EM objective**
+/// ([`shapes_objective_gain`]). A Newton step trusts a quadratic, and from a start far from the
+/// maximum the Beta's log-density is far from one: on the ten-sample cohort of
+/// `a_cohort_drawn_without_inbreeding_does_not_invent_it`, started at shapes (1.5, 1.0), the whole
+/// step took the first shape to 0.072, where the fit converges at about 0.8, and the pass lost 16.8
+/// log-likelihood units where a plain pass must not lose any. Each halving costs three `ln Γ`
+/// evaluations and no pass over the data; a step that still lowers the objective after
+/// [`SHAPE_STEP_HALVINGS`] halvings moves nothing.
 pub(super) fn step_beta_shapes(slope: [f64; 2], positions: f64, a: f64, b: f64) -> (f64, f64) {
+    let whole = newton_step_of_shapes(slope, positions, a, b);
+    if whole == (a, b) {
+        return whole;
+    }
+    let mut fraction = 1.0;
+    for _ in 0..=SHAPE_STEP_HALVINGS {
+        let tried = (a + fraction * (whole.0 - a), b + fraction * (whole.1 - b));
+        if shapes_objective_gain(slope, positions, (a, b), tried) >= 0.0 {
+            return tried;
+        }
+        fraction *= 0.5;
+    }
+    (a, b)
+}
+
+/// **How many times the shapes' step is halved before it is given up**: at 30 the last try is a
+/// billionth of the whole step, below which no shape moves by anything the fit reports.
+const SHAPE_STEP_HALVINGS: u32 = 30;
+
+/// **What moving a Beta's shapes from `from` to `to` gains in the shapes' part of the EM
+/// objective**, with a fall no larger than the rounding of the sum read as no fall at all.
+///
+/// Were each position's allele frequency `f` seen, the shapes would be fitted to the log-density
+/// `ln Beta(f; a, b)` summed over the positions, `positions · [ln Γ(a + b) − ln Γ(a) − ln Γ(b)] +
+/// (a − 1) Σ ln f + (b − 1) Σ ln(1 − f)`. The frequency is not seen, so EM puts in its place the
+/// averages of `ln f` and `ln(1 − f)` over what the reads say each position's frequency is. **Those
+/// averages are read off the slope**, not off the rule: the slope in `a` of that objective is
+/// `positions · [ψ(a + b) − ψ(a)] + Σ ln f`, and at the current shapes it equals the
+/// log-likelihood's own slope, which the pass summed exactly
+/// ([`Statistics::density_shape_slopes`](super::Statistics)); the same average taken on the rule's
+/// nodes misses it (`information` module doc, "The Beta shapes' slopes").
+///
+/// **Why a rise in this objective is enough.** It is EM's own objective for the shapes, and every
+/// other parameter's update maximises its own part; a step that does not lower the sum of those
+/// parts does not lower the log-likelihood (Dempster, Laird & Rubin 1977), up to the rule's error.
+fn shapes_objective_gain(slope: [f64; 2], positions: f64, from: (f64, f64), to: (f64, f64)) -> f64 {
+    use crate::genetics::lgamma;
+    let (a, b) = from;
+    let sum_ln_f = slope[0] + positions * (digamma(a) - digamma(a + b));
+    let sum_ln_one_minus_f = slope[1] + positions * (digamma(b) - digamma(a + b));
+    let normaliser = |a: f64, b: f64| lgamma(a + b) - lgamma(a) - lgamma(b);
+    let gain = positions * (normaliser(to.0, to.1) - normaliser(a, b))
+        + (to.0 - a) * sum_ln_f
+        + (to.1 - b) * sum_ln_one_minus_f;
+    // The terms are each about `positions` times a few units, so their rounding is a few parts in
+    // 10¹⁶ of that; a step whose gain is below a millionth of a millionth of it is too short to
+    // tell from no step, and is let through rather than halved for ever.
+    let rounding = 1e-12
+        * (positions * (lgamma(a + b).abs() + lgamma(a).abs() + lgamma(b).abs())
+            + (a * sum_ln_f).abs()
+            + (b * sum_ln_one_minus_f).abs());
+    if gain < 0.0 && -gain <= rounding {
+        0.0
+    } else {
+        gain
+    }
+}
+
+/// The whole Newton step of [`step_beta_shapes`], projected at a bound, before any halving.
+fn newton_step_of_shapes(slope: [f64; 2], positions: f64, a: f64, b: f64) -> (f64, f64) {
     let (low, high) = BETA_SHAPE_BOUNDS;
     let within = |shape: f64| (low..=high).contains(&shape);
     if !(slope[0].is_finite() && slope[1].is_finite()) {
