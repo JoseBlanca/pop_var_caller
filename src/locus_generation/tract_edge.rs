@@ -182,7 +182,6 @@ fn move_a_left_flank_indel_onto_the_tract(
                     let last_inserted = seq.get(read_at + crossed as usize + len as usize - 1);
                     worth_moving(mismatches(old, reference), mismatches(new, reference))
                         && last_inserted.copied() != tract.base(flank_last)
-                        && !a_mismatch_extends_the_homopolymer(new, reference, tract)
                 }
                 CigarOp::Deletion(len) => {
                     // The deletion must lie wholly in the flank, and fit inside the tract once
@@ -196,7 +195,7 @@ fn move_a_left_flank_indel_onto_the_tract(
                     worth_moving(
                         mismatches(read_bases, old_reference),
                         mismatches(read_bases, new_reference),
-                    ) && !a_mismatch_extends_the_homopolymer(read_bases, new_reference, tract)
+                    )
                 }
                 _ => false,
             };
@@ -208,38 +207,6 @@ fn move_a_left_flank_indel_onto_the_tract(
     cigar[i - 1] = CigarOp::Match(before);
     cigar[i + 1] = CigarOp::Match(after);
     true
-}
-
-/// **Whether one of the mismatches the moved read keeps in the flank is the tract's own base,
-/// on a homopolymer** — `read` against `reference` over the crossed bases, as the move would
-/// align them.
-///
-/// Such a SNP joins the flank's bases to the run (`T T T T G` before `T13` read as
-/// `T T T T T`), and an indel the mapper wrote in the flank is then most likely the joined run
-/// stuttering, not a change in the tract's length. Moved, it reads as an allele of the shorter
-/// run the tract path models, whose stutter is rarer than the joined run's. Measured on HG002's
-/// tandem-repeat benchmark at 30×: at chr7:100,179,263 the truth is the `G>T` alone, and moving
-/// single-`T` insertions past it called the `T13` tract 13/14.
-///
-/// **Homopolymers only.** On a longer motif the same test, the read's base being the one the
-/// repeat predicts there, also holds for the reporter's case 1: `G907C` makes `A C` of the bases
-/// before an `(AC)9` tract, and the truth's length change is real. Sequence alone cannot tell
-/// that from chr9:114,630,279, where a SNP likewise completes an `ATCC` unit and seven reads
-/// carry two more units the truth does not have.
-fn a_mismatch_extends_the_homopolymer(
-    read: &[u8],
-    reference: &[u8],
-    tract: &TractGround<'_>,
-) -> bool {
-    if tract.period != 1 {
-        return false;
-    }
-    let Some(run_base) = tract.base(tract.first) else {
-        return false;
-    };
-    read.iter()
-        .zip(reference)
-        .any(|(&read_base, &reference_base)| read_base != reference_base && read_base == run_base)
 }
 
 /// Rule 2. An insertion anchored on the tract's last base whose leading bases repeat the tract's
@@ -381,24 +348,6 @@ mod tests {
             &mut cigar, &seq, 0, &tract
         ));
         assert_eq!(cigar, vec![M(2), D(1), M(23)]);
-    }
-
-    /// A single-`T` insertion in the `T4` run before a `T13` tract, pinned by a `G>T` on the
-    /// flank's last base, stays: the SNP joins the two runs, and the insertion is the joined
-    /// run's stutter (HG002 chr7:100,179,263).
-    #[test]
-    fn a_flank_insertion_past_a_snp_joining_a_homopolymer_stays() {
-        // 0-based: `G G` 0–1, `T T T T` 2–5, `G` 6, `T`×13 7–19, `G G G T G T` 20–25.
-        let reference = b"GGTTTTGTTTTTTTTTTTTTGGGTGT";
-        let tract = ground(reference, 7, 19, 1);
-        // The read: `G G`, five `T`s, the SNP's `T`, then the tract — written as one `T`
-        // inserted after 1 and the SNP at 6.
-        let seq = [&b"GG"[..], b"T", b"TTTT", b"T", &reference[7..26]].concat();
-        let mut cigar = vec![M(2), I(1), M(24)];
-        assert!(!place_length_changes_on_the_tract(
-            &mut cigar, &seq, 0, &tract
-        ));
-        assert_eq!(cigar, vec![M(2), I(1), M(24)]);
     }
 
     /// A flank deletion pinned by a mismatch moves into the tract when that costs no mismatch.
