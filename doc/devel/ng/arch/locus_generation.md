@@ -325,7 +325,7 @@ alongside them.
 | ng name | existing code | action |
 |---|---|---|
 | `RegionKind` / `TypedRegion` (dispatch input) | [region_typing/mod.rs](../../../../src/region_typing/mod.rs) | consume as-is; the `match` is exhaustive over its four variants (`SsrSegment`/`SsrBundle`/`Generic`/`Satellite`) |
-| iterator + counts shape | `TypedRegionIterator` [region_typing/mod.rs](../../../../src/region_typing/mod.rs), `TypedRegionCounts` [`mod.rs`](../../../../src/region_typing/mod.rs) | mirror — same lazy `Item = Result<_,_>`, same `counts()` accessor |
+| iterator + counts shape | `TypedRegionIterator` (since removed) [region_typing/mod.rs](../../../../src/region_typing/mod.rs), `TypedRegionCounts` [`mod.rs`](../../../../src/region_typing/mod.rs) | mirror — same lazy `Item = Result<_,_>`, same `counts()` accessor |
 | `GenomeRegion` / `Position` / `ContigId` | [types.rs](../../../../src/types.rs) | reuse as-is (1-based inclusive, `u64`); `region.len()` derives `num_obs_along_locus()`'s length |
 | `ObservedSequence` | `AlleleObservation` `d9e7b076:src/pileup_record.rs` + `AlleleSupportStats` `d9e7b076:src/pileup_record.rs` | **model** — the moments (`num_obs`/`q_sum`/`fwd`/`mapq_sum`/`mapq_sum_sq`) map field-for-field; ng keeps `placed_left`, drops `placed_start` (no model consumes it, and it is re-derivable), and adds `read_coverage` + `read_group` |
 | `ChainId` | `d9e7b076:src/pileup_record.rs` (`type ChainId = u64`) | reuse as-is; production's REF-chain-id drop (§8 there) is the memory lesson §6 records |

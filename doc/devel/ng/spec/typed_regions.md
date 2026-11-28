@@ -1154,9 +1154,9 @@ contig's end abutting one at the next's start (transition arithmetic).
 
 | what | existing code | how |
 |---|---|---|
-| the windowed scan (core + margin, coverage clipped, intervals by start) | `collect_windowed` ([tandem_repeat.rs](../../../../src/tandem_repeat.rs)) | **the primitive this is built on** — must be promoted and streamed (§6.1) |
+| the windowed scan (core + margin, coverage clipped, intervals by start) | `collect_windowed` (since removed) ([tandem_repeat.rs](../../../../src/tandem_repeat.rs)) | **the primitive this is built on** — must be promoted and streamed (§6.1) |
 | repeat detection | `find_tandem_repeats` ([tandem_repeat.rs](../../../../src/tandem_repeat.rs)) | called per window by the above |
-| the region tiling | `RegionScanner` ([tandem_repeat.rs](../../../../src/tandem_repeat.rs)) | **not reused** — merges before policy (§6.1) |
+| the region tiling | `RegionScanner` (since removed) ([tandem_repeat.rs](../../../../src/tandem_repeat.rs)) | **not reused** — merges before policy (§6.1) |
 | the classification policy | `build_loci` (`d9e7b076:src/ssr/catalog/postprocess.rs`) | **copied into ng** — every decision transcribed unchanged; windowed, `RepeatInterval`-taking, 1-based/`u64`, all-knobs, returns `Classified` (§5a), and **without the flank embed** (§1.2). Production's stays as it is |
 | the bundle selection | `drop_bundles`/`is_close` (`d9e7b076:src/ssr/catalog/postprocess.rs`) | **copied with it** — selection kept, disposal not; re-associated to stream (§2.4, §2.6) |
 | the pre-filter | `catalog_prefilter` ([scanner_parity.rs](../../../../src/scanner_parity.rs)) | **copied into ng**, beside ng's `classify` (§5.1); the parity test keeps its own frozen copy, and B2 moved that test out of `src/ssr/` too (§9) |

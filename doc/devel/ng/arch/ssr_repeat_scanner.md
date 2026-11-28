@@ -283,7 +283,7 @@ Verify against the code when implementing; consolidation points, not new duplica
 | `RepeatInterval` | `TrfRecord` (`d9e7b076:src/ssr/catalog/trf.rs`) | **replaces** it — same read fields, minus never-read `frac_match`/`pattern`; `trf.rs` deleted (spec §7) |
 | `find_tandem_repeats` | `trf::run_on_contig` (subprocess + BED parse) | **new**; slots into `catalog::run` where `run_on_contig` was |
 | `RegionScanner` / `Region` / `RepeatRegion` / `RegionSpan` | — | **new**; the router seam, no prior analogue |
-| `ChromRefFetcher` / `StreamingChromRefFetcher` | [`src/fasta/fetcher.rs`](../../../../src/fasta/fetcher.rs) | **reuse as-is** — the sliding-buffer windowed reader `RegionScanner` streams over |
+| `ChromRefFetcher` (since removed) / `StreamingChromRefFetcher` (since removed) | [`src/fasta/fetcher.rs`](../../../../src/fasta/fetcher.rs) | **reuse as-is** — the sliding-buffer windowed reader `RegionScanner` (since removed) streams over |
 | window halo + split-invariance | cohort per-chunk DUST (`src/var_calling/dust_filter.rs` + cohort integration) | **pattern reuse** — halo/attribution + the window-count-invariance gate |
 | `postprocess::build_loci` (+ `drop_bundles`/`is_close`) | `d9e7b076:src/ssr/catalog/postprocess.rs` | **retype** input `TrfRecord` → `RepeatInterval`; logic unchanged |
 | `CatalogHeader.detector` | `CatalogHeader.trf_mod_version` (`d9e7b076:src/ssr/catalog/io.rs`) | rename/repurpose the header field + its test constructors |

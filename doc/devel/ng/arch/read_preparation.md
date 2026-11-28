@@ -257,11 +257,11 @@ Every row read before it was written. "reuse" means call it; "port" means ng own
 | ↳ its inner wiring | `mapped_to_prepared` `d9e7b076:src/pileup/per_sample/baq_engine.rs` | **private** — unreachable from ng except through `prepare_passthrough` |
 | the normalizer trait | `AlignmentNormalizer` (`d9e7b076:src/ng/alignment/mod.rs`) | reuse — **built**; no `Scratch` on it by design. *Removed since; see the note at the top* |
 | the default normalizer | `DefaultAlignmentNormalizer` = `StructuredLeftAligner` (`d9e7b076:src/ng/alignment/mod.rs`, `d9e7b076:src/ng/alignment/left_align_structured.rs`) | *removed since; see the note at the top.* reuse — **built**; a unit struct wrapping production's `left_align_indels` |
-| the normalizer's input type | `Alignment` [alignment/mod.rs](../../../../src/alignment/mod.rs) | reuse — `{ reference_offset, cigar }`; §3's round-trip |
+| the normalizer's input type | `Alignment` [alignment/leftmost_property.rs](../../../../src/alignment/leftmost_property.rs) | reuse — `{ reference_offset, cigar }`; §3's round-trip |
 | the reference | `RefSeq::fetch_into` [ref_seq.rs](../../../../src/ref_seq.rs) | reuse — the **canonical** view, not `RawRefSeq` (§4) |
 | reference impls | `ResidentRefSeq` [ref_seq.rs](../../../../src/ref_seq.rs), `WindowedRefSeq` [ref_seq.rs](../../../../src/ref_seq.rs) | reuse — **one instance per worker**, never shared: `WindowedRefSeq` carries a sliding reader in a `RefCell` and is `Send`, not `Sync` (§4) |
 | eviction | `EvictableRefSeq::evict_before` [ref_seq.rs](../../../../src/ref_seq.rs) | not used in v1; `&mut self`, so driver-level (§4) |
-| `ReadPrepError::Reference` | `RefSeqError` [ref_seq.rs](../../../../src/ref_seq.rs) | wrap — `#[non_exhaustive] thiserror`, same shape as `ReadFilterError::Reference` [read/filtering.rs](../../../../src/read/filtering.rs) |
+| `ReadPrepError::Reference` | `RefSeqError` [ref_seq.rs](../../../../src/ref_seq.rs) | wrap — `#[non_exhaustive] thiserror`, same shape as `ReadFilterError::Reference` [read/input/cursor.rs](../../../../src/read/input/cursor.rs) |
 | reference span of a CIGAR | `cigar_ref_span` [bam/alignment_input.rs](../../../../src/bam/alignment_input.rs) | call directly (`pub(crate)`, same crate) |
 | `cigar_has_indel` | `is_indel` `d9e7b076:src/pileup/walker/indel_norm.rs` | **new** — production's is private; a two-line ng predicate |
 | the per-read fold (model) | `process_read` `d9e7b076:src/pileup/per_sample/read_processor.rs` | model only — ng takes its `F3` stage; `G2`/`F1` are step-1 filters, BAQ is deferred |

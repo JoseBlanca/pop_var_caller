@@ -112,7 +112,7 @@ to — the consts still ship the catalog values until the CLI slice applies them
 | `--min-period` / `--max-period` | 1 / 6 | `DEFAULT_MIN_PERIOD`, `DEFAULT_MAX_PERIOD` ([`segment_criteria.rs`](../../../../src/region_typing/segment_criteria.rs)); the STR-detection period range — one flag, §2.2 |
 | `--max-str-len` | 100 | `DEFAULT_MAX_STR_LEN` ([`mod.rs`](../../../../src/region_typing/mod.rs)); §2.3 |
 | `--max-str-bundle-len` | 100 | `DEFAULT_MAX_STR_BUNDLE_LEN` (`src/region_typing/mod.rs`); an STR bundle whose hull is longer is a satellite, 0 makes every bundle one ([`str_bundle_loci.md`](str_bundle_loci.md) §5.2; added 2026-10-11) |
-| `--window-bp` | 100 000 | `DEFAULT_WINDOW_BP` ([`mod.rs`](../../../../src/region_typing/mod.rs)) |
+| `--window-bp` | 100 000 | `DEFAULT_WINDOW_BP` (since removed) ([`mod.rs`](../../../../src/region_typing/mod.rs)) |
 | `--flank-bp` | 30 | `DEFAULT_BUNDLE_THRESHOLD` ([`segment_criteria.rs`](../../../../src/region_typing/segment_criteria.rs)); §2.3 |
 | `--min-purity` | 0.8 | `DEFAULT_MIN_PURITY` ([`segment_criteria.rs`](../../../../src/region_typing/segment_criteria.rs)) |
 | `--min-score` | 0 | `DEFAULT_MIN_SCORE` ([`segment_criteria.rs`](../../../../src/region_typing/segment_criteria.rs)) |

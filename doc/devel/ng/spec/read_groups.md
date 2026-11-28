@@ -392,12 +392,12 @@ ng-owned read type (§8) makes an ng error type possible, carrying path, read na
 
 | what | today | after |
 |---|---|---|
-| several `@RG` in one file naming several samples | error at open, `SampleNames::Several` ([`open_bam.rs`](../../../../src/read/input/open_bam.rs)) | not an error; several read groups per file is normal |
-| the sample-name agreement check | twice — within a file (`sample_names`) and across files ([`agreed_sample_name`, `mod.rs`](../../../../src/read/input/mod.rs)) | once, at `SampleReads::open`, over the read groups that open was handed |
-| `AlignmentFile::sample_name() -> &str` ([`open_bam.rs`](../../../../src/read/input/open_bam.rs)) | one string per file | gone; the sample is a property of the read-group table |
+| several `@RG` in one file naming several samples | error at open, `SampleNames::Several` (since removed) ([`open_bam.rs`](../../../../src/read/input/open_bam.rs)) | not an error; several read groups per file is normal |
+| the sample-name agreement check | twice — within a file (`sample_names` (since removed)) and across files ([`check_one_sample`, `mod.rs`](../../../../src/read/input/mod.rs)) | once, at `SampleReads::open`, over the read groups that open was handed |
+| `AlignmentFile::sample_name() -> &str` (since removed) ([`open_bam.rs`](../../../../src/read/input/open_bam.rs)) | one string per file | gone; the sample is a property of the read-group table |
 | `SampleReads::open(&[PathBuf], …)` ([`mod.rs`](../../../../src/read/input/mod.rs)) | takes paths, derives the sample by agreement | takes the sample's read groups, which know their paths |
 | per-file `ReadFilterCounts` ([`mod.rs`](../../../../src/read/input/mod.rs)) | keyed on the file, "never summed" | keyed on the **read group** |
-| the read type | production's `MappedRead` ([`alignment_input.rs`](../../../../src/bam/alignment_input.rs)), reused | ng-owned, with `read_group: ReadGroupId` |
+| the read type | production's `MappedRead` (since removed) ([`alignment_input.rs`](../../../../src/bam/alignment_input.rs)), reused | ng-owned, with `read_group: ReadGroupId` |
 
 Three of these deserve their reason.
 

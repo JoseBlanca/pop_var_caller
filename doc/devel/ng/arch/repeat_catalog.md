@@ -353,7 +353,7 @@ Every row was read at the cited line.
 
 | this doc | existing code | how they meet |
 |---|---|---|
-| detection | `find_tandem_repeats` ([`tandem_repeat.rs`](../../../../src/tandem_repeat.rs)) | called as-is, once per whole contig; `scan_windowed` is the fallback of spec §2.3, not used |
+| detection | `find_tandem_repeats` ([`tandem_repeat.rs`](../../../../src/tandem_repeat.rs)) | called as-is, once per whole contig; `scan_windowed` (since removed) is the fallback of spec §2.3, not used |
 | the detector's row | `RepeatInterval` ([`tandem_repeat.rs`](../../../../src/tandem_repeat.rs)) | 0-based half-open; converted to `FoundRepeat`'s 1-based inclusive spans at the builder's edge |
 | scoring weights | `ScanParams` ([`tandem_repeat.rs`](../../../../src/tandem_repeat.rs)) | stored in the header verbatim; `min_copies` there stays the scanner's permissive floor (the table's minimum, 3) |
 | period range | `PeriodRange` ([`tandem_repeat.rs`](../../../../src/tandem_repeat.rs)) | reused; the catalog builds at 1..=6 |

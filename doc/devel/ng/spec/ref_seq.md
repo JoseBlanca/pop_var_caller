@@ -289,10 +289,10 @@ concrete type (`WindowedRefSeq` for eviction).
 
 | ng piece | production code | reuse |
 |---|---|---|
-| resident `RefSeq` impl | `RepositoryRefFetcher` ([fasta/fetcher.rs](../../../../src/fasta/fetcher.rs)) + `build_fasta_repository` ([bam/alignment_input.rs](../../../../src/bam/alignment_input.rs)) | wrap / lift — it already does chrom_id → name → `Repository::get` → slice → canonicalise |
+| resident `RefSeq` impl | `RepositoryRefFetcher` (since removed) ([fasta/fetcher.rs](../../../../src/fasta/fetcher.rs)) + `build_fasta_repository` (since removed) ([bam/alignment_input.rs](../../../../src/bam/alignment_input.rs)) | wrap / lift — it already does chrom_id → name → `Repository::get` → slice → canonicalise |
 | raw resident access | `RawContigRefCache` (`d9e7b076:src/pileup/per_sample/read_processor.rs`) | the `fetch_raw` model |
-| streaming `RefSeq` impl | `StreamingChromRefFetcher` ([fasta/fetcher.rs](../../../../src/fasta/fetcher.rs)) | the sliding-buffer / both-direction-extend logic |
-| caller-driven eviction | `ManualEvictChromRefFetcher::evict_before` ([fasta/fetcher.rs](../../../../src/fasta/fetcher.rs)) | the windowed impl's `evict_before` (drain `[.., pos)`, keep capacity) — Decision 6 |
+| streaming `RefSeq` impl | `StreamingChromRefFetcher` (since removed) ([fasta/fetcher.rs](../../../../src/fasta/fetcher.rs)) | the sliding-buffer / both-direction-extend logic |
+| caller-driven eviction | `ManualEvictChromRefFetcher::evict_before` (since removed) ([fasta/fetcher.rs](../../../../src/fasta/fetcher.rs)) | the windowed impl's `evict_before` (drain `[.., pos)`, keep capacity) — Decision 6 |
 | coordinate / contig contract | `ContigList`, `ContigEntry` ([fasta/mod.rs](../../../../src/fasta/mod.rs)); the `(chrom_id, 1-based, length)` signature | reuse as-is |
 | byte folding | `canonicalise` ([fasta/fetcher.rs](../../../../src/fasta/fetcher.rs)) | reuse as-is |
 | the caching discipline | the `--regions` fix (build once, `clear()` on contig transition) | adopt the *rule*, not the plumbing |

@@ -240,8 +240,8 @@ new types to invent alongside the old. Verify against the code when implementing
 
 | ng name | existing code | action |
 |---|---|---|
-| `ReadFilterConfig` | filtering subset of `AlignmentMergedReaderConfig` ([bam/alignment_input.rs](../../../../src/bam/alignment_input.rs)) | new; mirrors the subset |
-| `ReadFilterCounts` | `FilterCounts` ([bam/alignment_input.rs](../../../../src/bam/alignment_input.rs)) | port / rename |
+| `ReadFilterConfig` | filtering subset of `AlignmentMergedReaderConfig` (since removed) ([bam/alignment_input.rs](../../../../src/bam/alignment_input.rs)) | new; mirrors the subset |
+| `ReadFilterCounts` | `FilterCounts` (since removed) ([bam/alignment_input.rs](../../../../src/bam/alignment_input.rs)) | port / rename |
 | `RawAlignedRead`, `RecordSource` (traits) | the reader's record-yield + `classify_pre_decode`'s `RecordBuf` input | **new**; ng-owned adapters over the noodles reader/record |
 | `ReadFilter` (driver) | the reader's filter-application plumbing | **new** driver; reuses the pure predicates below |
 | filter #8 test | `read_exceeds_mismatch_fraction(...)` | call directly — gated on `RawRefSeq` (raw bytes, matching `RawContigRefCache`) |
@@ -249,7 +249,7 @@ new types to invent alongside the old. Verify against the code when implementing
 | flag constants | `FLAG_DUPLICATE`, `FLAG_SECONDARY`, `FLAG_SUPPLEMENTARY`, `FLAG_UNMAPPED`, `FLAG_QC_FAIL` | import as-is |
 | default thresholds | `DEFAULT_MIN_MAPQ` (20), `DEFAULT_MIN_READ_LENGTH` (30), `DEFAULT_MAX_READ_MISMATCH_FRACTION` (0.10), `DEFAULT_MISMATCH_BQ_FLOOR` (10) | import as-is |
 | `MapQual` / `BaseQual` / `Bp` / `MismatchFraction` | scalars scattered as raw `u8`/`u32`/`f32` | seed `types.rs` (match `ng_step_interfaces.md` §1) |
-| `MappedRead` | `MappedRead` ([bam/alignment_input.rs](../../../../src/bam/alignment_input.rs)) | reuse as-is (also §6 there) — the step-2 input |
+| `MappedRead` | `MappedRead` (since removed) ([bam/alignment_input.rs](../../../../src/bam/alignment_input.rs)) | reuse as-is (also §6 there) — the step-2 input |
 | `RawRefSeq` | see [`../spec/ref_seq.md`](../spec/ref_seq.md) / `ng_step_interfaces.md` §6 | reuse (#8's `fetch_raw` capability) |
 
 ## 6. Open items

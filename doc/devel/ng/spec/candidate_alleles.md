@@ -761,9 +761,9 @@ order it would inherit is the order samples were walked in.
 
 | what | existing code | how ng reuses it |
 |---|---|---|
-| the two-part support rule and its constants | [`MinAltReads`, `cohort_merge/mod.rs:424`](../../../../src/run/cohort_merge/mod.rs) | **the type itself, unchanged**, with a different numerator. The share moves from 2% to 10% for this rule only; the merge keeps its own (§3.3) |
+| the two-part support rule and its constants | [`MinAltReads`, `cohort_observation.rs:646`](../../../../src/cohort_observation.rs) | **the type itself, unchanged**, with a different numerator. The share moves from 2% to 10% for this rule only; the merge keeps its own (§3.3) |
 | the allele table and its reference invariant | [`CandidateAlleles`, `calling/candidate_alleles.rs`](../../../../src/calling/candidate_alleles.rs) | built and merged; selection fills it through `admit` |
-| the evidence | [`CohortObservation`, `cohort_merge/build.rs:922`](../../../../src/run/cohort_merge/build.rs) | read, not changed |
+| the evidence | [`CohortObservation`, `cohort_observation.rs:31`](../../../../src/cohort_observation.rs) | read, not changed |
 | the cap's value | `DEFAULT_MAX_ALLELES_PER_RECORD`, `d9e7b076:src/var_calling/per_group_merger.rs:57` | the number is inherited and declared inherited; the ranking is **not** ported (§4.1) |
 | pooling the dropped alleles' error mass | `pool_dropped_other_scalars`, `d9e7b076:src/var_calling/per_group_merger.rs:1555` | the shape is the same; ng adds the read count (§5) and does not repeat the contamination omission |
 
