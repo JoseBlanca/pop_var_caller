@@ -6639,13 +6639,6 @@ mod tests {
         records
     }
 
-    /// The record a decode returns for `record`: the record itself, now that the body encodes
-    /// the chain ids. It was a projection that emptied them while the encoder dropped them, and
-    /// is the identity now; it can be deleted.
-    fn as_a_decode_can_return_it(record: &SampleLocusObservations) -> SampleLocusObservations {
-        record.clone()
-    }
-
     /// One record as a walk met it: what its head said, how far it advanced, and the record
     /// itself where the walk was asked to build one.
     #[derive(Debug, Clone, PartialEq)]
@@ -6730,11 +6723,7 @@ mod tests {
                 "{what}: record {index} landed where it was written"
             );
             if let Some(built) = &met.built {
-                assert_eq!(
-                    built,
-                    &as_a_decode_can_return_it(&records[index]),
-                    "{what}: record {index}"
-                );
+                assert_eq!(built, &records[index], "{what}: record {index}");
             }
         }
     }
@@ -7017,11 +7006,7 @@ mod tests {
             .unwrap_or_else(|refused| {
                 panic!("record {index}'s body decodes with no record before it: {refused}")
             });
-            assert_eq!(
-                alone.record,
-                as_a_decode_can_return_it(&records[index]),
-                "record {index}"
-            );
+            assert_eq!(alone.record, records[index], "record {index}");
             assert_eq!(alone.bytes_read, body.len(), "record {index}");
         }
     }
