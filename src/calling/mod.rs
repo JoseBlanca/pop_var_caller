@@ -9,8 +9,8 @@
 //! folder the types all four steps share sit one level above them, in the files
 //! listed below, and each step imports them from there
 //! (`doc/devel/ng/arch/module_layout.md`, principle 1b). The rule still holds — no code
-//! in [`genotype_prior`] or [`likelihood`] imports from [`inference`] — though nothing
-//! but review keeps it so.
+//! in [`genotype_prior`] or [`likelihood`] imports from [`inference`] — and
+//! `tests/module_architecture.rs` fails if any does.
 //!
 //! **The shared types are not free of the sub-modules, and imports run both ways
 //! between the two levels.** Only [`CandidateAlleles`] and [`ExpectedAlleleCopies`]
