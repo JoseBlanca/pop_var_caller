@@ -356,9 +356,11 @@ test = true
 name = "ng_joint_sample_count_sweep"
 required-features = ["bench-fixtures"]
 
+# Built only with the dhat allocator: without it the example has nothing to measure, and a build
+# without it compiled its imports and drawing helpers with no caller, as nine warnings.
 [[example]]
 name = "dhat_ng_joint_fit"
-required-features = ["bench-fixtures"]
+required-features = ["bench-fixtures", "dhat-heap"]
 
 [[example]]
 name = "ng_joint_duplicated_in_fit"
