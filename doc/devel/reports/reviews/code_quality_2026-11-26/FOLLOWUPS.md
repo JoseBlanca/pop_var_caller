@@ -26,3 +26,4 @@
 - After B2 the ten-sample cohort in JUMP_SLACK's comment takes 37 passes with or without the slack, same end point: JUMP_SLACK can go (owner to confirm). The fit's basic alternation, from the deliberately wrong start, loses 16.7 log-likelihood units on its first pass (before and after B2), contradicting squarem_jump's assumption that a basic pass never lowers it (found by cq-b-fit).
 - B2 raised tomato16's SNP/indel fit passes from 121 to 137 over three starts (+13%); time estimate-parameters.
 - cli/cross_platform_digests.rs fixtures were re-recorded on macOS only after B2; check them on Linux.
+- edge_deletion_gathering.rs: inserted bases of a generic allele merged into an STR record count toward its flank bases; only read length bounds them, so a >~55 kb insertion (long reads) at an STR edge deletion could trip an expect. Decide: cap generic insertion length, or fall back to leaving the records unmerged (found by cq-locus-cap).
