@@ -476,7 +476,7 @@ fn a_refusal_at_the_widest_span_does_not_advise_raising_it() {
         &a_defaults_runs_parameters(&read_groups),
         &ground,
         BoundsTheRunCalledUnder {
-            max_cohort_locus_span: crate::cli::parsers::WIDEST_LOCUS_SPAN_BP,
+            max_cohort_locus_span: crate::run::cohort_merge::WIDEST_LOCUS_SPAN_BP,
             ..shipped_bounds()
         },
     )

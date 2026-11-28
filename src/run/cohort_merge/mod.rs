@@ -556,6 +556,22 @@ impl Default for MaxCohortLocusSpan {
 /// re-walk (spec §3.1). Details: `doc/devel/ng/research/giab_unexplained_fn_2026-10-03.md`.
 pub const DEFAULT_MAX_COHORT_LOCUS_SPAN: u32 = 100;
 
+/// **The widest `--max-locus-span` accepted: 5,000 bases**, the longest record the per-sample
+/// walk builds ([`DEFAULT_MAX_RECORD_SPAN`]). A cohort locus is assembled from those records,
+/// so a wider bound calls no longer deletion; it only lets overlapping records chain into one
+/// very wide locus. A deletion longer than this is a structural variant, which this caller does
+/// not call (owner, 2026-11-28). It lives here, beside the bound's default, because both `run`
+/// and the command line read it and `cli` sits above `run`.
+///
+/// [`DEFAULT_MAX_RECORD_SPAN`]: crate::locus_generation::pileup::DEFAULT_MAX_RECORD_SPAN
+pub const WIDEST_LOCUS_SPAN_BP: u32 = 5_000;
+
+const _: () = assert!(
+    WIDEST_LOCUS_SPAN_BP == crate::locus_generation::pileup::DEFAULT_MAX_RECORD_SPAN,
+    "--max-locus-span is refused above the longest record the walk builds; if that cap moves, \
+     the refusal and its message move with it",
+);
+
 /// How many reference bases one builder's region covers (spec §6.1).
 ///
 /// **A command-line parameter**, default [`DEFAULT_COHORT_LOCUS_BUILDER_REGIONS_LEN`].

@@ -11,7 +11,7 @@
 //! test may borrow a fixture from anywhere. What is left it scans for two things: every `use`
 //! declaration, its braces expanded, and every path written in the code that starts at `crate`,
 //! `super`, `self`, a child module or a module a glob import brought in, such as
-//! `crate::cli::parsers::WIDEST_LOCUS_SPAN_BP` written inline. A path is resolved to the module
+//! `crate::run::cohort_merge::WIDEST_LOCUS_SPAN_BP` written inline. A path is resolved to the module
 //! that holds the item, and when that module only re-exports the name (`pub use`), to the module it
 //! came from as well, so an import cannot slip past a rule by going through a re-export.
 //!
@@ -29,19 +29,11 @@ use std::sync::OnceLock;
 /// Sets of top-level modules allowed to form a cycle, each with the reason. A set must be exactly a
 /// strongly connected group of the graph: a third module joining it fails the test, and so does an
 /// entry whose cycle has gone, so that the list never outlives what it excuses.
-const ALLOWED_CYCLES: &[(&[&str], &str)] = &[
-    (
-        &["neighbour_evidence", "vcf"],
-        "kept on purpose in phase 1 of the code-quality program (2026-11): refinement re-calls \
+const ALLOWED_CYCLES: &[(&[&str], &str)] = &[(
+    &["neighbour_evidence", "vcf"],
+    "kept on purpose in phase 1 of the code-quality program (2026-11): refinement re-calls \
          from the VCF records it is handed and writes its phase into them",
-    ),
-    (
-        &["cli", "run"],
-        "KNOWN VIOLATION, not a design choice (found 2026-11-28): src/run/edge_deletion_gathering.rs \
-         and src/run/report.rs read crate::cli::parsers::WIDEST_LOCUS_SPAN_BP; remove this entry \
-         once that constant lives below cli",
-    ),
-];
+)];
 
 /// A module (and everything inside it) that must not import another (or anything inside it).
 struct ForbiddenImport {

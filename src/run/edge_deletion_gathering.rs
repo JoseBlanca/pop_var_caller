@@ -56,7 +56,7 @@ const HOLD_REACH: u64 = 256;
 /// [`DEFAULT_BUNDLE_THRESHOLD`]: crate::region_typing::segment_criteria::DEFAULT_BUNDLE_THRESHOLD
 const _: () = assert!(
     2 * (crate::region_typing::segment_criteria::DEFAULT_BUNDLE_THRESHOLD
-        + crate::cli::parsers::WIDEST_LOCUS_SPAN_BP as u64)
+        + crate::run::cohort_merge::WIDEST_LOCUS_SPAN_BP as u64)
         <= u16::MAX as u64,
     "a merged record's flank widths must fit u16 at the widest --max-locus-span",
 );

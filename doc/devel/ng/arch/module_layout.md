@@ -168,9 +168,10 @@ in its `ALLOWED_CYCLES`, each with its reason, and fails when one grows or disap
 
 - `vcf` ↔ `neighbour_evidence`, kept on purpose: refinement re-calls from the VCF records it is
   handed and writes its phase back into them.
-- `cli` ↔ `run`, **a violation to fix, not a choice**: `run/edge_deletion_gathering.rs` and
-  `run/report.rs` read `cli::parsers::WIDEST_LOCUS_SPAN_BP`. Found on 2026-11-28, when the test was
-  written; the constant belongs below `cli`, and the entry goes once it moves.
+
+The test found one more on the day it was written, 2026-11-28: `run` read the widest
+`--max-locus-span` from `cli::parsers`. That constant now lives in `run::cohort_merge`, beside the
+option's default, and `cli` re-exports it.
 
 **Three modules never import a fourth** (`FORBIDDEN_IMPORTS`):
 

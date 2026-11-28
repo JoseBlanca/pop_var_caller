@@ -427,7 +427,7 @@ impl<'a> RunReport<'a> {
         // wide as the longest record the walk builds, and a longer deletion is a structural
         // variant, which pvc does not call.
         let what_to_do_about_wide_loci =
-            if self.max_cohort_locus_span < crate::cli::parsers::WIDEST_LOCUS_SPAN_BP {
+            if self.max_cohort_locus_span < crate::run::cohort_merge::WIDEST_LOCUS_SPAN_BP {
                 format!(
                     "the bound is --max-locus-span {}; raise it and call again if the \
                      lengths above cluster just past it",

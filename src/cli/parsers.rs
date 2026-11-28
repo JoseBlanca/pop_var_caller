@@ -1,7 +1,6 @@
 //! Value parsers several `pvc` subcommands share. The shape was first copied from the
 //! deleted production binary's `cli::parsers` (spec §2.1).
 
-use crate::locus_generation::pileup::DEFAULT_MAX_RECORD_SPAN;
 use crate::region_typing::segment_criteria::{MAX_MOTIF_LEN, MinCopies};
 
 /// The floor [`MinCopies`] applies to periods wider than the table, which
@@ -108,18 +107,7 @@ pub fn parse_max_str_len(s: &str) -> Result<u64, String> {
     parse_locus_length_bp(s)
 }
 
-/// **The widest `--max-locus-span` accepted: 5,000 bases**, the longest record the per-sample
-/// walk builds ([`DEFAULT_MAX_RECORD_SPAN`]). A cohort locus is assembled from those records,
-/// so a wider bound calls no longer deletion; it only lets overlapping records chain into one
-/// very wide locus. A deletion longer than this is a structural variant, which this caller does
-/// not call (owner, 2026-11-28).
-pub const WIDEST_LOCUS_SPAN_BP: u32 = 5_000;
-
-const _: () = assert!(
-    WIDEST_LOCUS_SPAN_BP == DEFAULT_MAX_RECORD_SPAN,
-    "--max-locus-span is refused above the longest record the walk builds; if that cap moves, \
-     the refusal and its message move with it",
-);
+pub use crate::run::cohort_merge::WIDEST_LOCUS_SPAN_BP;
 
 /// Parse `--max-locus-span`: a whole number no larger than [`WIDEST_LOCUS_SPAN_BP`]. Zero is
 /// refused later, with its own message, where the run's settings are checked.
