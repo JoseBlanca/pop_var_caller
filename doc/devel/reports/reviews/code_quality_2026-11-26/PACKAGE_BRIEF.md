@@ -16,7 +16,7 @@ git -C /Users/jose/devel/pop_var_caller-code-quality worktree add -b cq-<pkg> /U
 
 (`<pkg>` lowercase, e.g. `cq-f1`.) Use absolute paths in every command — the shell's working
 directory resets between calls. Scratch goes in your worktree's `tmp/`, never `/tmp` or a
-harness scratchpad. Python via `uv run`, never `python3`. Do not push. Do not touch other
+harness scratchpad. Python via `uv run`, never `python3`. Never a bare `git stash`: the stash is shared with every worktree and session, so set work aside with a temporary WIP commit. Do not push. Do not touch other
 worktrees. Do not merge into `code-quality` — the manager does that.
 
 ## The owner's rules
