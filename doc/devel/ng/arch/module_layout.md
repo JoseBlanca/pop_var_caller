@@ -133,7 +133,7 @@ the prior and the likelihood must never import from `inference/`, and the shared
 cross as flat slices partly to enforce it — a constraint the tree imposed rather than the design.
 Under one `calling/` folder the shared vocabulary sits one level above the steps, in files beside
 `calling/mod.rs`, and the rule that mattered — the prior and the likelihood never import from
-`inference/` — still holds, though only review keeps it so. The shared types are not free of the
+`inference/` — still holds, and a test keeps it so ("What the tests enforce", below). The shared types are not free of the
 steps: several carry a type a step defines, and `CallingScratch` holds a buffer from every step by
 design, because a worker owns one scratch and lends each step its part. **When keeping steps apart
 forces a no-import rule between them, they are one folder.**
@@ -152,6 +152,49 @@ gains consumers in more than one step: `Motif` started in `region_typing::segmen
 moved once `locus_generation` and `alignment` needed it. The file is not split by group, because
 every group would then import the shared error type from a sixth file; revisit that when one group
 passes about 600 lines of code.
+
+## What the tests enforce
+
+`tests/module_architecture.rs` reads `src/` on every `cargo test` (about a second) and fails if
+the code that ships breaks one of the rules below. It finds each module's imports from its `use`
+declarations and from paths written in the code, such as `crate::cli::parsers::X` in an
+expression, follows a re-exported name to the module that defines it, and leaves out comments and
+`#[cfg(test)]` code, because a test may borrow a fixture from anywhere. A failure names each
+offending import with its file and line.
+
+**No two top-level modules import each other, directly or through others**, so that each can be
+read, tested and changed with only the modules below it in mind. The test allows the cycles listed
+in its `ALLOWED_CYCLES`, each with its reason, and fails when one grows or disappears:
+
+- `vcf` ↔ `neighbour_evidence`, kept on purpose: refinement re-calls from the VCF records it is
+  handed and writes its phase back into them.
+- `cli` ↔ `run`, **a violation to fix, not a choice**: `run/edge_deletion_gathering.rs` and
+  `run/report.rs` read `cli::parsers::WIDEST_LOCUS_SPAN_BP`. Found on 2026-11-28, when the test was
+  written; the constant belongs below `cli`, and the entry goes once it moves.
+
+**Three modules never import a fourth** (`FORBIDDEN_IMPORTS`):
+
+- `calling/genotype_prior/` imports nothing from `calling/inference/`, and neither does
+  `calling/likelihood/`: the inference step consumes the prior and the likelihood, and if either
+  depended on it, the loop could not be replaced, nor the prior or the likelihood swapped, one at a
+  time (principle 1).
+- `calling/` imports nothing from `run/`: calling answers the question for one locus, and `run/` is
+  the walk, merge and files that feed it; calling tied to that wiring could not be used without a
+  run, as its own tests and the neighbour-evidence pass use it. Since `run/` imports `calling/`, such
+  an import would also close a cycle; the rule says what is wrong more directly than the cycle does.
+
+**Three modules import only from a short list** (`ONLY_IMPORTS`):
+
+- `alignment/` imports only `bam`, `float` and `types`: it is not a step and knows none of the steps
+  that call it (`../spec/alignment.md` §1), so an import from one would tie a shared algorithm to
+  one caller's types.
+- `reference_info.rs` imports only `fasta`: it is the leaf that builds the contig table from the
+  reference itself (`../spec/reference_info.md` §3.6), and everything that records a reference
+  depends on it.
+- `types.rs` imports nothing from the crate: it is the shared vocabulary (principle 3), and a type
+  there that needed a step's module would make every step that uses it depend on that one.
+
+To add a rule, add an entry to the test's lists and a line here saying why.
 
 ## The locus stream
 
