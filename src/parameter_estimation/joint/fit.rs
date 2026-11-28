@@ -2758,8 +2758,8 @@ impl Alternation<'_, '_> {
     }
 
     /// **The rest of a SQUAREM cycle** from `start`, whose plain step reached `first`: the second
-    /// plain step, the jump — shortened towards the plain step while it loses more than
-    /// [`JUMP_SLACK`] against `start_log_likelihood` — and the step that steadies it. Returns where
+    /// plain step, the jump — shortened towards the plain step while it lands below
+    /// `start_log_likelihood` — and the step that steadies it. Returns where
     /// the cycle landed and the log-likelihood there. `reach`, how far the jump may go, is carried
     /// from cycle to cycle ([`maximise`]).
     fn squarem_jump(
@@ -2779,7 +2779,7 @@ impl Alternation<'_, '_> {
             };
             if let Some(jumped) = jumped {
                 let (steadied, at_jump) = self.step(&jumped, false);
-                if at_jump.log_likelihood >= start_log_likelihood - JUMP_SLACK || alpha <= 1.0 {
+                if at_jump.log_likelihood >= start_log_likelihood || alpha <= 1.0 {
                     if alpha >= *reach {
                         *reach *= 4.0;
                     }
@@ -2789,10 +2789,21 @@ impl Alternation<'_, '_> {
             }
             // Shortened towards the plain step, and taken as the plain step once close to it
             // or once the passes are spent — `θ₂` is not checked, on the alternation's guarantee
-            // that a plain step does not lower the log-likelihood. That guarantee holds only to
-            // within the drift `JUMP_SLACK` describes, and it held not at all while the
+            // that a plain step does not lower the log-likelihood. It held not at all while the
             // maximisation swapped a library's two error rates (deleted 2026-10-17): every other
             // cycle then landed on a point tens of units lower.
+            //
+            // **A jump is kept only if it does not lower the log-likelihood.** Until 2026-11-28 it
+            // was kept if it lost less than one unit (`JUMP_SLACK`, SQUAREM's own default), because
+            // the plain alternation drifted down by 0.025 units after its peak on a drawn cohort of
+            // ten samples, and a jump judged against the peak then always failed: 600 passes to
+            // converge where the plain alternation took 228. The drift is gone since the homozygote
+            // excess is maximised at the frequencies its counts were gathered at, not at those of
+            // a rule the same step had moved (code-quality B2, 2026-11-28): over 1,500 plain
+            // passes on that cohort no fall after the first pass exceeds 0.001 units. On that cohort
+            // (`a_cohort_drawn_without_inbreeding_does_not_invent_it`'s draw and start) the fit took
+            // 35 passes with the slack and 43 without before the fix, and 37 either way after it,
+            // to the same parameters.
             alpha = (1.0 + alpha) / 2.0;
             if alpha < 1.01 || self.passes >= self.config.max_passes {
                 alpha = 1.0;
@@ -3649,21 +3660,9 @@ impl Parameters {
     }
 }
 
-/// How much log-likelihood a SQUAREM jump may lose and still be kept — SQUAREM's own default
-/// (`objfn.inc` in Varadhan's implementation), and needed for a reason measured here.
-///
-/// **The plain alternation is not exactly monotone.** On a drawn cohort of ten samples it climbs to
-/// its highest log-likelihood and then, one plain step after another, loses 0.025 units while
-/// settling on a point just below it: one of the maximisations is close to, but not exactly, the
-/// maximum of what it is handed. A jump judged against the highest value is then judged against one
-/// the alternation itself cannot hold, every jump fails, and each cycle spends twelve passes where
-/// it needed three — 600 passes to converge where the plain alternation took 228. A unit is
-/// far below what separates two parameter values statistically, about two.
-const JUMP_SLACK: f64 = 1.0;
-
 /// **How many fractions of its Newton step a judging pass tries** before it gives up and runs the
 /// SQUAREM cycle from the judged point, each shorter than the last (`parameter_prepass_joint_fit.md`
-/// §3.3.1). The prototype's value, not tuned. **No slack**, unlike [`JUMP_SLACK`]: a try is kept
+/// §3.3.1). The prototype's value, not tuned. **No slack**, as for the SQUAREM jump: a try is kept
 /// only if it rises, since a step that lost a unit could be retried from the same point forever.
 /// The shortening is not optional: the information from per-position slopes describes the curved ridge
 /// between the invariant share and the density's first shape as straight, so the whole step
