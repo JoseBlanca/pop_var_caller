@@ -496,9 +496,9 @@ impl SampleObservationGatherer {
             reached: WalkProgress::NothingYet,
             census,
             loci: SampleLocusObservationsIterator::new(
-                RunSegments::of(segmentation),
+                RunSegments::of(Arc::clone(&segmentation)),
                 reads,
-                generators,
+                generators.calling_over(segmentation.analysed_regions()),
             ),
         })
     }

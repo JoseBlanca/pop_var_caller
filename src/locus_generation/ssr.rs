@@ -29,6 +29,7 @@ use crate::alignment::ssr_unit_robust::SsrUnitRobustAligner;
 use crate::alignment::{
     BestPathAligner, PerQualityEmission, RepeatContext, RepeatSpan, StutterModel,
 };
+use crate::bam::alignment_input::CigarOp;
 use crate::read::filtering::ReadFilterCounts;
 use crate::read::input::SampleReads;
 #[cfg(test)]
@@ -442,6 +443,9 @@ pub struct SsrGenerator<R: RawRefSeq + EvictableRefSeq + Send + 'static, A: Repe
     slide_buffer: Vec<u8>,
     /// Reused scratch for the quality gate.
     qual_buffer: Vec<u8>,
+    /// Reused scratch for the reference under a read that is left-aligned before its length
+    /// change is placed on the tract ([`place_reads_length_changes`](Self::place_reads_length_changes)).
+    read_reference: Vec<u8>,
     config: SsrGeneratorConfig,
     counts: SsrGeneratorCounts,
     /// The region of the segment begun, from [`begin_segment`](LocusGenerator::begin_segment) —
@@ -513,6 +517,7 @@ where
             margin_buffer: Vec::new(),
             slide_buffer: Vec::new(),
             qual_buffer: Vec::new(),
+            read_reference: Vec::new(),
             config,
             counts: SsrGeneratorCounts::default(),
             current_region: None,
@@ -814,6 +819,74 @@ where
         ))
     }
 
+    /// **Each read's length change beside the tract, written where the SNP/indel path will also
+    /// see it** (GitHub issue 1; [`tract_edge`](super::tract_edge)).
+    ///
+    /// A read with an indel is left-aligned first — the SNP/indel path's read preparer does the
+    /// same to every read, and the two paths must judge one alignment — and then
+    /// [`place_length_changes_on_the_tract`](super::tract_edge::place_length_changes_on_the_tract)
+    /// moves a flank indel pinned by a mismatch onto the tract's first base and splits an
+    /// insertion on its last base where the repeat's units stop. The SNP/indel path calls the
+    /// same function, for the same tract, on the reads it walks beside it.
+    ///
+    /// **STR segments only.** A bundle's hull is measured as one stretch of several repeats, and
+    /// the SNP/indel path beside it is not told one; neither path rewrites a read there.
+    ///
+    /// Left-aligning here alone, before the rule existed, was built and measured to change no call
+    /// ([`slide_reach`]'s module note); it is here now because the rule must see what the
+    /// other path sees.
+    fn place_reads_length_changes(
+        &mut self,
+        reads: &mut [crate::read::aligned_read::AlignedRead],
+        locus: &SsrLocus,
+        region: GenomeRegion,
+    ) -> Result<(), LocusGenerationError> {
+        if locus.repeat.ground != MeasuredGround::Segment {
+            return Ok(());
+        }
+        let ground = super::tract_edge::TractGround {
+            bases: &locus.tract_with_margin_bases,
+            bases_start: (locus.margin_start.get() - 1) as u32,
+            first: (locus.repeat.start() - 1) as u32,
+            last: (locus.repeat.end() - 1) as u32,
+            period: locus.repeat.delimiter_motif.period(),
+        };
+        for read in reads.iter_mut() {
+            if !read
+                .cigar
+                .iter()
+                .any(|op| matches!(op, CigarOp::Insertion(_) | CigarOp::Deletion(_)))
+            {
+                continue;
+            }
+            let reference_span =
+                u64::from(crate::bam::alignment_input::cigar_ref_span(&read.cigar));
+            if reference_span == 0 {
+                continue;
+            }
+            self.reference
+                .fetch_into(
+                    region.contig,
+                    read.pos,
+                    reference_span,
+                    &mut self.read_reference,
+                )
+                .map_err(|source| LocusGenerationError::Reference { region, source })?;
+            crate::alignment::indel_norm::left_align_indels(
+                &mut read.cigar,
+                &read.seq,
+                &self.read_reference,
+            );
+            super::tract_edge::place_length_changes_on_the_tract(
+                &mut read.cigar,
+                &read.seq,
+                (read.pos - 1) as u32,
+                &ground,
+            );
+        }
+        Ok(())
+    }
+
     /// Steps (2) to (4): fetch the reads over the repeat-plus-margin query span, admitting on
     /// relevance (overlap, which `SampleReads` applies) — not spanning — and depth-cap them;
     /// classify each against `locus` (delimit, recover, gate); tally the outcomes into the
@@ -842,7 +915,7 @@ where
         // alone, so that the cap's places go to reads that can measure the tract. They are
         // still reads that covered the locus and produced no observation, so they are added to
         // `reads_without_observation` below, as they were when the cap kept them.
-        let capped = fetch_capped_reads(
+        let mut capped = fetch_capped_reads(
             self.cursor_for(contig, reads, region)?,
             query_span,
             seed,
@@ -856,6 +929,7 @@ where
         self.counts.outside_tract_before_cap += capped.set_aside;
         self.counts.reads_discarded_by_cap += reads_discarded_by_cap;
 
+        self.place_reads_length_changes(&mut capped.kept, locus, region)?;
         let reach = self.slide_reach(locus, contig, region)?;
         let mut outcomes = Vec::with_capacity(capped.kept.len());
         for read in &capped.kept {
