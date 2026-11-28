@@ -19,6 +19,7 @@
 
 pub mod pileup;
 pub mod ssr;
+pub(crate) mod tract_edge;
 mod witness;
 
 /// The witness vocabulary, re-exported so no consumer's import path names the file it
@@ -671,6 +672,12 @@ impl FlankDeletion {
 /// `ssr.rs`), and the generic path claims it when this says no (`claimed_junction_insertion` in
 /// `pileup/open_record.rs`). Two copies of the comparison that drifted apart would count such an
 /// insertion twice, or not at all.
+///
+/// **It judges what is left on the edge after the split.** Before either path reads a read
+/// beside an STR segment, both cut an insertion on the segment's last base where the repeat's
+/// units stop and write the units inside the tract ([`tract_edge`], rule 2), so the insertion
+/// this rule sees holds no leading unit: an extra `A` and a flank `TCT` written as one `ATCT`
+/// reach it as `TCT` alone.
 #[inline]
 pub(crate) fn right_junction_insertion_extends_the_repeat(
     last_inserted_base: u8,
@@ -819,6 +826,40 @@ pub struct SsrBundleDetail {
     pub runs: Box<[ReferenceRun]>,
 }
 
+/// **An STR segment touching a region's edge** — the tract a generic region's walk rewrites
+/// reads beside ([`tract_edge`]). 1-based inclusive, on the region's own contig.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdjacentTract {
+    /// The tract's first base.
+    pub start: u64,
+    /// The tract's last base.
+    pub end: u64,
+    /// Its motif's period, in bases.
+    pub period: usize,
+}
+
+impl AdjacentTract {
+    fn of(segment: &SsrSegment) -> Self {
+        Self {
+            start: segment.start(),
+            end: segment.end(),
+            period: segment.period(),
+        }
+    }
+}
+
+/// **The STR segments either side of a region**: the one ending on the base before its first,
+/// and the one starting on the base after its last. Only the dispatcher sees the region stream,
+/// so only it can say. A bundle, a satellite, a requested-region edge or a generic neighbour is
+/// `None`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AdjacentTracts {
+    /// The tract ending at the region's first base minus one.
+    pub before: Option<AdjacentTract>,
+    /// The tract starting at the region's last base plus one.
+    pub after: Option<AdjacentTract>,
+}
+
 /// Generates a sample's loci from one segment of kind `S`, streaming **one locus at a
 /// time**.
 ///
@@ -849,6 +890,14 @@ pub trait LocusGenerator<S: ?Sized> {
     ) {
         let _ = adjoins_repeat_ground;
         self.begin_segment(region);
+    }
+
+    /// Told, after the region is begun, which STR segments touch its edges. Defaulted to drop
+    /// the fact: only the generic pileup generator acts on it, rewriting the reads it walks so a
+    /// length change beside a tract is written where the tract path also sees it
+    /// ([`tract_edge`]). The STR path makes the same rewrite for its own tract.
+    fn note_adjacent_tracts(&mut self, tracts: AdjacentTracts) {
+        let _ = tracts;
     }
 
     /// The next locus of the segment begun, or `None` once it has no more.
@@ -1275,10 +1324,12 @@ impl<S: ?Sized> GeneratorSlot<S> {
         bp: u64,
         counts: &mut LocusCounts,
         adjoins_repeat_ground: bool,
+        tracts: AdjacentTracts,
     ) -> bool {
         match self {
             GeneratorSlot::Generator(generator) => {
                 generator.begin_segment_after_repeat_ground(region, adjoins_repeat_ground);
+                generator.note_adjacent_tracts(tracts);
                 true
             }
             GeneratorSlot::Unfilled(reason) => {
@@ -1344,6 +1395,10 @@ pub struct GeneratorSet {
     /// (`pileup/open_record.rs`, `claimed_junction_insertion`). Kept here because the
     /// dispatcher is the only thing that sees the region stream whole.
     repeat_ground_reach: Option<(ContigId, u64)>,
+    /// The last region dispatched, when it was an STR segment — what
+    /// [`begin_region_followed_by`](Self::begin_region_followed_by) hands the next region as
+    /// the tract before it, if it touches.
+    last_tract: Option<(ContigId, AdjacentTract)>,
 }
 
 impl GeneratorSet {
@@ -1360,6 +1415,7 @@ impl GeneratorSet {
             counts: LocusCounts::default(),
             current: None,
             repeat_ground_reach: None,
+            last_tract: None,
         }
     }
 
@@ -1427,6 +1483,13 @@ impl GeneratorSet {
     /// over an undrained region silently abandons its remaining loci. The iterator upholds
     /// this, which is why it is a documented contract rather than a runtime guard.
     pub fn begin_region(&mut self, region: TypedRegion) {
+        self.begin_region_followed_by(region, None);
+    }
+
+    /// [`begin_region`](Self::begin_region), with the region the stream holds next, if any —
+    /// so a generic region is told the STR segment that starts on the base after its last
+    /// ([`AdjacentTracts`]).
+    pub fn begin_region_followed_by(&mut self, region: TypedRegion, next: Option<&TypedRegion>) {
         self.counts.regions_in += 1;
         let bp = region.region.len();
         // Copied out (GenomeRegion is Copy) only for readability, so `region` can still move
@@ -1441,24 +1504,52 @@ impl GeneratorSet {
         });
         self.repeat_ground_reach = (!matches!(region.kind, RegionKind::Generic))
             .then_some((geometry.contig, geometry.end.get()));
+        let tracts = AdjacentTracts {
+            before: self.last_tract.and_then(|(contig, tract)| {
+                (contig == geometry.contig && tract.end + 1 == geometry.start.get())
+                    .then_some(tract)
+            }),
+            after: next.and_then(|next| match &next.kind {
+                RegionKind::SsrSegment(segment)
+                    if next.region.contig == geometry.contig
+                        && geometry.end.get() + 1 == next.region.start.get() =>
+                {
+                    Some(AdjacentTract::of(segment))
+                }
+                _ => None,
+            }),
+        };
+        self.last_tract = match &region.kind {
+            RegionKind::SsrSegment(segment) => Some((geometry.contig, AdjacentTract::of(segment))),
+            _ => None,
+        };
         let filled = match &region.kind {
             RegionKind::Satellite => {
                 self.counts
                     .record_unhandled(UnhandledReason::OutOfScope, bp);
                 false
             }
-            RegionKind::SsrSegment(_) => {
-                self.ssr
-                    .begin(geometry, bp, &mut self.counts, adjoins_repeat_ground)
-            }
-            RegionKind::Generic => {
-                self.generic
-                    .begin(geometry, bp, &mut self.counts, adjoins_repeat_ground)
-            }
-            RegionKind::SsrBundle { .. } => {
-                self.ssr_bundle
-                    .begin(geometry, bp, &mut self.counts, adjoins_repeat_ground)
-            }
+            RegionKind::SsrSegment(_) => self.ssr.begin(
+                geometry,
+                bp,
+                &mut self.counts,
+                adjoins_repeat_ground,
+                tracts,
+            ),
+            RegionKind::Generic => self.generic.begin(
+                geometry,
+                bp,
+                &mut self.counts,
+                adjoins_repeat_ground,
+                tracts,
+            ),
+            RegionKind::SsrBundle { .. } => self.ssr_bundle.begin(
+                geometry,
+                bp,
+                &mut self.counts,
+                adjoins_repeat_ground,
+                tracts,
+            ),
         };
         if filled {
             self.counts.regions_handled += 1;
@@ -1537,6 +1628,15 @@ pub struct SampleLocusObservationsIterator<T> {
     // rather than an omission** — see the `Drop` impl for what it would take.
     generators: GeneratorSet,
     reads: SampleReads,
+    /// The region after the one being drained, read one ahead so a region can be told the
+    /// STR segment that follows it ([`GeneratorSet::begin_region_followed_by`]). `None` before
+    /// the first region and once the stream is exhausted.
+    lookahead: Option<TypedRegion>,
+    /// A failure the stream gave while being read ahead, reported where the region it stood in
+    /// for would have been begun.
+    lookahead_failure: Option<LocusGenerationError>,
+    /// Whether the stream has been read from at all — the first region has no lookahead.
+    started: bool,
     /// Latched on clean exhaustion or a fatal error — the fused contract.
     done: bool,
 }
@@ -1550,6 +1650,9 @@ impl<T> SampleLocusObservationsIterator<T> {
             regions,
             reads,
             generators,
+            lookahead: None,
+            lookahead_failure: None,
+            started: false,
             done: false,
         }
     }
@@ -1591,18 +1694,40 @@ where
                     self.done = true;
                     return Some(Err(error));
                 }
-                Ok(None) => match self.regions.next() {
-                    None => {
+                Ok(None) => {
+                    if !self.started {
+                        self.started = true;
+                        self.read_ahead();
+                    }
+                    if let Some(error) = self.lookahead_failure.take() {
+                        self.done = true;
+                        return Some(Err(error));
+                    }
+                    let Some(region) = self.lookahead.take() else {
                         self.done = true;
                         return None;
-                    }
-                    Some(Err(error)) => {
-                        self.done = true;
-                        return Some(Err(error.into()));
-                    }
-                    Some(Ok(region)) => self.generators.begin_region(region),
-                },
+                    };
+                    self.read_ahead();
+                    self.generators
+                        .begin_region_followed_by(region, self.lookahead.as_ref());
+                }
             }
+        }
+    }
+}
+
+impl<T, E> SampleLocusObservationsIterator<T>
+where
+    T: Iterator<Item = Result<TypedRegion, E>>,
+    E: Into<LocusGenerationError>,
+{
+    /// Read the next region of the stream into the lookahead, or its failure into
+    /// `lookahead_failure`. The stream is not read past a failure.
+    fn read_ahead(&mut self) {
+        match self.regions.next() {
+            None => {}
+            Some(Ok(region)) => self.lookahead = Some(region),
+            Some(Err(error)) => self.lookahead_failure = Some(error.into()),
         }
     }
 }
