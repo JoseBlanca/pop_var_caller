@@ -33,9 +33,9 @@ Each line is one benchmark; the sections below give the full results.
   89% of the STR genotypes right, DeepVariant 0 to 2 points fewer, and GATK, freebayes and HipSTR
   fewer still. At about 300× DeepVariant and GATK are ahead, 91% against pvc's 90%.
 - **Imputation, simulated cohorts of 100 samples a group at 1× to 10×.** In the outbred group at
-  2×, pvc misses 1,425 of the variant genotypes with reads, STITCH 1,878 and GATK + Beagle 7,917;
-  but pvc calls 360 false variants there, against 123 for STITCH. In the F2 at 1×, STITCH misses
-  fewer than pvc, 513 against 1,137. On smaller simulated cohorts, of 10 to 50 samples, the results are in
+  2×, pvc misses 1,392 of the variant genotypes with reads, STITCH 1,878 and GATK + Beagle 7,917;
+  but pvc calls 348 false variants there, against 123 for STITCH. In the F2 at 1×, STITCH misses
+  fewer than pvc, 513 against 1,187. On smaller simulated cohorts, of 10 to 50 samples, the results are in
   [When it runs](neighbour_evidence.md#when-it-runs).
 - **Simulated inbreeding, 50 samples, F from 0 to 1, at 3×.** pvc gets 84.6% of the
   non-reference genotypes right, GATK 64.6% and DeepVariant 65.0%. In the outbred group, though,
@@ -45,7 +45,7 @@ Each line is one benchmark; the sections below give the full results.
 
 ## How pvc was run and scored
 
-pvc version 909ea135 throughout. Every other tool was run as its documentation recommends, and
+pvc version 909ea135 throughout, except the imputation section, measured on b25f1b87. Every other tool was run as its documentation recommends, and
 freebayes's calls are kept at QUAL ≥ 20.
 
 | results | how pvc was run | how the calls were scored |
@@ -296,7 +296,7 @@ Three cohorts are simulated over one 4 Mb genome, with reads mapped by minimap2:
 
 The tools compared:
 
-- **pvc** 909ea135, with refinement forced on (`--refine-genotypes on`);
+- **pvc** b25f1b87, with refinement forced on (`--refine-genotypes on`);
 - **GATK + Beagle**: Beagle 4.1 (27Jan18.7e1) run on GATK's 4.6.0.0 calls, first to call genotypes from
   GATK's genotype likelihoods, then to phase them;
 - **STITCH** 1.8.5, which calls genotypes from the reads at GATK's SNP sites.
@@ -314,7 +314,7 @@ one caller, joining its groups of 100 samples from 2× to 30×; the size of each
 depth, and the panel under each counts the genotypes left missing at each depth. A missing
 genotype is counted only there, not as a false positive or a false negative. The bottom-left
 corner is the best. The axes are on a log scale; in the F2 they start at 100. pvc version
-909ea135.*
+b25f1b87.*
 
 Each table cell gives three counts of one sample's genotype at one SNP, in this order:
 
@@ -329,41 +329,41 @@ every tool makes at most 9 errors of the first two kinds, so those rows are left
 
 | reads | pvc | GATK | GATK + Beagle | STITCH |
 |---|---|---|---|---|
-| with reads | 1,137 · 119 · 9 | 9,921 · 169 · 30,827 | 27,161 · 224 · 0 | 513 · 409 · 4,027 |
-| without reads | 182 · 13 · 6,981 | 69 · 0 · 45,574 | 18,309 · 172 · 0 | 373 · 227 · 3,185 |
+| with reads | 1,187 · 128 · 7 | 9,921 · 169 · 30,827 | 27,161 · 224 · 0 | 513 · 409 · 4,027 |
+| without reads | 180 · 13 · 7,251 | 69 · 0 · 45,574 | 18,309 · 172 · 0 | 373 · 227 · 3,185 |
 
 **Outbred population**, 100 samples a group (about 36,500 true heterozygous genotypes a group):
 
 | depth | reads | pvc | GATK | GATK + Beagle | STITCH |
 |---|---|---|---|---|---|
-| 10× | with reads | 196 · 33 · 0 | 722 · 65 · 3,360 | 190 · 73 · 0 | 265 · 8 · 3,906 |
-| 5× | with reads | 610 · 160 · 1 | 5,488 · 209 · 11,144 | 1,786 · 278 · 0 | 946 · 56 · 11,522 |
-| 5× | without reads | 10 · 1 · 155 | 1 · 0 · 2,297 | 47 · 6 · 0 | 21 · 1 · 475 |
-| 2× | with reads | 1,425 · 360 · 7 | 11,874 · 142 · 24,547 | 7,917 · 498 · 0 | 1,878 · 123 · 28,997 |
-| 2× | without reads | 121 · 5 · 3,039 | 18 · 0 · 41,191 | 1,723 · 163 · 0 | 453 · 23 · 10,889 |
+| 10× | with reads | 193 · 23 · 0 | 722 · 65 · 3,360 | 190 · 73 · 0 | 265 · 8 · 3,906 |
+| 5× | with reads | 556 · 136 · 1 | 5,488 · 209 · 11,144 | 1,786 · 278 · 0 | 946 · 56 · 11,522 |
+| 5× | without reads | 4 · 2 · 364 | 1 · 0 · 2,297 | 47 · 6 · 0 | 21 · 1 · 475 |
+| 2× | with reads | 1,392 · 348 · 7 | 11,874 · 142 · 24,547 | 7,917 · 498 · 0 | 1,878 · 123 · 28,997 |
+| 2× | without reads | 114 · 4 · 3,001 | 18 · 0 · 41,191 | 1,723 · 163 · 0 | 453 · 23 · 10,889 |
 
 **Selfing population, F = 0.9**, 100 samples a group (about 3,500 true heterozygous genotypes a
 group):
 
 | depth | reads | pvc | GATK | GATK + Beagle | STITCH |
 |---|---|---|---|---|---|
-| 10× | with reads | 31 · 20 · 0 | 159 · 59 · 2,057 | 107 · 75 · 0 | 147 · 10 · 1,225 |
-| 5× | with reads | 167 · 81 · 0 | 595 · 205 · 4,855 | 584 · 274 · 0 | 538 · 110 · 4,790 |
-| 5× | without reads | 3 · 3 · 43 | 1 · 0 · 2,028 | 12 · 7 · 0 | 8 · 5 · 185 |
-| 2× | with reads | 386 · 153 · 2 | 1,134 · 152 · 15,866 | 1,815 · 466 · 0 | 959 · 254 · 12,105 |
-| 2× | without reads | 81 · 25 · 732 | 13 · 0 · 38,737 | 345 · 130 · 0 | 182 · 36 · 4,422 |
+| 10× | with reads | 28 · 10 · 0 | 159 · 59 · 2,057 | 107 · 75 · 0 | 147 · 10 · 1,225 |
+| 5× | with reads | 195 · 44 · 0 | 595 · 205 · 4,855 | 584 · 274 · 0 | 538 · 110 · 4,790 |
+| 5× | without reads | 2 · 2 · 72 | 1 · 0 · 2,028 | 12 · 7 · 0 | 8 · 5 · 185 |
+| 2× | with reads | 384 · 157 · 2 | 1,134 · 152 · 15,866 | 1,815 · 466 · 0 | 959 · 254 · 12,105 |
+| 2× | without reads | 80 · 25 · 698 | 13 · 0 · 38,737 | 345 · 130 · 0 | 182 · 36 · 4,422 |
 
 **pvc with the refinement off and on**, the same SNP genotypes, with and without reads summed;
 each cell gives the count with the refinement off, then on:
 
 | cohort, depth | missed | false | no call |
 |---|---|---|---|
-| F2, 1× | 13,475 → 1,319 | 1,774 → 132 | 41,335 → 6,990 |
-| outbred, 2× | 12,220 → 1,546 | 797 → 365 | 34,899 → 3,046 |
-| outbred, 5× | 5,006 → 620 | 313 → 161 | 1,972 → 156 |
-| outbred, 10× | 727 → 198 | 82 → 33 | 59 → 4 |
-| selfing, 2× | 1,710 → 467 | 73 → 178 | 32,687 → 734 |
-| selfing, 5× | 730 → 170 | 70 → 84 | 1,727 → 43 |
+| F2, 1× | 13,468 → 1,367 | 1,792 → 141 | 41,335 → 7,258 |
+| outbred, 2× | 12,220 → 1,506 | 797 → 352 | 34,899 → 3,008 |
+| outbred, 5× | 5,006 → 560 | 313 → 138 | 1,972 → 365 |
+| outbred, 10× | 727 → 194 | 82 → 23 | 59 → 11 |
+| selfing, 2× | 1,709 → 464 | 73 → 182 | 32,687 → 700 |
+| selfing, 5× | 730 → 197 | 70 → 46 | 1,727 → 72 |
 
 At 30× the refinement changes no count by more than 5.
 
@@ -381,30 +381,30 @@ writes no phase, and GATK phases a few hundred heterozygotes at most.
 
 | cohort | true heterozygotes | phased right, pvc | phased right, Beagle | wrong links, pvc | wrong links, Beagle |
 |---|---|---|---|---|---|
-| F2 | 37,637 | 26,467 | 6,750 | 4 of 24,129 | 2,100 of 6,387 |
-| outbred | 145,951 | 121,492 | 135,247 | 7 of 94,860 | 5,443 of 133,654 |
-| selfing | 14,206 | 10,968 | 13,667 | 2 of 9,461 | 236 of 13,006 |
+| F2 | 37,637 | 26,015 | 6,750 | 5 of 23,683 | 2,100 of 6,387 |
+| outbred | 145,951 | 125,916 | 135,247 | 15 of 100,369 | 5,443 of 133,654 |
+| selfing | 14,206 | 11,833 | 13,667 | 11 of 10,595 | 236 of 13,006 |
 
 - **With reads, pvc leaves almost no genotype uncalled. It misses the fewest variants in the two
-  populations; in the F2 STITCH misses fewer.** In the outbred 2× group pvc misses 1,425 variant
+  populations; in the F2 STITCH misses fewer.** In the outbred 2× group pvc misses 1,392 variant
   genotypes, STITCH 1,878, Beagle 7,917 and GATK 11,874; pvc leaves 7 uncalled, against about
-  25,000 for GATK and 29,000 for STITCH. In the F2, STITCH misses 513, pvc 1,137 and Beagle
-  27,161, but STITCH leaves 4,027 uncalled and pvc 9.
+  25,000 for GATK and 29,000 for STITCH. In the F2, STITCH misses 513, pvc 1,187 and Beagle
+  27,161, but STITCH leaves 4,027 uncalled and pvc 7.
 - **Without reads, pvc fills most genotypes and gets few of them wrong; Beagle fills all of them
-  and gets more wrong.** In the outbred 2× group pvc leaves 3,039 uncalled and gets 126 wrong,
+  and gets more wrong.** In the outbred 2× group pvc leaves 3,001 uncalled and gets 118 wrong,
   Beagle leaves none and gets 1,886 wrong, and STITCH leaves 10,889 and gets 476 wrong. In the F2
-  STITCH fills more than pvc, leaving 3,185 uncalled against pvc's 6,981, but gets 600 wrong
-  against pvc's 195; Beagle gets 18,481 wrong. GATK fills nothing.
+  STITCH fills more than pvc, leaving 3,185 uncalled against pvc's 7,251, but gets 600 wrong
+  against pvc's 193; Beagle gets 18,481 wrong. GATK fills nothing.
 - **In the outbred population pvc calls more false variants than STITCH, but fewer than
-  Beagle.** With reads, pvc calls 360 false variants at 2×, 160 at 5× and 33 at 10×; STITCH 123,
-  56 and 8; Beagle 498, 278 and 73. The refinement about halves pvc's false variants: with it
+  Beagle.** With reads, pvc calls 348 false variants at 2×, 136 at 5× and 23 at 10×; STITCH 123,
+  56 and 8; Beagle 498, 278 and 73. The refinement more than halves pvc's false variants: with it
   off, pvc calls 797, 313 and 82. In the selfing population pvc calls fewer than STITCH at 2× and
-  5×, 153 and 81 against 254 and 110, and in the F2 it calls the fewest: 119, against 224 for
+  5×, 157 and 44 against 254 and 110, and in the F2 it calls the fewest: 128, against 224 for
   Beagle and 409 for STITCH.
 - **Beagle phases more heterozygotes; pvc's phase almost never switches.** In the outbred
-  population Beagle phases 135,247 of the 145,951 heterozygotes right and pvc 121,492, but Beagle
-  switches copies at about 4 links in 100 and pvc at about 1 in 10,000 (7 of 94,860). In the F2
-  pvc phases 26,467 of the 37,637 heterozygotes right and Beagle 6,750, and Beagle switches at
+  population Beagle phases 135,247 of the 145,951 heterozygotes right and pvc 125,916, but Beagle
+  switches copies at about 4 links in 100 and pvc at about 1.5 in 10,000 (15 of 100,369). In the F2
+  pvc phases 26,015 of the 37,637 heterozygotes right and Beagle 6,750, and Beagle switches at
   about one link in three (2,100 of 6,387).
 
 These results come from 102 and 400 samples at 1× to 30×. They do not show how the refinement

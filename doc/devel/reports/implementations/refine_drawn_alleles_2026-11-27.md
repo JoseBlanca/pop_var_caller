@@ -43,7 +43,7 @@ cohorts of 40 samples and an F2; none was a cohort where every sample is at 3×.
 
 Removing the draw (commit 54f35c4e) fixed every 3× cohort but cost 1× and 2× samples 3 to 9
 genotypes right in 100, mostly left missing. Three ways to keep part of the draw were then built
-behind a temporary switch (branch `exp-draw-quality`, never merged) and measured on 13 cohorts:
+behind a temporary switch (an environment variable, never merged) and measured on 13 cohorts:
 
 - **draw only from templates sure at the site**, a share of at least 90% or 99% for the surest
   allele (the owner's suggestion: let the templates' genotype quality choose where to copy from);
@@ -130,8 +130,16 @@ setting.
 
 ## 8. Reproducing
 
-On rick, in `~/pop_var_caller/.claude/worktrees/founder-rerun/tmp/founder_bisect/`: `bisect.sh`
-(the history walk), `exp.sh` (one founder cohort, `CELL=` chooses it, `TREE=` and `TAG=` point it
-at a build), `suite.sh` (the `refine-sources` cohorts, `SUITE=` for a separate output tree), and
-`exp.tsv` / `suite_fix/*/score_*.txt` with every number above. `exp.patch` and `draw.patch` are the
-temporary switches. Copies of the scripts under the main checkout's `tmp/founder_bisect/`.
+The scripts, the experiment builds and the scores were deleted on 2026-11-28, once these figures
+were in the user docs. What they did, to rebuild them:
+
+- **The history walk**: simulate and map one founder cohort once (`founder_grid.py`'s simulator
+  settings), then for each commit build `pvc` and redo `repeat-catalog`, `generate-psps`,
+  `estimate-parameters` and `call-from-psps` with refinement off and on, scoring with
+  `founder_grid.score`.
+- **The founder cohorts**: the same, for one build and several settings of an experiment switch.
+- **The `refine-sources` cohorts**: built as `refine_sources/natural_cohort.sh` builds them, with
+  the simulator's `cross=f2` for the F2, and scored with `score_f2.py` and `score_natural.py`.
+- **The experiment switches** read an environment variable in `refine::solve_round`: draw for
+  every sample, only from templates whose surest allele has at least a given share at the site, or
+  only for samples below a given share of sites with reads.
