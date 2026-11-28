@@ -238,6 +238,11 @@ impl PspReader {
         self.record_buffer_ceiling_bytes
     }
 
+    /// The file this reader opened, as it was named to [`open`](Self::open).
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// The file's own account of how it was written, the manifest included.
     pub fn header(&self) -> &Header {
         &self.header

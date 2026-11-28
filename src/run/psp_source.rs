@@ -228,6 +228,21 @@ pub enum PspSourceError {
          sample's whole evidence"
     )]
     AlreadyRefused,
+
+    /// A stored record's body would not decode.
+    ///
+    /// **It names the file because nothing else on the chain would.** A record's head is read
+    /// by the psp reader's walk, whose refusals carry the path; its body is decoded later, by
+    /// this source, from bytes the source kept ([`PspSummarySource`]), so the decoder's own
+    /// refusal names only the field and the offset.
+    #[error("{}: a stored record's body could not be decoded", path.display())]
+    BodyNotDecoded {
+        /// The psp the record came from.
+        path: std::path::PathBuf,
+        /// What the body decoder refused.
+        #[source]
+        source: crate::psp::RecordDecodeError,
+    },
 }
 
 /// One sample's observations, decoded from its psp (arch §2, §5).
@@ -294,6 +309,9 @@ pub struct PspSummarySource<'a> {
     /// read groups are shared** with every round sealed from this source, which would otherwise
     /// copy all three for every sample in every round.
     sample: std::sync::Arc<str>,
+    /// The file this source reads, so a body that will not decode names it
+    /// ([`PspSourceError::BodyNotDecoded`]). Shared with every sealed round, as the sample is.
+    path: std::sync::Arc<std::path::Path>,
     /// How far the walk has got — the other half of locating a failure.
     reached: WalkProgress,
     /// This file's own record layout, kept so a body can be built later without the walk.
@@ -412,6 +430,7 @@ impl<'a> PspSummarySource<'a> {
     /// Whatever opening the walk refuses — a psp whose first block will not read.
     pub fn over(psp: &'a mut PspReader, read_groups: &[ReadGroupId]) -> Result<Self, RunError> {
         let sample = psp.header().sample.clone();
+        let path = std::sync::Arc::from(psp.path());
         let layout = RecordLayout::from_manifest(&psp.header().manifest)
             .map_err(|source| source_failed(&sample, WalkProgress::NothingYet, source))?;
         let read_groups = read_groups.into();
@@ -423,6 +442,7 @@ impl<'a> PspSummarySource<'a> {
             kept: Vec::new(),
             released: 0,
             sample: sample.into(),
+            path,
             reached: WalkProgress::NothingYet,
             layout: std::sync::Arc::new(layout),
             read_groups,
@@ -461,6 +481,7 @@ impl<'a> PspSummarySource<'a> {
         reach: crate::types::Bp,
     ) -> Result<Self, RunError> {
         let sample = psp.header().sample.clone();
+        let path = std::sync::Arc::from(psp.path());
         let layout = RecordLayout::from_manifest(&psp.header().manifest)
             .map_err(|source| source_failed(&sample, WalkProgress::NothingYet, source))?;
         let enter_at = GenomePosition {
@@ -477,6 +498,7 @@ impl<'a> PspSummarySource<'a> {
             kept: Vec::new(),
             released: 0,
             sample: sample.into(),
+            path,
             reached: WalkProgress::NothingYet,
             layout: std::sync::Arc::new(layout),
             read_groups: read_groups.into(),
@@ -709,7 +731,7 @@ impl<'a> PspSummarySource<'a> {
             record_bytes: in_buffer.len(),
         };
         let decoded = decode_the_body_of(&found, live.ids(), &self.layout)
-            .map_err(|source| self.refuse(source))?;
+            .map_err(|source| self.refuse(body_not_decoded(&self.path, source)))?;
         Ok(ceiling.is_exceeded_by(&decoded.record))
     }
 }
@@ -880,6 +902,17 @@ impl<W> PspObservationSource<W> {
     }
 }
 
+/// A body decoder's refusal, with the file it came from.
+fn body_not_decoded(
+    path: &std::path::Path,
+    source: crate::psp::RecordDecodeError,
+) -> PspSourceError {
+    PspSourceError::BodyNotDecoded {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
 /// **The one place a psp source's failure is shaped**, so that a failure before the source
 /// exists — [`PspSummarySource::over`], where the walk itself would not start — and one
 /// from a draw cannot render differently.
@@ -1017,6 +1050,7 @@ impl ObservationSource for PspSummarySource<'_> {
     fn build(&self, body: core::ops::Range<usize>) -> Result<SampleLocusObservations, RunError> {
         let with = BuildingWith {
             sample: &self.sample,
+            path: &self.path,
             reached: self.reached,
             layout: &self.layout,
             read_groups: &self.read_groups,
@@ -1065,6 +1099,7 @@ impl ObservationSource for PspSummarySource<'_> {
                 .cloned()
                 .collect(),
             sample: std::sync::Arc::clone(&self.sample),
+            path: std::sync::Arc::clone(&self.path),
             reached: self.reached,
             layout: std::sync::Arc::clone(&self.layout),
             read_groups: std::sync::Arc::clone(&self.read_groups),
@@ -1130,6 +1165,7 @@ impl ObservationSource for PspSummarySource<'_> {
 /// from the source, or from a sealed stretch's copy ([`SealedBodies`]).
 struct BuildingWith<'c> {
     sample: &'c str,
+    path: &'c std::path::Path,
     reached: WalkProgress,
     layout: &'c RecordLayout,
     read_groups: &'c [ReadGroupId],
@@ -1196,7 +1232,9 @@ fn build_kept(
         arena.live.rebuild(kept.ordinal, live);
         decode_the_body_of(&found, live.ids(), with.layout)
     });
-    let mut record = decoded.map_err(|source| with.refuse(source))?.record;
+    let mut record = decoded
+        .map_err(|source| with.refuse(body_not_decoded(with.path, source)))?
+        .record;
     // One reference base a position, which the merge pads every allele from and asserts.
     let spans = record
         .region
@@ -1279,6 +1317,7 @@ impl SealedArena {
 pub struct SealedBodies {
     stretches: Vec<std::sync::Arc<SealedArena>>,
     sample: std::sync::Arc<str>,
+    path: std::sync::Arc<std::path::Path>,
     reached: WalkProgress,
     layout: std::sync::Arc<RecordLayout>,
     read_groups: std::sync::Arc<[ReadGroupId]>,
@@ -1295,6 +1334,7 @@ impl super::cohort_merge::observation_cache::BuildsKeptEvidence<RunError> for Se
             .expect("a body the round holds was sealed with it");
         let with = BuildingWith {
             sample: &self.sample,
+            path: &self.path,
             reached: self.reached,
             layout: &self.layout,
             read_groups: &self.read_groups,
