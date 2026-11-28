@@ -437,7 +437,7 @@ CIGAR, and the raw qualities copied through uncapped. Three things to know befor
 
 | what | existing code | status / ng reuse |
 |---|---|---|
-| indel left-alignment | `AlignmentNormalizer` + `StructuredLeftAligner`/`RepeatedLeftAligner`/`FixpointLeftAligner` ([src/alignment/](../../../../src/alignment/)) | **built** — the preparer calls a normalizer; parity-checked vs production's `left_align_indels` |
+| indel left-alignment | `AlignmentNormalizer` + `StructuredLeftAligner`/`RepeatedLeftAligner`/`FixpointLeftAligner` (all since removed) ([src/alignment/](../../../../src/alignment/)) | **built** — the preparer calls a normalizer; parity-checked vs production's `left_align_indels` |
 | the per-read prep fold | `process_read` (`d9e7b076:src/pileup/per_sample/read_processor.rs`) | model for `LeftAlignPreparer` — its **F3 stage only** (G2/F1 are step-1 filters; BAQ is deferred, §10) |
 | building the `PreparedRead` | `prepare_passthrough` (the `--no-baq` path, `d9e7b076:src/pileup/per_sample/baq_engine.rs`) | **`pub`, and it does all of it** — `alignment_end`, `mate_role`, `qname`, `mq_log_err`, adaptor boundary, and the raw-`qual`→`bq_baq` copy. Whether v1 *calls* it or ports it is **open** (§11) |
 | ↳ its inner wiring | `mapped_to_prepared` (`d9e7b076:src/pileup/per_sample/baq_engine.rs`) | **private** — not callable from ng; reachable only through `prepare_passthrough` above |

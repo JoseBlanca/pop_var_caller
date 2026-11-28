@@ -418,11 +418,11 @@ Every row read on 2026-08-21.
 | read attribution | `attribute_locus`, `d9e7b076:src/ssr/cohort/em.rs:1189` (called-genotype input; the soft split its comment defers) | **shape ported, input not** — posteriors (spec §5.1) |
 | the frequency M-step + final calls | `run_pi_em` `d9e7b076:src/ssr/cohort/em.rs:816`, `final_calls` `d9e7b076:src/ssr/cohort/em.rs:857` | one ng loop for both paths |
 | STR loop differential (not oracle) | π-convergence at `1e-6`, `d9e7b076:src/ssr/cohort/em.rs:137` | run ng under production's rule, require matching genotypes, then restore and report (spec §10) |
-| `CandidateAlleles` (generic input) | `CohortObservation.alleles`, [`cohort_merge/build.rs:815`](../../../../src/run/cohort_merge/build.rs) | **built**: `select_generic` narrows it with the cap and the support bar ([`candidate_alleles.md`](candidate_alleles.md)) — call it, do not re-derive it |
+| `CandidateAlleles` (generic input) | `CohortObservation.alleles`, [`cohort_observation.rs:35`](../../../../src/cohort_observation.rs) | **built**: `select_generic` narrows it with the cap and the support bar ([`candidate_alleles.md`](candidate_alleles.md)) — call it, do not re-derive it |
 | `CandidateAlleles` (STR input) | `assemble_candidates` + `occupied`, `d9e7b076:src/ssr/cohort/candidate_set.rs:193`, `d9e7b076:src/ssr/cohort/candidate_set.rs:221` | port the rung ladder when the STR path comes through the merge |
 | arm B's prior | [`genetics.rs:127`](../../../../src/genetics.rs) on cohort counts | reuse the sibling's port — one primitive, two callers |
 | arm C's prior | [`freebayes/src/Ewens.cpp`](../../../../freebayes/src/Ewens.cpp) (51 lines) | reimplement natively; store moves, not assignment copies (spec Q1) |
-| slippage-curve pull-back target | `SlippageCurve` / `blend_level`, [`joint/slippage_curve.rs:141`](../../../../src/parameter_estimation/joint/slippage_curve.rs), [`:574`](../../../../src/parameter_estimation/joint/slippage_curve.rs) | consume as the level's shrink target (spec Q2 preamble) |
+| slippage-curve pull-back target | `SlippageCurve` (since removed) / `blend_level` (since removed), [`joint/slippage_curve.rs:141`](../../../../src/parameter_estimation/joint/slippage_curve.rs), [`:574`](../../../../src/parameter_estimation/joint/slippage_curve.rs) | consume as the level's shrink target (spec Q2 preamble) |
 | discovery mechanism | HipSTR's, described in full in spec §4.1 | build **from the spec's description**, not the GPL tree ([`read_likelihoods.md`](../spec/read_likelihoods.md) §4.2's licence rule) |
 
 ## 9. Design decisions — decided

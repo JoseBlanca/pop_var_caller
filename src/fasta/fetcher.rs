@@ -10,8 +10,9 @@
 use std::io;
 
 /// Why a reference read failed.
-// `#[non_exhaustive]` so a new variant breaks no caller: every in-tree match already carries the
-// wildcard arm a new variant would need.
+// `#[non_exhaustive]` only binds outside this crate. The two matches over it inside the crate
+// (`ref_seq.rs`, `mock_reference.rs`) name every variant, so a new one stops them compiling and
+// has to be mapped on purpose.
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum ChromRefFetchError {
@@ -27,16 +28,6 @@ pub enum ChromRefFetchError {
     /// `start_1based` was 0 — 1-based coordinate contract violated.
     #[error("start_1based must be >= 1")]
     InvalidStart,
-    /// A read before the start of a streaming fetcher's sliding buffer. Only the deleted
-    /// `StreamingChromRefFetcher` raised it; no reader in this tree does.
-    #[error(
-        "fetch at base {requested_start} lies before the streamer's current buffer (origin = {buffer_origin}). \
-         StreamingChromRefFetcher requires monotonic non-decreasing access"
-    )]
-    OutOfPattern {
-        requested_start: u32,
-        buffer_origin: u32,
-    },
     /// Underlying I/O failure: file open, seek, read, or `.fai`
     /// parse.
     #[error("I/O failure on contig {chrom_name}: {source}")]

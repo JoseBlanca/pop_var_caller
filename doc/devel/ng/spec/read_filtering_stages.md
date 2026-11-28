@@ -549,16 +549,16 @@ No new logic. Every rule exists and is being re-homed or renamed.
 
 | what | existing code | action |
 |---|---|---|
-| the six flag/mapping-quality filters | `verdict_pre_decode` [`filtering.rs`](../../../../src/read/filtering.rs) | **keep**, renamed for the vocabulary |
-| the three conversion-dependent filters | `verdict_post_decode` [`filtering.rs`](../../../../src/read/filtering.rs) | **keep**, renamed; the #7/#9/#8 order unchanged |
+| the six flag/mapping-quality filters | `verdict_pre_decode` (since renamed `verdict_on_raw_read`) [`filtering.rs`](../../../../src/read/filtering.rs) | **keep**, renamed for the vocabulary |
+| the three conversion-dependent filters | `verdict_post_decode` (since renamed `verdict_on_aligned_read`) [`filtering.rs`](../../../../src/read/filtering.rs) | **keep**, renamed; the #7/#9/#8 order unchanged |
 | the conversion | `RawAlignedRead::decode` [`aligned_read.rs`](../../../../src/read/aligned_read.rs) → `decode_record` [`aligned_read.rs`](../../../../src/read/aligned_read.rs) | **reuse as-is**, called by the cursor |
-| the loop | `ReadFilter::next` [`filtering.rs`](../../../../src/read/filtering.rs) | **move** into `AlignmentCursor::next_read` |
-| the tally | `ReadFilterCounts` / `ReadGroupCounts` [`filtering.rs`](../../../../src/read/filtering.rs), [`filtering.rs`](../../../../src/read/filtering.rs) | **reuse as-is**, owned by the cursor |
-| the errors | `ReadFilterError` [`filtering.rs`](../../../../src/read/filtering.rs) | **reuse as-is** — its three variants already name the three pieces |
+| the loop | `ReadFilter::next` (since removed) [`filtering.rs`](../../../../src/read/filtering.rs) | **move** into `AlignmentCursor::next_read` |
+| the tally | `ReadFilterCounts` / `ReadGroupCounts` [`filtering.rs`](../../../../src/read/filtering.rs), [`cursor.rs`](../../../../src/read/input/cursor.rs) | **reuse as-is**, owned by the cursor |
+| the errors | `ReadFilterError` [`cursor.rs`](../../../../src/read/input/cursor.rs) | **reuse as-is** — its three variants already name the three pieces |
 | the raw read and its buffer contract | ✅ **done at A1** — `RawAlignedRead` [`aligned_read.rs`](../../../../src/read/aligned_read.rs) | **renamed and moved** to `aligned_read.rs` |
 | the region narrowing | `RegionRecords`, [now `region_raw_aligned_reads.rs`](../../../../src/read/input/region_raw_aligned_reads.rs) | **renamed at A3**; its `RecordSource` impl becomes inherent methods at C3 |
-| the three-way stop | `FilterState` [`filtering.rs`](../../../../src/read/filtering.rs) | **delete** — a `failed` flag on the cursor replaces it (§5) |
-| the source trait and its doubles | `RecordSource` [`filtering.rs`](../../../../src/read/filtering.rs), `FakeSource`, `ErroringSource` | **delete**; the in-memory reader gains a scripted error (§6) |
+| the three-way stop | `FilterState` (since removed) [`filtering.rs`](../../../../src/read/filtering.rs) | **delete** — a `failed` flag on the cursor replaces it (§5) |
+| the source trait and its doubles | `RecordSource` (since removed) [`filtering.rs`](../../../../src/read/filtering.rs), `FakeSource` (since removed), `ErroringSource` (since removed) | **delete**; the in-memory reader gains a scripted error (§6) |
 
 *Line citations refreshed at B2 (2026-08-03). They had drifted by up to 120 lines across
 Milestones A and B, and **Milestone C executes against this table** — `RecordSource` alone had

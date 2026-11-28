@@ -242,9 +242,9 @@ Every row read at the cited line.
 | ng name | existing code | action |
 |---|---|---|
 | `AlignmentFile`, `RegionReads`, `AlignmentFileError` | [`alignment_file.md`](alignment_file.md) §1–§4 | consume; this module adds no reader logic |
-| `GenomePosition` | no such type exists — `ContigId` [`types.rs`](../../../../src/types.rs) and `Position` are separate, and `ref_seq.rs` threads them as two parameters ([`ref_seq.rs`](../../../../src/ref_seq.rs) onward) | **new, in `ng::types`** beside `GenomeRegion`; built per head-refill from `MappedRead.ref_id`/`.pos` [`bam/alignment_input.rs`](../../../../src/bam/alignment_input.rs) |
+| `GenomePosition` | no such type exists — `ContigId` [`types.rs`](../../../../src/types.rs) and `Position` are separate, and `ref_seq.rs` threads them as two parameters ([`ref_seq.rs`](../../../../src/ref_seq.rs) onward) | **new, in `ng::types`** beside `GenomeRegion`; built per head-refill from `MappedRead.ref_id`/`.pos` (since removed) [`bam/alignment_input.rs`](../../../../src/bam/alignment_input.rs) |
 | `ContigId`, `Position` | [`types.rs`](../../../../src/types.rs) | reuse as-is |
-| `MappedRead` | [`bam/alignment_input.rs`](../../../../src/bam/alignment_input.rs) — `qname:79`, `flag:80`, `source_file_index:102` | reuse as-is; the same-file-twice check reads `qname`/`flag` |
+| `MappedRead` (since removed) | [`bam/alignment_input.rs`](../../../../src/bam/alignment_input.rs) — `qname:79`, `flag:80`, `source_file_index:102` | reuse as-is; the same-file-twice check reads `qname`/`flag` |
 | `ReadFilterCounts` | [`read/filtering.rs`](../../../../src/read/filtering.rs) | reuse as-is, one per file |
 | `ReferenceInfo` | [`reference_info.rs`](../../../../src/reference_info.rs) | pass through to `AlignmentFile::open` |
 | `MergedRegionReads` | `SegmentMergedReads` `d9e7b076:src/bam/segment_merge.rs` | **model, not reuse** (§5) |

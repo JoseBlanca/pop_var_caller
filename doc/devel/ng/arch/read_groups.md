@@ -332,19 +332,19 @@ Every row read at the cited line. The first four are **removals** — code that 
 
 | ng name | existing code | action |
 |---|---|---|
-| — | `SampleNames` enum + `sample_names()` [`open_bam.rs`](../../../../src/read/input/open_bam.rs) | **replace**: parse the whole `@RG` record, not just `SM` |
-| — | `AlignmentFileError::MultipleSampleNames` [`mod.rs`](../../../../src/read/input/mod.rs) | **delete**: several samples per file is a normal input (spec §8) |
-| `ReadGroupError::{NoReadGroups, MissingSampleName}` | `AlignmentFileError::MissingSampleName { read_group: Option<String> }` [`mod.rs`](../../../../src/read/input/mod.rs) — one variant for both states | **split** into two, moved to the pre-pass |
-| — | `AlignmentFile::sample_name()` [`open_bam.rs`](../../../../src/read/input/open_bam.rs) | **delete**: the sample is the plan's, not a file's |
+| — | `SampleNames` enum + `sample_names()` (both since removed) [`open_bam.rs`](../../../../src/read/input/open_bam.rs) | **replace**: parse the whole `@RG` record, not just `SM` |
+| — | `AlignmentFileError::MultipleSampleNames` (since removed) [`mod.rs`](../../../../src/read/input/mod.rs) | **delete**: several samples per file is a normal input (spec §8) |
+| `ReadGroupError::{NoReadGroups, MissingSampleName}` | `AlignmentFileError::MissingSampleName { read_group: Option<String> }` (since removed) [`mod.rs`](../../../../src/read/input/mod.rs) — one variant for both states | **split** into two, moved to the pre-pass |
+| — | `AlignmentFile::sample_name()` (since removed) [`open_bam.rs`](../../../../src/read/input/open_bam.rs) | **delete**: the sample is the plan's, not a file's |
 | `build_read_groups` | no counterpart; `d9e7b076:examples/ng_ssr_cohort_stutter.rs` groups paths by `SM` by hand, opening each file once to probe | **new**; that ad-hoc grouping becomes a call |
-| the single-sample check | `agreed_sample_name` [`mod.rs`](../../../../src/read/input/mod.rs) | **keep**, re-keyed on read groups (§3.2) |
-| `ReadGroupId` | no counterpart — reads carry `source_file_index: usize` [`alignment_input.rs`](../../../../src/bam/alignment_input.rs) | **new**, in `ng::types` |
+| the single-sample check | `check_one_sample` [`mod.rs`](../../../../src/read/input/mod.rs) | **keep**, re-keyed on read groups (§3.2) |
+| `ReadGroupId` | no counterpart — reads carry `source_file_index: usize` (since removed) [`alignment_input.rs`](../../../../src/bam/alignment_input.rs) | **new**, in `ng::types` |
 | `AlignedRead` | `MappedRead` [`alignment_input.rs`](../../../../src/bam/alignment_input.rs) | **model, not reuse**; copy `record_buf_to_mapped_read` (deleted 2026-11-26; ng's copy is `decode_record` in `read/aligned_read.rs`) |
 | decode helpers | `compute_adaptor_boundary` is `pub(crate)` [`alignment_input.rs`](../../../../src/bam/alignment_input.rs); `cigar_to_ops` is module-private [`alignment_input.rs`](../../../../src/bam/alignment_input.rs) | reuse the first as-is; the second needs `pub(crate)` or a copy |
-| the per-record stamp | `NoodlesRawAlignedRead.source_file_index` ([`aligned_read.rs`](../../../../src/read/aligned_read.rs) since 2026-08-03; `filtering.rs` when this was written), stamped in `read_next` | same slot, new payload: the file's `ReadGroupResolution` |
+| the per-record stamp | `NoodlesRawAlignedRead.source_file_index` (since renamed `read_group`) ([`aligned_read.rs`](../../../../src/read/aligned_read.rs) since 2026-08-03; `filtering.rs` when this was written), stamped in `read_next` | same slot, new payload: the file's `ReadGroupResolution` |
 | the record readers | `BamRegionSource` / `CramRegionSource` (`region_query.rs`, **deleted 2026-08-03** — now `aligned_reads_reader/bam.rs`, `aligned_reads_reader/cram.rs` and `region_raw_aligned_reads.rs`) | carry the resolution the same way; a CRAM settles it inside `decode_container_at`, which is what lets every auxiliary tag be dropped |
 | `ReadFilterCounts` | [`filtering.rs`](../../../../src/read/filtering.rs) | reuse the type; change its key (§3.2) |
-| `@RG` tag constants | noodles `read_group::tag::{SAMPLE, LIBRARY, PLATFORM}` (`SM`/`LB`/`PL`) | use as-is; there is **no** `SRX` constant — a non-standard tag read through `other_fields()`, as `SAMPLE` already is [`open_bam.rs`](../../../../src/read/input/open_bam.rs) |
+| `@RG` tag constants | noodles `read_group::tag::{SAMPLE, LIBRARY, PLATFORM}` (`SM`/`LB`/`PL`) | use as-is; there is **no** `SRX` constant — a non-standard tag read through `other_fields()`, as `SAMPLE` already is [`read_groups.rs`](../../../../src/read/input/read_groups.rs) |
 | `DuplicateReadAcrossFiles` | [`mod.rs`](../../../../src/read/input/mod.rs) | unchanged — still scoped to one sample's files (spec §9) |
 
 ## 6. Open items

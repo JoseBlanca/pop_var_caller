@@ -310,10 +310,10 @@ Every row read at the cited line.
 | `RawAlignedRead` | [`read/aligned_read.rs`](../../../../src/read/aligned_read.rs) | implement; do **not** redefine |
 | reused record buffer | `NoodlesRawAlignedRead` [`read/aligned_read.rs`](../../../../src/read/aligned_read.rs) | reuse as the pooled `record_buf` |
 | whole-file siblings | `BamRecordSource` [`filtering.rs`](../../../../src/read/filtering.rs), `CramRecordSource` [`filtering.rs`](../../../../src/read/filtering.rs) | **model, not reuse** — the region impls are index-driven siblings |
-| the filter | `ReadFilter` [`read/filtering.rs`](../../../../src/read/filtering.rs) + `ReadFilterConfig`, `ReadFilterCounts`, `ReadFilterError` | compose per region; **extend** with a probe-free constructor (§5) |
+| the filter | `ReadFilter` (since removed) [`read/filtering.rs`](../../../../src/read/filtering.rs) + `ReadFilterConfig`, `ReadFilterCounts`, `ReadFilterError` ([`read/input/cursor.rs`](../../../../src/read/input/cursor.rs)) | compose per region; **extend** with a probe-free constructor (§5) |
 | reference access | `RawRefSeq` [`ref_seq.rs`](../../../../src/ref_seq.rs), `RefSeqError` | reuse; passed per query (§5) |
 | region-read mechanics | `BamFile`/`CramFile` in `bam/segment_reader.rs`; `BinningIndex::query`; `borrow_handle` — deleted on 2026-11-26 with the rest of that reader stack (`segment_merge`, `bam_input`, `cram_input`), which had no caller once `read/input/` was built; see git history before that date | **model, not reuse** (spec §5, O3-file → rebuild) |
-| `@HD SO` / `@SQ` / `@RG SM` extraction | `extract_header` [`bam/alignment_input.rs`](../../../../src/bam/alignment_input.rs), `extract_single_sample_name` — both **module-private** | **cannot reuse**; ng reads the `sam::Header` itself (§5) |
+| `@HD SO` / `@SQ` / `@RG SM` extraction | `extract_header` (since removed) [`bam/alignment_input.rs`](../../../../src/bam/alignment_input.rs), `extract_single_sample_name` (since removed) — both **module-private** | **cannot reuse**; ng reads the `sam::Header` itself (§5) |
 
 ## 7. Open items
 

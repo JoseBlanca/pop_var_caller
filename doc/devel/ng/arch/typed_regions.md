@@ -192,7 +192,7 @@ Every row read at the cited line (2026-07-16). Convergence, not new types.
 
 | ng name | existing code | action |
 |---|---|---|
-| `GenomeRegion` | `regions::Region` ([regions.rs](../../../../src/regions.rs)), `ContigInterval` ([bam/alignment_input.rs](../../../../src/bam/alignment_input.rs)) | the consolidation `ng_step_interfaces.md` §6 reserved — this step is its first use (1-based, `u64`) |
+| `GenomeRegion` | `regions::Region` ([regions.rs](../../../../src/regions.rs)), `ContigInterval` (since removed) ([bam/alignment_input.rs](../../../../src/bam/alignment_input.rs)) | the consolidation `ng_step_interfaces.md` §6 reserved — this step is its first use (1-based, `u64`) |
 | `GenomeRegions` | `RegionSet` ([regions.rs](../../../../src/regions.rs)) | **wrap read-only**, not reimplement — it already sorts/coalesces/clamps/converts-BED; wrapper adds ng's width + base + name. `regions.rs` does not move |
 | `SsrSegment`'s payload | `ssr::types::Locus` (`d9e7b076:src/ssr/types.rs`) | **copy into ng**, born 1-based/`u64` (spec §4, §5); production's untouched |
 | ng `SsrSegment`'s motif | `ssr::types::Motif` (`d9e7b076:src/ssr/types.rs`) | **copy into ng** — no coordinates/width to rebase, but production's is `pub(crate)` and leaks through ng's `pub` `SsrSegment` (spec §4, corrected at the A1 review) |
@@ -200,7 +200,7 @@ Every row read at the cited line (2026-07-16). Convergence, not new types.
 | `TypedRegionConfig.criteria` | `CatalogParams` (`d9e7b076:src/ssr/catalog/mod.rs`) | **copy into ng** as `SsrSegmentCriteria`: same defaults, no `bundle_threshold`, gains the hardcoded period/floor knobs (spec §5) |
 | `segment_criteria::classify` | `build_loci` (`d9e7b076:src/ssr/catalog/postprocess.rs`) | **copy into ng** — logic transcribed unchanged; takes `RepeatInterval`, windowed, returns `Classified { loci, bundled }` (spec §5a). Production's `build_loci` and `TrfRecord` stay |
 | the pre-filter | `catalog_prefilter` ([scanner_parity.rs](../../../../src/scanner_parity.rs), moved out of `src/ssr/` at B2) | **copy into ng**, beside `classify` (spec §5.1) |
-| the windowed scan | `collect_windowed` ([tandem_repeat.rs](../../../../src/tandem_repeat.rs)) | promote (private → crate) and stream (spec §6.1) |
+| the windowed scan | `collect_windowed` (since removed) ([tandem_repeat.rs](../../../../src/tandem_repeat.rs)) | promote (private → crate) and stream (spec §6.1) |
 | reference access | `WindowedRefSeq` ([ref_seq.rs](../../../../src/ref_seq.rs)) | + a raw-bytes path (`ref_seq.md` YAGNI now spent) + a `contigs()` accessor |
 | `TypedRegionError` | new (`thiserror`, `#[non_exhaustive]`) | one variant; mirrors `ReadFilterError`'s in-stream-fatal shape |
 

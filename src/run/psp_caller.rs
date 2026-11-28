@@ -2796,7 +2796,7 @@ mod tests {
     }
 
     /// **A psp whose stored read list disagrees with its read count is refused as damage,
-    /// naming the sample and the record, and the run does not panic.**
+    /// naming the sample, the record and the file, and the run does not panic.**
     ///
     /// Sample alpha's record at 22 has an observation showing three reads and naming none,
     /// while read 7 and read 9 are live there — a file the walk never writes, made here by
@@ -2851,12 +2851,16 @@ mod tests {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(": ");
-        // **The sample and the record's position, not the file's path**: the merge builds a
-        // body from bytes its source holds rather than through the reader's walk, and its
-        // refusal names the sample, as every damaged body it meets does.
+        // **The sample, the record's position and the file's path.** The merge builds a body
+        // from bytes its source holds rather than through the reader's walk, so the path comes
+        // from the source, which kept it when it opened the file.
         assert!(
             chain.starts_with("sample alpha:") && chain.contains("contig 0 position 22"),
             "names the sample and where: {chain}"
+        );
+        assert!(
+            chain.contains(&paths[0].display().to_string()),
+            "names the damaged file: {chain}"
         );
         assert!(
             chain.contains("observation 1 stores a list of 0 reads and shows 3"),

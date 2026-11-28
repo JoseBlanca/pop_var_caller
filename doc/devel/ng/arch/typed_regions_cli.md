@@ -236,7 +236,7 @@ Verify each row against the code when implementing (all cited `file:line` were r
 | `TypedRegionsArgs` / `run_typed_regions` / `TypedRegionsCliError` | `SsrCatalogArgs` / `run_ssr_catalog` / `SsrCatalogCliError` (`d9e7b076:src/pop_var_caller/ssr_catalog.rs`) | **new**; same pattern |
 | `--min-copies` parser | `pop_var_caller/cli/parsers.rs` | **new** parser in `pop_var_caller_exp/cli/parsers.rs`; copy the pattern |
 | reference → `ContigList` + verify | `reference_info::read_reference_verifying_or_creating_fai` + `ReferenceInfo::contig_list()` + `VerificationHandle::join` (ng `reference_info`, `ng-contig-table`) | reuse as-is; join the handle before the rename (T1, §6) |
-| walk driver | `TypedRegionIterator::over_regions` ([mod.rs](../../../../src/region_typing/mod.rs)) | reuse as-is |
+| walk driver | `TypedRegionIterator::over_regions` (since removed) ([mod.rs](../../../../src/region_typing/mod.rs)) | reuse as-is |
 | reference accessor | `WindowedRefSeq::new(PathBuf, ContigList)` ([ref_seq.rs](../../../../src/ref_seq.rs)) | reuse as-is |
 | region set | `GenomeRegions::{whole_contigs, from_bed_path}` ([mod.rs](../../../../src/region_typing/mod.rs)), over `ContigBounds` ([regions.rs](../../../../src/regions.rs)) | reuse; owns the `u32` narrowing (T2) |
 | config / counts | `TypedRegionConfig` ([mod.rs](../../../../src/region_typing/mod.rs)), `TypedRegionCounts` ([mod.rs](../../../../src/region_typing/mod.rs)) | reuse; serialise config into the header |

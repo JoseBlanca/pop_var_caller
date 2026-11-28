@@ -598,12 +598,6 @@ fn map_chrom_error(contig: ContigId, err: ChromRefFetchError) -> RefSeqError {
             end: u64::from(end),
         },
         ChromRefFetchError::Io { source, .. } => RefSeqError::Io { contig, source },
-        // `OutOfPattern` (streaming-only) and any future variant: the manual-evict fetcher
-        // never produces them, so fold defensively into Io.
-        other => RefSeqError::Io {
-            contig,
-            source: io::Error::other(other.to_string()),
-        },
     }
 }
 

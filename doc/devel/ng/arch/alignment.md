@@ -373,7 +373,7 @@ function rather than duplicating it.
 | placement sum | `reach_variants` (`d9e7b076:src/ssr/cohort/stutter.rs`), `PlacementVariant` (`d9e7b076:src/ssr/cohort/stutter.rs`) | port — the interrupted-repeat placement enumeration (spec §5.2) |
 | scratch shape | `HmmScratch` (`d9e7b076:src/ssr/cohort/pair_hmm.rs`), `ViterbiScratch` (`d9e7b076:src/ssr/pileup/alignment.rs`) | model for each algorithm's `Scratch`; per-algorithm, not one shared buffer |
 | consumer (step 7) | `ReadLikelihoodModel` (`d9e7b076:src/ssr/cohort/read_model/mod.rs`), `ReadScoringContext` (`d9e7b076:src/ssr/cohort/read_model/mod.rs`) | **not** reimplemented here — step 7's trait composes a `MarginalAligner` |
-| consumer (step 2) | `MappedRead` ([alignment_input.rs](../../../../src/bam/alignment_input.rs)) | never seen by this module — the preparer unpacks it to slices (spec §7) |
+| consumer (step 2) | `AlignedRead` ([aligned_read.rs](../../../../src/read/aligned_read.rs)) | never seen by this module — the preparer unpacks it to slices (spec §7) |
 | algorithms 2, 4, 6 | — | **new**; no production counterpart |
 
 Production is a **read-only oracle**: ng ports from it and never edits it.

@@ -92,7 +92,6 @@
     reason = "examples are research tools outside the portable-float guarantee (clippy.toml)"
 )]
 
-#[cfg(feature = "dhat-heap")]
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
@@ -134,22 +133,10 @@ fn main() {
         }
     };
 
-    #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::builder()
         .file_name(format!("dhat-heap-{mode}.json"))
         .build();
 
-    #[cfg(not(feature = "dhat-heap"))]
-    {
-        let _ = (generic_half, gather);
-        eprintln!(
-            "This example measures allocations and needs the dhat allocator.\n\
-             Re-run with: cargo run --profile profiling --example dhat_ng_joint_fit \
-             --features dhat-heap,bench-fixtures -- {mode}"
-        );
-    }
-
-    #[cfg(feature = "dhat-heap")]
     {
         println!(
             "{:<46} {:>9} {:>13} {:>12} {:>12}",
@@ -290,7 +277,6 @@ fn main() {
 /// a structure is that structure's own footprint; **peak** is the whole run's
 /// high-water mark so far, so a phase that does not raise it is a phase whose own
 /// peak sat under an earlier one's.
-#[cfg(feature = "dhat-heap")]
 fn measured<T>(what: &str, body: impl FnOnce() -> T) -> (T, u64) {
     let before = dhat::HeapStats::get();
     let value = body();

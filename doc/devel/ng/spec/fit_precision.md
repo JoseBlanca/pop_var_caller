@@ -567,8 +567,8 @@ cohort-level parameters explain); the cohort's from its own block.
 
 | parameter | the complete-data score is … |
 |---|---|
-| error rates | the read tallies' derivative in the rate — `maximise_error_rate` maximises the same function by golden section ([`fit.rs:3137-3163`](../../../../src/parameter_estimation/joint/fit.rs#L3137)) |
-| homozygote excess | the genotype prior's derivative in the excess, weighted by the posterior genotype counts `maximise_hom_excess` reads ([`fit.rs:3166-3182`](../../../../src/parameter_estimation/joint/fit.rs#L3166)) |
+| error rates | the read tallies' derivative in the rate — `maximise_error_rate` maximises the same function by golden section ([`fit/maximisation.rs:155-180`](../../../../src/parameter_estimation/joint/fit/maximisation.rs#L155)) |
+| homozygote excess | the genotype prior's derivative in the excess, weighted by the posterior genotype counts `maximise_hom_excess` reads ([`fit/maximisation.rs:205-221`](../../../../src/parameter_estimation/joint/fit/maximisation.rs#L205)) |
 | density and carrier Beta shapes | the slope of the likelihood the quadrature rule computes, as the rule's nodes and weights move with the shapes (`RuleSlopes`, step A1) — **amended 2026-09-29**: not the digamma terms, whose integral on the rule misses that slope. Since step A7 the fit's update of the shapes steps along this same slope (`step_beta_shapes`), and `fit_beta_shapes` is gone |
 | the three shares | the class posteriors over the share, as in their closed-form M-steps ([`fit.rs:3028-3048`](../../../../src/parameter_estimation/joint/fit.rs#L3028)) |
 
