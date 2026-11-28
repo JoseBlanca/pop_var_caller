@@ -43,10 +43,10 @@
 //! [`ParametersFile::validate`] runs first and covers what a value *means* — a share outside its
 //! range, a spectrum that is not a distribution, a contamination table nobody was measured in.
 //! What is left here is the places where a value passes every one of those and a newtype's own
-//! constructor still turns it down. **Three of those are reachable**: a motif period past
-//! `MAX_MOTIF_LEN`, a repeat count past what 32 bits hold, and a slippage curve's rise shape
-//! outside the range [`RiseShape`] admits, where `validate` checks only that it is a number. Two
-//! more are written and unreachable — an inbreeding coefficient and a substitution rate refuse
+//! constructor still turns it down. **Two of those are reachable**: a motif period past
+//! `MAX_MOTIF_LEN`, and a repeat count past what 32 bits hold. (A third, a slippage curve's rise
+//! shape, went with the curve rows when files from the deleted repeat-tract fit stopped being
+//! read on 2026-11-28.) Two more are written and unreachable — an inbreeding coefficient and a substitution rate refuse
 //! exactly what `validate` already refuses — and a ploidy refuses only zero, which `validate`
 //! catches at the top level and not on a substitution-rate row. They refuse in `validate`'s own
 //! words and with the same key path, through the same [`refuse`] helper, so a reader meets one

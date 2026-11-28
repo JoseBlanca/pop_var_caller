@@ -117,7 +117,10 @@ fn a_records_numbers_taken_out_and_written_come_back_the_same() {
     let heap = record.heap_bytes();
     let numbers = record.take_numbers();
     assert_eq!(record.heap_bytes(), record.sample_count());
-    assert_eq!((record.row(0), record.row(1)), (SampleRow::Informative, SampleRow::Absent));
+    assert_eq!(
+        (record.row(0), record.row(1)),
+        (SampleRow::Informative, SampleRow::Absent)
+    );
     assert!(record.is_site());
     let mut bytes = Vec::new();
     numbers.write_to(&mut bytes);
