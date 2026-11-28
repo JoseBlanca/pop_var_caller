@@ -17,9 +17,14 @@
 //!
 //! 1. **An indel in the left flank is moved onto the tract's first base** when nothing but
 //!    aligned bases lies between it and the tract, it sits at most [`EDGE_REACH_BP`] bases from
-//!    the edge, and the move gives the read no more mismatches over the bases it crosses. The
-//!    mismatch stays in the flank, where the SNP/indel path calls it as a SNP, and the length
-//!    change lands where the tract path owns it.
+//!    the edge, at least one of the bases it crosses is a mismatch, and the move gives the read
+//!    no more mismatches over them. The mismatch stays in the flank, where the SNP/indel path
+//!    calls it as a SNP, and the length change lands where the tract path owns it. **An indel
+//!    that crosses only matching bases is not moved**: it is one left-alignment placed in the
+//!    flank because it slides there, and the junction convention already makes it the flank's.
+//!    Moving those too was measured on HG002's tandem-repeat benchmark at 30×: a deletion in
+//!    the `A6` run before an `AT` tract at chr18:69,276,869, called right in the flank, was moved
+//!    into the tract and called by neither path.
 //! 2. **An insertion on the tract's last base is split where the repeat's units stop**: the
 //!    leading whole units go inside the tract and the rest stays on the edge, where the junction
 //!    rule ([`right_junction_insertion_extends_the_repeat`](super::right_junction_insertion_extends_the_repeat))
@@ -162,7 +167,9 @@ fn move_a_left_flank_indel_onto_the_tract(
             if crossed > EDGE_REACH_BP || *after < crossed + 1 {
                 return None;
             }
-            let no_more_mismatches = match cigar[i] {
+            // Moving past mismatches, never past matches alone, and adding none.
+            let worth_moving = |old: usize, new: usize| old > 0 && new <= old;
+            let moves = match cigar[i] {
                 CigarOp::Insertion(len) => {
                     let read_after = read_at + len as usize;
                     let reference = tract.span(ref_at, crossed)?;
@@ -173,7 +180,7 @@ fn move_a_left_flank_indel_onto_the_tract(
                     // drops an insertion anchored on its region's last base, so nobody would
                     // count it.
                     let last_inserted = seq.get(read_at + crossed as usize + len as usize - 1);
-                    mismatches(new, reference) <= mismatches(old, reference)
+                    worth_moving(mismatches(old, reference), mismatches(new, reference))
                         && last_inserted.copied() != tract.base(flank_last)
                 }
                 CigarOp::Deletion(len) => {
@@ -185,11 +192,14 @@ fn move_a_left_flank_indel_onto_the_tract(
                     let old_reference = tract.span(ref_at + len, crossed)?;
                     let new_reference = tract.span(ref_at, crossed)?;
                     let read_bases = seq.get(read_at..read_at + crossed as usize)?;
-                    mismatches(read_bases, new_reference) <= mismatches(read_bases, old_reference)
+                    worth_moving(
+                        mismatches(read_bases, old_reference),
+                        mismatches(read_bases, new_reference),
+                    )
                 }
                 _ => false,
             };
-            no_more_mismatches.then_some((i, *before + crossed, *after - crossed))
+            moves.then_some((i, *before + crossed, *after - crossed))
         });
     let Some((i, before, after)) = moved else {
         return false;
@@ -322,6 +332,22 @@ mod tests {
             &mut cigar, &seq, 0, &tract
         ));
         assert_eq!(cigar, vec![M(24), I(2), M(56)]);
+    }
+
+    /// A deletion that slides over matching bases alone stays where left-alignment put it: the
+    /// `A6` run before an `AT` tract (HG002 chr18:69,276,869), one `A` deleted at the run's
+    /// first base. Moving it into the tract crosses four matching `A`s.
+    #[test]
+    fn a_deletion_crossing_only_matching_bases_stays_in_the_flank() {
+        // 0-based: `T T` 0–1, `A`×6 2–7, the tract `TATATATATAT` from 6 (`AA` overlaps it).
+        let reference = b"TTAAAAAATATATATATATTTTAAGC";
+        let tract = ground(reference, 6, 18, 2);
+        let seq = [bases(reference, 0, 2), bases(reference, 3, 26)].concat();
+        let mut cigar = vec![M(2), D(1), M(23)];
+        assert!(!place_length_changes_on_the_tract(
+            &mut cigar, &seq, 0, &tract
+        ));
+        assert_eq!(cigar, vec![M(2), D(1), M(23)]);
     }
 
     /// A flank deletion pinned by a mismatch moves into the tract when that costs no mismatch.
