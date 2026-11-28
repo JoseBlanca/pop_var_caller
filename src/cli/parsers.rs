@@ -1,6 +1,7 @@
 //! Value parsers several `pvc` subcommands share. The shape was first copied from the
 //! deleted production binary's `cli::parsers` (spec §2.1).
 
+use crate::locus_generation::pileup::DEFAULT_MAX_RECORD_SPAN;
 use crate::region_typing::segment_criteria::{MAX_MOTIF_LEN, MinCopies};
 
 /// The floor [`MinCopies`] applies to periods wider than the table, which
@@ -80,9 +81,10 @@ pub fn parse_min_purity(s: &str) -> Result<f32, String> {
 ///
 /// **Where a locus's positions are counted in 16 bits** — which stretch of the locus a read
 /// witnessed, and the locus's own length — a longer one cannot be told apart from one of
-/// 65,535. So the three options that bound a locus's length (`--max-locus-span`,
-/// `--max-str-len`, `--max-str-bundle-len`) refuse anything longer, rather than let a run
-/// shorten a long tract's depth at its far end or stop on a long generic locus.
+/// 65,535. So the two options that bound an STR locus's length (`--max-str-len`,
+/// `--max-str-bundle-len`) refuse anything longer, rather than let a run shorten a long
+/// tract's depth at its far end. `--max-locus-span` has a tighter bound of its own,
+/// [`WIDEST_LOCUS_SPAN_BP`].
 pub const LONGEST_LOCUS_BP: u64 = u16::MAX as u64;
 
 /// Parse a length in reference bases that bounds a locus: a whole number no larger than
@@ -106,12 +108,33 @@ pub fn parse_max_str_len(s: &str) -> Result<u64, String> {
     parse_locus_length_bp(s)
 }
 
-/// Parse `--max-locus-span`: see [`LONGEST_LOCUS_BP`]. Zero is refused later, with its own
-/// message, where the run's settings are checked.
+/// **The widest `--max-locus-span` accepted: 5,000 bases**, the longest record the per-sample
+/// walk builds ([`DEFAULT_MAX_RECORD_SPAN`]). A cohort locus is assembled from those records,
+/// so a wider bound calls no longer deletion; it only lets overlapping records chain into one
+/// very wide locus. A deletion longer than this is a structural variant, which this caller does
+/// not call (owner, 2026-11-28).
+pub const WIDEST_LOCUS_SPAN_BP: u32 = 5_000;
+
+const _: () = assert!(
+    WIDEST_LOCUS_SPAN_BP == DEFAULT_MAX_RECORD_SPAN,
+    "--max-locus-span is refused above the longest record the walk builds; if that cap moves, \
+     the refusal and its message move with it",
+);
+
+/// Parse `--max-locus-span`: a whole number no larger than [`WIDEST_LOCUS_SPAN_BP`]. Zero is
+/// refused later, with its own message, where the run's settings are checked.
 pub fn parse_max_locus_span(s: &str) -> Result<u32, String> {
-    parse_locus_length_bp(s).map(|value| {
-        u32::try_from(value).expect("a length no longer than 65,535 bases fits in u32")
-    })
+    let value: u64 = s
+        .trim()
+        .parse()
+        .map_err(|_| format!("'{s}' is not a whole number of bases"))?;
+    if value > u64::from(WIDEST_LOCUS_SPAN_BP) {
+        return Err(format!(
+            "{value} bases is wider than any locus pvc assembles: the longest record the walk \
+             builds is 5,000 bases, so a wider bound would call no longer deletion"
+        ));
+    }
+    Ok(u32::try_from(value).expect("a span no wider than 5,000 bases fits in u32"))
 }
 
 #[cfg(test)]
@@ -228,20 +251,35 @@ mod tests {
         assert!(err.contains("not a non-negative integer"), "got {err}");
     }
 
-    /// **The three locus-length options take 65,535 and refuse 65,536**, and the refusal says
-    /// what the limit is.
+    /// **The two STR length options take 65,535 and refuse 65,536**, and the refusal says what
+    /// the limit is.
     #[test]
-    fn a_locus_length_above_65535_is_refused() {
+    fn an_str_length_above_65535_is_refused() {
         assert_eq!(parse_max_str_len("65535"), Ok(65_535));
         assert_eq!(parse_max_str_len("0"), Ok(0));
-        assert_eq!(parse_max_locus_span("65535"), Ok(65_535));
         for refused in ["65536", "70000", "18446744073709551615"] {
             let err = parse_max_str_len(refused).expect_err("past the longest locus");
             assert!(err.contains("65,535 bases"), "got {err}");
-            let err = parse_max_locus_span(refused).expect_err("past the longest locus");
-            assert!(err.contains("65,535 bases"), "got {err}");
         }
         let err = parse_max_str_len("lots").expect_err("not a number");
+        assert!(err.contains("not a whole number"), "got {err}");
+    }
+
+    /// **`--max-locus-span` takes 5,000 and refuses 5,001**, and the refusal names the longest
+    /// record the walk builds as the reason. A value past 65,535 gets the same refusal, not the
+    /// STR options' one.
+    #[test]
+    fn a_locus_span_above_5000_is_refused() {
+        assert_eq!(parse_max_locus_span("5000"), Ok(5_000));
+        assert_eq!(parse_max_locus_span("100"), Ok(100));
+        for refused in ["5001", "65535", "70000", "18446744073709551615"] {
+            let err = parse_max_locus_span(refused).expect_err("past the longest record");
+            assert!(
+                err.contains("the longest record the walk builds is 5,000 bases"),
+                "got {err}"
+            );
+        }
+        let err = parse_max_locus_span("lots").expect_err("not a number");
         assert!(err.contains("not a whole number"), "got {err}");
     }
 }
