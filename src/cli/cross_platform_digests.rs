@@ -320,7 +320,13 @@ mod tests {
     /// the first from 1.3326 to 1.3258, the invariant share from 0.97094 to 0.97121. Both
     /// shapes are marked not separately determined. It was
     /// `973817a050c13e7071087a05e0ad117d`. Recorded on the macOS host (arm64).
-    const FITTED_PARAMETERS_MD5: &str = "bc971190b6a04d1fbb8aca218364c032";
+    /// **Re-recorded 2026-11-28 with JUMP_SLACK removed**: the SNP/indel fit keeps a SQUAREM jump
+    /// only if it does not lower the log-likelihood, where it kept one that lost up to a unit. Each
+    /// of the three starts converges in 17 passes, where it took 16, and the returned start ends
+    /// 0.041 log-likelihood units higher (−44.866 to −44.825). The density's second shape moves
+    /// from 39.387 to 35.699, its first from 1.3258 to 1.1890, the invariant share from 0.97121 to
+    /// 0.97580. It was `bc971190b6a04d1fbb8aca218364c032`. Recorded on the macOS host (arm64) only.
+    const FITTED_PARAMETERS_MD5: &str = "a0ce16cd85c30ebb9b3c682b19d00b05";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -541,7 +547,13 @@ mod tests {
     /// **Re-recorded 2026-11-28**, when the header lost its `lowDepth` FILTER line, which no
     /// record could carry: putting that one line back gives the old checksum exactly. It was
     /// `d7f57fe83f8789748a4b5cffb09c9279`. Recorded on the macOS host (arm64).
-    const CALLS_MD5: &str = "0d8013c6f3f6e7395e48abd39fbb909b";
+    ///
+    /// **Re-recorded 2026-11-28 with JUMP_SLACK removed**, with the fit of
+    /// [`FITTED_PARAMETERS_MD5`]'s last note: no genotype, GQ or FILTER moved; `QUAL` fell by 0.9
+    /// at two of the three records (chrV:121 517.2 to 516.3, chrV:456 516.6 to 515.7), and the
+    /// `##pvcParameters` line moves. It was `0d8013c6f3f6e7395e48abd39fbb909b`. Recorded on the
+    /// macOS host (arm64) only.
+    const CALLS_MD5: &str = "ecf5fbdcc083fb82809009c3d1f128de";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -703,7 +715,15 @@ mod tests {
     /// [`FITTED_PARAMETERS_MD5`] says: the density's second shape moves from 44.315 to 44.324, the
     /// libraries' error multipliers in their sixth digit. It was
     /// `f84b1cc515d7734befab55cc9a13a192`. Recorded on the macOS host (arm64).
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "81f82740851e52c2ba37165184d0b76a";
+    /// **Re-recorded 2026-11-28 with JUMP_SLACK removed**, as [`FITTED_PARAMETERS_MD5`] says: the
+    /// starts converge in 21, 18 and 13 passes, where they took 22, 13 and 13, and the returned
+    /// start ends 0.035 log-likelihood units lower (−482.266 to −482.301), a difference far below
+    /// the two units that separate two parameter values statistically. The density's second shape
+    /// moves from 44.324 to 30.595, its first from 1.3749 to 1.0766, the invariant share from
+    /// 0.97413 to 0.97720; the libraries' error multipliers in their third digit (read group 1
+    /// 6.444 to 6.380). It was `81f82740851e52c2ba37165184d0b76a`. Recorded on the macOS host
+    /// (arm64) only.
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "02b3c475486b33d11a4986f757c537fd";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -900,7 +920,13 @@ mod tests {
     /// **Re-recorded 2026-11-28**, when the header lost its `lowDepth` FILTER line, which no
     /// record could carry: putting that one line back gives the old checksum exactly. It was
     /// `bb6808092b9297bdc23ffed00cc0c5c6`. Recorded on the macOS host (arm64).
-    const WITH_ERRORS_CALLS_MD5: &str = "b9a0bd90732626e1d66a36333db4d785";
+    ///
+    /// **Re-recorded 2026-11-28 with JUMP_SLACK removed**, with the fit of
+    /// [`WITH_ERRORS_FITTED_PARAMETERS_MD5`]'s last note: no genotype or FILTER moved; `QUAL` fell
+    /// by 0.2 at two of the three records (chrV:121 177.5 to 177.3, chrV:456 173.5 to 173.3), the
+    /// homozygous-reference call's GQ at both from 70 to 69, and one PL from 625 to 626. It was
+    /// `b9a0bd90732626e1d66a36333db4d785`. Recorded on the macOS host (arm64) only.
+    const WITH_ERRORS_CALLS_MD5: &str = "f7698d080ce313c24c58c5ca3eda7aa8";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
