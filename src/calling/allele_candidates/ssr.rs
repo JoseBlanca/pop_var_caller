@@ -86,10 +86,6 @@ pub(super) struct RepeatLadder {
     ///
     /// One `u32` per allele, refilled per locus like the rest.
     rung_of_table_index: Vec<u32>,
-    /// The cohort's modal repeat count — the most-supported rung, ties to the shorter. Filled by
-    /// [`build_ladder`], and meaningless while `rungs` is empty, which is why
-    /// [`modal_repeat_count`](Self::modal_repeat_count) asserts rather than reads.
-    modal_repeat_count: u32,
 }
 
 /// **One repeat count and the merge-table indices of the sequences observed at it.**
@@ -117,22 +113,18 @@ struct Rung {
 impl RepeatLadder {
     /// Empty the ladder without releasing what earlier loci reserved.
     ///
-    /// **`clear` on all three buffers, and the mode reset with them.** A ladder left holding the
-    /// previous locus's mode while its rungs are empty would answer
-    /// [`modal_repeat_count`](Self::modal_repeat_count) with a neighbour's number instead of
-    /// asserting, which is the one failure the assertion exists to prevent.
+    /// **`clear` on all three buffers**, destructured so that a buffer added later has to be
+    /// answered for here rather than carried from one locus into the next.
     #[inline]
     pub(super) fn clear(&mut self) {
         let Self {
             table_indices_by_rung,
             rungs,
             rung_of_table_index,
-            modal_repeat_count,
         } = self;
         table_indices_by_rung.clear();
         rungs.clear();
         rung_of_table_index.clear();
-        *modal_repeat_count = 0;
     }
 
     /// How many distinct repeat counts the locus's sequences occupy. Zero only before a build.
@@ -235,11 +227,20 @@ impl RepeatLadder {
     ///
     /// On an unbuilt ladder. The alternative is answering 0, which is a legal repeat count — a
     /// tract a deletion removed entirely — so a caller could not tell the two apart.
-    #[inline]
-    #[cfg_attr(not(test), expect(dead_code, reason = "only tests read it"))]
+    ///
+    /// **Computed when asked, and only in tests.** [`build_ladder`] filled it at every repeat
+    /// tract until 2026-11-28 while nothing outside the tests read it.
+    #[cfg(test)]
     pub(super) fn modal_repeat_count(&self) -> u32 {
         self.assert_built();
-        self.modal_repeat_count
+        // Strictly greater, walking the rungs shortest-first, so a tie keeps the shorter rung.
+        let mut modal = self.rungs[0];
+        for &rung in &self.rungs[1..] {
+            if rung.cohort_reads > modal.cohort_reads {
+                modal = rung;
+            }
+        }
+        modal.repeat_count
     }
 
     /// The `rung`-th rung, with the message a caller reading another locus's buffer needs.
@@ -265,8 +266,8 @@ impl RepeatLadder {
     }
 }
 
-/// **Group one repeat tract's alleles by repeat count, and find the cohort's modal count**
-/// (spec §3; arch §2.1) — the ladder every later step of this path reads.
+/// **Group one repeat tract's alleles by repeat count** (spec §3; arch §2.1) — the ladder every
+/// later step of this path reads.
 ///
 /// **Run it after [`summarise_alleles`] on the same locus**, which is
 /// what fills the per-allele read totals a rung's own total is summed from and what sizes the
@@ -277,11 +278,6 @@ impl RepeatLadder {
 /// **The key is floor division and nothing else.** A sequence whose length is not a whole number
 /// of motif units lands on the rung below and is counted there once — it is not dropped and not
 /// counted twice. The ladder's job is to place every observed sequence somewhere.
-///
-/// **The mode is the most-supported rung and ties break toward the shorter**, which is the tie
-/// rule production uses and is kept for determinism rather than for a measured reason: the output
-/// must be byte-identical at any worker count (`doc/devel/ng/spec/candidate_alleles.md` §8), so
-/// no tie may fall through to the order the samples were walked in.
 ///
 /// # Panics
 ///
@@ -405,16 +401,6 @@ pub(super) fn build_ladder_keyed(
         ladder.rung_of_table_index[table_index as usize] = u32::try_from(ladder.rungs.len() - 1)
             .expect("a merge table narrower than four billion");
     }
-
-    // Strictly greater, walking the rungs shortest-first, so a tie keeps the shorter rung — the
-    // tie rule this function's own documentation states.
-    let mut modal = ladder.rungs[0];
-    for &rung in &ladder.rungs[1..] {
-        if rung.cohort_reads > modal.cohort_reads {
-            modal = rung;
-        }
-    }
-    ladder.modal_repeat_count = modal.repeat_count;
 }
 
 /// **32 tract sequences including the reference, where the ordinary path allows six**
