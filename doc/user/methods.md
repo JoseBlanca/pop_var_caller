@@ -795,7 +795,7 @@ followed by Beagle, and with STITCH, on simulated inbred and outbred cohorts.
 
 **In outbred cohorts the results are mixed, and measured only in simulations.** In an outbred
 population of 400 samples simulated with msprime (100 samples each at 30×, 10×, 5× and 2×), the
-refinement cut the variant genotypes missed at 2× from 12,220 to 1,546, and 7 of 94,860 phase
+refinement cut the variant genotypes missed at 2× from 12,220 to 1,506, and 15 of 100,369 phase
 links were wrong ([Accuracy](accuracy.md#imputation-genotype-refinement-and-filling)). In a
 cohort of 40 samples from the same kind of simulation, all at 2×, it got more genotypes right
 (29,381 to 31,378) but fewer heterozygotes (7,521 to 7,042). On cohorts built from 64 founder

@@ -67,8 +67,8 @@ pvc call-from-psps --reference genome.fa --psp psps/ \
 - **`--refine-genotypes auto` turns imputation on** when the cohort has at least 10 samples and
   their median inbreeding coefficient is at least 0.5; the VCF header says whether it ran. In
   the 100 samples at 2× of a simulated selfing population (inbreeding coefficient 0.9), it cut
-  the missed SNP genotypes from 1,710 to 467 and the genotypes left uncalled from 32,687 to 734,
-  while false variant genotypes rose from 73 to 178
+  the missed SNP genotypes from 1,709 to 464 and the genotypes left uncalled from 32,687 to 700,
+  while false variant genotypes rose from 73 to 182
   ([Accuracy](accuracy.md#imputation-genotype-refinement-and-filling)). Check
   `<name>.fill_check.tsv` beside the VCF afterwards
   ([the fill check](neighbour_evidence.md#how-good-the-fills-are-the-fill-check)).
