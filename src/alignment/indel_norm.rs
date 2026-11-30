@@ -151,9 +151,11 @@ fn length_on_read(op: CigarOp) -> usize {
 /// 4. when `remove_deletions_at_ends`, strip leading and trailing
 ///    deletions, recording the leading deletion's reference length so the
 ///    caller can bump the read start. With it `false`, a leading/trailing
-///    deletion is left in place (the walker's cursor rejects first/last-op
-///    indels anyway, and keeping `alignment_start` fixed preserves the
-///    coordinate-sort invariant the read stream relies on).
+///    deletion is left in place (keeping `alignment_start` fixed preserves the
+///    coordinate-sort invariant the read stream relies on). The walker's cursor
+///    then drops it if it is the CIGAR's first or last operation, and keeps it
+///    if a soft clip comes first (`5S 2D 43M`): owner decision B10, reasoned
+///    at `CigarCursor::emit_event_for_op_overlapping`.
 fn build_cigar(elements: &[CigarOp], remove_deletions_at_ends: bool) -> LeftAlignResult {
     // (1) drop zeros.
     let mut nonzero: Vec<CigarOp> = elements
@@ -257,8 +259,9 @@ fn build_cigar(elements: &[CigarOp], remove_deletions_at_ends: bool) -> LeftAlig
 /// to a read end is stripped (bumping `alignment_start` via
 /// `leading_deletion_bases_removed`) or kept in place. The per-sample read
 /// prep passes `false` so `alignment_start` stays fixed and the read
-/// stream stays coordinate-sorted; the cursor rejects the resulting
-/// first-op deletion anyway.
+/// stream stays coordinate-sorted. The cursor drops the resulting
+/// deletion when it is the CIGAR's first operation, and keeps it behind a
+/// soft clip (owner decision B10; see `build_cigar`).
 ///
 /// Port of GATK `AlignmentUtils.leftAlignIndels`.
 pub(crate) fn left_align_cigar(

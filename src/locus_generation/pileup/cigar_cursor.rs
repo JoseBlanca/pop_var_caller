@@ -369,6 +369,15 @@ impl CigarCursor {
     ) {
         let off = self.offsets[i];
         let n_ops = read.cigar.len();
+        // **`is_first` and `is_last` count a clip as an operation, deliberately** (owner
+        // decision B10, 2026-11-30). An indel at either end of the CIGAR has no flank on that
+        // side and is dropped (freebayes' rule); one directly behind a soft clip is op 1 and is
+        // kept. So `5S 3M 2D 40M` in a homopolymer, which left-aligns to `5S 2D 43M`, keeps its
+        // deletion, while the same read unclipped (`3M 2D 40M` → `2D 43M`) loses it. That is
+        // not one piece of evidence treated two ways: the mapper saw five more bases at that edge
+        // and chose to clip them and place the deletion, a decision it could not have made
+        // without them. How often it happens depends on the library and the mapper, so one
+        // dataset's count would not settle it. `decompose` (the test oracle) applies the same rule.
         let is_first = i == 0;
         let is_last = i + 1 == n_ops;
         match read.cigar[i] {
@@ -583,6 +592,8 @@ impl CigarCursor {
             if off.ref_pos > break_threshold {
                 break;
             }
+            // First and last count a clip as an operation (owner decision B10): see
+            // `emit_event_for_op_overlapping`.
             let is_first = i == 0;
             let is_last = i + 1 == n_ops;
             match read.cigar[i] {
