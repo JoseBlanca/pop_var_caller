@@ -1741,11 +1741,16 @@ mod tests {
         assert_eq!(from_whole_psps, from_second_psps);
     }
 
-    /// **The partition by contig: one job a contig, joined in order, writes the records of one run
-    /// over both** — with the hidden-duplication filter off, since a job fits that filter on its
-    /// own contig only (`call_from_psps_regions.md` §5.3).
+    /// **The partition by contig: each contig's job writes the records one run over both writes on
+    /// that contig, and the jobs joined in order write all of them** — with the hidden-duplication
+    /// filter off, since a job fits that filter on its own contig only (`call_from_psps_regions.md`
+    /// §5.3).
+    ///
+    /// Whole contigs are all `--regions` takes here (owner's decision, 2026-11-30), so there is no
+    /// cut inside a contig to test; a BED line naming part of one is refused
+    /// (`call_from_psps::tests`, `a_line_covering_part_of_a_contig_is_refused_before_the_reference_is_read`).
     #[test]
-    fn one_job_a_contig_joined_in_order_writes_the_records_of_one_whole_run() {
+    fn one_job_a_contig_writes_the_whole_runs_records_on_that_contig() {
         use crate::cli::test_fixtures::{
             SECOND_VARYING_CONTIG, a_two_contig_varying_cohort_on_disk,
         };
@@ -1754,96 +1759,37 @@ mod tests {
         let (first_contig, length) = VARYING_CONTIG;
         let psps = walked_into_psps(&cohort);
         let output = cohort.directory.path().join("calls.vcf");
-        let first = a_bed(
-            &cohort,
-            "first.bed",
-            &format!("{first_contig}\t0\t{length}\n"),
-        );
-        let second = a_bed(
-            &cohort,
-            "second.bed",
-            &format!("{SECOND_VARYING_CONTIG}\t0\t{length}\n"),
-        );
-
-        let whole = called_over(&cohort, &psps, &output, None, 0.0);
-        let mut joined = records_of(&called_over(&cohort, &psps, &output, Some(first), 0.0));
-        joined.extend(records_of(&called_over(
-            &cohort,
-            &psps,
-            &output,
-            Some(second),
-            0.0,
-        )));
-
+        let whole = records_of(&called_over(&cohort, &psps, &output, None, 0.0));
         assert!(
-            records(&whole) >= 2 * WHAT_THE_FIXTURE_VARIES_AT,
+            whole.len() >= 2 * WHAT_THE_FIXTURE_VARIES_AT,
             "both contigs must produce calls:\n{}",
             whole.join("\n"),
         );
-        assert_eq!(joined, records_of(&whole));
-    }
 
-    /// **A cut inside a contig: every locus is written by exactly one of the two jobs** — none
-    /// twice, none lost — the rule the owner chose: a locus belongs to the job whose regions hold
-    /// its first base (`call_from_psps_regions.md` §5.2).
-    ///
-    /// Three cuts on the one-contig cohort: in ordinary sequence well clear of any variant; on the
-    /// first sample's substitution itself, which the first job's last base holds; and inside the
-    /// repeat tract, so the tract's record starts in the first job and reaches into the second.
-    ///
-    /// **What may differ near a cut, and why this asserts that nothing does.** The design allows,
-    /// within about one locus of the cut, a phase set split in two, an STR record widened over its
-    /// flank that one run would have merged with a generic record across the cut, and a window
-    /// depth measured without the records before the cut, which only the hidden-duplication filter
-    /// reads. None of the three can show here: no record of this fixture is phased (`PS` is `.`),
-    /// no generic record lies within a flank of the tract, and the filter is off. So every record
-    /// is compared whole — including the one lying on the cut after base 121, which the first job
-    /// owns because its regions hold the record's first base.
-    #[test]
-    fn a_cut_inside_a_contig_writes_every_locus_exactly_once() {
-        let cohort = a_varying_cohort_on_disk();
-        let (contig, length) = VARYING_CONTIG;
-        let psps = walked_into_psps(&cohort);
-        let output = cohort.directory.path().join("calls.vcf");
-        let whole = called_over(&cohort, &psps, &output, None, 0.0);
-        assert!(
-            records(&whole) >= WHAT_THE_FIXTURE_VARIES_AT,
-            "the fixture must produce calls:\n{}",
-            whole.join("\n"),
-        );
-
-        // The last base of the first job, 1-based.
-        for cut in [
-            60,
-            FIRST_SAMPLES_SUBSTITUTION as u64 + 1,
-            (TRACT.0 + TRACT.1) as u64 / 2,
-        ] {
-            let before = a_bed(&cohort, "before.bed", &format!("{contig}\t0\t{cut}\n"));
-            let after = a_bed(
+        let mut joined = Vec::new();
+        for contig in [first_contig, SECOND_VARYING_CONTIG] {
+            let bed = a_bed(
                 &cohort,
-                "after.bed",
-                &format!("{contig}\t{cut}\t{length}\n"),
+                &format!("{contig}.bed"),
+                &format!("{contig}\t0\t{length}\n"),
             );
-            let mut joined = records_of(&called_over(&cohort, &psps, &output, Some(before), 0.0));
-            joined.extend(records_of(&called_over(
-                &cohort,
-                &psps,
-                &output,
-                Some(after),
-                0.0,
-            )));
-
-            assert_eq!(
-                positions_of(&joined),
-                positions_of(&whole),
-                "cut after base {cut}: every locus once, none twice and none lost",
+            let job = records_of(&called_over(&cohort, &psps, &output, Some(bed), 0.0));
+            let whole_on_this_contig: Vec<String> = whole
+                .iter()
+                .filter(|record| record.split('\t').next() == Some(contig))
+                .cloned()
+                .collect();
+            assert!(
+                !whole_on_this_contig.is_empty(),
+                "{contig} must produce calls or this comparison claims nothing",
             );
             assert_eq!(
-                joined,
-                records_of(&whole),
-                "cut after base {cut}: the two jobs' records, joined, are the whole run's",
+                job, whole_on_this_contig,
+                "the {contig} job writes the whole run's records on {contig}",
             );
+            joined.extend(job);
         }
+        assert_eq!(joined, whole);
     }
 
     /// **`--regions` naming everything the psps cover writes the VCF a run without it writes** —
