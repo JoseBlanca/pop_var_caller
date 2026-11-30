@@ -48,6 +48,11 @@ Ranked by what each corrects for what it costs. Each is described in the section
 | 8 | The flank remainder after a split is genotyped alone and is often too weak to call (§4.4) | 2 tracts whose DNA was wrong before the fix too | High: carry the remainder in the STR allele, as flank deletions already are | High; it is the representation change the issue report deferred |
 | — | Not recommended: a mirror of rule 1 in the right flank (§6.1), and the homopolymer guard already measured and reverted (67028cf4) | | | |
 
+**Fixes 5 to 7 were then measured on the stuttering benchmark (§7), and none is worth building
+now.** Both guards proposed for fix 5 break more genotypes than they mend (1 gained against 11
+lost at 50 samples × 15×). The shapes of fixes 6 and 7 did not cost a genotype there, though
+the benchmark understates 7.
+
 ## 2. How this was measured
 
 **Builds.** Two copies of `pvc`, each from `git archive` into the worktree's `tmp/`, built with
@@ -416,11 +421,120 @@ tracts, before and after the fix; the fix changed them by −1 (tract comparison
 (neighbourhood). An interruption inside a tract does not change which path owns an indel, so
 I found no ownership defect particular to them. The gap in accuracy is a separate question.
 
-## 7. What this does not cover
+## 7. Measured on the stuttering benchmark
+
+Fixes 5, 6 and 7 of §1 were each seen at one or three HG002 tracts. This section counts how
+often their shapes occur on the simulated stuttering benchmark, where every genotype is known,
+and what the proposed fix for shape 5 would gain and lose there.
+
+### 7.1 The answer
+
+| shape | | 50 samples × 15× | 1 sample × 30× | 1 sample × 3× |
+|---|---|---|---|---|
+| **5. A misread last base taken as units** (§4.3) | loci with it, per 1,000 STR segments | 33 (100 of 3,000) | 1.5 (18 of 12,000) | 0.08 (1 of 12,000) |
+| | genotypes at those loci, wrong | 13 of 103 | 0 of 18 | 1 of 1 |
+| | turned right by refusing a one-base remainder | 0 (1 right one turned wrong) | 0 (none changed) | 0 (none changed) |
+| | turned right by refusing a one-error remainder | 1 (11 right ones turned wrong) | 0 (none changed) | 0 (1 wrong one changed, still wrong) |
+| **6. Reads that stop before the pinning mismatch** (§4.6) | loci with it | 0 | 0 | 0 |
+| **7. A SNP that completes a unit, no length change** (§3) | loci with it, per 1,000 STR segments | 0.3 (1 of 3,000; 25 genotypes carry it) | 0.08 (1 of 12,000) | 0.08 (the same locus) |
+| | genotypes carrying it, wrong | 0 of 25 | 0 of 1 | 0 of 1 |
+
+A *genotype* is one sample at one STR segment, scored right when both of its called sequences
+over the segment and 30 bases either side are the truth's (the benchmark's own scorer). Over the
+whole 50-sample run, 7,079 of its 150,000 genotypes are wrong.
+
+**Shape 5 is common in a stuttering cohort and costs almost nothing.** One locus in 30 has a read
+whose rule 2 remainder is one misread base, but refusing the split fixes at most 1 genotype in
+the 150,000, and the second guard of §4.3 breaks 11 right ones to do it. The 13 wrong genotypes at
+those loci are 12 long homopolymers and dinucleotides with several length alleles (`G30`, `T24`,
+`(AT)21`) and one pentanucleotide: the segments whose long alleles give rule 2 the most
+insertions to split, and the hardest to call anyway. They are wrong at 1 in 8 against 1 in 15 for
+variant genotypes overall, but the split is not what makes them wrong, since refusing it fixes at
+most one.
+
+**Refusing the split does harm because it sends the read back to the reference length.** At
+segment 380 (`(CA)28`, a sample whose truth is `(CA)34` on both copies), one read shows 33 units
+and then `CT`. With the split, the tract counts it as 33 units, one unit short, which the stutter
+model absorbs: the call is `(CA)34` twice, GQ 16. With the second guard the whole insertion goes
+to the flank, the tract counts the read as `(CA)28`, and the call becomes `(CA)28/(CA)34` at GQ 4.
+The first guard, which refuses only a one-base remainder, changes too few reads to matter either
+way.
+
+**Shapes 6 and 7 are close to absent here, partly by construction** (§7.3). Rule 1 moved some
+read at 258 of the 3,000 segments in the 50-sample run, but at 301 of the 314 sample-and-segment
+pairs it moved a single read: a misread pinned that read's indel, not a flank variant shared by a
+haplotype. No read that carries a moved indel stops short of the mismatch anywhere.
+
+### 7.2 How this was measured
+
+**Builds.** `pvc` and the simulator from 084fa185 (`code-quality`), in the `profiling` profile,
+with native cargo. A second, scratch copy of `pvc` adds one test to rule 2
+(`split_a_right_edge_insertion_at_the_units`), chosen at run time, for the two guards §4.3 names:
+
+- *refuse a one-base remainder*: no split when one base would be left on the edge;
+- *refuse a one-error remainder*: no split when the remainder is no longer than one unit and
+  differs from the repeat's next bases at exactly one base. It also refuses chr1:204,112,502's
+  real `CT`.
+
+The scratch copy is not committed; nothing in `src/` changed.
+
+**Cohorts.** `examples/ng_str_stutter_benchmark.rs` with `design=pcr`:
+
+- 50 samples at 15×, the benchmark's default genome: 4 Mb, 3,000 STR segments, 500 bundles;
+- one sample at 30× and the same sample at 3×: 16 Mb with 12,000 STR segments and no bundles,
+  four times the segments so that a rare shape has a chance to appear in one sample.
+
+Reads were mapped with minimap2 (`-ax sr`), as the benchmark does. Each build called each cohort
+with `call-from-alignments --defaults --threads 4`, and the calls were scored with
+`benchmarks/suite/lib/stutter_score_callers.py`. STR bundles are not scored here.
+
+**Shapes.** A script replays rules 1 and 2 of `tract_edge.rs` on every read's alignment (the
+mapper already places each gap at its left-most position, so the caller's left-alignment is not
+replayed) and counts, per sample and segment:
+
+- shape 5: reads that rule 2 splits and whose remainder meets either guard's test;
+- shape 6: reads whose left-flank indel equals one that rule 1 moves in another read of the same
+  sample, but whose alignment stops before the bases rule 1 would move it past;
+- shape 7: from the truth, an allele whose only difference from a pure-length allele is a SNP
+  in the left flank that continues the repeat, on an allele of the reference length.
+
+### 7.3 What the benchmark cannot show
+
+- **A SNP that continues the repeat is about ten times rarer than on HG002.** The simulator
+  plants a flank SNP beside one segment in ten, anywhere within 30 bases, so 14 of the 12,000
+  segments have such an allele (1.2 per 1,000), against 284 of HG002's 21,416 tracts (13 per
+  1,000, §3.4).
+- **Shape 7's mechanism is not simulated.** The simulator stutters an allele at the rate for its
+  own repeat count, not the longer run the SNP makes (`examples/ng_str_stutter_benchmark.rs`,
+  lines 3367–3373: `repeats: allele.repeats`). So a SNP-alone haplotype stutters no more than its
+  neighbours, which is exactly what the caller assumes. Zero errors here says nothing about chr7.
+- **Shape 6 needs a flank indel on a haplotype that also has a flank mismatch.** The simulator's
+  flanks carry no repeat, and the only indels it plants by a segment are deletions across the
+  edge, so the shape can arise only from a unit-completing SNP plus a length change: 1 locus in
+  the 50-sample run, where no read stopped short.
+- **Misreads are substitutions drawn per base from its quality.** HG002 chr17:7,312,110 has 19 of
+  30 long-allele reads ending `T26 A`, a systematic error after a long homopolymer, which the
+  simulator does not make. And the simulator plants no real insertion beside a tract, so the risk
+  §4.3 named (a real remainder refused) cannot occur here; the harm measured above is a
+  different one.
+
+### 7.4 Recommendation
+
+- **Shape 5: do not build either guard.** Refusing a one-base remainder gained nothing and lost
+  1 genotype; refusing a one-error remainder gained 1 and lost 11. If chr17 is to be fixed, the
+  read should leave the tract count altogether, as a partial read does, not return to the
+  reference length; at one HG002 tract it is not worth building now.
+- **Shape 6: not worth fixing now.** It occurred nowhere here, and at one tract (chr9:83,662,274)
+  in 21,416 on HG002.
+- **Shape 7: not worth fixing now, and this benchmark cannot settle it.** HG002 lost 1 of its 196
+  tracts with the shape (§3.4). Measuring it on simulated data would first need the simulator to
+  stutter a SNP-joined run at its joined length.
+
+## 8. What this does not cover
 
 - **One sample.** Every HG002 number is one high-coverage sample; the tomato sites are one
-  cohort of 63 at about 11 reads a sample. Nothing here measures the stuttering benchmark or a
-  cohort of hundreds.
+  cohort of 63 at about 11 reads a sample. Fixes 5 to 7 were counted on the stuttering benchmark
+  (§7); nothing else here measures it, and nothing measures a cohort of hundreds.
 - **3× and below.** HG002 was called at 30× and 50× only. The co-occurrence evidence of §3.5
   fails there by construction.
 - **Bundles and satellites** are counted (§6.3), not scored.
