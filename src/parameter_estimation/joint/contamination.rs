@@ -1204,34 +1204,78 @@ fn binomial(k: u32, n: u32, p: f64) -> f64 {
     float::powi(p, k as i32) * float::powi(1.0 - p, (n - k.min(n)) as i32)
 }
 
-/// The `wanted` eigenvectors of largest eigenvalue of a small symmetric matrix, by cyclic
-/// Jacobi rotation ([`linear_algebra::jacobi_rotations`]). One row per sample, so at a cohort of
-/// several thousand this is a matrix of several thousand by several thousand.
+/// The `wanted` eigenvectors of largest eigenvalue of the samples' similarity matrix: one row per
+/// sample, `wanted` coordinates in it.
 ///
-/// **This is the part of contamination that does not scale.** It runs on one thread and its cost
-/// grows faster than samples³ once the matrix leaves the cache: on drawn panels of 35,000 markers
-/// it took 1.7 s at 500 samples, 17 s at 1,000 and 263 s at 2,000 (B15, 2026-11-30), which puts
-/// 5,000 samples at more than an hour. A subspace iteration for the few leading eigenvectors
-/// (eight vectors, Rayleigh–Ritz, six or seven rounds) took 0.10 s at 2,000 samples, and its
-/// coordinates differed from these by at most 3 × 10⁻¹¹ — the last digits, which is why it is an
-/// owner decision rather than done here.
+/// **A cohort of more than 64 samples takes a restarted block Krylov method
+/// ([`linear_algebra::leading_eigenpairs`]), one of 64 or fewer the full Jacobi solve
+/// ([`linear_algebra::jacobi_rotations`])**, which was the only method until 2026-11-30. The full
+/// solve finds every eigenvector, though the fit uses four, and costs more than samples³ once the
+/// matrix leaves the cache; the Krylov method costs a few dozen products of the matrix with eight
+/// vectors. On drawn panels of 35,000 markers (test profile, 2026-11-30):
+///
+/// | samples | full solve | Krylov, four subpopulations | Krylov, one population |
+/// |--------:|-----------:|----------------------------:|-----------------------:|
+/// |     500 |      1.5 s |                     0.05 s |                 0.07 s |
+/// |   1,000 |       18 s |                     0.13 s |                 0.16 s |
+/// |   2,000 |      223 s |                     0.31 s |                 0.45 s |
+///
+/// The coordinates differed from the full solve's by at most 3 × 10⁻¹¹. One population is the
+/// slow case: every axis then sits in the noise, a fraction of a percent above the next, and the
+/// method took 22 restarts at 2,000 samples against 14.
+///
+/// **Where in the cohort's space the axes point is all the fit uses**: the leverage and the
+/// fitted lines are least squares on the coordinates, so they are the same for any basis of the
+/// space the axes span, and the sign of each axis does not matter.
+///
+/// **Small cohorts.** No cohort of fewer than eight samples gets here: one sample is refused
+/// before markers are chosen ([`NotIdentifiedReason::NoPanel`]), and two to seven cannot reach the
+/// eight samples with reads a marker needs ([`MIN_SAMPLES_WITH_DATA`]), so they are refused for too
+/// few markers. Were they asked, the answer is as many axes as there are samples. Every cohort up
+/// to 64 samples keeps the full solve, bit for bit as before: there the Krylov basis (16 kept
+/// vectors and six blocks of eight, [`EIGEN_SHAPE`]) would hold the whole space.
 fn leading_eigenvectors(matrix: &[f64], n: usize, wanted: usize) -> Vec<Vec<f64>> {
-    let (diagonal, v) = linear_algebra::jacobi_rotations(matrix, n, 1e-18, 1e-15);
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&i, &j| {
-        diagonal[j]
-            .partial_cmp(&diagonal[i])
-            .expect("no NaN in a similarity matrix")
-    });
-    (0..n)
-        .map(|sample| {
-            order[..wanted.min(n)]
-                .iter()
-                .map(|&axis| v[sample * n + axis])
-                .collect()
-        })
-        .collect()
+    let wanted = wanted.min(n);
+    let block = EIGEN_SHAPE.block.max(wanted);
+    let shape = linear_algebra::KrylovShape {
+        block,
+        kept: EIGEN_SHAPE.kept.max(block),
+        ..EIGEN_SHAPE
+    };
+    if n <= shape.kept + shape.depth * shape.block {
+        let (diagonal, v) = linear_algebra::jacobi_rotations(matrix, n, 1e-18, 1e-15);
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&i, &j| {
+            diagonal[j]
+                .partial_cmp(&diagonal[i])
+                .expect("no NaN in a similarity matrix")
+        });
+        return (0..n)
+            .map(|sample| {
+                order[..wanted]
+                    .iter()
+                    .map(|&axis| v[sample * n + axis])
+                    .collect()
+            })
+            .collect();
+    }
+    let pairs = linear_algebra::leading_eigenpairs(matrix, n, wanted, shape);
+    if !pairs.converged {
+        crate::parameter_estimation::progress::note(format!(
+            "contamination: the panel's axes of variation stopped short of full precision after {} \
+             restarts; the fit goes on with them",
+            pairs.restarts
+        ));
+    }
+    pairs.vectors.chunks(wanted).map(<[f64]>::to_vec).collect()
 }
+
+/// The Krylov basis [`leading_eigenvectors`] builds.
+const EIGEN_SHAPE: linear_algebra::KrylovShape = linear_algebra::KrylovShape {
+    block: 8,
+    depth: 6,
+    kept: 16,
+};
 
 /// Gaussian elimination with partial pivoting on a `width × width` system. `None` where it is
 /// singular.
@@ -2403,5 +2447,148 @@ mod tests {
         let ordinary = [2.0, 0.0, 0.0, 4.0];
         let answer = solve(&ordinary, &[2.0, 8.0], 2).expect("not singular");
         assert!((answer[0] - 1.0).abs() < 1e-12 && (answer[1] - 2.0).abs() < 1e-12);
+    }
+    fn fit_panel(panel: &[SampleCensusEvidence]) -> Vec<SampleContaminationEstimates> {
+        let samples = panel.len();
+        fit_contamination(
+            &mut as_cohort(panel),
+            &DepthBinEdges::for_census(),
+            &error_rates(samples, 1, 0.002),
+            &vec![0.0; samples],
+            &[],
+            &ContaminationConfig::default(),
+        )
+        .expect("a resident census has no file to fail on")
+    }
+
+    /// **The smallest cohorts.** One sample has no panel and is refused; two and three samples
+    /// cannot reach the eight with reads that a marker needs ([`MIN_SAMPLES_WITH_DATA`]), so they
+    /// are refused for too few markers; eight samples reach the axes, by the full solve. None of
+    /// them reaches the Krylov method, and none fails.
+    #[test]
+    fn one_to_three_samples_are_refused_and_eight_reach_the_axes() {
+        let refused_for = |samples: usize, reason: NotIdentifiedReason| {
+            let panel = structured_panel(samples, 4_000, 3.0, 1, 0.20, None, 0x0123);
+            for sample in &fit_panel(&panel) {
+                for (_, estimate) in sample {
+                    assert_eq!(*estimate, ContaminationEstimate::NotIdentified { reason });
+                }
+            }
+        };
+        refused_for(1, NotIdentifiedReason::NoPanel);
+        refused_for(2, NotIdentifiedReason::TooFewMarkers);
+        refused_for(3, NotIdentifiedReason::TooFewMarkers);
+        // Eight samples reach the axes. With four axes a sample's mean leverage is 5/8, so most
+        // are refused as their own echo; that is the fit's answer and not a failure.
+        let panel = structured_panel(8, 4_000, 3.0, 2, 0.20, None, 0x0808);
+        for sample in &fit_panel(&panel) {
+            match sample[0].1 {
+                ContaminationEstimate::Estimated { alpha, .. } => {
+                    assert!((0.0..=0.5).contains(&alpha), "eight samples: α = {alpha}");
+                }
+                ContaminationEstimate::NotIdentified { reason } => assert_eq!(
+                    reason,
+                    NotIdentifiedReason::OwnFrequencyIsItsOwnEcho,
+                    "eight samples refused before the axes"
+                ),
+            }
+        }
+    }
+
+    /// **The eigenvectors of one, two and three samples' matrices**, which the fit never asks for
+    /// today but which must not fail: as many unit vectors as there are samples, at most.
+    #[test]
+    fn the_axes_of_one_two_and_three_samples_are_unit_vectors() {
+        let matrices: [&[f64]; 3] = [
+            &[2.0],
+            &[2.0, 1.0, 1.0, 3.0],
+            &[4.0, 1.0, 0.5, 1.0, 3.0, 0.2, 0.5, 0.2, 1.0],
+        ];
+        for (n, matrix) in (1..=3).zip(matrices) {
+            let axes = leading_eigenvectors(matrix, n, DEFAULT_COMPONENTS);
+            assert_eq!(axes.len(), n);
+            for axis in 0..n {
+                let norm: f64 = axes.iter().map(|row| row[axis] * row[axis]).sum();
+                assert!(
+                    (norm - 1.0).abs() < 1e-12,
+                    "{n} samples, axis {axis}: |v|² = {norm}"
+                );
+            }
+        }
+    }
+
+    /// **The same fractions, to the bit, at one thread and at four**, on a panel wide enough to
+    /// take the subspace iteration rather than the full solve.
+    #[test]
+    fn the_fit_is_the_same_at_one_thread_and_at_four() {
+        let samples = 90;
+        assert!(samples > EIGEN_SHAPE.kept + EIGEN_SHAPE.depth * EIGEN_SHAPE.block);
+        let panel = structured_panel(samples, 6_000, 3.0, 4, 0.20, Some((0, 0.03)), 0x7EAD);
+        let at = |threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("a thread pool")
+                .install(|| fit_panel(&panel))
+        };
+        let (one, four) = (at(1), at(4));
+        let bits = |estimates: &[SampleContaminationEstimates]| -> Vec<u64> {
+            estimates
+                .iter()
+                .flat_map(|sample| sample.iter().map(|(_, e)| alpha_of(e).to_bits()))
+                .collect()
+        };
+        assert_eq!(bits(&one), bits(&four));
+        assert_eq!(one, four);
+    }
+
+    /// **The subspace iteration's axes span the space the full solve's do**, on a similarity
+    /// matrix built from a structured panel: the leverage, which depends on that space alone,
+    /// agrees to 10⁻⁹.
+    #[test]
+    fn the_subspace_axes_give_the_leverage_the_full_solve_gives() {
+        let samples = 120;
+        let mut rng = Rng(0x1EAF_2026);
+        let markers: Vec<Marker> = (0..3_000)
+            .map(|_| {
+                let ancestral = rng.uniform().clamp(0.05, 0.95);
+                let frequencies: Vec<f64> = (0..5)
+                    .map(|_| rng.beta(ancestral * 4.0, (1.0 - ancestral) * 4.0))
+                    .collect();
+                let dosage: Vec<f64> = (0..samples)
+                    .map(|s| f64::from(rng.binomial(2, frequencies[s % 5])))
+                    .collect();
+                Marker {
+                    alternative: Vec::new(),
+                    depth: Vec::new(),
+                    depth_low: Vec::new(),
+                    depth_high: Vec::new(),
+                    pooled: (dosage.iter().sum::<f64>() / (2.0 * samples as f64)).clamp(0.01, 0.99),
+                    dosage,
+                    cleanliness: 1.0,
+                }
+            })
+            .collect();
+        let gram = similarity_matrix(&markers, samples);
+        let components = DEFAULT_COMPONENTS;
+        let subspace = leading_eigenvectors(&gram, samples, components);
+        let (diagonal, v) = linear_algebra::jacobi_rotations(&gram, samples, 1e-18, 1e-15);
+        let mut order: Vec<usize> = (0..samples).collect();
+        order.sort_by(|&i, &j| diagonal[j].total_cmp(&diagonal[i]));
+        let full: Vec<Vec<f64>> = (0..samples)
+            .map(|s| {
+                order[..components]
+                    .iter()
+                    .map(|&a| v[s * samples + a])
+                    .collect()
+            })
+            .collect();
+        let (by_subspace, by_full) = (
+            coordinate_leverage(&subspace, components),
+            coordinate_leverage(&full, components),
+        );
+        for (a, b) in by_subspace.iter().zip(&by_full) {
+            assert!((a - b).abs() < 1e-9, "leverage {a} against {b}");
+        }
     }
 }
