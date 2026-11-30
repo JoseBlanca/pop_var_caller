@@ -113,6 +113,17 @@ Usage:
         --calibration-out calib.tsv --sweep-out sweep.tsv --genotype-out gt.tsv \\
         --verdicts-out verdicts.tsv
 
+**Known truth-set errors are reported apart, not dropped.** `--truth-errors`
+names a TSV of spans (contig, first, last; 1-based inclusive) where the truth
+set has been shown wrong — for HG002, `benchmarks/suite/data/hg002_tr/
+truth_errors.tsv`, which carries the evidence and the date beside each row. The
+genotype comparison puts every tract overlapping such a span in a class of its
+own, [`FLAGGED_CLASS`], instead of its period class: the tract still appears in
+the genotype table and the verdicts, and counts for or against no caller's
+homopolymer or period-2+ figure. A listed span that matches no tract is named on
+standard error, so a stale list shows up. The calibration and the sweep are
+record-level and do not read the list.
+
 `--verdicts-out` writes one row per truth-called tract naming which counter of
 the genotype comparison it landed in, so two arms can be joined on the tract
 and report which verdicts FLIPPED — `tract_verdict_flips.py` does the join.
@@ -814,6 +825,49 @@ def period_class_of(period: int) -> str:
     return "homopolymer" if period == 1 else "period2plus"
 
 
+FLAGGED_CLASS = "flagged_truth_error"
+
+
+class TruthErrors:
+    """Spans where the truth set is known to be wrong, read from `--truth-errors`.
+
+    A TSV whose first three columns are contig, first and last base (1-based,
+    inclusive); later columns carry the evidence and are not read. Lines
+    starting `#` are comments.
+    """
+
+    def __init__(self, spans: list[tuple[str, int, int]]) -> None:
+        self.spans = spans
+        self._matched: set[int] = set()
+
+    @classmethod
+    def read(cls, path: Path) -> "TruthErrors":
+        spans = []
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                if not line.strip() or line.startswith("#"):
+                    continue
+                fields = line.rstrip("\n").split("\t")
+                if len(fields) < 3:
+                    raise SystemExit(
+                        f"{path}: a truth-error row needs contig, first, last; got {line!r}"
+                    )
+                spans.append((fields[0], int(fields[1]), int(fields[2])))
+        return cls(spans)
+
+    def covers(self, contig: str, start: int, end: int) -> bool:
+        """Whether the BED tract `[start, end)` overlaps a listed span."""
+        hit = False
+        for index, (span_contig, first, last) in enumerate(self.spans):
+            if span_contig == contig and start + 1 <= last and end >= first:
+                self._matched.add(index)
+                hit = True
+        return hit
+
+    def unmatched(self) -> list[tuple[str, int, int]]:
+        return [one for index, one in enumerate(self.spans) if index not in self._matched]
+
+
 class TruthSites:
     """The truth records' spans per contig, asked "is there a variant here?"."""
 
@@ -1108,8 +1162,12 @@ def compare_genotypes(
     query_column: int,
     truth_column: int,
     tract_bases: dict[tuple[str, int, int], tuple[int, str]],
+    truth_errors: TruthErrors | None = None,
 ) -> tuple[dict[str, GenotypeCell], list[tuple[str, int, int, str, str, bool | None]]]:
     """How often the caller says the tract holds what the truth says it holds.
+
+    A tract overlapping a span of `truth_errors` is scored in [`FLAGGED_CLASS`]
+    instead of its period class.
 
     Returns the per-period-class totals **and one verdict per truth-called
     tract** — (contig, start, end, period class, verdict, lengths right) — which
@@ -1167,6 +1225,8 @@ def compare_genotypes(
     for key, truth_records in truth_near.items():
         contig, start, end, period = key
         period_class = period_class_of(period)
+        if truth_errors is not None and truth_errors.covers(contig, start, end):
+            period_class = FLAGGED_CLASS
 
         def record_verdict(verdict: str, lengths_right: bool | None = None) -> None:
             verdicts.append((contig, start, end, period_class, verdict, lengths_right))
@@ -1331,6 +1391,26 @@ def _pin_compare(
     return cells[period_class_of(period)], verdicts
 
 
+def _pin_compare_flagged(
+    tract_bases: str, period: int, truth: list, query: list,
+    tract: tuple[int, int], flagged: list[tuple[str, int, int]],
+) -> tuple[dict[str, GenotypeCell], list]:
+    """`_pin_compare` over a chosen BED tract, with a truth-error list."""
+    reference = _pin_reference(tract_bases)
+    ground = TractGround.from_intervals(
+        {"chr1": [TractInterval(tract[0], tract[1], period)]}
+    )
+    return compare_genotypes(
+        [_pin_record(*one) for one in query],
+        [_pin_record(*one) for one in truth],
+        ground,
+        0,
+        0,
+        {("chr1", *tract): (PIN_FIRST, reference)},
+        TruthErrors(flagged),
+    )
+
+
 def self_test() -> int:
     """Six shapes this comparison has to get right, each hand-checkable.
 
@@ -1459,6 +1539,38 @@ def self_test() -> int:
           cell.genotype_right, 0)
     check("and the neighbourhood agrees", cell.right_in_neighbourhood, 1)
 
+    # 7. **The tract's first base is the repeat's, not the flank's.** The truth
+    #    has a SNP on the flank's last base (100) and nothing in the repeat; the
+    #    caller writes nothing. Over the tract `pvc dev type-regions` writes,
+    #    BED (100, 110), they agree. Over the tract the suite wrote until
+    #    2026-11-30, one base early at (99, 110), the SNP was charged to it.
+    snp_on_flank = dict(truth=[(100, "C", "T", "0|1")], query=[(105, "T", "A", "0/0")])
+    cells, _ = _pin_compare_flagged("TTTTTTTTTT", 1, tract=PIN_TRACT, flagged=[],
+                                    **snp_on_flank)
+    check("a flank SNP is outside the tract as typed", cells["homopolymer"].genotype_right, 1)
+    cells, _ = _pin_compare_flagged("TTTTTTTTTT", 1, tract=(99, 110), flagged=[],
+                                    **snp_on_flank)
+    check("and inside it one base early", cells["homopolymer"].genotype_right, 0)
+
+    # 8. **A flagged tract is scored apart, not dropped.** The same wrong call
+    #    as pin 2, on a tract the truth-error list covers (1-based 101..110 is
+    #    BED (100, 110)): it lands in the flagged class with its verdict, and the
+    #    period class has nothing.
+    flagged = TruthErrors([("chr1", 105, 105), ("chr1", 500, 510)])
+    reference = _pin_reference("GTGTGTGTGT")
+    cells, verdicts = compare_genotypes(
+        [_pin_record(100, "C", "CGT,CGTGT", "1/1")],
+        [_pin_record(100, "C", "CGT", "0|1"), _pin_record(100, "C", "CGTGT", "1|0")],
+        TractGround.from_intervals({"chr1": [TractInterval(*PIN_TRACT, 2)]}),
+        0, 0, {("chr1", *PIN_TRACT): (PIN_FIRST, reference)}, flagged,
+    )
+    check("a flagged tract has its own class", sorted(cells), [FLAGGED_CLASS])
+    check("and is counted there", cells[FLAGGED_CLASS].called_homozygous_truth_heterozygous, 1)
+    check("and keeps its verdict", verdicts,
+          [("chr1", *PIN_TRACT, FLAGGED_CLASS, "collapsed_het", False)])
+    check("a listed span matching no tract is reported", flagged.unmatched(),
+          [("chr1", 500, 510)])
+
     for one in failures:
         print(f"FAIL {one}", file=sys.stderr)
     print(
@@ -1529,6 +1641,14 @@ def main() -> int:
         "the query's own name by default",
     )
     parser.add_argument(
+        "--truth-errors",
+        type=Path,
+        default=None,
+        help="TSV of spans (contig, first, last; 1-based inclusive) where the truth "
+        "is known to be wrong; tracts overlapping one are scored in their own "
+        f"class, '{FLAGGED_CLASS}'",
+    )
+    parser.add_argument(
         "--keep-work",
         type=Path,
         default=None,
@@ -1536,7 +1656,8 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    for path in (args.reference, args.truth, args.query, args.confident_bed, args.tract_bed):
+    for path in (args.reference, args.truth, args.query, args.confident_bed, args.tract_bed,
+                 *([args.truth_errors] if args.truth_errors else [])):
         if not path.exists():
             raise SystemExit(f"missing input: {path}")
 
@@ -1562,6 +1683,7 @@ def main() -> int:
         query_alleles = prepare(args.query, "query_alleles", split=True, pass_only=False)
 
         ground = TractGround(args.tract_bed)
+        truth_errors = TruthErrors.read(args.truth_errors) if args.truth_errors else None
         truth_site_records, _ = read_vcf(truth_sites, require_qual=False)
         truth_allele_records, _ = read_vcf(truth_alleles, require_qual=False)
         query_site_records, without_qual = read_vcf(query_sites, require_qual=True)
@@ -1603,7 +1725,11 @@ def main() -> int:
                     query_samples.index(wanted),
                     truth_samples.index(in_truth),
                     tract_reference_bases(args.reference, ground, work),
+                    truth_errors,
                 )
+                for contig, first, last in truth_errors.unmatched() if truth_errors else []:
+                    print(f"  truth-error span {contig}:{first}-{last} matched no "
+                          "truth-called tract", file=sys.stderr)
                 genotype_note = (
                     f"query {wanted} against truth {in_truth}"
                     if in_truth != wanted

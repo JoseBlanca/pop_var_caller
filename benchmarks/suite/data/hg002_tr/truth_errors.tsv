@@ -1,0 +1,12 @@
+# GIAB HG002 tandem-repeat truth (v1.0.1): records the reads and the GIAB small-variant truth
+# both contradict. benchmarks/lib/tract_qual_experiment.py --truth-errors reads this file and
+# scores every tract overlapping a row in its own class, `flagged_truth_error`, beside the
+# homopolymer and period-2+ classes, so these tracts are reported but count for or against no caller.
+#
+# Columns: contig; first and last base of the span, 1-based inclusive (the repeat tract, as the
+# scorer's tract list has it after the 2026-11-30 fix); the truth's records there; the date
+# flagged; the evidence. Source: doc/devel/reports/reviews/str_edge_after_issue1_2026-11-30.md
+# sections 3.3 and 4.8.
+#contig	first	last	truth_says	flagged	evidence
+chr9	114630280	114630315	114630279 T>C 1|0, the SNP alone before (ATCC)9	2026-11-30	At 300x all 64 spanning reads that carry the SNP also carry two extra ATCC units (71 reads without the SNP, none longer). GIAB v4.2.1 has HG004 (the mother) 1/1 for that haplotype (114630278 C>CCATCCA and 114630279 T>TCC), so HG002 must carry it on one copy; v4.2.1 has no HG002 call there.
+chr2	199167451	199167486	199167448 T>TCACACACA 1|1, four extra CA units on both copies, before (CA)18	2026-11-30	At 300x 53 spanning reads carry three extra CA units and 39 carry four. GIAB v4.2.1 calls HG002 1/2 for exactly those two insertions (199167448 T>TCACACA,TCACACACA), and HG003 the same.
