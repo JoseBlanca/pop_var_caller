@@ -10,9 +10,9 @@ the small variants in the same regions by vcfeval.
 list of loci with their motif. Both come from pvc's typing of the regions (`pvc dev type-regions`),
 made once into `inputs/` so that every pvc commit and every competitor is scored over the same
 tracts. A later change to pvc's typing does not move the tract list; delete
-`inputs/hg002_tr/tracts` to remake it, which also means rerunning HipSTR. `TRACTS_VERSION` is in
-the step's fingerprint, so a fix to how the list is written stops the run at the stale list rather
-than scoring on it.
+`inputs/hg002_tr/tracts` to remake it, which also means rerunning HipSTR. `TRACTS_VERSION` and
+`HIPSTR_REGIONS_VERSION` are in the step's fingerprint, so a fix to how either list is written
+stops the run at the stale list rather than scoring on it.
 
 **Two GIAB truth records are flagged, not trusted** (`data/hg002_tr/truth_errors.tsv`). The scorer
 scores the tracts they sit at in a class of their own, `flagged_truth_error`, so they are neither
@@ -52,6 +52,10 @@ HIPSTR_ARGS = "--use-unpaired --min-reads 5"
 # row's own 0-based start; version 1 subtracted one more, so every tract began on its left flank's
 # last base and a SNP there was charged to the tract (2026-11-30).
 TRACTS_VERSION = 2
+# Raised whenever HipSTR's region file changes for the same typing. 2: the start column is 1-based,
+# as HipSTR reads it; version 1 wrote the 0-based BED start, so every HipSTR region began on its
+# left flank's last base and HipSTR's REF allele carried that base (2026-11-30).
+HIPSTR_REGIONS_VERSION = 2
 TRUTH_ERRORS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data",
                             "hg002_tr", "truth_errors.tsv")
 HIPSTR_QUAL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib",
@@ -118,12 +122,20 @@ def steps(ctx):
                 # start passes through unchanged.
                 chrom, start, end, motif, period, copies = f[0], int(f[1]), int(f[2]), f[4], f[5], f[6]
                 tr.write(f"{chrom}\t{start}\t{end}\t{period}\n")
-                hs.write(f"{chrom}\t{start}\t{end}\t{period}\t{copies}\t{chrom}_{start}_{motif}\n")
+                # HipSTR's region file is not BED although its README calls it one: START is
+                # 1-based and inclusive, STOP inclusive. HipSTR v0.6.2 (aed5265, the build in the
+                # dev image) rejects START < 1 and stores `start-1` (github.com/HipSTR-Tool/HipSTR,
+                # src/region.cpp, readRegions), and its VCF reports START=<column 2>. So the BED
+                # start gets one added and the end passes through. stutter_sim.py converts the
+                # same way.
+                hs.write(f"{chrom}\t{start + 1}\t{end}\t{period}\t{copies}\t"
+                         f"{chrom}_{start + 1}_{motif}\n")
                 n += 1
         return {"measurement": m, "meta": {"tracts": n, "pvc": ctx.commit}}
 
     out.append(Step("hg002_tr/tracts", "input", make_tracts,
-                    lambda: {"regions": file_identity(regions), "tracts_version": TRACTS_VERSION}))
+                    lambda: {"regions": file_identity(regions), "tracts_version": TRACTS_VERSION,
+                             "hipstr_regions_version": HIPSTR_REGIONS_VERSION}))
 
     # Alignments and truth: the data checkout's where it has them, else fetched from GIAB and the
     # ladder remade as benchmarks/ssr_hg002/src/subsample_coverages.sh made it: the source's mean
@@ -211,7 +223,8 @@ def _hipstr_step(ctx, depth, bam, hipstr_regions, base):
         return {"measurement": m, "rows": time_rows(row_base, m, "HipSTR")}
 
     fingerprint = lambda: {"tool": ctx.version("hipstr"), "bam": file_identity(bam),
-                           "regions": file_identity(hipstr_regions), "args": HIPSTR_ARGS,
+                           "regions": file_identity(hipstr_regions),
+                           "regions_version": HIPSTR_REGIONS_VERSION, "args": HIPSTR_ARGS,
                            "qual": file_identity(HIPSTR_QUAL)}
     step = Step(name, "competitor", action, fingerprint, attrs={"caller": "hipstr", "depth": depth})
     return step, arms.CallSet("hipstr", name, calls)
