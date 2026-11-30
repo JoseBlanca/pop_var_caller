@@ -553,7 +553,13 @@ mod tests {
     /// at two of the three records (chrV:121 517.2 to 516.3, chrV:456 516.6 to 515.7), and the
     /// `##pvcParameters` line moves. It was `0d8013c6f3f6e7395e48abd39fbb909b`. Recorded on the
     /// macOS host (arm64) only.
-    const CALLS_MD5: &str = "ecf5fbdcc083fb82809009c3d1f128de";
+    ///
+    /// **Re-recorded 2026-11-30**, when a sample's stream began closing its own last windows
+    /// (`ObservationCache`, `the_end_of_a_stream_closes_its_last_windows`): the record at chrV:456
+    /// lies within 250 bases of the 600-base contig's end, so it is now scored by the
+    /// hidden-duplication filter and gains `PARALOG_LR` and `PARALOG_POST`; no other byte moves. It
+    /// was `ecf5fbdcc083fb82809009c3d1f128de`. Recorded on the macOS host (arm64) only.
+    const CALLS_MD5: &str = "c0b21add13c18a034124b240052d8489";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -926,7 +932,13 @@ mod tests {
     /// by 0.2 at two of the three records (chrV:121 177.5 to 177.3, chrV:456 173.5 to 173.3), the
     /// homozygous-reference call's GQ at both from 70 to 69, and one PL from 625 to 626. It was
     /// `b9a0bd90732626e1d66a36333db4d785`. Recorded on the macOS host (arm64) only.
-    const WITH_ERRORS_CALLS_MD5: &str = "f7698d080ce313c24c58c5ca3eda7aa8";
+    ///
+    /// **Re-recorded 2026-11-30**, when a sample's stream began closing its own last windows
+    /// (`ObservationCache`, `the_end_of_a_stream_closes_its_last_windows`): the record at chrV:456
+    /// lies within 250 bases of the 600-base contig's end, so it is now scored by the
+    /// hidden-duplication filter and gains `PARALOG_LR` and `PARALOG_POST`; no other byte moves. It
+    /// was `f7698d080ce313c24c58c5ca3eda7aa8`. Recorded on the macOS host (arm64) only.
+    const WITH_ERRORS_CALLS_MD5: &str = "1fc92097b29aea35933e55a0619420e8";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1318,7 +1330,14 @@ mod tests {
     /// **Re-recorded 2026-11-28**, when the header lost its `lowDepth` FILTER line, which no
     /// record could carry: putting that one line back gives the old checksum exactly. It was
     /// `26160913e14bfc87da2b784e972484ed`. Recorded on the macOS host (arm64).
-    const OF_21_SAMPLES_CALLS_MD5: &str = "eb0beb4d49bb19039caa9efa2f2d1c8c";
+    ///
+    /// **Re-recorded 2026-11-30**, when a sample's stream began closing its own last windows
+    /// (`ObservationCache`, `the_end_of_a_stream_closes_its_last_windows`): each of the eight
+    /// records from chrV:354 to chrV:590 lies within 250 bases of the 600-base contig's end, so it
+    /// is now scored by the hidden-duplication filter and gains `PARALOG_LR` and `PARALOG_POST`; no
+    /// other byte moves. It was `eb0beb4d49bb19039caa9efa2f2d1c8c`. Recorded on the macOS host
+    /// (arm64) only.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "b4c7655415dc419a7d23b9ffa255f07d";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

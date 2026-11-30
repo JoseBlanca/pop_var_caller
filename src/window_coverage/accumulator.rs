@@ -266,6 +266,20 @@ impl WindowCoverageAccumulator {
         self.observe(contig, position, b'N', 0);
     }
 
+    /// **Finalise every centre still open, because no covered position can reach them any more**:
+    /// the sample's stream has ended, or what comes next of it lies outside the ground the run
+    /// measures. Each window is truncated at the last observed position, exactly as a contig
+    /// change or [`finish`](Self::finish) truncates it, and is queued for
+    /// [`pop_ready`](Self::pop_ready).
+    ///
+    /// **The caller is the one who knows no position can follow**, and calling this too early is
+    /// a wrong window rather than a failure: a centre closed here never sees a later position
+    /// within half a window of it. A position observed afterwards on the same contig is still
+    /// counted, as the centre of a window of its own and in the windows that follow.
+    pub fn close_open_windows(&mut self) {
+        self.finalise_all();
+    }
+
     /// Pop one finalised window and the centre it belongs to, oldest first, or `None` if none
     /// is ready.
     pub fn pop_ready(&mut self) -> Option<(GenomePosition, WindowCoverage)> {
