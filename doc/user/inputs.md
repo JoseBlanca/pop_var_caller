@@ -72,6 +72,8 @@ pvc ignores these reads:
 - reads shorter than 30 bases;
 - reads whose alignment is malformed: an insertion next to a deletion, or a deletion at either
   end of the read;
+- reads without base qualities (`QUAL *`);
+- reads with a deletion of 5,000 bases or more;
 - reads where more than 1 base in 10 disagrees with the reference. Only disagreeing bases of
   quality 10 or more count as disagreements.
 
