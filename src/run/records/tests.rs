@@ -1449,6 +1449,72 @@ fn a_snp_as_common_as_the_deletion_it_spells_is_left_alone() {
     );
 }
 
+/// **Below six complete deletion reads the ratio is not trusted, and the SNP's reads are re-read
+/// as the deletion cut short** — the chr10 shape above with the counts of one sample at 5×. A
+/// homozygous deletion read three to six times has one or two reads cut short often enough, and
+/// two such reads against two or four complete ones pass the half-as-many test. At GIAB HG002 5×
+/// that called `1/2` with an allele no haplotype carries at chr1:231,886,865 (2 reads against 4,
+/// GQ 17) and chr2:106,069,167 (2 against 2), where the truth has the deletion alone.
+#[test]
+fn a_snp_against_a_deletion_with_few_complete_reads_is_reread() {
+    const CONTIG: &[u8] = b"CCCCCTAAAAAGAAAAAAAAAAAAAAACCCC";
+    for (snp_reads, deletion_reads) in [(1, 2), (2, 2), (2, 4), (3, 5)] {
+        let mut observation = observed(
+            &[b"TAAAAAG", b"T", b"TAAAAAA"],
+            vec![covering(
+                0,
+                vec![
+                    row(1, deletion_reads, 60 * deletion_reads),
+                    row(2, snp_reads, 60 * snp_reads),
+                ],
+            )],
+        );
+        observation.region = region(6, 12);
+        reread_spellings_cut_short(
+            &reference_of(CONTIG),
+            &mut observation,
+            &mut ReferenceBesideScratch::default(),
+        )
+        .expect("the fixture reference serves every flank");
+        let partials = &observation.per_sample[0].partials;
+        assert_eq!(
+            partials.len(),
+            1,
+            "{snp_reads} against {deletion_reads}: {partials:?}"
+        );
+        assert_eq!(&*partials[0].bases, b"TAAAAAA");
+        assert_eq!(
+            partials[0].sequence_may_run_on_past,
+            Some(LocusBorder::Right)
+        );
+    }
+}
+
+/// **The deletion's complete reads are counted over the cohort**, so three samples each showing
+/// the chr10 shape at 2 against 3 hold six deletion reads and the SNP is kept, as it is in one
+/// sample at 3 against 6.
+#[test]
+fn a_snp_against_a_deletion_with_six_pooled_complete_reads_is_left_alone() {
+    const CONTIG: &[u8] = b"CCCCCTAAAAAGAAAAAAAAAAAAAAACCCC";
+    let three_samples = (0..3)
+        .map(|sample| covering(sample, vec![row(1, 2, 120), row(2, 1, 60)]))
+        .collect();
+    let one_sample = vec![covering(0, vec![row(1, 6, 360), row(2, 3, 180)])];
+    for samples in [three_samples, one_sample] {
+        let mut observation = observed(&[b"TAAAAAG", b"T", b"TAAAAAA"], samples);
+        observation.region = region(6, 12);
+        reread_spellings_cut_short(
+            &reference_of(CONTIG),
+            &mut observation,
+            &mut ReferenceBesideScratch::default(),
+        )
+        .expect("the fixture reference serves every flank");
+        for sample in &observation.per_sample {
+            assert!(sample.partials.is_empty(), "{:?}", sample.partials);
+        }
+    }
+}
+
 /// **A repeat tract is never re-read**: its reads are re-aligned against flanks the tract carries,
 /// and the rule is the generic path's. The same alleles and reads that re-read `AGG` at an
 /// ordinary locus leave every row complete at a tract.
