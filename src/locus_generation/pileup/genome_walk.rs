@@ -180,6 +180,28 @@ impl<I: RegionReadSource> LookAhead<I> {
     }
 }
 
+/// **The order reads that start together are admitted in**: by start, then by name, then by
+/// which mate, strand, end, read group, bases and qualities — every field a read is told apart
+/// by, so the order is the reads' own and not the file's. Only two records equal in all of them
+/// keep the file's order between them, and those give the same evidence either way.
+fn admission_key(read: &PreparedRead) -> impl Ord + '_ {
+    let mate = match read.mate_role {
+        super::MateRole::Solo => 0_u8,
+        super::MateRole::FirstOfPair => 1,
+        super::MateRole::SecondOfPair => 2,
+    };
+    (
+        read.alignment_start,
+        &*read.qname,
+        mate,
+        read.is_reverse_strand,
+        read.alignment_end,
+        read.read_group,
+        &read.seq,
+        &read.bq_baq,
+    )
+}
+
 /// Pull-shaped walker over a coordinate-sorted stream of prepared
 /// reads. See [`run`] for the convenience constructor.
 pub struct PileupWalker<I, F>
@@ -217,6 +239,9 @@ where
     /// have a footprint running far past the boundary, and it is not finished
     /// until the walker has passed all of it.
     stop_after: Option<u32>,
+    /// The reads pulled at one walker position, held while they are put in admission order —
+    /// scratch, empty between positions.
+    admitting: Vec<PreparedRead>,
 }
 
 impl<I, F> PileupWalker<I, F>
@@ -242,6 +267,7 @@ where
             pending: VecDeque::new(),
             done: false,
             stop_after: None,
+            admitting: Vec::new(),
         }
     }
 
@@ -433,7 +459,28 @@ where
                 // PANIC-FREE: `peek()` returned Some on the loop
                 // condition above, and `self.reads` has not been
                 // advanced between then and here.
-                let mut r = self.reads.next().expect("peek matched");
+                let r = self.reads.next().expect("peek matched");
+                self.admitting.push(r);
+            }
+            // **Admitted in an order of their own, not the file's.** Reads that start at one
+            // position can sit in any order in a coordinate-sorted file, and two tools sorting
+            // the same alignments disagree about it. The order a read is admitted in is the
+            // chain id it gets, and the read-phase cap keeps a deep sample's reads by their
+            // rank in that numbering (read phase spec §2.4), so taking the file's order made
+            // the written phase depend on it: 6 of 150 records changed phase on HG002, at
+            // about 280 reads a position, between one file and the same file with each
+            // position's reads reversed. Sorted by start first, so the batch's admission
+            // stays in coordinate order; then by name and the read's own fields.
+            //
+            // **A batch already out of coordinate order is left as it came**, so `admit_read`
+            // still refuses it rather than the sort quietly repairing a malformed file.
+            if self.admitting.len() > 1
+                && self.admitting.is_sorted_by_key(|read| read.alignment_start)
+            {
+                self.admitting
+                    .sort_by(|a, b| admission_key(a).cmp(&admission_key(b)));
+            }
+            for mut r in self.admitting.drain(..) {
                 self.state
                     .place_length_changes_beside_tracts(&mut r, &self.reference)?;
                 self.state.admit_read(r)?;
