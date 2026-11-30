@@ -98,7 +98,44 @@ impl TractGround<'_> {
 /// Only the CIGAR changes, and never the read's reference span: an insertion or deletion is
 /// moved, or an insertion cut in two, and the aligned blocks around it lengthened or shortened
 /// to match. A read whose alignment has no indel beside the tract is left exactly as it was.
+///
+/// A CIGAR that spells matches and mismatches as `=` and `X` (`pbmm2`, `minimap2 --eqx`) is
+/// judged as its `M` spelling, and written back as that spelling when a rule changed it, as
+/// it was otherwise: both paths read `M`, `=` and `X` alike.
 pub(crate) fn place_length_changes_on_the_tract(
+    cigar: &mut Vec<CigarOp>,
+    seq: &[u8],
+    read_ref_start: u32,
+    tract: &TractGround<'_>,
+) -> EdgeRewrite {
+    if cigar
+        .iter()
+        .any(|op| matches!(op, CigarOp::SeqMatch(_) | CigarOp::SeqMismatch(_)))
+    {
+        let mut as_m = Vec::with_capacity(cigar.len());
+        for op in cigar.iter() {
+            match (*op, as_m.last_mut()) {
+                (
+                    CigarOp::Match(n) | CigarOp::SeqMatch(n) | CigarOp::SeqMismatch(n),
+                    Some(CigarOp::Match(open)),
+                ) => *open += n,
+                (CigarOp::SeqMatch(n) | CigarOp::SeqMismatch(n), _) => {
+                    as_m.push(CigarOp::Match(n));
+                }
+                (other, _) => as_m.push(other),
+            }
+        }
+        let rewrite = rewrite_m_blocks(&mut as_m, seq, read_ref_start, tract);
+        if rewrite.changed {
+            *cigar = as_m;
+        }
+        return rewrite;
+    }
+    rewrite_m_blocks(cigar, seq, read_ref_start, tract)
+}
+
+/// [`place_length_changes_on_the_tract`] on a CIGAR whose aligned blocks are all `M`.
+fn rewrite_m_blocks(
     cigar: &mut Vec<CigarOp>,
     seq: &[u8],
     read_ref_start: u32,
@@ -538,8 +575,6 @@ mod tests {
     /// rules look only at `M` blocks, so neither path rewrites such a read, and issue 1 stays
     /// unfixed for that input.
     #[test]
-    #[ignore = "review2 finding 2: the rules read only M blocks, so =/X CIGARs are never \
-                rewritten; needs an owner decision (fix on branch cq-review2-proposed)"]
     fn a_read_with_eq_and_x_operations_is_rewritten_as_its_m_spelling_is() {
         use CigarOp::{SeqMatch as Eq, SeqMismatch as X};
         let seq = [
@@ -553,6 +588,12 @@ mod tests {
         let tract = ground(CASE1, 40, 57, 2);
         let mut cigar = vec![Eq(19), I(2), Eq(1), X(1), Eq(40)];
         assert!(changed(&mut cigar, &seq, 19, &tract), "{cigar:?}");
+        assert_eq!(cigar, vec![M(21), I(2), M(40)]);
+        // With no indel beside the tract, the `=`/`X` spelling is kept.
+        let mut cigar = vec![Eq(20), X(1), Eq(40)];
+        let seq = [bases(CASE1, 19, 39), b"C".to_vec(), bases(CASE1, 40, 80)].concat();
+        assert!(!changed(&mut cigar, &seq, 19, &tract));
+        assert_eq!(cigar, vec![Eq(20), X(1), Eq(40)]);
     }
 
     /// A rewrite rule 2 did not make reports no leftover: rule 1's move, and no rewrite at all.
