@@ -142,7 +142,7 @@ to stutter the run as a sequencer would see it.
 
 - **Read first:** the repo `CLAUDE.md`, and both writing skills: `ai/skills/clear-technical-writing/`
   for the report, and `ai/skills/reporting-in-chat/` for replies to the owner.
-- **Worktrees:** create your own, from `main`, as `../pop_var_caller-<name>`. Scratch goes in its
+- **Worktrees:** create your own, from `code-quality` (or `main` once it has caught up), as `../pop_var_caller-<name>`. Scratch goes in its
   `tmp/`. **Never a bare `git stash`**: the stash is shared with every worktree and session, so use
   a WIP commit instead.
 - **Tests run without `--release`:** `cargo test --lib <module>`. Native cargo on the laptop is
