@@ -437,3 +437,68 @@ rates (§2.2).
 - **Cohorts of hundreds or more.** The largest cohort here is 50 simulated samples. The pooling
   argument of §4 is from the code, not measured.
 - **Bundles**, which neither rule touches (the after-issue-1 report, §6.3).
+
+## 9. Measured after this report (2026-11-30)
+
+### 9.1 The lone-remainder rule, built
+
+Commit 3b0bfd97 (branch `str-edge-lone-misread`) builds §5.3's rule:
+
+- rule 2 now reports whether the bases it leaves on the edge look like the next unit misread;
+- the STR path turns that read into a lower bound only when it is the only such read of the
+  sample at the tract.
+
+It reproduces the scratch arm exactly:
+
+- **HG002, `call-from-alignments --defaults`:** the same three tracts turn right (+1 at 5×, +2
+  at 30×, +1 at 50×), none turns wrong, and no tract's verdict differs from the scratch arm's.
+- **The 50-sample simulated cohort at 15×:** the VCF records are identical to the scratch arm's
+  (6,108 records), so the result is the same, 5 genotypes turned right and 2 wrong in 150,000.
+
+### 9.2 Joined-run stutter (option 2), scratch build
+
+**It changes almost nothing, and it does not fix chr7.** The scratch build:
+
+- counts, per read, the bases beside the tract that continue the unit, less those the reference
+  continues, out to 15 bases a side;
+- carries that count per observation through the psp and the cohort merge;
+- scores the read at the stutter of the candidate's repeat count plus that many units.
+
+The patch is `tmp/scratch_joined_run.patch` in the branch's worktree; it is not for merging.
+
+**How it was run.** Psp mode on HG002 (`generate-psps`, `estimate-parameters`, `call-from-psps`),
+since `--defaults` gives every repeat count the same built-in stutter and the change could do
+nothing there. The joined-run arm called with the baseline's own fitted parameters, so the fit
+is identical and only the scoring differs. A control (the scratch build with the count off)
+gave the baseline's VCF exactly.
+
+**The one-sample fit's rates.** HG002's fit at 30× gives a `T13` a one-unit-longer slip in about
+0.8 reads in 100 and a `T18` about 2.2 in 100: a ratio of about 2.7, not the 5 that §2.2 took
+from the raw 300× read counts.
+
+**Tract verdicts, joined-run arm against the baseline (both with the lone-remainder rule):**
+
+| depth | turned right | turned wrong | net (tract) | net (tract ± 10 bases) |
+|---|---|---|---|---|
+| 5× | 2 | 2 | 0 | −1 |
+| 30× | 1 | 3 | −2 | 0 |
+| 50× | 2 | 0 | +2 | +2 |
+
+Two of the three 30× losses are at tracts where the truth has no unit-completing SNP. At
+chr13:47,712,572 (3 reads with a joined run) and chr6:10,870,621 (1, a tract the lone-remainder
+rule had fixed), the joined reads are flank errors that the change scored at a longer run's
+stutter. The third, chr6:145,683,269, is a real SNP-plus-unit allele (18 joined reads), the
+risk §3 named.
+
+Reads with a joined run are common: 2,684 tracts have at least one at 30×, against about 400
+where the truth has a unit-completing SNP. Most come from sequencing errors in the flank.
+
+**chr7:100,179,264 at 30× stays a false heterozygote.**
+
+- All 5 reads that carry the SNP were counted as joining 5 units.
+- `T13/T13` moved from 16 to 13 PL units behind `T13/T14`.
+- One of the two `T14` reads does not carry the SNP. Two longer reads out of 16 are not stutter
+  at the `T13` rate, so scoring the SNP's read differently cannot make the call `T13/T13`.
+
+**Verdict: not worth building.** The gain is within ±2 tracts of noise at each depth. The one
+case it was designed for is not fixed. It also needs a psp field and a key in the stutter fit.
