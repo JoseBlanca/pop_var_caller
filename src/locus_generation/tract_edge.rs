@@ -466,6 +466,89 @@ mod tests {
         }
     }
 
+    /// **Two tracts fifteen bases apart: the walk between them and the second tract's STR path
+    /// must leave one alignment beside the second tract.** The walk rewrites a read for both
+    /// tracts, the first then the second; the STR path of the second rewrites it for that tract
+    /// alone. Fifteen bases is the closest two tracts come without being bundled
+    /// (`DEFAULT_BUNDLE_THRESHOLD`), and an insertion anchored on the first tract's last base
+    /// crosses exactly [`EDGE_REACH_BP`] bases to reach the second.
+    ///
+    /// The read carries `AC` plus 16 bases inserted on the first tract's last base and a SNP on
+    /// the gap's last base. Rule 2 for the first tract moves the `AC` inside it; rule 1 for the
+    /// second then moves the 16 left on the edge onto the second tract. Rule 1 for the second
+    /// tract alone judges the whole 18-base insertion, which it does not move. So the walk puts
+    /// the 16 bases on the second tract's first base, where it drops an insertion anchored on
+    /// its region's last base, and the second tract's STR path sees them outside its tract:
+    /// nobody counts them.
+    #[test]
+    #[ignore = "review2 finding 1: rule 1 reaches an insertion anchored on a neighbouring \
+                tract's last base; needs an owner decision (fix on branch cq-review2-proposed)"]
+    fn two_tracts_fifteen_bases_apart_leave_one_alignment_beside_the_second() {
+        // 0-based: pad 0–9, `(AC)6` 10–21, gap 22–36, `(TG)6` 37–48, pad 49–60.
+        let reference: &[u8] = b"GATTCGTAGCACACACACACACGTCAGGTACCATTGATGTGTGTGTGTGCATGCAGTCAGT";
+        let gap = &reference[22..37];
+        let mut gap_read = gap.to_vec();
+        gap_read[14] = b'C'; // the SNP on the gap's last base, `A` read as `C`
+        let rest = [gap_read.clone(), b"T".to_vec()].concat();
+        let seq = [
+            bases(reference, 0, 22),
+            b"AC".to_vec(),
+            rest,
+            gap_read,
+            bases(reference, 37, 61),
+        ]
+        .concat();
+        let read = vec![M(22), I(18), M(39)];
+        let first = ground(reference, 10, 21, 2);
+        let second = ground(reference, 37, 48, 2);
+
+        // The SNP/indel walk over the gap: the tract before, then the tract after.
+        let mut walked = read.clone();
+        place_length_changes_on_the_tract(&mut walked, &seq, 0, &first);
+        place_length_changes_on_the_tract(&mut walked, &seq, 0, &second);
+        // The second tract's STR path.
+        let mut measured = read.clone();
+        place_length_changes_on_the_tract(&mut measured, &seq, 0, &second);
+
+        /// The length of the insertion anchored on the base before `tract.first`, if any.
+        fn on_the_edge(cigar: &[CigarOp], tract: &TractGround<'_>) -> Option<u32> {
+            op_starts(cigar, 0)
+                .zip(cigar)
+                .find_map(|((ref_at, _), op)| match *op {
+                    CigarOp::Insertion(len) if ref_at == tract.first => Some(len),
+                    _ => None,
+                })
+        }
+        assert_eq!(
+            on_the_edge(&walked, &second),
+            on_the_edge(&measured, &second),
+            "walked {walked:?}, measured {measured:?}"
+        );
+    }
+
+    /// **A read whose CIGAR spells matches and mismatches as `=` and `X` gets the same rewrite as
+    /// one spelling them `M`.** Case 1's read as `pbmm2`, or `minimap2 --eqx`, writes it: the
+    /// mismatch at 0-based 39 is an `X` that splits the block after the insertion in three. Both
+    /// rules look only at `M` blocks, so neither path rewrites such a read, and issue 1 stays
+    /// unfixed for that input.
+    #[test]
+    #[ignore = "review2 finding 2: the rules read only M blocks, so =/X CIGARs are never \
+                rewritten; needs an owner decision (fix on branch cq-review2-proposed)"]
+    fn a_read_with_eq_and_x_operations_is_rewritten_as_its_m_spelling_is() {
+        use CigarOp::{SeqMatch as Eq, SeqMismatch as X};
+        let seq = [
+            bases(CASE1, 19, 38),
+            b"AC".to_vec(),
+            bases(CASE1, 38, 39),
+            b"C".to_vec(),
+            bases(CASE1, 40, 80),
+        ]
+        .concat();
+        let tract = ground(CASE1, 40, 57, 2);
+        let mut cigar = vec![Eq(19), I(2), Eq(1), X(1), Eq(40)];
+        assert!(changed(&mut cigar, &seq, 19, &tract), "{cigar:?}");
+    }
+
     /// A rewrite rule 2 did not make reports no leftover: rule 1's move, and no rewrite at all.
     #[test]
     fn only_rule_2_reports_a_leftover() {
