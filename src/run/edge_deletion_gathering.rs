@@ -516,16 +516,20 @@ fn pair_with(
                 }
             };
             // Among copies it does not spell, the one whose haplotype is nearest its own
-            // (2026-11-01): see `WidenedTract::distance`.
-            let order = |generic: u16| -> (u8, usize, u8) {
+            // (2026-11-01): see `WidenedTract::distance`. **Among copies it spells, too, at a
+            // tie of rank** (2026-11-30): a deletion allele read from the flank's end into a run
+            // of one base spells both the deletion and a SNP joining the flank to the run, and
+            // only the whole haplotype tells them apart. At GIAB HG002 chr10:28,797,709 the
+            // generic genotype's order handed the deletion's copy the SNP, and the deletion went
+            // onto the sample's expansion, which was written six bases short.
+            let order = |generic: u16| -> (u8, usize, usize) {
                 let rank = rank(generic);
+                let bases = &generic_alleles[usize::from(generic)];
+                let distance = tract.distance(copy.str_allele, region, &generic_alleles[0], bases);
                 if rank < 2 {
-                    (0, 0, rank)
+                    (0, usize::from(rank), distance)
                 } else {
-                    let bases = &generic_alleles[usize::from(generic)];
-                    let distance =
-                        tract.distance(copy.str_allele, region, &generic_alleles[0], bases);
-                    (1, distance, rank)
+                    (1, distance, usize::from(rank))
                 }
             };
             let Some(at) = (0..generic_copies.len())

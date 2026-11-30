@@ -647,3 +647,54 @@ fn a_generic_deletion_cut_at_the_other_end_of_a_run_pairs_with_its_own_copy() {
     assert_eq!(alleles(&out[0]), vec![&b"CAAAAAAAA"[..], b"AACAAAA"]);
     assert_eq!(genotypes(&out[0]), vec![Some(vec![0, 1])]);
 }
+
+/// **Where an STR copy spells two generic copies, it takes the one whose haplotype is its own**
+/// (GIAB HG002 chr10:28,797,709). `T AAAG` then `A` ×8 at 100–107: the STR record is widened four
+/// bases left over a deletion of the flank's `AAAG` (allele 1), and also offers an expansion to
+/// `A` ×10 (allele 2). The sample's generic record says `G>A` on one copy, joining the flank to the
+/// run, and the deletion on the other. Read from the flank's end, the deletion allele `A` ×8 starts
+/// with the SNP's `AAAA` as well as with the deletion's nothing, so both are spelled; the first in
+/// the generic genotype's order used to win, the SNP went onto the deletion's copy, and the
+/// deletion onto the expansion's, writing `A` ×10 where the sample carries `A` ×14.
+#[test]
+fn an_str_copy_spelling_two_generic_copies_takes_its_own_haplotype() {
+    let tract = record(
+        region(96, 107),
+        &[b"AAAGAAAAAAAA", b"AAAAAAAA", b"AAAGAAAAAAAAAA"],
+        &[(&[1, 2], 40.0)],
+        widened(
+            b"A",
+            TractWidening {
+                left: 4,
+                right: 0,
+                flank_bases_per_allele: vec![4, 0, 4],
+                reach_per_allele: vec![(0, 0), (4, 0), (0, 0)],
+                base_before: Some(b'T'),
+            },
+        ),
+    );
+    let mut gathering = EdgeDeletionGathering::default();
+    let out = written(
+        &mut gathering,
+        vec![
+            record(
+                region(95, 99),
+                &[b"TAAAG", b"TAAAA", b"T"],
+                &[(&[1, 2], 40.0)],
+                None,
+            ),
+            tract,
+        ],
+    );
+    no_record_holds_a_star(&out);
+    assert_eq!(out.len(), 1, "one record: {out:?}");
+    let merged = &out[0];
+    let mut carried: Vec<&[u8]> = genotypes(merged)[0]
+        .as_ref()
+        .expect("called")
+        .iter()
+        .map(|&allele| &*merged.alleles()[usize::from(allele)])
+        .collect();
+    carried.sort_by_key(|bases| bases.len());
+    assert_eq!(carried, vec![&b"AAAAAAAA"[..], b"AAAAAAAAAAAAAA"]);
+}

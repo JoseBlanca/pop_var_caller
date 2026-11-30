@@ -1416,6 +1416,39 @@ fn a_spelling_that_is_a_deletion_followed_by_the_reference_is_reread() {
     );
 }
 
+/// **A SNP that joins a run, as well supported as the deletion it would be cut from, is a
+/// haplotype of its own** (GIAB HG002 chr10:28,797,709). `TAAAAAG` sits before an `A` run: the
+/// deletion `T` followed by the run spells `TAAAAAA`, and so does the `G>A` that joins the flank
+/// to the run. A read of the deletion cut short shows that only when it stops inside the run, a
+/// small share of the deletion's carriers; 7 reads against the deletion's 9 are a haplotype. At
+/// HG002 they were re-read as the deletion, the SNP was never offered, the deletion was called
+/// `1/1`, and the merge with the STR record wrote the other haplotype six bases short.
+#[test]
+fn a_snp_as_common_as_the_deletion_it_spells_is_left_alone() {
+    const CONTIG: &[u8] = b"CCCCCTAAAAAGAAAAAAAAAAAAAAACCCC";
+    let mut observation = observed(
+        &[b"TAAAAAG", b"T", b"TAAAAAA"],
+        vec![covering(0, vec![row(1, 9, 540), row(2, 7, 420)])],
+    );
+    observation.region = region(6, 12);
+    reread_spellings_cut_short(
+        &reference_of(CONTIG),
+        &mut observation,
+        &mut ReferenceBesideScratch::default(),
+    )
+    .expect("the fixture reference serves every flank");
+    let sample = &observation.per_sample[0];
+    assert!(sample.partials.is_empty(), "{:?}", sample.partials);
+    assert_eq!(
+        sample
+            .supported
+            .iter()
+            .map(|row| row.allele)
+            .collect::<Vec<_>>(),
+        vec![1, 2],
+    );
+}
+
 /// **A repeat tract is never re-read**: its reads are re-aligned against flanks the tract carries,
 /// and the rule is the generic path's. The same alleles and reads that re-read `AGG` at an
 /// ordinary locus leave every row complete at a tract.
