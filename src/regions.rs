@@ -107,14 +107,6 @@ impl<'a> ContigBounds<'a> {
     }
 }
 
-/// A sorted, non-overlapping set of [`Region`]s to analyze.
-///
-/// The internal `Vec<Region>` is ordered by `(chrom_id, start)` and
-/// carries no two spans that overlap or touch — directly-adjacent
-/// spans (a zero-base gap) are coalesced, since they select a
-/// contiguous run of bases and merging them changes which bases are
-/// selected not at all, only the span count. Iterating the set yields
-/// spans in genomic order.
 /// One data line of a BED file, as [`RegionSet::from_bed_reader_by_line`] read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BedLine {
@@ -126,6 +118,14 @@ pub struct BedLine {
     pub region: Region,
 }
 
+/// A sorted, non-overlapping set of [`Region`]s to analyze.
+///
+/// The internal `Vec<Region>` is ordered by `(chrom_id, start)` and
+/// carries no two spans that overlap or touch — directly-adjacent
+/// spans (a zero-base gap) are coalesced, since they select a
+/// contiguous run of bases and merging them changes which bases are
+/// selected not at all, only the span count. Iterating the set yields
+/// spans in genomic order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegionSet {
     regions: Vec<Region>,

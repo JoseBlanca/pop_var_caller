@@ -17,7 +17,7 @@
 //!
 //! 1. **An indel in the left flank is moved onto the tract's first base** when nothing but
 //!    aligned bases lies between it and the tract, it sits at most [`EDGE_REACH_BP`] bases from
-//!    the edge, at least one of the bases it crosses is a mismatch, and the move gives the read
+//!    the edge (an insertion's anchor one of those bases), at least one of the bases it crosses is a mismatch, and the move gives the read
 //!    no more mismatches over them. The mismatch stays in the flank, where the SNP/indel path
 //!    calls it as a SNP, and the length change lands where the tract path owns it. **An indel
 //!    that crosses only matching bases is not moved**: it is one left-alignment placed in the
@@ -98,7 +98,44 @@ impl TractGround<'_> {
 /// Only the CIGAR changes, and never the read's reference span: an insertion or deletion is
 /// moved, or an insertion cut in two, and the aligned blocks around it lengthened or shortened
 /// to match. A read whose alignment has no indel beside the tract is left exactly as it was.
+///
+/// A CIGAR that spells matches and mismatches as `=` and `X` (`pbmm2`, `minimap2 --eqx`) is
+/// judged as its `M` spelling, and written back as that spelling when a rule changed it, as
+/// it was otherwise: both paths read `M`, `=` and `X` alike.
 pub(crate) fn place_length_changes_on_the_tract(
+    cigar: &mut Vec<CigarOp>,
+    seq: &[u8],
+    read_ref_start: u32,
+    tract: &TractGround<'_>,
+) -> EdgeRewrite {
+    if cigar
+        .iter()
+        .any(|op| matches!(op, CigarOp::SeqMatch(_) | CigarOp::SeqMismatch(_)))
+    {
+        let mut as_m = Vec::with_capacity(cigar.len());
+        for op in cigar.iter() {
+            match (*op, as_m.last_mut()) {
+                (
+                    CigarOp::Match(n) | CigarOp::SeqMatch(n) | CigarOp::SeqMismatch(n),
+                    Some(CigarOp::Match(open)),
+                ) => *open += n,
+                (CigarOp::SeqMatch(n) | CigarOp::SeqMismatch(n), _) => {
+                    as_m.push(CigarOp::Match(n));
+                }
+                (other, _) => as_m.push(other),
+            }
+        }
+        let rewrite = rewrite_m_blocks(&mut as_m, seq, read_ref_start, tract);
+        if rewrite.changed {
+            *cigar = as_m;
+        }
+        return rewrite;
+    }
+    rewrite_m_blocks(cigar, seq, read_ref_start, tract)
+}
+
+/// [`place_length_changes_on_the_tract`] on a CIGAR whose aligned blocks are all `M`.
+fn rewrite_m_blocks(
     cigar: &mut Vec<CigarOp>,
     seq: &[u8],
     read_ref_start: u32,
@@ -197,6 +234,13 @@ fn move_a_left_flank_indel_onto_the_tract(
             let worth_moving = |old: usize, new: usize| old > 0 && new <= old;
             let moves = match cigar[i] {
                 CigarOp::Insertion(len) => {
+                    // The anchor must be one of the EDGE_REACH_BP flank bases. Region typing
+                    // keeps those free of other repeat ground, but the base before them can be
+                    // a neighbouring tract's last base, whose own rule 2 may split this very
+                    // insertion: the paths would then judge different insertions.
+                    if crossed >= EDGE_REACH_BP {
+                        return None;
+                    }
                     let read_after = read_at + len as usize;
                     let reference = tract.span(ref_at, crossed)?;
                     let old = seq.get(read_after..read_after + crossed as usize)?;
@@ -353,20 +397,21 @@ mod tests {
     }
 
     /// An insertion written anywhere in the flank moves onto the edge when the read is the
-    /// reference plus that insertion on the edge — but only from within the reach: anchored
-    /// fifteen bases before the edge it moves, sixteen or more it stays.
+    /// reference plus that insertion on the edge — but only from within the reach: anchored on
+    /// the flank's first base, fifteen before the edge, it moves; on the base before that it
+    /// stays.
     #[test]
     fn an_insertion_moves_from_within_the_reach_and_not_beyond() {
         let seq = [bases(CASE1, 0, 40), b"TT".to_vec(), bases(CASE1, 40, 80)].concat();
         let tract = ground(CASE1, 40, 57, 2);
-        // Anchored on 0-based 24: fifteen bases cross to the flank's last base, 39.
-        let mut cigar = vec![M(25), I(2), M(55)];
+        // Anchored on 0-based 25: fourteen bases cross to the flank's last base, 39.
+        let mut cigar = vec![M(26), I(2), M(54)];
         assert!(changed(&mut cigar, &seq, 0, &tract));
         assert_eq!(cigar, vec![M(40), I(2), M(40)]);
-        // Anchored on 0-based 23: sixteen.
-        let mut cigar = vec![M(24), I(2), M(56)];
+        // Anchored on 0-based 24, outside the flank: fifteen.
+        let mut cigar = vec![M(25), I(2), M(55)];
         assert!(!changed(&mut cigar, &seq, 0, &tract));
-        assert_eq!(cigar, vec![M(24), I(2), M(56)]);
+        assert_eq!(cigar, vec![M(25), I(2), M(55)]);
     }
 
     /// A deletion that slides over matching bases alone stays where left-alignment put it: the
@@ -464,6 +509,91 @@ mod tests {
             assert!(rewrite.changed, "{what} is split");
             assert_eq!(rewrite.leftover_looks_misread, misread, "{what}");
         }
+    }
+
+    /// **Two tracts fifteen bases apart: the walk between them and the second tract's STR path
+    /// must leave one alignment beside the second tract.** The walk rewrites a read for both
+    /// tracts, the first then the second; the STR path of the second rewrites it for that tract
+    /// alone. Fifteen bases is the closest two tracts come without being bundled
+    /// (`DEFAULT_BUNDLE_THRESHOLD`), and an insertion anchored on the first tract's last base
+    /// crosses exactly [`EDGE_REACH_BP`] bases to reach the second.
+    ///
+    /// The read carries `AC` plus 16 bases inserted on the first tract's last base and a SNP on
+    /// the gap's last base. Rule 2 for the first tract moves the `AC` inside it; rule 1 for the
+    /// second then moves the 16 left on the edge onto the second tract. Rule 1 for the second
+    /// tract alone judges the whole 18-base insertion, which it does not move. So the walk puts
+    /// the 16 bases on the second tract's first base, where it drops an insertion anchored on
+    /// its region's last base, and the second tract's STR path sees them outside its tract:
+    /// nobody counts them.
+    #[test]
+    fn two_tracts_fifteen_bases_apart_leave_one_alignment_beside_the_second() {
+        // 0-based: pad 0–9, `(AC)6` 10–21, gap 22–36, `(TG)6` 37–48, pad 49–60.
+        let reference: &[u8] = b"GATTCGTAGCACACACACACACGTCAGGTACCATTGATGTGTGTGTGTGCATGCAGTCAGT";
+        let gap = &reference[22..37];
+        let mut gap_read = gap.to_vec();
+        gap_read[14] = b'C'; // the SNP on the gap's last base, `A` read as `C`
+        let rest = [gap_read.clone(), b"T".to_vec()].concat();
+        let seq = [
+            bases(reference, 0, 22),
+            b"AC".to_vec(),
+            rest,
+            gap_read,
+            bases(reference, 37, 61),
+        ]
+        .concat();
+        let read = vec![M(22), I(18), M(39)];
+        let first = ground(reference, 10, 21, 2);
+        let second = ground(reference, 37, 48, 2);
+
+        // The SNP/indel walk over the gap: the tract before, then the tract after.
+        let mut walked = read.clone();
+        place_length_changes_on_the_tract(&mut walked, &seq, 0, &first);
+        place_length_changes_on_the_tract(&mut walked, &seq, 0, &second);
+        // The second tract's STR path.
+        let mut measured = read.clone();
+        place_length_changes_on_the_tract(&mut measured, &seq, 0, &second);
+
+        /// The length of the insertion anchored on the base before `tract.first`, if any.
+        fn on_the_edge(cigar: &[CigarOp], tract: &TractGround<'_>) -> Option<u32> {
+            op_starts(cigar, 0)
+                .zip(cigar)
+                .find_map(|((ref_at, _), op)| match *op {
+                    CigarOp::Insertion(len) if ref_at == tract.first => Some(len),
+                    _ => None,
+                })
+        }
+        assert_eq!(
+            on_the_edge(&walked, &second),
+            on_the_edge(&measured, &second),
+            "walked {walked:?}, measured {measured:?}"
+        );
+    }
+
+    /// **A read whose CIGAR spells matches and mismatches as `=` and `X` gets the same rewrite as
+    /// one spelling them `M`.** Case 1's read as `pbmm2`, or `minimap2 --eqx`, writes it: the
+    /// mismatch at 0-based 39 is an `X` that splits the block after the insertion in three. Both
+    /// rules look only at `M` blocks, so neither path rewrites such a read, and issue 1 stays
+    /// unfixed for that input.
+    #[test]
+    fn a_read_with_eq_and_x_operations_is_rewritten_as_its_m_spelling_is() {
+        use CigarOp::{SeqMatch as Eq, SeqMismatch as X};
+        let seq = [
+            bases(CASE1, 19, 38),
+            b"AC".to_vec(),
+            bases(CASE1, 38, 39),
+            b"C".to_vec(),
+            bases(CASE1, 40, 80),
+        ]
+        .concat();
+        let tract = ground(CASE1, 40, 57, 2);
+        let mut cigar = vec![Eq(19), I(2), Eq(1), X(1), Eq(40)];
+        assert!(changed(&mut cigar, &seq, 19, &tract), "{cigar:?}");
+        assert_eq!(cigar, vec![M(21), I(2), M(40)]);
+        // With no indel beside the tract, the `=`/`X` spelling is kept.
+        let mut cigar = vec![Eq(20), X(1), Eq(40)];
+        let seq = [bases(CASE1, 19, 39), b"C".to_vec(), bases(CASE1, 40, 80)].concat();
+        assert!(!changed(&mut cigar, &seq, 19, &tract));
+        assert_eq!(cigar, vec![Eq(20), X(1), Eq(40)]);
     }
 
     /// A rewrite rule 2 did not make reports no leftover: rule 1's move, and no rewrite at all.

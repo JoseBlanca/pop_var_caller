@@ -976,8 +976,8 @@ to fix. **Design for it rather than discover it:** evict `num_obs == 0` buckets 
 to key buckets by a hash of the bytes rather than a scan. Note the counter-pressure too — a
 positional `allele_index` on `FoldedReadState` is what makes eviction awkward.
 
-**Determinism.** No sampling anywhere: the depth cap truncates in admission order, and the
-mate-overlap map is `ahash` specifically so iteration is stable run to run
+**Determinism.** No sampling anywhere: the depth cap keeps reads by a hash of the read name (see
+above), and the mate-overlap map is `ahash` specifically so iteration is stable run to run
 (`d9e7b076:src/pileup/walker/driver.rs`). Output is a deterministic function
 of (reference, config, reads).
 

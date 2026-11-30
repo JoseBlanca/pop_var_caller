@@ -190,8 +190,9 @@ pub(super) fn jacobi_rotations(
 /// product sends into the span of the ones before it is replaced by the next vector of the fixed
 /// sequence.
 ///
-/// Needs `wanted ≤ block ≤ kept`, `depth ≥ 1` and `kept + depth × block < n`; a basis as wide as
-/// the matrix is the whole space, and the full solve is the right tool there.
+/// Needs `wanted ≤ block ≤ kept`, `depth × block ≥ kept` (the first restart, which has no kept
+/// vectors yet, must still yield `kept` of them) and `kept + depth × block < n`; a basis as wide
+/// as the matrix is the whole space, and the full solve is the right tool there.
 pub(super) fn leading_eigenpairs(
     matrix: &[f64],
     n: usize,
@@ -201,8 +202,8 @@ pub(super) fn leading_eigenpairs(
     let KrylovShape { block, depth, kept } = shape;
     let width = kept + depth * block;
     assert!(
-        wanted <= block && block <= kept && depth >= 1 && width < n,
-        "a Krylov basis needs wanted ≤ block ≤ kept, depth ≥ 1 and kept + depth × block < n"
+        wanted <= block && block <= kept && depth >= 1 && depth * block >= kept && width < n,
+        "a Krylov basis needs wanted ≤ block ≤ kept ≤ depth × block and kept + depth × block < n"
     );
     assert!(
         matrix.iter().all(|x| x.is_finite()),
@@ -704,7 +705,7 @@ mod tests {
         (out, h)
     }
 
-    /// **Subspace iteration agrees with the full Jacobi solve to 10⁻⁹** on drawn matrices of
+    /// **The Krylov method agrees with the full Jacobi solve to 10⁻⁹** on drawn matrices of
     /// three sizes: the eigenvalues, relative to the largest, and every coordinate of every
     /// vector once each vector's sign is matched.
     #[test]
@@ -884,5 +885,26 @@ mod tests {
         assert_eq!(one.restarts, four.restarts);
         assert_eq!(bits(&one.values), bits(&four.values));
         assert_eq!(bits(&one.vectors), bits(&four.vectors));
+    }
+
+    /// **A shape whose first restart cannot yield the vectors it keeps is refused by name.** With
+    /// one block of eight and sixteen kept, the first restart's basis has eight columns; until
+    /// 2026-11-30 the assertion let it through and the solve panicked slicing sixteen Ritz vectors
+    /// out of eight.
+    #[test]
+    #[should_panic(expected = "a Krylov basis needs")]
+    fn a_first_restart_narrower_than_the_kept_vectors_is_refused() {
+        let n = 30;
+        let matrix = drawn_similarity(n, n, 0x66);
+        leading_eigenpairs(
+            &matrix,
+            n,
+            4,
+            KrylovShape {
+                block: 8,
+                depth: 1,
+                kept: 16,
+            },
+        );
     }
 }

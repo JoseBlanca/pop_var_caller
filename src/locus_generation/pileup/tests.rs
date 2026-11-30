@@ -1323,6 +1323,44 @@ fn paired_mates_share_a_single_chain_id() {
     );
 }
 
+/// **Reads that start at one position get the same chain ids whatever order the file holds them
+/// in.** Two tools can sort one set of alignments differently among reads that start together,
+/// and the read-phase cap keeps a deep sample's reads by their rank in this numbering (read phase
+/// spec §2.4), so an id that followed the file's order made the written phase follow it too —
+/// measured on HG002 at about 280 reads a position, where 6 of 150 records changed phase.
+#[test]
+fn reads_that_start_together_get_the_same_chain_ids_in_either_order() {
+    let ids_by_name = |reads: Vec<PreparedRead>| -> Vec<(u64, bool)> {
+        let records = drive_walker(reads, MockFasta::new("AAAAAA"));
+        let at_one = records
+            .iter()
+            .find(|record| record.region.start.get() == 2)
+            .expect("a record at the shared start");
+        let mut ids: Vec<(u64, bool)> = at_one
+            .observations
+            .iter()
+            .flat_map(|observation| {
+                let alternative = observation.bases.as_ref() != b"A";
+                observation
+                    .chain_ids
+                    .iter()
+                    .map(move |&id| (id, alternative))
+            })
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    let alternative = || snp_read("a", 2, b"CA", &[30; 2]);
+    let reference = || snp_read("b", 2, b"AA", &[30; 2]);
+    let one_way = ids_by_name(vec![alternative(), reference()]);
+    let the_other_way = ids_by_name(vec![reference(), alternative()]);
+    assert_eq!(one_way.len(), 2, "both reads carry an id: {one_way:?}");
+    assert_eq!(
+        one_way, the_other_way,
+        "the read showing the alternative must get the same id in either order",
+    );
+}
+
 #[test]
 fn chain_ids_persist_across_chromosome_boundaries() {
     // Chain ids are per-`.psp`-file unique, not per-chromosome. The

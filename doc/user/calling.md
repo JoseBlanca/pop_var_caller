@@ -87,6 +87,8 @@ pvc call-from-psps --reference genome.fa --psp psps/ \
 What counts as a repeat comes from the psp files, and so do the regions called, unless
 `--regions` names some of their regions, whole: for example one chromosome, to call each
 chromosome as its own job ([Splitting a run by region](#splitting-a-run-by-region)).
+The psps store their regions with overlapping or touching lines merged, so a BED line that is only
+part of a merged region is refused; the message names the line to write instead.
 
 `--defaults` in place of `--parameters` calls the psps with the built-in values, as in direct
 mode. It is the way to call psps at a ploidy other than 2, which `estimate-parameters` does not
@@ -171,6 +173,10 @@ regions:
   duplications are, from all the run's calls;
 - imputation, when it is on, reads up to a few megabases on each side of a site, and stops at the
   edges of the run's regions.
+
+And when the psps were written over several regions of one chromosome, a phase set, or a repeat
+call stretched over its flank, that links two neighbouring regions is split between the commands
+that call them.
 
 How many calls this changes has not been measured.
 
