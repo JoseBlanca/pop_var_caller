@@ -204,6 +204,9 @@ pub struct ContaminationConfig {
     /// contamination signature exactly — and on the 63 tomato accessions they took the
     /// median accession from 0.9% to 6.5%.
     pub max_noisy_posterior: f64,
+    /// **A position less likely than this to be ordinary and segregating is not a marker** —
+    /// see [`marker_weight`].
+    pub min_segregating_posterior: f64,
 }
 
 impl Default for ContaminationConfig {
@@ -211,6 +214,7 @@ impl Default for ContaminationConfig {
         Self {
             components: DEFAULT_COMPONENTS,
             max_noisy_posterior: 0.5,
+            min_segregating_posterior: 0.5,
         }
     }
 }
@@ -438,6 +442,7 @@ pub fn fit_contamination(
             error_rate,
             hom_excess,
             noisy_posterior,
+            &[],
             config,
         )
     })
@@ -474,6 +479,7 @@ pub(super) fn fit_contamination_over(
     error_rate: &BTreeMap<ReadGroupId, f64>,
     hom_excess: &[f64],
     noisy_posterior: &[f32],
+    segregating_posterior: &[f32],
     config: &ContaminationConfig,
 ) -> Vec<SampleContaminationEstimates> {
     let count = samples.len();
@@ -498,6 +504,7 @@ pub(super) fn fit_contamination_over(
         cap,
         mean_error,
         noisy_posterior,
+        segregating_posterior,
         config,
     );
     // **What the markers hold**: per library four read counts a marker, per sample a dosage —
@@ -618,6 +625,7 @@ fn markers(
     cap: DepthCap,
     error: f64,
     noisy_posterior: &[f32],
+    segregating_posterior: &[f32],
     config: &ContaminationConfig,
 ) -> Vec<Marker> {
     let count = samples.len();
@@ -659,14 +667,10 @@ fn markers(
     let mut priors: Vec<[f64; 3]> = Vec::new();
     let mut out = Vec::new();
     for index in 0..positions {
-        // A mismapped position reads part non-reference in every sample at once, which is
-        // both what makes it look like a segregating marker and what makes every sample look
-        // contaminated at it. It is condemned before anything else is asked of it.
-        let noisy = noisy_posterior.get(index).copied().unwrap_or(0.0) as f64;
-        if noisy > config.max_noisy_posterior {
+        let Some(cleanliness) = marker_weight(index, noisy_posterior, segregating_posterior, config)
+        else {
             continue;
-        }
-        let cleanliness = 1.0 - noisy;
+        };
         if (covered[index] as usize) < MIN_SAMPLES_WITH_DATA {
             continue;
         }
@@ -721,6 +725,43 @@ fn markers(
 
 /// Where a position that did not become a marker points.
 const DROPPED: u32 = u32::MAX;
+
+/// **How much a position counts as a marker, or `None` where it is not one**: the fit's posterior
+/// that it is an ordinary position the cohort truly varies at.
+///
+/// Two kinds of position read part non-reference without anybody being contaminated, and each
+/// puts the contamination signature — a small share of unexpected reads — into samples that do
+/// not carry it:
+///
+/// - **a mismapped position**, where two stretches of genome pile up on one place, puts stray
+///   reads into *every* sample at once;
+/// - **a position whose only non-reference reads are sequencing errors**, which at a few reads
+///   a position passes any frequency bar: two error reads among the 80 that 40 samples at 2×
+///   put on a position are a 2.5% frequency. On such a cohort four markers in five were
+///   positions like this.
+///
+/// So a position is a marker only where the fit judges it more likely than not to be both
+/// ordinary and segregating, and it is weighted by that probability. Where the fit was never
+/// asked for its segregating posterior (an empty slice) only the mismapping is judged, and a
+/// position with no mismapping posterior is taken as ordinary.
+fn marker_weight(
+    index: usize,
+    noisy_posterior: &[f32],
+    segregating_posterior: &[f32],
+    config: &ContaminationConfig,
+) -> Option<f64> {
+    let noisy = noisy_posterior.get(index).copied().unwrap_or(0.0) as f64;
+    if noisy > config.max_noisy_posterior {
+        return None;
+    }
+    match segregating_posterior.get(index) {
+        None => Some(1.0 - noisy),
+        Some(&segregating) => {
+            let segregating = segregating as f64;
+            (segregating >= config.min_segregating_posterior).then_some(segregating)
+        }
+    }
+}
 
 /// How many kept positions the cohort's sections cover.
 fn positions_in(samples: &[SampleGenericSections<'_>]) -> usize {
@@ -1095,12 +1136,27 @@ fn fit_alpha(
     let alpha = golden(0.0, 0.5, &score);
     // The bracket never reaches zero, and zero is the answer that matters most: a clean sample
     // must be able to come back clean rather than at the smallest value the search can express.
-    if score(0.0) >= score(alpha) {
+    // **And a fraction is kept only where it explains the reads clearly better than none** — see
+    // [`MIN_LIKELIHOOD_RATIO`].
+    if 2.0 * (score(alpha) - score(0.0)) < MIN_LIKELIHOOD_RATIO {
         0.0
     } else {
         alpha
     }
 }
+
+/// **How much better a fraction must explain a library's reads than no contamination before it
+/// is reported**: twice the gain in log-likelihood, against the 10.83 that a chi-square with one
+/// degree of freedom exceeds once in a thousand.
+///
+/// The search always finds *some* maximum, and with few markers or few reads it is a maximum of
+/// noise. On drawn panels of forty plants at 2×, 3× and 30×, with one position in 20, 100 or 400
+/// segregating (2026-11-30), no clean plant's ratio went above 8.4 in 360 fits, while its
+/// fraction reached 0.20; a plant contaminated at 5% reached 14.0 at 2× and 13.8 at 3× with one
+/// position in 20 segregating, and 89 to 1,518 at 30×. The ratio separates them where the fraction
+/// alone does not. Below it the library is reported clean, as a library with too few reads to
+/// move the score always was: the counts of markers and reads behind the number travel with it.
+const MIN_LIKELIHOOD_RATIO: f64 = 10.83;
 
 /// The largest value of a one-dimensional score on `[low, high]`, by golden section. Thirty
 /// steps take a bracket of a half down to two parts in ten million.
@@ -1334,6 +1390,7 @@ mod tests {
         cap: DepthCap,
         error: f64,
         noisy_posterior: &[f32],
+        segregating_posterior: &[f32],
         config: &ContaminationConfig,
     ) -> Vec<Marker> {
         let count = samples.len();
@@ -1400,14 +1457,11 @@ mod tests {
 
         let mut out = Vec::new();
         for index in 0..positions {
-            // A mismapped position reads part non-reference in every sample at once, which is
-            // both what makes it look like a segregating marker and what makes every sample look
-            // contaminated at it. It is condemned before anything else is asked of it.
-            let noisy = noisy_posterior.get(index).copied().unwrap_or(0.0) as f64;
-            if noisy > config.max_noisy_posterior {
+            let Some(cleanliness) =
+                marker_weight(index, noisy_posterior, segregating_posterior, config)
+            else {
                 continue;
-            }
-            let cleanliness = 1.0 - noisy;
+            };
             let covered = (0..count).filter(|&s| depth[s][index] > 0).count();
             if covered < MIN_SAMPLES_WITH_DATA {
                 continue;
@@ -1570,10 +1624,11 @@ mod tests {
                     cap,
                     0.002,
                     noisy_posterior,
+                    &[],
                     &config,
                 );
-                let two_pass = markers(args.0, args.1, args.2, args.3, args.4, args.5, args.6);
-                let dense = markers_dense(args.0, args.1, args.2, args.3, args.4, args.5, args.6);
+                let two_pass = markers(args.0, args.1, args.2, args.3, args.4, args.5, args.6, args.7);
+                let dense = markers_dense(args.0, args.1, args.2, args.3, args.4, args.5, args.6, args.7);
                 the_same_markers(&two_pass, &dense, what);
                 two_pass.len()
             })
@@ -1695,6 +1750,7 @@ mod tests {
             }],
             0x2A55_0005,
             &|s, index| s % 3 == 0 && index % 4 == 0,
+            1,
         );
 
         let mut cohort = as_cohort(&panel);
@@ -2013,6 +2069,7 @@ mod tests {
             libraries,
             seed,
             &|_, _| false,
+            1,
         )
     }
 
@@ -2032,6 +2089,7 @@ mod tests {
         libraries: &[DrawnLibrary],
         seed: u64,
         on_g: &dyn Fn(usize, usize) -> bool,
+        variable_every: usize,
     ) -> Vec<SampleCensusEvidence> {
         const ERROR: f64 = 0.002;
         let sections = samples * libraries.len();
@@ -2045,11 +2103,17 @@ mod tests {
         let group_of = |s: usize| s * groups / samples;
 
         for index in 0..markers {
-            let ancestral = 0.05 + 0.90 * rng.uniform();
+            let ancestral = if index % variable_every == 0 {
+                0.05 + 0.90 * rng.uniform()
+            } else {
+                // An invariant position: every copy is the reference, so its only
+                // non-reference reads are sequencing errors.
+                0.0
+            };
             let scale = (1.0 - fst) / fst.max(1e-9);
             let per_group: Vec<f64> = (0..groups)
                 .map(|_| {
-                    if fst <= 0.0 {
+                    if fst <= 0.0 || ancestral == 0.0 {
                         ancestral
                     } else {
                         rng.beta(ancestral * scale, (1.0 - ancestral) * scale)
@@ -2251,6 +2315,117 @@ mod tests {
             worst < 0.03,
             "a clean panel's worst sample came back at {worst}"
         );
+    }
+
+    /// **The whole fit's contamination on a panel where most positions do not vary**, as in a
+    /// real genome: one position in `variable_every` segregates, and at every other one the only
+    /// non-reference reads are sequencing errors. Forty plants of one population, every
+    /// fraction fitted by [`fit_jointly`](super::super::fit::fit_jointly) exactly as
+    /// `estimate-parameters` fits it. Returns every plant's fraction, plant 0 first.
+    fn fitted_on_a_mostly_invariant_panel(
+        depth: f64,
+        variable_every: usize,
+        spiked: Option<f64>,
+        seed: u64,
+    ) -> Vec<f64> {
+        use super::super::fit::{JointFitConfig, fit_jointly};
+        let panel = structured_panel_with_a_second_allele(
+            40,
+            40_000,
+            depth,
+            1,
+            0.0,
+            &[DrawnLibrary {
+                depth_share: 1.0,
+                spiked: spiked.map(|alpha| (0, alpha)),
+            }],
+            seed,
+            &|_, _| false,
+            variable_every,
+        );
+        let fit = fit_jointly(
+            &mut as_cohort(&panel),
+            &JointFitConfig {
+                starting_points: JointFitConfig::default()
+                    .starting_points
+                    .into_iter()
+                    .take(1)
+                    .collect(),
+                ..JointFitConfig::default()
+            },
+        )
+        .expect("the drawn panel fits");
+        fit.contamination
+            .values()
+            .flat_map(|of_sample| {
+                of_sample.iter().map(|(_, estimate)| match estimate {
+                    ContaminationEstimate::Estimated { alpha, .. } => *alpha,
+                    ContaminationEstimate::NotIdentified { .. } => f64::NAN,
+                })
+            })
+            .collect()
+    }
+
+    /// **At two reads a position a clean panel used to come back heavily contaminated**, because
+    /// two error reads on one base among the 80 that forty plants put on a position pass the
+    /// marker's 2% frequency bar, and a stray read is what a fraction is measured from. With one
+    /// position in 400 segregating, the median clean plant came back 21% contaminated at 2× and
+    /// every plant at the 50% ceiling; on a simulated outbred cohort of forty at 2× (2026-11-30)
+    /// four markers in five were such positions and the median plant came back 41%. The markers
+    /// are now the positions the fit judges segregating ([`marker_weight`]), and a fraction is
+    /// kept only where it beats none clearly ([`MIN_LIKELIHOOD_RATIO`]).
+    ///
+    /// Every plant must come back exactly clean or not identified — at 2× with one position in
+    /// 400 segregating there are too few markers left, and *not identified* is the honest answer.
+    #[test]
+    fn a_clean_shallow_panel_with_invariant_positions_comes_back_clean() {
+        for variable_every in [100, 400] {
+            for (depth, seed) in [(2.0, 0xC1EA_0002), (3.0, 0xC1EA_0003), (30.0, 0xC1EA_0030)] {
+                let alpha = fitted_on_a_mostly_invariant_panel(depth, variable_every, None, seed);
+                let worst = alpha
+                    .iter()
+                    .copied()
+                    .filter(|a| !a.is_nan())
+                    .fold(0.0_f64, f64::max);
+                let refused = alpha.iter().filter(|a| a.is_nan()).count();
+                eprintln!(
+                    "clean, 1 in {variable_every} segregating, {depth}x: worst {worst:.4}, \
+                     {refused} not identified"
+                );
+                assert_eq!(
+                    worst, 0.0,
+                    "a clean plant came back contaminated at {worst} ({depth}x, one position \
+                     in {variable_every} segregating)"
+                );
+            }
+        }
+    }
+
+    /// **…and a plant contaminated at 5% is still found, at 2×, 3× and 30×**, with every clean
+    /// plant beside it at zero. Measured (2026-11-30): 0.0759 at 2×, 0.0446 at 3× and 0.0476 at
+    /// 30×. At 2× it is near the edge — its likelihood ratio was 14.0 against the 10.83 needed —
+    /// and with one position in 100 segregating it is not found at 2×: the reads there cannot
+    /// tell it from a clean plant, whose ratios reached 6.5.
+    #[test]
+    fn a_contaminated_plant_in_a_shallow_panel_with_invariant_positions_is_found() {
+        for (depth, seed) in [(2.0, 0x5B1C_0002), (3.0, 0x5B1C_0003), (30.0, 0x5B1C_0030)] {
+            let alpha = fitted_on_a_mostly_invariant_panel(depth, 20, Some(0.05), seed);
+            let worst_clean = alpha[1..]
+                .iter()
+                .copied()
+                .filter(|a| !a.is_nan())
+                .fold(0.0_f64, f64::max);
+            eprintln!(
+                "spiked at 0.05, {depth}x: came back {:.4}; worst clean {worst_clean:.4}",
+                alpha[0]
+            );
+            assert!(
+                alpha[0] > 0.03,
+                "the 5% plant came back at {} at {depth}x",
+                alpha[0]
+            );
+            assert_eq!(worst_clean, 0.0, "a clean plant came back at {worst_clean} at {depth}x");
+        }
     }
 
     // ---- the grain: one fraction a library ------------------------------------------

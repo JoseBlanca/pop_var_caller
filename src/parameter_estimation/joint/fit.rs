@@ -1453,6 +1453,12 @@ struct Statistics {
     /// position order. Only the last pass of a run is asked, so the cost is one 8 MB vector
     /// and not one per iteration.
     noisy_posterior: Vec<f32>,
+    /// **For every kept position, in position order, the posterior that it is an ordinary
+    /// position the cohort truly varies at** — the ordinary class's segregating branch. Collected
+    /// with `noisy_posterior`, on the same final pass, for [`contamination`](super::contamination)
+    /// to weight its markers by: at a few reads a position, two error reads on one base pass any
+    /// frequency bar, and a stray read is exactly what contamination is measured from.
+    segregating_posterior: Vec<f32>,
     collect_noisy_posterior: bool,
     /// **Per position visited, then per sample, the posterior that the sample is heterozygous
     /// there, that both its copies are non-reference, and that it carries an extra copy** —
@@ -1548,6 +1554,7 @@ impl Statistics {
             with_reads: vec![0; samples],
             with_two_reads: vec![0; samples],
             noisy_posterior: Vec::new(),
+            segregating_posterior: Vec::new(),
             collect_noisy_posterior: false,
             genotype_posterior: Vec::new(),
             duplicated_posterior: Vec::new(),
@@ -1626,6 +1633,8 @@ impl Statistics {
         }
         self.noisy_posterior
             .extend_from_slice(&other.noisy_posterior);
+        self.segregating_posterior
+            .extend_from_slice(&other.segregating_posterior);
         self.genotype_posterior
             .extend_from_slice(&other.genotype_posterior);
         self.duplicated_posterior
@@ -2156,6 +2165,7 @@ fn the_winners_errors_and_contamination(
             &error_rate,
             &parameters.hom_excess,
             &statistics.noisy_posterior,
+            &statistics.segregating_posterior,
             &config.contamination,
         )
     } else {
