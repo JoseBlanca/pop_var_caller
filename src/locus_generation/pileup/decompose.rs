@@ -83,6 +83,8 @@ pub fn decompose(read: &PreparedRead) -> Vec<ReadEvent> {
     let n_ops = read.cigar.len();
 
     for (op_idx, op) in read.cigar.iter().enumerate() {
+        // A clip counts as the first or last operation, as in the cursor (owner decision B10;
+        // the reasoning is at `CigarCursor::emit_event_for_op_overlapping`).
         let is_first = op_idx == 0;
         let is_last = op_idx + 1 == n_ops;
 
@@ -425,7 +427,11 @@ mod tests {
     #[test]
     fn soft_clip_then_indel_away_from_chrom_start_keeps_indel() {
         // Same CIGAR shape but alignment_start = 100. ref_pos = 100
-        // when we hit the I; anchor = 99 — valid. Indel survives.
+        // when we hit the I; anchor = 99 — valid. Indel survives: behind
+        // a soft clip it is op 1, not op 0, and is kept on purpose. The
+        // mapper saw the clipped base and placed the indel knowing it, so
+        // this is not the same evidence as the unclipped `2I5M`, whose
+        // edge indel is dropped (owner decision B10, 2026-11-30).
         let r = make_read(
             vec![
                 CigarOp::SoftClip(1),

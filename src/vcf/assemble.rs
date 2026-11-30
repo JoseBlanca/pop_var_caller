@@ -484,6 +484,16 @@ impl WidenedTract {
 /// candidate set and are **not** recomputed. That is the same choice `bcftools` makes, and the
 /// honest reading of the field: the quality is the evidence the site was judged on, not a
 /// property of the alleles that survived the judging.
+///
+/// **A sample's `GQ` is left alone too, although its `GP` is not** (owner decision B11,
+/// 2026-11-30). `GP` is cut to the genotypes over the kept alleles and divided by what is left
+/// ([`rows_over_kept_alleles`]); `GQ` keeps the value the loop computed over every genotype of
+/// the alleles the locus was called over. So on a record that drops an alternative (9 records in
+/// 2,290 on GIAB at 30×), a sample's `GQ` can be lower than its written `GP` implies: the
+/// posterior the dropped genotypes held counts against the call in `GQ` and not in `GP`. That
+/// is kept for the reason `QUAL` is: `GQ` is how sure the caller was of the genotype when it
+/// chose it, among every candidate it weighed, and recomputing it from the trimmed `GP` would
+/// state a confidence the caller never had. Of the two numbers it is the more cautious.
 fn drop_alternatives_no_sample_calls(
     alleles: &mut Vec<Box<[u8]>>,
     expected_copies: &mut Vec<f64>,

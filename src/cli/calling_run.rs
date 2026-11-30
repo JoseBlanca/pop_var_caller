@@ -697,14 +697,26 @@ pub fn round_width_for(samples: usize) -> CohortLocusBuilderRegionsLen {
 /// | 63 (4 Mb) | 7,936 | 42–43 s | 22–32 s | 1.3 GB |
 /// | 2,176 (300 kb) | 24,000 | 69 s | 58 s | 21.1 against 21.6 GB |
 ///
-/// # Reading alignments: one region a thread, no narrower than 500 bases
+/// # Reading alignments: only the width is read, and it depends on `--threads`
 ///
-/// **The narrower regions do not pay there.** At 48 tomato accessions over 200 kb of SL4.0
+/// **`call-from-alignments` builds one region at a time and never reads the count returned
+/// here.** Its driver (`call_cohort_from_sources_handing_each_record_over` in `run/callers.rs`,
+/// through `merge_cohort_handing_each_locus_over_covering_samples_in_parallel` in
+/// `run/cohort_merge/serial.rs`) works the regions in turn and spreads each region's reading
+/// over the samples' threads; only the stored-files route works several regions at once
+/// (`call_cohort_from_sources_in_rounds`). The count is computed for this route as one region a
+/// thread and then dropped. What survives is the width it leaves: `ground` over the thread
+/// count, no narrower than 500 bases. **So the width of a region depends on `--threads`**: the
+/// 7,936 bases of ground a 63-sample cohort gets are cut into regions of 1,984 bases at 4
+/// threads and 529 at 48, and the run walks about four times as many regions at 48. No answer
+/// changes — the record path's VCF is pinned byte-identical across pools of 1 to 16 threads
+/// (`the_record_path_is_byte_identical_at_every_thread_count`) — but the time and memory of the
+/// two shapes have not been compared (code-quality owner item B14).
+///
+/// **Narrower than 500 bases does not pay there.** At 48 tomato accessions over 200 kb of SL4.0
 /// chromosome 1, 48 threads, 125-base regions called in 76 s against 65 s at 500, with 30% more
 /// CPU, the VCF the same. A region there decodes its own reads and pays a start-up for it, which
-/// a region over stored files does not. So `call-from-alignments` keeps the rule measured on the
-/// tomato benchmark, 1 to 63 accessions: peak resident up 4% to 13% and the calling pass up to
-/// 5.5× faster than one region at a time.
+/// a region over stored files does not.
 ///
 /// # Large cohorts
 ///

@@ -61,8 +61,15 @@ nothing here re-argues one.
 
 1. **The driver divides the genome into building regions** — `cohort_locus_builder_regions_len`
    bases each, 500 by default, narrowed by the calling run to spread work over its threads
-   (`round_shape_for` in `src/cli/calling_run.rs`) — and never puts a boundary inside an STR or
-   bundle segment, where a builder would have no locus to start (spec §6.1).
+   (`round_shape_for` in `src/cli/calling_run.rs`). **It cuts by width alone**
+   (`building_regions_of` in `observation_cache.rs`), so a boundary can fall inside an STR or
+   bundle segment. Spec §5 and §6.1 say the divider snaps to the segment's end; it does not, and
+   nothing depends on it: the builder whose region holds the segment's first position builds the
+   locus whole, reading past its region's end (step 6), and the next builder closes the same
+   locus from its partial view and skips it, because it starts before that builder's region
+   (`build.rs`, the ownership check in the region builder). What a cut inside a segment costs is
+   that second, discarded close. The per-sample walk is not cut this way: each sample's walker
+   takes the segments whole, one after another (`run/walker.rs`).
 2. **It fills the observation cache** to cover the regions in play, drawing each sample's one
    forward reader along. This is the module's memory, which is why the regions are short and the
    builders stay close together (spec §6.4).

@@ -302,7 +302,9 @@ impl ParametersFile {
         }
         let mut seen_samples = BTreeSet::new();
         for row in &fit.by_sample {
-            let field = format!("{at}.by_sample[sample = {}]", row.sample);
+            // Quoted, as `inbreeding.by_sample` is: a sample name is free text, and unquoted a name
+            // holding `]` or `, ` would read as the end of the key or a second one.
+            let field = format!("{at}.by_sample[sample = {:?}]", row.sample);
             if !a_share(row.homozygote_excess) {
                 return Err(refuse(
                     format!("{field}.homozygote_excess"),
@@ -2543,7 +2545,7 @@ mod tests {
         let (field, _) = refused(|file| table(file).by_sample[0].homozygote_excess = 1.2);
         assert_eq!(
             field,
-            format!("{at}.by_sample[sample = S1].homozygote_excess")
+            format!("{at}.by_sample[sample = \"S1\"].homozygote_excess")
         );
         let (field, _) = refused(|file| table(file).by_read_group[0].ordinary_error_rate = 0.0);
         assert_eq!(field, format!("{at}.by_read_group[read_group = 0]"));
@@ -2557,11 +2559,30 @@ mod tests {
             let row = table(file).by_sample[0].clone();
             table(file).by_sample.push(row);
         });
-        assert_eq!(field, format!("{at}.by_sample[sample = S1]"));
+        assert_eq!(field, format!("{at}.by_sample[sample = \"S1\"]"));
         assert!(problem.contains("twice"), "{problem}");
         let (field, problem) = refused(|file| table(file).by_read_group[0].read_group = 7);
         assert_eq!(field, format!("{at}.by_read_group[read_group = 7]"));
         assert!(problem.contains("does not list"), "{problem}");
+    }
+
+    /// **A sample name in a `[snp_indel_fit]` path is quoted**, as it is in `[inbreeding]`'s, so a
+    /// name that holds the path's own punctuation still reads as one name.
+    #[test]
+    fn a_snp_indel_fit_path_quotes_the_sample_name() {
+        let (field, _) = refused(|file| {
+            let row = &mut file
+                .snp_indel_fit
+                .as_mut()
+                .expect("in the fixture")
+                .by_sample[0];
+            row.sample = "S1], by_read_group[0".into();
+            row.homozygote_excess = 1.2;
+        });
+        assert_eq!(
+            field,
+            r#"snp_indel_fit.by_sample[sample = "S1], by_read_group[0"].homozygote_excess"#
+        );
     }
 
     /// **A `defaulted` outlier weight is the built-in of the format the file says it was written

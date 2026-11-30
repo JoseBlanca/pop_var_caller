@@ -1692,6 +1692,76 @@ fn zero_ref_span_input_is_a_hard_error() {
     );
 }
 
+/// The case the read filter cannot catch (code-quality FOLLOWUPS, "B5 gap"): two reads, each
+/// with a deletion well under the filter's 4,999-base limit, where the second starts inside the
+/// record the first opened and widens it past the cap. The error must say so, not blame an
+/// upstream filter.
+#[test]
+fn two_short_deletions_widening_one_record_past_the_cap_error_with_a_true_message() {
+    let cap = super::DEFAULT_MAX_RECORD_SPAN;
+    let ref_len = cap as usize + 200;
+    // A sequence with no repeats to speak of, so neither deletion slides on normalisation.
+    let mut state: u32 = 12_345;
+    let reference: String = (0..ref_len)
+        .map(|_| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            b"ACGT"[(state >> 16) as usize % 4] as char
+        })
+        .collect();
+    let fa = MockFasta::new(&reference);
+    let read_with_deletion = |name: &str, start: u32, deleted: u32| {
+        let flank = 20;
+        let seq: Vec<u8> = reference.as_bytes()[(start - 1) as usize..][..flank as usize]
+            .iter()
+            .chain(
+                &reference.as_bytes()[(start - 1 + flank + deleted) as usize..][..flank as usize],
+            )
+            .copied()
+            .collect();
+        PreparedRead {
+            chrom_id: 0,
+            alignment_start: start,
+            alignment_end: start + 2 * flank + deleted - 1,
+            cigar: vec![
+                CigarOp::Match(flank),
+                CigarOp::Deletion(deleted),
+                CigarOp::Match(flank),
+            ],
+            bq_baq: vec![30; seq.len()],
+            seq,
+            mq_log_err: -3.0,
+            is_reverse_strand: false,
+            qname: Arc::from(name),
+            mate_role: MateRole::Solo,
+            adaptor_boundary: None,
+            read_group: ReadGroupId(0),
+            mapq: 60,
+        }
+    };
+    // The first read's deletion opens a record at 20 (its anchor base) that ends before 41;
+    // the second's is anchored at 25, inside it, and deletes 4,996 bases, so the record would
+    // end before 5,022: 5,002 bases from its start, two past the cap.
+    let short = 20;
+    let long = cap - 4;
+    assert!(long < crate::read::filtering::DEFAULT_MAX_DELETION_LEN);
+    let reads = vec![
+        read_with_deletion("opens", 1, short),
+        read_with_deletion("widens", 6, long),
+    ];
+    let err = first_walker_error(reads, fa);
+    match &err {
+        super::WalkerError::RecordTooWide { span, cap: c, .. } => {
+            assert!(*span > cap, "span {span}");
+            assert_eq!(*c, cap);
+        }
+        other => panic!("expected RecordTooWide, got {other:?}"),
+    }
+    let text = err.to_string();
+    assert!(!text.contains("should have"), "{text}");
+    assert!(text.contains("overlapping events"), "{text}");
+    assert!(text.contains("--regions"), "{text}");
+}
+
 #[test]
 fn open_record_widening_past_max_record_span_errors() {
     // M16 widen path. A single read with a deletion that pushes the

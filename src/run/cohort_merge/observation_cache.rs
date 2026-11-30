@@ -1013,12 +1013,16 @@ impl<S> ObservationCache<S> {
     /// **Canonical `{A,C,G,T,N}`**, as every `RefSeq` fetch is, so a soft-masked FASTA and an
     /// uppercase one give the same answer.
     ///
-    /// **`None` means the last cover did not read that position, and there are two ways to meet
-    /// it**: a position on a contig the merge has left, and a position no cover has reached yet.
-    /// What it does *not* mean is a record without a base — the ground a cover reads covers
-    /// every record every sample holds on that contig
-    /// ([`ground_this_cover_holds_on`](Self::ground_this_cover_holds_on)), so
-    /// a consumer walking the held records finds a base at each of their positions.
+    /// **`None` means the last cover did not read that position, and there are three ways to
+    /// meet it**: a position on a contig the merge has left, a position no cover has reached
+    /// yet, and a position of a record an earlier cover already observed. The ground a cover
+    /// reads is the region to its chain's reach, widened to every record **no accumulator has
+    /// seen yet** ([`ground_this_cover_holds_on`](Self::ground_this_cover_holds_on)) — not to
+    /// every record a sample holds. A record observed before stays held while the merge still
+    /// needs it, and the part of it outside this cover's ground has no base here: the start of
+    /// one that opened before the region, or one drawn past the reach on an earlier cover that
+    /// the chain has not reached. So a consumer walking the *unobserved* records finds a base at
+    /// each of their positions; one walking every held record does not.
     ///
     /// It is `pub(super)` and not `pub` because [`cover`](Self::cover) is: outside the merge
     /// nothing can fill the buffer this reads, so a wider accessor could only ever answer
