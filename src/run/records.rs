@@ -239,7 +239,8 @@ pub const DEFAULT_MIN_SITE_QUALITY: f32 = 1.0;
 /// genotype is measured against and the slide in the walk already covers its ambiguous reads; and
 /// a substitution spelling whose departure from the reference `A` carries too, and with at least
 /// half as many complete reads as `A`, is `A` without its insertion, a haplotype of its own
-/// ([`is_the_longer_allele_without_its_insertion`]).
+/// ([`is_the_longer_allele_without_its_insertion`]); where `A` is a deletion, which has no
+/// insertion to take out, half as many complete reads alone make the spelling a haplotype.
 ///
 /// `S`'s entry in the allele table is kept with no complete reads behind it, which candidate
 /// selection's admission rule then declines. A locus where nothing qualifies is left untouched,
@@ -322,14 +323,21 @@ where
             }
             // **A haplotype of its own**: spelled as `allele` without its insertion, and with
             // too many reads to be `allele`'s carriers cut short. Either alone is not enough —
-            // see [`is_the_longer_allele_without_its_insertion`].
+            // see [`is_the_longer_allele_without_its_insertion`]. Against a deletion, which has
+            // no insertion to take out, the reads alone decide: its carriers cut short are the
+            // few whose read stopped inside the run the deletion slides along, and a
+            // substitution with half as many complete reads is a haplotype (GIAB HG002
+            // chr10:28,797,709, a `G>A` joining a flank to an `A` run, 7 reads against the
+            // deletion's 9).
             let haplotype_of_its_own = |border| {
-                is_the_longer_allele_without_its_insertion(
-                    bases,
-                    &observation.alleles[0],
-                    allele,
-                    border,
-                ) && complete_reads[spelling].saturating_mul(2) >= complete_reads[longer]
+                (allele.len() < bases.len()
+                    || is_the_longer_allele_without_its_insertion(
+                        bases,
+                        &observation.alleles[0],
+                        allele,
+                        border,
+                    ))
+                    && complete_reads[spelling].saturating_mul(2) >= complete_reads[longer]
             };
             if carrier_sequence_starts_with(allele, &scratch.after, bases)
                 && !haplotype_of_its_own(LocusBorder::Right)
@@ -427,8 +435,9 @@ where
 /// read ran past a record, which it does not.
 ///
 /// Only substitution spellings, as long as the reference, and only against a longer allele: a
-/// spelling that carries an insertion has no single base where it starts to depart, and a deletion
-/// allele has no insertion to take out; both are left to the rule as it was.
+/// spelling that carries an insertion has no single base where it starts to depart, and is left to
+/// the rule as it was; a deletion allele has no insertion to take out, and the caller judges a
+/// spelling against one by its reads alone.
 fn is_the_longer_allele_without_its_insertion(
     spelling: &[u8],
     reference: &[u8],

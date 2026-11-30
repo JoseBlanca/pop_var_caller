@@ -14,12 +14,31 @@ them describes the merged design, kept for the record. The subset check of §2 a
 floor of §4 are unchanged. **One edge remains** when the psps hold several regions on one contig
 (a panel) and a job selects some of them: the gap between two regions is an edge both runs share,
 but a phase set, or an STR record widened over its flank, that one run over all the regions links
-across the gap can be split between the jobs, and the hidden-duplication filter can differ
-(§5.2 expects its window depth to, near an edge; not traced further). Measured on the two-contig test cohort
-(`mode_equivalence.rs`, `panel_psp_regions_are_called_whole`): selecting `chrV 190 600` from psps
-written over a panel that also holds `chrV 0 180` gives the same genotypes and QUAL as psps
-written over `chrV 190 600` alone, but `PARALOG_LR` -6.99 against -5.07 at the repeat tract. A
-whole-contig selection has no such edge.
+across the gap can be split between the jobs, and each job fits the hidden-duplication filter on
+its own regions (§5.3), so its `PARALOG` fields are not the panel run's.
+
+**Fixed 2026-11-30 (owner-approved): a job's filter inputs are those of psps written over its
+regions alone.** Until then they were not, for whole contigs as well as panel regions. Every cover
+draws one record past its reach, and a job over part of its psps drew one its regions do not hold
+— the first record of the next psp region or the next contig — and measured it into its window
+coverage. On the two-contig test cohort, selecting `chrV 190 600` from panel psps gave the same
+genotypes and QUAL as psps over that region alone, but the stray record, the first of `chrW 300
+600`, doubled the read starts the coverage model's noise width is fitted from (20 to 40 a sample),
+which moved `PARALOG_LR` at the repeat tract from −5.07 to −6.99; and it closed `chrV`'s last
+windows, so the job scored the record at 456 that the region-alone run wrote without `PARALOG`
+fields. Selecting the first of two whole contigs did the same. Two changes:
+
+- a run over part of its psps measures window coverage only over records that overlap its regions
+  (`ObservationCache::measuring_coverage_only_over`);
+- every sample's stream closes its last windows when it ends, or when what follows lies outside
+  the measured ground. Before, nothing closed them until every locus had been built, so in **every**
+  run the loci within 250 bases of the last record went unscored by the filter — the last contig's
+  end in a whole-genome run, and every job's when the psps were walked per job.
+
+`mode_equivalence.rs` holds both: `panel_psp_regions_are_called_whole` and
+`regions_naming_one_contig_call_what_psps_walked_over_that_contig_call` (now on both contigs)
+compare with the filter on, and `a_record_in_the_last_half_window_of_a_run_is_scored` covers the
+second change in both modes.
 
 ## 1. What this is for
 

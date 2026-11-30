@@ -38,6 +38,7 @@ use super::CohortLocusBuilderRegionsLen;
 pub use crate::locus_generation::LocusSummary;
 use crate::locus_generation::SampleLocusObservations;
 use crate::ref_seq::{ContigTable, EvictableRefSeq, RefSeq, RefSeqError};
+use crate::region_typing::GenomeRegions;
 use crate::run::explain::{DroppedLoci, ExplainRegions};
 use crate::types::{ContigId, GenomePosition, GenomeRegion, Position};
 use crate::window_coverage::depth::{EvidenceForOneRecord, for_each_reported_depth};
@@ -459,6 +460,17 @@ struct SampleWindow<S> {
     window_coverage: WindowCoverageInProgress,
 }
 
+/// **The first span of `ground` on `at`'s contig that ends at or after `at`**, or `None` where the
+/// ground has nothing left on that contig.
+///
+/// A binary search, because it runs once a record a sample: `ground` is a run's regions, sorted
+/// and disjoint, so within a contig the ends ascend with the starts — and a panel's BED can hold
+/// a hundred thousand of them.
+fn first_span_reaching(ground: &[GenomeRegion], at: GenomePosition) -> Option<&GenomeRegion> {
+    let first = ground.partition_point(|span| (span.contig, span.end) < (at.contig, at.position));
+    ground.get(first).filter(|span| span.contig == at.contig)
+}
+
 /// One sample's window-coverage measurement while the pass is still running: the accumulator
 /// being fed, the windows it has finalised, and how far it has read.
 ///
@@ -486,6 +498,18 @@ struct WindowCoverageInProgress {
     /// ascending order and never repeat a start — a sample's records are disjoint and ascending
     /// — so a start is enough to say what has been seen.
     observed_through: Option<GenomePosition>,
+    /// **The ground this run measures coverage over, when it is narrower than what the source
+    /// holds** — `None` measures every record drawn.
+    ///
+    /// Set only by a run over part of what its psps cover
+    /// ([`ObservationCache::measuring_coverage_only_over`]). Such a run draws records its regions
+    /// do not hold: the one record past the chain's reach that every cover draws, which can be the
+    /// first record of the next psp region or the next contig. Measured, they would put positions
+    /// this run does not call into its windows and its histogram, and the run would score its
+    /// records differently from one over psps written over its regions alone — on the two-contig
+    /// test cohort one stray record halved the read span the coverage model's noise width is
+    /// fitted from, and moved `PARALOG_LR` at a repeat tract from −5.07 to −6.99.
+    measured_over: Option<std::sync::Arc<[GenomeRegion]>>,
 }
 
 impl WindowCoverageInProgress {
@@ -505,6 +529,59 @@ impl WindowCoverageInProgress {
             }),
             finalised: Vec::new(),
             observed_through: None,
+            measured_over: None,
+        }
+    }
+
+    /// Whether this run measures `summary`'s positions: always, unless the run measures only
+    /// part of the ground and `summary` overlaps none of it.
+    fn measures(&self, summary: LocusSummary) -> bool {
+        self.measured_over.as_deref().is_none_or(|ground| {
+            first_span_reaching(ground, summary.start_position())
+                .is_some_and(|span| span.start <= summary.reach())
+        })
+    }
+
+    /// **Pass over a record this run does not measure**, closing what it shows can no longer
+    /// grow.
+    ///
+    /// Nothing of the record is counted — no depth, no read start, no window centre. But it says
+    /// two things about what is still to come, because a sample's records are disjoint and
+    /// ascending: **no record after it starts at or before its first base**, and so no covered
+    /// position can arrive there. So the frontier moves to that base, as it does for a record
+    /// dropped for its depth; and where the measured ground has nothing left on its contig at or
+    /// after it, every centre still open is closed outright, as the end of the stream closes them.
+    /// Both give the windows a run over psps written over the measured ground alone gives: there,
+    /// the next position observed is the next measured record's, which lies past this one.
+    fn pass_over(&mut self, summary: LocusSummary) {
+        let first_base = summary.start_position();
+        let more_ground_on_this_contig = self
+            .measured_over
+            .as_deref()
+            .is_some_and(|ground| first_span_reaching(ground, first_base).is_some());
+        if !more_ground_on_this_contig {
+            self.accumulator.close_open_windows();
+        }
+        self.accumulator
+            .advance_without_covering(first_base.contig, first_base.position);
+        self.observed_through = Some(first_base);
+        self.keep_what_is_ready();
+    }
+
+    /// **The sample's stream has ended**: close every centre still open, so that the loci a
+    /// builder is still to build within half a window of the stream's last position have their
+    /// windows. Nothing after this can join them, and until 2026-11-30 nothing closed them before
+    /// the builders ran — so a run's last half-window of loci read every sample as absent and was
+    /// never scored by the hidden-duplication filter.
+    fn the_stream_ended(&mut self) {
+        self.accumulator.close_open_windows();
+        self.keep_what_is_ready();
+    }
+
+    /// Move every window the accumulator has finalised into the list builders read.
+    fn keep_what_is_ready(&mut self) {
+        while let Some(window) = self.accumulator.pop_ready() {
+            self.finalised.push(window);
         }
     }
 
@@ -546,6 +623,7 @@ impl WindowCoverageInProgress {
             accumulator,
             finalised,
             observed_through,
+            measured_over: _,
         } = self;
         // **A record dropped for its depth contributes no coverage**: it has no evidence to
         // measure, and the ground under it is called for nobody. **It still moves the frontier
@@ -900,6 +978,24 @@ impl<S> ObservationCache<S> {
         })
     }
 
+    /// **The same cache, measuring window coverage only over records that overlap `ground`** —
+    /// for a run over part of the ground its sources hold (`call-from-psps --regions`).
+    ///
+    /// Such a run's sources hand over records past its regions — every cover draws one record
+    /// past the chain's reach, and that can be the next psp region's or the next contig's. Those
+    /// records are still drawn, held and handed to builders exactly as before; only the coverage
+    /// measurement passes over them, so that the windows and the histogram the hidden-duplication
+    /// filter reads are the ones a run over psps written over `ground` alone measures
+    /// (`call_from_psps_regions.md` §5.2).
+    #[must_use]
+    pub fn measuring_coverage_only_over(mut self, ground: &GenomeRegions) -> Self {
+        let ground: std::sync::Arc<[GenomeRegion]> = ground.iter().collect();
+        for sample in &mut self.samples {
+            sample.window_coverage.measured_over = Some(std::sync::Arc::clone(&ground));
+        }
+        self
+    }
+
     /// The same cache, telling `tell` the first base of every cover before the cover draws.
     #[must_use]
     pub fn telling_each_cover_to(
@@ -937,9 +1033,9 @@ impl<S> ObservationCache<S> {
     ///
     /// **This is the only place a sample's histogram is finished**, and finishing is not a
     /// formality: [`WindowCoverageAccumulator::finish`] closes the centres no cover could — the
-    /// last half-window of the sample's own stream, which has no later position to complete it —
-    /// and fits every sample's depth axis, from the median over all its windows. A run that
-    /// dropped the accumulators instead would produce no histogram at all.
+    /// last half-window of what a sample's stream gave before the run's ground ended, where the
+    /// stream itself did not end — and fits every sample's depth axis, from the median over all
+    /// its windows. A run that dropped the accumulators instead would produce no histogram at all.
     /// (`spec/window_coverage.md` §3.5.)
     ///
     /// **The tail windows `finish` hands back are dropped here**, deliberately: a window is read
@@ -977,6 +1073,7 @@ impl<S> ObservationCache<S> {
                     // read at the locus a builder is building, and every builder has run.
                     finalised: _,
                     observed_through: _,
+                    measured_over: _,
                 } = window_coverage;
                 let (_tail_windows, histogram) = accumulator.finish();
                 (source, histogram)
@@ -1341,8 +1438,9 @@ where
     /// counts whose building regions ended there and not at the others. What is left
     /// over is a sample with no such record — the last half-window of its last records on its last
     /// contig — whose centres a contig change closes, or, at the very end of a sample's stream,
-    /// nothing in the merge does: `WindowCoverageAccumulator::finish` has no caller until plan
-    /// step C5.
+    /// the cover that finds the stream spent ([`SampleWindow::measure_coverage_on`]). Until
+    /// 2026-11-30 nothing closed that last half-window before the builders ran, and every locus in
+    /// it was written unscored by the hidden-duplication filter.
     ///
     /// **The contig's end is a hard stop**, because the ground a cover reads runs to the chain
     /// ([`ground_this_cover_holds_on`](Self::ground_this_cover_holds_on)) and a fetch past a
@@ -1820,7 +1918,7 @@ where
             held_observations,
             held_bodies,
             window_coverage,
-            spent: _,
+            spent,
             spare: _,
             keeps_evidence: _,
             builds_evidence: _,
@@ -1832,6 +1930,10 @@ where
             if summary.region().contig != bases_from.contig {
                 // Ascending, so this and everything after it belongs to a later contig's turn.
                 break;
+            }
+            if !window_coverage.measures(summary) {
+                window_coverage.pass_over(summary);
+                continue;
             }
             let evidence = match held_observations.get(index) {
                 Some(record) => EvidenceForOneRecord::InHand(record),
@@ -1845,6 +1947,14 @@ where
                 bases,
                 bases_from,
             )?;
+        }
+        // **The end of the stream closes every window still open**, once the source is spent and
+        // every record it gave has been seen: no position can join them, and a builder still to
+        // build a locus within half a window of the last position reads them. Repeated on every
+        // later cover, where it closes nothing.
+        if *spent && window_coverage.first_not_yet_observed(held_summaries) == held_summaries.len()
+        {
+            window_coverage.the_stream_ended();
         }
         Ok(())
     }
@@ -2641,34 +2751,36 @@ mod tests {
     }
 
     /// **A sample's histogram comes out of the cache finished, and finishing is what closes the
-    /// tail.** The centres in the last half-window of a sample's stream have no later position to
-    /// complete them, so no cover can finalise them; only `finish` does, and this is the one place
-    /// it is called. A cache that handed its sources back without it would give every sample a
-    /// histogram short of its last windows.
+    /// tail.** A sample whose stream did not end before the pass did — the run's ground ended
+    /// first — has centres in the last half-window of what was drawn that no cover finalised; only
+    /// `finish` does, and this is the one place it is called. A cache that handed its sources back
+    /// without it would give every sample a histogram short of its last windows. (A stream that
+    /// *ended* closes its own tail as it ends: `the_end_of_a_stream_closes_its_last_windows`.)
     #[test]
     fn the_histograms_come_out_finished_with_the_tail_no_cover_could_close() {
-        let mut cache = ObservationCache::over_fixture(vec![one_record_a_position(600, 3)]);
+        let mut cache = ObservationCache::over_fixture(vec![one_record_a_position(1_000, 3)]);
         cache
-            .cover(region(1, 600))
+            .cover(region(1, 300))
             .expect("the fixture source and reference hold");
-        // What the covers themselves finalised: everything up to half a window before the end.
+        // The cover draws to half a window past 300 and one record further, 551 positions, and
+        // finalises everything up to half a window before the last of them.
         let finalised_by_the_covers = cache.samples[0].window_coverage.finalised.len();
 
         let (_sources, histograms) = cache.into_sources_and_histograms();
 
         let [SampleHistogram::Fitted(histogram)] = &histograms[..] else {
             panic!(
-                "one sample with 600 covered positions has a fitted histogram, not {histograms:?}"
+                "one sample with 551 covered positions has a fitted histogram, not {histograms:?}"
             );
         };
         assert_eq!(
-            histogram.windows_folded, 600,
+            histogram.windows_folded, 551,
             "every covered position finalises one window, and the floor silenced none here",
         );
         assert!(
             u64::try_from(finalised_by_the_covers).expect("a small count")
                 < histogram.windows_folded,
-            "the covers finalised {finalised_by_the_covers} of the 600, so `finish` is what closed \
+            "the covers finalised {finalised_by_the_covers} of the 551, so `finish` is what closed \
              the rest — and a histogram equal to what the covers had would mean it was never called",
         );
         assert_eq!(
@@ -2797,13 +2909,133 @@ mod tests {
             .expect("the fixture source and reference hold");
 
         let window = cache.with_observations(region(1, 600), |window| {
-            window.window_coverage_at(0, position_on(0, 599))
+            window.window_coverage_at(0, position_on(0, 700))
         });
         assert_eq!(
             window, None,
-            "a centre the stream has not passed by half a window is not finalised, so there is \
-             no window to read there yet",
+            "the sample has no record at 700, so it has no window centred there",
         );
+    }
+
+    /// **The end of a sample's stream closes its last windows before a builder reads them.**
+    /// A centre is finalised once the stream passes it by half a window, and the last half
+    /// window of a stream is never passed: until 2026-11-30 those centres stayed open until the
+    /// pass ended, so every locus a run called within 250 bases of its last record read every
+    /// sample as absent and was never scored by the hidden-duplication filter. Here the stream
+    /// ends at 600, so the centres from 351 on are the ones it never passes.
+    #[test]
+    fn the_end_of_a_stream_closes_its_last_windows() {
+        let mut cache = ObservationCache::over_fixture(vec![one_record_a_position(600, 3)]);
+        cache
+            .cover(region(1, 600))
+            .expect("the fixture source and reference hold");
+
+        let windows: Vec<Option<WindowCoverage>> =
+            cache.with_observations(region(1, 600), |window| {
+                [351, 450, 599, 600]
+                    .into_iter()
+                    .map(|at| window.window_coverage_at(0, position_on(0, at)))
+                    .collect()
+            });
+        for window in windows {
+            let window = window.expect("a centre in the stream's last half window has a window");
+            assert_eq!(
+                window.mean_depth, 3.0,
+                "a window truncated at the stream's end is still the depth of what it holds",
+            );
+        }
+    }
+
+    /// **A run measuring part of what its source holds measures what a source holding only that
+    /// part measures** — the same windows and the same histogram. The source here runs past the
+    /// measured ground on the same contig and then onto the next contig, the two places a run
+    /// over some of a psp's regions draws records it does not call: every cover draws one record
+    /// past its reach. Until 2026-11-30 those records were measured, and one stray record on the
+    /// two-contig cohort of `mode_equivalence.rs` moved `PARALOG_LR` at a repeat tract from −5.07
+    /// to −6.99.
+    #[test]
+    fn records_outside_the_measured_ground_change_no_window_and_no_histogram() {
+        use crate::regions::{ContigBounds, Region};
+
+        let records = |last_on_the_first_contig: u64, reaching_the_next: bool| {
+            let mut records: Vec<Result<SampleLocusObservations, SourceFailed>> =
+                one_record_a_position(last_on_the_first_contig, 3).collect();
+            if reaching_the_next {
+                records.extend((1..=10).map(|at| {
+                    let mut record = observation_over(region_on(1, at, at));
+                    record.observations[0].num_obs = 3;
+                    Ok(record)
+                }));
+            }
+            a_source(records)
+        };
+        let bounds = [
+            ContigBounds {
+                name: "first",
+                length: 2_000,
+            },
+            ContigBounds {
+                name: "second",
+                length: 2_000,
+            },
+        ];
+        let ground = GenomeRegions::from_normalized_spans(
+            vec![Region {
+                chrom_id: 0,
+                start: 1,
+                end: 300,
+            }],
+            &bounds,
+        )
+        .expect("one span inside the first contig");
+
+        let mut only_that_part = ObservationCache::over_fixture(vec![records(300, false)]);
+        only_that_part
+            .cover(region(1, 300))
+            .expect("the fixture source and reference hold");
+        for (past_the_ground, onto_the_next_contig) in [(300, true), (600, false), (600, true)] {
+            let mut measuring_part = ObservationCache::over_fixture(vec![records(
+                past_the_ground,
+                onto_the_next_contig,
+            )])
+            .measuring_coverage_only_over(&ground);
+            measuring_part
+                .cover(region(1, 300))
+                .expect("the fixture source and reference hold");
+
+            let case = format!(
+                "records to {past_the_ground} on the first contig, onto the second: \
+                 {onto_the_next_contig}"
+            );
+            assert_eq!(
+                measuring_part.samples[0].window_coverage.finalised,
+                only_that_part.samples[0].window_coverage.finalised,
+                "{case}: the windows a builder reads differ from a source holding only the ground",
+            );
+            assert!(
+                measuring_part.samples[0]
+                    .window_coverage
+                    .finalised
+                    .iter()
+                    .any(|(centre, _)| centre.position == Position(300)),
+                "{case}: the ground's last centre has no window, so the comparison claims nothing",
+            );
+            assert_eq!(
+                measuring_part.into_sources_and_histograms().1,
+                only_that_part_histogram(),
+                "{case}: the histogram the coverage model is fitted from differs",
+            );
+        }
+
+        fn only_that_part_histogram() -> Vec<SampleHistogram> {
+            let mut cache = ObservationCache::over_fixture(vec![a_source(
+                one_record_a_position(300, 3).collect(),
+            )]);
+            cache
+                .cover(region(1, 300))
+                .expect("the fixture source and reference hold");
+            cache.into_sources_and_histograms().1
+        }
     }
 
     /// **Every record a cover measures has a base**, which is the property the whole step

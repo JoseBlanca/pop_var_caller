@@ -1699,8 +1699,14 @@ mod tests {
     /// filter on and refinement on its default, so the fits each run makes for itself are compared
     /// too (`call_from_psps_regions.md` §5.2).
     ///
-    /// The second contig is chosen so the run must skip the whole of the first contig's records
-    /// in every file, which is the seek and the floor at work.
+    /// **Both contigs, and the first is the one that tests the coverage measurement.** The second
+    /// makes the run skip the whole of the first contig's records in every file, which is the seek
+    /// and the floor at work. The first makes the run draw past its ground: every cover draws one
+    /// record past its reach, here the second contig's first. Until 2026-11-30 that record was
+    /// measured, so it entered the coverage model's fit and closed the first contig's last windows,
+    /// and the run scored its records differently from psps over the first contig alone — scoring
+    /// the record at 456 that those left without `PARALOG` fields. Only the second contig was
+    /// tested, where there is nothing past the ground to draw.
     #[test]
     fn regions_naming_one_contig_call_what_psps_walked_over_that_contig_call() {
         use crate::cli::test_fixtures::{
@@ -1708,37 +1714,49 @@ mod tests {
         };
 
         let cohort = a_two_contig_varying_cohort_on_disk();
-        let (_, length) = VARYING_CONTIG;
-        let second = a_bed(
-            &cohort,
-            "second.bed",
-            &format!("{SECOND_VARYING_CONTIG}\t0\t{length}\n"),
-        );
+        let (first_contig, length) = VARYING_CONTIG;
         let whole_psps = walked_into_psps(&cohort);
-        let second_psps = walked_into_psps_over(
-            &cohort,
-            crate::run::RepeatGroundSetting::StrPaths,
-            Some(second.clone()),
-            "psps-second",
-        );
         let output = cohort.directory.path().join("calls.vcf");
+        for contig in [first_contig, SECOND_VARYING_CONTIG] {
+            let bed = a_bed(
+                &cohort,
+                &format!("{contig}.bed"),
+                &format!("{contig}\t0\t{length}\n"),
+            );
+            let contig_psps = walked_into_psps_over(
+                &cohort,
+                crate::run::RepeatGroundSetting::StrPaths,
+                Some(bed.clone()),
+                &format!("psps-{contig}"),
+            );
 
-        let from_whole_psps = called_over(&cohort, &whole_psps, &output, Some(second), 0.01);
-        let from_second_psps = called_over(&cohort, &second_psps, &output, None, 0.01);
+            let from_whole_psps = called_over(&cohort, &whole_psps, &output, Some(bed), 0.01);
+            let from_contig_psps = called_over(&cohort, &contig_psps, &output, None, 0.01);
 
-        assert!(
-            records(&from_whole_psps) >= WHAT_THE_FIXTURE_VARIES_AT,
-            "the contig must produce calls or this comparison claims nothing:\n{}",
-            from_whole_psps.join("\n"),
-        );
-        assert!(
-            positions_of(&from_whole_psps)
-                .iter()
-                .all(|(contig, _)| contig == SECOND_VARYING_CONTIG),
-            "a run over one contig writes records on that contig only:\n{}",
-            from_whole_psps.join("\n"),
-        );
-        assert_eq!(from_whole_psps, from_second_psps);
+            assert!(
+                records(&from_whole_psps) >= WHAT_THE_FIXTURE_VARIES_AT,
+                "{contig} must produce calls or this comparison claims nothing:\n{}",
+                from_whole_psps.join("\n"),
+            );
+            assert!(
+                positions_of(&from_whole_psps)
+                    .iter()
+                    .all(|(on, _)| on == contig),
+                "a run over {contig} writes records on that contig only:\n{}",
+                from_whole_psps.join("\n"),
+            );
+            assert!(
+                records_of(&from_whole_psps)
+                    .iter()
+                    .all(|record| record.contains("PARALOG_LR=")),
+                "every record on {contig} is scored, or the filter's agreement claims nothing:\n{}",
+                from_whole_psps.join("\n"),
+            );
+            assert_eq!(
+                from_whole_psps, from_contig_psps,
+                "{contig} selected from whole-genome psps calls what psps over it alone call",
+            );
+        }
     }
 
     /// **The partition by contig: each contig's job writes the records one run over both writes on
@@ -1820,17 +1838,20 @@ mod tests {
     }
 
     /// **Psps written over a panel: each panel region, selected whole, calls exactly what psps
-    /// walked over that region alone call** — every line of the VCF, refinement on its default.
-    /// Then **several regions selected together, and every region one job at a time, write the
-    /// records one run over the whole panel writes** in those regions.
+    /// walked over that region alone call** — every line of the VCF, with the hidden-duplication
+    /// filter on and refinement on its default. Then **several regions selected together, and
+    /// every region one job at a time, write the records one run over the whole panel writes** in
+    /// those regions, with the filter off: each job fits the filter on its own regions
+    /// (`call_from_psps_regions.md` §5.3), so its `PARALOG` fields are not the panel run's.
     ///
-    /// **The hidden-duplication filter is off throughout.** With it on, the `chrV 190 600` job and
-    /// the psps over that region alone write the same genotypes and QUAL, but a different
-    /// `PARALOG_LR` (-6.99 against -5.07 at the tract). The panel's psps also hold the records of
-    /// `chrV 0 180`, ten bases away, and the filter's window depth near an edge is the one
-    /// difference `call_from_psps_regions.md` §5.2 expects there; the cause was not traced further. A whole contig has no neighbour,
-    /// and `regions_naming_one_contig_call_what_psps_walked_over_that_contig_call` holds that case
-    /// with the filter on.
+    /// **The filter was off for the first comparison too until 2026-11-30.** The `chrV 190 600`
+    /// job wrote the same genotypes and QUAL as psps over that region alone, but `PARALOG_LR`
+    /// −6.99 against −5.07 at the repeat tract, and it scored the record at 456 that those left
+    /// without `PARALOG` fields. Both came from one record the run drew past its region — the
+    /// first of `chrW 300 600` — being measured into its window coverage; a run over part of
+    /// its psps now measures only the records that overlap its regions
+    /// (`ObservationCache::measuring_coverage_only_over`), and every stream closes its own last
+    /// windows.
     ///
     /// This is the case the owner's rule (2026-11-30) is for: `call-from-psps --regions` names
     /// regions as the psps were written over, which for psps written over a panel are the panel's
@@ -1867,11 +1888,18 @@ mod tests {
                 &format!("psps-region{index}"),
             );
 
-            let selected = called_over(&cohort, &panel_psps, &output, Some(bed.clone()), 0.0);
-            let from_alone = called_over(&cohort, &alone_psps, &output, None, 0.0);
+            let selected = called_over(&cohort, &panel_psps, &output, Some(bed.clone()), 0.01);
+            let from_alone = called_over(&cohort, &alone_psps, &output, None, 0.01);
             assert!(
                 records(&selected) >= 1,
                 "{region:?} must produce calls or this comparison claims nothing:\n{}",
+                selected.join("\n"),
+            );
+            assert!(
+                records_of(&selected)
+                    .iter()
+                    .all(|record| record.contains("PARALOG_LR=")),
+                "every record in {region:?} is scored, or the filter's agreement claims nothing:\n{}",
                 selected.join("\n"),
             );
             assert_eq!(
@@ -1902,6 +1930,51 @@ mod tests {
             records_in(&whole, &two),
             "two regions selected together write the panel run's records in both",
         );
+    }
+
+    /// **A record in the last half window of a run is scored by the hidden-duplication filter**,
+    /// in both modes. A window is closed once the sample's stream passes its centre by half a
+    /// window, 250 bases, and the end of a run's ground is never passed: until 2026-11-30 the
+    /// windows there stayed open until every locus had been built, so the substitution at 456 of
+    /// a 600-base contig read every sample as absent and was written without `PARALOG` fields.
+    #[test]
+    fn a_record_in_the_last_half_window_of_a_run_is_scored() {
+        let cohort = a_varying_cohort_on_disk();
+        let (contig, length) = VARYING_CONTIG;
+        let half_a_window = (crate::window_coverage::WINDOW_BP / 2) as usize;
+        let psps = walked_into_psps(&cohort);
+        let output = cohort.directory.path().join("calls.vcf");
+
+        let mut alignments_args = alignments_args(&cohort, &output);
+        alignments_args.advanced.hidden_dup_fdr = 0.01;
+        let _ = std::fs::remove_file(&output);
+        run_call_from_alignments(&alignments_args).expect("the cohort calls");
+        let from_alignments = comparable(&output);
+        let from_psps = called_over(&cohort, &psps, &output, None, 0.01);
+
+        for (mode, vcf) in [
+            ("call-from-alignments", &from_alignments),
+            ("call-from-psps", &from_psps),
+        ] {
+            let last = positions_of(vcf)
+                .into_iter()
+                .filter(|(on, _)| on == contig)
+                .map(|(_, position)| position)
+                .max()
+                .expect("the contig has records");
+            assert!(
+                last as usize > length - half_a_window,
+                "{mode}: the last record, at {last}, is not within {half_a_window} bases of the \
+                 contig's end, so this claims nothing",
+            );
+            assert!(
+                records_of(vcf)
+                    .iter()
+                    .all(|record| record.contains("PARALOG_LR=")),
+                "{mode}: a record went unscored:\n{}",
+                vcf.join("\n"),
+            );
+        }
     }
 
     /// **`--regions` naming everything the psps cover writes the VCF a run without it writes** —
