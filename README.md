@@ -1,24 +1,27 @@
 # pvc
 
-pvc is a variant caller for SNPs, indels and STRs, built for cohorts of one to thousands of
-samples.
+pvc is a variant caller for SNPs, indels and STRs, designed and optimized for cohorts up to thousands of samples. By default it calls indels up to
+100 bp, and STRs with repeat units of 1 to 6 bases spanning up to 100 bp.
 
-- **Speed.** On 50 tomato accessions at about 3 reads a position, over 91 Mb of chromosome 1, pvc
+- **Speed.** On 50 tomato accessions, over 91 Mb of chromosome 1, pvc
   took 40 minutes to 1 h 25 min, depending on how it was run, against 5 hours for GATK and nearly
-  10 for freebayes. It called 2,176 whole tomato genomes, at the same depth, in 9 days on one
+  10 for freebayes. It called 2,176 whole tomato genomes in 9 days on one
   server, using at most 33 GB of memory, with imputation off
   ([performance](doc/user/performance.md)).
+- **pvc lets you add samples to a cohort later** without re-reading the alignments of the samples you
+  already have. To do that, it generates intermediate pileup files, which are then reused for
+  the cohort calling.
+- **Overlapping variants**, such as a SNP inside a deletion, are written as one record whose
+  alleles are the whole haplotypes, so pvc never needs the `*` allele, which causes information
+  loss in population-genetics analyses ([overlapping variants](doc/user/overlapping_variants.md)).
 - **Accuracy.** On GIAB's HG002 at 30×, pvc makes about 11% fewer errors than GATK and a third
   fewer than freebayes; DeepVariant makes about a third fewer than pvc. On GIAB's tandem-repeat
   benchmark pvc and DeepVariant get about the same share of STR genotypes right, 88% and 87% at
   30×, against 82% for GATK ([accuracy](doc/user/accuracy.md)).
-- **Imputation**, optional, fills and corrects genotypes from the haplotypes the samples share
+- **Imputation**, optional (`--refine-genotypes`, off by default), fills and corrects genotypes from the haplotypes the samples share
   (the technical pages call it refinement). In a simulated F2 of 100 plants at 1×, it cut the wrong
   SNP genotypes about tenfold, from 15,260 to 1,508
   ([imputation](doc/user/neighbour_evidence.md)).
-- **Overlapping variants**, such as a SNP inside a deletion, are written as one record whose
-  alleles are the whole haplotypes, so pvc never needs the `*` allele, which causes information
-  loss in population-genetics analyses ([overlapping variants](doc/user/overlapping_variants.md)).
 
 > **Status: beta.** pvc gives good results on our benchmarks, but we have only started testing it
 > on real projects. There is no release yet: the results quoted here were measured on git
@@ -29,21 +32,14 @@ samples.
 
 Supported on Linux and macOS. Licence: MIT.
 
-## What it does
+## Other features
 
-- **Calls** SNPs, indels (up to 100 bp by default), and STRs with repeat units of 1 to 6 bases
-  spanning up to 100 bp by default.
-- **Lets you add samples to a cohort later** without re-reading the alignments of the samples you
-  already have. To do that, it generates intermediate pileup files, which are then reused for
-  the cohort calling.
 - **Estimates the calling model's priors from the data** before calling: base-quality calibration
   and contamination for each read group, the inbreeding coefficient F of each sample,
   the population's diversity, and stutter for each kind of repeat.
 - **Filters out calls caused by hidden duplications**: places where the genome holds two copies
   of a sequence but the reference only one, so the reads of both copies pile onto one place and
   look like heterozygous variants.
-- **Imputes genotypes**, when asked to (`--refine-genotypes`; off by default): in a cohort, it re-calls each sample from the haplotypes it shares with other samples,
-  which corrects genotypes and fills those with no reads.
 
 ## Install
 
