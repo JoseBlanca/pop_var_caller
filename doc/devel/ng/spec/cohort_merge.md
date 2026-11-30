@@ -607,10 +607,14 @@ to reach, because an observation starting inside a region can cover up to that m
 (§6.4, §8). It is a memory fact, not a safety one.
 
 **What the segment boundaries still do.** A locus never crosses one, so the organiser will never
-find an overlap that spans two segments; and a region boundary is placed at a segment's edge rather
-than inside an STR or bundle segment, because ground inside such a segment holds no locus start and
-a builder given it would have nothing to do (§6.1). Neither is a safety requirement now — both are
-consequences of the segmentation that happen to be convenient.
+find an overlap that spans two segments. That is a consequence of the segmentation, not a safety
+requirement.
+
+**Decided 2026-11-30: region boundaries are cut by width alone, and may fall inside an STR or
+bundle segment.** An earlier version of this section said a boundary is placed at a segment's edge
+instead; the code never did that. A segment that crosses a boundary is built by the builder whose
+region holds its first position, and closed again and discarded by the next builder (§6.1). Moving
+the boundary was not needed, because the ownership rule already gives the right answer.
 
 ## 6. The parallel scheme
 
@@ -640,14 +644,26 @@ halves are what make the scheme work:
   region — a deletion carrying it forward — is followed to its end by its owner, reading into the
   next builder's ground. The next builder is not consulted and does not stop.
 
-**A region boundary is never placed inside an STR or bundle segment.** Such a segment is one
-locus whose span the reference fixes, and it can be wider than a region — up to `max_str_len`, 100
-bases by default, against a region of about a hundred. Cutting inside one is not *incorrect*: the
-builder owning the tract's start still follows it to its end and still owns it, by the rule above.
-But it hands the next builder ground on which no locus can begin, so that builder has nothing to do
-and the organiser discards whatever it produced there. So the divider snaps to the segment's end
-instead, and a region containing an STR segment is as wide as it needs to be — the width is a
-target, not a limit.
+**Decided 2026-11-30: a region boundary may fall inside an STR or bundle segment.** Regions are
+cut by width alone (`building_regions_of` in
+[`run/cohort_merge/observation_cache.rs`](../../../../src/run/cohort_merge/observation_cache.rs)),
+in both `call-from-alignments` and `call-from-psps`. An STR or bundle segment is one locus whose
+span the reference fixes, up to `max_str_len` bases (100 by default), so a boundary can land inside
+one. When it does:
+
+- the builder whose region holds the segment's first position owns the locus, by the rule above,
+  and builds it whole, reading past the end of its region;
+- the next builder sees the same segment from its start boundary onward, closes it as a locus, and
+  discards it, because the locus starts before that builder's region (the ownership check in
+  [`run/cohort_merge/build.rs`](../../../../src/run/cohort_merge/build.rs)).
+
+*(An earlier version of this section said the divider snaps to the segment's end, so that a region
+containing an STR segment is as wide as it needs to be. The code never did that.)* Snapping was not
+needed because ownership by first position already gives every segment exactly one builder that
+keeps it; a cut inside a segment costs only the second, discarded close, and changes no output. The
+rule that a segment is never split holds where it matters for correctness: in the per-sample walk,
+where each sample's walker takes the segments whole, one after another
+([`run/walker.rs`](../../../../src/run/walker.rs)).
 
 **So builders overlap, and the overlaps are cleaned up centrally.** A builder that starts inside
 ground already covered by its predecessor's locus is working from a partial view: it never saw the
