@@ -1,7 +1,7 @@
-//! **`pvc call-from-psps --regions` refused, as a person meets it** — a contig the psps do not
-//! cover whole, and a line covering part of a contig: the `pvc` binary itself, run on files it
-//! wrote, so that the exit status and the text on the terminal are what is checked — not a library
-//! function's `Err`.
+//! **`pvc call-from-psps --regions` refused, as a person meets it** — a BED reaching outside the
+//! psps, and a line that is part of a region the psps were written over: the `pvc` binary itself,
+//! run on files it wrote, so that the exit status and the text on the terminal are what is checked
+//! — not a library function's `Err`.
 //!
 //! The library's own tests (`src/cli/call_from_psps/tests.rs`) pin the message word for word and
 //! that the refusal comes before the reference is read. This one adds what only the process can
@@ -60,11 +60,11 @@ fn an_empty_alignment_file(directory: &Path) -> PathBuf {
 }
 
 /// **The run stops with a failing exit status, prints why, and writes no VCF**, when `--regions`
-/// names a contig the psps were not written over whole, and when a line covers part of a contig.
-/// The psps are walked over `chr1:1-100`; one run asks for all of `chr1`, the other for
-/// `chr1:51-100`, which the psps cover but which is part of `chr1`.
+/// reaches outside what the psps were written over, and when a line is part of a region they were
+/// written over. The psps are walked over `chr1:1-100`; one run asks for all of `chr1`, the other
+/// for `chr1:51-100`, which the psps cover but which is part of their region `chr1 0 100`.
 #[test]
-fn pvc_refuses_regions_outside_the_psps_or_part_of_a_contig_with_a_failing_exit_status() {
+fn pvc_refuses_regions_outside_the_psps_or_part_of_a_psp_region_with_a_failing_exit_status() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let here = directory.path();
     let reference = a_reference(here);
@@ -106,20 +106,22 @@ fn pvc_refuses_regions_outside_the_psps_or_part_of_a_contig_with_a_failing_exit_
         (
             "outside.bed",
             vec![
-                "--regions outside.bed names contigs the psps do not cover whole, so nothing was \
+                "--regions outside.bed asks for regions the psps do not cover, so nothing was \
                  called:",
                 "  chr1:101-300   on chr1 the psps cover chr1:1-100",
                 "The psps cover chr1:1-100 (100 bases). Positions are 1-based, both ends \
                  included.",
-                "Remove these contigs from the BED, or write the psps again over the whole of each.",
+                "Remove these regions from the BED, or write the psps again over regions that \
+                 include them.",
             ],
         ),
         (
             "part.bed",
             vec![
-                "--regions part.bed, line 1: `chr1 50 100` is part of chr1, but call-from-psps \
-                 --regions takes whole contigs only, so nothing was called.",
-                "chr1 is 300 bases long: to call all of it, write the line as `chr1 0 300`.",
+                "--regions part.bed, line 1: `chr1 50 100` is part of `chr1 0 100`, a region the \
+                 psps were written over, but call-from-psps --regions takes whole regions only, so \
+                 nothing was called.",
+                "To call that region, write the line as `chr1 0 100`.",
             ],
         ),
     ] {

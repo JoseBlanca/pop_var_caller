@@ -2,11 +2,24 @@
 
 **Status:** built 2026-11-27, steps 1–7 (report: `doc/devel/reports/implementations/call_from_psps_regions_2026-11-27.md`). Branch `psp-call-regions`, cut from `main` at 95569d47.
 
-**Narrowed 2026-11-30 (owner's decision): `--regions` takes whole contigs only.** Each BED line
-must cover its contig from 0 to its length; a line covering part of one is refused
-(`GroundError::PartOfAContig`). So §5's cuts inside a contig can no longer be asked for: what
-this plan says about them describes the merged design, kept for the record. The subset check of
-§2 and the seek and floor of §4 are unchanged.
+**Narrowed 2026-11-30 (owner's decision): `--regions` takes whole regions as the psps were
+written over.** Each BED line must be exactly one region of the ground the psp headers record —
+one line of the BED `generate-psps` was given, overlapping and touching lines merged, or a whole
+contig for psps written without `--regions`. A line that is part of one is refused, naming the
+region to write instead (`GroundError::PartOfAPspRegion`); several lines that together make one
+region are refused at the first, so the message can name one line and one replacement.
+`generate-psps --regions` and `call-from-alignments --regions` are unchanged and take any
+intervals. So §5's cuts inside a psp region can no longer be asked for: what this plan says about
+them describes the merged design, kept for the record. The subset check of §2 and the seek and
+floor of §4 are unchanged. **One edge remains** when the psps hold several regions on one contig
+(a panel) and a job selects some of them: the gap between two regions is an edge both runs share,
+but a phase set, or an STR record widened over its flank, that one run over all the regions links
+across the gap can be split between the jobs, and the hidden-duplication filter can differ
+(§5.2 expects its window depth to, near an edge; not traced further). Measured on the two-contig test cohort
+(`mode_equivalence.rs`, `panel_psp_regions_are_called_whole`): selecting `chrV 190 600` from psps
+written over a panel that also holds `chrV 0 180` gives the same genotypes and QUAL as psps
+written over `chrV 190 600` alone, but `PARALOG_LR` -6.99 against -5.07 at the repeat tract. A
+whole-contig selection has no such edge.
 
 ## 1. What this is for
 

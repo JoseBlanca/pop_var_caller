@@ -85,7 +85,7 @@ pvc call-from-psps --reference genome.fa --psp psps/ \
 ```
 
 What counts as a repeat comes from the psp files, and so do the regions called, unless
-`--regions` names some of their contigs, whole: for example one chromosome, to call each
+`--regions` names some of their regions, whole: for example one chromosome, to call each
 chromosome as its own job ([Splitting a run by region](#splitting-a-run-by-region)).
 
 `--defaults` in place of `--parameters` calls the psps with the built-in values, as in direct
@@ -155,11 +155,13 @@ bcftools index calls.vcf.gz
 - **Cut between chromosomes where you can.** A cut inside a chromosome is an edge for both
   commands: a repeat that crosses it is called by both, so it is written twice, and an indel that
   crosses it in non-repeat sequence is called by neither.
-- **In psp mode**, `call-from-psps --regions` calls whole contigs of what the psps cover, so one
+- **In psp mode**, `call-from-psps --regions` calls whole regions of what the psps cover, so one
   psp per sample, written over the whole genome, serves every command.
-  [Recipes](recipes.md#a-large-cohort-on-a-cluster) shows how. Each line of the BED must cover
-  its contig whole, from 0 to the contig's length. A line covering part of a contig, or a contig
-  the psps do not cover whole, is refused before anything is called, and the message names it.
+  [Recipes](recipes.md#a-large-cohort-on-a-cluster) shows how. Each line of the BED must be one
+  region the psps were written over, whole: a whole contig, from 0 to the contig's length, for
+  psps written over the whole genome, or one region of the BED given to `generate-psps
+  --regions`. A line covering part of such a region, or a region the psps do not cover, is
+  refused before anything is called, and the message names it.
 
 **Splitting can change some calls.** The genotypes are called locus by locus, so a split does
 not change them, but two later steps look beyond the locus, and a split run sees only its own

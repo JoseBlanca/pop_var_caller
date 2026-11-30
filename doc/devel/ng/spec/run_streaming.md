@@ -681,12 +681,14 @@ gatherer is what a run holds — never two.
 **Constructed from:** every sample's psp, the segmentation's ingredients, and the parameters.
 Construction opens every file, reads every header, and runs the checks of §6.2 before any block
 is decoded. The files know what ground they cover, so the analysed regions come from the
-headers; **`--regions` may choose whole contigs of that ground and nothing outside it** (revision
-2026-11-27, `impl_plan/call_from_psps_regions.md`; whole contigs only, owner, 2026-11-30). Each BED
-line must cover its contig from 0 to its length, and a line covering part of a contig is refused:
-a cut inside a contig is an edge the whole-genome run does not have, and splits whatever crosses
-it — an STR segment, a deletion, a phase set. A contig the psps do not cover whole is refused
-before the reference is read, naming each piece outside. Per-chromosome jobs joined with
+headers; **`--regions` may choose whole regions of that ground and nothing outside it** (revision
+2026-11-27, `impl_plan/call_from_psps_regions.md`; whole regions only, owner, 2026-11-30). Each BED
+line must be exactly one region the psps were written over — one span of the ground the headers
+record, which is a whole contig for psps written without `--regions` — and a line that is part of
+one is refused, naming the region to write instead: a cut inside a psp region is an edge the run
+over all of them does not have, and splits whatever crosses it — an STR segment, a deletion, a phase
+set. A BED reaching outside the ground is refused before the reference is read, naming each piece
+outside. `generate-psps --regions` and direct mode's `--regions` stay free to name any intervals. Per-chromosome jobs joined with
 `bcftools concat` write each locus once. Each file is walked
 from the block that can hold the first wanted record, and records ending before the merge's
 position are dropped unread. The hidden-duplication filter and refinement are fitted per run, so a
@@ -1187,9 +1189,10 @@ measured yet (§11, questions 2 and 7).
    block is decoded, since the calling stage holds the reference anyway. **Settled by:** measuring
    the file-size difference on one sample and the re-fetch's cost in calling wall time.
 5. **Refuse a cohort analysed over different segments, or call the shared ground?** — OPEN for
-   a cohort whose files cover different ground; **SETTLED for calling whole chromosomes from
-   whole-genome psps** (2026-11-27; whole contigs only, 2026-11-30): `call-from-psps --regions`
-   calls whole contigs the files cover, and refuses part of a contig or anything outside (§5.3). Refusal is still what §6.2
+   a cohort whose files cover different ground; **SETTLED for calling some of the regions the psps
+   were written over** (2026-11-27; whole regions only, 2026-11-30): `call-from-psps --regions`
+   calls whole regions of the ground the files record — whole chromosomes, for whole-genome psps —
+   and refuses part of one or anything outside (§5.3). Refusal is still what §6.2
    specifies for files that disagree with each other, and the remaining case is a panel run and a
    whole-genome run in one cohort. *Leaning:* call the intersection and emit no-call — never homozygous reference — for a
    sample over ground it did not analyse, the rule the census already applies per position; that
