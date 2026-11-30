@@ -24,8 +24,12 @@ The wrapper picks a runtime automatically: **podman** if present
 (Linux dev box), otherwise Apple's **`container`** CLI on macOS
 (https://github.com/apple/container).
 
-**Some machines have neither, and `rick` is one of them** — the Linux box the
-archive-scale walks run on has no container runtime installed. There
+**`rick`, the Linux box the archive-scale walks run on, has podman** (4.3.1) and
+the dev image, so `./scripts/dev.sh` works there (checked 2026-11-30 with
+`./scripts/dev.sh cargo --version`). Reach it as `joxi@rick.comav.upv.es`; the
+bare name `rick` does not resolve from the laptop.
+
+**A machine with neither runtime** gets no fallback:
 `./scripts/dev.sh` refuses to run rather than falling through to the host,
 because a silent fallback would drop the only guarantee it offers. On such a
 machine **run `cargo` directly**, and expect two differences:
@@ -39,8 +43,8 @@ machine **run `cargo` directly**, and expect two differences:
   containerised run does not.
 
 So **"all write-side build tooling runs in the container" is the rule wherever a
-runtime exists, not a fact about every machine.** Do not tell someone working on
-`rick` to build with `./scripts/dev.sh`; it will only tell them what is missing.
+runtime exists, not a fact about every machine.** On a machine without one,
+`./scripts/dev.sh` will only tell you what is missing.
 
 **One-time macOS setup** (Apple container only):
 
