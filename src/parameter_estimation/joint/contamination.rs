@@ -945,9 +945,10 @@ fn coordinate_leverage(coordinates: &[Vec<f64>], components: usize) -> Vec<f64> 
 /// The straight line each position's allele frequency is, in the panel's axes of variation:
 /// an intercept and one slope per axis, per position.
 ///
-/// **The line and not the frequencies it evaluates to**, because a sample's own coordinates
-/// are one of the things maximised over — see [`fit_alpha`] — and moving a coordinate has to
-/// move that sample's frequency at every position.
+/// **The line and not the frequencies it evaluates to**, because each sample's frequency is read
+/// off it at that sample's own coordinates ([`fit_alpha`]). The coordinates are taken as read,
+/// not maximised over: the module doc says what the two readings that moved them measured
+/// before they were deleted.
 ///
 /// **The slopes are shrunk.** A position whose slopes are indistinguishable from noise keeps
 /// only its intercept — the panel-wide frequency — so modelling structure is never worse than
