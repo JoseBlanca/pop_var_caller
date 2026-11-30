@@ -213,6 +213,29 @@ where
 /// it does. **Zero turns the threshold off** — no quality is below zero.
 pub const DEFAULT_MIN_SITE_QUALITY: f32 = 1.0;
 
+/// **The complete reads a deletion needs, pooled over the cohort, before a spelling with half as
+/// many is taken for a haplotype of its own rather than the deletion cut short**
+/// ([`reread_spellings_cut_short`]).
+///
+/// Below it the counts cannot tell the two apart. A deletion's carriers cut short are the reads
+/// that stopped inside the run the deletion slides along, and a sample homozygous for the
+/// deletion and read three to six times holds one or two of them often enough: two against two
+/// or four pass the half-as-many test. At GIAB HG002 5× that wrote `1/2` with an allele no
+/// haplotype carries at chr1:231,886,865 (2 reads against 4, GQ 17) and chr2:106,069,167 (2
+/// against 2). Below the floor the spelling is re-read as before the ratio existed, which at one
+/// sample at 3× to 5× gives up the SNP haplotype the ratio was added for (HG002 chr20:34,899,471
+/// at 5×, 4 against 4). Six, not four: four keeps chr1:231,886,865's false allele at 5×. On the
+/// HG002 tandem-repeat regions, against no ratio at all, the floor turns the ratio's change from
+/// 1 site better and 2 worse to none at 5×, from 6 and 3 to 2 and 0 at 10×, from 7 and 9 to 7
+/// and 5 at 30×, and from 8 and 7 to 7 and 6 at 50×.
+///
+/// **What it does not fix**: a deletion beside a long repeat, where the reads that stop inside
+/// the repeat are a third to a half of its carriers, passes the ratio with any number of reads
+/// (HG002 chr1:239,974,936 at 30×, 10 against 14; the stuttering benchmark's chr1:813,131 at
+/// 50 samples × 15×, 14 against 15). The counts cannot tell those apart from chr10's 7 against 9
+/// (`doc/devel/reports/reviews/str_edge_fix2_low_depth_2026-11-30.md`).
+pub const MIN_DELETION_READS_FOR_THE_RATIO: u64 = 6;
+
 /// **Re-read the reads the mapper laid straight across the reference where a longer allele began**
 /// — one ordinary locus, before candidate selection sees it (item 2 of the GIAB report on
 /// 5d2abae4; `doc/devel/ng/spec/read_likelihoods.md` §5.3).
@@ -240,7 +263,8 @@ pub const DEFAULT_MIN_SITE_QUALITY: f32 = 1.0;
 /// a substitution spelling whose departure from the reference `A` carries too, and with at least
 /// half as many complete reads as `A`, is `A` without its insertion, a haplotype of its own
 /// ([`is_the_longer_allele_without_its_insertion`]); where `A` is a deletion, which has no
-/// insertion to take out, half as many complete reads alone make the spelling a haplotype.
+/// insertion to take out, half as many complete reads alone make the spelling a haplotype, once
+/// `A` has [`MIN_DELETION_READS_FOR_THE_RATIO`] complete reads across the cohort.
 ///
 /// `S`'s entry in the allele table is kept with no complete reads behind it, which candidate
 /// selection's admission rule then declines. A locus where nothing qualifies is left untouched,
@@ -328,15 +352,20 @@ where
             // few whose read stopped inside the run the deletion slides along, and a
             // substitution with half as many complete reads is a haplotype (GIAB HG002
             // chr10:28,797,709, a `G>A` joining a flank to an `A` run, 7 reads against the
-            // deletion's 9).
+            // deletion's 9) — once the deletion has [`MIN_DELETION_READS_FOR_THE_RATIO`]
+            // complete reads over the cohort; below that the spelling is re-read.
             let haplotype_of_its_own = |border| {
-                (allele.len() < bases.len()
-                    || is_the_longer_allele_without_its_insertion(
+                let may_be_its_own = if allele.len() < bases.len() {
+                    complete_reads[longer] >= MIN_DELETION_READS_FOR_THE_RATIO
+                } else {
+                    is_the_longer_allele_without_its_insertion(
                         bases,
                         &observation.alleles[0],
                         allele,
                         border,
-                    ))
+                    )
+                };
+                may_be_its_own
                     && complete_reads[spelling].saturating_mul(2) >= complete_reads[longer]
             };
             if carrier_sequence_starts_with(allele, &scratch.after, bases)
