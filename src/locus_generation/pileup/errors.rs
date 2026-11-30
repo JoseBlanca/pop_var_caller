@@ -68,10 +68,19 @@ pub enum WalkerError {
     )]
     PendingMatesExhausted { cap: usize, chrom_id: u32, pos: u32 },
 
+    /// **Reachable on valid input.** The read filter drops a read whose own deletion would
+    /// open a record wider than the cap (`read::filtering::DEFAULT_MAX_DELETION_LEN`), so
+    /// with the default filter this fires only from `widen`: a deletion shorter than the
+    /// limit that starts inside a record another event opened earlier, and carries it past
+    /// the cap. No per-read filter can see that, because each read is acceptable on its own
+    /// (code-quality FOLLOWUPS, "B5 gap"). The text says so, and names the one way round it
+    /// the user has, as the other fixed-limit errors here do.
     #[error(
-        "open record reference span exceeded MAX_RECORD_SPAN: anchor (chrom_id={chrom_id}, \
-         pos={pos}) reached span {span} (cap={cap}); upstream filter should have rejected the \
-         underlying read"
+        "a record at chrom_id={chrom_id} pos={pos} would span {span} reference bases, past the \
+         fixed limit of {cap}. The read filter drops any read whose own deletion is that wide, \
+         so the record grew from overlapping events: a deletion starting inside a record that \
+         another event opened earlier carried it past the limit. The limit is fixed, so leave \
+         this region out of --regions"
     )]
     RecordTooWide {
         chrom_id: u32,
