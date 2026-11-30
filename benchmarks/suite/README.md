@@ -118,7 +118,10 @@ How each is scored:
   it; its commit is recorded, and its interpreter (free-threaded Python 3.15 with numpy) is in the
   dev image. With no checkout the suite scores with vcfeval alone.
 - **STRs:** `benchmarks/lib/tract_qual_experiment.py` on HG002 and `scripts/ng_str_stutter_score.py`
-  on the simulation, which compare the rebuilt DNA over each repeat.
+  on the simulation, which compare the rebuilt DNA over each repeat. On HG002, tracts where GIAB's
+  truth is known to be wrong are listed, with the evidence and the date, in
+  `data/hg002_tr/truth_errors.tsv`; they are scored in a class of their own,
+  `flagged_truth_error`, beside the homopolymer and period-2+ rows, not dropped.
 - **Speed and the machine's state:** every timed step first reads its input files once, untimed,
   so every tool reads from memory. The host records its load every 5 s; each time figure carries
   the load average at its step's start and end and the cores used meanwhile by processes other than

@@ -10,7 +10,13 @@ the small variants in the same regions by vcfeval.
 list of loci with their motif. Both come from pvc's typing of the regions (`pvc dev type-regions`),
 made once into `inputs/` so that every pvc commit and every competitor is scored over the same
 tracts. A later change to pvc's typing does not move the tract list; delete
-`inputs/hg002_tr/tracts` to remake it, which also means rerunning HipSTR.
+`inputs/hg002_tr/tracts` to remake it, which also means rerunning HipSTR. `TRACTS_VERSION` is in
+the step's fingerprint, so a fix to how the list is written stops the run at the stale list rather
+than scoring on it.
+
+**Two GIAB truth records are flagged, not trusted** (`data/hg002_tr/truth_errors.tsv`). The scorer
+scores the tracts they sit at in a class of their own, `flagged_truth_error`, so they are neither
+counted against a caller nor dropped unseen.
 """
 
 import os
@@ -39,8 +45,15 @@ DEPTHS = ["5x", "10x", "15x", "20x", "30x", "50x", "300x"]
 ARMS = ["pvc_defaults", "pvc_fitted", "gatk", "hipstr", "deepvariant", "freebayes"]
 GENOTYPE_METRICS = ["tracts_truth_calls", "tracts_both_call", "genotype_right", "no_call",
                     "genotype_accuracy", "right_as_lengths", "length_accuracy",
-                    "called_hom_truth_het", "called_het_truth_hom", "wrong_some_other_way"]
+                    "called_hom_truth_het", "called_het_truth_hom", "wrong_some_other_way",
+                    "right_in_neighbourhood", "neighbourhood_accuracy"]
 HIPSTR_ARGS = "--use-unpaired --min-reads 5"
+# Raised whenever the tract list's content changes for the same typing. 2: the start is the typed
+# row's own 0-based start; version 1 subtracted one more, so every tract began on its left flank's
+# last base and a SNP there was charged to the tract (2026-11-30).
+TRACTS_VERSION = 2
+TRUTH_ERRORS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data",
+                            "hg002_tr", "truth_errors.tsv")
 HIPSTR_QUAL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib",
                            "hipstr_qual.py")
 q = shlex.quote
@@ -100,14 +113,17 @@ def steps(ctx):
                 f = line.rstrip("\n").split("\t")
                 if len(f) < 7 or f[3] != "ssr_locus":
                     continue
+                # `pvc dev type-regions` writes BED: 0-based start, half-open
+                # (src/cli/typed_regions.rs, `hull_to_bed`). The tract list is BED too, so the
+                # start passes through unchanged.
                 chrom, start, end, motif, period, copies = f[0], int(f[1]), int(f[2]), f[4], f[5], f[6]
-                tr.write(f"{chrom}\t{start - 1}\t{end}\t{period}\n")
+                tr.write(f"{chrom}\t{start}\t{end}\t{period}\n")
                 hs.write(f"{chrom}\t{start}\t{end}\t{period}\t{copies}\t{chrom}_{start}_{motif}\n")
                 n += 1
         return {"measurement": m, "meta": {"tracts": n, "pvc": ctx.commit}}
 
     out.append(Step("hg002_tr/tracts", "input", make_tracts,
-                    lambda: {"regions": file_identity(regions)}))
+                    lambda: {"regions": file_identity(regions), "tracts_version": TRACTS_VERSION}))
 
     # Alignments and truth: the data checkout's where it has them, else fetched from GIAB and the
     # ladder remade as benchmarks/ssr_hg002/src/subsample_coverages.sh made it: the source's mean
@@ -227,7 +243,8 @@ def _str_score_step(ctx, callset, base, truth, regions, tracts, depth):
                f"--arm {callset.arm} --ground hg002_tr --depth {depth} --sample HG002 "
                f"--calibration-out {q(os.path.join(d, 'calibration.tsv'))} "
                f"--sweep-out {q(os.path.join(d, 'sweep.tsv'))} "
-               f"--genotype-out {q(genotype)} --genotype-sample HG002")
+               f"--genotype-out {q(genotype)} --genotype-sample HG002 "
+               f"--truth-errors {q(TRUTH_ERRORS)}")
         run_commands([("tract_score", cmd)], os.path.join(d, "logs"))
         rows = []
         with open(genotype) as fh:
@@ -246,6 +263,7 @@ def _str_score_step(ctx, callset, base, truth, regions, tracts, depth):
     return Step(f"{callset.step_name}/score_tracts", "score", action,
                 lambda: {"calls": file_identity(callset.path), "truth": file_identity(truth),
                          "tracts": file_identity(tracts), "scorer": file_identity(scorer),
+                         "truth_errors": file_identity(TRUTH_ERRORS),
                          **({"min_qual": min_qual} if min_qual is not None else {})},
                 attrs={"caller": arms.ARM_CALLER[callset.arm], "depth": depth,
                        "home": "pvc" if kind == "pvc" else "competitor"})
