@@ -2034,4 +2034,7 @@ mod tests {
         run_call_from_psps(&args).expect("the whole genome's parameters bind to a one-contig job");
         assert!(records(&comparable(&output)) >= WHAT_THE_FIXTURE_VARIES_AT);
     }
+
+    /// Sample order, one sample over two files, read order, and a contig called in halves.
+    mod invariance;
 }
