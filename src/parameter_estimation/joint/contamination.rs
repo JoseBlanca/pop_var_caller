@@ -861,26 +861,51 @@ fn fill_the_reads_of_each_library(
 /// swamped by a common one — and then its leading eigenvectors. **A few numbers per sample and
 /// nothing else is kept: no thresholds on the axes, and no groups.**
 fn ancestry_coordinates(markers: &[Marker], samples: usize, components: usize) -> Vec<Vec<f64>> {
+    let gram = similarity_matrix(markers, samples);
+    leading_eigenvectors(&gram, samples, components)
+}
+
+/// How many markers' centred dosages [`similarity_matrix`] holds at once: 256 markers of 2,000
+/// samples is 4 MB.
+const MARKERS_A_BLOCK: usize = 256;
+
+/// The samples × samples sum, over markers, of the products of two samples' centred and scaled
+/// dosages.
+///
+/// **Built a row at a time across threads, and the same to the bit as one thread adding marker
+/// after marker**: each entry is still the sum of its products in marker order, starting from
+/// zero, so how the rows are shared out changes nothing. The cost is samples² × markers; at 2,000
+/// samples and 35,000 markers one thread took 40 s (B15, 2026-11-30). The markers are taken a
+/// block at a time so the centred dosages held are a block's, not every marker's.
+fn similarity_matrix(markers: &[Marker], samples: usize) -> Vec<f64> {
     let mut gram = vec![0.0_f64; samples * samples];
-    let mut centred = vec![0.0_f64; samples];
-    for marker in markers {
-        let mean = 2.0 * marker.pooled;
-        let scale = (marker.pooled * (1.0 - marker.pooled)).sqrt().max(1e-6);
-        for (slot, dosage) in centred.iter_mut().zip(&marker.dosage) {
-            *slot = (dosage - mean) / scale;
-        }
-        for i in 0..samples {
-            for j in i..samples {
-                gram[i * samples + j] += centred[i] * centred[j];
+    let mut centred = vec![0.0_f64; MARKERS_A_BLOCK * samples];
+    for block in markers.chunks(MARKERS_A_BLOCK) {
+        for (marker, row) in block.iter().zip(centred.chunks_mut(samples)) {
+            let mean = 2.0 * marker.pooled;
+            let scale = (marker.pooled * (1.0 - marker.pooled)).sqrt().max(1e-6);
+            for (slot, dosage) in row.iter_mut().zip(&marker.dosage) {
+                *slot = (dosage - mean) / scale;
             }
         }
+        let centred = &centred[..block.len() * samples];
+        gram.par_chunks_mut(samples)
+            .enumerate()
+            .for_each(|(i, out)| {
+                for marker in centred.chunks(samples) {
+                    let here = marker[i];
+                    for (slot, there) in out[i..].iter_mut().zip(&marker[i..]) {
+                        *slot += here * there;
+                    }
+                }
+            });
     }
     for i in 0..samples {
         for j in 0..i {
             gram[i * samples + j] = gram[j * samples + i];
         }
     }
-    leading_eigenvectors(&gram, samples, components)
+    gram
 }
 
 /// **How much of its own fitted allele frequency each sample supplies.**
@@ -1182,6 +1207,14 @@ fn binomial(k: u32, n: u32, p: f64) -> f64 {
 /// The `wanted` eigenvectors of largest eigenvalue of a small symmetric matrix, by cyclic
 /// Jacobi rotation ([`linear_algebra::jacobi_rotations`]). One row per sample, so at a cohort of
 /// several thousand this is a matrix of several thousand by several thousand.
+///
+/// **This is the part of contamination that does not scale.** It runs on one thread and its cost
+/// grows faster than samples³ once the matrix leaves the cache: on drawn panels of 35,000 markers
+/// it took 1.7 s at 500 samples, 17 s at 1,000 and 263 s at 2,000 (B15, 2026-11-30), which puts
+/// 5,000 samples at more than an hour. A subspace iteration for the few leading eigenvectors
+/// (eight vectors, Rayleigh–Ritz, six or seven rounds) took 0.10 s at 2,000 samples, and its
+/// coordinates differed from these by at most 3 × 10⁻¹¹ — the last digits, which is why it is an
+/// owner decision rather than done here.
 fn leading_eigenvectors(matrix: &[f64], n: usize, wanted: usize) -> Vec<Vec<f64>> {
     let (diagonal, v) = linear_algebra::jacobi_rotations(matrix, n, 1e-18, 1e-15);
     let mut order: Vec<usize> = (0..n).collect();
@@ -2313,6 +2346,53 @@ mod tests {
             worst_thin < 0.01,
             "a library with almost no reads came back at {worst_thin}, which a 1% threshold \
              would flag"
+        );
+    }
+
+    /// **The similarity matrix built a row at a time across threads is the one marker after
+    /// marker on one thread gives, to the bit.** More markers than one block holds, and a last
+    /// block that is not full.
+    #[test]
+    fn the_similarity_matrix_is_the_one_a_single_thread_adds_up() {
+        let samples = 37;
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        let markers: Vec<Marker> = (0..2 * MARKERS_A_BLOCK + 41)
+            .map(|_| Marker {
+                alternative: Vec::new(),
+                depth: Vec::new(),
+                depth_low: Vec::new(),
+                depth_high: Vec::new(),
+                pooled: rng.uniform().clamp(0.01, 0.99),
+                dosage: (0..samples).map(|_| 2.0 * rng.uniform()).collect(),
+                cleanliness: 1.0,
+            })
+            .collect();
+        let mut serial = vec![0.0_f64; samples * samples];
+        let mut centred = vec![0.0_f64; samples];
+        for marker in &markers {
+            let mean = 2.0 * marker.pooled;
+            let scale = (marker.pooled * (1.0 - marker.pooled)).sqrt().max(1e-6);
+            for (slot, dosage) in centred.iter_mut().zip(&marker.dosage) {
+                *slot = (dosage - mean) / scale;
+            }
+            for i in 0..samples {
+                for j in i..samples {
+                    serial[i * samples + j] += centred[i] * centred[j];
+                }
+            }
+        }
+        for i in 0..samples {
+            for j in 0..i {
+                serial[i * samples + j] = serial[j * samples + i];
+            }
+        }
+        let parallel = similarity_matrix(&markers, samples);
+        assert!(
+            serial
+                .iter()
+                .zip(&parallel)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "the parallel similarity matrix differs from the serial one"
         );
     }
 
