@@ -833,9 +833,8 @@ mod tests {
         for coefficient in run.inbreeding_coefficient_by_sample() {
             assert_eq!(coefficient.get(), 0.0);
             // What that zero buys: the prior weights its heterozygote branch by `1 − F`
-            // (`calling_priors.md` §7, in the default path and in the `hardy_weinberg`
-            // comparator alike), so at zero the branch is left alone and every genotype is
-            // scored under Hardy–Weinberg. Asserting `1.0 - 0.0 == 1.0` here would restate the
+            // (`calling_priors.md` §7), so at zero the branch is left alone and every genotype
+            // is scored under Hardy–Weinberg. Asserting `1.0 - 0.0 == 1.0` here would restate the
             // line above rather than check anything.
         }
 
