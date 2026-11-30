@@ -3038,6 +3038,84 @@ mod tests {
         }
     }
 
+    /// **A record in a gap of the measured ground narrower than a window closes nothing**, because
+    /// more measured ground follows on the same contig: the centres before the gap must still see
+    /// the positions after it. Ground `1..=300` and `400..=600`; the source holds every position to
+    /// 1,000. A pass-over that closed the open centres at 301 would cut the windows centred on
+    /// 151..=300 short of 400..=550, which a source holding only the ground's records gives them.
+    #[test]
+    fn a_record_in_a_narrow_gap_of_the_measured_ground_closes_no_window() {
+        use crate::regions::{ContigBounds, Region};
+
+        let bounds = [ContigBounds {
+            name: "first",
+            length: 2_000,
+        }];
+        let ground = GenomeRegions::from_normalized_spans(
+            vec![
+                Region {
+                    chrom_id: 0,
+                    start: 1,
+                    end: 300,
+                },
+                Region {
+                    chrom_id: 0,
+                    start: 400,
+                    end: 600,
+                },
+            ],
+            &bounds,
+        )
+        .expect("two spans inside the contig");
+        let in_the_ground = |at: &u64| (1..=300).contains(at) || (400..=600).contains(at);
+        let records = |keep: &dyn Fn(&u64) -> bool| {
+            a_source(
+                (1..=1_000_u64)
+                    .filter(|at| keep(at))
+                    .map(|at| {
+                        let mut record = observation_over(region(at, at));
+                        record.observations[0].num_obs = 3;
+                        Ok(record)
+                    })
+                    .collect(),
+            )
+        };
+        let run = |cache: &mut ObservationCache<_>| {
+            for span in [region(1, 300), region(400, 600)] {
+                cache
+                    .cover(span)
+                    .expect("the fixture source and reference hold");
+            }
+        };
+
+        let mut only_the_ground = ObservationCache::over_fixture(vec![records(&in_the_ground)]);
+        run(&mut only_the_ground);
+        let mut measuring_part = ObservationCache::over_fixture(vec![records(&|_| true)])
+            .measuring_coverage_only_over(&ground);
+        run(&mut measuring_part);
+
+        // The window centred on 300 holds 50..=300 and 400..=550: the comparison claims nothing
+        // unless it was finalised.
+        assert!(
+            only_the_ground.samples[0]
+                .window_coverage
+                .finalised
+                .iter()
+                .any(|(centre, _)| centre.position == Position(300)),
+            "the comparison needs the window at 300 to be finalised"
+        );
+        assert_eq!(
+            measuring_part.samples[0].window_coverage.finalised,
+            only_the_ground.samples[0].window_coverage.finalised,
+            "a record in the gap changed the windows a builder reads",
+        );
+        assert_eq!(
+            measuring_part.into_sources_and_histograms().1,
+            only_the_ground.into_sources_and_histograms().1,
+            "a record in the gap changed the histogram the coverage model is fitted from",
+        );
+    }
+
     /// **Every record a cover measures has a base**, which is the property the whole step
     /// exists to provide and the one the measurement reads: the record each sample is drawn
     /// **one past** the reach — the only way to know a record is beyond it is to draw it — is
