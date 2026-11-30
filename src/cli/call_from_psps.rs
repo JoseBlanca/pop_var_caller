@@ -8,18 +8,21 @@
 //! ([`calling_run`]), because two copies of that decision would be two
 //! places for the modes to drift apart while both kept running.
 //!
-//! # The ground is the files', and `--regions` may only choose whole contigs of it
+//! # The ground is the files', and `--regions` may only choose whole regions of it
 //!
 //! A psp records the ground its walk covered, and a cohort whose files disagree about it is
 //! refused rather than called over the ground they happen to share — so the analysed regions are
 //! read from the headers (spec §5.3). **`--regions` cannot contradict them**: every base it asks
 //! for must lie in that ground, and a run asking for any other is refused before anything is
 //! called (`doc/devel/ng/impl_plan/call_from_psps_regions.md` §2), before the reference is read.
-//! **It names whole contigs only** (owner's decision, 2026-11-30): each BED line covers its
-//! contig from 0 to its length, and a line covering part of one is refused. A cut inside a contig
-//! is an edge the whole-genome run does not have — a repeat segment, a deletion or a phase set
-//! across it would be split — and a whole contig has none. The psps are walked from the block
-//! that can hold the first wanted record
+//! **It names whole regions as the psps were written over** (owner's decision, 2026-11-30): each
+//! BED line must be exactly one region of that ground — one line of the BED `generate-psps` was
+//! given, after overlapping and touching lines were merged, or a whole contig for psps written
+//! without one — and a line that is part of one is refused. A cut inside a psp region is an edge
+//! the run over all of them does not have — a repeat segment, a deletion or a phase set across it
+//! would be split — and a whole region has none. `generate-psps --regions` and
+//! `call-from-alignments --regions` stay free to name any intervals. The psps are walked from the
+//! block that can hold the first wanted record
 //! ([`PspSummarySource::over_part`](crate::run::psp_source::PspSummarySource::over_part)). The
 //! hidden-duplication filter and refinement are fitted per run, so a per-chromosome job fits them
 //! on its chromosome (owner's decision, 2026-11-27).
@@ -111,12 +114,14 @@ pub struct CallFromPspsArgs {
     #[arg(long)]
     pub output: PathBuf,
 
-    /// A BED file of the whole contigs to call. Without it, every region the psps cover.
+    /// A BED file of the regions to call, each one whole as the psps were written over. Without
+    /// it, every region the psps cover.
     ///
-    /// Whole contigs only: each line must cover its contig from 0 to the contig's length, for
-    /// example `chr5 0 <length of chr5>`, and a line covering part of a contig is refused. A
-    /// contig the psps do not cover whole is refused too, before anything is called. Runs over
-    /// separate contigs, joined with `bcftools concat`, write each locus once.
+    /// Whole regions only: each line must be exactly one region the psps were written over — a
+    /// whole contig, `chr5 0 <length of chr5>`, for psps written without --regions, or one line of
+    /// the BED given to generate-psps, overlapping and touching lines merged. A line that is part
+    /// of such a region, or that reaches outside them, is refused before anything is called. Runs
+    /// over separate regions, joined with `bcftools concat`, write each locus once.
     #[arg(long)]
     pub regions: Option<PathBuf>,
 
@@ -365,16 +370,16 @@ fn psps_named_by(args: &CallFromPspsArgs) -> Result<Vec<PathBuf>, CallFromPspsCl
     Ok(psps)
 }
 
-/// **The regions this run calls**: every region the psps cover, or the whole contigs `--regions`
-/// names — which the psps must cover whole.
+/// **The regions this run calls**: every region the psps cover, or the ones `--regions` names —
+/// each one whole, as the psps were written over.
 ///
-/// A `--regions` naming every contig the psps cover is the same run as one without it.
+/// A `--regions` naming every region the psps cover is the same run as one without it.
 ///
 /// # Errors
 ///
-/// [`GroundError::PartOfAContig`] for a line covering part of its contig, [`GroundError::Bed`]
-/// for a BED that will not read, and [`GroundError::RegionsOutsideThePsps`] for a contig the psps
-/// do not cover whole.
+/// [`GroundError::Bed`] for a BED that will not read, [`GroundError::RegionsOutsideThePsps`] for
+/// one reaching outside what the psps cover, and [`GroundError::PartOfAPspRegion`] for a line
+/// that is part of a region the psps were written over.
 fn ground_to_call(
     args: &CallFromPspsArgs,
     cohort: &OpenPspCohort,
@@ -387,7 +392,7 @@ fn ground_to_call(
         .paths()
         .first()
         .expect("a cohort of no psps was refused when it was opened");
-    Ok(run_ground::whole_contigs_inside_the_psps(
+    Ok(run_ground::whole_psp_regions_inside_the_psps(
         bed,
         first_psp,
         &cohort.contig_table(),

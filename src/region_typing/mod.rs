@@ -42,7 +42,7 @@ pub mod segment_criteria;
 
 use std::path::Path;
 
-use crate::regions::{BedError, ContigBounds, Region, RegionSet};
+use crate::regions::{BedError, BedLine, ContigBounds, Region, RegionSet};
 use crate::tandem_repeat::{RepeatInterval, ScanParams, find_tandem_repeats};
 use crate::types::{Bp, ContigId, GenomeRegion, Motif, Position};
 use segment_criteria::{RejectionCounts, SsrSegment, SsrSegmentCriteria};
@@ -110,18 +110,19 @@ impl GenomeRegions {
         })
     }
 
-    /// [`from_bed_path`](Self::from_bed_path) for a BED that may only name whole contigs: a line
-    /// covering part of its contig is [`BedError::PartOfAContig`]
-    /// ([`RegionSet::whole_contigs_from_bed_reader`]).
-    pub fn whole_contigs_from_bed_path(
+    /// [`from_bed_path`](Self::from_bed_path), **also handing back each data line as read**,
+    /// unmerged ([`RegionSet::from_bed_path_by_line`]).
+    pub fn from_bed_path_by_line(
         bed: &Path,
         contigs: &[ContigBounds],
-    ) -> Result<Self, BedError> {
-        Ok(Self {
-            spans: RegionSet::whole_contigs_from_bed_path(bed, contigs)?
-                .regions()
-                .to_vec(),
-        })
+    ) -> Result<(Self, Vec<BedLine>), BedError> {
+        let (set, lines) = RegionSet::from_bed_path_by_line(bed, contigs)?;
+        Ok((
+            Self {
+                spans: set.regions().to_vec(),
+            },
+            lines,
+        ))
     }
 
     /// Rebuild the set from spans this pipeline recorded — a psp header's account of

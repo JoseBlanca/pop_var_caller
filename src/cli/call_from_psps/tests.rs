@@ -442,7 +442,7 @@ fn an_output_in_a_missing_directory_is_refused_by_the_command() {
     );
 }
 
-/// **A `--regions` naming a contig the psps do not cover whole stops the run before anything is
+/// **A `--regions` reaching outside what the psps cover stops the run before anything is
 /// called — and before the reference is read** (the owner's requirement,
 /// `doc/devel/ng/impl_plan/call_from_psps_regions.md` §2).
 ///
@@ -473,11 +473,11 @@ fn regions_outside_the_psps_are_refused_before_the_reference_is_read() {
     assert_eq!(
         rendered,
         format!(
-            "--regions {} names contigs the psps do not cover whole, so nothing was called:
+            "--regions {} asks for regions the psps do not cover, so nothing was called:
   chr1:61-100   on chr1 the psps cover chr1:1-60
   chr2:1-200    the psps cover nothing on chr2
 The psps cover chr1:1-60 (60 bases). Positions are 1-based, both ends included.
-Remove these contigs from the BED, or write the psps again over the whole of each.",
+Remove these regions from the BED, or write the psps again over regions that include them.",
             asked.display()
         ),
     );
@@ -488,13 +488,14 @@ Remove these contigs from the BED, or write the psps again over the whole of eac
     );
 }
 
-/// **A `--regions` line covering part of a contig stops the run before anything is called, and
-/// before the reference is read** — even inside what the psps cover: `call-from-psps --regions`
-/// takes whole contigs only (owner's decision, 2026-11-30). The message names the line and the
-/// line to write instead, and no VCF is written. The reference named does not exist, which pins
-/// the order as above.
+/// **A `--regions` line that is part of a region the psps were written over stops the run before
+/// anything is called, and before the reference is read** — though every base it asks for is in
+/// the psps: `call-from-psps --regions` takes whole psp regions only (owner's decision,
+/// 2026-11-30). These psps were written over whole contigs, so the region is all of `chr2`. The
+/// message names the line and the line to write instead, and no VCF is written. The reference
+/// named does not exist, which pins the order as above.
 #[test]
-fn a_line_covering_part_of_a_contig_is_refused_before_the_reference_is_read() {
+fn a_line_that_is_part_of_a_psp_region_is_refused_before_the_reference_is_read() {
     let (cohort, mut args) = a_cohort_of_psps();
     let asked = cohort.directory.path().join("asked.bed");
     std::fs::write(&asked, "chr1\t0\t100\nchr2\t0\t150\n").expect("the BED is written");
@@ -507,17 +508,50 @@ fn a_line_covering_part_of_a_contig_is_refused_before_the_reference_is_read() {
     assert!(
         matches!(
             refused,
-            CallFromPspsCliError::Ground(GroundError::PartOfAContig { line_number: 2, .. })
+            CallFromPspsCliError::Ground(GroundError::PartOfAPspRegion { line_number: 2, .. })
         ),
         "got {refused:?}"
     );
     assert_eq!(
         crate::error_render::format_error_chain(&refused),
         format!(
-            "--regions {}, line 2: `chr2 0 150` is part of chr2, but call-from-psps --regions \
-             takes whole contigs only, so nothing was called.
-chr2 is 200 bases long: to call all of it, write the line as `chr2 0 200`.",
+            "--regions {}, line 2: `chr2 0 150` is part of `chr2 0 200`, a region the psps were \
+             written over, but call-from-psps --regions takes whole regions only, so nothing was \
+             called.
+To call that region, write the line as `chr2 0 200`.",
             asked.display()
+        ),
+    );
+    assert!(!args.output.exists(), "no VCF is written");
+}
+
+/// **Psps written over a panel: a whole panel region is called, and a line cutting one is
+/// refused, naming the panel region to write instead.** The psps hold `chr1:11-60` and
+/// `chr2:51-150`; `chr2 50 150` is a region they were written over and calls, `chr2 50 100` is part
+/// of it and is refused before anything is called.
+#[test]
+fn a_panel_region_is_called_whole_and_a_cut_inside_it_is_refused() {
+    let (cohort, mut args) = a_cohort_of_psps_walked_over(Some("chr1\t10\t60\nchr2\t50\t150\n"));
+    let whole = cohort.directory.path().join("whole.bed");
+    std::fs::write(&whole, "chr2\t50\t150\n").expect("the BED is written");
+    args.regions = Some(whole);
+    args.output = cohort.directory.path().join("chr2.vcf");
+    run_call_from_psps(&args).expect("a whole panel region calls");
+    assert!(args.output.is_file(), "the VCF is written");
+
+    let cut = cohort.directory.path().join("cut.bed");
+    std::fs::write(&cut, "chr2\t50\t100\n").expect("the BED is written");
+    args.regions = Some(cut.clone());
+    args.output = cohort.directory.path().join("refused.vcf");
+    let refused = run_call_from_psps(&args).expect_err("chr2 50 100 is part of chr2 50 150");
+    assert_eq!(
+        crate::error_render::format_error_chain(&refused),
+        format!(
+            "--regions {}, line 1: `chr2 50 100` is part of `chr2 50 150`, a region the psps were \
+             written over, but call-from-psps --regions takes whole regions only, so nothing was \
+             called.
+To call that region, write the line as `chr2 50 150`.",
+            cut.display()
         ),
     );
     assert!(!args.output.exists(), "no VCF is written");
@@ -543,7 +577,7 @@ fn regions_naming_a_contig_the_reference_lacks_are_refused() {
     assert!(!args.output.exists(), "no VCF is written");
 }
 
-/// **A `--regions` naming every contig the psps cover calls exactly what a run without it
+/// **A `--regions` naming every region the psps cover calls exactly what a run without it
 /// calls** — here written out of order, with a contig named twice and an end past its contig's,
 /// which the BED reader merges and cuts at the contig's end.
 #[test]

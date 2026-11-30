@@ -26,7 +26,7 @@ use crate::fasta::ContigList;
 use crate::reference_info::ReferenceInfo;
 use crate::region_typing::segment_criteria::{MinCopies, SsrSegmentCriteria};
 use crate::region_typing::{GenomeRegions, RegionKind, TypedRegion, TypedRegionConfig};
-use crate::regions::{BedError, ContigBounds, ContigTooLong};
+use crate::regions::{BedError, ContigBounds, ContigTooLong, Region};
 use crate::repeat_catalog::{
     CriteriaRefusal, ReadScope, RepeatCatalog, RepeatCatalogError, StrRepeatCriteria,
     sibling_catalog_path,
@@ -195,7 +195,7 @@ pub enum GroundError {
     )]
     BothSettingsForRepeatGround,
 
-    /// `call-from-psps --regions` named a contig the psps do not cover whole.
+    /// `call-from-psps --regions` asked for ground the psps hold no records for.
     ///
     /// **Refused before anything is called, and before the reference is read**: a psp holds
     /// records only for the ground its walk covered, so a run over more would report the rest
@@ -213,29 +213,28 @@ pub enum GroundError {
         psps_ground: String,
     },
 
-    /// `call-from-psps --regions` named part of a contig, where it takes whole contigs only.
+    /// `call-from-psps --regions` named part of a region the psps were written over, where it
+    /// takes whole regions only.
     ///
-    /// **Refused because a cut inside a contig is an edge the psps were not written with** (owner's
-    /// decision, 2026-11-30): a repeat segment or a deletion across the cut, a phase set, and the
-    /// records the edge-deletion pass holds back would all be split by it. A whole contig has no
-    /// edge the whole-genome run lacks. Named by line, with the line to write instead.
+    /// **Refused because a cut inside a psp region is an edge the psps were not written with**
+    /// (owner's decision, 2026-11-30): a repeat segment or a deletion across the cut, a phase set,
+    /// and the records the edge-deletion pass holds back would all be split by it. A whole region
+    /// has no edge the run over all of them lacks. Named by line, with the line to write instead.
     #[error(
-        "--regions {}, line {line_number}: `{line}` is part of {contig}, but call-from-psps \
-         --regions takes whole contigs only, so nothing was called.\n{contig} is {length} bases \
-         long: to call all of it, write the line as `{contig} 0 {length}`.",
+        "--regions {}, line {line_number}: `{line}` is part of `{psp_region}`, a region the psps \
+         were written over, but call-from-psps --regions takes whole regions only, so nothing was \
+         called.\nTo call that region, write the line as `{psp_region}`.",
         bed.display()
     )]
-    PartOfAContig {
+    PartOfAPspRegion {
         /// The BED given to `--regions`.
         bed: PathBuf,
         /// The line's number in the BED, 1-based.
         line_number: usize,
-        /// The line as written, its columns joined by single spaces.
+        /// The line's first three columns, joined by single spaces.
         line: String,
-        /// The contig the line names.
-        contig: String,
-        /// The contig's length in bases.
-        length: u32,
+        /// The psp region the line cuts, as a BED line: `chr2 100 500`.
+        psp_region: String,
     },
 
     /// A catalog was named for psps written with `--generic-path-only`, which read none and
@@ -287,53 +286,57 @@ pub struct RegionOutsideThePsps {
     pub what_the_psps_hold_there: String,
 }
 
-/// **The whole contigs `call-from-psps --regions` asks for, read from the BED and checked to lie
-/// inside the ground the psps were written over.**
+/// **The whole psp regions `call-from-psps --regions` asks for, read from the BED and checked
+/// against the ground the psps were written over.**
 ///
 /// The BED is resolved against the psps' own contig table, so this needs nothing from the
-/// reference and a bad BED is refused in seconds. **Each line must cover its contig whole**, from
-/// 0 to the contig's length (an end past it is cut at it, as every `--regions` is read); lines may
-/// come in any order, and a contig named twice is called once. Then every base of the contigs
-/// named must lie in `psps_ground`. `first_psp` names the file the contig table came from, for
-/// the one refusal about the table itself.
+/// reference and a bad BED is refused in seconds. It is read the way every `--regions` is read (an
+/// end past its contig's is cut at it), and then two checks follow, in this order:
+///
+/// 1. every base it asks for must lie in `psps_ground`;
+/// 2. **each line, judged alone, must be exactly one region of `psps_ground`** — one span of it
+///    as the psp header records it, overlapping and touching lines of the `generate-psps` BED
+///    already merged into one. Psps written without `--regions` record one region per contig, so
+///    for them a line names a whole contig.
+///
+/// Lines may come in any order, and a region named twice is called once. Two lines that together
+/// make one psp region are refused at the first, rather than merged and accepted: the refusal can
+/// then name one line and the one line to write instead, and the rule stays one a person can
+/// check line by line. `first_psp` names the file the contig table came from, for the one refusal
+/// about the table itself.
 ///
 /// # Errors
 ///
-/// [`GroundError::PartOfAContig`] for a line covering part of its contig; [`GroundError::Bed`]
-/// for a BED that will not read — a contig the psps' table does not have, a malformed line, or no
-/// interval at all; [`GroundError::RegionsOutsideThePsps`] for a contig the psps were not written
-/// over whole; and [`GroundError::ContigTooLong`] for a table a run cannot address.
-pub fn whole_contigs_inside_the_psps(
+/// [`GroundError::Bed`] for a BED that will not read — a contig the psps' table does not have, a
+/// malformed line, or no interval at all; [`GroundError::RegionsOutsideThePsps`] for one that asks
+/// for any base the psps were not written over; [`GroundError::PartOfAPspRegion`] for a line that
+/// is part of a psp region; and [`GroundError::ContigTooLong`] for a table a run cannot address.
+pub fn whole_psp_regions_inside_the_psps(
     bed: &Path,
     first_psp: &Path,
     psps_contigs: &ContigList,
     psps_ground: &GenomeRegions,
 ) -> Result<GenomeRegions, GroundError> {
     let bounds = addressable_bounds(first_psp, psps_contigs)?;
-    let requested =
-        GenomeRegions::whole_contigs_from_bed_path(bed, &bounds).map_err(
-            |source| match source {
-                BedError::PartOfAContig {
-                    line_number,
-                    line,
-                    name,
-                    contig_length,
-                } => GroundError::PartOfAContig {
-                    bed: bed.to_path_buf(),
-                    line_number,
-                    line,
-                    contig: name,
-                    length: contig_length,
-                },
-                source => GroundError::Bed {
-                    path: bed.to_path_buf(),
-                    source,
-                },
-            },
-        )?;
+    let (requested, lines) =
+        GenomeRegions::from_bed_path_by_line(bed, &bounds).map_err(|source| GroundError::Bed {
+            path: bed.to_path_buf(),
+            source,
+        })?;
     let outside = requested.parts_outside(psps_ground);
     if outside.is_empty() {
-        return Ok(requested);
+        return match lines.iter().find_map(|line| {
+            part_of_a_psp_region(line.region, psps_ground, &bounds)
+                .map(|psp_region| (line, psp_region))
+        }) {
+            None => Ok(requested),
+            Some((line, psp_region)) => Err(GroundError::PartOfAPspRegion {
+                bed: bed.to_path_buf(),
+                line_number: line.line_number,
+                line: line.text.clone(),
+                psp_region,
+            }),
+        };
     }
     let pieces = outside
         .iter()
@@ -357,6 +360,36 @@ pub fn whole_contigs_inside_the_psps(
             describe(psps_ground, psps_contigs),
             size_of_ground(bases)
         ),
+    })
+}
+
+/// **The psp region `asked` is part of**, written as a BED line, or `None` when `asked` is that
+/// region whole.
+///
+/// `asked` lies inside `psps_ground` (checked before), and two spans of the ground never touch,
+/// so exactly one span holds it: the first one not ending before `asked` starts, found by binary
+/// search, so a BED of a whole exome's lines against psps written over as many costs one search a
+/// line.
+fn part_of_a_psp_region(
+    asked: Region,
+    psps_ground: &GenomeRegions,
+    bounds: &[ContigBounds],
+) -> Option<String> {
+    let spans = psps_ground.spans();
+    let holding = spans
+        .get(
+            spans.partition_point(|span| (span.chrom_id, span.end) < (asked.chrom_id, asked.start)),
+        )
+        .expect("a line inside the psps' ground lies in one of its spans");
+    debug_assert!(
+        holding.chrom_id == asked.chrom_id
+            && holding.start <= asked.start
+            && asked.end <= holding.end,
+        "a line inside the psps' ground lies in one of its spans",
+    );
+    (*holding != asked).then(|| {
+        let contig = bounds[holding.chrom_id as usize].name;
+        format!("{contig} {} {}", holding.start - 1, holding.end)
     })
 }
 
@@ -388,7 +421,7 @@ fn message_for_regions_outside_the_psps(
         .max()
         .unwrap_or(0);
     let mut lines = vec![format!(
-        "--regions {} names contigs the psps do not cover whole, so nothing was called:",
+        "--regions {} asks for regions the psps do not cover, so nothing was called:",
         bed.display()
     )];
     lines.extend(pieces.iter().map(|piece| {
@@ -404,7 +437,7 @@ fn message_for_regions_outside_the_psps(
         "The psps cover {psps_ground}. Positions are 1-based, both ends included."
     ));
     lines.push(
-        "Remove these contigs from the BED, or write the psps again over the whole of each."
+        "Remove these regions from the BED, or write the psps again over regions that include them."
             .to_owned(),
     );
     lines.join("\n")
@@ -851,7 +884,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let bed = directory.path().join("asked.bed");
         std::fs::write(&bed, bed_text).expect("the BED is written");
-        whole_contigs_inside_the_psps(&bed, Path::new("first.psp"), &contigs, ground)
+        whole_psp_regions_inside_the_psps(&bed, Path::new("first.psp"), &contigs, ground)
     }
 
     /// `--regions` given as `bed_text`, checked against [`psps_ground`].
@@ -865,40 +898,83 @@ mod tests {
         refused.to_string().replace(&directory, "DIR")
     }
 
-    /// **A contig the psps cover whole is accepted, however the BED names it**: an end past the
-    /// contig's is cut at it, and a contig named twice is called once.
+    /// **Each region the psps were written over is accepted, however the BED names it**: in any
+    /// order, an end past the contig's cut at it, and a region named twice called once. Here the
+    /// psps hold part of `chr1` and the whole of `chr2`, so the BED names one partial region and one
+    /// whole contig, and together they are the psps' whole ground.
     #[test]
-    fn a_whole_contig_inside_the_psps_ground_is_accepted() {
-        let accepted = checked("chr2\t0\t9999\nchr2\t0\t500\n").expect("chr2 is covered whole");
-        assert_eq!(accepted.iter().count(), 1);
-        let span = accepted.iter().next().expect("one span");
-        assert_eq!((span.start.get(), span.end.get()), (1, 500));
-    }
+    fn each_whole_psp_region_is_accepted_however_the_bed_names_it() {
+        let accepted = checked("chr2\t0\t9999\nchr1\t100\t500\nchr2\t0\t500\n")
+            .expect("both are psp regions, whole");
+        assert_eq!(accepted, psps_ground(&three_contigs()));
 
-    /// **A line naming part of a contig is refused, by line, with the line to write instead** —
-    /// the message a person reads, whole. A line inside what the psps cover is refused too: the
-    /// rule is about the contig, not about the psps.
-    #[test]
-    fn a_line_naming_part_of_a_contig_is_refused_with_the_line_to_write() {
-        let refused = checked("chr2\t0\t500\nchr1\t200\t210\n").expect_err("part of chr1");
-        let GroundError::PartOfAContig { bed, .. } = &refused else {
-            panic!("expected the part-of-a-contig refusal, got {refused:?}");
-        };
+        let one = checked("chr1\t100\t500\n").expect("chr1:101-500 is a psp region");
         assert_eq!(
-            rendered_with_dir(&refused, bed),
-            "--regions DIR/asked.bed, line 2: `chr1 200 210` is part of chr1, but call-from-psps \
-             --regions takes whole contigs only, so nothing was called.\nchr1 is 1000 bases long: \
-             to call all of it, write the line as `chr1 0 1000`."
+            one.iter()
+                .map(|span| (span.start.get(), span.end.get()))
+                .collect::<Vec<_>>(),
+            vec![(101, 500)]
         );
     }
 
-    /// **A contig the psps do not cover whole is refused with every piece outside named, in
-    /// 1-based inclusive coordinates, beside what the psps hold on that contig** — the message a
-    /// person reads, whole.
+    /// **A line that is part of a psp region is refused, by line, with the line to write
+    /// instead** — the message a person reads, whole — and the line it gives is accepted. A part of
+    /// a partial region and a part of a whole contig are refused alike, and two lines that together
+    /// make one psp region are refused at the first: each line is judged alone.
     #[test]
-    fn contigs_the_psps_do_not_cover_whole_are_refused_naming_each_piece() {
-        let refused =
-            checked("chr1\t0\t1000\nchr3\t0\t300\n").expect_err("three pieces lie outside");
+    fn a_line_that_is_part_of_a_psp_region_is_refused_with_the_line_to_write() {
+        let refused = checked("chr2\t0\t500\nchr1\t200\t210\n").expect_err("part of chr1:101-500");
+        let GroundError::PartOfAPspRegion { bed, .. } = &refused else {
+            panic!("expected the part-of-a-psp-region refusal, got {refused:?}");
+        };
+        assert_eq!(
+            rendered_with_dir(&refused, bed),
+            "--regions DIR/asked.bed, line 2: `chr1 200 210` is part of `chr1 100 500`, a region \
+             the psps were written over, but call-from-psps --regions takes whole regions only, so \
+             nothing was called.\nTo call that region, write the line as `chr1 100 500`."
+        );
+
+        for (bed_text, line_number, line, psp_region) in [
+            ("chr2\t0\t150\n", 1, "chr2 0 150", "chr2 0 500"),
+            ("chr2\t1\t9999\n", 1, "chr2 1 9999", "chr2 0 500"),
+            (
+                "chr1\t100\t300\tfirst\nchr1\t300\t500\n",
+                1,
+                "chr1 100 300",
+                "chr1 100 500",
+            ),
+        ] {
+            let refused = checked(bed_text).expect_err("part of a psp region");
+            let GroundError::PartOfAPspRegion {
+                line_number: refused_line,
+                line: refused_text,
+                psp_region: refused_region,
+                ..
+            } = &refused
+            else {
+                panic!("{bed_text:?}: expected PartOfAPspRegion, got {refused:?}");
+            };
+            assert_eq!(
+                (
+                    *refused_line,
+                    refused_text.as_str(),
+                    refused_region.as_str()
+                ),
+                (line_number, line, psp_region),
+                "{bed_text:?}"
+            );
+            checked(&format!("{psp_region}\n")).expect("the line the refusal gives is accepted");
+        }
+    }
+
+    /// **A BED reaching outside the psps' ground is refused with every piece outside named, in
+    /// 1-based inclusive coordinates, beside what the psps hold on that contig** — the message a
+    /// person reads, whole. This check comes before the one on psp regions: `chr1 50 150` cuts
+    /// `chr1 100 500` too, but what is named is the piece outside.
+    #[test]
+    fn regions_outside_the_psps_ground_are_refused_naming_each_piece() {
+        let refused = checked("chr1\t50\t150\nchr1\t450\t600\nchr3\t0\t300\n")
+            .expect_err("three pieces lie outside");
 
         let GroundError::RegionsOutsideThePsps {
             bed,
@@ -915,23 +991,23 @@ mod tests {
                 .iter()
                 .map(|piece| piece.piece.as_str())
                 .collect::<Vec<_>>(),
-            vec!["chr1:1-100", "chr1:501-1000", "chr3:1-300"],
+            vec!["chr1:51-100", "chr1:501-600", "chr3:1-300"],
         );
         let expected = "\
---regions DIR/asked.bed names contigs the psps do not cover whole, so nothing was called:
-  chr1:1-100      on chr1 the psps cover chr1:101-500
-  chr1:501-1000   on chr1 the psps cover chr1:101-500
-  chr3:1-300      the psps cover nothing on chr3
+--regions DIR/asked.bed asks for regions the psps do not cover, so nothing was called:
+  chr1:51-100    on chr1 the psps cover chr1:101-500
+  chr1:501-600   on chr1 the psps cover chr1:101-500
+  chr3:1-300     the psps cover nothing on chr3
 The psps cover 2 intervals, chr1:101-500 … chr2:1-500 (900 bases). Positions are \
 1-based, both ends included.
-Remove these contigs from the BED, or write the psps again over the whole of each.";
+Remove these regions from the BED, or write the psps again over regions that include them.";
         assert_eq!(rendered_with_dir(&refused, bed), expected);
     }
 
-    /// **A gap in the psps' ground inside a contig named is refused for the gap**, and a contig
-    /// with several walked spans is described by its first and last.
+    /// **A line bridging a gap in the psps' ground is refused for the gap**, and a contig with
+    /// several walked spans is described by its first and last.
     #[test]
-    fn a_gap_in_the_psps_ground_is_refused_for_the_gap() {
+    fn a_line_bridging_a_gap_in_the_psps_ground_is_refused_for_the_gap() {
         let contigs = three_contigs();
         let directory = tempfile::tempdir().expect("a temporary directory");
         let walked = directory.path().join("walked.bed");

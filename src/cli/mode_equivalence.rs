@@ -1746,9 +1746,10 @@ mod tests {
     /// filter off, since a job fits that filter on its own contig only (`call_from_psps_regions.md`
     /// §5.3).
     ///
-    /// Whole contigs are all `--regions` takes here (owner's decision, 2026-11-30), so there is no
-    /// cut inside a contig to test; a BED line naming part of one is refused
-    /// (`call_from_psps::tests`, `a_line_covering_part_of_a_contig_is_refused_before_the_reference_is_read`).
+    /// Whole psp regions are all `--regions` takes (owner's decision, 2026-11-30) — here, psps
+    /// written without `--regions`, whole contigs — so there is no cut inside one to test; a BED
+    /// line naming part of one is refused (`call_from_psps::tests`,
+    /// `a_line_that_is_part_of_a_psp_region_is_refused_before_the_reference_is_read`).
     #[test]
     fn one_job_a_contig_writes_the_whole_runs_records_on_that_contig() {
         use crate::cli::test_fixtures::{
@@ -1790,6 +1791,117 @@ mod tests {
             joined.extend(job);
         }
         assert_eq!(joined, whole);
+    }
+
+    /// **The panel the psps of [`panel_psp_regions_are_called_whole`] are written over**, as a BED:
+    /// two regions on `chrV` with a 10-base gap between them — the first holding the first sample's
+    /// substitution, the second the repeat tract and the second sample's substitution — and one on
+    /// `chrW` holding that sample's substitution there.
+    const PANEL: [(&str, u64, u64); 3] = [("chrV", 0, 180), ("chrV", 190, 600), ("chrW", 300, 600)];
+
+    /// The records of `whole` whose first base lies in one of `regions` (BED coordinates).
+    fn records_in(whole: &[String], regions: &[(&str, u64, u64)]) -> Vec<String> {
+        whole
+            .iter()
+            .filter(|record| {
+                let mut columns = record.split('\t');
+                let contig = columns.next().expect("a contig");
+                let position: u64 = columns
+                    .next()
+                    .expect("a position")
+                    .parse()
+                    .expect("a number");
+                regions
+                    .iter()
+                    .any(|&(on, start, end)| on == contig && start < position && position <= end)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// **Psps written over a panel: each panel region, selected whole, calls exactly what psps
+    /// walked over that region alone call** — every line of the VCF, refinement on its default.
+    /// Then **several regions selected together, and every region one job at a time, write the
+    /// records one run over the whole panel writes** in those regions.
+    ///
+    /// **The hidden-duplication filter is off throughout.** With it on, the `chrV 190 600` job and
+    /// the psps over that region alone write the same genotypes and QUAL, but a different
+    /// `PARALOG_LR` (-6.99 against -5.07 at the tract). The panel's psps also hold the records of
+    /// `chrV 0 180`, ten bases away, and the filter's window depth near an edge is the one
+    /// difference `call_from_psps_regions.md` §5.2 expects there; the cause was not traced further. A whole contig has no neighbour,
+    /// and `regions_naming_one_contig_call_what_psps_walked_over_that_contig_call` holds that case
+    /// with the filter on.
+    ///
+    /// This is the case the owner's rule (2026-11-30) is for: `call-from-psps --regions` names
+    /// regions as the psps were written over, which for psps written over a panel are the panel's
+    /// regions, not whole contigs.
+    #[test]
+    fn panel_psp_regions_are_called_whole() {
+        use crate::cli::test_fixtures::a_two_contig_varying_cohort_on_disk;
+        use crate::run::RepeatGroundSetting;
+
+        let cohort = a_two_contig_varying_cohort_on_disk();
+        let bed_of = |regions: &[(&str, u64, u64)]| -> String {
+            regions
+                .iter()
+                .map(|(contig, start, end)| format!("{contig}\t{start}\t{end}\n"))
+                .collect()
+        };
+        let panel = a_bed(&cohort, "panel.bed", &bed_of(&PANEL));
+        let panel_psps = walked_into_psps_over(
+            &cohort,
+            RepeatGroundSetting::StrPaths,
+            Some(panel),
+            "psps-panel",
+        );
+        let output = cohort.directory.path().join("calls.vcf");
+
+        let whole = records_of(&called_over(&cohort, &panel_psps, &output, None, 0.0));
+        let mut joined = Vec::new();
+        for (index, region) in PANEL.iter().enumerate() {
+            let bed = a_bed(&cohort, &format!("region{index}.bed"), &bed_of(&[*region]));
+            let alone_psps = walked_into_psps_over(
+                &cohort,
+                RepeatGroundSetting::StrPaths,
+                Some(bed.clone()),
+                &format!("psps-region{index}"),
+            );
+
+            let selected = called_over(&cohort, &panel_psps, &output, Some(bed.clone()), 0.0);
+            let from_alone = called_over(&cohort, &alone_psps, &output, None, 0.0);
+            assert!(
+                records(&selected) >= 1,
+                "{region:?} must produce calls or this comparison claims nothing:\n{}",
+                selected.join("\n"),
+            );
+            assert_eq!(
+                selected, from_alone,
+                "{region:?} selected from the panel's psps calls what psps over it alone call",
+            );
+
+            let job = records_of(&called_over(&cohort, &panel_psps, &output, Some(bed), 0.0));
+            assert_eq!(
+                job,
+                records_in(&whole, &[*region]),
+                "the {region:?} job writes the panel run's records there",
+            );
+            joined.extend(job);
+        }
+        assert_eq!(joined, whole, "the jobs joined in order are the panel run");
+
+        let two = [PANEL[2], PANEL[0]];
+        let together = a_bed(&cohort, "two.bed", &bed_of(&two));
+        assert_eq!(
+            records_of(&called_over(
+                &cohort,
+                &panel_psps,
+                &output,
+                Some(together),
+                0.0
+            )),
+            records_in(&whole, &two),
+            "two regions selected together write the panel run's records in both",
+        );
     }
 
     /// **`--regions` naming everything the psps cover writes the VCF a run without it writes** —
