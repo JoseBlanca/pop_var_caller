@@ -329,6 +329,52 @@ loci with a deletion allele, three or more alleles, and a spelling — a few hun
 - **The per-read numbers are a replay from the BAM**, which does not apply the STR-edge rules the
   merge applies (chr10 shows 2 spelling reads in the BAM, 7 in the merge).
 
+## 11. Held-out check (asked for after the candidate was committed)
+
+**Why.** The reach per deleted base and the significance of 1 in 100 were chosen on the same
+50,000 tandem-repeat regions they were scored on. This checks the candidate, unchanged
+(`45aab8a4`: 1 in 100, the same reach, read length 150), on HG002 sites it was not tuned on.
+
+**The set, fixed before any run.** The tandem-repeat benchmark's alignments cover only its
+50,000 regions, so no held-out tandem-repeat reads exist on the laptop. The only other HG002
+reads here are `benchmarks/human_genome_bottle/crams/HG002_reads_selected_1000_rg.cram` (the
+same 148-base novoalign reads, about 300×, over 1,000 random GIAB benchmark regions). The held-out
+set is those 1,000 regions minus every one within 1,000 bases of any of the 50,000, each clipped to
+GIAB v4.2.1's HG002 confident regions: 892 intervals, 3.94 Mb (`heldout_regions.py`,
+deterministic; the BED's md5 was `f2e0b93a1778d3c68a05f4140c8554e8` before any call was made).
+The truth is GIAB v4.2.1's HG002 small-variant truth, since the tandem-repeat truth covers only the
+50,000 regions. Depths: `samtools view -s 42.<fraction>` (seed 42), each fraction the target
+depth over the measured mean depth of 301.44 over the set. Arms and scorer as in §2: `off` and
+`main` from the research build, the candidate from the release build of `45aab8a4`
+(`run_heldout.sh`).
+
+**Criterion, stated by the coordinator before the run:** the candidate holds if, summed over the
+four depths, its net (right − wrong) is at least `main`'s, and at no depth does it have more wrong
+sites than `main`.
+
+| arm | 5× | 10× | 30× | 50× | net |
+|---|---|---|---|---|---|
+| fix 2 asked at (loci) | 1 | 5 | 14 | 18 | |
+| `main` | 0 / 0 | 0 / 0 | 0 / 1 | 0 / 1 | −2 |
+| candidate | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 |
+
+**Verdict: holds** (net 0 against −2; wrong sites 0, 0, 0, 0 against 0, 0, 1, 1). The candidate
+turns no site wrong.
+
+`main`'s loss is chr7:125,386,722 at 30× and 50×: the truth is a homozygous 18-base deletion
+(`TATATGTGATATATAATAC>T`), and `main` keeps a spelling of it cut short (10 reads against 14 at
+30×, 16 against 18 at 50×) beside a 23-base slide stretch, writing an allele no haplotype carries.
+The candidate expects about 36 reads in 100 of that deletion to be cut short there and re-reads
+them — the long-repeat shape of §1.
+
+**What the check cannot show.** These regions are random, not tandem repeats, so fix 2 is asked
+at 1 to 18 loci instead of 80 to 437, and the candidate's VCFs are byte-identical to `off`'s at all
+four depths: it neither gained nor lost a site. The check confirms that the candidate removes
+`main`'s one held-out error and adds none; it cannot confirm that the candidate's gains over `off`
+on the tuning set (chr10:28,797,709 and the others in §3) carry over to new tandem repeats. That
+would need HG002 reads over tandem-repeat regions outside the 50,000 (GIAB's full alignments,
+not on the laptop).
+
 ## Files
 
 In `doc/devel/reports/reviews/str_edge_fix2_early_stop_2026-11-30/`:
@@ -338,7 +384,8 @@ In `doc/devel/reports/reviews/str_edge_fix2_early_stop_2026-11-30/`:
   binary, the remaining arguments are environment settings for the research build);
 - `score_hg002.sh`, `sitecmp.py` — the per-site scorer against the GIAB truth;
 - `perread.py` — the per-read replay and the keep lists it hands the research build;
-- `gtdiff.py` — genotype changes between two cohort VCFs.
+- `gtdiff.py` — genotype changes between two cohort VCFs;
+- `heldout_regions.py`, `run_heldout.sh` — the held-out set of §11 and one arm on it.
 
 The scripts expect the GRCh38 and tomato repeat catalogs in `<worktree>/tmp/catalog/` (copies of
 the gate's), and the stuttering cohort in the `cq-str-edge-fixes` worktree's
