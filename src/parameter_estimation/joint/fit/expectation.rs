@@ -589,6 +589,7 @@ pub(super) fn expectation_pass_every(
         let mut statistics = empty();
         if collect_noisy_posterior {
             statistics.noisy_posterior.reserve(end - first);
+            statistics.segregating_posterior.reserve(end - first);
         }
         if collect_genotype_posterior {
             statistics
@@ -671,6 +672,7 @@ pub(super) fn expectation_pass_every(
         use rayon::prelude::*;
         let mut into = empty();
         into.noisy_posterior.reserve(positions);
+        into.segregating_posterior.reserve(positions);
         if collect_genotype_posterior {
             into.genotype_posterior
                 .reserve(positions * samples.len() * 3);
@@ -936,6 +938,7 @@ pub(super) fn one_position(
         // attributed to its neighbour.
         if statistics.collect_noisy_posterior {
             statistics.noisy_posterior.push(0.0);
+            statistics.segregating_posterior.push(0.0);
         }
         if statistics.collect_genotype_posterior {
             statistics
@@ -956,6 +959,12 @@ pub(super) fn one_position(
         statistics
             .noisy_posterior
             .push(float::exp(scratch.class_ln[1] - position_ln) as f32);
+        // The ordinary class's segregating branch: a position that truly varies in the cohort,
+        // against one whose few non-reference reads are sequencing errors.
+        // `class_ln[0] − within_ln[0]` is the ordinary class's own share.
+        statistics.segregating_posterior.push(float::exp(
+            scratch.class_ln[0] - scratch.within_ln[0] + scratch.branch_ln[2] - position_ln,
+        ) as f32);
     }
 
     let duplicated_here = attribute(scratch, model, coverage_odds, statistics, position_ln);
