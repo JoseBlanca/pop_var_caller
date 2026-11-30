@@ -93,7 +93,7 @@ impl TractGround<'_> {
 
 /// **Rewrite a read's alignment so a length change beside `tract` is written on the tract**, by
 /// the two rules in the module documentation. `read_ref_start` is the 0-based reference position
-/// of the read's first aligned base. Returns whether the alignment changed.
+/// of the read's first aligned base. Returns what it did ([`EdgeRewrite`]).
 ///
 /// Only the CIGAR changes, and never the read's reference span: an insertion or deletion is
 /// moved, or an insertion cut in two, and the aligned blocks around it lengthened or shortened
@@ -103,10 +103,36 @@ pub(crate) fn place_length_changes_on_the_tract(
     seq: &[u8],
     read_ref_start: u32,
     tract: &TractGround<'_>,
-) -> bool {
+) -> EdgeRewrite {
     let moved = move_a_left_flank_indel_onto_the_tract(cigar, seq, read_ref_start, tract);
     let split = split_a_right_edge_insertion_at_the_units(cigar, seq, read_ref_start, tract);
-    moved || split
+    EdgeRewrite {
+        changed: moved || split.is_some(),
+        leftover_looks_misread: split == Some(Leftover::LooksMisread),
+    }
+}
+
+/// What [`place_length_changes_on_the_tract`] did to one read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EdgeRewrite {
+    /// Whether the read's alignment changed.
+    pub(crate) changed: bool,
+    /// **Whether rule 2 split an insertion and the bases it left on the edge look like the next
+    /// unit misread** rather than a flank insertion: no longer than one unit, and differing from
+    /// the start of the repeat's next unit at exactly one base. An `A12` tract read as `A13`
+    /// followed by `C` — an `A` misread as `C` — leaves `C`; so does a real `A13` with a `C`
+    /// after it. One read cannot tell the two apart; the STR path decides from how many of a
+    /// sample's reads show it (`ssr.rs`, `measure_reads`). The SNP/indel path does not use it.
+    pub(crate) leftover_looks_misread: bool,
+}
+
+/// The bases rule 2 left on the tract's edge after moving the leading units inside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leftover {
+    /// The next unit's start with one base changed ([`EdgeRewrite::leftover_looks_misread`]).
+    LooksMisread,
+    /// Anything else: an insertion in the flank.
+    Other,
 }
 
 /// Where each CIGAR operation starts, on the reference (0-based) and in the read.
@@ -211,16 +237,16 @@ fn move_a_left_flank_indel_onto_the_tract(
 
 /// Rule 2. An insertion anchored on the tract's last base whose leading bases repeat the tract's
 /// own last units: those units are written inside the tract, that many bases before the edge,
-/// and the rest stays on the edge.
+/// and the rest stays on the edge. Returns what was left there, or `None` when nothing was split.
 fn split_a_right_edge_insertion_at_the_units(
     cigar: &mut Vec<CigarOp>,
     seq: &[u8],
     read_ref_start: u32,
     tract: &TractGround<'_>,
-) -> bool {
+) -> Option<Leftover> {
     let period = tract.period;
     if period == 0 {
-        return false;
+        return None;
     }
     let split = op_starts(cigar, read_ref_start)
         .enumerate()
@@ -245,21 +271,38 @@ fn split_a_right_edge_insertion_at_the_units(
                 }
                 units += 1;
             }
-            (units > 0).then_some((i, *before, *len, (units * period) as u32))
+            if units == 0 {
+                return None;
+            }
+            // What stays on the edge, against the repeat's next unit — the tract's last unit
+            // again — over as many bases as it has.
+            let leftover = seq.get(read_at + units * period..read_at + *len as usize)?;
+            let next_unit = tract.span(tract.last + 1 - period as u32, period as u32)?;
+            let kind = if leftover.len() <= period
+                && mismatches(leftover, &next_unit[..leftover.len()]) == 1
+            {
+                Leftover::LooksMisread
+            } else {
+                Leftover::Other
+            };
+            Some((i, *before, *len, (units * period) as u32, kind))
         });
-    let Some((i, before, len, units)) = split else {
-        return false;
-    };
+    let (i, before, len, units, kind) = split?;
     cigar[i - 1] = CigarOp::Match(before - units);
     cigar[i] = CigarOp::Insertion(len - units);
     cigar.splice(i..i, [CigarOp::Insertion(units), CigarOp::Match(units)]);
-    true
+    Some(kind)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use CigarOp::{Deletion as D, Insertion as I, Match as M};
+
+    /// Whether [`place_length_changes_on_the_tract`] changed the alignment.
+    fn changed(cigar: &mut Vec<CigarOp>, seq: &[u8], start: u32, tract: &TractGround<'_>) -> bool {
+        place_length_changes_on_the_tract(cigar, seq, start, tract).changed
+    }
 
     /// Case 1's ground (`tract_edge_length_changes.rs`): chr1:1–100 of the fixture, the `(AC)9`
     /// tract at 41–58 (0-based 40–57).
@@ -294,9 +337,7 @@ mod tests {
         .concat();
         let mut cigar = vec![M(19), I(2), M(42)];
         let tract = ground(CASE1, 40, 57, 2);
-        assert!(place_length_changes_on_the_tract(
-            &mut cigar, &seq, 19, &tract
-        ));
+        assert!(changed(&mut cigar, &seq, 19, &tract));
         assert_eq!(cigar, vec![M(21), I(2), M(40)]);
     }
 
@@ -307,9 +348,7 @@ mod tests {
         let seq = [bases(CASE1, 19, 38), b"TT".to_vec(), bases(CASE1, 38, 80)].concat();
         let mut cigar = vec![M(19), I(2), M(42)];
         let tract = ground(CASE1, 40, 57, 2);
-        assert!(!place_length_changes_on_the_tract(
-            &mut cigar, &seq, 19, &tract
-        ));
+        assert!(!changed(&mut cigar, &seq, 19, &tract));
         assert_eq!(cigar, vec![M(19), I(2), M(42)]);
     }
 
@@ -322,15 +361,11 @@ mod tests {
         let tract = ground(CASE1, 40, 57, 2);
         // Anchored on 0-based 24: fifteen bases cross to the flank's last base, 39.
         let mut cigar = vec![M(25), I(2), M(55)];
-        assert!(place_length_changes_on_the_tract(
-            &mut cigar, &seq, 0, &tract
-        ));
+        assert!(changed(&mut cigar, &seq, 0, &tract));
         assert_eq!(cigar, vec![M(40), I(2), M(40)]);
         // Anchored on 0-based 23: sixteen.
         let mut cigar = vec![M(24), I(2), M(56)];
-        assert!(!place_length_changes_on_the_tract(
-            &mut cigar, &seq, 0, &tract
-        ));
+        assert!(!changed(&mut cigar, &seq, 0, &tract));
         assert_eq!(cigar, vec![M(24), I(2), M(56)]);
     }
 
@@ -344,9 +379,7 @@ mod tests {
         let tract = ground(reference, 6, 18, 2);
         let seq = [bases(reference, 0, 2), bases(reference, 3, 26)].concat();
         let mut cigar = vec![M(2), D(1), M(23)];
-        assert!(!place_length_changes_on_the_tract(
-            &mut cigar, &seq, 0, &tract
-        ));
+        assert!(!changed(&mut cigar, &seq, 0, &tract));
         assert_eq!(cigar, vec![M(2), D(1), M(23)]);
     }
 
@@ -359,9 +392,7 @@ mod tests {
         let seq = [bases(CASE1, 19, 39), b"C".to_vec(), bases(CASE1, 41, 80)].concat();
         let mut cigar = vec![M(20), D(1), M(40)];
         let tract = ground(CASE1, 40, 57, 2);
-        assert!(place_length_changes_on_the_tract(
-            &mut cigar, &seq, 19, &tract
-        ));
+        assert!(changed(&mut cigar, &seq, 19, &tract));
         assert_eq!(cigar, vec![M(21), D(1), M(39)]);
     }
 
@@ -379,9 +410,7 @@ mod tests {
         .concat();
         let mut cigar = vec![M(35), I(4), M(26)];
         let tract = ground(case2, 40, 53, 1);
-        assert!(place_length_changes_on_the_tract(
-            &mut cigar, &seq, 19, &tract
-        ));
+        assert!(changed(&mut cigar, &seq, 19, &tract));
         assert_eq!(cigar, vec![M(34), I(1), M(1), I(3), M(26)]);
     }
 
@@ -401,11 +430,60 @@ mod tests {
             .concat();
             let mut cigar = vec![M(22), I(2), M(10)];
             assert!(
-                !place_length_changes_on_the_tract(&mut cigar, &seq, 0, &tract),
+                !changed(&mut cigar, &seq, 0, &tract),
                 "{:?} is left whole",
                 std::str::from_utf8(inserted)
             );
             assert_eq!(cigar, vec![M(22), I(2), M(10)]);
         }
+    }
+
+    /// Rule 2's leftover, judged against the next unit. On case 2's `A14` tract, `AC` on the edge
+    /// is an extra `A` and then a `C`: one base, one away from the next unit's `A` — it could be
+    /// the next `A` misread. Case 2's own `ATCT` leaves `TCT`, longer than a unit: a flank
+    /// insertion. Neither changes how the alignment is rewritten.
+    #[test]
+    fn a_one_base_leftover_one_away_from_the_next_unit_looks_misread() {
+        let case2: &[u8] = b"GAGAAAAGGTACCTAAAGCAATAGGTATTGTAGCCTCGATAAAAAAAAAAAAAATCAACGTGGATGAAAGGACCGAACTTTTTGGTGTGGTTCATCTGCA";
+        let tract = ground(case2, 40, 53, 1);
+        for (inserted, misread) in [
+            (&b"AC"[..], true),
+            (&b"ATCT"[..], false),
+            (&b"AA"[..], false),
+        ] {
+            let seq = [
+                bases(case2, 19, 54),
+                inserted.to_vec(),
+                bases(case2, 54, 80),
+            ]
+            .concat();
+            let len = inserted.len() as u32;
+            let mut cigar = vec![M(35), I(len), M(26)];
+            let rewrite = place_length_changes_on_the_tract(&mut cigar, &seq, 19, &tract);
+            let what = std::str::from_utf8(inserted).unwrap();
+            assert!(rewrite.changed, "{what} is split");
+            assert_eq!(rewrite.leftover_looks_misread, misread, "{what}");
+        }
+    }
+
+    /// A rewrite rule 2 did not make reports no leftover: rule 1's move, and no rewrite at all.
+    #[test]
+    fn only_rule_2_reports_a_leftover() {
+        let seq = [
+            bases(CASE1, 19, 38),
+            b"AC".to_vec(),
+            bases(CASE1, 38, 39),
+            b"C".to_vec(),
+            bases(CASE1, 40, 80),
+        ]
+        .concat();
+        let tract = ground(CASE1, 40, 57, 2);
+        let mut cigar = vec![M(19), I(2), M(42)];
+        let moved = place_length_changes_on_the_tract(&mut cigar, &seq, 19, &tract);
+        assert!(moved.changed && !moved.leftover_looks_misread);
+        let mut cigar = vec![M(61)];
+        let seq = bases(CASE1, 19, 80);
+        let none = place_length_changes_on_the_tract(&mut cigar, &seq, 19, &tract);
+        assert!(!none.changed && !none.leftover_looks_misread);
     }
 }

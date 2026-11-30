@@ -835,14 +835,19 @@ where
     /// Left-aligning here alone, before the rule existed, was built and measured to change no call
     /// ([`slide_reach`]'s module note); it is here now because the rule must see what the
     /// other path sees.
+    ///
+    /// Returns the index in `reads` of **the one read whose split left bases that look like the
+    /// next unit misread** ([`EdgeRewrite::leftover_looks_misread`](super::tract_edge::EdgeRewrite::leftover_looks_misread)),
+    /// or `None` when no read or more than one did; [`lone_misread_leftover_as_a_lower_bound`]
+    /// says why only one.
     fn place_reads_length_changes(
         &mut self,
         reads: &mut [crate::read::aligned_read::AlignedRead],
         locus: &SsrLocus,
         region: GenomeRegion,
-    ) -> Result<(), LocusGenerationError> {
+    ) -> Result<Option<usize>, LocusGenerationError> {
         if locus.repeat.ground != MeasuredGround::Segment {
-            return Ok(());
+            return Ok(None);
         }
         let ground = super::tract_edge::TractGround {
             bases: &locus.tract_with_margin_bases,
@@ -851,7 +856,9 @@ where
             last: (locus.repeat.end() - 1) as u32,
             period: locus.repeat.delimiter_motif.period(),
         };
-        for read in reads.iter_mut() {
+        let mut misread_leftover = None;
+        let mut misread_leftovers = 0usize;
+        for (read_index, read) in reads.iter_mut().enumerate() {
             if !read
                 .cigar
                 .iter()
@@ -877,14 +884,18 @@ where
                 &read.seq,
                 &self.read_reference,
             );
-            super::tract_edge::place_length_changes_on_the_tract(
+            let rewrite = super::tract_edge::place_length_changes_on_the_tract(
                 &mut read.cigar,
                 &read.seq,
                 (read.pos - 1) as u32,
                 &ground,
             );
+            if rewrite.leftover_looks_misread {
+                misread_leftovers += 1;
+                misread_leftover = Some(read_index);
+            }
         }
-        Ok(())
+        Ok(misread_leftover.filter(|_| misread_leftovers == 1))
     }
 
     /// Steps (2) to (4): fetch the reads over the repeat-plus-margin query span, admitting on
@@ -929,10 +940,11 @@ where
         self.counts.outside_tract_before_cap += capped.set_aside;
         self.counts.reads_discarded_by_cap += reads_discarded_by_cap;
 
-        self.place_reads_length_changes(&mut capped.kept, locus, region)?;
+        let lone_misread_leftover =
+            self.place_reads_length_changes(&mut capped.kept, locus, region)?;
         let reach = self.slide_reach(locus, contig, region)?;
         let mut outcomes = Vec::with_capacity(capped.kept.len());
-        for read in &capped.kept {
+        for (read_index, read) in capped.kept.iter().enumerate() {
             let outcome = classify::classify_read(
                 read,
                 locus,
@@ -941,9 +953,12 @@ where
                 &mut self.align_scratch,
                 &mut self.qual_buffer,
             );
-            outcomes.push(slide_reach::demoted_if_short_of_the_slide(
-                outcome, read, locus, reach,
-            ));
+            let outcome = slide_reach::demoted_if_short_of_the_slide(outcome, read, locus, reach);
+            outcomes.push(if lone_misread_leftover == Some(read_index) {
+                lone_misread_leftover_as_a_lower_bound(outcome, locus)
+            } else {
+                outcome
+            });
         }
 
         let tallied = tally::tally(
@@ -960,10 +975,114 @@ where
     }
 }
 
+/// **A complete read whose extra units end in what looks like the next unit misread, when it is
+/// the only read of its sample at this tract to show that, becomes a lower bound** — "at least
+/// these bases", held from the left flank — instead of a measurement of the whole tract.
+///
+/// Rule 2 ([`tract_edge`](super::tract_edge)) moves an insertion's leading units inside the
+/// tract and leaves the rest on the edge. When that rest is the start of one more unit with one
+/// base changed — `A12` read as `A13` then `C` — the read may have misread the tract's last base
+/// rather than carry a longer allele and a flank insertion, and as a complete read it would put
+/// its weight on the longer allele. HG002 chr6:10,870,621 and chr10:38,115,067 were called
+/// wrong that way.
+///
+/// **Only a lone read, because a real allele shows in every read that carries it.** Demoting
+/// every such read was measured on HG002's tandem-repeat benchmark and lost 2 to 6 tracts more
+/// than it fixed at each of 5×, 30× and 50×: where the extra base is real, all the allele's
+/// reads became lower bounds and the allele was never offered. A misread is one read's; so the
+/// rule acts only when one read of the sample shows the pattern, and decides nothing about the
+/// tract or the allele — the read still counts, for at least what it saw.
+///
+/// Across the range: the count is one sample's reads at one tract, so the cohort's size does not
+/// change it. At three reads a position a real allele seen in one read is demoted too, and still
+/// counts as a lower bound. At several hundred, two misreads at one tract are likely and the rule
+/// then does nothing — today's behaviour, where one misread among hundreds weighs little.
+///
+/// A read that is not a plain complete observation (already partial, or with a flank deletion)
+/// is returned unchanged.
+fn lone_misread_leftover_as_a_lower_bound(
+    outcome: classify::Classified,
+    locus: &SsrLocus,
+) -> classify::Classified {
+    use crate::locus_generation::{HeldFlank, LocusLen, ReadWitness};
+    match outcome {
+        classify::Classified::Observed {
+            bases,
+            read_witness: ReadWitness::Complete,
+            flank_deletion,
+            held_flank: None,
+            q_sum,
+        } if flank_deletion.is_none() => {
+            let locus_len = LocusLen::from_positions(locus.repeat.tract_len());
+            let covered = u16::try_from(locus.repeat.tract_len()).unwrap_or(u16::MAX);
+            match ReadWitness::from_left(covered, locus_len) {
+                Some(read_witness) => classify::Classified::Observed {
+                    bases,
+                    read_witness,
+                    flank_deletion,
+                    held_flank: Some(HeldFlank::Left),
+                    q_sum,
+                },
+                None => {
+                    classify::Classified::NoObservation(classify::NoObservationReason::OutsideTract)
+                }
+            }
+        }
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::locus_generation::LocusLen;
+    use crate::locus_generation::{LocusLen, ReadWitness};
+
+    /// **A lone read with a misread-looking leftover keeps its bases and becomes a lower bound
+    /// held from the left**; a read that is already partial is left as it was.
+    #[test]
+    fn a_lone_misread_leftover_read_becomes_a_lower_bound_from_the_left() {
+        // An `A12` tract at 1-based 7..=18.
+        let locus = SsrLocus {
+            repeat: SsrSegment::new("chr1".into(), 7, 18, Motif::new(b"A").unwrap(), 1.0)
+                .unwrap()
+                .into(),
+            tract_with_margin_bases: b"GGGGGGAAAAAAAAAAAACCCCCC"[..].into(),
+            margin_start: Position(1),
+        };
+        let locus_len = LocusLen::from_positions(12);
+        let thirteen: Box<[u8]> = b"AAAAAAAAAAAAA"[..].into();
+        let complete = classify::Classified::Observed {
+            bases: thirteen.clone(),
+            read_witness: ReadWitness::Complete,
+            flank_deletion: crate::locus_generation::FlankDeletion::NONE,
+            held_flank: None,
+            q_sum: -1.0,
+        };
+        let classify::Classified::Observed {
+            bases,
+            read_witness,
+            held_flank,
+            ..
+        } = lone_misread_leftover_as_a_lower_bound(complete, &locus)
+        else {
+            panic!("the read still counts");
+        };
+        assert_eq!(bases, thirteen);
+        assert_eq!(read_witness, ReadWitness::from_left(12, locus_len).unwrap());
+        assert_eq!(held_flank, Some(crate::locus_generation::HeldFlank::Left));
+
+        let partial = classify::Classified::Observed {
+            bases: b"AAAAAAAA"[..].into(),
+            read_witness: ReadWitness::from_left(8, locus_len).unwrap(),
+            flank_deletion: crate::locus_generation::FlankDeletion::NONE,
+            held_flank: None,
+            q_sum: -1.0,
+        };
+        assert_eq!(
+            lone_misread_leftover_as_a_lower_bound(partial.clone(), &locus),
+            partial
+        );
+    }
     use crate::ref_seq::InMemoryRefSeq;
     use crate::region_typing::segment_criteria::Motif;
     use crate::types::ReadGroupId;
