@@ -17,7 +17,7 @@
 //!
 //! 1. **An indel in the left flank is moved onto the tract's first base** when nothing but
 //!    aligned bases lies between it and the tract, it sits at most [`EDGE_REACH_BP`] bases from
-//!    the edge, at least one of the bases it crosses is a mismatch, and the move gives the read
+//!    the edge (an insertion's anchor one of those bases), at least one of the bases it crosses is a mismatch, and the move gives the read
 //!    no more mismatches over them. The mismatch stays in the flank, where the SNP/indel path
 //!    calls it as a SNP, and the length change lands where the tract path owns it. **An indel
 //!    that crosses only matching bases is not moved**: it is one left-alignment placed in the
@@ -197,6 +197,13 @@ fn move_a_left_flank_indel_onto_the_tract(
             let worth_moving = |old: usize, new: usize| old > 0 && new <= old;
             let moves = match cigar[i] {
                 CigarOp::Insertion(len) => {
+                    // The anchor must be one of the EDGE_REACH_BP flank bases. Region typing
+                    // keeps those free of other repeat ground, but the base before them can be
+                    // a neighbouring tract's last base, whose own rule 2 may split this very
+                    // insertion: the paths would then judge different insertions.
+                    if crossed >= EDGE_REACH_BP {
+                        return None;
+                    }
                     let read_after = read_at + len as usize;
                     let reference = tract.span(ref_at, crossed)?;
                     let old = seq.get(read_after..read_after + crossed as usize)?;
@@ -353,20 +360,21 @@ mod tests {
     }
 
     /// An insertion written anywhere in the flank moves onto the edge when the read is the
-    /// reference plus that insertion on the edge — but only from within the reach: anchored
-    /// fifteen bases before the edge it moves, sixteen or more it stays.
+    /// reference plus that insertion on the edge — but only from within the reach: anchored on
+    /// the flank's first base, fifteen before the edge, it moves; on the base before that it
+    /// stays.
     #[test]
     fn an_insertion_moves_from_within_the_reach_and_not_beyond() {
         let seq = [bases(CASE1, 0, 40), b"TT".to_vec(), bases(CASE1, 40, 80)].concat();
         let tract = ground(CASE1, 40, 57, 2);
-        // Anchored on 0-based 24: fifteen bases cross to the flank's last base, 39.
-        let mut cigar = vec![M(25), I(2), M(55)];
+        // Anchored on 0-based 25: fourteen bases cross to the flank's last base, 39.
+        let mut cigar = vec![M(26), I(2), M(54)];
         assert!(changed(&mut cigar, &seq, 0, &tract));
         assert_eq!(cigar, vec![M(40), I(2), M(40)]);
-        // Anchored on 0-based 23: sixteen.
-        let mut cigar = vec![M(24), I(2), M(56)];
+        // Anchored on 0-based 24, outside the flank: fifteen.
+        let mut cigar = vec![M(25), I(2), M(55)];
         assert!(!changed(&mut cigar, &seq, 0, &tract));
-        assert_eq!(cigar, vec![M(24), I(2), M(56)]);
+        assert_eq!(cigar, vec![M(25), I(2), M(55)]);
     }
 
     /// A deletion that slides over matching bases alone stays where left-alignment put it: the
@@ -481,8 +489,6 @@ mod tests {
     /// its region's last base, and the second tract's STR path sees them outside its tract:
     /// nobody counts them.
     #[test]
-    #[ignore = "review2 finding 1: rule 1 reaches an insertion anchored on a neighbouring \
-                tract's last base; needs an owner decision (fix on branch cq-review2-proposed)"]
     fn two_tracts_fifteen_bases_apart_leave_one_alignment_beside_the_second() {
         // 0-based: pad 0–9, `(AC)6` 10–21, gap 22–36, `(TG)6` 37–48, pad 49–60.
         let reference: &[u8] = b"GATTCGTAGCACACACACACACGTCAGGTACCATTGATGTGTGTGTGTGCATGCAGTCAGT";
