@@ -464,7 +464,7 @@ It reproduces the scratch arm exactly:
 - carries that count per observation through the psp and the cohort merge;
 - scores the read at the stutter of the candidate's repeat count plus that many units.
 
-The patch is `tmp/scratch_joined_run.patch` in the branch's worktree; it is not for merging.
+The patch is kept outside the history, in the main checkout's `tmp/str_edge_pooled/scratch_joined_run.patch`; it is not for merging.
 
 **How it was run.** Psp mode on HG002 (`generate-psps`, `estimate-parameters`, `call-from-psps`),
 since `--defaults` gives every repeat count the same built-in stutter and the change could do
