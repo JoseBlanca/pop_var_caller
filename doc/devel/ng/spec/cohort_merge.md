@@ -629,8 +629,8 @@ is the reason the rest of the section looks as it does.)*
 
 **The genome is divided into short adjacent regions, each assigned to one builder —
 `cohort_locus_builder_regions_len` bases, 500 by default.** Builders work their regions
-concurrently. Because the regions are short, all the builders together cover only a few hundred
-bases of genome at any moment, and that span is what the organiser must hold observations for
+concurrently. Because the regions are short, all the builders together cover only a few thousand
+bases of genome at any moment (16 regions of 500 bases in flight span 8,000), and that span is what the organiser must hold observations for
 (§6.4). **That is what bounds this module's memory** — not the segment, not the locus, but how far
 apart the builders are.
 
