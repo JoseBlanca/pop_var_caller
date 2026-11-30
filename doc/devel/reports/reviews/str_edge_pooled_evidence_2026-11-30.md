@@ -3,8 +3,10 @@
 Research on branch `str-edge-pooled`, from `code-quality` at b27bef70. It answers the five
 questions of `doc/devel/reports/reviews/str_edge_research_handoff_2026-11-30.md`, which follows
 `issue1_str_neighbour_split_2026-11-28.md` and `str_edge_after_issue1_2026-11-30.md` (cited
-below as *the issue 1 report* and *the after-issue-1 report*). No code was merged. The scratch
-build used for §5 is described in §7, and its patch is kept out of git.
+below as *the issue 1 report* and *the after-issue-1 report*). When it was written no code had been
+merged; §5.3's lone-remainder rule was built and merged afterwards (§9.1, merge fe6ad227). The
+scratch builds used for §5 and §9.2 are described in §7 and §9.2, and their patches are kept out
+of git.
 
 ## 1. The answers
 
