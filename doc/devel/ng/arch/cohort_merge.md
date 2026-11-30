@@ -63,8 +63,8 @@ nothing here re-argues one.
    bases each, 500 by default, narrowed by the calling run to spread work over its threads
    (`round_shape_for` in `src/cli/calling_run.rs`). **It cuts by width alone**
    (`building_regions_of` in `observation_cache.rs`), so a boundary can fall inside an STR or
-   bundle segment. Spec §5 and §6.1 say the divider snaps to the segment's end; it does not, and
-   nothing depends on it: the builder whose region holds the segment's first position builds the
+   bundle segment (spec §5 and §6.1, decided 2026-11-30). Nothing depends on a boundary falling
+   at a segment's edge: the builder whose region holds the segment's first position builds the
    locus whole, reading past its region's end (step 6), and the next builder closes the same
    locus from its partial view and skips it, because it starts before that builder's region
    (`build.rs`, the ownership check in the region builder). What a cut inside a segment costs is
@@ -613,7 +613,7 @@ Every row read at the cited line.
 | assembling survivors (psp path) | `set_variable_rows` `sample_reader.rs:789` | the psp reader's `observations_at` follows its one-column-at-a-time shape; bytes are the encoding spec's |
 | the ordered drain | `VcfWriter`'s reorder map `vcf_writer.rs:168-176`, guard `:152-158` | carried whole in the callers' skeleton, keyed by region index; `MissingRegionResults` is `MissingChunks` renamed |
 | members | `SampleLocusObservations` [`locus_generation/mod.rs:40`](../../../../src/locus_generation/mod.rs) | moved into `CohortObservation::per_sample` unchanged; `reference_bases` ([`:46`](../../../../src/locus_generation/mod.rs)) is what the caller's projection will pad with |
-| the ground a region covers | `TypedRegion` [`region_typing/mod.rs:144`](../../../../src/region_typing/mod.rs), `RegionKind` [`:168`](../../../../src/region_typing/mod.rs) | regions are cut inside these; a segment boundary is an unconditional cut and needs no check (spec §5) |
+| the ground a region covers | `TypedRegion` [`region_typing/mod.rs:144`](../../../../src/region_typing/mod.rs), `RegionKind` [`:168`](../../../../src/region_typing/mod.rs) | regions are cut by width, without regard to these; a locus never crosses a segment boundary, so no overlap the organiser resolves spans two segments (spec §5) |
 | coordinates | `Position` [`ng/types.rs:34`](../../../../src/types.rs), `GenomeRegion` [`:79`](../../../../src/types.rs) | used as-is; 1-based inclusive, the `+ 1` lives in `GenomeRegion::len` |
 | k-stream walking during the fold | `MergedRegionReads` ([`sample_reads.md`](sample_reads.md) §4) | the argmin-over-heads, keys-beside-heads layout, item swapped to light-column rows |
 
