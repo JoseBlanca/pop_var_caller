@@ -162,6 +162,34 @@ impl RegionSet {
         reader: R,
         contigs: &[ContigBounds],
     ) -> Result<RegionSet, BedError> {
+        Self::read_bed(reader, contigs, false)
+    }
+
+    /// [`from_bed_reader`](Self::from_bed_reader), **refusing any line that does not cover its
+    /// contig whole**: its start must be 0 and its end at least the contig's length (an end past
+    /// it is cut at it, as every BED line is).
+    ///
+    /// Each line is judged as written, before lines are merged: two lines that together cover a
+    /// contig are still two parts of it, and the refusal names the first.
+    ///
+    /// # Errors
+    ///
+    /// Every error of [`from_bed_reader`](Self::from_bed_reader), and
+    /// [`BedError::PartOfAContig`] for the first line covering part of its contig.
+    pub fn whole_contigs_from_bed_reader<R: BufRead>(
+        reader: R,
+        contigs: &[ContigBounds],
+    ) -> Result<RegionSet, BedError> {
+        Self::read_bed(reader, contigs, true)
+    }
+
+    /// The one BED reader behind both constructors; `whole_contigs_only` refuses a line that
+    /// covers part of its contig.
+    fn read_bed<R: BufRead>(
+        reader: R,
+        contigs: &[ContigBounds],
+        whole_contigs_only: bool,
+    ) -> Result<RegionSet, BedError> {
         let by_name: HashMap<&str, (u32, u32)> = contigs
             .iter()
             .enumerate()
@@ -176,6 +204,15 @@ impl RegionSet {
                 source,
             })?;
             if let Some(region) = parse_bed_line(&line, line_number, &by_name)? {
+                let contig = &contigs[region.chrom_id as usize];
+                if whole_contigs_only && (region.start != 1 || region.end != contig.length) {
+                    return Err(BedError::PartOfAContig {
+                        line_number,
+                        line: line.split_whitespace().collect::<Vec<_>>().join(" "),
+                        name: contig.name.to_owned(),
+                        contig_length: contig.length,
+                    });
+                }
                 regions.push(region);
             }
         }
@@ -198,6 +235,20 @@ impl RegionSet {
             source,
         })?;
         Self::from_bed_reader(BufReader::new(file), contigs)
+    }
+
+    /// Open `path` and read it with
+    /// [`whole_contigs_from_bed_reader`](Self::whole_contigs_from_bed_reader). The opened path
+    /// is attached to any I/O error.
+    pub fn whole_contigs_from_bed_path(
+        path: &Path,
+        contigs: &[ContigBounds],
+    ) -> Result<RegionSet, BedError> {
+        let file = File::open(path).map_err(|source| BedError::Open {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Self::whole_contigs_from_bed_reader(BufReader::new(file), contigs)
     }
 
     /// The spans, in genomic order (`(chrom_id, start)`).
@@ -424,6 +475,20 @@ pub enum BedError {
         start: u64,
         contig_length: u32,
     },
+
+    /// A line covers part of its contig where only whole contigs are accepted
+    /// ([`RegionSet::whole_contigs_from_bed_reader`]).
+    #[error(
+        "BED line {line_number}: `{line}` covers part of contig `{name}`, which is \
+         {contig_length} bases long; only whole contigs are accepted: `{name} 0 {contig_length}`"
+    )]
+    PartOfAContig {
+        line_number: usize,
+        /// The line as written, its columns joined by single spaces.
+        line: String,
+        name: String,
+        contig_length: u32,
+    },
 }
 
 // ---------------------------------------------------------------------
@@ -528,6 +593,50 @@ mod tests {
                 start: 1,
                 end: 10
             }]
+        );
+    }
+
+    // --- whole_contigs_from_bed_reader ---------------------------------
+
+    /// **Whole contigs are read as `whole_contigs` builds them**, in any line order, with an end
+    /// past the contig's cut at it and a repeated line merged.
+    #[test]
+    fn whole_contig_lines_read_as_the_whole_contigs() {
+        let set = RegionSet::whole_contigs_from_bed_reader(
+            "chr2\t0\t500\n# a comment\nchr1\t0\t5000\tname\nchr2\t0\t500\n".as_bytes(),
+            &contigs(),
+        )
+        .expect("whole contigs read");
+        assert_eq!(set, RegionSet::whole_contigs(&contigs()));
+    }
+
+    /// **A line covering part of its contig is refused, naming the line**: a start past 0, an end
+    /// short of the contig's, and two lines that together cover the contig, each judged alone.
+    #[test]
+    fn a_line_covering_part_of_its_contig_is_refused() {
+        for (bed, line_number, line) in [
+            ("chr1\t0\t1000\nchr2\t1\t500\n", 2, "chr2 1 500"),
+            ("chr1\t0\t999\n", 1, "chr1 0 999"),
+            ("chr1\t0\t400\nchr1\t400\t1000\n", 1, "chr1 0 400"),
+        ] {
+            let refused = RegionSet::whole_contigs_from_bed_reader(bed.as_bytes(), &contigs())
+                .expect_err("part of a contig is refused");
+            let BedError::PartOfAContig {
+                line_number: refused_line,
+                line: refused_text,
+                ..
+            } = &refused
+            else {
+                panic!("{bed:?}: expected PartOfAContig, got {refused:?}");
+            };
+            assert_eq!((*refused_line, refused_text.as_str()), (line_number, line));
+        }
+        assert_eq!(
+            RegionSet::whole_contigs_from_bed_reader("chr2\t100\t200\n".as_bytes(), &contigs())
+                .expect_err("refused")
+                .to_string(),
+            "BED line 1: `chr2 100 200` covers part of contig `chr2`, which is 500 bases long; \
+             only whole contigs are accepted: `chr2 0 500`"
         );
     }
 

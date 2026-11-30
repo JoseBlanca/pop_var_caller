@@ -442,11 +442,11 @@ fn an_output_in_a_missing_directory_is_refused_by_the_command() {
     );
 }
 
-/// **A `--regions` reaching outside the ground the psps were written over stops the run before
-/// anything is called — and before the reference is read** (the owner's requirement,
+/// **A `--regions` naming a contig the psps do not cover whole stops the run before anything is
+/// called — and before the reference is read** (the owner's requirement,
 /// `doc/devel/ng/impl_plan/call_from_psps_regions.md` §2).
 ///
-/// The psps are walked over `chr1:1-60`; the run asks for `chr1:41-80` and all of `chr2`. The
+/// The psps are walked over `chr1:1-60`; the run asks for all of `chr1` and all of `chr2`. The
 /// refusal names both pieces outside in 1-based inclusive coordinates, says what the psps hold on
 /// each contig, and writes no VCF. **The reference named does not exist**, so a refusal that came
 /// after the reference was read would be a different one: this is what pins the order.
@@ -454,7 +454,7 @@ fn an_output_in_a_missing_directory_is_refused_by_the_command() {
 fn regions_outside_the_psps_are_refused_before_the_reference_is_read() {
     let (cohort, mut args) = a_cohort_of_psps_walked_over(Some("chr1\t0\t60\n"));
     let asked = cohort.directory.path().join("asked.bed");
-    std::fs::write(&asked, "chr1\t40\t80\nchr2\t0\t200\n").expect("the BED is written");
+    std::fs::write(&asked, "chr1\t0\t100\nchr2\t0\t200\n").expect("the BED is written");
     args.regions = Some(asked.clone());
     args.reference = cohort.directory.path().join("no-such-reference.fa");
     args.output = cohort.directory.path().join("refused.vcf");
@@ -473,11 +473,11 @@ fn regions_outside_the_psps_are_refused_before_the_reference_is_read() {
     assert_eq!(
         rendered,
         format!(
-            "--regions {} asks for regions the psps do not cover, so nothing was called:
-  chr1:61-80   on chr1 the psps cover chr1:1-60
-  chr2:1-200   the psps cover nothing on chr2
+            "--regions {} names contigs the psps do not cover whole, so nothing was called:
+  chr1:61-100   on chr1 the psps cover chr1:1-60
+  chr2:1-200    the psps cover nothing on chr2
 The psps cover chr1:1-60 (60 bases). Positions are 1-based, both ends included.
-Remove these regions from the BED, or write the psps again over regions that include them.",
+Remove these contigs from the BED, or write the psps again over the whole of each.",
             asked.display()
         ),
     );
@@ -486,6 +486,41 @@ Remove these regions from the BED, or write the psps again over regions that inc
         !PathBuf::from(format!("{}.tmp", args.output.display())).exists(),
         "nor begun"
     );
+}
+
+/// **A `--regions` line covering part of a contig stops the run before anything is called, and
+/// before the reference is read** — even inside what the psps cover: `call-from-psps --regions`
+/// takes whole contigs only (owner's decision, 2026-11-30). The message names the line and the
+/// line to write instead, and no VCF is written. The reference named does not exist, which pins
+/// the order as above.
+#[test]
+fn a_line_covering_part_of_a_contig_is_refused_before_the_reference_is_read() {
+    let (cohort, mut args) = a_cohort_of_psps();
+    let asked = cohort.directory.path().join("asked.bed");
+    std::fs::write(&asked, "chr1\t0\t100\nchr2\t0\t150\n").expect("the BED is written");
+    args.regions = Some(asked.clone());
+    args.reference = cohort.directory.path().join("no-such-reference.fa");
+    args.output = cohort.directory.path().join("refused.vcf");
+
+    let refused = run_call_from_psps(&args).expect_err("line 2 is part of chr2");
+
+    assert!(
+        matches!(
+            refused,
+            CallFromPspsCliError::Ground(GroundError::PartOfAContig { line_number: 2, .. })
+        ),
+        "got {refused:?}"
+    );
+    assert_eq!(
+        crate::error_render::format_error_chain(&refused),
+        format!(
+            "--regions {}, line 2: `chr2 0 150` is part of chr2, but call-from-psps --regions \
+             takes whole contigs only, so nothing was called.
+chr2 is 200 bases long: to call all of it, write the line as `chr2 0 200`.",
+            asked.display()
+        ),
+    );
+    assert!(!args.output.exists(), "no VCF is written");
 }
 
 /// **A `--regions` naming a contig the reference lacks is the BED reader's refusal**, the one
@@ -508,19 +543,16 @@ fn regions_naming_a_contig_the_reference_lacks_are_refused() {
     assert!(!args.output.exists(), "no VCF is written");
 }
 
-/// **A `--regions` naming the whole of the psps' ground calls exactly what a run without it
-/// calls** — here written as overlapping, touching and overhanging lines, which the BED reader
-/// merges and clips to that ground.
+/// **A `--regions` naming every contig the psps cover calls exactly what a run without it
+/// calls** — here written out of order, with a contig named twice and an end past its contig's,
+/// which the BED reader merges and cuts at the contig's end.
 #[test]
 fn regions_equal_to_the_psps_ground_call_what_no_regions_calls() {
     let (cohort, plain) = a_cohort_of_psps();
     run_call_from_psps(&plain).expect("a cohort of stored samples calls");
     let asked = cohort.directory.path().join("whole.bed");
-    std::fs::write(
-        &asked,
-        "chr2\t0\t999999\nchr1\t50\t100\nchr1\t0\t30\nchr1\t20\t50\n",
-    )
-    .expect("the BED is written");
+    std::fs::write(&asked, "chr2\t0\t999999\nchr1\t0\t100\nchr1\t0\t100\n")
+        .expect("the BED is written");
     let with_regions = CallFromPspsArgs {
         regions: Some(asked),
         output: cohort.directory.path().join("with_regions.vcf"),
@@ -540,18 +572,18 @@ fn regions_equal_to_the_psps_ground_call_what_no_regions_calls() {
     assert_eq!(comparable(&with_regions.output), comparable(&plain.output));
 }
 
-/// **A `--regions` covering part of what the psps cover calls that part.** Whether the calls are
-/// the right ones is `mode_equivalence`'s question, on a cohort that varies; the report's line is
-/// `run::report`'s.
+/// **A `--regions` naming one contig of what the psps cover calls that contig.** Whether the
+/// calls are the right ones is `mode_equivalence`'s question, on a cohort that varies; the
+/// report's line is `run::report`'s.
 #[test]
-fn regions_inside_part_of_what_the_psps_cover_are_called() {
+fn one_contig_of_what_the_psps_cover_is_called() {
     let (cohort, mut args) = a_cohort_of_psps();
     let asked = cohort.directory.path().join("chr2.bed");
     std::fs::write(&asked, "chr2\t0\t200\n").expect("the BED is written");
     args.regions = Some(asked);
     args.output = cohort.directory.path().join("chr2.vcf");
 
-    run_call_from_psps(&args).expect("part of what the psps cover calls");
+    run_call_from_psps(&args).expect("one contig of what the psps cover calls");
 
     assert!(args.output.is_file(), "the VCF is written");
 }

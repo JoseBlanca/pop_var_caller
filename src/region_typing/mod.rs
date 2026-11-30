@@ -110,6 +110,20 @@ impl GenomeRegions {
         })
     }
 
+    /// [`from_bed_path`](Self::from_bed_path) for a BED that may only name whole contigs: a line
+    /// covering part of its contig is [`BedError::PartOfAContig`]
+    /// ([`RegionSet::whole_contigs_from_bed_reader`]).
+    pub fn whole_contigs_from_bed_path(
+        bed: &Path,
+        contigs: &[ContigBounds],
+    ) -> Result<Self, BedError> {
+        Ok(Self {
+            spans: RegionSet::whole_contigs_from_bed_path(bed, contigs)?
+                .regions()
+                .to_vec(),
+        })
+    }
+
     /// Rebuild the set from spans this pipeline recorded — a psp header's account of
     /// the regions its sample was analysed over.
     ///

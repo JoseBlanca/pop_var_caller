@@ -2,6 +2,12 @@
 
 **Status:** built 2026-11-27, steps 1–7 (report: `doc/devel/reports/implementations/call_from_psps_regions_2026-11-27.md`). Branch `psp-call-regions`, cut from `main` at 95569d47.
 
+**Narrowed 2026-11-30 (owner's decision): `--regions` takes whole contigs only.** Each BED line
+must cover its contig from 0 to its length; a line covering part of one is refused
+(`GroundError::PartOfAContig`). So §5's cuts inside a contig can no longer be asked for: what
+this plan says about them describes the merged design, kept for the record. The subset check of
+§2 and the seek and floor of §4 are unchanged.
+
 ## 1. What this is for
 
 The owner's cluster workflow:

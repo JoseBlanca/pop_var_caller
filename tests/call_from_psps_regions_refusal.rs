@@ -1,6 +1,7 @@
-//! **`pvc call-from-psps --regions` reaching outside the psps' ground, as a person meets it**: the
-//! `pvc` binary itself, run on files it wrote, so that the exit status and the text on the terminal
-//! are what is checked — not a library function's `Err`.
+//! **`pvc call-from-psps --regions` refused, as a person meets it** — a contig the psps do not
+//! cover whole, and a line covering part of a contig: the `pvc` binary itself, run on files it
+//! wrote, so that the exit status and the text on the terminal are what is checked — not a library
+//! function's `Err`.
 //!
 //! The library's own tests (`src/cli/call_from_psps/tests.rs`) pin the message word for word and
 //! that the refusal comes before the reference is read. This one adds what only the process can
@@ -58,17 +59,19 @@ fn an_empty_alignment_file(directory: &Path) -> PathBuf {
     path
 }
 
-/// **The run stops with a failing exit status, prints which pieces are outside, and writes no
-/// VCF**, when `--regions` asks for ground the psps were not written over. The psps are walked
-/// over `chr1:1-100`; the run asks for `chr1:51-150`.
+/// **The run stops with a failing exit status, prints why, and writes no VCF**, when `--regions`
+/// names a contig the psps were not written over whole, and when a line covers part of a contig.
+/// The psps are walked over `chr1:1-100`; one run asks for all of `chr1`, the other for
+/// `chr1:51-100`, which the psps cover but which is part of `chr1`.
 #[test]
-fn pvc_refuses_regions_outside_the_psps_with_a_failing_exit_status() {
+fn pvc_refuses_regions_outside_the_psps_or_part_of_a_contig_with_a_failing_exit_status() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let here = directory.path();
     let reference = a_reference(here);
     let alignments = an_empty_alignment_file(here);
     std::fs::write(here.join("walked.bed"), "chr1\t0\t100\n").expect("the walked BED");
-    std::fs::write(here.join("asked.bed"), "chr1\t50\t150\n").expect("the asked BED");
+    std::fs::write(here.join("outside.bed"), "chr1\t0\t300\n").expect("the outside BED");
+    std::fs::write(here.join("part.bed"), "chr1\t50\t100\n").expect("the part BED");
     let reference = reference.to_str().expect("a UTF-8 path");
     let alignments = alignments.to_str().expect("a UTF-8 path");
 
@@ -99,36 +102,55 @@ fn pvc_refuses_regions_outside_the_psps_with_a_failing_exit_status() {
         String::from_utf8_lossy(&walk.stderr)
     );
 
-    let call = pvc(
-        here,
-        &[
-            "call-from-psps",
-            "--reference",
-            reference,
-            "--psp",
-            "psps",
-            "--defaults",
-            "--regions",
-            "asked.bed",
-            "--output",
-            "calls.vcf",
-        ],
-    );
-
-    let printed = String::from_utf8_lossy(&call.stderr);
-    assert_eq!(call.status.code(), Some(1), "{printed}");
-    for line in [
-        "--regions asked.bed asks for regions the psps do not cover, so nothing was called:",
-        "  chr1:101-150   on chr1 the psps cover chr1:1-100",
-        "The psps cover chr1:1-100 (100 bases). Positions are 1-based, both ends \
-         included.",
-        "Remove these regions from the BED, or write the psps again over regions that include them.",
+    for (asked, printed_lines) in [
+        (
+            "outside.bed",
+            vec![
+                "--regions outside.bed names contigs the psps do not cover whole, so nothing was \
+                 called:",
+                "  chr1:101-300   on chr1 the psps cover chr1:1-100",
+                "The psps cover chr1:1-100 (100 bases). Positions are 1-based, both ends \
+                 included.",
+                "Remove these contigs from the BED, or write the psps again over the whole of each.",
+            ],
+        ),
+        (
+            "part.bed",
+            vec![
+                "--regions part.bed, line 1: `chr1 50 100` is part of chr1, but call-from-psps \
+                 --regions takes whole contigs only, so nothing was called.",
+                "chr1 is 300 bases long: to call all of it, write the line as `chr1 0 300`.",
+            ],
+        ),
     ] {
-        assert!(
-            printed.contains(line),
-            "the refusal prints {line:?}, and printed:\n{printed}"
+        let call = pvc(
+            here,
+            &[
+                "call-from-psps",
+                "--reference",
+                reference,
+                "--psp",
+                "psps",
+                "--defaults",
+                "--regions",
+                asked,
+                "--output",
+                "calls.vcf",
+            ],
         );
+
+        let printed = String::from_utf8_lossy(&call.stderr);
+        assert_eq!(call.status.code(), Some(1), "{asked}: {printed}");
+        for line in printed_lines {
+            assert!(
+                printed.contains(line),
+                "{asked}: the refusal prints {line:?}, and printed:\n{printed}"
+            );
+        }
+        assert!(
+            !here.join("calls.vcf").exists(),
+            "{asked}: no VCF is written"
+        );
+        assert!(!here.join("calls.vcf.tmp").exists(), "{asked}: nor begun");
     }
-    assert!(!here.join("calls.vcf").exists(), "no VCF is written");
-    assert!(!here.join("calls.vcf.tmp").exists(), "nor begun");
 }
