@@ -762,6 +762,10 @@ impl PspVariantCaller {
                     })
             })
             .flatten();
+        // **And measures window coverage over its own regions only**, so that the records the
+        // walk draws past them — the next psp region's, the next contig's — change neither a
+        // window nor the coverage model the hidden-duplication filter fits.
+        let measured_over = first_wanted.map(|_| segmentation.inputs().analysed_regions.clone());
         // **Started before the sources borrow the readers**, because it copies what it needs
         // out of their block indexes. It lives in the cache's cover hook and stops when the
         // cache is dropped, at the end of the calling pass.
@@ -866,7 +870,12 @@ impl PspVariantCaller {
                 > 1
             {
                 call_cohort_from_sources_in_rounds(
-                    cache_over(sources, Box::new(reference_for_the_merge), prefetch),
+                    cache_over(
+                        sources,
+                        Box::new(reference_for_the_merge),
+                        prefetch,
+                        measured_over.as_ref(),
+                    ),
                     inputs,
                     genotyper,
                     &pass_through,
@@ -874,7 +883,12 @@ impl PspVariantCaller {
                 )?
             } else {
                 call_cohort_from_sources_handing_each_record_over(
-                    cache_over(sources, Box::new(reference_for_the_merge), prefetch),
+                    cache_over(
+                        sources,
+                        Box::new(reference_for_the_merge),
+                        prefetch,
+                        measured_over.as_ref(),
+                    ),
                     inputs,
                     genotyper,
                     &pass_through,
@@ -1598,12 +1612,18 @@ where
 
 /// The merge's cache over `sources`, telling `prefetch` where every cover begins when there is
 /// one. **The prefetch moves into the hook**, so it stops when the calling pass drops the cache.
+/// With `measured_over`, the cache measures window coverage only over records overlapping it.
 fn cache_over<'a>(
     sources: Vec<PspSummarySource<'a>>,
     reference: Box<dyn MergeReference + Send + Sync>,
     prefetch: Option<PspPrefetch>,
+    measured_over: Option<&GenomeRegions>,
 ) -> ObservationCache<PspSummarySource<'a>> {
     let cache = ObservationCache::over(sources, reference);
+    let cache = match measured_over {
+        Some(ground) => cache.measuring_coverage_only_over(ground),
+        None => cache,
+    };
     match prefetch {
         Some(prefetch) => cache.telling_each_cover_to(Box::new(move |at| prefetch.merge_is_at(at))),
         None => cache,
