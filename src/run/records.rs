@@ -47,6 +47,7 @@ use crate::calling::likelihood::generic::{
 use crate::calling::quality::artifact_correction::correct_site_quality;
 use crate::calling::{CandidateAlleles, LocusInference, ReferenceBesideLocus, SampleGenotypeCall};
 use crate::cohort_observation::{CohortObservation, LocusBorder, PartialObservation};
+use crate::float;
 use crate::locus_generation::{LocusKind, LocusLen, WitnessedLocusPositions};
 use crate::read_phase::record_reads::RecordReadAlleles;
 use crate::ref_seq::{EvictableRefSeq, RefSeq, RefSeqError};
@@ -213,28 +214,37 @@ where
 /// it does. **Zero turns the threshold off** — no quality is below zero.
 pub const DEFAULT_MIN_SITE_QUALITY: f32 = 1.0;
 
-/// **The complete reads a deletion needs, pooled over the cohort, before a spelling with half as
-/// many is taken for a haplotype of its own rather than the deletion cut short**
-/// ([`reread_spellings_cut_short`]).
+/// **The read length the share of a deletion's reads cut short is measured against**
+/// ([`deletion_reads_cut_short_share`]): reads that stop inside the stretch past the locus a
+/// carrier still matches the reference over are that stretch's length in this many.
 ///
-/// Below it the counts cannot tell the two apart. A deletion's carriers cut short are the reads
-/// that stopped inside the run the deletion slides along, and a sample homozygous for the
-/// deletion and read three to six times holds one or two of them often enough: two against two
-/// or four pass the half-as-many test. At GIAB HG002 5× that wrote `1/2` with an allele no
-/// haplotype carries at chr1:231,886,865 (2 reads against 4, GQ 17) and chr2:106,069,167 (2
-/// against 2). Below the floor the spelling is re-read as before the ratio existed, which at one
-/// sample at 3× to 5× gives up the SNP haplotype the ratio was added for (HG002 chr20:34,899,471
-/// at 5×, 4 against 4). Six, not four: four keeps chr1:231,886,865's false allele at 5×. On the
-/// HG002 tandem-repeat regions, against no ratio at all, the floor turns the ratio's change from
-/// 1 site better and 2 worse to none at 5×, from 6 and 3 to 2 and 0 at 10×, from 7 and 9 to 7
-/// and 5 at 30×, and from 8 and 7 to 7 and 6 at 50×.
-///
-/// **What it does not fix**: a deletion beside a long repeat, where the reads that stop inside
-/// the repeat are a third to a half of its carriers, passes the ratio with any number of reads
-/// (HG002 chr1:239,974,936 at 30×, 10 against 14; the stuttering benchmark's chr1:813,131 at
-/// 50 samples × 15×, 14 against 15). The counts cannot tell those apart from chr10's 7 against 9
-/// (`doc/devel/reports/reviews/str_edge_fix2_low_depth_2026-11-30.md`).
-pub const MIN_DELETION_READS_FOR_THE_RATIO: u64 = 6;
+/// A constant because no read length reaches the merge; 150 is the Illumina length of every
+/// benchmark here (GIAB HG002's are 148, tomato's 150 to 151). **Shorter reads make the share
+/// larger than this assumes**, so at 100-base reads the test keeps a spelling on less evidence
+/// than it should; longer reads make it smaller, so the test re-reads more than it needs to.
+/// Measured on HG002 with 100 here against its 148-base reads: no site turned wrong, and half of
+/// the sites fix 2 turns right were re-read again.
+pub const READ_LENGTH_FOR_THE_CUT_SHORT_SHARE: usize = 150;
+
+/// **How far past the stretch a carrier's read can still run and be laid straight**, in bases,
+/// before counting one more for every base the deletion removes: the aligner clips a few
+/// mismatching bases rather than open a gap, and a longer gap costs more, so it takes a longer
+/// run of matches past the stretch to pay for it. Without the per-base part three long
+/// deletions on HG002 (18 to 24 bases) kept their cut-short spellings at 50×.
+pub const CUT_SHORT_REACH_PAST_THE_STRETCH: usize = 5;
+
+/// **How unlikely the spelling's reads must be if they were all the deletion cut short** — the
+/// upper tail of a binomial over the two alleles' complete reads, at the share
+/// [`deletion_reads_cut_short_share`] expects.
+pub const CUT_SHORT_SIGNIFICANCE: f64 = 0.01;
+
+/// **How many times the expected share of cut-short reads the spelling must reach**, besides
+/// being significant. A cohort of thousands makes any excess over the modelled share
+/// significant, and the model is an approximation; twice the share is a margin the
+/// approximation cannot cover. No HG002 or stuttering-benchmark decision depends on it; on 63
+/// tomato accessions one does, SL4.0ch02:39,723,766, where 18 reads against 29 pass the binomial
+/// but about 10 of the 47 are expected cut short (4 genotypes change).
+pub const CUT_SHORT_MIN_SHARE_MULTIPLE: f64 = 2.0;
 
 /// **Re-read the reads the mapper laid straight across the reference where a longer allele began**
 /// — one ordinary locus, before candidate selection sees it (item 2 of the GIAB report on
@@ -263,8 +273,8 @@ pub const MIN_DELETION_READS_FOR_THE_RATIO: u64 = 6;
 /// a substitution spelling whose departure from the reference `A` carries too, and with at least
 /// half as many complete reads as `A`, is `A` without its insertion, a haplotype of its own
 /// ([`is_the_longer_allele_without_its_insertion`]); where `A` is a deletion, which has no
-/// insertion to take out, half as many complete reads alone make the spelling a haplotype, once
-/// `A` has [`MIN_DELETION_READS_FOR_THE_RATIO`] complete reads across the cohort.
+/// insertion to take out, the reads decide: half as many as `A`'s, and more than `A`'s carriers
+/// cut short could account for ([`too_many_to_be_the_deletion_cut_short`]).
 ///
 /// `S`'s entry in the allele table is kept with no complete reads behind it, which candidate
 /// selection's admission rule then declines. A locus where nothing qualifies is left untouched,
@@ -300,9 +310,21 @@ where
             complete_reads[row.allele] += u64::from(row.support.num_reads);
         }
     }
+    let reference_len = observation.alleles[0].len();
+    // A deletion's carriers can be cut short anywhere along the stretch past the locus they
+    // still match the reference over, which can be as long as a read: measuring it needs the
+    // reference that far, and only where some allele is a deletion.
+    let flank = if observation
+        .alleles
+        .iter()
+        .any(|allele| allele.len() < reference_len)
+    {
+        flank + READ_LENGTH_FOR_THE_CUT_SHORT_SHARE
+    } else {
+        flank
+    };
     fetch_flanks(reference, observation.region, flank, scratch)?;
 
-    let reference_len = observation.alleles[0].len();
     // **The longer alleles are tried best-supported first, ties by bases** — never in the merge
     // table's order, which is the order the samples were given. A spelling can match more than
     // one longer allele, on different borders, and the first match wins: on 63 tomato
@@ -348,25 +370,36 @@ where
             // **A haplotype of its own**: spelled as `allele` without its insertion, and with
             // too many reads to be `allele`'s carriers cut short. Either alone is not enough —
             // see [`is_the_longer_allele_without_its_insertion`]. Against a deletion, which has
-            // no insertion to take out, the reads alone decide: its carriers cut short are the
-            // few whose read stopped inside the run the deletion slides along, and a
-            // substitution with half as many complete reads is a haplotype (GIAB HG002
-            // chr10:28,797,709, a `G>A` joining a flank to an `A` run, 7 reads against the
-            // deletion's 9) — once the deletion has [`MIN_DELETION_READS_FOR_THE_RATIO`]
-            // complete reads over the cohort; below that the spelling is re-read.
+            // no insertion to take out, the reads alone decide: its carriers cut short are those
+            // whose read stopped along the stretch past the locus they still match the
+            // reference over, and a substitution with more reads than that stretch explains is a
+            // haplotype (GIAB HG002 chr10:28,797,709, a `G>A` joining a flank to an `A` run, 7
+            // reads against the deletion's 9 beside a 9-base stretch) — while beside a long
+            // repeat a third to a half of the carriers stop inside it (chr1:239,974,936 at 30x,
+            // 10 against 14 beside 10 and 22 bases), and that is the deletion.
             let haplotype_of_its_own = |border| {
-                let may_be_its_own = if allele.len() < bases.len() {
-                    complete_reads[longer] >= MIN_DELETION_READS_FOR_THE_RATIO
-                } else {
-                    is_the_longer_allele_without_its_insertion(
-                        bases,
-                        &observation.alleles[0],
+                let enough_reads =
+                    complete_reads[spelling].saturating_mul(2) >= complete_reads[longer];
+                if allele.len() < bases.len() {
+                    let share = deletion_reads_cut_short_share(
+                        &scratch.before,
+                        &scratch.after,
                         allele,
-                        border,
-                    )
-                };
-                may_be_its_own
-                    && complete_reads[spelling].saturating_mul(2) >= complete_reads[longer]
+                        bases,
+                    );
+                    return enough_reads
+                        && too_many_to_be_the_deletion_cut_short(
+                            complete_reads[spelling],
+                            complete_reads[longer],
+                            share,
+                        );
+                }
+                is_the_longer_allele_without_its_insertion(
+                    bases,
+                    &observation.alleles[0],
+                    allele,
+                    border,
+                ) && enough_reads
             };
             if carrier_sequence_starts_with(allele, &scratch.after, bases)
                 && !haplotype_of_its_own(LocusBorder::Right)
@@ -486,6 +519,103 @@ fn is_the_longer_allele_without_its_insertion(
             .find(departs)
             .is_some_and(|last| longer.starts_with(&spelling[..=last])),
     }
+}
+
+/// **The share of a deletion's complete-or-cut-short reads expected to be cut short** and so to
+/// spell `spelling`: the deletion `deletion` followed by the reference past the locus (right
+/// border), or preceded by the reference before it (left border), on whichever borders that
+/// holds — reads cut short at either spell the same bases, so the two shares add.
+///
+/// A carrier's read laid straight across the reference keeps matching it past the locus while
+/// the reference matches itself shifted by the length the deletion removes: the stretch is a run
+/// or repeat the deletion slides along. A read that stops inside that stretch, or a few bases
+/// past it ([`CUT_SHORT_REACH_PAST_THE_STRETCH`], one more per deleted base), gives the aligner
+/// no reason to open a gap; every read that covers the spelling and runs on further is aligned
+/// with the gap. So the share is that reach over the number of places a read of
+/// [`READ_LENGTH_FOR_THE_CUT_SHORT_SHARE`] can end and still cover the spelling, capped at one.
+#[must_use]
+pub fn deletion_reads_cut_short_share(
+    before: &[u8],
+    after: &[u8],
+    deletion: &[u8],
+    spelling: &[u8],
+) -> f64 {
+    let shift = spelling.len() - deletion.len();
+    let reach = |stretch: usize| (stretch + CUT_SHORT_REACH_PAST_THE_STRETCH + shift) as f64;
+    let ends = (READ_LENGTH_FOR_THE_CUT_SHORT_SHARE + 1)
+        .saturating_sub(spelling.len())
+        .max(1) as f64;
+    let mut share = 0.0;
+    if carrier_sequence_starts_with(deletion, after, spelling) {
+        let stretch = after
+            .iter()
+            .zip(after.iter().skip(shift))
+            .take_while(|(base, shifted)| base == shifted)
+            .count();
+        share += reach(stretch) / ends;
+    }
+    if carrier_sequence_ends_with(before, deletion, spelling) {
+        let stretch = before
+            .iter()
+            .rev()
+            .zip(before.iter().rev().skip(shift))
+            .take_while(|(base, shifted)| base == shifted)
+            .count();
+        share += reach(stretch) / ends;
+    }
+    share.min(1.0)
+}
+
+/// **Whether `spelling_reads` against `deletion_reads` are more than the deletion's carriers cut
+/// short could account for**, when a share `share` of them is expected cut short: the spelling's
+/// reads are at least [`CUT_SHORT_MIN_SHARE_MULTIPLE`] times the expected number, and a binomial
+/// over all the reads gives that many or more a chance below [`CUT_SHORT_SIGNIFICANCE`].
+///
+/// **The test carries the small counts itself.** One sample read three to six times holding two
+/// cut-short reads against two or four complete ones is likely enough at any share (2 of 4 has a
+/// chance above 1 in 100 once the share passes 5%), and is re-read; the floor of six complete
+/// deletion reads this replaced (f1843cba) was a stand-in for that.
+#[must_use]
+pub fn too_many_to_be_the_deletion_cut_short(
+    spelling_reads: u64,
+    deletion_reads: u64,
+    share: f64,
+) -> bool {
+    let reads = spelling_reads + deletion_reads;
+    #[allow(clippy::cast_precision_loss)]
+    let expected = share * reads as f64;
+    #[allow(clippy::cast_precision_loss)]
+    let above_the_margin = spelling_reads as f64 >= CUT_SHORT_MIN_SHARE_MULTIPLE * expected;
+    above_the_margin && binomial_upper_tail(reads, spelling_reads, share) < CUT_SHORT_SIGNIFICANCE
+}
+
+/// P(X ≥ `at_least`) for X binomial over `trials` with success chance `chance`, summed in log
+/// space so thousands of samples' reads do not underflow.
+fn binomial_upper_tail(trials: u64, at_least: u64, chance: f64) -> f64 {
+    if at_least == 0 || chance >= 1.0 {
+        return 1.0;
+    }
+    if chance <= 0.0 {
+        return 0.0;
+    }
+    let (ln_chance, ln_miss) = (float::ln(chance), float::ln_1p(-chance));
+    #[allow(clippy::cast_precision_loss)]
+    let ln_term =
+        |k: u64, ln_choose: f64| ln_choose + k as f64 * ln_chance + (trials - k) as f64 * ln_miss;
+    let mut ln_choose = 0.0_f64;
+    let mut tail = 0.0;
+    for k in 0..=trials {
+        if k > 0 {
+            #[allow(clippy::cast_precision_loss)]
+            {
+                ln_choose += float::ln((trials - k + 1) as f64) - float::ln(k as f64);
+            }
+        }
+        if k >= at_least {
+            tail += float::exp(ln_term(k, ln_choose));
+        }
+    }
+    tail.min(1.0)
 }
 
 /// The reference `flank` bases either side of `region`, into `scratch`, each stopped at the

@@ -1,0 +1,269 @@
+diff --git a/src/run/records.rs b/src/run/records.rs
+index a73dd6a9..1392a16c 100644
+--- a/src/run/records.rs
++++ b/src/run/records.rs
+@@ -300,6 +300,8 @@ where
+             complete_reads[row.allele] += u64::from(row.support.num_reads);
+         }
+     }
++    // RESEARCH: enough flank to measure how far a deletion's carriers run on matching it.
++    let flank = flank.max(fix2_research::settings().read_len + flank);
+     fetch_flanks(reference, observation.region, flank, scratch)?;
+ 
+     let reference_len = observation.alleles[0].len();
+@@ -355,18 +357,28 @@ where
+             // deletion's 9) — once the deletion has [`MIN_DELETION_READS_FOR_THE_RATIO`]
+             // complete reads over the cohort; below that the spelling is re-read.
+             let haplotype_of_its_own = |border| {
+-                let may_be_its_own = if allele.len() < bases.len() {
+-                    complete_reads[longer] >= MIN_DELETION_READS_FOR_THE_RATIO
+-                } else {
+-                    is_the_longer_allele_without_its_insertion(
++                if allele.len() < bases.len() {
++                    let _ = MIN_DELETION_READS_FOR_THE_RATIO;
++                    return fix2_research::decide(
++                        observation.region,
++                        matches!(border, LocusBorder::Right),
++                        carrier_sequence_starts_with(allele, &scratch.after, bases),
++                        carrier_sequence_ends_with(&scratch.before, allele, bases),
+                         bases,
+-                        &observation.alleles[0],
+                         allele,
+-                        border,
+-                    )
+-                };
+-                may_be_its_own
+-                    && complete_reads[spelling].saturating_mul(2) >= complete_reads[longer]
++                        reference_len,
++                        complete_reads[spelling],
++                        complete_reads[longer],
++                        &scratch.before,
++                        &scratch.after,
++                    );
++                }
++                is_the_longer_allele_without_its_insertion(
++                    bases,
++                    &observation.alleles[0],
++                    allele,
++                    border,
++                ) && complete_reads[spelling].saturating_mul(2) >= complete_reads[longer]
+             };
+             if carrier_sequence_starts_with(allele, &scratch.after, bases)
+                 && !haplotype_of_its_own(LocusBorder::Right)
+@@ -861,5 +873,7 @@ fn filter_for(locus: &LocusInference, selection: SelectionVerdict) -> FilterVerd
+     }
+ }
+ 
++pub mod fix2_research;
++
+ #[cfg(test)]
+ mod tests;
+diff --git a/src/run/records/fix2_research.rs b/src/run/records/fix2_research.rs
+new file mode 100644
+index 00000000..e153450d
+--- /dev/null
++++ b/src/run/records/fix2_research.rs
+@@ -0,0 +1,203 @@
++//! RESEARCH ONLY — a run-time switch over fix 2's decision, and a log of every locus where it is
++//! asked. Not for merging. Environment:
++//!
++//! - `PVC_FIX2_MODE`: `main` (default; the ratio above the floor), `off` (never a haplotype of
++//!   its own), `share` (the ratio and the expected-early-stop test), `list` (a haplotype of its
++//!   own exactly at the loci listed in `PVC_FIX2_KEEP`, lines `contig_id<TAB>start<TAB>border`).
++//! - `PVC_FIX2_FLOOR` (default 6 in `main`, 0 in `share`), `PVC_FIX2_READLEN` (150),
++//!   `PVC_FIX2_SLACK` (5), `PVC_FIX2_ALPHA` (0.01).
++//! - `PVC_FIX2_LOG`: a file every asked locus is appended to, one TSV line.
++
++use std::collections::HashSet;
++use std::io::Write as _;
++use std::sync::{Mutex, OnceLock};
++
++use crate::types::GenomeRegion;
++
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub enum Mode {
++    Main,
++    Off,
++    Share,
++    List,
++}
++
++pub struct Settings {
++    pub mode: Mode,
++    pub floor: u64,
++    pub read_len: usize,
++    pub slack: usize,
++    pub slack_per_base: usize,
++    pub alpha: f64,
++    pub effect: f64,
++    keep: HashSet<(u32, u64, u8)>,
++    log: Option<Mutex<std::fs::File>>,
++}
++
++fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
++    std::env::var(name)
++        .ok()
++        .and_then(|v| v.parse().ok())
++        .unwrap_or(default)
++}
++
++pub fn settings() -> &'static Settings {
++    static SETTINGS: OnceLock<Settings> = OnceLock::new();
++    SETTINGS.get_or_init(|| {
++        let mode = match std::env::var("PVC_FIX2_MODE").as_deref() {
++            Ok("off") => Mode::Off,
++            Ok("share") => Mode::Share,
++            Ok("list") => Mode::List,
++            _ => Mode::Main,
++        };
++        let floor_default = if mode == Mode::Share { 0 } else { 6 };
++        let mut keep = HashSet::new();
++        if let Ok(path) = std::env::var("PVC_FIX2_KEEP") {
++            for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
++                let f: Vec<&str> = line.split('\t').collect();
++                if f.len() >= 3 {
++                    keep.insert((
++                        f[0].parse().unwrap(),
++                        f[1].parse().unwrap(),
++                        u8::from(f[2] == "R"),
++                    ));
++                }
++            }
++        }
++        let log = std::env::var("PVC_FIX2_LOG").ok().map(|p| {
++            Mutex::new(
++                std::fs::OpenOptions::new()
++                    .create(true)
++                    .append(true)
++                    .open(p)
++                    .unwrap(),
++            )
++        });
++        Settings {
++            mode,
++            floor: env_or("PVC_FIX2_FLOOR", floor_default),
++            read_len: env_or("PVC_FIX2_READLEN", 150),
++            slack: env_or("PVC_FIX2_SLACK", 5),
++            slack_per_base: env_or("PVC_FIX2_SLACK_PER_BASE", 0),
++            alpha: env_or("PVC_FIX2_ALPHA", 0.01),
++            effect: env_or("PVC_FIX2_EFFECT", 0.0),
++            keep,
++            log,
++        }
++    })
++}
++
++/// How far a deletion carrier's read, laid straight across the reference, keeps matching it past
++/// the locus: the reference beyond the border compared with itself shifted by the length
++/// difference `shift`. `right`: `after` read forwards; else `before` read backwards.
++pub fn run_on(before: &[u8], after: &[u8], shift: usize, right: bool) -> usize {
++    let mut k = 0;
++    if right {
++        while k + shift < after.len() && after[k] == after[k + shift] {
++            k += 1;
++        }
++    } else {
++        let n = before.len();
++        while k + shift < n && before[n - 1 - k] == before[n - 1 - k - shift] {
++            k += 1;
++        }
++    }
++    k
++}
++
++/// P(X >= s) for X ~ Binomial(n, p).
++pub fn upper_tail(n: u64, s: u64, p: f64) -> f64 {
++    if s == 0 {
++        return 1.0;
++    }
++    if p >= 1.0 {
++        return 1.0;
++    }
++    if p <= 0.0 {
++        return 0.0;
++    }
++    let (lp, lq) = (p.ln(), (1.0 - p).ln());
++    let mut ln_choose = 0.0_f64; // ln C(n, 0)
++    let mut total = 0.0;
++    for k in 0..=n {
++        if k > 0 {
++            ln_choose += ((n - k + 1) as f64).ln() - (k as f64).ln();
++        }
++        if k >= s {
++            total += (ln_choose + k as f64 * lp + (n - k) as f64 * lq).exp();
++        }
++    }
++    total.min(1.0)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub fn decide(
++    region: GenomeRegion,
++    right: bool,
++    matches_right: bool,
++    matches_left: bool,
++    spelling: &[u8],
++    deletion: &[u8],
++    reference_len: usize,
++    spelling_reads: u64,
++    deletion_reads: u64,
++    before: &[u8],
++    after: &[u8],
++) -> bool {
++    let s = settings();
++    let shift = spelling.len() - deletion.len();
++    let m = run_on(before, after, shift, right);
++    let m_right = if matches_right { run_on(before, after, shift, true) } else { 0 };
++    let m_left = if matches_left { run_on(before, after, shift, false) } else { 0 };
++    let window = (s.read_len + 1).saturating_sub(spelling.len()).max(1);
++    // Reads cut short at either border spell the same bases, so the shares add.
++    // A longer gap costs the aligner more, so a carrier's read must run further past the
++    // stretch before the gap beats a clip: the reach grows by one base a deleted base.
++    let reach = s.slack + s.slack_per_base * shift;
++    let share = |m: usize| (m + reach) as f64 / window as f64;
++    let p = ((if matches_right { share(m_right) } else { 0.0 })
++        + (if matches_left { share(m_left) } else { 0.0 }))
++    .min(1.0);
++    let n = spelling_reads + deletion_reads;
++    let tail = upper_tail(n, spelling_reads, p);
++    let ratio = spelling_reads.saturating_mul(2) >= deletion_reads;
++    let floor_ok = deletion_reads >= s.floor;
++    let keep = match s.mode {
++        Mode::Off => false,
++        Mode::Main => floor_ok && ratio,
++        Mode::Share => {
++            floor_ok
++                && ratio
++                && tail < s.alpha
++                && spelling_reads as f64 >= s.effect * p * n as f64
++        }
++        Mode::List => s.keep.contains(&(
++            region.contig.get(),
++            region.start.get(),
++            u8::from(right),
++        )),
++    };
++    if let Some(log) = &s.log {
++        let line = format!(
++            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.4}\t{:.3e}\t{}\t{}\t{}\t{}\n",
++            region.contig.get(),
++            region.start.get(),
++            region.end.get(),
++            if right { "R" } else { "L" },
++            String::from_utf8_lossy(spelling),
++            String::from_utf8_lossy(deletion),
++            reference_len,
++            spelling_reads,
++            deletion_reads,
++            m,
++            p,
++            tail,
++            u8::from(floor_ok && ratio),
++            u8::from(keep),
++            if matches_right { m_right.to_string() } else { "-".into() },
++            if matches_left { m_left.to_string() } else { "-".into() },
++        );
++        let _ = log.lock().unwrap().write_all(line.as_bytes());
++    }
++    keep
++}
