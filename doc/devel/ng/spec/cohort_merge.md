@@ -138,7 +138,7 @@ path; §4.4 says so at the point it matters.
   non-reference observation count above zero. Candidates are what the variability filter keeps
   around (§4.3).
 - **building region** — the stretch of genome assigned to one builder,
-  `cohort_locus_builder_regions_len` bases, 20 by default. A builder starts a locus only inside its
+  `cohort_locus_builder_regions_len` bases, 500 by default. A builder starts a locus only inside its
   own building region and may finish one outside it (§6.1). Written just *region* below, where
   nothing else in this document is called one.
 - **segment** — a different thing entirely, and never called a region here: the reference's own
@@ -628,7 +628,7 @@ an earlier draft of this section, which made one region one segment. Recorded be
 is the reason the rest of the section looks as it does.)*
 
 **The genome is divided into short adjacent regions, each assigned to one builder —
-`cohort_locus_builder_regions_len` bases, 20 by default.** Builders work their regions
+`cohort_locus_builder_regions_len` bases, 500 by default.** Builders work their regions
 concurrently. Because the regions are short, all the builders together cover only a few hundred
 bases of genome at any moment, and that span is what the organiser must hold observations for
 (§6.4). **That is what bounds this module's memory** — not the segment, not the locus, but how far
