@@ -2518,7 +2518,7 @@ mod tests {
     }
 
     /// **The same fractions, to the bit, at one thread and at four**, on a panel wide enough to
-    /// take the subspace iteration rather than the full solve.
+    /// take the Krylov method rather than the full solve.
     #[test]
     fn the_fit_is_the_same_at_one_thread_and_at_four() {
         let samples = 90;
@@ -2542,7 +2542,7 @@ mod tests {
         assert_eq!(one, four);
     }
 
-    /// **The subspace iteration's axes span the space the full solve's do**, on a similarity
+    /// **The Krylov method's axes span the space the full solve's do**, on a similarity
     /// matrix built from a structured panel: the leverage, which depends on that space alone,
     /// agrees to 10⁻⁹.
     #[test]
@@ -2590,5 +2590,110 @@ mod tests {
         for (a, b) in by_subspace.iter().zip(&by_full) {
             assert!((a - b).abs() < 1e-9, "leverage {a} against {b}");
         }
+    }
+
+    /// The full solve's `wanted` leading axes, one row per sample, as [`leading_eigenvectors`]
+    /// lays them out.
+    fn axes_by_the_full_solve(matrix: &[f64], n: usize, wanted: usize) -> Vec<Vec<f64>> {
+        let (diagonal, v) = linear_algebra::jacobi_rotations(matrix, n, 1e-18, 1e-15);
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&i, &j| diagonal[j].total_cmp(&diagonal[i]));
+        (0..n)
+            .map(|s| order[..wanted].iter().map(|&a| v[s * n + a]).collect())
+            .collect()
+    }
+
+    /// A drawn similarity matrix of `samples` from five subpopulations, as
+    /// `the_subspace_axes_give_the_leverage_the_full_solve_gives` draws it.
+    fn drawn_gram(samples: usize, markers: usize, seed: u64) -> Vec<f64> {
+        let mut rng = Rng(seed);
+        let markers: Vec<Marker> = (0..markers)
+            .map(|_| {
+                let ancestral = rng.uniform().clamp(0.05, 0.95);
+                let frequencies: Vec<f64> = (0..5)
+                    .map(|_| rng.beta(ancestral * 4.0, (1.0 - ancestral) * 4.0))
+                    .collect();
+                let dosage: Vec<f64> = (0..samples)
+                    .map(|s| f64::from(rng.binomial(2, frequencies[s % 5])))
+                    .collect();
+                Marker {
+                    alternative: Vec::new(),
+                    depth: Vec::new(),
+                    depth_low: Vec::new(),
+                    depth_high: Vec::new(),
+                    pooled: (dosage.iter().sum::<f64>() / (2.0 * samples as f64)).clamp(0.01, 0.99),
+                    dosage,
+                    cleanliness: 1.0,
+                }
+            })
+            .collect();
+        similarity_matrix(&markers, samples)
+    }
+
+    /// **The switch between the two solvers, at 64 and 65 samples.** 64 is the largest cohort
+    /// that keeps the full solve, so its axes are the full solve's to the bit; 65 is the smallest
+    /// that takes the Krylov method, whose basis there (64 vectors) is one short of the whole
+    /// space, and its axes give the full solve's leverage to 10⁻⁹.
+    #[test]
+    fn the_axes_at_64_and_65_samples_are_the_full_solves() {
+        assert_eq!(EIGEN_SHAPE.kept + EIGEN_SHAPE.depth * EIGEN_SHAPE.block, 64);
+        let components = DEFAULT_COMPONENTS;
+        let gram = drawn_gram(64, 2_000, 0x64);
+        let bits = |axes: &[Vec<f64>]| -> Vec<u64> {
+            axes.iter().flatten().map(|x| x.to_bits()).collect()
+        };
+        assert_eq!(
+            bits(&leading_eigenvectors(&gram, 64, components)),
+            bits(&axes_by_the_full_solve(&gram, 64, components))
+        );
+        let gram = drawn_gram(65, 2_000, 0x65);
+        let by_krylov = leading_eigenvectors(&gram, 65, components);
+        let by_full = axes_by_the_full_solve(&gram, 65, components);
+        for (a, b) in coordinate_leverage(&by_krylov, components)
+            .iter()
+            .zip(&coordinate_leverage(&by_full, components))
+        {
+            assert!((a - b).abs() < 1e-9, "leverage {a} against {b}");
+        }
+    }
+
+    /// **A similarity matrix of low rank or zero above 64 samples**, where the Krylov method's
+    /// products collapse: 80 samples that are all alike (every centred dosage zero, so the matrix
+    /// is zero), and 80 samples of two kinds (rank one). Either way the four axes come back
+    /// orthonormal and finite, and the rank-one matrix's first axis is its one direction.
+    #[test]
+    fn the_axes_of_a_cohort_of_low_rank_are_orthonormal() {
+        let samples = 80;
+        let components = DEFAULT_COMPONENTS;
+        let zero = vec![0.0; samples * samples];
+        // Two kinds of sample, +1 and −1 on every marker: `d dᵀ` times the markers.
+        let kind: Vec<f64> = (0..samples)
+            .map(|s| if s % 3 == 0 { 1.0 } else { -1.0 })
+            .collect();
+        let rank_one: Vec<f64> = (0..samples * samples)
+            .map(|k| 500.0 * kind[k / samples] * kind[k % samples])
+            .collect();
+        for (name, matrix) in [("zero", &zero), ("rank one", &rank_one)] {
+            let axes = leading_eigenvectors(matrix, samples, components);
+            assert_eq!(axes.len(), samples);
+            for a in 0..components {
+                for b in 0..components {
+                    let dot: f64 = axes.iter().map(|row| row[a] * row[b]).sum();
+                    let want = f64::from(u8::from(a == b));
+                    assert!((dot - want).abs() < 1e-12, "{name}: axes {a}·{b} = {dot}");
+                }
+            }
+        }
+        let axes = leading_eigenvectors(&rank_one, samples, components);
+        let along: f64 = axes
+            .iter()
+            .zip(&kind)
+            .map(|(row, k)| row[0] * k)
+            .sum::<f64>();
+        let norm = (samples as f64).sqrt();
+        assert!(
+            (along.abs() - norm).abs() < 1e-10 * norm,
+            "first axis along d: {along}"
+        );
     }
 }
