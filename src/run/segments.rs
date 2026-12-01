@@ -181,9 +181,9 @@ impl Segmentation {
     }
 }
 
-/// **The analysed regions adjusted so that each STR region is called whole by exactly one of
-/// them**: the one holding the repeat's middle base grows over the whole STR region, and any
-/// other the STR region overlaps gives up the part it covered. Regions that then touch are
+/// **The analysed regions adjusted so that each STR region is called whole**: a region that
+/// overlaps the repeat itself grows over the whole STR region, and one that overlaps only its
+/// flank window gives up the part it covered. Regions that then touch are
 /// merged; one left empty is dropped.
 ///
 /// A cohort locus is built by the analysed region that holds its first base, and typing emits an
@@ -191,19 +191,23 @@ impl Segmentation {
 /// (`region_typing::widen_str_ground`), a repeat a few bases inside a requested region starts its
 /// locus outside it, and without this no run would call it: on GIAB HG002's tandem-repeat
 /// regions, whose edges sit a few bases from the repeat, that was most of the repeats. The
-/// decision reads only the STR region and the analysed region, so runs over different pieces of
-/// one panel agree on who calls each repeat without knowing of each other. **The middle base**,
-/// not the first: a requested region that starts a few bases into a repeat — GIAB HG002's
-/// benchmark region at chr10:125,517,735 starts three bases into its `CCCCTC` tract — still
-/// holds the repeat's middle and calls it. Growing adds no generic
-/// ground — the STR region is the whole of what is added.
+/// decision reads only the STR region and the analysed region, so runs over pieces of one panel
+/// split away from repeats agree on who calls each repeat without knowing of each other.
+///
+/// **Overlapping the repeat, not holding one of its bases.** GIAB HG002's benchmark regions both
+/// start a few bases into a repeat (chr10:125,517,735, three bases into its `CCCCTC` tract) and
+/// end a few bases into one (chr10:45,557,127, ten bases into a `T27`), so a rule on the
+/// repeat's first base loses the first kind and one on its middle base the second: at 30×, 31
+/// and 60 tracts. Two regions of one run that both overlap a repeat both grow over it and are
+/// merged. **Two runs whose regions split one repeat would both call it**, where the rule on the
+/// first base had each repeat called once; a panel split across a repeat is the case to avoid.
+/// Growing adds no generic ground — the STR region is the whole of what is added.
 fn grown_over_str_ground(
     analysed: Vec<GenomeRegion>,
     segments: &[TypedRegion],
 ) -> Vec<GenomeRegion> {
-    // Each STR region with its repeat's middle base: a segment's tract's, or the middle of a
-    // bundle's members' span.
-    let str_ground: Vec<(GenomeRegion, u64)> = segments
+    // Each STR region with its repeat's own span: a segment's tract, or its bundle members'.
+    let str_ground: Vec<(GenomeRegion, (u64, u64))> = segments
         .iter()
         .filter_map(|segment| {
             let (first, last) = match &segment.kind {
@@ -222,7 +226,7 @@ fn grown_over_str_ground(
                 ),
                 RegionKind::Generic | RegionKind::Satellite => return None,
             };
-            Some((segment.region, first + (last - first) / 2))
+            Some((segment.region, (first, last)))
         })
         .collect();
     if str_ground.is_empty() {
@@ -236,11 +240,11 @@ fn grown_over_str_ground(
         let (contig, first, last) = (region.contig, region.start.get(), region.end.get());
         let from = str_ground.partition_point(|(ground, _)| key(ground) < (contig.get(), first));
         let mut empty = false;
-        for (ground, core) in str_ground[from..]
+        for (ground, (repeat_first, repeat_last)) in str_ground[from..]
             .iter()
             .take_while(|(ground, _)| ground.contig == contig && ground.start.get() <= last)
         {
-            if (first..=last).contains(core) {
+            if *repeat_first <= last && first <= *repeat_last {
                 region.start = region.start.min(ground.start);
                 region.end = region.end.max(ground.end);
             } else if ground.start.get() <= region.start.get() {
@@ -301,11 +305,10 @@ mod tests {
         }
     }
 
-    /// **The region holding a repeat's middle base grows over its whole STR region**, so the
-    /// locus that starts in the flank window before a requested edge is still called; a region
-    /// the STR region overlaps without holding its repeat gives that part up, so no two runs
-    /// over pieces of one panel both call it; regions that then touch become one; and generic
-    /// ground beside a region is never added.
+    /// **A region overlapping a repeat grows over its whole STR region**, so the locus that
+    /// starts in the flank window before a requested edge is still called; a region that
+    /// overlaps only the flank window gives that part up; regions that then touch become one;
+    /// and generic ground beside a region is never added.
     #[test]
     fn the_analysed_ground_grows_over_str_regions_that_cross_its_edges() {
         let segments = vec![
@@ -340,6 +343,15 @@ mod tests {
         assert_eq!(
             grown_over_str_ground(vec![span(0, 60, 95), span(0, 125, 200)], &segments),
             vec![span(0, 60, 85), span(0, 136, 200)]
+        );
+        // A region that starts inside the repeat, or ends inside it, still holds it.
+        assert_eq!(
+            grown_over_str_ground(vec![span(0, 115, 300)], &segments),
+            vec![span(0, 86, 300)]
+        );
+        assert_eq!(
+            grown_over_str_ground(vec![span(0, 20, 105)], &segments),
+            vec![span(0, 20, 135)]
         );
         // And one lying wholly inside the window is dropped.
         assert_eq!(
