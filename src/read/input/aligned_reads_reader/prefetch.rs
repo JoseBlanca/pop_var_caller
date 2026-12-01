@@ -173,6 +173,13 @@ impl ContainerPrefetcher {
 impl Wanted {
     /// The next offset to decode, or `None` once the file is being dropped.
     fn next_wanted(&self) -> Option<u64> {
+        self.next_wanted_pausing(|| {})
+    }
+
+    /// [`next_wanted`](Self::next_wanted), calling `before_wait` at the one moment a stop must
+    /// not be lost: after the flag has been read as unset, before the thread waits. Only the
+    /// tests pass anything but a no-op, to hold the thread there.
+    fn next_wanted_pausing(&self, before_wait: impl Fn()) -> Option<u64> {
         let mut wanted = self
             .offset
             .lock()
@@ -184,11 +191,28 @@ impl Wanted {
             if let Some(offset) = wanted.take() {
                 return Some(offset);
             }
+            before_wait();
             wanted = self
                 .changed
                 .wait(wanted)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
+    }
+
+    /// End the thread: it returns `None` from its next [`next_wanted`](Self::next_wanted).
+    ///
+    /// **The flag is set under the lock the thread checks it under.** Set without the lock, it
+    /// could land after the thread read it as unset but before it began to wait; the
+    /// notification would then reach no one, the thread would wait for ever, and so would the
+    /// drop's `join`. Holding the lock means the thread is either before its check, and sees the
+    /// flag, or already waiting, and is woken.
+    fn stop(&self) {
+        let _held = self
+            .offset
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.stopping.store(true, Ordering::Release);
+        self.changed.notify_all();
     }
 }
 
@@ -197,10 +221,54 @@ impl Wanted {
 /// reference reader.
 impl Drop for ContainerPrefetcher {
     fn drop(&mut self) {
-        self.wanted.stopping.store(true, Ordering::Release);
-        self.wanted.changed.notify_all();
+        self.wanted.stop();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// **A stop that arrives between the thread's check of the flag and its wait still ends the
+    /// thread.** Before the fix such a stop set the flag and notified while the thread, having
+    /// already read the flag as unset, was not yet waiting: the notification was lost, the thread
+    /// waited for ever, and the drop's `join` with it — the hang `generate-psps` showed once in
+    /// seven runs on 63 CRAMs.
+    ///
+    /// The thread is held at exactly that point: it tells the test it is there, then sleeps
+    /// before waiting. The test stops it then. A lost stop shows as a thread still running after
+    /// a generous timeout, so the test fails instead of hanging.
+    #[test]
+    fn a_stop_between_the_check_and_the_wait_still_ends_the_thread() {
+        let wanted = Arc::new(Wanted {
+            offset: Mutex::new(None),
+            changed: Condvar::new(),
+            stopping: AtomicBool::new(false),
+        });
+        let (at_the_wait, is_at_the_wait) = mpsc::channel();
+        let (ended, has_ended) = mpsc::channel();
+        let mine = Arc::clone(&wanted);
+        let worker = std::thread::spawn(move || {
+            let pause = || {
+                let _ = at_the_wait.send(());
+                std::thread::sleep(Duration::from_millis(200));
+            };
+            while mine.next_wanted_pausing(pause).is_some() {}
+            let _ = ended.send(());
+        });
+        is_at_the_wait
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the thread reaches the wait");
+        wanted.stop();
+        assert!(
+            has_ended.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "the stop was lost: the thread is still waiting"
+        );
+        worker.join().expect("the thread ends cleanly");
     }
 }
