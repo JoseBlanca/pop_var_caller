@@ -60,7 +60,8 @@ use crate::parameter_estimation::joint::census::{
     SampleCensusEvidence,
 };
 use crate::parameter_estimation::joint::contamination::{
-    ContaminationConfig, ContaminationEstimate, ContaminationSource, DEFAULT_COMPONENTS,
+    ContaminationBatches, ContaminationConfig, ContaminationEstimate, ContaminationSource,
+    DEFAULT_COMPONENTS,
 };
 use crate::parameter_estimation::joint::fit::{JointFitConfig, JointFitError, fit_jointly};
 use crate::parameter_estimation::joint::loci::{
@@ -475,6 +476,7 @@ pub fn run_estimate_contamination(
             components: args.components,
             ..ContaminationConfig::default()
         },
+        contamination_batches: Some(ContaminationBatches::Everyone),
         ..JointFitConfig::default()
     };
     let at = Instant::now();

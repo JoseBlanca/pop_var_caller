@@ -124,6 +124,7 @@ fn args_over(cohort: &AVaryingCohort, psps: &Path, output: PathBuf) -> EstimateP
         inbreeding: None,
         str_param_estimates_at_once: None,
         skip_contamination: false,
+        sequencing_batches: None,
         start_from: None,
         threads: 0,
     }
@@ -190,18 +191,59 @@ fn the_removed_strata_at_once_option_is_refused_saying_why() {
     );
 }
 
-/// **Contamination is estimated unless the run says not to**, and the choice reaches the fit.
+/// **Contamination is off unless `--sequencing-batches` is given**, and the removed
+/// `--skip-contamination` is refused saying why, before anything is read.
 #[test]
-fn contamination_is_estimated_unless_the_run_says_not_to() {
-    assert!(!args_of(&a_shortest_run()).skip_contamination);
+fn contamination_is_estimated_only_for_declared_sequencing_batches() {
+    let diploid = Ploidy::try_new(2).expect("two is a ploidy");
+    assert_eq!(args_of(&a_shortest_run()).sequencing_batches, None);
+    assert_eq!(
+        ordinary_position_config(diploid, None).contamination_batches,
+        None
+    );
+
+    let mut declaring = a_shortest_run();
+    declaring.extend(["--sequencing-batches", "batches.tsv"]);
+    assert_eq!(
+        args_of(&declaring).sequencing_batches,
+        Some(PathBuf::from("batches.tsv"))
+    );
+    let declared =
+        DeclaredSampleBatches::parse("a\tx\nb\tx\n", &["a", "b", "c"]).expect("a good file");
+    assert_eq!(
+        ordinary_position_config(diploid, Some(&declared)).contamination_batches,
+        Some(declared.for_the_fit()),
+        "the declared batches reach the fit"
+    );
+
     let mut skipping = a_shortest_run();
     skipping.push("--skip-contamination");
-    assert!(args_of(&skipping).skip_contamination);
-    // **And the choice reaches the fit.** The fixture cohorts refuse contamination either way,
-    // so no file-level test here can see a flipped switch; this is where it is caught.
-    let diploid = Ploidy::try_new(2).expect("two is a ploidy");
-    assert!(ordinary_position_config(&args_of(&a_shortest_run()), diploid).estimate_contamination);
-    assert!(!ordinary_position_config(&args_of(&skipping), diploid).estimate_contamination);
+    let said = fit_and_assemble(&args_of(&skipping))
+        .expect_err("the removed option is refused")
+        .to_string();
+    assert!(
+        said.starts_with("--skip-contamination was removed: ")
+            && said.contains("--sequencing-batches"),
+        "{said}"
+    );
+    let help = Cli::try_parse_from(["pvc", SUBCOMMAND, "--help"])
+        .expect_err("--help exits")
+        .to_string();
+    assert!(!help.contains("skip-contamination"), "{help}");
+    assert!(help.contains("--sequencing-batches"), "{help}");
+}
+
+/// **A `--sequencing-batches` file that is not there is refused before any psp is opened** —
+/// `zeta.psp` does not exist either, so any later step would fail with another error.
+#[test]
+fn a_missing_sequencing_batches_file_is_refused_before_the_psps_are_read() {
+    let mut declaring = a_shortest_run();
+    declaring.extend(["--sequencing-batches", "no/such/batches.tsv"]);
+    let error = fit_and_assemble(&args_of(&declaring)).expect_err("refused");
+    assert!(
+        matches!(error, EstimateParametersCliError::SequencingBatches { .. }),
+        "{error:?}"
+    );
 }
 
 /// **The repeat-tract fit this command runs is the penalised fit, at production's settings**, and
@@ -1017,5 +1059,58 @@ fn a_file_its_own_reader_refuses_is_refused_as_such() {
     assert!(
         matches!(**source, ParametersFileError::Meaningless { ref field, .. } if field == "format_version"),
         "the validator's refusal names the field: {source}"
+    );
+}
+
+/// **A `--sequencing-batches` file reaches the parameters file as a declared batching**, one
+/// batch a sample, and a calling run's reader accepts it. The fixture's two samples are too few
+/// for any marker, so no fraction is fitted here; the module's own tests fit them.
+#[test]
+fn declared_sequencing_batches_are_written_to_the_parameters_file() {
+    let (cohort, psps) = a_walked_cohort();
+    let output = cohort.directory.path().join("cohort.parameters.toml");
+    let (plain, _) =
+        fit_and_assemble(&args_over(&cohort, &psps, output.clone())).expect("the cohort fits");
+    assert!(
+        !plain.sequencing_batches.batching_was_declared,
+        "without the file, one batch holding everything, marked as assumed"
+    );
+    assert!(plain.contamination.is_none(), "and no contamination table");
+
+    let samples = plain.fitted_from.samples.clone();
+    assert_eq!(samples.len(), 2);
+    let batches = cohort.directory.path().join("batches.tsv");
+    std::fs::write(
+        &batches,
+        format!(
+            "# one run\n{}\tplate1\n{}\tplate1\n",
+            samples[0], samples[1]
+        ),
+    )
+    .expect("the scratch directory is writable");
+    let mut args = args_over(&cohort, &psps, output);
+    args.sequencing_batches = Some(batches.clone());
+    let (file, _) = fit_and_assemble(&args).expect("the cohort fits");
+    assert!(file.sequencing_batches.batching_was_declared);
+    assert!(
+        file.sequencing_batches
+            .by_sample
+            .iter()
+            .all(|row| row.batch == 0),
+        "both samples in the one declared batch"
+    );
+    file.validate().expect("a calling run's reader accepts it");
+
+    std::fs::write(
+        &batches,
+        format!("{}\tplate1\nnobody\tplate1\n", samples[0]),
+    )
+    .expect("the scratch directory is writable");
+    let said = fit_and_assemble(&args)
+        .expect_err("a sample the run does not have is refused")
+        .to_string();
+    assert!(
+        said.contains("`nobody`") && said.contains("line 2"),
+        "{said}"
     );
 }

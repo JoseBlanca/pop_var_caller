@@ -379,6 +379,41 @@ pub enum ContaminationSource {
 /// return one number a sample and a sample can hold several libraries that differ.
 pub type SampleContaminationEstimates = Vec<(ReadGroupId, ContaminationEstimate)>;
 
+/// **Which samples contamination is fitted for, and who each could have been contaminated by.**
+///
+/// A sequencing batch is the set of samples sequenced together — one experiment, plate or
+/// submission. A contaminating read is far likelier to come from a sample handled beside this one
+/// than from a random member of the species, so a sample's contaminant is drawn at the allele
+/// frequencies of **the other samples of its batch** (`parameter_prepass_joint_fit.md` §3.4.3). A
+/// sample in no batch is not fitted: nobody said it could have been contaminated, and its rows say
+/// so rather than carry a fitted zero.
+///
+/// Keyed by sample **name**, and resolved against the cohort's own order in
+/// [`Self::of_each_sample`], so a list built from another ordering of the same samples cannot put
+/// a sample in its neighbour's batch.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ContaminationBatches {
+    /// Every sample of the cohort in one batch — what `estimate-contamination` asks for.
+    Everyone,
+    /// The batch of each sample named; a sample not named is not fitted.
+    ByName(BTreeMap<String, u32>),
+}
+
+impl ContaminationBatches {
+    /// Each sample's batch, in the order `names` gives the samples; `None` for a sample in no
+    /// batch.
+    #[must_use]
+    pub fn of_each_sample(&self, names: &[String]) -> Vec<Option<u32>> {
+        match self {
+            Self::Everyone => vec![Some(0); names.len()],
+            Self::ByName(batch_of) => names
+                .iter()
+                .map(|name| batch_of.get(name).copied())
+                .collect(),
+        }
+    }
+}
+
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum NotIdentifiedReason {
     /// Fewer than two samples: there is no panel, so there is no frequency to be surprised by.
@@ -388,11 +423,18 @@ pub enum NotIdentifiedReason {
     /// This sample supplies most of its own fitted frequency, so an estimate from it would be a
     /// reading of its own noise (`MAX_LEVERAGE`).
     OwnFrequencyIsItsOwnEcho,
-    /// The run was told not to estimate contamination (`estimate-parameters
-    /// --skip-contamination`). **Not a measurement of zero**: no read group has a fraction, so
-    /// the parameters file writes no contamination table and a calling run treats every read
-    /// group as uncontaminated (`parameters_file.md` §3.4).
+    /// The run did not ask for contamination: it declared no sequencing batches
+    /// (`estimate-parameters --sequencing-batches`). **Not a measurement of zero**: no read group
+    /// has a fraction, so the parameters file writes no contamination table and a calling run
+    /// treats every read group as uncontaminated (`parameters_file.md` §3.4).
     NotAsked,
+    /// The run declared sequencing batches and this sample is in none of them, so its
+    /// contamination was not asked for. Its rows carry no measurement and calling treats it as
+    /// uncontaminated.
+    NotInABatch,
+    /// This sample's batch holds no other sample, so nobody it was sequenced beside can have
+    /// contaminated it.
+    AloneInItsBatch,
 }
 
 impl std::fmt::Display for NotIdentifiedReason {
@@ -403,7 +445,9 @@ impl std::fmt::Display for NotIdentifiedReason {
             Self::OwnFrequencyIsItsOwnEcho => {
                 "this sample supplies most of its own fitted allele frequency"
             }
-            Self::NotAsked => "the run was told not to estimate contamination",
+            Self::NotAsked => "the run declared no sequencing batches",
+            Self::NotInABatch => "the sample is in no declared sequencing batch",
+            Self::AloneInItsBatch => "no other sample was declared in its sequencing batch",
         };
         f.write_str(text)
     }
@@ -428,6 +472,29 @@ pub fn fit_contamination(
     noisy_posterior: &[f32],
     config: &ContaminationConfig,
 ) -> Result<Vec<SampleContaminationEstimates>, CensusError> {
+    let everyone = vec![Some(0); hom_excess.len()];
+    fit_contamination_in_batches(
+        cohort,
+        edges,
+        error_rate,
+        hom_excess,
+        noisy_posterior,
+        &everyone,
+        config,
+    )
+}
+
+#[cfg(test)]
+/// The same, with each sample's sequencing batch given — `None` for a sample in none.
+pub fn fit_contamination_in_batches(
+    cohort: &mut CohortCensusEvidence,
+    edges: &DepthBinEdges,
+    error_rate: &BTreeMap<ReadGroupId, f64>,
+    hom_excess: &[f64],
+    noisy_posterior: &[f32],
+    batch_of_sample: &[Option<u32>],
+    config: &ContaminationConfig,
+) -> Result<Vec<SampleContaminationEstimates>, CensusError> {
     // The cap the counts were thinned to. Every sample agrees on it or the cohort was refused
     // before a section was read.
     let cap = cohort
@@ -443,6 +510,7 @@ pub fn fit_contamination(
             hom_excess,
             noisy_posterior,
             &[],
+            batch_of_sample,
             config,
         )
     })
@@ -480,9 +548,15 @@ pub(super) fn fit_contamination_over(
     hom_excess: &[f64],
     noisy_posterior: &[f32],
     segregating_posterior: &[f32],
+    batch_of_sample: &[Option<u32>],
     config: &ContaminationConfig,
 ) -> Vec<SampleContaminationEstimates> {
     let count = samples.len();
+    assert_eq!(
+        batch_of_sample.len(),
+        count,
+        "one batch entry a sample: the batching was resolved against another cohort"
+    );
     let units = Units::of(samples);
     let refused = |reason| not_identified_anywhere(samples, reason);
     if count < 2 {
@@ -537,6 +611,7 @@ pub(super) fn fit_contamination_over(
     let coordinates = ancestry_coordinates(&markers, count, components);
     let leverage = coordinate_leverage(&coordinates, components);
     let lines = fitted_lines(&markers, &coordinates, components);
+    let batches = BatchDosage::of(&markers, batch_of_sample);
 
     // **One search per unit, and the units are independent** — a library's fraction is read off
     // its own reads against a frequency model every unit shares, so nothing here is sequential.
@@ -544,6 +619,16 @@ pub(super) fn fit_contamination_over(
         .into_par_iter()
         .map(|unit| {
             let sample = units.sample[unit];
+            let Some(batch) = batch_of_sample[sample] else {
+                return ContaminationEstimate::NotIdentified {
+                    reason: NotIdentifiedReason::NotInABatch,
+                };
+            };
+            if batches.size[batch as usize] < 2 {
+                return ContaminationEstimate::NotIdentified {
+                    reason: NotIdentifiedReason::AloneInItsBatch,
+                };
+            }
             // **The refusal is the sample's, and it refuses every library the sample has.** How
             // much of its own fitted frequency a sample supplies depends only on where it sits
             // on the panel's axes, and that is a property of the plant — so a plant whose fitted
@@ -567,6 +652,7 @@ pub(super) fn fit_contamination_over(
                     &markers,
                     &lines,
                     &coordinates[sample],
+                    |m| batches.frequency(m, batch),
                     hom_excess[sample],
                     error_rate.get(&units.group[unit]).copied().unwrap_or(0.0),
                     unit,
@@ -618,6 +704,11 @@ pub(super) fn fit_contamination_over(
 /// sample order as `u64`; each sample's pooled counts come from the same code; and each dosage is
 /// the same formula over the same two counts and the same `pooled`, with no floating-point value
 /// summed across samples or markers. A test keeps the dense layout as its oracle.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the cohort, its read ladder and the fit's two posteriors a position; bundling them \
+              would only move the list"
+)]
 fn markers(
     samples: &[SampleGenericSections<'_>],
     units: &Units,
@@ -667,7 +758,8 @@ fn markers(
     let mut priors: Vec<[f64; 3]> = Vec::new();
     let mut out = Vec::new();
     for index in 0..positions {
-        let Some(cleanliness) = marker_weight(index, noisy_posterior, segregating_posterior, config)
+        let Some(cleanliness) =
+            marker_weight(index, noisy_posterior, segregating_posterior, config)
         else {
             continue;
         };
@@ -1080,6 +1172,67 @@ fn frequency_at(line: &[f64], coordinates: &[f64]) -> f64 {
     (copies / 2.0).clamp(1e-4, 1.0 - 1e-4)
 }
 
+/// **Each batch's alternative copies at every marker**, from which a sample's contaminant
+/// frequency is read.
+///
+/// The contaminant is somebody the sample was sequenced beside, so its genotype is drawn at the
+/// frequency of the sample's batch: the batch's mean dosage over two copies. With every sample in
+/// one batch this is the panel frequency the estimator always used, read from the genotypes
+/// rather than from the pooled reads.
+///
+/// **The sample itself is kept in**, although its own reads cannot have contaminated it. Taking
+/// it out was measured and costs most of the signal at a few reads a position (2026-11-30): a
+/// plant spiked at 5% in a panel of 40 at 2× came back at 0 with the sample taken out and at
+/// 0.077 with it kept in (0.076 from the pooled reads), and a 3% sample in a panel of four
+/// diverged groups at 0.011 against 0.014. The reason is the rare markers, which carry most of
+/// the information: at a pooled frequency of 3% the forty samples hold about 2.4 alternative
+/// copies between them, and a sample whose stray reads give it a dosage near one removes almost
+/// half of them — at exactly the markers where its contaminant showed. Kept in, a small batch
+/// draws its contaminant partly towards the sample itself, which biases the fraction low rather
+/// than inventing one.
+///
+/// One number a marker a batch: 8 bytes × markers × batches, which at 10,000 markers and 100
+/// batches is 8 MB.
+struct BatchDosage {
+    /// `sum[marker * batches + batch]`: the summed dosage of the batch's samples at the marker.
+    sum: Vec<f64>,
+    /// How many samples each batch holds.
+    size: Vec<usize>,
+    batches: usize,
+}
+
+impl BatchDosage {
+    fn of(markers: &[Marker], batch_of_sample: &[Option<u32>]) -> Self {
+        let batches = batch_of_sample
+            .iter()
+            .flatten()
+            .map(|&batch| batch as usize + 1)
+            .max()
+            .unwrap_or(0);
+        let mut size = vec![0_usize; batches];
+        for &batch in batch_of_sample.iter().flatten() {
+            size[batch as usize] += 1;
+        }
+        let mut sum = vec![0.0_f64; markers.len() * batches];
+        for (m, marker) in markers.iter().enumerate() {
+            for (sample, batch) in batch_of_sample.iter().enumerate() {
+                if let Some(batch) = batch {
+                    sum[m * batches + *batch as usize] += marker.dosage[sample];
+                }
+            }
+        }
+        Self { sum, size, batches }
+    }
+
+    /// The contaminant's allele frequency at marker `m` for a sample of `batch`: the batch's
+    /// mean dosage over two copies.
+    fn frequency(&self, m: usize, batch: u32) -> f64 {
+        let batch = batch as usize;
+        let copies = self.sum[m * self.batches + batch];
+        (copies / (2.0 * self.size[batch] as f64)).clamp(1e-3, 1.0 - 1e-3)
+    }
+}
+
 /// One library's contamination fraction.
 ///
 /// **The two-genotype mixture, reading sequence only**: a read comes from the plant's own
@@ -1098,6 +1251,7 @@ fn fit_alpha(
     markers: &[Marker],
     lines: &[Vec<f64>],
     coordinates: &[f64],
+    contaminant_frequency: impl Fn(usize) -> f64,
     hom_excess: f64,
     error: f64,
     unit: usize,
@@ -1124,7 +1278,7 @@ fn fit_alpha(
                         marker.alternative[unit],
                         marker.depth_low[unit]..=marker.depth_high[unit],
                         frequency_at(&lines[m], coordinates),
-                        marker.pooled,
+                        contaminant_frequency(m),
                         hom_excess,
                         error,
                         alpha,
@@ -1383,6 +1537,10 @@ mod tests {
     /// [`markers`].** It fills every sample's pooled counts at every position — two arrays of
     /// samples × positions — and reads the totals and the dosages off them. The two-pass version
     /// must return the same markers to the bit.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the same list as `markers`, its subject"
+    )]
     fn markers_dense(
         samples: &[SampleGenericSections<'_>],
         units: &Units,
@@ -1627,8 +1785,12 @@ mod tests {
                     &[],
                     &config,
                 );
-                let two_pass = markers(args.0, args.1, args.2, args.3, args.4, args.5, args.6, args.7);
-                let dense = markers_dense(args.0, args.1, args.2, args.3, args.4, args.5, args.6, args.7);
+                let two_pass = markers(
+                    args.0, args.1, args.2, args.3, args.4, args.5, args.6, args.7,
+                );
+                let dense = markers_dense(
+                    args.0, args.1, args.2, args.3, args.4, args.5, args.6, args.7,
+                );
                 the_same_markers(&two_pass, &dense, what);
                 two_pass.len()
             })
@@ -1751,6 +1913,7 @@ mod tests {
             0x2A55_0005,
             &|s, index| s % 3 == 0 && index % 4 == 0,
             1,
+            false,
         );
 
         let mut cohort = as_cohort(&panel);
@@ -1806,15 +1969,15 @@ mod tests {
         }
     }
 
-    /// **A fit told not to estimate contamination returns no fraction for any read group**, and
-    /// says why; the same panel fitted with it on returns fractions, so the switch is what made
-    /// the difference.
+    /// **A fit given no sequencing batches returns no fraction for any read group**, and says
+    /// why; the same panel fitted with every sample in one batch returns fractions, so the batches
+    /// are what made the difference.
     #[test]
-    fn a_fit_told_not_to_estimate_contamination_returns_no_fraction_anywhere() {
+    fn a_fit_given_no_batches_returns_no_fraction_anywhere() {
         use super::super::fit::{JointFitConfig, fit_jointly};
 
         let panel = structured_panel(30, 3_000, 3.0, 3, 0.2, Some((0, 0.05)), 0x2A55_0007);
-        let fit_with = |estimate_contamination| {
+        let fit_with = |contamination_batches| {
             fit_jointly(
                 &mut as_cohort(&panel),
                 &JointFitConfig {
@@ -1824,7 +1987,7 @@ mod tests {
                         .into_iter()
                         .take(1)
                         .collect(),
-                    estimate_contamination,
+                    contamination_batches,
                     ..JointFitConfig::default()
                 },
             )
@@ -1837,7 +2000,7 @@ mod tests {
                 .flat_map(|of_sample| of_sample.iter().map(|(_, estimate)| estimate.clone()))
                 .collect()
         };
-        let skipped = estimates(&fit_with(false));
+        let skipped = estimates(&fit_with(None));
         assert_eq!(
             skipped.len(),
             30,
@@ -1850,7 +2013,7 @@ mod tests {
             }
         )));
         assert!(
-            estimates(&fit_with(true))
+            estimates(&fit_with(Some(ContaminationBatches::Everyone)))
                 .iter()
                 .any(|estimate| matches!(estimate, ContaminationEstimate::Estimated { .. })),
             "the same panel, estimated, gives fractions"
@@ -2070,6 +2233,7 @@ mod tests {
             seed,
             &|_, _| false,
             1,
+            false,
         )
     }
 
@@ -2090,6 +2254,7 @@ mod tests {
         seed: u64,
         on_g: &dyn Fn(usize, usize) -> bool,
         variable_every: usize,
+        donor_from_own_group: bool,
     ) -> Vec<SampleCensusEvidence> {
         const ERROR: f64 = 0.002;
         let sections = samples * libraries.len();
@@ -2130,7 +2295,14 @@ mod tests {
                     for _ in 0..reads {
                         let from = match &settings.spiked {
                             Some((which, alpha)) if *which == s && rng.uniform() < *alpha => {
-                                genotypes[(rng.uniform() * samples as f64) as usize % samples]
+                                let donor = (rng.uniform() * samples as f64) as usize % samples;
+                                if donor_from_own_group {
+                                    // The same place within the spiked sample's own group.
+                                    let size = samples / groups;
+                                    genotypes[group_of(s) * size + donor % size]
+                                } else {
+                                    genotypes[donor]
+                                }
                             }
                             _ => genotypes[s],
                         };
@@ -2251,6 +2423,111 @@ mod tests {
         }
     }
 
+    /// **A plant contaminated by a member of its own sequencing batch is found when the batches
+    /// are declared**, and every clean plant comes back clean. Two diverged groups of 20 plants
+    /// at 3 reads a position, each group sequenced as one batch; plant 0 is spiked at 5% with
+    /// reads of plants of its own group. Scored against its batch, the contaminant's frequency is
+    /// its own group's; scored against everyone, it is the two groups' mean.
+    ///
+    /// Measured (2026-11-30): **0.060 against its batch and 0.023 against everyone**. A
+    /// contaminant from the plant's own group carries alleles its own ancestry already expects,
+    /// and only a frequency that knows which group the stray reads came from sees them as
+    /// another plant's.
+    #[test]
+    fn a_plant_contaminated_within_its_declared_batch_is_found() {
+        let samples = 40;
+        let panel = structured_panel_with_a_second_allele(
+            samples,
+            12_000,
+            3.0,
+            2,
+            0.2,
+            &[DrawnLibrary {
+                depth_share: 1.0,
+                spiked: Some((0, 0.05)),
+            }],
+            0xBA7C_0001,
+            &|_, _| false,
+            1,
+            true,
+        );
+        let fitted = |batch_of_sample: &[Option<u32>]| {
+            alphas(
+                &fit_contamination_in_batches(
+                    &mut as_cohort(&panel),
+                    &DepthBinEdges::for_census(),
+                    &error_rates(samples, 1, 0.002),
+                    &vec![0.0; samples],
+                    &[],
+                    batch_of_sample,
+                    &ContaminationConfig::default(),
+                )
+                .expect("a resident census has no file to fail on"),
+            )
+        };
+        let by_group: Vec<Option<u32>> = (0..samples).map(|s| Some((s / 20) as u32)).collect();
+        let batched = fitted(&by_group);
+        let together = fitted(&vec![Some(0); samples]);
+        let worst_clean = batched[1..].iter().copied().fold(0.0_f64, f64::max);
+        eprintln!(
+            "spiked at 0.05 from its own group: {:.4} against its batch, {:.4} against everyone; \
+             worst clean plant {worst_clean:.4}",
+            batched[0], together[0]
+        );
+        assert!(
+            batched[0] > 0.03,
+            "the 5% plant came back at {}",
+            batched[0]
+        );
+        assert!(
+            batched[0] > together[0],
+            "the batch is what finds it: {} against {}",
+            batched[0],
+            together[0]
+        );
+        assert_eq!(worst_clean, 0.0, "a clean plant came back contaminated");
+    }
+
+    /// **A sample in no batch is not fitted, and a batch of one sample has nobody to have
+    /// contaminated it** — both come back unidentified, with their reason, even where the
+    /// sample was in fact contaminated; the other samples are fitted as usual.
+    #[test]
+    fn a_sample_in_no_batch_or_alone_in_one_is_not_fitted() {
+        let samples = 30;
+        let panel = structured_panel(samples, 6_000, 3.0, 1, 0.0, Some((0, 0.05)), 0xBA7C_0002);
+        let mut batch_of_sample: Vec<Option<u32>> = vec![Some(0); samples];
+        batch_of_sample[0] = None;
+        batch_of_sample[1] = Some(1);
+        let estimates = fit_contamination_in_batches(
+            &mut as_cohort(&panel),
+            &DepthBinEdges::for_census(),
+            &error_rates(samples, 1, 0.002),
+            &vec![0.0; samples],
+            &[],
+            &batch_of_sample,
+            &ContaminationConfig::default(),
+        )
+        .expect("a resident census has no file to fail on");
+        assert_eq!(
+            estimates[0][0].1,
+            ContaminationEstimate::NotIdentified {
+                reason: NotIdentifiedReason::NotInABatch
+            }
+        );
+        assert_eq!(
+            estimates[1][0].1,
+            ContaminationEstimate::NotIdentified {
+                reason: NotIdentifiedReason::AloneInItsBatch
+            }
+        );
+        assert!(
+            estimates[2..]
+                .iter()
+                .all(|of_sample| matches!(of_sample[0].1, ContaminationEstimate::Estimated { .. })),
+            "the batched samples are fitted"
+        );
+    }
+
     /// **The test that says the whole thing works, and the one a pooled frequency fails.**
     /// A panel of four diverged subpopulations with one sample contaminated at 3%: that sample
     /// has to be found, and it has to stand clear of the cleanest-looking of the others.
@@ -2342,6 +2619,7 @@ mod tests {
             seed,
             &|_, _| false,
             variable_every,
+            false,
         );
         let fit = fit_jointly(
             &mut as_cohort(&panel),
@@ -2351,6 +2629,7 @@ mod tests {
                     .into_iter()
                     .take(1)
                     .collect(),
+                contamination_batches: Some(ContaminationBatches::Everyone),
                 ..JointFitConfig::default()
             },
         )
@@ -2424,7 +2703,10 @@ mod tests {
                 "the 5% plant came back at {} at {depth}x",
                 alpha[0]
             );
-            assert_eq!(worst_clean, 0.0, "a clean plant came back at {worst_clean} at {depth}x");
+            assert_eq!(
+                worst_clean, 0.0,
+                "a clean plant came back at {worst_clean} at {depth}x"
+            );
         }
     }
 

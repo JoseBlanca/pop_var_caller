@@ -3503,7 +3503,7 @@ mod tests {
     fn the_block_errors_against_the_full_matrix() {
         let config = JointFitConfig {
             quadrature_nodes: 12,
-            estimate_contamination: false,
+            contamination_batches: None,
             ..JointFitConfig::default()
         };
         for samples in [4, 20] {
@@ -3562,7 +3562,7 @@ mod tests {
     fn the_smallest_cohorts_keep_their_error_rates() {
         let config = JointFitConfig {
             quadrature_nodes: 12,
-            estimate_contamination: false,
+            contamination_batches: None,
             ..JointFitConfig::default()
         };
         for samples in [1, 2] {
@@ -3635,7 +3635,7 @@ mod tests {
     fn a_fit_carries_the_errors_at_the_parameters_it_returns() {
         let config = JointFitConfig {
             quadrature_nodes: 12,
-            estimate_contamination: false,
+            contamination_batches: None,
             ..JointFitConfig::default()
         };
         for samples in [1, 4] {
@@ -3721,7 +3721,7 @@ mod tests {
     #[test]
     fn a_settled_fit_lands_within_a_tenth_of_an_error_of_a_long_one() {
         let settled_config = JointFitConfig {
-            estimate_contamination: false,
+            contamination_batches: None,
             ..JointFitConfig::default()
         };
         let long_config = JointFitConfig {
@@ -3887,7 +3887,7 @@ mod tests {
         };
         let config = JointFitConfig {
             duplicated_positions: false,
-            estimate_contamination: false,
+            contamination_batches: None,
             ..JointFitConfig::default()
         };
         let cohort = a_cohort_of(4, 6_000, 3.0, 0x5E77_1ED0_B200_0000 + 201);
@@ -3969,7 +3969,7 @@ mod tests {
     fn a_start_both_settled_and_agreeing_converges() {
         use crate::parameter_estimation::joint::fit::settled::{EarlierAnswer, StartEnding};
         let base = JointFitConfig {
-            estimate_contamination: false,
+            contamination_batches: None,
             duplicated_positions: false,
             ..JointFitConfig::default()
         };
@@ -4054,7 +4054,7 @@ mod tests {
         );
         let config = JointFitConfig {
             quadrature_nodes: 8,
-            estimate_contamination: false,
+            contamination_batches: None,
             pass_trace: true,
             // **The 2026-10-16 threshold, pinned**: these fixtures were drawn so that a start
             // reaches the mechanism under test before it stops, at 0.001; the default (0.01) stops
@@ -4147,7 +4147,7 @@ mod tests {
     /// judging pass at pass 46 finds it converged.
     fn a_start_accepting_its_newton_steps() -> super::super::StartOutcome {
         let config = JointFitConfig {
-            estimate_contamination: false,
+            contamination_batches: None,
             duplicated_positions: false,
             pass_trace: true,
             ..JointFitConfig::default()
@@ -4211,7 +4211,7 @@ mod tests {
             .map(|pair| pair[1].last_pass)
             .expect("the fixture keeps two steps in a row after pass 20");
         let config = JointFitConfig {
-            estimate_contamination: false,
+            contamination_batches: None,
             duplicated_positions: false,
             pass_trace: true,
             max_passes: limit,
@@ -4277,7 +4277,7 @@ mod tests {
     fn a_start_at_the_pass_limit_is_no_yardstick() {
         use crate::parameter_estimation::joint::fit::settled::{EarlierAnswer, StartEnding};
         let config = JointFitConfig {
-            estimate_contamination: false,
+            contamination_batches: None,
             duplicated_positions: false,
             max_passes: ALL_AT_THE_LIMIT_YET_JUDGING,
             ..JointFitConfig::default()
@@ -4345,7 +4345,7 @@ mod tests {
     fn later_starts_that_agree_leave_the_first_converged_answer() {
         use crate::parameter_estimation::joint::fit::settled::StartEnding;
         let config = JointFitConfig {
-            estimate_contamination: false,
+            contamination_batches: None,
             duplicated_positions: false,
             // **The 2026-10-16 threshold, pinned**: these fixtures were drawn so that a start
             // reaches the mechanism under test before it stops, at 0.001; the default (0.01) stops
@@ -4396,7 +4396,7 @@ mod tests {
     fn each_start_is_recorded_as_it_ended() {
         use crate::parameter_estimation::joint::fit::settled::{SETTLED_FRACTION, StartEnding};
         let config = JointFitConfig {
-            estimate_contamination: false,
+            contamination_batches: None,
             duplicated_positions: false,
             // **The 2026-10-16 threshold, pinned**: these fixtures were drawn so that a start
             // reaches the mechanism under test before it stops, at 0.001; the default (0.01) stops
@@ -4474,7 +4474,7 @@ mod tests {
             DECREMENT_THRESHOLD, has_converged,
         };
         let config = JointFitConfig {
-            estimate_contamination: false,
+            contamination_batches: None,
             duplicated_positions: false,
             pass_trace: true,
             ..JointFitConfig::default()
@@ -4577,7 +4577,7 @@ mod tests {
         use crate::parameter_estimation::joint::fit::settled::StartEnding;
         use crate::parameter_estimation::joint::fit::standard_errors::newton_step;
         let config = JointFitConfig {
-            estimate_contamination: false,
+            contamination_batches: None,
             duplicated_positions: false,
             settled_fraction: 0.15,
             max_passes: SHORT_OF_CONVERGING,
@@ -4706,7 +4706,7 @@ mod tests {
     fn a_fit_whose_maximum_lies_on_a_bound_converges() {
         let config = JointFitConfig {
             duplicated_positions: false,
-            estimate_contamination: false,
+            contamination_batches: None,
             ..JointFitConfig::default()
         };
         let density = FrequencyDensity {
@@ -4820,7 +4820,7 @@ mod tests {
         use crate::parameter_estimation::joint::fit_trace::captured;
         let config = JointFitConfig {
             quadrature_nodes: 12,
-            estimate_contamination: false,
+            contamination_batches: None,
             ..JointFitConfig::default()
         };
         let cohort = draw_cohort_with_duplications(
@@ -4913,7 +4913,7 @@ mod tests {
         let config = JointFitConfig {
             quadrature_nodes: 12,
             duplicated_positions: false,
-            estimate_contamination: false,
+            contamination_batches: None,
             ..JointFitConfig::default()
         };
         let cohort = draw_cohort_with_duplications(
@@ -4958,7 +4958,7 @@ mod tests {
         let config = JointFitConfig {
             quadrature_nodes: 12,
             max_passes: 2,
-            estimate_contamination: false,
+            contamination_batches: None,
             ..JointFitConfig::default()
         };
         let cohort = draw_cohort_with_duplications(
@@ -5184,7 +5184,7 @@ mod tests {
     ) -> (std::collections::BTreeMap<&'static str, Coverage>, usize) {
         let config = JointFitConfig {
             duplicated_positions: false,
-            estimate_contamination: false,
+            contamination_batches: None,
             ..JointFitConfig::default()
         };
         let truth = TRUTH.as_parameters(samples);

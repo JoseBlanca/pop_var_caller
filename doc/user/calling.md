@@ -70,8 +70,10 @@ reads only a small summary stored at the end of each psp, not the whole file.
 
 Options worth knowing:
 
-- `--skip-contamination` if the samples are known to be clean. It saves time, and the file then
-  holds no contamination table.
+- `--sequencing-batches` to estimate contamination, which is off by default. It takes a file with
+  two tab-separated columns, a sample name and the batch it was sequenced in, one sample per line;
+  each listed sample is checked against the other samples of its batch (see
+  [Options](options.md#material)).
 - `--start-from` an earlier parameters file, when samples have been added (see
   [Adding samples](#adding-samples-to-a-cohort)).
 

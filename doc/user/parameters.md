@@ -13,7 +13,7 @@ lists both.
 | Quantity | For each | What it changes |
 |---|---|---|
 | Base-quality calibration: a correction to the error rates the sequencer reports | read group | how much a base that disagrees with the genotype counts against it |
-| Contamination: the share of reads that came from another individual | read group (one the fit cannot measure is treated as uncontaminated) | a few reads of another allele are less likely to be called a heterozygote |
+| Contamination: the share of reads that came from another individual, estimated only for the samples listed with `--sequencing-batches` | read group (one not estimated is treated as uncontaminated) | a few reads of another allele are less likely to be called a heterozygote |
 | Inbreeding coefficient F | sample | how likely a homozygote is compared with a heterozygote |
 | Population diversity | run | how likely a site is to be variable before the reads are seen |
 | Stutter rates | class of repeat (unit length × number of copies) | how many reads a unit short or long a genotype is expected to produce |
@@ -56,8 +56,10 @@ substitution rate inside repeats, and the weight of a read that fits no allele a
 | `supplied` | given by you, for example with `--inbreeding` |
 | `defaulted` | a built-in value, because nothing could be estimated; a read group with no usable data gets an error rate of 1 in 1,000 |
 
-Contamination appears only for read groups where it was estimated. A read group with no row is
-treated as uncontaminated.
+Contamination appears only when `--sequencing-batches` was given, and is estimated only for the
+samples it lists. A read group with no measurement is treated as uncontaminated. The
+`[sequencing_batches]` table records the batches, numbered in the order the file first names them;
+samples the file did not list share one more batch.
 
 A number the fit measured also carries a `standard_error` where one could be computed: how far
 the number would typically move if the same kind of data were drawn again. No `standard_error`

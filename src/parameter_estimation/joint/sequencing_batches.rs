@@ -9,12 +9,11 @@
 //! (`doc/devel/ng/spec/read_likelihoods.md` §3.6;
 //! `doc/devel/ng/arch/parameter_prepass_joint_fit.md` §1.6).
 //!
-//! **Nothing declares one yet.** `SequencingBatches::declared` has no caller outside this
-//! module's tests: the command-line flag that would carry a batching is unbuilt, so every run
-//! today gets [`SequencingBatches::all_together`] and every contaminated read group is scored
-//! against the whole cohort's frequency. That is the honest default and costs such a run
-//! nothing; what it means for a reader is that the refusals below describe a shape no input can
-//! currently reach.
+//! **`estimate-parameters --sequencing-batches` declares one**, a batch a sample
+//! ([`SequencingBatches::one_batch_a_sample`]); a run that declares none gets
+//! [`SequencingBatches::all_together`], and then no contamination is fitted at all. The
+//! read-group declaration `SequencingBatches::declared` has no caller outside this module's
+//! tests, so the refusals below describe a shape no input can currently reach.
 //!
 //! **It is stated, never inferred.** The grouping is absent from both benchmark cohorts'
 //! alignments — the tomato archive's `@RG` lines carry no platform unit, and SRA rewrote the
@@ -378,6 +377,35 @@ impl SequencingBatches {
             batch_count,
             defaulted,
         }
+    }
+
+    /// **A batching declared one batch a sample**, as `estimate-parameters
+    /// --sequencing-batches` declares it: each sample's read groups all go in its batch, so the
+    /// refusal [`SequencingBatchError::SampleSequencedInSeveralBatches`] guards against cannot
+    /// arise. `batch_of_sample` is in `groups`' sample order.
+    ///
+    /// # Panics
+    ///
+    /// On a column not one entry a sample of `groups`, or a batch at or above `batch_count`.
+    #[must_use]
+    pub fn one_batch_a_sample(
+        groups: &ReadGroups,
+        batch_of_sample: Vec<BatchId>,
+        batch_count: usize,
+    ) -> Self {
+        let (read_group_count, sample_count) = checked_axes(groups);
+        assert_eq!(
+            batch_of_sample.len(),
+            sample_count,
+            "one batch a sample of the run"
+        );
+        let mut of_each_read_group = vec![BatchId::ALL_TOGETHER; read_group_count];
+        for (sample, batch) in groups.read_groups_per_sample().iter().zip(&batch_of_sample) {
+            for group in &sample.read_groups {
+                of_each_read_group[group.get() as usize] = *batch;
+            }
+        }
+        Self::of_gathered_columns(of_each_read_group, batch_of_sample, batch_count, false)
     }
 
     /// Which batch each read group ran in, in read-group id order.

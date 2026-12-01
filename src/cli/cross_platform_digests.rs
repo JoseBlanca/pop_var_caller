@@ -1442,6 +1442,7 @@ mod tests {
             inbreeding: None,
             str_param_estimates_at_once: None,
             skip_contamination: false,
+            sequencing_batches: None,
             start_from: None,
             threads: 0,
         })
