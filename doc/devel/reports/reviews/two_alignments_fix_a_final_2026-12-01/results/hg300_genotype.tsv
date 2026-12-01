@@ -1,0 +1,9 @@
+main	arm	ground	depth	sample	period_class	tracts_truth_calls	tracts_both_call	genotype_right	no_call	genotype_accuracy	not_comparable	right_as_lengths	length_accuracy	right_in_neighbourhood	neighbourhood_accuracy	neighbourhood_not_comparable	truth_allele_never_offered	called_hom_truth_het	called_het_truth_hom	wrong_some_other_way
+main	main	hg002_tr	300x	HG002	homopolymer	99	96	90	0	0.9375	0	90	0.9375	92	0.9583	0	4	1	1	0
+main	main	hg002_tr	300x	HG002	period2plus	72	71	68	0	0.9577	0	68	0.9577	68	0.9577	0	2	0	1	0
+flankcand4	arm	ground	depth	sample	period_class	tracts_truth_calls	tracts_both_call	genotype_right	no_call	genotype_accuracy	not_comparable	right_as_lengths	length_accuracy	right_in_neighbourhood	neighbourhood_accuracy	neighbourhood_not_comparable	truth_allele_never_offered	called_hom_truth_het	called_het_truth_hom	wrong_some_other_way
+flankcand4	flankcand4	hg002_tr	300x	HG002	homopolymer	99	98	92	0	0.9388	0	92	0.9388	94	0.9592	0	5	1	0	0
+flankcand4	flankcand4	hg002_tr	300x	HG002	period2plus	72	72	67	0	0.9306	0	67	0.9306	69	0.9583	0	4	0	1	0
+final5	arm	ground	depth	sample	period_class	tracts_truth_calls	tracts_both_call	genotype_right	no_call	genotype_accuracy	not_comparable	right_as_lengths	length_accuracy	right_in_neighbourhood	neighbourhood_accuracy	neighbourhood_not_comparable	truth_allele_never_offered	called_hom_truth_het	called_het_truth_hom	wrong_some_other_way
+final5	final5	hg002_tr	300x	HG002	homopolymer	99	98	92	0	0.9388	0	92	0.9388	94	0.9592	0	5	1	0	0
+final5	final5	hg002_tr	300x	HG002	period2plus	72	72	67	0	0.9306	0	67	0.9306	69	0.9583	0	4	0	1	0

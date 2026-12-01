@@ -1,0 +1,216 @@
+binary: /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/runs/pvc_final5
+inputs: /Users/jose/devel/pop_var_caller/benchmarks, /Users/jose/genomes
+=== pass 1 of 3 (1-minute load 1.99) ===
+  catalog-tomato                        3.58 s   1281.8 MB
+  catalog-grch38                       14.13 s   3477.9 MB
+  tomato16-generate-psps                3.25 s    266.5 MB
+  tomato16-estimate-parameters         30.97 s     31.8 MB
+  tomato16-call-from-psps               1.49 s     86.4 MB
+  tomato16-call-from-alignments         2.14 s    857.9 MB
+  tomato16-call-refined                 1.61 s     89.5 MB
+  tomato63-call-from-alignments         6.90 s   3999.5 MB
+  tomato1-call-from-alignments          6.35 s    362.2 MB
+  hg002-generate-psps                  13.35 s    256.0 MB
+  hg002-estimate-parameters            12.27 s     68.9 MB
+  hg002-call-from-psps                  4.46 s    100.4 MB
+  hg002-call-from-alignments           10.21 s    239.6 MB
+  tomato3x-generate-psps                1.86 s    235.9 MB
+  tomato3x-generate-psps-bam            1.68 s     70.5 MB
+  tomato3x-estimate-parameters          8.09 s     36.2 MB
+  tomato3x-call-from-psps               1.17 s     52.1 MB
+  tomato3x-call-from-alignments         1.32 s    220.0 MB
+  tomato3x-call-from-bam                1.19 s     51.1 MB
+  tomato315-generate-psps               7.88 s     50.4 MB
+  tomato315-call-from-psps              2.64 s    355.9 MB
+  tomato315-call-from-alignments        4.20 s    472.6 MB
+  tomato315-call-refined                4.96 s    319.1 MB
+DIFFERS: tomato16/psps/SRS3394594.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394606.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394638.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394674.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394687.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394705.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394706.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394707.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394708.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394709.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394710.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394711.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394712.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394712_SRR7279484.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394713.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394714.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/parameters.toml
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/from_psps.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/from_psps.windows
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/from_psps.windows.histograms
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/from_alignments.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/from_alignments.windows
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/from_alignments.windows.histograms
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato63/from_alignments.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato63/from_alignments.windows
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato63/from_alignments.windows.histograms
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: hg002/from_psps.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: hg002/from_psps.windows
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: hg002/from_psps.windows.histograms
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: hg002/from_alignments.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: hg002/from_alignments.windows
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: hg002/from_alignments.windows.histograms
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/refined.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato1/from_alignments.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: hg002/psps/HG002.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: hg002/parameters.toml
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato3x/psps_b/SRS3394641_SRR7279529.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato3x/psps_c/SRS3394641_SRR7279529.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato3x/parameters.toml
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato3x/from_psps.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato3x/from_psps.windows
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato3x/from_psps.windows.histograms
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato3x/from_alignments.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato3x/from_alignments.windows
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato3x/from_alignments.windows.histograms
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato3x/from_bam.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato3x/from_bam.windows
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato3x/from_bam.windows.histograms
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato315/from_psps.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato315/from_psps.windows
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato315/from_psps.windows.histograms
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato315/from_alignments.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato315/from_alignments.windows
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato315/from_alignments.windows.histograms
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato315/psps
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato315/refined.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-a-window/tmp/code_quality_oracle/outputs/baseline to diff against)
+=== pass 2 of 3 (1-minute load 6.10) ===
+  catalog-tomato                        4.46 s   1264.9 MB
+  catalog-grch38                       17.14 s   3559.2 MB
+  tomato16-generate-psps                3.57 s    258.2 MB
+  tomato16-estimate-parameters         40.94 s     31.3 MB
+  tomato16-call-from-psps               1.25 s     82.9 MB
+  tomato16-call-from-alignments         1.65 s    868.6 MB
+  tomato16-call-refined                 1.33 s     94.0 MB
+  tomato63-call-from-alignments         4.83 s   3951.0 MB
+  tomato1-call-from-alignments          4.94 s    356.7 MB
+  hg002-generate-psps                  11.75 s    240.1 MB
+  hg002-estimate-parameters            10.95 s     66.8 MB
+  hg002-call-from-psps                  4.21 s     99.4 MB
+  hg002-call-from-alignments            9.82 s    263.4 MB
+  tomato3x-generate-psps                1.72 s    236.4 MB
+  tomato3x-generate-psps-bam            1.64 s     71.5 MB
+  tomato3x-estimate-parameters          7.56 s     36.4 MB
+  tomato3x-call-from-psps               1.13 s     52.0 MB
+  tomato3x-call-from-alignments         1.28 s    220.0 MB
+  tomato3x-call-from-bam                1.17 s     51.0 MB
+  tomato315-generate-psps               7.67 s     49.8 MB
+  tomato315-call-from-psps              1.89 s    356.5 MB
+  tomato315-call-from-alignments        2.90 s    475.2 MB
+  tomato315-call-refined                3.42 s    339.5 MB
+=== pass 3 of 3 (1-minute load 5.00) ===
+  catalog-tomato                        3.64 s   1254.0 MB
+  catalog-grch38                       13.93 s   3467.4 MB
+  tomato16-generate-psps                3.28 s    273.2 MB
+  tomato16-estimate-parameters         28.33 s     30.8 MB
+  tomato16-call-from-psps               1.20 s     88.2 MB
+  tomato16-call-from-alignments         1.62 s    874.6 MB
+  tomato16-call-refined                 1.28 s     92.7 MB
+  tomato63-call-from-alignments         4.68 s   3970.1 MB
+  tomato1-call-from-alignments          4.75 s    357.6 MB
+  hg002-generate-psps                  11.45 s    277.4 MB
+  hg002-estimate-parameters            10.59 s     68.9 MB
+  hg002-call-from-psps                  4.10 s    102.3 MB
+  hg002-call-from-alignments            9.63 s    234.2 MB
+  tomato3x-generate-psps                1.68 s    241.6 MB
+  tomato3x-generate-psps-bam            1.62 s     71.5 MB
+  tomato3x-estimate-parameters          7.57 s     36.3 MB
+  tomato3x-call-from-psps               1.12 s     51.8 MB
+  tomato3x-call-from-alignments         1.27 s    226.9 MB
+  tomato3x-call-from-bam                1.15 s     51.1 MB
+  tomato315-generate-psps               7.54 s     51.4 MB
+  tomato315-call-from-psps              1.86 s    364.1 MB
+  tomato315-call-from-alignments        2.91 s    473.9 MB
+  tomato315-call-refined                3.51 s    324.7 MB
+
+timing and memory, fastest of 3 passes against the baseline's fastest (tolerance: 2% or the baseline's own spread, whichever is larger):
+  step                                   wall s (tol)        memory MB (tol)       instructions G (tol)
+  catalog-tomato                     3.58   -1.6% (11.3%)  1254.00   -2.5% ( 8.0%)   154.68   -0.0% ( 2.0%)
+  catalog-grch38                    13.93   +0.9% ( 6.8%)  3467.40   -1.7% ( 3.7%)   589.08   +0.0% ( 2.0%)
+  tomato16-generate-psps             3.25   -0.9% (10.1%)   258.20   +7.8% (15.8%)    69.40   +0.2% ( 2.0%)
+  tomato16-estimate-parameters      28.33  -11.9% ( 8.9%)  better    30.80  -11.7% ( 2.0%)  better  3337.41   -8.5% ( 2.0%)  better
+  tomato16-call-from-psps            1.20   -2.4% ( 2.0%)  better    82.90   +2.3% ( 6.4%)    20.48   +1.7% ( 2.0%)
+  tomato16-call-from-alignments      1.62   +2.5% ( 3.8%)   857.90   +1.5% ( 3.2%)    44.81   +1.9% ( 2.0%)
+  tomato16-call-refined              1.28   -3.0% ( 3.0%)    89.50  +10.8% (11.1%)    30.28   +0.9% ( 2.0%)
+  tomato63-call-from-alignments      4.68   +2.6% ( 2.0%)  SLOWER  3951.00   +1.1% ( 2.5%)   226.17   +2.6% ( 2.0%)  SLOWER
+  tomato1-call-from-alignments       4.75   +2.8% ( 2.0%)  SLOWER   356.70   -0.3% ( 9.3%)   115.68   +2.3% ( 2.0%)  SLOWER
+  hg002-generate-psps               11.45   -5.4% ( 2.0%)  better   240.10  -15.1% ( 6.2%)  better   282.40   -3.2% ( 2.0%)  better
+  hg002-estimate-parameters         10.59   -2.7% ( 3.1%)    66.80   +2.0% ( 5.3%)   733.22   -0.8% ( 2.0%)
+  hg002-call-from-psps               4.10   -2.8% ( 2.8%)  better    99.40   +0.6% ( 3.9%)    54.52   +0.3% ( 2.0%)
+  hg002-call-from-alignments         9.63   -7.3% ( 2.0%)  better   234.20  -12.7% (12.1%)  better   202.16   -4.5% ( 2.0%)  better
+  tomato3x-generate-psps             1.68   -2.9% ( 2.0%)  better   235.90   -0.9% ( 2.4%)    37.84   +0.1% ( 2.0%)
+  tomato3x-generate-psps-bam         1.62   -2.4% ( 2.0%)  better    70.50   -0.7% ( 2.0%)    34.67   +0.0% ( 2.0%)
+  tomato3x-estimate-parameters       7.56  +18.5% ( 3.4%)  SLOWER    36.20   +3.7% ( 2.0%)  LARGER   792.78  +25.4% ( 2.0%)  SLOWER
+  tomato3x-call-from-psps            1.12   -2.6% ( 3.5%)    51.80   +3.0% ( 2.6%)  LARGER    15.04   +0.1% ( 2.0%)
+  tomato3x-call-from-alignments      1.27   -2.3% ( 2.0%)  better   220.00   +0.1% ( 3.3%)    19.05   +0.6% ( 2.0%)
+  tomato3x-call-from-bam             1.15   -2.5% ( 2.0%)  better    51.00   +0.8% ( 2.0%)    15.87   +0.6% ( 2.0%)
+  tomato315-generate-psps            7.54   +1.3% ( 2.0%)    49.80  +14.5% (35.4%)   117.45   +0.6% ( 2.0%)
+  tomato315-call-from-psps           1.86   -0.5% ( 3.2%)   355.90   +5.9% ( 6.1%)    60.17   +1.5% ( 2.0%)
+  tomato315-call-from-alignments     2.90   +0.7% ( 2.0%)   472.60   -8.4% ( 2.0%)  better    83.49   +3.8% ( 2.0%)  SLOWER
+  tomato315-call-refined             3.42   -2.3% ( 2.0%)  better   319.10   +0.5% ( 2.1%)   227.02   -0.5% ( 2.0%)
+  TOTAL                            128.71   -3.8% ( 2.9%)  better                          -                          -
+
+VERDICT: OUTPUT DIFFERS (exit 1) — 456s
+exit=1

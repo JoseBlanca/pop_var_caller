@@ -128,8 +128,8 @@ wrong.
 
 ## STR records
 
-- An STR allele is written as the whole repeat sequence, and the reference allele is the whole
-  reference repeat. There are no symbolic alleles.
+- An STR allele is written as the whole repeat sequence with up to six bases on each side of it,
+  and the reference allele is the reference over the same stretch. There are no symbolic alleles.
 - All the alleles at one repeat are in one record.
 - Select STR records with `bcftools view -i 'STR=1'`, or exclude them with `-e 'STR=1'`.
 - If an allele would be empty (a repeat deleted entirely), every allele gets the reference base

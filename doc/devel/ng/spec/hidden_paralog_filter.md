@@ -613,8 +613,9 @@ thread count.
 **What it does not recover.** Fix A reads a flank base below Phred 20 as the reference's when the
 psp is written. In a homozygous carrier, one or two low-quality alternative bases then count as
 reference reads in the flank record, which removes the homozygous-alternative veto §3.2 relies on.
-On the tomato cohort that keeps 6 of the 11 windows' changes flagged (for example SL4.0ch01:15,078,668
-`T>C`: ratio 8.6 against `main`'s −72.6). Measured in
+On the tomato cohort 3 of the 11 windows keep their flank changes; at 7 the flank record is flagged on
+its own reads (SL4.0ch01:15,078,668 `T>C`: ratio 8.6 against `main`'s −72.6), and 1 is a widened
+record. Measured in
 `reports/reviews/two_alignments_fix_a_final_2026-12-01.md`.
 
 ## 4. One sample and three thousand, three reads and three hundred
