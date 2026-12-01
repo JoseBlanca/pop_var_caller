@@ -551,7 +551,7 @@ the reference over the end it held. A 1.1 psp, typed and counted the old way, wo
 though its STR records covered ground they do not, so **the version rises to 1.2 and a 1.1 psp is
 refused**, as `WrittenByAnotherPvc`, under the 2026-11-03 rule. Measured on GIAB HG002's
 tandem-repeat regions at 30× (one psp, 50,000 regions), the file shrank from 83,413,693 bytes to
-81,818,165 (1.9%): the STR records hold more observations, and the generic path no longer writes a
+81,818,345 (1.9%): the STR records hold more observations, and the generic path no longer writes a
 record for each flank base they took over.
 
 #### Why a head and not a second stream
