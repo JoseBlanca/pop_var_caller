@@ -1017,6 +1017,10 @@ pub(super) enum SelectionGround<'a> {
     Bundle {
         detail: &'a SsrBundleDetail,
         parses: &'a [RunParse],
+        /// The window sequences built from a flank and a repeat seen apart, as merge-table
+        /// indices in the order they are admitted while the cap has room
+        /// (`flank_and_repeat_candidates`).
+        combined: &'a [u32],
     },
 }
 
@@ -1207,6 +1211,21 @@ pub(super) fn admit_promoted_sequences_on(
                 ) && a_minority_beside_it_everywhere(observation, index, other)
             })
     });
+
+    // **A bundle's window sequences built from a flank and a repeat seen apart** go in last, and
+    // only into the room the cap leaves: they never displace a sequence that cleared the bar, and
+    // never turn a locus `tooManyAlleles` (`flank_and_repeat_candidates`).
+    if let SelectionGround::Bundle { combined, .. } = ground {
+        let room = usize::from(config.shared.max_candidate_alleles.alternatives());
+        for &index in combined.iter() {
+            if ranked_table_indices.len() >= room {
+                break;
+            }
+            if !ranked_table_indices.contains(&index) {
+                ranked_table_indices.push(index);
+            }
+        }
+    }
 
     // The cap, admission in the order of the alleles' bases, and the leftover. On this path an
     // allele is lost three ways — the bar, the per-sample top-`ploidy` cut, and the cap — and
@@ -1464,6 +1483,17 @@ pub fn select_ssr_bundle(
             observation.kind, observation.region
         );
     };
+    // Window sequences built from a flank and a repeat each sample showed apart
+    // (`str_bundle_loci.md` §7.2): each is a sequence of the merge's table, admitted whatever its
+    // own reads, or one appended to a copy of the table with no reads. Read from the merge's own
+    // rows, before any partial read is counted.
+    let offered = super::flank_and_repeat_candidates::flank_and_repeat_candidates(
+        observation,
+        detail,
+        config.shared.min_allele_support,
+    );
+    let (widened, combined) = table_with_offered(observation, offered);
+    let observation = widened.as_ref().unwrap_or(observation);
     // Partial reads that single out one sequence count toward the bar (`candidate_alleles_ssr.md`
     // §8.1), at bundles as at segments.
     let merge_rows = &observation.per_sample;
@@ -1518,6 +1548,7 @@ pub fn select_ssr_bundle(
         &SelectionGround::Bundle {
             detail,
             parses: &parses,
+            combined: &combined,
         },
         config,
         scratch,
@@ -1528,6 +1559,61 @@ pub fn select_ssr_bundle(
         .map(|bases| parse_into_runs(bases, hull, &detail.runs))
         .collect();
     SsrBundleSelection { selection, parses }
+}
+
+/// **The offered window sequences as indices of the merge's table**, in the offer's order (by
+/// bases), and a copy of the locus whose table has the ones it lacked appended — `None` where it
+/// lacked none, so the usual locus costs no copy.
+///
+/// An appended sequence has no reads in any sample and no flank deletion. **The remapping
+/// selection builds is over this longer table**, and that is safe for every reader of it: the
+/// merge's own rows, the partial reads and the reads captured for the record name indices of the
+/// shorter table, which keep their places.
+fn table_with_offered(
+    observation: &CohortObservation,
+    offered: Vec<Vec<u8>>,
+) -> (Option<CohortObservation>, Vec<u32>) {
+    if offered.is_empty() {
+        return (None, Vec::new());
+    }
+    let table_len = observation.alleles.len();
+    let mut appended: Vec<Vec<u8>> = Vec::new();
+    let combined = offered
+        .into_iter()
+        .filter_map(|sequence| {
+            let index = match observation
+                .alleles
+                .iter()
+                .position(|allele| allele[..] == sequence[..])
+            {
+                Some(0) => return None,
+                Some(index) => index,
+                None => {
+                    appended.push(sequence);
+                    table_len + appended.len() - 1
+                }
+            };
+            Some(u32::try_from(index).expect("a merge table narrower than four billion alleles"))
+        })
+        .collect();
+    if appended.is_empty() {
+        return (None, combined);
+    }
+    let mut allele_flank_deletions = observation.allele_flank_deletions.clone();
+    if !allele_flank_deletions.is_empty() {
+        allele_flank_deletions.resize(table_len + appended.len(), FlankDeletion::NONE);
+    }
+    let mut alleles = observation.alleles.clone();
+    alleles.extend(appended.into_iter().map(Into::into));
+    let widened = CohortObservation {
+        region: observation.region,
+        alleles,
+        per_sample: observation.per_sample.clone(),
+        kind: observation.kind.clone(),
+        window_coverage: observation.window_coverage.clone(),
+        allele_flank_deletions,
+    };
+    (Some(widened), combined)
 }
 
 #[cfg(test)]
@@ -3755,6 +3841,7 @@ mod tests {
         let ground = SelectionGround::Bundle {
             detail: &detail,
             parses: &parses,
+            combined: &[],
         };
         assert_eq!(ground.bases_off_the_repeat(&observation, 1), 0);
         assert_eq!(ground.bases_off_the_repeat(&observation, 2), 1);

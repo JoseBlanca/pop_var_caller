@@ -68,7 +68,7 @@ meaning does.
 | `step` | one row per | `value` | `detail` |
 |---|---|---|---|
 | `locus` | locus | `generic`, `repeat_tract` or `repeat_bundle` | `alleles`, `covering_samples` |
-| `allele` | allele the merge assembled | `kept` (as candidate *k*), `below_support`, `cut_by_allele_cap`, or `not_selected` at a repeat tract (`refused_not_periodic` until 2026-10-22, when the periodicity check was removed; `candidate_alleles_ssr.md` §7) | `cohort_reads`, `best_sample`, `best_sample_reads`, `best_sample_share` |
+| `allele` | allele the merge assembled | `kept` (as candidate *k*), `below_support`, `cut_by_allele_cap`, or `not_selected` at a repeat tract (`refused_not_periodic` until 2026-10-22, when the periodicity check was removed; `candidate_alleles_ssr.md` §7) | `cohort_reads`, `best_sample`, `best_sample_reads`, `best_sample_share`; at an STR bundle, a window sequence no read showed whole that selection appended (`str_bundle_loci.md` §7.2, flank and repeat seen apart) is a `kept` row with `cohort_reads=0` and `offered=flank_and_repeat` |
 | `reads` | sample × allele with reads | complete reads showing it | `read_groups`, `forward`, `placed_left` (strand and position shares, fractions where a read was composed across records) |
 | `partial` | sample × partial observation | reads | `witnessed`, `compatible_with` (candidate alleles it fits) |
 | `evidence` | sample × observation the tract row scores, repeat tracts only | reads | `witness` (`complete` or `partial`), `flank_deletion` (left+right bases), `read_group` |

@@ -1,0 +1,734 @@
+//! **Window sequences built from a flank and a repeat seen apart** — extra candidates at an STR
+//! bundle, whose window holds flank bases beside its runs (`str_bundle_loci.md` §7.2, "Flank and
+//! repeat seen apart", adopted 2026-12-01).
+//!
+//! **Why.** A bundle's candidate is a whole window sequence that two crossing reads of one sample
+//! show, and a tenth of them. A flank SNP inside the window is therefore a candidate only where two
+//! crossing reads carry it **with the same repeat**. At a few reads a position that often fails
+//! although the SNP is plain in the reads: its carriers stop inside the repeat (partial reads), or
+//! they cross with different repeat lengths — a heterozygous repeat, or stutter — so no one window
+//! sequence has two. On HG002 at 5× that lost 76 of the 80 true flank variants `main` calls and the
+//! window does not (`two_alignments_fix_a_flank_snps_2026-12-01.md` §2).
+//!
+//! **The rule.** Per sample, the window is cut into three parts at the bundle's reference runs: the
+//! *left flank* (the window's bases before the first run), the *repeat part* (from the first run's
+//! start to the last run's end, with any fixed bases between runs) and the *right flank*. Each part
+//! is read from the reads that show it:
+//!
+//! - **a flank** is read from every read that holds it whole — the crossing reads, and the partial
+//!   reads that held that side and reached past it — as the window's first (or last) bases. A
+//!   flank's bases are *agreed* when at least two of those reads show them and at least a tenth of
+//!   them: the bar candidates already use ([`MinAltReads`]), asked of the flank alone;
+//! - **a repeat part** is read from the crossing reads only, as what lies between the two flanks.
+//!   A repeat part *stands* where the sample's crossing reads show it at the same bar, whatever
+//!   flanks they carry, or where it is the repeat part of a sequence that cleared the bar on its
+//!   own reads in some sample, or the reference's.
+//!
+//! Where some agreed flank differs from the reference's on either side, every combination of an
+//! agreed left flank and an agreed right flank that holds such a flank (a side with no agreed flank
+//! uses the reference's) is paired with repeat parts, and each pairing is a window sequence offered
+//! to selection. **The repeat parts are the carriers' where there are carriers**:
+//!
+//! 1. the crossing reads that show the combination's changed flanks are its *carriers*; the
+//!    standing repeat parts among theirs are paired with it;
+//! 2. where none of the carriers' repeat parts stands, each of them that reads as whole copies of
+//!    the runs, with no base edited inside, is — a homozygous flank SNP beside a heterozygous
+//!    repeat, read at three reads, shows each length once. A carrier whose repeat part holds a
+//!    misread is left out: in a long repeat every read's repeat part is then its own;
+//! 3. where no crossing read carries it (its reads all stopped inside the repeat), the sample's
+//!    standing repeat parts that its crossing reads show are, or the reference's where there are
+//!    none.
+//!
+//! *Three earlier versions were measured and dropped*
+//! (`reports/reviews/two_alignments_fix_a_flank_candidates_2026-12-01.md` §2): pairing with every
+//! repeat part a tenth of the sample's crossing reads showed let stutter lengths in, and turned
+//! right homozygous calls into false heterozygotes; pairing with the standing repeat parts alone
+//! paired a flank SNP with the reference's length although its one crossing carrier showed another,
+//! and the repeat prior, which favours the reference's length, then chose the wrong pair; and taking
+//! every carrier's repeat part in step 2, misreads included, invented alleles at a 97-base repeat
+//! read at 3 reads a position.
+//!
+//! **What selection does with them** (`ssr.rs`, `select_ssr_bundle`): a sequence already in the
+//! merge's table is admitted as it is, whatever its own reads; one that is not is appended to the
+//! table with no reads. Either way it is admitted only into the room the cap leaves after the
+//! sequences that cleared the bar, so it never displaces one of those nor turns a locus
+//! `tooManyAlleles`. The read model then prices every read against it as against any candidate, so
+//! a flank misread by two reads still has to beat the reference.
+//!
+//! **Left out.** An allele that deletes across the window's edge has no flank to read and counts in
+//! the denominators only; a partial read the calling run re-read after the merge counts nowhere; a
+//! bundle with no run, or with no window bases on either side, offers nothing.
+//!
+//! **Deterministic**: the sequences are returned sorted and deduplicated, and nothing depends on
+//! the order samples or rows were visited in, so the answer is the same at any thread count.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::cohort_observation::{CohortObservation, MinAltReads, SampleSupport};
+use crate::locus_generation::{HeldFlank, LocusLen, ReadWitness, SsrBundleDetail};
+use crate::region_typing::reference_runs::ReferenceRun;
+use crate::region_typing::run_parse::parse_into_runs;
+
+/// **Every window sequence the rule offers at one bundle**, sorted by bases and deduplicated, over
+/// every covering sample. Empty where no sample agrees on a flank other than the reference's.
+///
+/// `bar` is the candidate bar ([`CandidateSelectionConfig::min_allele_support`]): its floor and
+/// share decide whether a flank is agreed, and its share alone whether a repeat part is kept.
+///
+/// [`CandidateSelectionConfig::min_allele_support`]: super::CandidateSelectionConfig::min_allele_support
+pub(super) fn flank_and_repeat_candidates(
+    observation: &CohortObservation,
+    detail: &SsrBundleDetail,
+    bar: MinAltReads,
+) -> Vec<Vec<u8>> {
+    let Some(parts) = WindowParts::of(&observation.alleles[0], detail) else {
+        return Vec::new();
+    };
+    let locus_len = LocusLen::of_region(observation.region);
+    let standing = repeats_of_standing_sequences(observation, &parts, bar);
+    let mut offered = BTreeSet::new();
+    for sample in &observation.per_sample {
+        offer_for_sample(
+            observation,
+            sample,
+            &parts,
+            &standing,
+            locus_len,
+            bar,
+            &mut offered,
+        );
+    }
+    offered.into_iter().collect()
+}
+
+/// **Where the window's flanks end**: how many bases before the first reference run and after the
+/// last one, and the reference's three parts.
+struct WindowParts<'a> {
+    hull: &'a [u8],
+    runs: &'a [ReferenceRun],
+    left_len: usize,
+    right_len: usize,
+    reference_left: &'a [u8],
+    reference_repeat: &'a [u8],
+    reference_right: &'a [u8],
+}
+
+impl<'a> WindowParts<'a> {
+    /// `None` for a bundle with no run, or with no window bases on either side.
+    fn of(hull: &'a [u8], detail: &'a SsrBundleDetail) -> Option<Self> {
+        let first = detail.runs.first()?;
+        let last = detail.runs.last()?;
+        let left_len = usize::try_from(first.offset()).ok()?;
+        let repeat_end = usize::try_from(last.end()).ok()?;
+        if repeat_end > hull.len() || left_len > repeat_end {
+            return None;
+        }
+        let right_len = hull.len() - repeat_end;
+        if left_len == 0 && right_len == 0 {
+            return None;
+        }
+        Some(Self {
+            hull,
+            runs: &detail.runs,
+            left_len,
+            right_len,
+            reference_left: &hull[..left_len],
+            reference_repeat: &hull[left_len..repeat_end],
+            reference_right: &hull[repeat_end..],
+        })
+    }
+
+    /// A crossing sequence cut into its three parts, or `None` where it is shorter than the two
+    /// flanks together.
+    fn split<'s>(&self, sequence: &'s [u8]) -> Option<(&'s [u8], &'s [u8], &'s [u8])> {
+        if sequence.len() < self.left_len + self.right_len {
+            return None;
+        }
+        let right_start = sequence.len() - self.right_len;
+        Some((
+            &sequence[..self.left_len],
+            &sequence[self.left_len..right_start],
+            &sequence[right_start..],
+        ))
+    }
+}
+
+/// **The repeat parts of the sequences that cleared the bar on their own reads** in some sample —
+/// two crossing reads and a tenth of that sample's — and the reference's: the repeat lengths
+/// selection will admit anyway.
+fn repeats_of_standing_sequences<'s>(
+    observation: &'s CohortObservation,
+    parts: &WindowParts<'_>,
+    bar: MinAltReads,
+) -> BTreeSet<&'s [u8]> {
+    // The reference is always a candidate, so its repeat part always stands.
+    let mut standing = BTreeSet::from([
+        &observation.alleles[0][parts.left_len..observation.alleles[0].len() - parts.right_len]
+    ]);
+    for sample in &observation.per_sample {
+        let crossing = sample
+            .supported
+            .iter()
+            .fold(0u32, |sum, row| sum.saturating_add(row.support.num_reads));
+        let mut reads_of: BTreeMap<usize, u32> = BTreeMap::new();
+        for row in &sample.supported {
+            let entry = reads_of.entry(row.allele).or_default();
+            *entry = entry.saturating_add(row.support.num_reads);
+        }
+        for (allele, reads) in reads_of {
+            if !observation.flank_deletion_of(allele).is_none() || !bar.reached_by(reads, crossing)
+            {
+                continue;
+            }
+            if let Some((_, repeat, _)) = parts.split(&observation.alleles[allele]) {
+                standing.insert(repeat);
+            }
+        }
+    }
+    standing
+}
+
+/// One side's flank tally: reads per flank sequence, and the reads that held that flank whole.
+#[derive(Default)]
+struct FlankTally<'s> {
+    reads_of: BTreeMap<&'s [u8], u32>,
+    covering: u32,
+}
+
+impl<'s> FlankTally<'s> {
+    fn add(&mut self, flank: &'s [u8], reads: u32) {
+        let entry = self.reads_of.entry(flank).or_default();
+        *entry = entry.saturating_add(reads);
+        self.covering = self.covering.saturating_add(reads);
+    }
+
+    /// The flanks agreed by the bar, or the reference's alone where none is.
+    fn agreed(&self, bar: MinAltReads, reference: &'s [u8]) -> Vec<&'s [u8]> {
+        let agreed: Vec<&[u8]> = self
+            .reads_of
+            .iter()
+            .filter(|&(_, &reads)| bar.reached_by(reads, self.covering))
+            .map(|(&flank, _)| flank)
+            .collect();
+        if agreed.is_empty() {
+            vec![reference]
+        } else {
+            agreed
+        }
+    }
+}
+
+/// One sample's offered sequences, added to `offered`.
+fn offer_for_sample<'s>(
+    observation: &'s CohortObservation,
+    sample: &'s SampleSupport,
+    parts: &WindowParts<'s>,
+    standing: &BTreeSet<&[u8]>,
+    locus_len: LocusLen,
+    bar: MinAltReads,
+    offered: &mut BTreeSet<Vec<u8>>,
+) {
+    let mut left = FlankTally::default();
+    let mut right = FlankTally::default();
+    let mut repeats: BTreeMap<&[u8], u32> = BTreeMap::new();
+    // Each crossing sequence's three parts, for finding the carriers of a flank below.
+    let mut crossing_parts: Vec<(&[u8], &[u8], &[u8])> = Vec::new();
+    let mut crossing = 0u32;
+
+    for row in &sample.supported {
+        let reads = row.support.num_reads;
+        crossing = crossing.saturating_add(reads);
+        let split = observation
+            .flank_deletion_of(row.allele)
+            .is_none()
+            .then(|| parts.split(&observation.alleles[row.allele]))
+            .flatten();
+        match split {
+            Some((left_flank, repeat, right_flank)) => {
+                left.add(left_flank, reads);
+                right.add(right_flank, reads);
+                let entry = repeats.entry(repeat).or_default();
+                *entry = entry.saturating_add(reads);
+                crossing_parts.push((left_flank, repeat, right_flank));
+            }
+            // Held both flanks, but shows neither as bases: the denominators only.
+            None => {
+                left.covering = left.covering.saturating_add(reads);
+                right.covering = right.covering.saturating_add(reads);
+            }
+        }
+    }
+    for partial in &sample.partials {
+        if partial.sequence_may_run_on_past.is_some() {
+            continue;
+        }
+        let witness = ReadWitness::Partial {
+            positions: partial.witnessed_in_locus.clone(),
+        };
+        let bases = &partial.bases[..];
+        match HeldFlank::of_witness(&witness, locus_len, partial.held_flank) {
+            Some(HeldFlank::Left) if parts.left_len > 0 && bases.len() >= parts.left_len => {
+                left.add(&bases[..parts.left_len], partial.num_reads);
+            }
+            Some(HeldFlank::Right) if parts.right_len > 0 && bases.len() >= parts.right_len => {
+                right.add(&bases[bases.len() - parts.right_len..], partial.num_reads);
+            }
+            _ => {}
+        }
+    }
+
+    let lefts = left.agreed(bar, parts.reference_left);
+    let rights = right.agreed(bar, parts.reference_right);
+    let new_left = |flank: &[u8]| flank != parts.reference_left;
+    let new_right = |flank: &[u8]| flank != parts.reference_right;
+    if !lefts.iter().any(|&f| new_left(f)) && !rights.iter().any(|&f| new_right(f)) {
+        return;
+    }
+
+    // A repeat part the sample's crossing reads show at the bar, whatever their flanks, or one
+    // they show at all that some sequence standing on its own reads carries.
+    let kept = |repeat: &[u8]| {
+        standing.contains(repeat)
+            || repeats
+                .get(repeat)
+                .is_some_and(|&reads| bar.reached_by(reads, crossing))
+    };
+    let mut sample_repeats: Vec<&[u8]> = repeats.keys().copied().filter(|&r| kept(r)).collect();
+    if sample_repeats.is_empty() {
+        sample_repeats.push(parts.reference_repeat);
+    }
+
+    for &left_flank in &lefts {
+        for &right_flank in &rights {
+            if !new_left(left_flank) && !new_right(right_flank) {
+                continue;
+            }
+            // The crossing reads that carry this combination's changed flanks: their repeat parts
+            // are the lengths it was seen with. Those that stand are kept; where none stands, all
+            // the carriers showed are (each carrier read the change with its own length).
+            let carried: BTreeSet<&[u8]> = crossing_parts
+                .iter()
+                .filter(|&&(l, _, r)| {
+                    (!new_left(left_flank) || l == left_flank)
+                        && (!new_right(right_flank) || r == right_flank)
+                })
+                .map(|&(_, repeat, _)| repeat)
+                .collect();
+            let standing_carried: Vec<&[u8]> =
+                carried.iter().copied().filter(|&r| kept(r)).collect();
+            let paired: Vec<&[u8]> = if !standing_carried.is_empty() {
+                standing_carried
+            } else {
+                // A carrier's own repeat part, where it reads as whole copies of the runs with no
+                // base edited inside them: a misread inside a long repeat makes every read's
+                // repeat part its own, and is not a length the flank was seen with.
+                let edits = |repeat: &[u8]| {
+                    parse_into_runs(
+                        &[left_flank, repeat, right_flank].concat(),
+                        parts.hull,
+                        parts.runs,
+                    )
+                    .edited_bases()
+                };
+                let flank_edits = edits(parts.reference_repeat);
+                let whole_copies: Vec<&[u8]> = carried
+                    .into_iter()
+                    .filter(|&repeat| edits(repeat) <= flank_edits)
+                    .collect();
+                if whole_copies.is_empty() {
+                    sample_repeats.clone()
+                } else {
+                    whole_copies
+                }
+            };
+            for repeat in paired {
+                offered.insert([left_flank, repeat, right_flank].concat());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fixtures::*;
+    use super::*;
+    use crate::cohort_observation::PartialObservation;
+    use crate::locus_generation::{LocusKind, WitnessedLocusPositions};
+    use crate::region_typing::reference_runs::ReferenceRun;
+    use crate::types::{Motif, Position, ReadGroupId};
+
+    const LEFT_ANCHOR: &[u8] = b"GGTCAGTCAGGGTCA";
+    const RIGHT_ANCHOR: &[u8] = b"TTCAGTCAGGTTCAG";
+    /// The window's flanks: six bases each side of an `A` run.
+    const LEFT: &[u8] = b"CGTGCC";
+    const RIGHT: &[u8] = b"GTCCAG";
+    /// The same left flank with its third base `T>G`, and the right with its first `G>C`.
+    const LEFT_SNP: &[u8] = b"CGGGCC";
+    const RIGHT_SNP: &[u8] = b"CTCCAG";
+
+    fn window(left: &[u8], a_copies: usize, right: &[u8]) -> Vec<u8> {
+        [left, &b"A".repeat(a_copies), right].concat()
+    }
+
+    fn bar() -> MinAltReads {
+        support_rule_of(2, 0.1)
+    }
+
+    /// A one-run bundle over `alleles` (the reference first, an `A10` window), the region as long
+    /// as the reference window.
+    fn bundle(alleles: &[&[u8]], per_sample: Vec<SampleSupport>) -> CohortObservation {
+        let mut observation = locus_of(alleles, per_sample);
+        observation.region.end =
+            Position(observation.region.start.get() + alleles[0].len() as u64 - 1);
+        observation.kind = LocusKind::SsrBundle(detail());
+        observation
+    }
+
+    fn detail() -> SsrBundleDetail {
+        SsrBundleDetail {
+            left_flank: Box::from(LEFT_ANCHOR),
+            right_flank: Box::from(RIGHT_ANCHOR),
+            runs: vec![ReferenceRun::new(6, 10, Motif::new(b"A").unwrap()).unwrap()]
+                .into_boxed_slice(),
+        }
+    }
+
+    /// `num_reads` reads that held `held` and showed `bases`, on the 22-position reference window.
+    fn partial(bases: &[u8], held: HeldFlank, num_reads: u32) -> PartialObservation {
+        let locus_len = 22u16;
+        let reach = (bases.len() as u16).min(locus_len);
+        let witnessed = match held {
+            HeldFlank::Left => WitnessedLocusPositions::one_run_from_offset_and_length(0, reach),
+            HeldFlank::Right => {
+                WitnessedLocusPositions::one_run_from_offset_and_length(locus_len - reach, reach)
+            }
+        }
+        .expect("a witness of at least one position");
+        PartialObservation {
+            witnessed_in_locus: witnessed,
+            read_group: ReadGroupId(0),
+            bases: Box::from(bases),
+            num_reads,
+            q_sum: -1.0,
+            sequence_may_run_on_past: None,
+            held_flank: (reach == locus_len).then_some(held),
+        }
+    }
+
+    /// The offer comes back sorted by bases; the expectations are written in reading order.
+    fn sorted(mut sequences: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+        sequences.sort();
+        sequences
+    }
+
+    fn offered(observation: &CohortObservation) -> Vec<Vec<u8>> {
+        flank_and_repeat_candidates(observation, &detail(), bar())
+    }
+
+    /// **The case the rule is for: the SNP's reads stop inside the repeat.** One crossing read,
+    /// on the reference; two left-held partial reads carry `T>G`. The flank is agreed (two of
+    /// three reads) and paired with the one repeat length the crossing read showed.
+    #[test]
+    fn partial_reads_agreeing_on_a_flank_offer_it_with_the_crossing_repeat() {
+        let reference = window(LEFT, 10, RIGHT);
+        let mut sample = sample_showing(0, vec![row(0, 1, -1.0)]);
+        let stopped = [LEFT_SNP, &b"AAAA"[..]].concat();
+        sample.partials = vec![partial(&stopped, HeldFlank::Left, 2)];
+        let observation = bundle(&[&reference], vec![sample]);
+        assert_eq!(offered(&observation), vec![window(LEFT_SNP, 10, RIGHT)]);
+    }
+
+    /// **The second case: the carriers cross, each with another repeat length.** A heterozygous
+    /// `A10`/`A12` with a homozygous flank SNP, at three reads, one of them a stutter `A11`: no
+    /// window sequence has two reads, the flank has three. The `A12` stands in another sample, and
+    /// the `A10` is the reference's, so both are paired with the flank; the `A11` stands nowhere
+    /// and is not.
+    #[test]
+    fn carriers_with_different_repeat_lengths_offer_the_flank_with_each_standing_length() {
+        let reference = window(LEFT, 10, RIGHT);
+        let snp_10 = window(LEFT_SNP, 10, RIGHT);
+        let snp_12 = window(LEFT_SNP, 12, RIGHT);
+        let snp_11 = window(LEFT_SNP, 11, RIGHT);
+        let ref_12 = window(LEFT, 12, RIGHT);
+        let carrier = sample_showing(0, vec![row(1, 1, -1.0), row(2, 1, -1.0), row(3, 1, -1.0)]);
+        let other = sample_showing(1, vec![row(0, 2, -2.0), row(4, 2, -2.0)]);
+        let observation = bundle(
+            &[&reference, &snp_10, &snp_12, &snp_11, &ref_12],
+            vec![carrier.clone(), other],
+        );
+        assert_eq!(offered(&observation), sorted(vec![snp_10.clone(), snp_12]));
+        // Alone, only the reference's length stands.
+        let alone = bundle(
+            &[&reference, &snp_10, &window(LEFT_SNP, 12, RIGHT), &snp_11],
+            vec![carrier],
+        );
+        assert_eq!(offered(&alone), vec![snp_10]);
+    }
+
+    /// **A carrier whose repeat part holds a misread is not a length**: of two crossing carriers,
+    /// one an `A12` and one an `A11` with a base misread inside the run, only the `A12` is paired.
+    #[test]
+    fn a_carrier_with_a_misread_inside_the_repeat_is_not_paired() {
+        let reference = window(LEFT, 10, RIGHT);
+        let snp_12 = window(LEFT_SNP, 12, RIGHT);
+        let misread = [LEFT_SNP, &b"AAAAAGAAAAA"[..], RIGHT].concat();
+        let sample = sample_showing(0, vec![row(1, 1, -1.0), row(2, 1, -1.0)]);
+        let observation = bundle(&[&reference, &snp_12, &misread], vec![sample]);
+        assert_eq!(offered(&observation), vec![snp_12]);
+    }
+
+    /// **A heterozygous flank SNP beside a heterozygous repeat is paired with the length its
+    /// crossing carrier shows**: the SNP's one crossing read is an `A12`, so the SNP is offered with
+    /// the `A12` and not with the reference's `A10`, though both lengths stand in the sample.
+    #[test]
+    fn a_flank_is_paired_with_the_length_its_carriers_show() {
+        let reference = window(LEFT, 10, RIGHT);
+        let ref_12 = window(LEFT, 12, RIGHT);
+        let snp_12 = window(LEFT_SNP, 12, RIGHT);
+        // 4 reads: two reference A10, one reference-flank A12, one SNP A12; one partial SNP read.
+        let mut sample = sample_showing(0, vec![row(0, 2, -2.0), row(1, 1, -1.0), row(2, 1, -1.0)]);
+        sample.partials = vec![partial(
+            &[LEFT_SNP, &b"AAA"[..]].concat(),
+            HeldFlank::Left,
+            1,
+        )];
+        let observation = bundle(
+            &[&reference, &ref_12, &snp_12.clone()],
+            vec![sample.clone()],
+        );
+        assert_eq!(offered(&observation), vec![snp_12]);
+        // With no crossing carrier, the flank goes with every standing length the sample shows.
+        let mut no_carrier = sample;
+        no_carrier.supported = vec![row(0, 2, -2.0), row(1, 2, -2.0)];
+        no_carrier.partials[0].num_reads = 2;
+        let observation = bundle(&[&reference, &ref_12], vec![no_carrier]);
+        assert_eq!(
+            offered(&observation),
+            sorted(vec![
+                window(LEFT_SNP, 10, RIGHT),
+                window(LEFT_SNP, 12, RIGHT)
+            ])
+        );
+    }
+
+    /// **The right flank is read from the right**, from right-held partial reads' last bases, and
+    /// the two sides combine: a changed left flank and a changed right flank, each agreed on its
+    /// own, offer each alone and both together.
+    #[test]
+    fn both_flanks_are_read_from_their_own_side_and_combined() {
+        let reference = window(LEFT, 10, RIGHT);
+        let mut sample = sample_showing(0, vec![row(0, 2, -2.0)]);
+        sample.partials = vec![
+            partial(&[LEFT_SNP, &b"AAAA"[..]].concat(), HeldFlank::Left, 2),
+            partial(&[&b"AAAAA"[..], RIGHT_SNP].concat(), HeldFlank::Right, 2),
+        ];
+        let observation = bundle(&[&reference], vec![sample]);
+        assert_eq!(
+            offered(&observation),
+            sorted(vec![
+                window(LEFT, 10, RIGHT_SNP),
+                window(LEFT_SNP, 10, RIGHT),
+                window(LEFT_SNP, 10, RIGHT_SNP),
+            ])
+        );
+    }
+
+    /// **The bar is a flank's own**: one read of a changed flank is a misread, and a changed flank
+    /// under a tenth of the reads holding it is too, however many reads that is.
+    #[test]
+    fn a_flank_under_the_bar_offers_nothing() {
+        let reference = window(LEFT, 10, RIGHT);
+        let snp = window(LEFT_SNP, 10, RIGHT);
+        let once = bundle(
+            &[&reference, &snp],
+            vec![sample_showing(0, vec![row(0, 5, -5.0), row(1, 1, -1.0)])],
+        );
+        assert!(offered(&once).is_empty());
+        let mut deep = sample_showing(0, vec![row(0, 40, -40.0)]);
+        deep.partials = vec![partial(
+            &[LEFT_SNP, &b"AA"[..]].concat(),
+            HeldFlank::Left,
+            3,
+        )];
+        assert!(offered(&bundle(&[&reference], vec![deep])).is_empty());
+    }
+
+    /// **Samples are read apart**: two samples with one partial carrier each do not agree on a
+    /// flank between them.
+    #[test]
+    fn a_flank_is_agreed_within_one_sample() {
+        let reference = window(LEFT, 10, RIGHT);
+        let one_carrier = |sample| {
+            let mut support = sample_showing(sample, vec![row(0, 1, -1.0)]);
+            support.partials = vec![partial(
+                &[LEFT_SNP, &b"AA"[..]].concat(),
+                HeldFlank::Left,
+                1,
+            )];
+            support
+        };
+        let observation = bundle(&[&reference], vec![one_carrier(0), one_carrier(1)]);
+        assert!(offered(&observation).is_empty());
+    }
+
+    /// **No crossing read**: the flank is paired with the reference's repeat.
+    #[test]
+    fn with_no_crossing_read_the_reference_repeat_stands_in() {
+        let reference = window(LEFT, 10, RIGHT);
+        let mut sample = sample_showing(0, Vec::new());
+        sample.partials = vec![partial(
+            &[LEFT_SNP, &b"AAA"[..]].concat(),
+            HeldFlank::Left,
+            2,
+        )];
+        let observation = bundle(&[&reference], vec![sample]);
+        assert_eq!(offered(&observation), vec![window(LEFT_SNP, 10, RIGHT)]);
+    }
+
+    /// **At depth a stutter length under a tenth of the crossing reads is not paired**, while
+    /// both true lengths are.
+    #[test]
+    fn repeat_parts_under_a_tenth_of_the_crossing_reads_are_not_paired() {
+        let reference = window(LEFT, 10, RIGHT);
+        let snp_10 = window(LEFT_SNP, 10, RIGHT);
+        let snp_12 = window(LEFT_SNP, 12, RIGHT);
+        let snp_9 = window(LEFT_SNP, 9, RIGHT);
+        // 30 crossing reads: 14 and 14 of the two lengths, 2 of a stutter length (under 3).
+        let sample = sample_showing(
+            0,
+            vec![row(1, 14, -14.0), row(2, 14, -14.0), row(3, 2, -2.0)],
+        );
+        let observation = bundle(&[&reference, &snp_10, &snp_12, &snp_9], vec![sample]);
+        assert_eq!(offered(&observation), sorted(vec![snp_10, snp_12]));
+    }
+
+    /// **The answer does not depend on the order samples arrive in.**
+    #[test]
+    fn the_offer_is_the_same_whatever_the_sample_order() {
+        let reference = window(LEFT, 10, RIGHT);
+        let left_carrier = {
+            let mut support = sample_showing(0, vec![row(0, 1, -1.0)]);
+            support.partials = vec![partial(
+                &[LEFT_SNP, &b"AA"[..]].concat(),
+                HeldFlank::Left,
+                2,
+            )];
+            support
+        };
+        let right_carrier = {
+            let mut support = sample_showing(1, vec![row(0, 1, -1.0)]);
+            support.partials = vec![partial(
+                &[&b"AA"[..], RIGHT_SNP].concat(),
+                HeldFlank::Right,
+                2,
+            )];
+            support
+        };
+        let forward = bundle(
+            &[&reference],
+            vec![left_carrier.clone(), right_carrier.clone()],
+        );
+        let backward = bundle(&[&reference], vec![right_carrier, left_carrier]);
+        assert_eq!(offered(&forward), offered(&backward));
+        assert_eq!(offered(&forward).len(), 2);
+    }
+
+    fn ssr_config(max_alleles: u16) -> crate::calling::allele_candidates::ssr::SsrSelectionConfig {
+        let mut config = crate::calling::allele_candidates::ssr::SsrSelectionConfig::at_ploidy(
+            crate::types::Ploidy::try_new(2).unwrap(),
+        );
+        config.shared.max_candidate_alleles =
+            crate::calling::allele_candidates::MaxCandidateAlleles::new(max_alleles).unwrap();
+        config
+    }
+
+    /// **Selection admits an offered sequence the table lacked**, appended to the table: the
+    /// remapping covers the longer table, and the merge's own allele keeps its index.
+    #[test]
+    fn selection_admits_an_offered_sequence_the_table_lacked() {
+        use crate::calling::allele_candidates::SelectionScratch;
+        use crate::calling::allele_candidates::ssr::select_ssr_bundle;
+        let reference = window(LEFT, 10, RIGHT);
+        let mut sample = sample_showing(0, vec![row(0, 1, -1.0)]);
+        sample.partials = vec![partial(
+            &[LEFT_SNP, &b"AAAA"[..]].concat(),
+            HeldFlank::Left,
+            2,
+        )];
+        let observation = bundle(&[&reference], vec![sample]);
+        let selected =
+            select_ssr_bundle(&observation, &ssr_config(32), &mut SelectionScratch::new());
+        let admitted: Vec<Vec<u8>> = selected
+            .selection
+            .alleles()
+            .iter()
+            .map(<[u8]>::to_vec)
+            .collect();
+        assert_eq!(admitted, vec![reference, window(LEFT_SNP, 10, RIGHT)]);
+        assert_eq!(selected.selection.remap().table_len(), 2);
+        assert_eq!(selected.parses.len(), 2);
+        assert_eq!(
+            selected.selection.verdict(),
+            crate::calling::allele_candidates::SelectionVerdict::Selected
+        );
+    }
+
+    /// **Selection admits an offered sequence already in the table**, though no two of its reads
+    /// showed it, and adds nothing to the table.
+    #[test]
+    fn selection_admits_an_offered_sequence_already_in_the_table() {
+        use crate::calling::allele_candidates::SelectionScratch;
+        use crate::calling::allele_candidates::ssr::select_ssr_bundle;
+        let reference = window(LEFT, 10, RIGHT);
+        let snp_10 = window(LEFT_SNP, 10, RIGHT);
+        let snp_12 = window(LEFT_SNP, 12, RIGHT);
+        let sample = sample_showing(0, vec![row(1, 1, -1.0), row(2, 1, -1.0)]);
+        let observation = bundle(&[&reference, &snp_10, &snp_12], vec![sample]);
+        let selected =
+            select_ssr_bundle(&observation, &ssr_config(32), &mut SelectionScratch::new());
+        let admitted: Vec<Vec<u8>> = selected
+            .selection
+            .alleles()
+            .iter()
+            .map(<[u8]>::to_vec)
+            .collect();
+        // The `A12` stands nowhere, so only the reference's length is paired with the flank.
+        assert_eq!(admitted, vec![reference, snp_10]);
+        assert_eq!(selected.selection.remap().table_len(), 3);
+    }
+
+    /// **An offered sequence takes only the room the cap leaves**: with one alternative allowed
+    /// and one that cleared the bar, the offer is not admitted and the locus is not truncated.
+    #[test]
+    fn an_offered_sequence_never_takes_a_place_the_bar_earned() {
+        use crate::calling::allele_candidates::SelectionScratch;
+        use crate::calling::allele_candidates::ssr::select_ssr_bundle;
+        let reference = window(LEFT, 10, RIGHT);
+        let longer = window(LEFT, 12, RIGHT);
+        let mut sample = sample_showing(0, vec![row(0, 3, -3.0), row(1, 3, -3.0)]);
+        sample.partials = vec![partial(
+            &[LEFT_SNP, &b"AAAA"[..]].concat(),
+            HeldFlank::Left,
+            3,
+        )];
+        let observation = bundle(&[&reference, &longer], vec![sample]);
+        let capped = select_ssr_bundle(&observation, &ssr_config(2), &mut SelectionScratch::new());
+        let admitted: Vec<Vec<u8>> = capped
+            .selection
+            .alleles()
+            .iter()
+            .map(<[u8]>::to_vec)
+            .collect();
+        assert_eq!(admitted, vec![reference.clone(), longer.clone()]);
+        assert_eq!(
+            capped.selection.verdict(),
+            crate::calling::allele_candidates::SelectionVerdict::Selected
+        );
+        let roomy = select_ssr_bundle(&observation, &ssr_config(32), &mut SelectionScratch::new());
+        assert_eq!(
+            roomy.selection.alleles().len(),
+            4,
+            "the SNP with each of the two lengths"
+        );
+    }
+}

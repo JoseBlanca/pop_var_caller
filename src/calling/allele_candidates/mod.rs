@@ -33,6 +33,9 @@
 /// Partial reads that single out one sequence count toward selection at STR segments and STR
 /// bundles (`candidate_alleles_ssr.md` §8.1).
 mod deciding_partial_reads;
+/// Window sequences built from a flank and a repeat seen apart: extra candidates at STR bundles
+/// (`str_bundle_loci.md` §7.2).
+mod flank_and_repeat_candidates;
 pub mod generic;
 pub mod ssr;
 /// The repeat-tract selector against production's, on a committed tomato fixture — spec §10's

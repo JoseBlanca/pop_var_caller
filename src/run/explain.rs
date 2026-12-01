@@ -322,6 +322,24 @@ pub(crate) fn selection_rows(
         }
         rows.push(row);
     }
+    // A bundle's window sequences built from a flank and a repeat seen apart, which no read showed
+    // whole: selection appended them to the table it remapped, past the merge's own alleles.
+    for appended in observation.alleles.len()..selection.remap().table_len() {
+        if let Some(candidate) = selection.remap().candidate_for(appended)
+            && let Some(bases) = selection.alleles().iter().nth(usize::from(candidate.0))
+        {
+            rows.push(
+                ExplainRow::of(
+                    region,
+                    ExplainStep::Allele,
+                    format!("kept_as_candidate_{}", candidate.0),
+                )
+                .about(spelled(bases))
+                .with("cohort_reads", 0)
+                .with("offered", "flank_and_repeat"),
+            );
+        }
+    }
 
     for sample in &observation.per_sample {
         for (allele, bases) in observation.alleles.iter().enumerate() {
