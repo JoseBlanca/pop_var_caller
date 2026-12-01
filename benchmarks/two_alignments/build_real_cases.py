@@ -3,7 +3,7 @@
     uv run --with pysam python build_real_cases.py issue1  --download DIR
     uv run --with pysam python build_real_cases.py hg002   --ref GRCh38.fa --truth TRUTH.vcf.gz
     uv run --with pysam python build_real_cases.py stutter --cohort DIR
-    uv run --with pysam python build_real_cases.py tomato  --ref TOMATO.fa --sites TOMATO_SITES.tsv
+    uv run --with pysam python build_real_cases.py tomato  --sites TOMATO_SITES.tsv --counts TOMATO_COUNTS.tsv
 
 Each reads `catalogue/<dataset>_sites.tsv` (the sites chosen by hand, with why) and writes
 `catalogue/<dataset>_cases.tsv` and `catalogue/<dataset>_expected.tsv`:
@@ -14,9 +14,11 @@ Each reads `catalogue/<dataset>_sites.tsv` (the sites chosen by hand, with why) 
   truth is the reference just outside the window) holds.
 - **stutter**: the simulator's own tables (`segment_alleles.tsv`, `segment_genotypes.tsv`, and the
   bundle tables): each sample's two window sequences, all 50 samples.
-- **tomato**: no truth. The expected answer is the read-bases check (find_sites.py --all output
-  for the 63 accessions, `--sites`): the observed haplotypes are those with two or more spanning
-  reads pooled; a sample is scored only when its reads are unambiguous (see `tomato_genotype`).
+- **tomato**: no truth. The expected answer is the stutter-aware read-bases check
+  (lib/stutter.py) on each accession's spanning-read counts (`--counts`, from find_sites.py
+  --counts-out over all the tomato windows, which also give the stutter rates); `--sites` is the
+  find_sites.py --all output, for the windows. An accession whose reads fit stutter and a second
+  haplotype alike is written AMBIGUOUS and scored apart; one with too few reads is left out.
 """
 
 import argparse
@@ -84,25 +86,6 @@ def from_truth_vcf(vcf_path, fasta_path, sites, category, samples=None, clear=Tr
     return cases, expected
 
 
-def tomato_genotype(counts, haps):
-    """A sample's genotype from its reads, or None when the reads do not settle it.
-
-    counts: {haplotype: reads of this sample}. Homozygous when one haplotype has 3 or more reads
-    and no other observed haplotype has any. Heterozygous when exactly two have reads, each 3 or
-    more and the smaller at least a third of the two together: tomato libraries stutter, and a
-    stutter product that is a real allele elsewhere in the cohort can take one or two of a
-    sample's reads. Anything else is left unscored."""
-    seen = {h: k for h, k in counts.items() if k > 0}
-    if len(seen) == 1:
-        (h, k), = seen.items()
-        return (h, h) if k >= 3 else None
-    if len(seen) == 2:
-        (a, ka), (b, kb) = sorted(seen.items())
-        if min(ka, kb) >= 3 and min(ka, kb) * 3 >= ka + kb:
-            return (a, b)
-    return None
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dataset", choices=["issue1", "hg002", "stutter", "tomato"])
@@ -111,6 +94,7 @@ def main():
     ap.add_argument("--truth")
     ap.add_argument("--cohort")
     ap.add_argument("--sites")
+    ap.add_argument("--counts", help="tomato: find_sites.py --counts-out over the tomato windows")
     args = ap.parse_args()
     sites = read_sites(args.dataset)
     if args.dataset == "issue1":
@@ -147,38 +131,46 @@ def main():
             cases.append(c)
         write("stutter", cases, expected, ["unit", "shape", "note", "scan_start", "scan_end"])
     else:
-        fa = pysam.FastaFile(args.ref)
-        found = {}
+        # Stutter-aware (lib/stutter.py): the rates come from every window of the scan, the
+        # genotypes from each accession's spanning-read counts at the site's window.
+        import stutter
+        counts = stutter.read_counts(args.counts)
+        rates = stutter.estimate_rates(counts.values())
+        with open(os.path.join(CAT, "tomato_stutter_rates.tsv"), "w") as fh:
+            fh.write("period\tunits\tstep\tstutter_reads\tparent_reads\trate\n")
+            for row in rates.rows():
+                fh.write("\t".join(f"{x:.4f}" if isinstance(x, float) else str(x) for x in row)
+                         + "\n")
+        windows = {}
         with open(args.sites) as fh:
             for r in csv.DictReader(fh, delimiter="\t"):
-                found.setdefault(r["name"], []).append(r)
+                windows[r["name"]] = r
         cases, expected = [], []
         for site in sites:
-            rows = found[site["unit"]]
-            haps = {}
-            for r in rows:
-                per = {}
-                for item in r["samples"].split(","):
-                    if item:
-                        smp, k = item.rsplit(":", 1)
-                        per[smp] = int(k)
-                haps[r["haplotype_bases"]] = per
-            samples = sorted({smp for per in haps.values() for smp in per})
-            for h in haps:
+            w = windows[site["unit"]]
+            per = counts[site["unit"]]
+            tally = {"hom": 0, "het": 0, "ambiguous": 0, "unscored": 0}
+            known = set()
+            stutter_seen = 0
+            for smp in sorted(per):
+                kind, pair, cls = stutter.genotype(per[smp], rates)
+                tally[kind] += 1
+                known.update(s for s, (v, _p) in cls.items() if v in ("haplotype", "ambiguous"))
+                stutter_seen += sum(1 for v, _p in cls.values() if v == "stutter")
+                if kind in ("hom", "het"):
+                    expected.append((site["case"], smp, *pair))
+                elif kind == "ambiguous":
+                    expected.append((site["case"], smp, "AMBIGUOUS", "AMBIGUOUS"))
+            for h in sorted(known):
                 expected.append((site["case"], "*", h, h))
-            scored = 0
-            for smp in samples:
-                gt = tomato_genotype({h: per.get(smp, 0) for h, per in haps.items()}, haps)
-                if gt:
-                    expected.append((site["case"], smp, *gt))
-                    scored += 1
-            r0 = rows[0]
             c = dict(site)
-            c.update(category="tomato", chrom=r0["chrom"], start=r0["start"], end=r0["end"],
-                     haplotypes=len(haps), scored_samples=scored, scan_start=r0["start"],
-                     scan_end=r0["end"])
+            c.update(category="tomato", chrom=w["chrom"], start=w["start"], end=w["end"],
+                     haplotypes=len(known), scored_samples=tally["hom"] + tally["het"],
+                     ambiguous_samples=tally["ambiguous"], stutter_sequences=stutter_seen,
+                     scan_start=w["start"], scan_end=w["end"])
             cases.append(c)
         write("tomato", cases, expected, ["shape", "note", "haplotypes", "scored_samples",
+                                          "ambiguous_samples", "stutter_sequences",
                                           "scan_start", "scan_end"])
 
 

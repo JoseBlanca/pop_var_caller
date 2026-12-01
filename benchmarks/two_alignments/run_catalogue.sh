@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # **The two-alignments catalogue, scored for one pvc binary.**
 #
-#   benchmarks/two_alignments/run_catalogue.sh <pvc binary> [--only constructed,stutter,hg002,tomato,issue1]
+#   benchmarks/two_alignments/run_catalogue.sh <pvc binary> [--only constructed,constructed_bwa,
+#       constructed_stutter,stutter,hg002,tomato,issue1]
 #
 # Runs every case of the catalogue (README.md in this directory) with the given pvc, in direct
 # mode (call-from-alignments --defaults) and, where the dataset is small enough, psp mode
@@ -12,7 +13,8 @@
 # and in the summary, and its cases are not scored.
 #
 # Inputs it builds once into WORK (default <checkout>/tmp/two_alignments), then reuses:
-#   constructed/<config>/   make_constructed.py, four configurations (seconds)
+#   constructed/<config>/   make_constructed.py, four configurations (seconds); likewise
+#   constructed_bwa/, constructed_stutter/ (bwa mem must be on the PATH for the first)
 #   stutter_pcr_50_15/      make_stutter_cohort.sh (about 15 minutes; needs the simulator,
 #                           built with `cargo build --release --example ng_str_stutter_benchmark`,
 #                           found beside the pvc binary or given as SIMULATOR=)
@@ -25,7 +27,7 @@ set -euo pipefail
 
 pvc=$(cd "$(dirname "${1:?usage: $0 <pvc binary> [--only list]}")" && pwd)/$(basename "$1")
 shift
-only=constructed,stutter,hg002,tomato,issue1
+only=constructed,constructed_bwa,constructed_stutter,stutter,hg002,tomato,issue1
 if [[ "${1:-}" == "--only" ]]; then only=${2:?--only needs a list}; fi
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -117,25 +119,36 @@ catalog_for() {  # catalog_for <reference> <name>: built by this pvc, once per r
 }
 
 # --- constructed -------------------------------------------------------------------------------
-if want constructed; then
+# Three sources from one set of shapes: `constructed` (minimap2), `constructed_bwa` (the same
+# simulated reads aligned by bwa mem) and `constructed_stutter` (minimap2, plus reads from stutter
+# products at the stuttering benchmark's `pcr` rates).
+for kind in constructed constructed_bwa constructed_stutter; do
+  want $kind || continue
+  case $kind in
+    constructed) flags=() ;;
+    constructed_bwa) flags=(--aligner bwa) ;;
+    constructed_stutter) flags=(--stutter pcr) ;;
+  esac
   for cfg in s1_d3 s1_d100 s20_d3 s20_d100; do
-    d=$work/constructed/$cfg
+    d=$work/$kind/$cfg
     n=${cfg#s}; n=${n%%_*}; depth=${cfg##*_d}
     if [[ ! -s $d/expected.tsv ]]; then
-      echo "[build] constructed $cfg"
+      echo "[build] $kind $cfg"
+      mkdir -p "$work/$kind"
       "${py[@]}" "$here/make_constructed.py" --out "$d" --samples "$n" --depth "$depth" \
-        --threads "$threads" --genomes "$genomes" > "$d.build.log" 2>&1 || die "building $cfg failed"
+        --threads "$threads" --genomes "$genomes" ${flags[@]+"${flags[@]}"} > "$d.build.log" 2>&1 \
+        || die "building $kind $cfg failed"
     fi
-    cat=$(catalog_for "$d/reference.fa" "constructed_$cfg")
-    regions_of "$d/cases.tsv" "$results/constructed_$cfg.bed"
-    two_ways "constructed_$cfg" "$d/reference.fa" "$d/cases.tsv" "$d"/bams/*.bam
+    cat=$(catalog_for "$d/reference.fa" "${kind}_$cfg")
+    regions_of "$d/cases.tsv" "$results/${kind}_$cfg.bed"
+    two_ways "${kind}_$cfg" "$d/reference.fa" "$d/cases.tsv" "$d"/bams/*.bam
     for mode in direct psp; do
-      echo "[run]   constructed $cfg $mode"
-      call "constructed_$cfg" $mode "$d/reference.fa" "$cat" "$results/constructed_$cfg.bed" "$d"/bams/*.bam \
-        && score "constructed_$cfg" $mode "$d/cases.tsv" "$d/expected.tsv" "$d/reference.fa"
+      echo "[run]   $kind $cfg $mode"
+      call "${kind}_$cfg" $mode "$d/reference.fa" "$cat" "$results/${kind}_$cfg.bed" "$d"/bams/*.bam \
+        && score "${kind}_$cfg" $mode "$d/cases.tsv" "$d/expected.tsv" "$d/reference.fa"
     done
   done
-fi
+done
 
 # --- stuttering benchmark ----------------------------------------------------------------------
 if want stutter; then

@@ -17,6 +17,11 @@ chosen with no truth record within 25 bases of a window). The sample is
 
   right    both called haplotypes are the expected ones;
   nocall   every record it has in the window is `./.` (or a missing allele);
+  ambiguous  the expected answer itself is ambiguous: its reads fit stutter and a second
+           haplotype alike (tomato's read-bases answers); counted apart, never right or wrong.
+
+Expected rows with sample `*` name haplotypes the cohort carries though no scored sample is known
+to; a call of one is not counted as invented.
   split    the expected haplotypes are one of several the genotypes allow: the true haplotype is
            written as pieces in unphased records, and another assignment of them is as likely;
   wrong    otherwise — a wrong allele, a missing one, or records that overlap on one haplotype.
@@ -35,6 +40,10 @@ import sys
 from collections import Counter, defaultdict
 
 import pysam
+
+# The expected-haplotype value of a sample whose reads cannot tell stutter from a real allele
+# (lib/stutter.py): it is counted apart, neither right nor wrong.
+AMBIGUOUS = "AMBIGUOUS"
 
 
 def load_calls(path):
@@ -162,7 +171,7 @@ def main():
             cases.append(f)
     out = open(args.out, "w")
     out.write("mode\tcategory\tcase\tverdict\tsamples_right\tsamples_split\tsamples_wrong\t"
-              "samples_nocall\t"
+              "samples_nocall\tsamples_ambiguous\t"
               "haplotypes_right\tinvented\tmissed\tcalled_records\n")
     det = open(args.details, "w") if args.details else None
     if det:
@@ -178,7 +187,18 @@ def main():
         hap_right = 0
         called_haps, true_haps = set(), set()
         refwin = ref_full
+        known = set()
         for sample, (h1, h2) in sorted(expected[case].items()):
+            if sample == "*":
+                # a haplotype the cohort carries, though no scored sample is known to: a call of
+                # it is not invented
+                known.add(lpad + h1 + rpad)
+                continue
+            if h1 == AMBIGUOUS:
+                counts["ambiguous"] += 1
+                if det:
+                    det.write(f"{args.mode}\t{case}\t{sample}\tambiguous\t-\t-\n")
+                continue
             exp = (lpad + h1 + rpad, lpad + h2 + rpad)
             true_haps.update(exp)
             if sample not in samples:
@@ -198,13 +218,13 @@ def main():
             counts[verdict] += 1
             if det:
                 det.write(f"{args.mode}\t{case}\t{sample}\t{verdict}\t{exp[0]}/{exp[1]}\t{called}\n")
-        invented = len({h for h in called_haps if h not in true_haps})
+        invented = len({h for h in called_haps if h not in true_haps and h not in known})
         missed = len({h for h in true_haps if h != refwin and h not in called_haps})
-        n = sum(counts.values())
-        verdict = ("right" if counts["right"] == n else
+        n = sum(v for k, v in counts.items() if k != "ambiguous")
+        verdict = ("ambiguous" if n == 0 else "right" if counts["right"] == n else
                    "split" if counts["right"] + counts["split"] == n else "wrong")
         out.write(f"{args.mode}\t{c['category']}\t{case}\t{verdict}\t{counts['right']}\t"
-                  f"{counts['split']}\t{counts['wrong']}\t{counts['nocall']}\t{hap_right}/{2 * n}\t{invented}\t"
+                  f"{counts['split']}\t{counts['wrong']}\t{counts['nocall']}\t{counts['ambiguous']}\t{hap_right}/{2 * n}\t{invented}\t"
                   f"{missed}\t{'; '.join(r['text'] for r in ov) or '-'}\n")
     out.close()
     if det:

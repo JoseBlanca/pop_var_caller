@@ -115,9 +115,20 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--all", action="store_true", help="every observed haplotype")
     ap.add_argument("--min-reads", type=int, default=2)
+    ap.add_argument("--counts-out", help="every bases string of every sample's spanning reads, "
+                    "with its read count (window, sample, reads, bases): the input of the "
+                    "stutter-aware check, stutter.py")
     args = ap.parse_args()
     windows = read_windows(args.windows)
     result = analyse_windows(args.ref, windows, args.alignments, args.min_reads)
+    if args.counts_out:
+        from collections import Counter
+        with open(args.counts_out, "w") as fh:
+            fh.write("window\tsample\treads\tbases\n")
+            for i, (_c, _s, _e, n) in enumerate(windows):
+                counts = Counter((r.sample, r.bases) for r in result[i][0] if r.kind == "span")
+                for (smp, b), k in sorted(counts.items()):
+                    fh.write(f"{n}\t{smp}\t{k}\t{b}\n")
     rows = []
     for i, w in enumerate(windows):
         rows.extend(rows_of(w, result[i][1], args.all))

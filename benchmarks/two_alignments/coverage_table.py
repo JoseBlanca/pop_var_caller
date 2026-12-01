@@ -5,7 +5,7 @@
 Columns: case, shape, source, samples, depth, aligner wrote one haplotype two ways (from the
 read-bases check of the run's own reads: reads written with another description, and reads cut
 short, summed over the non-reference haplotypes), where the expected answer comes from, and the
-verdict in each mode with the samples right/split/wrong/no-call.
+verdict in each mode with the samples right/split/wrong/no-call/ambiguous.
 """
 
 import csv
@@ -17,6 +17,9 @@ from collections import defaultdict
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = {
     "constructed": ("constructed", "simulated haplotypes (shapes.py), wgsim + minimap2"),
+    "constructed_bwa": ("constructed, bwa", "simulated haplotypes (shapes.py), wgsim + bwa mem"),
+    "constructed_stutter": ("constructed, stutter",
+                            "simulated haplotypes (shapes.py), wgsim with pcr stutter + minimap2"),
     "hg002": ("HG002", "GIAB tandem-repeat truth v1.0.1"),
     "stutter": ("simulated (stuttering benchmark)", "simulator truth"),
     "tomato": ("tomato", "read-bases check"),
@@ -49,8 +52,9 @@ def two_ways(results):
 
 def run_size(run, case):
     if run.startswith("constructed_"):
-        cfg = run.split("_", 1)[1]
-        return cfg.split("_")[0][1:], cfg.split("_d")[1]
+        import re
+        m = re.search(r"s(\d+)_d(\d+)$", run)
+        return m.group(1), m.group(2)
     if run.startswith("hg002_"):
         return "1", run.split("_")[1].rstrip("x")
     if run == "stutter":
@@ -82,7 +86,8 @@ def main():
                                      two_ways="yes" if other >= 2 else ("one read" if other else "no"),
                                      other_reads=other, cut_short=cut, truth=truth)
                 rows[key][r["mode"]] = (f"{r['verdict']} {r['samples_right']}/{r['samples_split']}/"
-                                        f"{r['samples_wrong']}/{r['samples_nocall']}")
+                                        f"{r['samples_wrong']}/{r['samples_nocall']}/"
+                                        f"{r['samples_ambiguous']}")
     cols = ["case", "shape", "source", "samples", "depth", "two_ways", "other_reads", "cut_short",
             "truth", "direct", "psp"]
     print("\t".join(cols))

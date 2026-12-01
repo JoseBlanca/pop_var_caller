@@ -29,16 +29,16 @@ def main():
         t = tot[k]
         t["cases"] += 1
         t["case_" + r["verdict"]] += 1
-        for v in ("right", "split", "wrong", "nocall"):
-            t["s_" + v] += int(r["samples_" + v])
+        for v in ("right", "split", "wrong", "nocall", "ambiguous"):
+            t["s_" + v] += int(r.get("samples_" + v, 0))
         t["invented"] += int(r["invented"])
         t["missed"] += int(r["missed"])
     print("category\tmode\tcases\tright\tsplit\twrong\t| samples right\tsplit\twrong\tnocall"
-          "\t| invented\tmissed")
+          "\tambiguous\t| invented\tmissed")
     for (cat, mode), t in sorted(tot.items()):
         print(f"{cat}\t{mode}\t{t['cases']}\t{t['case_right']}\t{t['case_split']}\t"
               f"{t['case_wrong']}\t| {t['s_right']}\t{t['s_split']}\t{t['s_wrong']}\t"
-              f"{t['s_nocall']}\t| {t['invented']}\t{t['missed']}")
+              f"{t['s_nocall']}\t{t['s_ambiguous']}\t| {t['invented']}\t{t['missed']}")
     failed = os.path.join(d, "failed.txt")
     if os.path.exists(failed):
         print()
