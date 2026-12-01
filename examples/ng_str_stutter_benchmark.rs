@@ -129,6 +129,7 @@
 //! | `cross` | `none` | `f2`: `sim000` and `sim001` are inbred parents, founder 0 and founder 1 on both copies, and every other sample is their F2 |
 //! | `crossovers` | 1 | with `cross=f2`: crossovers on one contig in one meiosis, on average (Poisson, no interference) — one contig plays a whole chromosome |
 //! | `haplotypes` | — | a file from `scripts/msprime_haplotypes.py`: each sample's copies are two of its coalescent haplotypes (autozygous runs still laid by `inbreeding`), and each event's alleles follow their genealogy at the nearest unused sites at or after it; the events' drawn frequencies are then not used |
+//! | `hybrids` | 0 | with `haplotypes`: the last `hybrids` samples are F1 hybrids — hybrid `i`'s copies are the first haplotypes of non-hybrid samples `2i` and `2i + 1` (modulo their count), with no autozygous runs: a cross between two of the cohort's lines |
 //! | `snp_rate` | 0.001 | SNPs away from the segments, per base; a dense setting such as 0.01 gives tomato-like short gaps between heterozygotes, for read-backed phase (read phase spec §7.3) |
 //! | `threads` | all | how many samples are sequenced at once |
 //! | `seed` | 20261009 | the draw's seed; the whole output is a function of it and the rest |
@@ -643,6 +644,8 @@ struct Settings {
     /// A haplotype file from `scripts/msprime_haplotypes.py`: every sample's two copies are two of
     /// its haplotypes, and every event's alleles follow the haplotypes' genealogy there.
     haplotypes: Option<PathBuf>,
+    /// With `haplotypes`: how many samples, at the end, are F1 hybrids of two earlier samples.
+    hybrids: usize,
     threads: usize,
     seed: u64,
     /// SNPs away from the segments, per base.
@@ -670,6 +673,7 @@ impl Default for Settings {
             cross: Cross::None,
             crossovers: 1.0,
             haplotypes: None,
+            hybrids: 0,
             threads: std::thread::available_parallelism().map_or(1, usize::from),
             seed: 20_261_009,
             snp_rate: SNP_RATE,
@@ -710,6 +714,7 @@ impl Settings {
                 "cross" => settings.cross = Cross::parse(value)?,
                 "crossovers" => settings.crossovers = number()?,
                 "haplotypes" => settings.haplotypes = Some(PathBuf::from(value)),
+                "hybrids" => settings.hybrids = number()? as usize,
                 "threads" => settings.threads = number()? as usize,
                 "seed" => settings.seed = number()? as u64,
                 "snp_rate" => settings.snp_rate = number()?,
@@ -775,6 +780,12 @@ impl Settings {
                     settings.crossovers
                 ));
             }
+        }
+        if settings.hybrids > 0
+            && (settings.haplotypes.is_none() || settings.hybrids + 2 > settings.samples)
+        {
+            return Err("hybrids needs haplotypes and at least two samples that are not hybrids"
+                .to_string());
         }
         if settings.haplotypes.is_some() && (settings.run_kb.is_nan() || settings.run_kb <= 0.0) {
             return Err("run_kb must be positive".to_string());
@@ -2918,6 +2929,12 @@ fn haplotype_ancestry_of(
     settings: &Settings,
     draw: &mut Draw,
 ) -> Vec<AncestryPiece> {
+    let lines = settings.samples - settings.hybrids;
+    if sample >= lines {
+        let hybrid = sample - lines;
+        let (a, b) = ((2 * hybrid) % lines, (2 * hybrid + 1) % lines);
+        return merge_tracks(length, &[(0, 2 * a)], &[(0, 2 * b)], &[(0, false)]);
+    }
     let runs = autozygous_track(length, settings.run_kb * 1_000.0, settings.inbreeding, draw);
     merge_tracks(length, &[(0, 2 * sample)], &[(0, 2 * sample + 1)], &runs)
 }
