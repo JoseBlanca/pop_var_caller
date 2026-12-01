@@ -1268,7 +1268,7 @@ fn fit_alpha(
         .filter(|&m| markers[m].depth[unit] > 0)
         .collect();
 
-    let score = |alpha: f64| -> f64 {
+    let score = |alpha: f64, own_hom_excess: f64| -> f64 {
         covered
             .iter()
             .map(|&m| {
@@ -1279,7 +1279,7 @@ fn fit_alpha(
                         marker.depth_low[unit]..=marker.depth_high[unit],
                         frequency_at(&lines[m], coordinates),
                         contaminant_frequency(m),
-                        hom_excess,
+                        own_hom_excess,
                         error,
                         alpha,
                     )
@@ -1287,12 +1287,34 @@ fn fit_alpha(
             .sum()
     };
 
-    let alpha = golden(0.0, 0.5, &score);
+    // **The sample's own heterozygosity is free to rise above what its fitted F says**, under
+    // both answers. The fitted F cannot go below 0, so a plant more heterozygous than the
+    // panel's frequencies predict — an F1, an F2 — would otherwise have its extra heterozygotes
+    // read as another sample's reads. Here they are first offered to the plant itself: its own
+    // homozygote excess is searched between OWN_HOM_EXCESS_FLOOR and the fitted value, and a
+    // fraction must beat the best of those. (Prototype, branch contam-free-het.)
+    let ceiling = hom_excess;
+    let best_own = |alpha: f64| -> (f64, f64) {
+        if ceiling <= OWN_HOM_EXCESS_FLOOR {
+            return (ceiling, score(alpha, ceiling));
+        }
+        let h = golden_steps(OWN_HOM_EXCESS_FLOOR, ceiling, 20, |h| score(alpha, h));
+        let (at_h, at_ceiling) = (score(alpha, h), score(alpha, ceiling));
+        if at_ceiling >= at_h { (ceiling, at_ceiling) } else { (h, at_h) }
+    };
+    let (_, null) = best_own(0.0);
+    let mut own = ceiling;
+    let mut alpha = 0.0;
+    for _ in 0..3 {
+        alpha = golden_steps(0.0, 0.5, 20, |a| score(a, own));
+        own = best_own(alpha).0;
+    }
+    let alternative = score(alpha, own);
     // The bracket never reaches zero, and zero is the answer that matters most: a clean sample
     // must be able to come back clean rather than at the smallest value the search can express.
     // **And a fraction is kept only where it explains the reads clearly better than none** — see
     // [`MIN_LIKELIHOOD_RATIO`].
-    if 2.0 * (score(alpha) - score(0.0)) < MIN_LIKELIHOOD_RATIO {
+    if 2.0 * (alternative - null) < MIN_LIKELIHOOD_RATIO {
         0.0
     } else {
         alpha
@@ -1312,14 +1334,24 @@ fn fit_alpha(
 /// move the score always was: the counts of markers and reads behind the number travel with it.
 const MIN_LIKELIHOOD_RATIO: f64 = 10.83;
 
+/// The lowest homozygote excess the contamination fit offers a sample's own genotype: −1, where
+/// every segregating marker at frequency one half is heterozygous, as in an F1 of two lines.
+const OWN_HOM_EXCESS_FLOOR: f64 = -1.0;
+
 /// The largest value of a one-dimensional score on `[low, high]`, by golden section. Thirty
 /// steps take a bracket of a half down to two parts in ten million.
-fn golden(low: f64, high: f64, mut score: impl FnMut(f64) -> f64) -> f64 {
+#[allow(dead_code)]
+fn golden(low: f64, high: f64, score: impl FnMut(f64) -> f64) -> f64 {
+    golden_steps(low, high, 30, score)
+}
+
+/// [`golden`] with a chosen number of steps.
+fn golden_steps(low: f64, high: f64, steps: usize, mut score: impl FnMut(f64) -> f64) -> f64 {
     const PHI: f64 = 0.618_033_988_749_895;
     let (mut low, mut high) = (low, high);
     let (mut c, mut d) = (high - PHI * (high - low), low + PHI * (high - low));
     let (mut fc, mut fd) = (score(c), score(d));
-    for _ in 0..30 {
+    for _ in 0..steps {
         if fc > fd {
             high = d;
             d = c;
@@ -1401,11 +1433,15 @@ fn read_share(copies: usize, error: f64) -> f64 {
 
 fn genotype_priors(frequency: f64, hom_excess: f64) -> [f64; 3] {
     let (p, q) = (frequency, 1.0 - frequency);
-    [
-        q * q + hom_excess * p * q,
-        2.0 * p * q * (1.0 - hom_excess),
-        p * p + hom_excess * p * q,
-    ]
+    // Below 0 a homozygote's share can go negative at a skewed frequency: floor it and
+    // renormalise, so a heterozygote excess means "as heterozygous as the frequency allows".
+    let raw = [
+        (q * q + hom_excess * p * q).max(1e-9),
+        (2.0 * p * q * (1.0 - hom_excess)).max(1e-9),
+        (p * p + hom_excess * p * q).max(1e-9),
+    ];
+    let total = raw[0] + raw[1] + raw[2];
+    [raw[0] / total, raw[1] / total, raw[2] / total]
 }
 
 /// `P(k of n reads showed the allele)`, without the binomial coefficient — it is the same for
