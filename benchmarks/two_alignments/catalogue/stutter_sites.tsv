@@ -1,0 +1,17 @@
+# Stuttering-benchmark sites (50 samples x 15 reads a position, design pcr, seed 20261009): drawn by select_sites.py (--per-shape 5 --truth-only --seed 1) from find_sites.py --all over every STR segment and bundle window, classified by classify_stutter.py. stutter_chr1_813104 is segment seg00602, the known chr1:813,131 case.
+case	chrom	start	end	shape	note	unit
+stutter_chr3_158394	chr3	158393	158493	gap_vs_mismatches	usual 158427A>G 158431-AGG (28 spanning reads); other 158427A>G 158433G>A; written another way: - spanning, 2 partial	bun00275
+stutter_chr2_734490	chr2	734489	734632	gap_vs_mismatches	usual 734563-AAAAC (4 spanning reads); other 734573A>C 734578C>A; written another way: - spanning, 7 partial	bun00215
+stutter_chr3_613643	chr3	613642	613768	gap_vs_mismatches	usual 613715+AAAACA (5 spanning reads); other 613706G>A 613714A>C 613715C>A; written another way: - spanning, 4 partial	bun00321
+stutter_chr3_298113	chr3	298112	298226	gap_vs_mismatches	usual 298169+TTTATC (6 spanning reads); other 298169T>C; written another way: - spanning, 13 partial	seg01721
+stutter_chr1_533751	chr1	533750	533884	gap_vs_mismatches	usual 533807-ATTTTT (60 spanning reads); other 533838T>G 533844G>T; written another way: - spanning, 11 partial	bun00071
+stutter_chr2_949934	chr2	949933	950038	indel_other_length	usual 949963+CTGCTG (18 spanning reads); other 950009-AA; written another way: - spanning, 3 partial	seg01467
+stutter_chr1_227594	chr1	227593	227685	indel_other_length	usual 227648+TTT (82 spanning reads); other 227648-A; written another way: - spanning, 30 partial	bun00034
+stutter_chr1_813104	chr1	813103	813229	indel_other_length	usual 813132+TTTT 813133A>T (5 spanning reads); other 813132-AA; written another way: - spanning, 15 partial	seg00602
+stutter_chr1_412125	chr1	412124	412221	indel_other_length	usual 412167A>C 412169G>C 412171-GAAGAG (19 spanning reads); other 412154+CACA; written another way: - spanning, 3 partial	bun00063
+stutter_chr2_114324	chr2	114323	114413	indel_other_length	usual 114374-CAGCAGCAGC (202 spanning reads); other 114383-C; written another way: - spanning, 38 partial	seg00822
+stutter_chr1_743021	chr1	743020	743164	indel_pair	usual 743051-AACAATAACAAT 743135-CC 743138C>A (1 spanning reads); other 743125-CAATAACAATCCAC; written another way: 743125-CAATAACAATCCAC=1 spanning, 4 partial	seg00549
+stutter_chr1_480190	chr1	480189	480270	indel_pair	usual 480217+A 480219+AC (12 spanning reads); other 480217+ACA 480218C>A 480219A>C; written another way: 480217+ACA 480218C>A 480219A>C=4 spanning, 5 partial	seg00351
+stutter_chr3_944566	chr3	944565	944662	indel_pair	usual 944595+CTTTTCTTTTCTTT 944611+T (84 spanning reads); other 944610T>C 944611C>T; written another way: - spanning, 74 partial	bun00366
+stutter_chr4_22309	chr4	22308	22429	indel_pair	usual 22339-CAG 22374+GAAAAAGAAAAA (75 spanning reads); other 22374-G; written another way: - spanning, 91 partial	bun00379
+stutter_chr1_873206	chr1	873205	873319	indel_pair	usual 873236-AGAT 873269+TA (133 spanning reads); other 873236-AGAT 873283T>A; written another way: - spanning, 24 partial	bun00120
