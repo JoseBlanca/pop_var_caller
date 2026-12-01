@@ -1,0 +1,2 @@
+tmp/flankcand/cost/a/hg002_30x.explain.tsv	bundle loci 20857	alternatives kept 12111 (0.581 a locus)	appended by the rule 0 (0.000 a locus)	loci with an appended one 0
+tmp/flankcand/cost/d/hg002_30x.explain.tsv	bundle loci 20857	alternatives kept 12731 (0.610 a locus)	appended by the rule 260 (0.012 a locus)	loci with an appended one 155

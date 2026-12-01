@@ -1,0 +1,31 @@
+locus	side	change	accessions	verdict	reason
+SL4.0ch01:32,959,044	right	CTTAAA>TTTAAA	2	unclear	one crossing read carries it in each accession; the fix now calls it in one of the two
+SL4.0ch01:33,003,517	right	CAATTA>TAATTA	3	A right	no alignment carrier; 0 of 6 crossing reads show main's CA>A deletion
+SL4.0ch01:33,011,782	right	GCTTTA>TCTTTA	11	A right (lean)	one read an accession, none crossing, 6 of 16 carriers at Q>=20: a G>T after a C run seen once in each of 11 accessions; window record also dropped by the paralog filter, as is main's tract record
+SL4.0ch01:85,924,631	left	GAGTTA>GAGTTT	1	A right	all 7 crossing reads show A's homozygous GAGTA-T8 sequence; main's second allele has no read
+SL4.0ch02:28,434,027	right	GGTTAA>AGTTAA	1	unclear	one partial read
+SL4.0ch02:39,730,457	right	AAAAAA>TTAAAA	1	unclear	one crossing read, a longer T run
+SL4.0ch03:1,851,481	right	GAAGTAAAAAA>GAAGCAAAAAA	1	not a loss	A calls the T>C inside a length-change allele (TAAAGC-A11-GCA); the comparison stretch is wider than the window
+SL4.0ch03:40,457,505	left	CCTCTCTCC>CCTCTCTCT	7	A right	0 of 61 crossing reads show main's flank; main spells a CT-repeat length change as C>T plus indels
+SL4.0ch03:40,491,814	right	CCTAGC>CGTAGC	3	main right (lean)	3 of 19 crossing reads show C>G alone; in SRS3394701 the reads favour {AG, CG} over the call 0/3 by 4.0 nats, and the genotype prior chose 0/3
+SL4.0ch03:48,147,992	right	(long)	1	A right	no alignment carrier; both crossing reads are A's called allele
+SL4.0ch04:14,881,868	right	AAAATC>ATAATC	27	A right	no alignment carrier in any accession; main's flank base is its spelling of a deletion in a 47-base AT repeat
+SL4.0ch04:14,915,786	left	TATCGA>TATCGG	3	unclear	one partial read an accession
+SL4.0ch04:28,296,661	left	AAGGAA>AAGGAC	1	A right	3 carriers, none at Q>=20; the one crossing read is A's allele
+SL4.0ch04:39,610,815	left	CCCTACTTTTTTTG>CCCTACTTTTTTTT	1	A right	all 5 crossing reads show A's homozygous allele; one partial carrier
+SL4.0ch04:43,725,968	right	ATGATC>ACGATC	3	unclear	110-base compound repeat; 2 of 8 crossing reads carry it
+SL4.0ch05:46,952,770	right	TTTGTA>ATTGTA	1	A right	0 of 5 crossing reads carry it; 4 show A's A9 allele
+SL4.0ch05:51,015,179	left	GGAGAA>GGAGAG	2	unclear	1-2 reads an accession, all carrying it; the fix now calls it in one accession
+SL4.0ch05:58,414,442	right	GTAAAA>GTAGAA	1	unclear	one carrier, below Q20
+SL4.0ch05:58,429,414	right	TAAATA>AAAATA	4	A right	0 of 36 crossing reads show main's flank; A's long A-run alleles are what the reads show
+SL4.0ch06:18,747,483	left	TGGACA>AGGACA	1	main right (lean)	3 carriers at Q>=20 in the alignments but no crossing row in the psp; the candidate exists (8 cohort reads); the genotype prior chose 0/0
+SL4.0ch08:2,967,352	left	(ins2)	1	A right	main writes 5 records; A's 6/7 is what the 4 crossing reads show
+SL4.0ch08:3,007,366	right	GTTTAT>TATTAT	1	unclear	ATT repeat with expansions; no crossing read
+SL4.0ch08:3,041,044	left	AGCTCA>AGCTCT	1	unclear	one crossing read; the change is common in the cohort (41 reads)
+SL4.0ch08:30,929,952	right	CTATAG>CTAGAG	9	A right	reads show a deletion, T>G and G>C on one haplotype; main writes the deletion and T>G and misses the G>C, so its flank CTAGAG is no read's; A's CTAGAC is
+SL4.0ch09:6,244,792	left	GAAAAAG>GAAAAAT	5	A right	0 of 43 crossing reads show main's flank; A/G compound repeat
+SL4.0ch10:5,469,147	right	GAAAAA>TAAAAA	2	main right (lean)	SRS3394633: 3 carriers, no crossing read, called 0/0 (GQ 2); the change is common in the cohort (58 reads)
+SL4.0ch10:57,523,481	right	AAAATC>TAAATC	2	unclear	1 of 14 crossing reads carries it; 11 alignment carriers, 5 at Q>=20
+SL4.0ch10:58,239,073	right	GAGTTA>AAGTTA	1	unclear	one partial carrier
+SL4.0ch11:6,886,595	right	GAAATTT>GAATTTT	3	unclear	0 of 2 crossing reads; 3 partial carriers
+SL4.0ch11:25,658,150	right	AACATA>CACATA	2	A right	no alignment carrier; 0 of 4 crossing reads

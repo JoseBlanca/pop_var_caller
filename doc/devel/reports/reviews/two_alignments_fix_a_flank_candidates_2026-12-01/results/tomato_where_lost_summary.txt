@@ -1,0 +1,12 @@
+locus-samples 1620
+  written: accession called without it	843
+  written: carrier candidate unknown (stretch wider)	301
+  written: no candidate carries it	291
+  dropped_by_paralog_filter	116
+  written: accession called with it	69
+loci 515 (by their commonest locus-sample stage)
+  written: accession called without it	318
+  written: carrier candidate unknown (stretch wider)	92
+  written: no candidate carries it	68
+  written: accession called with it	22
+  dropped_by_paralog_filter	15

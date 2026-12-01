@@ -1,0 +1,27 @@
+## 5x
+main_only	true 1	false 1	unknown 2	(distinct loci: true 1 false 1 unknown 2)
+a_only	true 54	false 7	unknown 13	(distinct loci: true 54 false 7 unknown 13)
+why lost	true	<2 complete 1	of which partial carry 0	of which masked 0	split 0	candidate 0	psp n/a 0	flank rule would offer 0	another sample brings it 0
+why lost	false	<2 complete 1	of which partial carry 0	of which masked 0	split 0	candidate 0	psp n/a 0	flank rule would offer 0	another sample brings it 0
+why lost	.	<2 complete 0	of which partial carry 0	of which masked 0	split 1	candidate 1	psp n/a 0	flank rule would offer 1	another sample brings it 0
+per locus main_only	./a candidate 1	./flank rule would offer 1	false/no sample has 2 reads 1	true/no sample has 2 reads 1
+per locus a_only	./flank rule would offer 13	false/a candidate 1	false/flank rule would offer 4	false/no sample has 2 reads 2	true/a candidate 2	true/flank rule would offer 52
+by class	a_only/./junction:9  a_only/./snp:4  a_only/false/ins2:2  a_only/false/junction:4  a_only/false/snp:1  a_only/true/ins2:2  a_only/true/junction:34  a_only/true/snp:18  main_only/./junction:2  main_only/false/snp:1  main_only/true/ins1:1
+## 10x
+main_only	true 1	false 2	unknown 4	(distinct loci: true 1 false 2 unknown 4)
+a_only	true 33	false 12	unknown 17	(distinct loci: true 33 false 12 unknown 17)
+why lost	true	<2 complete 1	of which partial carry 1	of which masked 0	split 0	candidate 0	psp n/a 0	flank rule would offer 1	another sample brings it 0
+why lost	false	<2 complete 2	of which partial carry 1	of which masked 0	split 0	candidate 0	psp n/a 0	flank rule would offer 1	another sample brings it 0
+why lost	.	<2 complete 3	of which partial carry 2	of which masked 0	split 0	candidate 1	psp n/a 0	flank rule would offer 2	another sample brings it 0
+per locus main_only	./a candidate 1	./flank rule would offer 2	./no sample has 2 reads 1	false/flank rule would offer 1	false/no sample has 2 reads 1	true/flank rule would offer 1
+per locus a_only	./a candidate 2	./flank rule would offer 15	false/a candidate 3	false/flank rule would offer 8	false/no sample has 2 reads 1	true/a candidate 5	true/flank rule would offer 28
+by class	a_only/./ins2:3  a_only/./junction:10  a_only/./snp:4  a_only/false/junction:9  a_only/false/snp:3  a_only/true/ins2:1  a_only/true/junction:19  a_only/true/snp:13  main_only/./ins2:1  main_only/./junction:2  main_only/./snp:1  main_only/false/ins2:1  main_only/false/junction:1  main_only/true/ins2:1
+## 30x
+main_only	true 1	false 4	unknown 0	(distinct loci: true 1 false 4 unknown 0)
+a_only	true 10	false 4	unknown 6	(distinct loci: true 10 false 4 unknown 6)
+why lost	true	<2 complete 0	of which partial carry 0	of which masked 0	split 0	candidate 1	psp n/a 0	flank rule would offer 0	another sample brings it 0
+why lost	false	<2 complete 1	of which partial carry 1	of which masked 0	split 0	candidate 3	psp n/a 0	flank rule would offer 1	another sample brings it 0
+why lost	.	<2 complete 0	of which partial carry 0	of which masked 0	split 0	candidate 0	psp n/a 0	flank rule would offer 0	another sample brings it 0
+per locus main_only	false/a candidate 3	false/flank rule would offer 1	true/a candidate 1
+per locus a_only	./a candidate 1	./flank rule would offer 5	false/flank rule would offer 2	false/no sample has 2 reads 2	true/a candidate 2	true/flank rule would offer 8
+by class	a_only/./ins1:1  a_only/./ins2:1  a_only/./junction:1  a_only/./snp:3  a_only/false/del2:1  a_only/false/ins1:1  a_only/false/snp:2  a_only/true/ins1:1  a_only/true/ins2:1  a_only/true/junction:5  a_only/true/snp:3  main_only/false/junction:3  main_only/false/snp:1  main_only/true/ins2:1

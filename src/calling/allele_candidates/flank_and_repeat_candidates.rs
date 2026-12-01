@@ -45,7 +45,7 @@
 //! right homozygous calls into false heterozygotes; pairing with the standing repeat parts alone
 //! paired a flank SNP with the reference's length although its one crossing carrier showed another,
 //! and the repeat prior, which favours the reference's length, then chose the wrong pair; and taking
-//! every carrier's repeat part in step 2, misreads included, invented alleles at a 97-base repeat
+//! every carrier's repeat part in step 2, misreads included, invented alleles at an 83-base repeat
 //! read at 3 reads a position.
 //!
 //! **What selection does with them** (`ssr.rs`, `select_ssr_bundle`): a sequence already in the

@@ -1,0 +1,15 @@
+lost	total	249
+lost	homopolymer	real: length right, a substitution or flank change wrong	20
+lost	homopolymer	real: length wrong	81
+lost	homopolymer	representation only	44
+lost	period2plus	call_overlap	1
+lost	period2plus	real: length right, a substitution or flank change wrong	8
+lost	period2plus	real: length wrong	61
+lost	period2plus	representation only	34
+gained	total	357
+gained	homopolymer	real: length right, a substitution or flank change wrong	33
+gained	homopolymer	real: length wrong	168
+gained	homopolymer	representation only	9
+gained	period2plus	real: length right, a substitution or flank change wrong	21
+gained	period2plus	real: length wrong	113
+gained	period2plus	representation only	13
