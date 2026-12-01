@@ -182,7 +182,7 @@ impl Segmentation {
 }
 
 /// **The analysed regions adjusted so that each STR region is called whole by exactly one of
-/// them**: the one holding the repeat's own first base grows over the whole STR region, and any
+/// them**: the one holding the repeat's middle base grows over the whole STR region, and any
 /// other the STR region overlaps gives up the part it covered. Regions that then touch are
 /// merged; one left empty is dropped.
 ///
@@ -192,27 +192,37 @@ impl Segmentation {
 /// locus outside it, and without this no run would call it: on GIAB HG002's tandem-repeat
 /// regions, whose edges sit a few bases from the repeat, that was most of the repeats. The
 /// decision reads only the STR region and the analysed region, so runs over different pieces of
-/// one panel agree on who calls each repeat without knowing of each other. Growing adds no
-/// generic ground — the STR region is the whole of what is added.
+/// one panel agree on who calls each repeat without knowing of each other. **The middle base**,
+/// not the first: a requested region that starts a few bases into a repeat — GIAB HG002's
+/// benchmark region at chr10:125,517,735 starts three bases into its `CCCCTC` tract — still
+/// holds the repeat's middle and calls it. Growing adds no generic
+/// ground — the STR region is the whole of what is added.
 fn grown_over_str_ground(
     analysed: Vec<GenomeRegion>,
     segments: &[TypedRegion],
 ) -> Vec<GenomeRegion> {
-    // Each STR region with the repeat's own first base: a segment's tract start, or a bundle's
-    // earliest member.
+    // Each STR region with its repeat's middle base: a segment's tract's, or the middle of a
+    // bundle's members' span.
     let str_ground: Vec<(GenomeRegion, u64)> = segments
         .iter()
         .filter_map(|segment| {
-            let core = match &segment.kind {
-                RegionKind::SsrSegment(tract) => tract.start(),
-                RegionKind::SsrBundle { members } => members
-                    .iter()
-                    .map(|member| member.start())
-                    .min()
-                    .unwrap_or(segment.region.start.get()),
+            let (first, last) = match &segment.kind {
+                RegionKind::SsrSegment(tract) => (tract.start(), tract.end()),
+                RegionKind::SsrBundle { members } => (
+                    members
+                        .iter()
+                        .map(|member| member.start())
+                        .min()
+                        .unwrap_or(segment.region.start.get()),
+                    members
+                        .iter()
+                        .map(|member| member.end())
+                        .max()
+                        .unwrap_or(segment.region.end.get()),
+                ),
                 RegionKind::Generic | RegionKind::Satellite => return None,
             };
-            Some((segment.region, core))
+            Some((segment.region, first + (last - first) / 2))
         })
         .collect();
     if str_ground.is_empty() {
@@ -291,7 +301,7 @@ mod tests {
         }
     }
 
-    /// **The region holding a repeat's first base grows over its whole STR region**, so the
+    /// **The region holding a repeat's middle base grows over its whole STR region**, so the
     /// locus that starts in the flank window before a requested edge is still called; a region
     /// the STR region overlaps without holding its repeat gives that part up, so no two runs
     /// over pieces of one panel both call it; regions that then touch become one; and generic
