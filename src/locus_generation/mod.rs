@@ -253,8 +253,37 @@ impl SampleLocusObservations {
     pub fn non_reference_and_compared_reads(&self) -> (u32, u32) {
         let mut non_reference = 0u32;
         let mut compared = 0u32;
+        let locus_len = LocusLen::of_region(self.region);
         for observation in &self.observations {
             if observation.read_witness != ReadWitness::Complete {
+                // **At an STR locus a partial read is compared over the end it anchored**
+                // (two-alignments fix A, 2026-12-01). A repeat measured with its flank window
+                // has fewer reads crossing it whole, and at a few reads a position a variant
+                // seen only by partial reads would never reach the keep threshold. A read that
+                // held a flank shows the start (or end) of its carrier's sequence, and it is
+                // non-reference when those bases are not the reference's own start (or end).
+                if matches!(self.kind, LocusKind::Generic) {
+                    continue;
+                }
+                let Some(side) = HeldFlank::of_witness(
+                    &observation.read_witness,
+                    locus_len,
+                    observation.held_flank,
+                ) else {
+                    continue;
+                };
+                compared = compared.saturating_add(observation.num_obs);
+                let bases = &*observation.bases;
+                let reference = &*self.reference_bases;
+                let agrees = bases.len() <= reference.len()
+                    && observation.flank_deletion.is_none()
+                    && match side {
+                        HeldFlank::Left => reference.starts_with(bases),
+                        HeldFlank::Right => reference.ends_with(bases),
+                    };
+                if !agrees {
+                    non_reference = non_reference.saturating_add(observation.num_obs);
+                }
                 continue;
             }
             compared = compared.saturating_add(observation.num_obs);

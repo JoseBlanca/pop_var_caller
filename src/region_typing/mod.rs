@@ -2418,7 +2418,14 @@ mod tests {
         };
         assert_eq!(l.start(), tract_start_0 as u64 + 1);
         assert_eq!(l.motif().as_bytes(), b"AT");
-        assert_eq!(regions[1].region.start.get(), l.start(), "region == tract");
+        // The region is the tract widened over its flank window, as far as the anchor beyond
+        // it (the bundle radius) leaves room in the fixture's 60-base flank.
+        let room = (tract_start_0 as u64).saturating_sub(catalog_config().criteria.bundle_threshold);
+        assert_eq!(
+            regions[1].region.start.get(),
+            l.start() - str_window_flank_bp().min(room),
+            "region == tract widened over the flank window"
+        );
     }
 
     /// A 2 kb array is **one** `Satellite`, and the locus inside it is **swallowed**
@@ -3099,7 +3106,11 @@ mod tests {
             .find(|r| matches!(r.kind, RegionKind::SsrBundle { .. }))
             .expect("the two tracts are one bundle")
             .region;
-        let hull_len = hull.len();
+        // The bundle's region is its hull widened over the flank window on each side; a
+        // satellite is not widened, and the cap is on the hull itself.
+        let widened_len = hull.len();
+        let hull_len = widened_len - 2 * str_window_flank_bp();
+        let hull_middle = (hull.start.get() + hull.end.get()) / 2;
 
         for (cap, is_satellite) in [
             (hull_len - 1, true),
@@ -3110,7 +3121,7 @@ mod tests {
             let (regions, counts) = two_close_tracts_capped_at(cap);
             let at_hull = regions
                 .iter()
-                .find(|r| r.region == hull)
+                .find(|r| r.region.start.get() <= hull_middle && hull_middle <= r.region.end.get())
                 .unwrap_or_else(|| panic!("cap {cap}: a region over the hull: {regions:#?}"));
             assert_eq!(
                 matches!(at_hull.kind, RegionKind::Satellite),
@@ -3129,7 +3140,7 @@ mod tests {
                     "cap {cap}: it is counted as a satellite, with its bases"
                 );
             } else {
-                assert_eq!((counts.ssr_bundles, counts.ssr_bundle_bp), (1, hull_len));
+                assert_eq!((counts.ssr_bundles, counts.ssr_bundle_bp), (1, widened_len));
                 assert_eq!((counts.satellites, counts.satellite_bp), (0, 0));
             }
         }
@@ -3296,7 +3307,7 @@ mod tests {
         );
         assert_eq!(
             hull.end,
-            Position(267),
+            Position(267 + str_window_flank_bp()),
             "the hull ends on the detected repeat's last base, past every member: {members:?}"
         );
     }
@@ -3942,7 +3953,14 @@ mod tests {
         );
         let cleaned = segment_criteria::prefilter(&raw, &config.criteria);
         let coverage_bp: u64 = coverage_runs(&cleaned).iter().map(|r| r.len()).sum();
-        let locus_bp = bp_of(|k| matches!(k, RegionKind::SsrSegment(_)));
+        // A locus's own tract, not its region widened over the flank window.
+        let locus_bp: u64 = yielded
+            .iter()
+            .filter_map(|r| match &r.kind {
+                RegionKind::SsrSegment(segment) => Some(segment.tract_len()),
+                _ => None,
+            })
+            .sum();
         assert!(
             coverage_bp > 0 && locus_bp > 0,
             "the fixture must have both"

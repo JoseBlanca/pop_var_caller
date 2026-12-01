@@ -64,7 +64,27 @@ struct MeasuredRepeat {
     /// deletion the delimiter's own spelling implies is recorded
     /// (`classify::flank_deletion_the_delimiter_implies`).
     ground: MeasuredGround,
+    /// **How many bases at each end of the measured ground are flank window** — fixed sequence
+    /// before the first reference run and after the last, which typing added to the repeat
+    /// (`region_typing::widen_str_ground`). `(0, 0)` at a segment measured alone. A read's
+    /// low-quality bases there are read as the reference's ([`SsrLocus::mask_window_flanks`]).
+    window_flanks: (usize, usize),
 }
+
+/// Which ends of a read's bases over the measured ground lie on the reference's flank window: a
+/// complete read's both, a partial read's the end it anchored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowSide {
+    /// Both ends: a complete read.
+    Both,
+    /// The start only: a read that held the left flank.
+    Start,
+    /// The end only: a read that held the right flank.
+    End,
+}
+
+/// Base quality below which a read's base in the flank window is read as the reference's.
+const WINDOW_FLANK_MIN_BASE_QUALITY: u8 = 20;
 
 /// Which kind of repeat ground a [`MeasuredRepeat`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +123,15 @@ impl MeasuredRepeat {
             delimiter_motif,
             edge_run_periods,
             ground: MeasuredGround::BundleHull,
+            window_flanks: (0, 0),
         }
+    }
+
+    /// This ground with `window_flanks` bases of flank window at its two ends.
+    #[must_use]
+    pub fn with_window_flanks(mut self, window_flanks: (usize, usize)) -> Self {
+        self.window_flanks = window_flanks;
+        self
     }
 
     /// The repeat's first base, 1-based.
@@ -142,6 +170,7 @@ impl From<&SsrSegment> for MeasuredRepeat {
                 right: period,
             },
             ground: MeasuredGround::Segment,
+            window_flanks: (0, 0),
         }
     }
 }
@@ -218,6 +247,60 @@ impl SsrLocus {
         self.tract_with_margin_bases.len()
             - self.left_flank_len()
             - self.repeat.tract_len() as usize
+    }
+
+    /// **A read's low-quality bases in the flank window, read as the reference's**, and the
+    /// qualities the read's quality gate is to judge: those of its bases outside the window.
+    ///
+    /// The window's flank bases are fixed sequence, and a misread there makes the read's bases
+    /// a sequence of their own that no haplotype carries — one more observation, and a read whose
+    /// letters disagree with every candidate. A base read at Phred below
+    /// [`WINDOW_FLANK_MIN_BASE_QUALITY`] there says little about which sequence the read
+    /// carries, so it is set to the reference's. The bases are matched to the reference from
+    /// the end `side` names, base for base, so an indel in the window flank between that end and
+    /// a low-quality base puts the wrong reference letter there — on a base that was already
+    /// unreliable.
+    ///
+    /// Returns the qualities of `bases` with the window's ends cut off, for the quality gate: a
+    /// read is not dropped for a poor tail in the flank when its repeat was read well. A ground
+    /// with no window answers every quality and changes nothing.
+    fn mask_window_flanks<'q>(
+        &self,
+        bases: &mut [u8],
+        quals: &'q [u8],
+        side: WindowSide,
+    ) -> &'q [u8] {
+        let (before, after) = self.repeat.window_flanks;
+        if (before, after) == (0, 0) || bases.len() != quals.len() {
+            return quals;
+        }
+        let left = self.left_flank_len();
+        let hull = &self.tract_with_margin_bases[left..left + self.repeat.tract_len() as usize];
+        let len = bases.len();
+        let mut inner = 0..len;
+        if matches!(side, WindowSide::Both | WindowSide::Start) {
+            let reach = before.min(len).min(hull.len());
+            for at in 0..reach {
+                if quals[at] < WINDOW_FLANK_MIN_BASE_QUALITY {
+                    bases[at] = hull[at];
+                }
+            }
+            inner.start = reach;
+        }
+        if matches!(side, WindowSide::Both | WindowSide::End) {
+            let reach = after.min(len).min(hull.len());
+            for back in 0..reach {
+                if quals[len - 1 - back] < WINDOW_FLANK_MIN_BASE_QUALITY {
+                    bases[len - 1 - back] = hull[hull.len() - 1 - back];
+                }
+            }
+            inner.end = (len - reach).max(inner.start);
+        }
+        if inner.is_empty() {
+            quals
+        } else {
+            &quals[inner]
+        }
     }
 }
 

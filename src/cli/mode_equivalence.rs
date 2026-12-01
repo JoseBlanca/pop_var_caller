@@ -973,9 +973,11 @@ mod tests {
             })
             .collect();
         at.sort_unstable();
+        // The tract's record covers the tract and its flank window
+        // (`region_typing::widen_str_ground`), so it starts that many bases before the tract.
         let varies_at = [
             FIRST_SAMPLES_SUBSTITUTION as u64 + 1,
-            TRACT.0 as u64,
+            TRACT.0 as u64 - crate::region_typing::str_window_flank_bp(),
             SECOND_SAMPLES_SUBSTITUTION as u64 + 1,
         ];
         assert_eq!(
@@ -1047,10 +1049,13 @@ mod tests {
             !kinds[0].2 && kinds[1].2 && !kinds[2].2,
             "only the middle region is a repeat tract, and got {kinds:?}",
         );
+        // Its region is the tract widened over the flank window on each side
+        // (`region_typing::widen_str_ground`); the fixture's flanks have room for all of it.
+        let window = crate::region_typing::str_window_flank_bp();
         assert_eq!(
             (kinds[1].0, kinds[1].1),
-            (TRACT.0 as u64 + 1, TRACT.1 as u64),
-            "the tract is where the fixture put it, 1-based and inclusive: {kinds:?}",
+            (TRACT.0 as u64 + 1 - window, TRACT.1 as u64 + window),
+            "the tract is where the fixture put it, widened, 1-based and inclusive: {kinds:?}",
         );
     }
 

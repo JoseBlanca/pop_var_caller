@@ -9,7 +9,9 @@
 //! That is why they are computed once and shared: k samples over one segmentation, never k
 //! segmentations that happen to agree.
 
-use crate::region_typing::{GenomeRegions, TypedRegion, hand_satellites_to_the_generic_path};
+use crate::region_typing::{
+    GenomeRegions, RegionKind, TypedRegion, hand_satellites_to_the_generic_path,
+};
 #[cfg(test)]
 use crate::repeat_catalog::RepeatCatalogError;
 #[cfg(test)]
@@ -123,6 +125,7 @@ impl Segmentation {
             }
             RepeatGround::StrPaths(_) | RepeatGround::GenericPathOnly => (segments, Vec::new()),
         };
+        let analysed_regions = grown_over_str_ground(analysed_regions, &segments);
         Self {
             inputs: SegmentationInputs {
                 repeat_ground,
@@ -176,6 +179,59 @@ impl Segmentation {
     pub fn analysed_regions(&self) -> &[GenomeRegion] {
         &self.analysed_regions
     }
+}
+
+/// **The analysed regions grown to hold every STR region that overlaps one**, merged where they
+/// then touch.
+///
+/// A cohort locus is built by the analysed region that holds its first base, and typing emits an
+/// STR region whole across a requested edge. Since STR regions cover their flank window
+/// (`region_typing::widen_str_ground`), a repeat a few bases inside a requested region starts its
+/// locus outside it, and without this no run would call it: on GIAB HG002's tandem-repeat
+/// regions, whose edges sit a few bases from the repeat, that was most of the repeats. Growing the
+/// ground over the window adds no generic ground — the STR region is the whole of what is added.
+fn grown_over_str_ground(
+    mut analysed: Vec<GenomeRegion>,
+    segments: &[TypedRegion],
+) -> Vec<GenomeRegion> {
+    let str_ground: Vec<GenomeRegion> = segments
+        .iter()
+        .filter(|segment| {
+            matches!(
+                segment.kind,
+                RegionKind::SsrSegment(_) | RegionKind::SsrBundle { .. }
+            )
+        })
+        .map(|segment| segment.region)
+        .collect();
+    if str_ground.is_empty() {
+        return analysed;
+    }
+    // Both lists are in genome order and STR regions never overlap one another, so the ones
+    // overlapping a region start at the first whose end reaches it.
+    let key = |region: &GenomeRegion| (region.contig.get(), region.end.get());
+    for region in &mut analysed {
+        let first = str_ground
+            .partition_point(|ground| key(ground) < (region.contig.get(), region.start.get()));
+        let (contig, end) = (region.contig, region.end.get());
+        let overlapping = str_ground[first..]
+            .iter()
+            .take_while(|ground| ground.contig == contig && ground.start.get() <= end);
+        for ground in overlapping {
+            region.start = region.start.min(ground.start);
+            region.end = region.end.max(ground.end);
+        }
+    }
+    let mut merged: Vec<GenomeRegion> = Vec::with_capacity(analysed.len());
+    for region in analysed {
+        match merged.last_mut() {
+            Some(last) if last.contig == region.contig && region.start.get() <= last.end.get() + 1 => {
+                last.end = last.end.max(region.end);
+            }
+            _ => merged.push(region),
+        }
+    }
+    merged
 }
 
 /// **The sizes, not the contents.** A derived `Debug` would print every segment — millions of
