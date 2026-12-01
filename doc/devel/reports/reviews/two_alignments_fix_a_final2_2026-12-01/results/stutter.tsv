@@ -1,0 +1,13 @@
+kind	truth	outcome	A_before	final7
+bundle	reference	false_call	242	242
+bundle	reference	ref_right	13855	13855
+bundle	variant	called_reference	214	214
+bundle	variant	length_right	12	12
+bundle	variant	right	10504	10504
+bundle	variant	wrong	173	173
+segment	reference	false_call	2694	2693
+segment	reference	ref_right	86020	86021
+segment	variant	called_reference	1742	1742
+segment	variant	length_right	33	34
+segment	variant	right	57339	57338
+segment	variant	wrong	2172	2172

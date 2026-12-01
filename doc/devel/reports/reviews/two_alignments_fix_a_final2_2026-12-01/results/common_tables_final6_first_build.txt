@@ -1,0 +1,36 @@
+## (a) suite tract scorer: right over the tract alone / over the tract +-10
+depth	class	main	A	B	D
+5x	homopolymer	1988 / 1941 (of 3944)	1481 / 1498 (of 3944)	1988 / 1941 (of 3944)	1988 / 1941 (of 3944)
+5x	period2plus	1429 / 1404 (of 3397)	1374 / 1380 (of 3397)	1429 / 1404 (of 3397)	1429 / 1404 (of 3397)
+10x	homopolymer	2934 / 2915 (of 3944)	2180 / 2242 (of 3944)	2934 / 2915 (of 3944)	2934 / 2915 (of 3944)
+10x	period2plus	2356 / 2359 (of 3397)	2203 / 2267 (of 3397)	2356 / 2359 (of 3397)	2356 / 2359 (of 3397)
+30x	homopolymer	3545 / 3556 (of 3944)	2789 / 2884 (of 3944)	3545 / 3556 (of 3944)	3545 / 3556 (of 3944)
+30x	period2plus	2922 / 2948 (of 3397)	2805 / 2909 (of 3397)	2922 / 2948 (of 3397)	2922 / 2948 (of 3397)
+50x	homopolymer	3612 / 3630 (of 3944)	2938 / 3044 (of 3944)	3612 / 3630 (of 3944)	3612 / 3630 (of 3944)
+50x	period2plus	2956 / 2984 (of 3397)	2886 / 2990 (of 3397)	2956 / 2984 (of 3397)	2956 / 2984 (of 3397)
+
+## (b) haplotypes over tract +-15: right+split, invented, missed (cases)
+depth	class	main	A	B	D
+5x	homopolymer	6023, 524, 1241 (of 7282)	5800, 694, 1592 (of 7282)	6023, 524, 1241 (of 7282)	6023, 524, 1241 (of 7282)
+5x	period2plus	5976, 900, 2143 (of 7887)	5944, 884, 2198 (of 7887)	5976, 900, 2143 (of 7887)	5976, 900, 2143 (of 7887)
+5x	all	11999, 1424, 3384 (of 15169)	11744, 1578, 3790 (of 15169)	11999, 1424, 3384 (of 15169)	11999, 1424, 3384 (of 15169)
+10x	homopolymer	6603, 379, 559 (of 7282)	6254, 589, 1093 (of 7282)	6603, 379, 559 (of 7282)	6603, 379, 559 (of 7282)
+10x	period2plus	6930, 543, 951 (of 7887)	6827, 570, 1114 (of 7887)	6930, 543, 951 (of 7887)	6930, 543, 951 (of 7887)
+10x	all	13533, 922, 1510 (of 15169)	13081, 1159, 2207 (of 15169)	13533, 922, 1510 (of 15169)	13533, 922, 1510 (of 15169)
+30x	homopolymer	7039, 209, 153 (of 7282)	6676, 419, 660 (of 7282)	7039, 209, 153 (of 7282)	7039, 209, 153 (of 7282)
+30x	period2plus	7497, 396, 299 (of 7887)	7463, 380, 385 (of 7887)	7497, 396, 299 (of 7887)	7497, 396, 299 (of 7887)
+30x	all	14536, 605, 452 (of 15169)	14139, 799, 1045 (of 15169)	14536, 605, 452 (of 15169)	14536, 605, 452 (of 15169)
+50x	homopolymer	7087, 181, 109 (of 7282)	6753, 369, 579 (of 7282)	7087, 181, 109 (of 7282)	7087, 181, 109 (of 7282)
+50x	period2plus	7553, 370, 252 (of 7887)	7550, 339, 296 (of 7887)	7553, 370, 252 (of 7887)	7553, 370, 252 (of 7887)
+50x	all	14640, 551, 361 (of 15169)	14303, 708, 875 (of 15169)	14640, 551, 361 (of 15169)	14640, 551, 361 (of 15169)
+
+## (c) atomised: length right / tract right / flank right / all right
+depth	class	main	A	B	D
+5x	homopolymer	2210 / 2115 / 3621 / 1950 (of 3944, 6 truth too long)	1741 / 1662 / 3620 / 1502 (of 3944, 6 truth too long)	2210 / 2115 / 3621 / 1950 (of 3944, 6 truth too long)	2210 / 2115 / 3621 / 1950 (of 3944, 6 truth too long)
+5x	period2plus	1657 / 1545 / 3082 / 1421 (of 3397, 1 truth too long)	1622 / 1524 / 3070 / 1398 (of 3397, 1 truth too long)	1657 / 1545 / 3082 / 1421 (of 3397, 1 truth too long)	1657 / 1545 / 3082 / 1421 (of 3397, 1 truth too long)
+10x	homopolymer	3062 / 3005 / 3758 / 2927 (of 3944, 6 truth too long)	2368 / 2331 / 3747 / 2254 (of 3944, 6 truth too long)	3062 / 3005 / 3758 / 2927 (of 3944, 6 truth too long)	3062 / 3005 / 3758 / 2927 (of 3944, 6 truth too long)
+10x	period2plus	2533 / 2471 / 3198 / 2399 (of 3397, 1 truth too long)	2418 / 2370 / 3185 / 2302 (of 3397, 1 truth too long)	2533 / 2471 / 3198 / 2399 (of 3397, 1 truth too long)	2533 / 2471 / 3198 / 2399 (of 3397, 1 truth too long)
+30x	homopolymer	3648 / 3612 / 3851 / 3582 (of 3944, 6 truth too long)	2965 / 2952 / 3811 / 2908 (of 3944, 6 truth too long)	3648 / 3612 / 3851 / 3582 (of 3944, 6 truth too long)	3648 / 3612 / 3851 / 3582 (of 3944, 6 truth too long)
+30x	period2plus	3079 / 3051 / 3247 / 2999 (of 3397, 1 truth too long)	3016 / 3000 / 3246 / 2958 (of 3397, 1 truth too long)	3079 / 3051 / 3247 / 2999 (of 3397, 1 truth too long)	3079 / 3051 / 3247 / 2999 (of 3397, 1 truth too long)
+50x	homopolymer	3710 / 3679 / 3856 / 3654 (of 3944, 6 truth too long)	3119 / 3105 / 3826 / 3070 (of 3944, 6 truth too long)	3710 / 3679 / 3856 / 3654 (of 3944, 6 truth too long)	3710 / 3679 / 3856 / 3654 (of 3944, 6 truth too long)
+50x	period2plus	3112 / 3085 / 3255 / 3041 (of 3397, 1 truth too long)	3099 / 3085 / 3259 / 3048 (of 3397, 1 truth too long)	3112 / 3085 / 3255 / 3041 (of 3397, 1 truth too long)	3112 / 3085 / 3255 / 3041 (of 3397, 1 truth too long)
