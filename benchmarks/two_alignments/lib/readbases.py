@@ -6,14 +6,15 @@ after it. Its *bases* over the window are the read's bases between those two anc
 included. Two spanning reads with the same bases carry the same sequence there, whatever their
 CIGARs say.
 
-**Observed haplotypes.** Every bases string carried by at least `min_reads` spanning reads (two by
-default, so that a single misread does not make a haplotype).
+**Observed haplotypes.** In each sample, every bases string carried by at least two of its
+spanning reads and at least a tenth of them (so that a misread does not make a haplotype, even
+when it recurs in a deep cohort), and every one that meets the same test over all samples pooled.
 
 **Partial reads.** A read that holds one anchor and stops inside the window. Its bases are
 everything it read from the anchor onward, soft-clipped bases included (they are bases the
 sequencer read; only the aligner chose not to place them). A partial read *belongs* to an
 observed haplotype when its bases are a prefix (left anchor) or a suffix (right anchor) of that
-haplotype's bases and of no other observed haplotype's.
+haplotype's bases and of no other haplotype observed in its sample, nor of the reference.
 
 **How a read was written.** Each read's alignment over the window is turned into two gapped rows
 (reference, read), every indel is moved as far left as it goes past matching bases (GATK's
@@ -323,15 +324,34 @@ def judge_partial(read, usual_events, ranges):
     return "usual"
 
 
+MIN_SHARE = 0.1
+
+
 def analyse(reads, refseq, ref_flank, ref_flank_start, min_reads=2):
     """Per observed haplotype: how its reads were written.
+
+    A haplotype is *observed* in a sample when at least `min_reads` of the sample's spanning reads,
+    and at least a tenth of them, carry its bases, or the same holds over all samples' reads
+    pooled (which lets a shallow cohort's haplotypes be seen); the share keeps a misread that
+    recurs in a deep cohort from passing as a haplotype. A partial read is assigned among its own
+    sample's observed haplotypes and the reference. The usual description of a haplotype is the
+    commonest over all samples.
 
     `refseq` is the window's reference; `ref_flank` the reference around it, starting at
     `ref_flank_start` (for the slide ranges). Returns {bases: dict(usual=description,
     span_usual=n, span_other=Counter(desc), partial_usual=n, cut_short=n, partial_other=n,
-    samples=Counter, is_reference=bool)}."""
-    span_counts = Counter(r.bases for r in reads if r.kind == "span")
-    haps = {b for b, k in span_counts.items() if k >= min_reads}
+    samples=Counter, other_samples=Counter, partial_other_desc=Counter, is_reference=bool)}."""
+    by_sample = defaultdict(list)
+    for r in reads:
+        by_sample[r.sample].append(r)
+    def common(rs):
+        counts = Counter(r.bases for r in rs if r.kind == "span")
+        total = sum(counts.values())
+        return {b for b, k in counts.items() if k >= min_reads and k >= MIN_SHARE * total}
+
+    pooled = common(reads)
+    observed = {smp: common(rs) | pooled for smp, rs in by_sample.items()}
+    haps = set().union(*observed.values()) if observed else set()
     out = {}
     usual_events = {}
     for b in haps:
@@ -340,36 +360,41 @@ def analyse(reads, refseq, ref_flank, ref_flank_start, min_reads=2):
         first = next(r for r in reads if r.kind == "span" and r.bases == b and r.desc == usual)
         evs = first.aln.events(first.lo, first.hi)
         usual_events[b] = (evs, [slide_range(e, ref_flank, ref_flank_start) for e in evs])
-        out[b] = dict(usual=usual, span_usual=descs[usual],
-                      span_other=Counter({d: k for d, k in descs.items() if d != usual}),
+        out[b] = dict(usual=usual, span_usual=0, span_other=Counter(),
                       partial_usual=0, cut_short=0, partial_other=0, samples=Counter(),
                       other_samples=Counter(), partial_other_desc=Counter(),
                       is_reference=(b == refseq))
-    for r in reads:
-        if r.kind == "span":
-            if r.bases in out:
-                out[r.bases]["samples"][r.sample] += 1
-                if r.desc != out[r.bases]["usual"]:
-                    out[r.bases]["other_samples"][r.sample] += 1
-            continue
-        if r.hi - r.lo < 1:
-            continue
-        # The reference is always a candidate, observed or not, so that a read that stops before
-        # anything tells a haplotype from the reference is left unassigned.
-        candidates = haps | {refseq}
-        if r.kind == "left":
-            owners = [b for b in candidates if b.startswith(r.bases) or r.bases.startswith(b)]
-        else:
-            owners = [b for b in candidates if b.endswith(r.bases) or r.bases.endswith(b)]
-        if len(owners) != 1 or owners[0] not in haps:
-            continue
-        b = owners[0]
-        o = out[b]
-        o["samples"][r.sample] += 1
-        verdict = judge_partial(r, *usual_events[b])
-        if verdict == "other":
-            o["other_samples"][r.sample] += 1
-            o["partial_other_desc"][r.aln.describe(r.lo, r.hi)] += 1
-        o[{"usual": "partial_usual", "cut_short": "cut_short",
-           "other": "partial_other"}[verdict]] += 1
+    for smp, rs in by_sample.items():
+        mine = observed[smp]
+        for r in rs:
+            if r.kind == "span":
+                if r.bases in mine:
+                    o = out[r.bases]
+                    o["samples"][smp] += 1
+                    if r.desc == o["usual"]:
+                        o["span_usual"] += 1
+                    else:
+                        o["span_other"][r.desc] += 1
+                        o["other_samples"][smp] += 1
+                continue
+            if r.hi - r.lo < 1:
+                continue
+            # The reference is always a candidate, observed or not, so that a read that stops
+            # before anything tells a haplotype from the reference is left unassigned.
+            candidates = mine | {refseq}
+            if r.kind == "left":
+                owners = [b for b in candidates if b.startswith(r.bases) or r.bases.startswith(b)]
+            else:
+                owners = [b for b in candidates if b.endswith(r.bases) or r.bases.endswith(b)]
+            if len(owners) != 1 or owners[0] not in mine:
+                continue
+            b = owners[0]
+            o = out[b]
+            o["samples"][smp] += 1
+            verdict = judge_partial(r, *usual_events[b])
+            if verdict == "other":
+                o["other_samples"][smp] += 1
+                o["partial_other_desc"][r.aln.describe(r.lo, r.hi)] += 1
+            o[{"usual": "partial_usual", "cut_short": "cut_short",
+               "other": "partial_other"}[verdict]] += 1
     return out
