@@ -1714,3 +1714,35 @@ fn the_base_before_a_tracts_left_flank_is_read_off_the_reference() {
     .expect("a fetch that is never made cannot fail");
     assert_eq!(answer, None);
 }
+
+/// **A dropped spelling with an unknown base counts in `AD` for the one written allele it agrees
+/// with** (a flank-window base read below Phred 20 is written `N`): `NTG` agrees with `ATG` alone
+/// and is its read; `ANG` agrees with both written alleles, so it is evidence for neither and stays
+/// in the reads no written allele explains. `DP` is unchanged either way.
+#[test]
+fn a_spelling_with_an_unknown_base_counts_for_the_one_written_allele_it_agrees_with() {
+    let observation = observed(
+        &[b"ACG", b"ATG", b"ANG", b"NTG"],
+        vec![covering(
+            0,
+            vec![row(0, 4, 240), row(1, 3, 180), row(2, 1, 60), row(3, 1, 60)],
+        )],
+    );
+    let (remap, unmatched) = selected(&observation);
+    let locus = locus_called_over(&[b"ACG", b"ATG"], vec![called(&[0, 1], false)], true, None);
+
+    let evidence = evidence_for_output(
+        &locus,
+        &observation,
+        &remap,
+        &unmatched,
+        SelectionVerdict::Selected,
+        None,
+        None,
+        0.0,
+    );
+
+    assert_eq!(evidence.samples[0].allele_reads, vec![4, 4]);
+    assert_eq!(evidence.samples[0].reads_no_written_allele_explains, 1);
+    assert_eq!(evidence.allele_mapq[1].reads, 4);
+}

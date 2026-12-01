@@ -1852,7 +1852,14 @@ mod tests {
             let mut record = a_record(0, 1 + step * 100, 1);
             let differs = step.is_multiple_of(3);
             if differs {
-                record.observations[0].bases = Box::new(*b"N");
+                // A known letter that is not the reference's: an `N` is an unknown base, which agrees
+                // with any.
+                let other = if record.reference_bases[0] == b'T' {
+                    b'A'
+                } else {
+                    b'T'
+                };
+                record.observations[0].bases = Box::new([other]);
             }
             varies.push(differs);
             writer.push(&record).expect("in order");

@@ -614,6 +614,32 @@ pub fn read_alleles_for_record(
     .with_dropped_by_the_cap(captured.dropped_by_the_cap)
 }
 
+/// **The written allele a dropped spelling with unknown bases stands for**: the one candidate
+/// allele it agrees with wherever its bases are known
+/// ([`agrees_where_known`](crate::locus_generation::agrees_where_known)), with the same flank
+/// deletion. Compared with the candidates' own bases, so a sequence candidate selection added
+/// for such spellings (the reference's letters in the window's unknown bases) is one of them.
+/// `None` for a spelling with no unknown base, and where two candidates agree or none does —
+/// such reads are evidence for no allele over another, and `AD` leaves them out.
+fn the_one_written_allele_it_agrees_with(
+    locus: &LocusInference,
+    observation: &CohortObservation,
+    table_index: usize,
+) -> Option<usize> {
+    let spelling = &observation.alleles[table_index];
+    if !crate::locus_generation::has_unknown_base(spelling) {
+        return None;
+    }
+    let deletion = observation.flank_deletion_of(table_index);
+    let candidates = locus.alleles();
+    let mut agreeing = candidates.iter().enumerate().filter(|&(written, bases)| {
+        candidates.flank_deletion(written) == deletion
+            && crate::locus_generation::agrees_where_known(spelling, bases)
+    });
+    let (only, _) = agreeing.next()?;
+    agreeing.next().is_none().then_some(only)
+}
+
 /// **Everything a record needs that the called locus does not already carry**, gathered while
 /// the cohort observation is still in hand.
 ///
@@ -709,14 +735,27 @@ pub fn evidence_for_output(
         // index into the first and `support.sample` into the second, which is exactly the
         // translation this loop already does for the counts.
         sample.window_coverage = observation.window_coverage[covering];
+        // Reads of a dropped spelling with unknown bases that `AD` counts for the written allele
+        // they agree with; taken out of the leftover below, which counted them as dropped.
+        let mut reads_of_known_spellings = 0_u32;
         for row in &support.supported {
             // **The merge's allele index is not the record's.** A row whose allele candidate
             // selection dropped has no slot to be counted in, and its reads reach `DP` through
-            // the leftover below rather than through any `AD`.
-            let Some(written) = remap.candidate_for(row.allele) else {
-                continue;
+            // the leftover below rather than through any `AD` — **unless its spelling holds an
+            // unknown base** (a flank-window base read below Phred 20) and agrees with exactly
+            // one written allele wherever its bases are known: those reads are that allele's.
+            let written = match remap.candidate_for(row.allele) {
+                Some(written) => usize::from(written.get()),
+                None => match the_one_written_allele_it_agrees_with(locus, observation, row.allele)
+                {
+                    Some(written) => {
+                        reads_of_known_spellings =
+                            reads_of_known_spellings.saturating_add(row.support.num_reads);
+                        written
+                    }
+                    None => continue,
+                },
             };
-            let written = usize::from(written.get());
             sample.allele_reads[written] =
                 sample.allele_reads[written].saturating_add(row.support.num_reads);
             allele_mapq[written].reads += u64::from(row.support.num_reads);
@@ -743,7 +782,8 @@ pub fn evidence_for_output(
         // `supported`, and nothing these reads showed reaches it.
         let dropped = unmatched
             .get(covering)
-            .map_or(0, |leftover| leftover.num_reads);
+            .map_or(0, |leftover| leftover.num_reads)
+            .saturating_sub(reads_of_known_spellings);
         let partial = support.partials.iter().fold(0_u32, |total, partial| {
             total.saturating_add(partial.num_reads)
         });

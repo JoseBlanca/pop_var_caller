@@ -498,8 +498,10 @@ pub const MAX_HEADER_BODY_BYTES: u64 = (16 * 1024 * 1024) - HEADER_FRAMING_BYTES
 /// **1.2 since 2026-12-01** (two-alignments fix A), when an STR locus came to cover its repeat and
 /// up to [`STR_WINDOW_FLANK_BP`](crate::region_typing::STR_WINDOW_FLANK_BP) flank bases each side,
 /// and a record head's non-reference and compared read counts came to include, at an STR locus,
-/// the partial reads compared over the end they held. The layout is unchanged; what a record
-/// covers and counts is not, so a 1.1 psp, typed and counted the old way, is refused.
+/// the partial reads compared over the end they held. A flank-window base an STR read showed below
+/// Phred 20 is written as `N` ([`UNKNOWN_BASE`](crate::locus_generation::UNKNOWN_BASE)). The
+/// layout is unchanged; what a record covers and counts is not, so a 1.1 psp, typed and counted
+/// the old way, is refused.
 pub const FORMAT_VERSION: (u16, u16) = (1, 2);
 
 /// The largest integer a TOML value can carry: TOML's integer is signed 64-bit.

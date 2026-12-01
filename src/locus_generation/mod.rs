@@ -276,8 +276,8 @@ impl SampleLocusObservations {
                 let agrees = bases.len() <= reference.len()
                     && observation.flank_deletion.is_none()
                     && match side {
-                        HeldFlank::Left => reference.starts_with(bases),
-                        HeldFlank::Right => reference.ends_with(bases),
+                        HeldFlank::Left => starts_where_known(reference, bases),
+                        HeldFlank::Right => ends_where_known(reference, bases),
                     };
                 if !agrees {
                     non_reference = non_reference.saturating_add(observation.num_obs);
@@ -468,6 +468,46 @@ pub const LOW_BASE_QUALITY_BELOW: u8 = 20;
 /// real overlap would otherwise mark a share of every allele's reads low quality.
 pub fn is_low_base_quality(base_quality: u8) -> bool {
     (1..LOW_BASE_QUALITY_BELOW).contains(&base_quality)
+}
+
+/// **The letter an observation holds where its read's base is unknown.** The STR generator writes
+/// it over a flank-window base read below Phred 20 (`SsrLocus::mask_window_flanks`), and a
+/// sequencer writes it where it could not call a base. Such a base says nothing about which
+/// sequence the read carries, so every comparison of an observation with a sequence treats it as
+/// agreeing ([`agrees_where_known`]).
+pub const UNKNOWN_BASE: u8 = b'N';
+
+/// **Whether the bases a read `shown` are `sequence`, wherever the read's base is known**: the
+/// same length, and every base either the same or [`UNKNOWN_BASE`]. Two observations that differ
+/// only at unknown bases agree with the same sequences, which is what makes them count as one
+/// sequence for candidate selection. Only the read's unknown bases are wildcards, not the
+/// sequence's: a candidate or a reference never holds one where the read has a letter.
+#[inline]
+pub fn agrees_where_known(shown: &[u8], sequence: &[u8]) -> bool {
+    shown == sequence
+        || (shown.len() == sequence.len()
+            && shown
+                .iter()
+                .zip(sequence)
+                .all(|(&read, &other)| read == other || read == UNKNOWN_BASE))
+}
+
+/// [`agrees_where_known`] for a read that stopped before the end of the sequence: whether
+/// `shown` agrees with the first `shown.len()` bases of `sequence`.
+pub fn starts_where_known(sequence: &[u8], shown: &[u8]) -> bool {
+    shown.len() <= sequence.len() && agrees_where_known(shown, &sequence[..shown.len()])
+}
+
+/// [`starts_where_known`] from the other end: whether `shown` agrees with the last `shown.len()`
+/// bases of `sequence`.
+pub fn ends_where_known(sequence: &[u8], shown: &[u8]) -> bool {
+    shown.len() <= sequence.len()
+        && agrees_where_known(shown, &sequence[sequence.len() - shown.len()..])
+}
+
+/// Whether an observation's bases hold an [`UNKNOWN_BASE`].
+pub fn has_unknown_base(shown: &[u8]) -> bool {
+    shown.contains(&UNKNOWN_BASE)
 }
 
 /// One distinct `(bases, witness, read group, flank deletion, held flank)` the reads showed at a
@@ -791,9 +831,11 @@ impl SequenceObservation {
         if !self.flank_deletion.is_none() {
             return false;
         }
+        // An unknown base (`UNKNOWN_BASE`) agrees with the reference's: it is evidence for no
+        // sequence, so it cannot make a read non-reference.
         match (&*self.bases, reference_bases) {
-            ([shown], [reference]) => shown == reference,
-            (shown, reference) => *shown == *reference,
+            ([shown], [reference]) => shown == reference || *shown == UNKNOWN_BASE,
+            (shown, reference) => agrees_where_known(shown, reference),
         }
     }
 }
@@ -2810,6 +2852,41 @@ mod tests {
         // The right-held `GAC` is not the reference's end `CAC`; the long left-held read runs
         // on past the reference's length. Both count; the left-held `GTAC` agrees.
         assert_eq!(l.non_reference_and_compared_reads(), (6, 10));
+    }
+
+    /// **An unknown base is no evidence of a non-reference read**: a complete read and a left-held
+    /// partial whose only differences from the reference are `N`s count as reference reads, and
+    /// a read with a known letter that differs still counts as non-reference.
+    #[test]
+    fn an_unknown_base_does_not_make_a_read_non_reference() {
+        let len = LocusLen::from_positions(8);
+        let l = SampleLocusObservations {
+            kind: LocusKind::SsrBundle(SsrBundleDetail::default()),
+            ..locus_over_reference(
+                region(10, 17),
+                b"GTACACAC",
+                vec![
+                    obs(b"NTACACAN", ReadWitness::Complete, 2),
+                    obs(b"GNAC", ReadWitness::from_left(4, len).unwrap(), 3),
+                    obs(b"NAACACAC", ReadWitness::Complete, 1),
+                ],
+            )
+        };
+        assert_eq!(l.non_reference_and_compared_reads(), (1, 6));
+    }
+
+    /// The comparison behind it: only the read's unknown bases are wildcards, and lengths must
+    /// agree.
+    #[test]
+    fn agrees_where_known_treats_only_the_reads_unknown_bases_as_wildcards() {
+        assert!(agrees_where_known(b"ANGT", b"ACGT"));
+        assert!(agrees_where_known(b"ANGT", b"ATGT"));
+        assert!(!agrees_where_known(b"ACGT", b"ANGT"));
+        assert!(!agrees_where_known(b"ANG", b"ACGT"));
+        assert!(starts_where_known(b"ACGT", b"AN"));
+        assert!(!starts_where_known(b"AC", b"ACG"));
+        assert!(ends_where_known(b"ACGT", b"NT"));
+        assert!(!ends_where_known(b"ACGT", b"NA"));
     }
 
     /// A locus nobody covered has no non-reference reads, and that is an answer rather

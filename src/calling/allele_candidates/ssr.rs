@@ -32,7 +32,7 @@ use super::{CandidateSelectionConfig, LocusSelection, MaxCandidateAlleles, Selec
 use crate::cohort_observation::MinAltReads;
 use crate::cohort_observation::{CohortObservation, SampleSupport};
 use crate::locus_generation::{
-    FlankDeletion, LocusKind, SsrBundleDetail, SsrDetail, respelled_over,
+    FlankDeletion, LocusKind, SsrBundleDetail, SsrDetail, has_unknown_base, respelled_over,
 };
 use crate::region_typing::run_parse::{RunParse, parse_into_runs};
 use crate::types::{GenomeRegion, Motif, Ploidy};
@@ -1027,7 +1027,15 @@ pub(super) enum SelectionGround<'a> {
 impl SelectionGround<'_> {
     /// Whether the read model can score this allele at all: a segment's must hold a whole copy
     /// of the motif; any bundle allele can be scored, a run at no copies simply cannot slip.
+    ///
+    /// **A sequence holding an unknown base is no candidate on either ground**: it is a read's
+    /// spelling with a base it could not read (a flank-window base below Phred 20, or a
+    /// sequencer's `N`), not a sequence a haplotype carries. Its reads count for the one
+    /// sequence they agree with ([`count_deciding_partial_reads`](super::deciding_partial_reads::count_deciding_partial_reads)).
     fn can_score(&self, observation: &CohortObservation, table_index: usize) -> bool {
+        if has_unknown_base(&observation.alleles[table_index]) {
+            return false;
+        }
         match self {
             Self::Segment(detail) => {
                 repeat_count_of_bases(&observation.alleles[table_index], &detail.motif) > 0
@@ -1414,6 +1422,7 @@ pub fn select_ssr(
     let counted = super::deciding_partial_reads::count_deciding_partial_reads(
         observation,
         (&detail.left_flank, &detail.right_flank),
+        (0, 0),
     );
     let observation = counted.as_ref().unwrap_or(observation);
 
@@ -1496,10 +1505,19 @@ pub fn select_ssr_bundle(
     let observation = widened.as_ref().unwrap_or(observation);
     // Partial reads that single out one sequence count toward the bar (`candidate_alleles_ssr.md`
     // §8.1), at bundles as at segments.
+    // The window's flank bases: the hull before its first run and after its last.
+    let hull_len = observation.alleles[0].len() as u64;
+    let window_flanks = match (detail.runs.first(), detail.runs.last()) {
+        (Some(first), Some(last)) if last.end() <= hull_len => {
+            (first.offset() as usize, (hull_len - last.end()) as usize)
+        }
+        _ => (0, 0),
+    };
     let merge_rows = &observation.per_sample;
     let counted = super::deciding_partial_reads::count_deciding_partial_reads(
         observation,
         (&detail.left_flank, &detail.right_flank),
+        window_flanks,
     );
     let observation = counted.as_ref().unwrap_or(observation);
     let hull = &observation.alleles[0];

@@ -130,6 +130,8 @@ wrong.
 
 - An STR allele is written as the whole repeat sequence with up to six bases on each side of it,
   and the reference allele is the reference over the same stretch. There are no symbolic alleles.
+- A SNP or small indel within six bases of a repeat is part of the STR record's alleles, not a
+  record of its own.
 - All the alleles at one repeat are in one record.
 - Select STR records with `bcftools view -i 'STR=1'`, or exclude them with `-e 'STR=1'`.
 - If an allele would be empty (a repeat deleted entirely), every allele gets the reference base
@@ -165,4 +167,6 @@ more reads than one copy gives, in the samples that carry it, and an allele bala
 the number of copies, never a homozygous alternative genotype. pvc measures each sample's
 expected depth for one copy from its own reads. It removes sites that the duplication explains
 better, accepting by default that 1 in 100 removed sites was a true variant (`--hidden-dup-fdr`).
+When pvc removes an STR record, the SNPs beside the repeat that were part of its alleles are judged
+on their own reads, and written as records of their own if they pass.
 If some samples have no depth model, pvc warns on the terminal.

@@ -23,7 +23,7 @@
 
 use super::{
     CursorLedger, GeneratorCounts, LocusGenerationError, LocusGenerator, LocusKind,
-    SampleLocusObservations, SequenceObservation, SsrDetail,
+    SampleLocusObservations, SequenceObservation, SsrDetail, UNKNOWN_BASE,
 };
 use crate::alignment::ssr_unit_robust::SsrUnitRobustAligner;
 use crate::alignment::{
@@ -66,7 +66,7 @@ struct MeasuredRepeat {
     /// **How many bases at each end of the measured ground are flank window** — fixed sequence
     /// before the first reference run and after the last, which typing added to the repeat
     /// (`region_typing::widen_str_ground`). `(0, 0)` at a segment measured alone. A read's
-    /// low-quality bases there are read as the reference's ([`SsrLocus::mask_window_flanks`]).
+    /// low-quality bases there are written as unknown ([`SsrLocus::mask_window_flanks`]).
     window_flanks: (usize, usize),
 }
 
@@ -82,7 +82,7 @@ enum WindowSide {
     End,
 }
 
-/// Base quality below which a read's base in the flank window is read as the reference's.
+/// Base quality below which a read's base in the flank window is written as unknown.
 const WINDOW_FLANK_MIN_BASE_QUALITY: u8 = 20;
 
 /// Which kind of repeat ground a [`MeasuredRepeat`] is.
@@ -248,17 +248,23 @@ impl SsrLocus {
             - self.repeat.tract_len() as usize
     }
 
-    /// **A read's low-quality bases in the flank window, read as the reference's**, and the
-    /// qualities the read's quality gate is to judge: those of its bases outside the window.
+    /// **A read's low-quality bases in the flank window, written as unknown**
+    /// ([`UNKNOWN_BASE`]), and the qualities the read's quality gate is to judge: those of its
+    /// bases outside the window.
     ///
-    /// The window's flank bases are fixed sequence, and a misread there makes the read's bases
-    /// a sequence of their own that no haplotype carries — one more observation, and a read whose
-    /// letters disagree with every candidate. A base read at Phred below
+    /// The window's flank bases are mostly fixed sequence, and a misread there makes the read's
+    /// bases a sequence of their own that no haplotype carries — one more observation, and a read
+    /// whose letters disagree with every candidate. A base read at Phred below
     /// [`WINDOW_FLANK_MIN_BASE_QUALITY`] there says little about which sequence the read
-    /// carries, so it is set to the reference's. The bases are matched to the reference from
-    /// the end `side` names, base for base, so an indel in the window flank between that end and
-    /// a low-quality base puts the wrong reference letter there — on a base that was already
-    /// unreliable.
+    /// carries, so it is written as unknown, which every later comparison treats as agreeing
+    /// with any letter ([`agrees_where_known`](super::agrees_where_known)): it counts for no
+    /// candidate and against none.
+    ///
+    /// **Not the reference's letter**, which the first version wrote. That made a homozygous
+    /// carrier of a flank SNP show reference reads it never had — 1 to 6 per carrier at
+    /// SL4.0ch01:15,078,668 on tomato — which biased its genotype towards the reference and gave
+    /// the hidden-duplication filter false evidence for a collapsed copy
+    /// (`two_alignments_fix_a_final2_2026-12-01.md`).
     ///
     /// Returns the qualities of `bases` with the window's ends cut off, for the quality gate: a
     /// read is not dropped for a poor tail in the flank when its repeat was read well. A ground
@@ -273,24 +279,23 @@ impl SsrLocus {
         if (before, after) == (0, 0) || bases.len() != quals.len() {
             return quals;
         }
-        let left = self.left_flank_len();
-        let hull = &self.tract_with_margin_bases[left..left + self.repeat.tract_len() as usize];
+        let hull_len = self.repeat.tract_len() as usize;
         let len = bases.len();
         let mut inner = 0..len;
         if matches!(side, WindowSide::Both | WindowSide::Start) {
-            let reach = before.min(len).min(hull.len());
+            let reach = before.min(len).min(hull_len);
             for at in 0..reach {
                 if quals[at] < WINDOW_FLANK_MIN_BASE_QUALITY {
-                    bases[at] = hull[at];
+                    bases[at] = UNKNOWN_BASE;
                 }
             }
             inner.start = reach;
         }
         if matches!(side, WindowSide::Both | WindowSide::End) {
-            let reach = after.min(len).min(hull.len());
+            let reach = after.min(len).min(hull_len);
             for back in 0..reach {
                 if quals[len - 1 - back] < WINDOW_FLANK_MIN_BASE_QUALITY {
-                    bases[len - 1 - back] = hull[hull.len() - 1 - back];
+                    bases[len - 1 - back] = UNKNOWN_BASE;
                 }
             }
             inner.end = (len - reach).max(inner.start);
@@ -996,11 +1001,11 @@ mod tests {
         }
     }
 
-    /// **A complete read's low-quality bases in the flank window are read as the reference's**,
+    /// **A complete read's low-quality bases in the flank window are written as unknown**,
     /// a well-read flank base that differs is kept, the repeat's bases are never touched, and
     /// the quality gate is handed the repeat's qualities alone.
     #[test]
-    fn low_quality_window_flank_bases_are_read_as_the_references() {
+    fn low_quality_window_flank_bases_are_written_as_unknown() {
         let locus = window_locus();
         let mut bases = b"GGACAACACACACACTTGGA".to_vec();
         let mut quals = vec![30u8; bases.len()];
@@ -1008,7 +1013,7 @@ mod tests {
         quals[8] = 5; // inside the repeat: kept
         quals[18] = 30; // flank `C` read as `G`, well read: kept
         let gated = locus.mask_window_flanks(&mut bases, &quals, WindowSide::Both);
-        assert_eq!(&bases, b"GGTCAACACACACACTTGGA");
+        assert_eq!(&bases, b"GGNCAACACACACACTTGGA");
         assert_eq!(gated.len(), bases.len() - 10, "the repeat's qualities only");
     }
 
@@ -1022,13 +1027,13 @@ mod tests {
         quals[2] = 5;
         locus.mask_window_flanks(&mut bases, &quals, WindowSide::Start);
         assert_eq!(
-            &bases, b"GGTCAACACACA",
+            &bases, b"NNNNNACACACA",
             "the last bases, past the window, are left"
         );
         let mut from_the_right = b"CACTTGGA".to_vec();
         let quals = vec![5u8; from_the_right.len()];
         locus.mask_window_flanks(&mut from_the_right, &quals, WindowSide::End);
-        assert_eq!(&from_the_right, b"CACTTGCA");
+        assert_eq!(&from_the_right, b"CACNNNNN");
     }
 
     /// A ground with no window changes nothing.

@@ -610,13 +610,17 @@ writer lets a SNP/indel record and a repeat tract share a position only in that 
 one after it. Both are pure functions of the record, so the spill and the file do not depend on the
 thread count.
 
-**What it does not recover.** Fix A reads a flank base below Phred 20 as the reference's when the
-psp is written. In a homozygous carrier, one or two low-quality alternative bases then count as
-reference reads in the flank record, which removes the homozygous-alternative veto §3.2 relies on.
-On the tomato cohort 3 of the 11 windows keep their flank changes; at 7 the flank record is flagged on
-its own reads (SL4.0ch01:15,078,668 `T>C`: ratio 8.6 against `main`'s −72.6), and 1 is a widened
-record. Measured in
-`reports/reviews/two_alignments_fix_a_final_2026-12-01.md`.
+**Low-quality flank bases.** The STR generator writes a window-flank base read below Phred 20 as
+unknown (`N`), and the flank tallies count such a read for the one flank it agrees with, or for
+none. Until 2026-12-01 it wrote the reference's letter there; in a homozygous carrier one or two
+low-quality alternative bases then counted as reference reads, which removed the
+homozygous-alternative veto §3.2 relies on (SL4.0ch01:15,078,668 `T>C`: ratio 8.6 against `main`'s
+−72.6). With the base written as unknown, the window record there is no longer flagged (ratio
+−28.7), and on the tomato cohort 7 of the 11 windows that change measured keep their flank change:
+4 because their window record is kept, 3 through flank records. Of the other 4, one is a widened
+record, and at three the flank record is flagged on its own reads. Measured in
+`reports/reviews/two_alignments_fix_a_final_2026-12-01.md` and
+`reports/reviews/two_alignments_fix_a_final2_2026-12-01.md`.
 
 ## 4. One sample and three thousand, three reads and three hundred
 

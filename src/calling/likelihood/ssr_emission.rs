@@ -37,7 +37,7 @@ use crate::alignment::StutterModel;
 use crate::alignment::emission::{BaseScores, Emission, FlatEmission};
 use crate::alignment::stutter::{MAX_PART_REPEAT_SLIP, MAX_WHOLE_REPEAT_SLIP};
 use crate::float;
-use crate::locus_generation::HeldFlank;
+use crate::locus_generation::{HeldFlank, UNKNOWN_BASE};
 use crate::misread_context::{
     DEFAULT_MISREAD_TABLE, MisreadTable, ReadDirection, letters_after_runs,
 };
@@ -1251,7 +1251,7 @@ fn letters_against_stretching_followed_by(
     let total_ln: f64 = observed
         .iter()
         .zip(stretching.iter().chain(followed_by))
-        .map(|(&read_base, &candidate_base)| scores.pick(read_base, candidate_base))
+        .map(|(&read_base, &candidate_base)| letter_score(scores, read_base, candidate_base))
         .sum();
     float::exp(total_ln)
 }
@@ -1329,7 +1329,7 @@ fn letters_under(scores: BaseScores, observation: &[u8], resized_candidate: &[u8
     let total_ln: f64 = observation
         .iter()
         .zip(resized_candidate)
-        .map(|(&read_base, &candidate_base)| scores.pick(read_base, candidate_base))
+        .map(|(&read_base, &candidate_base)| letter_score(scores, read_base, candidate_base))
         .sum();
     float::exp(total_ln)
 }
@@ -1423,9 +1423,22 @@ impl MatchedPrefixLetters {
         let total_ln = observation[agreed..]
             .iter()
             .zip(&resized_candidate[agreed..])
-            .map(|(&read_base, &candidate_base)| scores.pick(read_base, candidate_base))
+            .map(|(&read_base, &candidate_base)| letter_score(scores, read_base, candidate_base))
             .fold(self.sums[agreed], |sum, score| sum + score);
         float::exp(total_ln)
+    }
+}
+
+/// **One read base against one candidate base**, in log space: the flat comparison's match or
+/// mismatch score, and nothing — a factor of one, the same against every candidate — for an
+/// unknown read base ([`UNKNOWN_BASE`], a flank-window base read below Phred 20), which is evidence
+/// for no letter.
+#[inline]
+fn letter_score(scores: BaseScores, read_base: u8, candidate_base: u8) -> f64 {
+    if read_base == UNKNOWN_BASE {
+        0.0
+    } else {
+        scores.pick(read_base, candidate_base)
     }
 }
 
@@ -4411,6 +4424,30 @@ mod tests {
             (shifted - expected).abs() <= 1e-12 * expected,
             "{shifted} against {expected}"
         );
+    }
+
+    /// **An unknown read base scores nothing against any candidate**: a read with an `N` where two
+    /// candidates differ scores the same against both, and the same as the read without that base
+    /// against either with it removed — so it moves no genotype and no read towards the outlier
+    /// term. The matched-prefix comparison agrees bit for bit.
+    #[test]
+    fn an_unknown_read_base_scores_the_same_against_every_candidate() {
+        let rate = ErrorRate::try_new(0.01).expect("a valid rate");
+        let scores = scores_at(rate);
+        let mut matched = MatchedPrefixLetters::default();
+        matched.prepare(rate, 16);
+        let read = b"ACNTCACACA";
+        let one = letters_under(scores, read, b"ACGTCACACA");
+        let other = letters_under(scores, read, b"ACTTCACACA");
+        assert_eq!(one.to_bits(), other.to_bits());
+        let without = letters_under(scores, b"ACTCACACA", b"ACTCACACA");
+        assert!((one - without).abs() <= 1e-15 * without);
+        assert_eq!(
+            matched.letters(read, b"ACGTCACACA").to_bits(),
+            one.to_bits()
+        );
+        // A known base that differs still costs a mismatch.
+        assert!(letters_under(scores, b"ACATCACACA", b"ACGTCACACA") < one / 10.0);
     }
 
     /// **Comparing from the first mismatch on gives `letters_under`'s result bit for bit**: every

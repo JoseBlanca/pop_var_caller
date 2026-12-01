@@ -20,6 +20,7 @@
 //! copied from.
 
 use crate::float;
+use crate::locus_generation::UNKNOWN_BASE;
 use crate::types::ErrorRate;
 
 /// The direction a read was sequenced in, on the reference: a forward read from left to right,
@@ -343,6 +344,11 @@ pub fn letters_after_runs(
                 (candidate[back], observed[back])
             }
         };
+        // An unknown read base (`UNKNOWN_BASE`, a flank base read below Phred 20) is evidence for
+        // no letter: it scores the same, nothing, against every candidate.
+        if read_base == UNKNOWN_BASE {
+            continue;
+        }
         total_ln += match context {
             None => {
                 if read_base == candidate_base {
@@ -414,6 +420,40 @@ mod tests {
                 (scored - flat).abs() <= 1e-12 * flat,
                 "{scored} against {flat}"
             );
+        }
+    }
+
+    /// **An unknown read base scores nothing**, even the base right after a long run, where a
+    /// letter would be priced by the run's length: the read `A16 N A10` scores the same against
+    /// candidates with a `G` or a `C` there, and no lower than a read with the right letter there.
+    #[test]
+    fn an_unknown_base_after_a_long_run_scores_the_same_against_every_candidate() {
+        let observed = [&[b'A'; 16][..], b"N", &[b'A'; 10]].concat();
+        for direction in [ReadDirection::Forward, ReadDirection::Reverse] {
+            let score = |middle: &[u8]| {
+                let candidate = [&[b'A'; 16][..], middle, &[b'A'; 10]].concat();
+                letters_after_runs(
+                    &observed,
+                    &candidate,
+                    (b"GGC", b"TCA"),
+                    direction,
+                    rate(),
+                    &MisreadTable::defaults(),
+                )
+                .unwrap()
+            };
+            assert_eq!(score(b"G").to_bits(), score(b"C").to_bits());
+            // No lower than the read with the right letter there: the unknown base costs nothing.
+            let right_letter = letters_after_runs(
+                &[&[b'A'; 16][..], b"G", &[b'A'; 10]].concat(),
+                &[&[b'A'; 16][..], b"G", &[b'A'; 10]].concat(),
+                (b"GGC", b"TCA"),
+                direction,
+                rate(),
+                &MisreadTable::defaults(),
+            )
+            .unwrap();
+            assert!(score(b"G") >= right_letter);
         }
     }
 

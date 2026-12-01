@@ -65,7 +65,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cohort_observation::{CohortObservation, MinAltReads, SampleSupport};
-use crate::locus_generation::{HeldFlank, LocusLen, ReadWitness, SsrBundleDetail};
+use crate::locus_generation::{
+    HeldFlank, LocusLen, ReadWitness, SsrBundleDetail, agrees_where_known, has_unknown_base,
+};
 use crate::region_typing::reference_runs::ReferenceRun;
 use crate::region_typing::run_parse::parse_into_runs;
 
@@ -202,13 +204,47 @@ impl<'s> FlankTally<'s> {
         self.covering = self.covering.saturating_add(reads);
     }
 
-    /// The flanks agreed by the bar, or the reference's alone where none is.
+    /// **The flank a read's bases over it stand for**: its own where every base is known, else the
+    /// one flank without unknown bases — of this tally's, or the reference's — that they agree with
+    /// wherever known ([`agrees_where_known`]). `None` where two such flanks agree or none does:
+    /// the read is evidence for no flank over another.
+    fn known_flank(&self, flank: &'s [u8], reference: &'s [u8]) -> Option<&'s [u8]> {
+        if !has_unknown_base(flank) {
+            return Some(flank);
+        }
+        let mut agreeing = self
+            .reads_of
+            .keys()
+            .copied()
+            .chain(std::iter::once(reference))
+            .filter(|&known| !has_unknown_base(known) && agrees_where_known(flank, known));
+        let first = agreeing.next()?;
+        agreeing.all(|other| other == first).then_some(first)
+    }
+
+    /// The reads by flank, each read with unknown bases counted for the flank it stands for
+    /// ([`Self::known_flank`]) and, where it stands for none, under its own bases.
+    fn reads_by_known_flank(&self, reference: &'s [u8]) -> BTreeMap<&'s [u8], u32> {
+        let mut by_flank: BTreeMap<&'s [u8], u32> = BTreeMap::new();
+        for (&flank, &reads) in &self.reads_of {
+            let entry = by_flank
+                .entry(self.known_flank(flank, reference).unwrap_or(flank))
+                .or_default();
+            *entry = entry.saturating_add(reads);
+        }
+        by_flank
+    }
+
+    /// The flanks agreed by the bar, or the reference's alone where none is. A flank holding an
+    /// unknown base is never agreed: its reads count for the flank they stand for.
     fn agreed(&self, bar: MinAltReads, reference: &'s [u8]) -> Vec<&'s [u8]> {
         let agreed: Vec<&[u8]> = self
-            .reads_of
-            .iter()
-            .filter(|&(_, &reads)| bar.reached_by(reads, self.covering))
-            .map(|(&flank, _)| flank)
+            .reads_by_known_flank(reference)
+            .into_iter()
+            .filter(|&(flank, reads)| {
+                !has_unknown_base(flank) && bar.reached_by(reads, self.covering)
+            })
+            .map(|(flank, _)| flank)
             .collect();
         if agreed.is_empty() {
             vec![reference]
@@ -261,9 +297,12 @@ pub(crate) fn flank_reads_by_sample(
 ) -> Option<Vec<SampleFlankReads>> {
     let parts = WindowParts::of(&observation.alleles[0], detail)?;
     let locus_len = LocusLen::of_region(observation.region);
-    let owned = |tally: FlankTally<'_>| FlankReads {
+    // A read with unknown bases over a flank counts for the flank it stands for, where it stands
+    // for one (`FlankTally::known_flank`), so a carrier's low-quality bases are not reads of
+    // another flank.
+    let owned = |tally: FlankTally<'_>, reference: &[u8]| FlankReads {
         reads_by_bases: tally
-            .reads_of
+            .reads_by_known_flank(reference)
             .into_iter()
             .map(|(bases, reads)| (bases.to_vec().into_boxed_slice(), reads))
             .collect(),
@@ -297,8 +336,8 @@ pub(crate) fn flank_reads_by_sample(
                 add_partial_reads(sample, &parts, locus_len, &mut left, &mut right);
                 SampleFlankReads {
                     sample: sample.sample,
-                    left: owned(left),
-                    right: owned(right),
+                    left: owned(left, parts.reference_left),
+                    right: owned(right, parts.reference_right),
                 }
             })
             .collect(),
@@ -401,8 +440,10 @@ fn offer_for_sample<'s>(
             let carried: BTreeSet<&[u8]> = crossing_parts
                 .iter()
                 .filter(|&&(l, _, r)| {
-                    (!new_left(left_flank) || l == left_flank)
-                        && (!new_right(right_flank) || r == right_flank)
+                    (!new_left(left_flank)
+                        || left.known_flank(l, parts.reference_left) == Some(left_flank))
+                        && (!new_right(right_flank)
+                            || right.known_flank(r, parts.reference_right) == Some(right_flank))
                 })
                 .map(|&(_, repeat, _)| repeat)
                 .collect();
@@ -643,6 +684,36 @@ mod tests {
             3,
         )];
         assert!(offered(&bundle(&[&reference], vec![deep])).is_empty());
+    }
+
+    /// **A flank read with an unknown base counts for the one flank it agrees with, and is never
+    /// offered itself.** `NGGGCC` agrees with the SNP flank only (the reference has `T` at the
+    /// third base), so with one read of the SNP flank it makes two and the SNP is offered.
+    /// `CGNGCC` agrees with both, so it counts for neither: two reads of it and one of the SNP
+    /// offer nothing, and the `N` flank is not offered though two reads show it.
+    #[test]
+    fn a_flank_with_an_unknown_base_counts_for_the_one_flank_it_agrees_with() {
+        let reference = window(LEFT, 10, RIGHT);
+        let stopped =
+            |flank: &[u8], reads| partial(&[flank, &b"AA"[..]].concat(), HeldFlank::Left, reads);
+        let mut lifted = sample_showing(0, vec![row(0, 1, -1.0)]);
+        lifted.partials = vec![stopped(LEFT_SNP, 1), stopped(b"NGGGCC", 1)];
+        assert_eq!(
+            offered(&bundle(&[&reference], vec![lifted.clone()])),
+            vec![window(LEFT_SNP, 10, RIGHT)]
+        );
+        let mut ambiguous = sample_showing(0, vec![row(0, 1, -1.0)]);
+        ambiguous.partials = vec![stopped(LEFT_SNP, 1), stopped(b"CGNGCC", 2)];
+        assert!(offered(&bundle(&[&reference], vec![ambiguous])).is_empty());
+
+        // The hidden-duplication filter's tallies fold the same way.
+        let reads = flank_reads_by_sample(&bundle(&[&reference], vec![lifted]), &detail())
+            .expect("a bundle with window flanks");
+        assert_eq!(
+            reads[0].left.reads_by_bases,
+            vec![(Box::from(LEFT_SNP), 2), (Box::from(LEFT), 1)]
+        );
+        assert_eq!(reads[0].left.covering, 3);
     }
 
     /// **Samples are read apart**: two samples with one partial carrier each do not agree on a

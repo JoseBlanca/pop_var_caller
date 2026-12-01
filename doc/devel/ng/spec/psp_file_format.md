@@ -549,7 +549,19 @@ observed sequences span the repeat and its flank window
 record head's non-reference and compared read counts include the partial reads, each compared with
 the reference over the end it held. A 1.1 psp, typed and counted the old way, would be read as
 though its STR records covered ground they do not, so **the version rises to 1.2 and a 1.1 psp is
-refused**, as `WrittenByAnotherPvc`, under the 2026-11-03 rule. Measured on GIAB HG002's
+refused**, as `WrittenByAnotherPvc`, under the 2026-11-03 rule.
+
+**A flank-window base read below Phred 20 is written as `N`** in an STR observation's bases
+(`SsrLocus::mask_window_flanks`; `locus_generation::UNKNOWN_BASE`). `observation-bases` holds raw
+bytes, so no field changes. An `N` stands for a base the read could not read, and every consumer
+treats it as agreeing with any letter: it scores nothing for or against any candidate, it does not
+make a read non-reference in the record head's counts, and a spelling that differs from a sequence
+only at `N`s counts as that sequence where it agrees with exactly one (candidate selection, the
+flank tallies, `AD`). A spelling holding an `N` is never a candidate. The bases written there
+before the change, under the same version, were the reference's; no file from that build was
+released (`doc/devel/reports/reviews/two_alignments_fix_a_final2_2026-12-01.md`).
+
+Measured on GIAB HG002's
 tandem-repeat regions at 30× (one psp, 50,000 regions), the file shrank from 83,413,693 bytes to
 81,818,345 (1.9%): the STR records hold more observations, and the generic path no longer writes a
 record for each flank base they took over.

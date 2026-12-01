@@ -7,7 +7,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::locus_generation::{LocusKind, ReadWitness, SampleLocusObservations};
+use crate::locus_generation::{
+    LocusKind, ReadWitness, SampleLocusObservations, agrees_where_known,
+};
 use crate::parameter_estimation::calibration::MintedReadErrors;
 use crate::parameter_estimation::depth_bins::DepthBinEdges;
 use crate::parameter_estimation::joint::loci::{CensusLoci, CensusLociDigester, SelectionTerms};
@@ -523,11 +525,15 @@ impl CensusWriter {
             if !observation.flank_deletion.is_none() {
                 continue;
             }
+            // The window flanks must be the reference's; an unknown base there (a flank base read
+            // below Phred 20) agrees with any.
             let full = &observation.bases;
             if full.len() < before + after
-                || full[..before] != locus.reference_bases[..before]
-                || full[full.len() - after..]
-                    != locus.reference_bases[locus.reference_bases.len() - after..]
+                || !agrees_where_known(&full[..before], &locus.reference_bases[..before])
+                || !agrees_where_known(
+                    &full[full.len() - after..],
+                    &locus.reference_bases[locus.reference_bases.len() - after..],
+                )
             {
                 continue;
             }
