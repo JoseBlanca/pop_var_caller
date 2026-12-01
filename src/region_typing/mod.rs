@@ -762,7 +762,7 @@ pub fn partition_resident_in(
     let features = widen_str_ground(
         features,
         contig_len,
-        str_window_flank_bp(),
+        STR_WINDOW_FLANK_BP,
         config.criteria.bundle_threshold,
     );
     for region in fill_generic_gaps(features, contig, contig_len) {
@@ -1501,19 +1501,7 @@ pub(crate) fn coverage_runs(intervals: &[RepeatInterval]) -> Vec<CoverageRun> {
 /// caller that builds alleles from where the CIGAR put each event sees two alleles where there is
 /// one. Read over the repeat and this many bases either side, every read of the haplotype that
 /// crosses the window shows the same bases, so they are one sequence.
-pub const STR_WINDOW_FLANK_BP: u64 = 15;
-
-/// The flank window in force: [`STR_WINDOW_FLANK_BP`], or `PVC_DEV_STR_WINDOW_BP` when set — a
-/// measurement switch, read once.
-pub fn str_window_flank_bp() -> u64 {
-    static WINDOW: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *WINDOW.get_or_init(|| {
-        std::env::var("PVC_DEV_STR_WINDOW_BP")
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(STR_WINDOW_FLANK_BP)
-    })
-}
+pub const STR_WINDOW_FLANK_BP: u64 = 6;
 
 /// **Every STR segment and bundle widened over up to `window` flank bases each side**, taken from
 /// the generic ground beside it, so that the STR path measures a read's bases across the repeat
@@ -1537,8 +1525,12 @@ pub(crate) fn widen_str_ground(
     if window == 0 {
         return features;
     }
-    let is_str =
-        |kind: &RegionKind| matches!(kind, RegionKind::SsrSegment(_) | RegionKind::SsrBundle { .. });
+    let is_str = |kind: &RegionKind| {
+        matches!(
+            kind,
+            RegionKind::SsrSegment(_) | RegionKind::SsrBundle { .. }
+        )
+    };
     let spans: Vec<(u64, u64)> = features
         .iter()
         .map(|f| (f.region.start.get(), f.region.end.get()))
@@ -1684,6 +1676,68 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use segment_criteria::DEFAULT_BUNDLE_THRESHOLD;
+
+    /// A typed region of `kind` over `start..=end` on contig 0.
+    fn feature(start: u64, end: u64, kind: RegionKind) -> TypedRegion {
+        TypedRegion {
+            region: GenomeRegion {
+                contig: ContigId(0),
+                start: Position(start),
+                end: Position(end),
+            },
+            kind,
+        }
+    }
+
+    fn segment_kind(start: u64, end: u64) -> RegionKind {
+        RegionKind::SsrSegment(
+            SsrSegment::new("chr1".into(), start, end, Motif::new(b"AC").unwrap(), 1.0).unwrap(),
+        )
+    }
+
+    fn spans(features: &[TypedRegion]) -> Vec<(u64, u64)> {
+        features
+            .iter()
+            .map(|f| (f.region.start.get(), f.region.end.get()))
+            .collect()
+    }
+
+    /// **A repeat with room on both sides is widened by the whole window**, and one whose
+    /// neighbour is close is widened only as far as leaves its anchor clear of that neighbour.
+    #[test]
+    fn str_ground_is_widened_by_the_window_where_the_anchor_stays_clear() {
+        let features = vec![
+            feature(101, 120, segment_kind(101, 120)),
+            // 20 bases after the first repeat: 5 of them are left for each side's window.
+            feature(141, 160, segment_kind(141, 160)),
+            feature(300, 2_500, RegionKind::Satellite),
+        ];
+        let widened = widen_str_ground(features, 3_000, 15, 15);
+        assert_eq!(
+            spans(&widened),
+            vec![(86, 125), (136, 175), (300, 2_500)],
+            "the satellite is not widened, and the two repeats 20 bases apart are widened 5 \
+             bases towards each other, leaving each one's 15-base anchor clear"
+        );
+    }
+
+    /// **Near a contig's end a window shrinks too**, and a repeat whose flank is no longer than
+    /// the anchor is not widened at all on that side.
+    #[test]
+    fn a_window_stops_short_of_the_contig_end_by_the_anchor() {
+        let widened = widen_str_ground(vec![feature(16, 30, segment_kind(16, 30))], 50, 15, 15);
+        assert_eq!(spans(&widened), vec![(16, 35)]);
+    }
+
+    /// A window of zero leaves typing as it was.
+    #[test]
+    fn a_zero_window_widens_nothing() {
+        let features = vec![feature(101, 120, segment_kind(101, 120))];
+        assert_eq!(
+            spans(&widen_str_ground(features, 3_000, 0, 15)),
+            vec![(101, 120)]
+        );
+    }
 
     /// The absorption as it is defined: [`absorb_into`] over every member, then every
     /// locus, repeated until a pass absorbs nothing — the oracle for [`absorb_by_sweep`].
@@ -2420,10 +2474,11 @@ mod tests {
         assert_eq!(l.motif().as_bytes(), b"AT");
         // The region is the tract widened over its flank window, as far as the anchor beyond
         // it (the bundle radius) leaves room in the fixture's 60-base flank.
-        let room = (tract_start_0 as u64).saturating_sub(catalog_config().criteria.bundle_threshold);
+        let room =
+            (tract_start_0 as u64).saturating_sub(catalog_config().criteria.bundle_threshold);
         assert_eq!(
             regions[1].region.start.get(),
-            l.start() - str_window_flank_bp().min(room),
+            l.start() - STR_WINDOW_FLANK_BP.min(room),
             "region == tract widened over the flank window"
         );
     }
@@ -3109,7 +3164,7 @@ mod tests {
         // The bundle's region is its hull widened over the flank window on each side; a
         // satellite is not widened, and the cap is on the hull itself.
         let widened_len = hull.len();
-        let hull_len = widened_len - 2 * str_window_flank_bp();
+        let hull_len = widened_len - 2 * STR_WINDOW_FLANK_BP;
         let hull_middle = (hull.start.get() + hull.end.get()) / 2;
 
         for (cap, is_satellite) in [
@@ -3307,7 +3362,7 @@ mod tests {
         );
         assert_eq!(
             hull.end,
-            Position(267 + str_window_flank_bp()),
+            Position(267 + STR_WINDOW_FLANK_BP),
             "the hull ends on the detected repeat's last base, past every member: {members:?}"
         );
     }

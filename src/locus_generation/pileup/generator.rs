@@ -15,8 +15,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::locus_generation::{
-    AdjacentTracts, CursorLedger, GeneratorCounts, LocusGenerationError, LocusGenerator,
-    SampleLocusObservations,
+    CursorLedger, GeneratorCounts, LocusGenerationError, LocusGenerator, SampleLocusObservations,
 };
 use crate::read::filtering::ReadFilterCounts;
 use crate::read::input::SampleReads;
@@ -867,11 +866,6 @@ pub struct PileupGenerator<
     /// [`WalkerState`](super::genome_walk)'s junction claim on an insertion anchored one
     /// base before the region.
     region_adjoins_repeat_ground: bool,
-    /// The STR segments touching `current_region`'s edges — told by the dispatcher through
-    /// [`note_adjacent_tracts`](super::super::LocusGenerator::note_adjacent_tracts), none after
-    /// a plain `begin_segment`. The walk rewrites each read beside one so a length change there
-    /// is written where the tract path also sees it (`locus_generation::tract_edge`).
-    adjacent_tracts: AdjacentTracts,
     /// How far the walk advances inside one region between releases of the reference:
     /// [`REFERENCE_RELEASE_STRIDE_BP`], except in tests, whose fixture contigs are a few hundred
     /// bases long.
@@ -949,7 +943,6 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             counts: PileupGeneratorCounts::default(),
             current_region: None,
             region_adjoins_repeat_ground: false,
-            adjacent_tracts: AdjacentTracts::default(),
             reference_release_stride_bp: REFERENCE_RELEASE_STRIDE_BP,
             chromosome: None,
             walk: None,
@@ -1033,7 +1026,6 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
         self.end_walk();
         self.current_region = Some(region);
         self.region_adjoins_repeat_ground = false;
-        self.adjacent_tracts = AdjacentTracts::default();
     }
 
     /// End the region walk in flight, if any: fold its counters into the run's totals and
@@ -1240,7 +1232,6 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             && region.start.get() <= u64::from(u32::MAX))
         .then(|| region.start.get() as u32);
         walker.move_to_region(region, stop_after, junction_start)?;
-        walker.place_reads_beside(self.adjacent_tracts);
         // **After the move, not before**, so a region that could not be reached leaves no
         // half-open walk behind for `end_walk` to fold.
         let chain_ids_at_open = walker.chain_id_counters();
@@ -1426,11 +1417,6 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
     ) {
         PileupGenerator::begin_segment(self, region);
         self.region_adjoins_repeat_ground = adjoins_repeat_ground;
-    }
-
-    /// Kept for the walk the region opens — see `adjacent_tracts`.
-    fn note_adjacent_tracts(&mut self, tracts: AdjacentTracts) {
-        self.adjacent_tracts = tracts;
     }
 
     fn next_locus(

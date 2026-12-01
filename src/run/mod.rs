@@ -60,8 +60,6 @@ mod side_pool;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
 #[cfg(test)]
-mod tract_edge_length_changes;
-#[cfg(test)]
 mod tract_junction_ownership;
 pub mod walker;
 

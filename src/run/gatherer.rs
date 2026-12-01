@@ -498,7 +498,7 @@ impl SampleObservationGatherer {
             loci: SampleLocusObservationsIterator::new(
                 RunSegments::of(Arc::clone(&segmentation)),
                 reads,
-                generators.calling_over(segmentation.analysed_regions()),
+                generators,
             ),
         })
     }

@@ -539,6 +539,21 @@ samples, 20 kb of ground, about 17,500 records each): 224 and 551 bytes more on 
 compatibility), as `WrittenByAnotherPvc` with the message to write it again. The reader now refuses
 a minor below its own, not only another major.
 
+#### Format 1.2 — STR loci cover their flank window (2026-12-01)
+
+**No field changes; what a record covers and counts does.** Typing now widens every STR segment
+and bundle over up to 6 flank bases on each side (`region_typing::widen_str_ground`), and every
+STR locus is measured as a bundle over that region, so an STR record's region, reference bases and
+observed sequences span the repeat and its flank window
+(`doc/devel/reports/reviews/two_alignments_fix_a_window_2026-12-01.md`). And at an STR locus, a
+record head's non-reference and compared read counts include the partial reads, each compared with
+the reference over the end it held. A 1.1 psp, typed and counted the old way, would be read as
+though its STR records covered ground they do not, so **the version rises to 1.2 and a 1.1 psp is
+refused**, as `WrittenByAnotherPvc`, under the 2026-11-03 rule. Measured on GIAB HG002's
+tandem-repeat regions at 30× (one psp, 50,000 regions), the file shrank from 83,413,693 bytes to
+81,818,165 (1.9%): the STR records hold more observations, and the generic path no longer writes a
+record for each flank base they took over.
+
 #### Why a head and not a second stream
 
 **Because the alternative does not save what it appears to.** The obvious design — and the one this

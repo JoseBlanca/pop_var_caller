@@ -20,7 +20,7 @@ use crate::repeat_catalog::RepeatCatalogHeader;
 use crate::repeat_catalog::StrRepeatCriteria;
 #[cfg(test)]
 use crate::run::RunError;
-use crate::types::GenomeRegion;
+use crate::types::{GenomeRegion, Position};
 #[cfg(test)]
 use std::path::PathBuf;
 
@@ -181,28 +181,39 @@ impl Segmentation {
     }
 }
 
-/// **The analysed regions grown to hold every STR region that overlaps one**, merged where they
-/// then touch.
+/// **The analysed regions adjusted so that each STR region is called whole by exactly one of
+/// them**: the one holding the repeat's own first base grows over the whole STR region, and any
+/// other the STR region overlaps gives up the part it covered. Regions that then touch are
+/// merged; one left empty is dropped.
 ///
 /// A cohort locus is built by the analysed region that holds its first base, and typing emits an
 /// STR region whole across a requested edge. Since STR regions cover their flank window
 /// (`region_typing::widen_str_ground`), a repeat a few bases inside a requested region starts its
 /// locus outside it, and without this no run would call it: on GIAB HG002's tandem-repeat
-/// regions, whose edges sit a few bases from the repeat, that was most of the repeats. Growing the
-/// ground over the window adds no generic ground — the STR region is the whole of what is added.
+/// regions, whose edges sit a few bases from the repeat, that was most of the repeats. The
+/// decision reads only the STR region and the analysed region, so runs over different pieces of
+/// one panel agree on who calls each repeat without knowing of each other. Growing adds no
+/// generic ground — the STR region is the whole of what is added.
 fn grown_over_str_ground(
-    mut analysed: Vec<GenomeRegion>,
+    analysed: Vec<GenomeRegion>,
     segments: &[TypedRegion],
 ) -> Vec<GenomeRegion> {
-    let str_ground: Vec<GenomeRegion> = segments
+    // Each STR region with the repeat's own first base: a segment's tract start, or a bundle's
+    // earliest member.
+    let str_ground: Vec<(GenomeRegion, u64)> = segments
         .iter()
-        .filter(|segment| {
-            matches!(
-                segment.kind,
-                RegionKind::SsrSegment(_) | RegionKind::SsrBundle { .. }
-            )
+        .filter_map(|segment| {
+            let core = match &segment.kind {
+                RegionKind::SsrSegment(tract) => tract.start(),
+                RegionKind::SsrBundle { members } => members
+                    .iter()
+                    .map(|member| member.start())
+                    .min()
+                    .unwrap_or(segment.region.start.get()),
+                RegionKind::Generic | RegionKind::Satellite => return None,
+            };
+            Some((segment.region, core))
         })
-        .map(|segment| segment.region)
         .collect();
     if str_ground.is_empty() {
         return analysed;
@@ -210,22 +221,40 @@ fn grown_over_str_ground(
     // Both lists are in genome order and STR regions never overlap one another, so the ones
     // overlapping a region start at the first whose end reaches it.
     let key = |region: &GenomeRegion| (region.contig.get(), region.end.get());
-    for region in &mut analysed {
-        let first = str_ground
-            .partition_point(|ground| key(ground) < (region.contig.get(), region.start.get()));
-        let (contig, end) = (region.contig, region.end.get());
-        let overlapping = str_ground[first..]
+    let mut adjusted: Vec<GenomeRegion> = Vec::with_capacity(analysed.len());
+    for mut region in analysed {
+        let (contig, first, last) = (region.contig, region.start.get(), region.end.get());
+        let from = str_ground.partition_point(|(ground, _)| key(ground) < (contig.get(), first));
+        let mut empty = false;
+        for (ground, core) in str_ground[from..]
             .iter()
-            .take_while(|ground| ground.contig == contig && ground.start.get() <= end);
-        for ground in overlapping {
-            region.start = region.start.min(ground.start);
-            region.end = region.end.max(ground.end);
+            .take_while(|(ground, _)| ground.contig == contig && ground.start.get() <= last)
+        {
+            if (first..=last).contains(core) {
+                region.start = region.start.min(ground.start);
+                region.end = region.end.max(ground.end);
+            } else if ground.start.get() <= region.start.get() {
+                // The STR region runs over this region's start from before it.
+                match ground.end.get().checked_add(1) {
+                    Some(after) if after <= region.end.get() => region.start = Position(after),
+                    _ => empty = true,
+                }
+            } else {
+                // It starts inside this region and its repeat lies past the region's end.
+                region.end = Position(ground.start.get() - 1);
+            }
+        }
+        if !empty && region.start <= region.end {
+            adjusted.push(region);
         }
     }
-    let mut merged: Vec<GenomeRegion> = Vec::with_capacity(analysed.len());
-    for region in analysed {
+    let mut merged: Vec<GenomeRegion> = Vec::with_capacity(adjusted.len());
+    for region in adjusted {
         match merged.last_mut() {
-            Some(last) if last.contig == region.contig && region.start.get() <= last.end.get() + 1 => {
+            Some(last)
+                if last.contig == region.contig
+                    && region.start.get() <= last.end.get().saturating_add(1) =>
+            {
                 last.end = last.end.max(region.end);
             }
             _ => merged.push(region),
@@ -250,10 +279,64 @@ impl std::fmt::Debug for Segmentation {
 mod tests {
     use super::*;
     use crate::error_render::format_error_chain;
-    use crate::region_typing::RegionKind;
     use crate::regions::ContigBounds;
     use crate::tandem_repeat::ScanParams;
     use crate::types::{ContigId, Position};
+
+    fn span(contig: u32, start: u64, end: u64) -> GenomeRegion {
+        GenomeRegion {
+            contig: ContigId(contig),
+            start: Position(start),
+            end: Position(end),
+        }
+    }
+
+    /// **The region holding a repeat's first base grows over its whole STR region**, so the
+    /// locus that starts in the flank window before a requested edge is still called; a region
+    /// the STR region overlaps without holding its repeat gives that part up, so no two runs
+    /// over pieces of one panel both call it; regions that then touch become one; and generic
+    /// ground beside a region is never added.
+    #[test]
+    fn the_analysed_ground_grows_over_str_regions_that_cross_its_edges() {
+        let segments = vec![
+            TypedRegion {
+                region: span(0, 1, 85),
+                kind: RegionKind::Generic,
+            },
+            TypedRegion {
+                region: span(0, 86, 135),
+                kind: RegionKind::SsrSegment(
+                    crate::region_typing::segment_criteria::SsrSegment::new(
+                        "chr1".into(),
+                        101,
+                        120,
+                        crate::types::Motif::new(b"AC").unwrap(),
+                        1.0,
+                    )
+                    .unwrap(),
+                ),
+            },
+            TypedRegion {
+                region: span(0, 136, 1_000),
+                kind: RegionKind::Generic,
+            },
+        ];
+        let grown = grown_over_str_ground(
+            vec![span(0, 100, 120), span(0, 130, 140), span(0, 500, 600)],
+            &segments,
+        );
+        assert_eq!(grown, vec![span(0, 86, 140), span(0, 500, 600)]);
+        // A region over the window alone, without the repeat, gives up what it overlapped.
+        assert_eq!(
+            grown_over_str_ground(vec![span(0, 60, 95), span(0, 125, 200)], &segments),
+            vec![span(0, 60, 85), span(0, 136, 200)]
+        );
+        // And one lying wholly inside the window is dropped.
+        assert_eq!(
+            grown_over_str_ground(vec![span(0, 88, 95)], &segments),
+            vec![]
+        );
+    }
 
     fn contigs() -> Vec<ContigBounds<'static>> {
         vec![

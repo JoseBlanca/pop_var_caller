@@ -565,8 +565,7 @@ impl CensusWriter {
             let first_read = *numbered_here;
             *numbered_here += u32::from(reads);
             for (offset, (read_base, reference_base)) in
-                bases.iter().zip(reference_bases.iter())
-                .enumerate()
+                bases.iter().zip(reference_bases.iter()).enumerate()
             {
                 if read_base.eq_ignore_ascii_case(reference_base) {
                     continue;
