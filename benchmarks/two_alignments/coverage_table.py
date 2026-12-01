@@ -22,7 +22,8 @@ SOURCE = {
                             "simulated haplotypes (shapes.py), wgsim with pcr stutter + minimap2"),
     "hg002": ("HG002", "GIAB tandem-repeat truth v1.0.1"),
     "stutter": ("simulated (stuttering benchmark)", "simulator truth"),
-    "tomato": ("tomato", "read-bases check"),
+    "tomato": ("tomato", "stutter-aware read-bases check"),
+    "prev_str_edge": ("HG002, previous STR-edge sites", "GIAB truth (v1.0.1 tandem repeats or v4.2.1)"),
     "issue1": ("issue 1 reporter", "reporter's simulated truth"),
 }
 
@@ -55,6 +56,8 @@ def run_size(run, case):
         import re
         m = re.search(r"s(\d+)_d(\d+)$", run)
         return m.group(1), m.group(2)
+    if run.startswith("prev_"):
+        return "1", run.split("_")[2].rstrip("x")
     if run.startswith("hg002_"):
         return "1", run.split("_")[1].rstrip("x")
     if run == "stutter":

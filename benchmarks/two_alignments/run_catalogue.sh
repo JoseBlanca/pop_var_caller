@@ -2,7 +2,7 @@
 # **The two-alignments catalogue, scored for one pvc binary.**
 #
 #   benchmarks/two_alignments/run_catalogue.sh <pvc binary> [--only constructed,constructed_bwa,
-#       constructed_stutter,stutter,hg002,tomato,issue1]
+#       constructed_stutter,stutter,hg002,prev,tomato,issue1]
 #
 # Runs every case of the catalogue (README.md in this directory) with the given pvc, in direct
 # mode (call-from-alignments --defaults) and, where the dataset is small enough, psp mode
@@ -27,7 +27,7 @@ set -euo pipefail
 
 pvc=$(cd "$(dirname "${1:?usage: $0 <pvc binary> [--only list]}")" && pwd)/$(basename "$1")
 shift
-only=constructed,constructed_bwa,constructed_stutter,stutter,hg002,tomato,issue1
+only=constructed,constructed_bwa,constructed_stutter,stutter,hg002,prev,tomato,issue1
 if [[ "${1:-}" == "--only" ]]; then only=${2:?--only needs a list}; fi
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -191,6 +191,45 @@ if want hg002; then
       echo "[run]   hg002 $depth $mode"
       call "hg002_$depth" $mode "$grch38" "$cat" "$results/hg002_$depth.bed" "$bam" \
         && score "hg002_$depth" $mode "$cases" "$results/hg002_$depth.expected.tsv" "$grch38"
+    done
+  done
+  extra=()
+fi
+
+# --- previous STR-edge sites ------------------------------------------------------------------
+# The HG002 sites the earlier STR-edge reviews name (catalogue/prev_sites.tsv), at 5x, 30x and
+# 50x; the one outside the tandem-repeat regions (truth v421) from the human_genome_bottle CRAM,
+# subsampled to 30x and 50x as the held-out check did (seed 42, mean depth 301.44 there).
+if want prev; then
+  [[ -r $grch38 ]] || die "missing $grch38"
+  cat=$(catalog_for "$grch38" grch38)
+  extra=(--call-satellites)
+  for depth in 5x 30x 50x; do
+    for src in tr v421; do
+      [[ $src == v421 && $depth == 5x ]] && continue
+      name=prev_${src}_$depth
+      cases=$results/$name.cases.tsv
+      awk -F'\t' -v OFS='\t' -v d=$depth -v t=$src 'NR == 1 { print; next }
+          $6 == t { $1 = $1 "@" d; print }' "$here/catalogue/prev_cases.tsv" > "$cases"
+      awk -F'\t' -v OFS='\t' -v d=$depth 'NR == 1 { print; next } { $1 = $1 "@" d; print }' \
+        "$here/catalogue/prev_expected.tsv" > "$results/$name.expected.tsv"
+      if [[ $src == tr ]]; then
+        bam=$data/ssr_hg002/bam/$depth/HG002_TR_v1.0.1_Tier_$depth.bam
+      else
+        bam=$work/prev_heldout_$depth.bam
+        if [[ ! -s $bam ]]; then
+          frac=$(awk -v d=${depth%x} 'BEGIN { printf "%.4f", d / 301.44 }')
+          regions=$(awk -F'\t' 'NR > 1 { printf "%s:%d-%d ", $3, $4 - 2000, $5 + 2000 }' "$cases")
+          samtools view -b -s 42${frac#0} --reference "$grch38" \
+            "$data/human_genome_bottle/crams/HG002_reads_selected_1000_rg.cram" $regions \
+            | samtools sort -o "$bam" - && samtools index "$bam" || die "subsampling for $name failed"
+        fi
+      fi
+      [[ -r $bam ]] || die "missing $bam"
+      regions_of "$cases" "$results/$name.bed"
+      echo "[run]   $name direct"
+      call "$name" direct "$grch38" "$cat" "$results/$name.bed" "$bam" \
+        && score "$name" direct "$cases" "$results/$name.expected.tsv" "$grch38"
     done
   done
   extra=()

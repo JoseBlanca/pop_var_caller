@@ -3,6 +3,8 @@
     uv run --with pysam python build_real_cases.py issue1  --download DIR
     uv run --with pysam python build_real_cases.py hg002   --ref GRCh38.fa --truth TRUTH.vcf.gz
     uv run --with pysam python build_real_cases.py stutter --cohort DIR
+    uv run --with pysam python build_real_cases.py prev    --ref GRCh38.fa --truth TR.vcf.gz \
+        --truth-v421 V421.vcf.gz
     uv run --with pysam python build_real_cases.py tomato  --sites TOMATO_SITES.tsv --counts TOMATO_COUNTS.tsv
 
 Each reads `catalogue/<dataset>_sites.tsv` (the sites chosen by hand, with why) and writes
@@ -12,6 +14,9 @@ Each reads `catalogue/<dataset>_sites.tsv` (the sites chosen by hand, with why) 
 - **hg002**: GIAB HG002 tandem-repeat truth v1.0.1 (phased per record). A site's window is widened
   until no truth record lies within 25 bases outside it, so that the scorer's assumption (the
   truth is the reference just outside the window) holds.
+- **prev**: the sites the earlier STR-edge reviews name, against GIAB's tandem-repeat truth or, for
+  the one outside the tandem-repeat regions, v4.2.1; a site whose truth a review found wrong or
+  suspect is written AMBIGUOUS.
 - **stutter**: the simulator's own tables (`segment_alleles.tsv`, `segment_genotypes.tsv`, and the
   bundle tables): each sample's two window sequences, all 50 samples.
 - **tomato**: no truth. The expected answer is the stutter-aware read-bases check
@@ -88,7 +93,8 @@ def from_truth_vcf(vcf_path, fasta_path, sites, category, samples=None, clear=Tr
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("dataset", choices=["issue1", "hg002", "stutter", "tomato"])
+    ap.add_argument("dataset", choices=["issue1", "hg002", "stutter", "tomato", "prev"])
+    ap.add_argument("--truth-v421", help="prev: GIAB v4.2.1 HG002 small-variant truth")
     ap.add_argument("--download")
     ap.add_argument("--ref")
     ap.add_argument("--truth")
@@ -109,6 +115,17 @@ def main():
     elif args.dataset == "hg002":
         cases, expected = from_truth_vcf(args.truth, args.ref, sites, "hg002", ["HG002"])
         write("hg002", cases, expected, ["shape", "note", "scan_start", "scan_end"])
+    elif args.dataset == "prev":
+        cases, expected = [], []
+        for site in sites:
+            path = args.truth if site["truth"] == "tr" else args.truth_v421
+            c, e = from_truth_vcf(path, args.ref, [site], "prev_str_edge", ["HG002"])
+            if site["status"] != "ok":
+                e = [(case, smp, "AMBIGUOUS", "AMBIGUOUS") for case, smp, _h1, _h2 in e]
+            cases += c
+            expected += e
+        write("prev", cases, expected, ["truth", "status", "source", "shape", "note",
+                                        "scan_start", "scan_end"])
     elif args.dataset == "stutter":
         alleles, genotypes = {}, {}
         for kind in ("segment", "bundle"):

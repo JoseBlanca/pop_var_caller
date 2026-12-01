@@ -12,12 +12,14 @@ binary on all of them. The design, how the cases were found and today's baseline
 
 ```
 benchmarks/two_alignments/run_catalogue.sh <pvc binary>                 # every case
-benchmarks/two_alignments/run_catalogue.sh <pvc binary> --only constructed,issue1
+benchmarks/two_alignments/run_catalogue.sh <pvc binary> --only constructed,constructed_bwa,issue1
+
+# sources: constructed, constructed_bwa, constructed_stutter, stutter, hg002, prev, tomato, issue1
 ```
 
 It prints one line per case that is not right and totals per category and mode, and writes
 `summary.txt`, `coverage_table.tsv` and every VCF under `tmp/two_alignments/results/<time>/`. About
-three minutes on the laptop at 4 threads once the inputs exist. The first run builds the inputs it
+four minutes on the laptop at 4 threads once the inputs exist. The first run builds the inputs it
 lacks into `tmp/two_alignments/` (git-ignored): the constructed cases in seconds, the stuttering
 cohort in about 15 minutes (it needs the simulator: `cargo build --release --example
 ng_str_stutter_benchmark`). HG002's BAMs and the tomato CRAMs are read from the main checkout's
@@ -35,6 +37,7 @@ sample's two haplotype sequences and compared with the expected two (`score.py`)
 | split | the expected haplotypes are one reading of unphased records that allow another: one haplotype written as pieces in several records |
 | wrong | a haplotype is not the expected one |
 | nocall | the sample has only `./.` in the window |
+| ambiguous | the expected answer itself is ambiguous (stutter and a second haplotype fit the reads alike, or a truth the earlier reviews found wrong); never right or wrong |
 
 *Invented* counts called haplotypes no sample carries; *missed*, true ones no sample is called with.
 
@@ -44,9 +47,11 @@ sample's two haplotype sequences and compared with the expected two (`score.py`)
 |---|---|
 | `shapes.py` | the constructed shapes: alleles, genotype patterns, why each exists |
 | `make_constructed.py` | builds one configuration: reference, wgsim reads, minimap2 alignments, expected haplotypes |
+| `stutter_rates_pcr.tsv` | the stuttering benchmark's `pcr` stutter rates, for the constructed cases with stutter (`--stutter pcr`) |
 | `make_stutter_cohort.sh` | the stuttering benchmark's 50-sample, 15× cohort |
 | `catalogue/*_sites.tsv` | the real sites chosen, with why |
 | `catalogue/*_cases.tsv`, `*_expected.tsv` | windows and expected haplotypes (`build_real_cases.py` writes them) |
 | `lib/readbases.py`, `find_sites.py` | the read-bases check: which reads of one haplotype were written another way |
+| `lib/stutter.py`, `validate_stutter.py` | the stutter-aware reading of a sample's reads (haplotype, stutter or ambiguous), and its check against a truth |
 | `classify_hg002.py`, `classify_stutter.py`, `select_sites.py` | which flagged sites carry a true haplotype, and the subset drawn |
 | `score.py`, `summarise.py`, `coverage_table.py`, `run_catalogue.sh` | the scorer |
