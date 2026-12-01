@@ -14,7 +14,7 @@ use crate::region_typing::segment_criteria::{
 };
 use crate::region_typing::{
     BundleMember, RegionKind, TypedRegion, TypedRegionConfig, clips_at_a_bed_edge, coverage_runs,
-    fill_generic_gaps, resolve_features,
+    fill_generic_gaps, resolve_features, str_window_flank_bp, widen_str_ground,
 };
 use crate::repeat_catalog::criteria::StrRepeatCriteria;
 use crate::repeat_catalog::tally::{CatalogRejectionCounts, ContigTally};
@@ -45,6 +45,12 @@ pub fn segments_of_contig(
     }
     let (features, tally) =
         repeat_features_of_contig(chrom, contig, contig_len, rows, criteria, None);
+    let features = widen_str_ground(
+        features,
+        contig_len.get(),
+        str_window_flank_bp(),
+        criteria.classification.bundle_threshold,
+    );
     (fill_generic_gaps(features, contig, contig_len.get()), tally)
 }
 
@@ -78,6 +84,12 @@ pub fn segments_of_contig_in(
 ) -> (Vec<TypedRegion>, ContigTally) {
     let (features, tally) =
         repeat_features_of_contig(chrom, contig, contig_len, rows, criteria, Some(wanted));
+    let features = widen_str_ground(
+        features,
+        contig_len.get(),
+        str_window_flank_bp(),
+        criteria.classification.bundle_threshold,
+    );
     let all = fill_generic_gaps(features, contig, contig_len.get());
     if wanted.is_empty() {
         return (Vec::new(), tally);

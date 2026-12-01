@@ -243,7 +243,7 @@ impl CensusWriter {
         match &locus.kind {
             LocusKind::Generic => self.add_generic(locus),
             LocusKind::Ssr(_) => self.add_ssr(locus),
-            LocusKind::SsrBundle(_) => {}
+            LocusKind::SsrBundle(_) => self.add_widened_segment(locus),
         }
     }
 
@@ -439,8 +439,49 @@ impl CensusWriter {
         let LocusKind::Ssr(detail) = &locus.kind else {
             return;
         };
-        let period = detail.motif.period().max(1) as i64;
-        let reference_length = locus.region.len() as i64;
+        let period = detail.motif.period().max(1);
+        self.add_tract(locus, index, period, (0, 0));
+    }
+
+    /// **An STR segment measured over its flanks as a one-member bundle**
+    /// (`region_typing::widen_str_ground`): its tract is the selected segment whose span lies
+    /// inside the bundle's region. A bundle holding no selected segment — a real bundle — stays
+    /// out of the census, as before.
+    ///
+    /// Each read's tract is its bases with the flank bases cut off, and only where those flank
+    /// bases are the reference's: a read that differs from the reference in a flank carries
+    /// another sequence, which is not the polymerase's slip, as a flank deletion is not.
+    fn add_widened_segment(&mut self, locus: &SampleLocusObservations) {
+        let region = locus.region;
+        let at = self.ssr_loci.partition_point(|kept| {
+            (kept.contig.get(), kept.start.get()) < (region.contig.get(), region.start.get())
+        });
+        let Some(tract) = self.ssr_loci.get(at).copied() else {
+            return;
+        };
+        if tract.contig != region.contig || tract.end.get() > region.end.get() {
+            return;
+        }
+        let period = self.ssr_stratum_of[at].period as usize;
+        let flanks = (
+            (tract.start.get() - region.start.get()) as usize,
+            (region.end.get() - tract.end.get()) as usize,
+        );
+        self.add_tract(locus, at, period.max(1), flanks);
+    }
+
+    /// The census of one tract, `index` in the selection, whose reads' bases carry `flanks`
+    /// reference bases before and after it (none at an unwidened segment).
+    fn add_tract(
+        &mut self,
+        locus: &SampleLocusObservations,
+        index: usize,
+        period: usize,
+        (before, after): (usize, usize),
+    ) {
+        let period = period as i64;
+        let reference_bases = &locus.reference_bases[before..locus.reference_bases.len() - after];
+        let reference_length = reference_bases.len() as i64;
         let stratum = self.ssr_stratum_of[index];
         // The index every entry below carries: this tract's place **in its own stratum**, since
         // that is the whole of what a section holds.
@@ -482,7 +523,16 @@ impl CensusWriter {
             if !observation.flank_deletion.is_none() {
                 continue;
             }
-            let difference = observation.bases.len() as i64 - reference_length;
+            let full = &observation.bases;
+            if full.len() < before + after
+                || full[..before] != locus.reference_bases[..before]
+                || full[full.len() - after..]
+                    != locus.reference_bases[locus.reference_bases.len() - after..]
+            {
+                continue;
+            }
+            let bases = &full[before..full.len() - after];
+            let difference = bases.len() as i64 - reference_length;
             if difference % period == 0 {
                 records.offsets[local].add((difference / period) as i32, reads);
             } else {
@@ -500,12 +550,12 @@ impl CensusWriter {
             // rate. Such a read contributes its length to the offsets and **nothing to the
             // denominator**, so the rate stays a ratio of two quantities counted over the same
             // reads.
-            if observation.bases.len() as i64 != reference_length {
+            if bases.len() as i64 != reference_length {
                 continue;
             }
             // **Per stratum, for the same reason**: it is the denominator of a rate fitted per
             // stratum, and per locus it was 1.85 MB a read group on tomato that nothing read.
-            records.bases_compared += u64::from(reads) * observation.bases.len() as u64;
+            records.bases_compared += u64::from(reads) * bases.len() as u64;
             // **One entry per read, not one per distinct sequence.** The walk has already
             // folded reads carrying the same bases into a single observation with a count, and
             // collapsing them here too would lose the fact this channel exists for: that two
@@ -514,10 +564,8 @@ impl CensusWriter {
             let numbered_here = numbered.entry(observation.read_group).or_insert(0);
             let first_read = *numbered_here;
             *numbered_here += u32::from(reads);
-            for (offset, (read_base, reference_base)) in observation
-                .bases
-                .iter()
-                .zip(locus.reference_bases.iter())
+            for (offset, (read_base, reference_base)) in
+                bases.iter().zip(reference_bases.iter())
                 .enumerate()
             {
                 if read_base.eq_ignore_ascii_case(reference_base) {

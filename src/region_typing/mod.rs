@@ -759,6 +759,12 @@ pub fn partition_resident_in(
 
     let mut out = Vec::new();
     let mut emitted_upto = 0;
+    let features = widen_str_ground(
+        features,
+        contig_len,
+        str_window_flank_bp(),
+        config.criteria.bundle_threshold,
+    );
     for region in fill_generic_gaps(features, contig, contig_len) {
         emit_into(&mut out, region, &wanted, &mut emitted_upto);
     }
@@ -844,8 +850,11 @@ fn emit_into(
 fn charge_region(counts: &mut TypedRegionCounts, region: &TypedRegion, requested: &[GenomeRegion]) {
     let bp = region.region.len();
     match &region.kind {
-        RegionKind::SsrSegment(_) => {
+        RegionKind::SsrSegment(segment) => {
             counts.ssr_loci += 1;
+            // The segment's own span: its region is widened over flank bases
+            // (`widen_str_ground`), which were never charged as repeat coverage.
+            let bp = segment.tract_len();
             // This repeat coverage DID yield a locus, so it is not part of the gap.
             //
             // **Only the part inside the request is cancelled**, because only that part
@@ -855,7 +864,7 @@ fn charge_region(counts: &mut TypedRegionCounts, region: &TypedRegion, requested
             // one. What is inside the request is a subset of the coverage charged for it,
             // so this cannot.
             let inside: u64 = clipped_to_requested(
-                &[(region.region.start.get() - 1, region.region.end.get())],
+                &[(segment.start() - 1, segment.end())],
                 region.region.contig,
                 requested,
             )
@@ -1481,6 +1490,78 @@ pub(crate) fn coverage_runs(intervals: &[RepeatInterval]) -> Vec<CoverageRun> {
         .collect();
     merge_runs(&mut spans);
     spans
+}
+
+/// **How many flank bases an STR locus measures on each side of its repeat**, at most: the window
+/// over which a read's bases are one allele, whatever its alignment wrote there
+/// (`doc/devel/reports/reviews/two_alignments_fix_a_window_2026-12-01.md`).
+///
+/// Near a repeat a mapper can write one haplotype's reads with different CIGARs — a 2-base
+/// deletion before the repeat and an extra unit, or a substitution and a 4-base insertion — and a
+/// caller that builds alleles from where the CIGAR put each event sees two alleles where there is
+/// one. Read over the repeat and this many bases either side, every read of the haplotype that
+/// crosses the window shows the same bases, so they are one sequence.
+pub const STR_WINDOW_FLANK_BP: u64 = 15;
+
+/// The flank window in force: [`STR_WINDOW_FLANK_BP`], or `PVC_DEV_STR_WINDOW_BP` when set — a
+/// measurement switch, read once.
+pub fn str_window_flank_bp() -> u64 {
+    static WINDOW: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *WINDOW.get_or_init(|| {
+        std::env::var("PVC_DEV_STR_WINDOW_BP")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(STR_WINDOW_FLANK_BP)
+    })
+}
+
+/// **Every STR segment and bundle widened over up to `window` flank bases each side**, taken from
+/// the generic ground beside it, so that the STR path measures a read's bases across the repeat
+/// and its flanks as one sequence and the SNP/indel path never sees those flanks.
+///
+/// A side is widened by `min(window, gap − clearance)` bases, never below zero, where `gap` is the
+/// number of bases between the repeat and the next repeat feature (or the contig's end) on that
+/// side, and `clearance` the flank the STR path anchors a read on beyond the widened region
+/// (`bundle_threshold`). So the anchor stays on sequence no repeat feature holds — the condition
+/// typing already guarantees for an unwidened segment — and two widened neighbours never overlap
+/// while `window ≤ clearance`.
+///
+/// A satellite is not widened. `features` must be coordinate-ordered and non-overlapping, as
+/// [`fill_generic_gaps`] needs; the answer is too.
+pub(crate) fn widen_str_ground(
+    mut features: Vec<TypedRegion>,
+    contig_len: u64,
+    window: u64,
+    clearance: u64,
+) -> Vec<TypedRegion> {
+    if window == 0 {
+        return features;
+    }
+    let is_str =
+        |kind: &RegionKind| matches!(kind, RegionKind::SsrSegment(_) | RegionKind::SsrBundle { .. });
+    let spans: Vec<(u64, u64)> = features
+        .iter()
+        .map(|f| (f.region.start.get(), f.region.end.get()))
+        .collect();
+    for (at, feature) in features.iter_mut().enumerate() {
+        if !is_str(&feature.kind) {
+            continue;
+        }
+        let (start, end) = spans[at];
+        let gap_before = match at.checked_sub(1) {
+            Some(previous) => start - spans[previous].1 - 1,
+            None => start - 1,
+        };
+        let gap_after = match spans.get(at + 1) {
+            Some(&(next_start, _)) => next_start - end - 1,
+            None => contig_len.saturating_sub(end),
+        };
+        let left = window.min(gap_before.saturating_sub(clearance));
+        let right = window.min(gap_after.saturating_sub(clearance));
+        feature.region.start = Position(start - left);
+        feature.region.end = Position(end + right);
+    }
+    features
 }
 
 /// Fill every gap between `features` with `Generic`, so the result tiles

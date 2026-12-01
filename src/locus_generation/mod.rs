@@ -1574,6 +1574,15 @@ impl GeneratorSet {
                     .record_unhandled(UnhandledReason::OutOfScope, bp);
                 false
             }
+            RegionKind::SsrSegment(segment) if is_widened(segment, geometry) => self
+                .ssr_bundle
+                .begin(
+                    geometry,
+                    bp,
+                    &mut self.counts,
+                    adjoins_repeat_ground,
+                    tracts,
+                ),
             RegionKind::SsrSegment(_) => self.ssr.begin(
                 geometry,
                 bp,
@@ -1615,6 +1624,14 @@ impl GeneratorSet {
             return Ok(None);
         };
         let produced = match &region.kind {
+            RegionKind::SsrSegment(segment) if is_widened(segment, region.region) => {
+                let member = [BundleMember::new(
+                    segment.start(),
+                    segment.end(),
+                    segment.motif(),
+                )];
+                self.ssr_bundle.next(&member, reads)
+            }
             RegionKind::SsrSegment(segment) => self.ssr.next(segment, reads),
             RegionKind::Generic => self.generic.next(&(), reads),
             RegionKind::SsrBundle { members } => self.ssr_bundle.next(members, reads),
@@ -1630,6 +1647,14 @@ impl GeneratorSet {
             None => Ok(None),
         }
     }
+}
+
+/// **Whether an STR segment's region was widened over its flanks**
+/// ([`widen_str_ground`](crate::region_typing::widen_str_ground)). Such a segment is measured as a
+/// one-member bundle over its region: the bundle generator spells a read across the whole region,
+/// flanks included, and prices stutter in the repeat run it finds there.
+fn is_widened(segment: &SsrSegment, region: GenomeRegion) -> bool {
+    region.start.get() != segment.start() || region.end.get() != segment.end()
 }
 
 /// Lazily turns a typed-region stream into a sample's loci — the public surface of locus

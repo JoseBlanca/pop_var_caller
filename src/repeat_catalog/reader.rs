@@ -385,8 +385,11 @@ impl GenomeSegments<'_> {
     fn tally(&mut self, region: &TypedRegion) {
         let bp = region.region.len();
         match &region.kind {
-            RegionKind::SsrSegment(_) => {
+            RegionKind::SsrSegment(segment) => {
                 self.counts.ssr_loci += 1;
+                // The segment's own span, not its region widened over flank bases.
+                let bp = segment.tract_len();
+                let (seg_start, seg_end) = (segment.start(), segment.end());
                 // This repeat coverage DID yield a locus, so it is not part of the gap.
                 //
                 // **Only the part inside the request is cancelled**, because only that part
@@ -397,11 +400,11 @@ impl GenomeSegments<'_> {
                 let inside = match self.scope.index_on(region.region.contig) {
                     None => bp,
                     Some(index) => index
-                        .candidates(region.region.start.get(), region.region.end.get())
+                        .candidates(seg_start, seg_end)
                         .iter()
                         .map(|s| {
-                            let from = region.region.start.get().max(s.start.get());
-                            let to = region.region.end.get().min(s.end.get());
+                            let from = seg_start.max(s.start.get());
+                            let to = seg_end.min(s.end.get());
                             if from > to { 0 } else { to - from + 1 }
                         })
                         .sum(),
