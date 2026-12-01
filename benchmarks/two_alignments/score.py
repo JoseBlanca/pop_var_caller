@@ -120,8 +120,10 @@ def called_pairs(recs, sample, s, e, refseq, max_records=10):
 
 
 def score_pair(pairs, expected):
+    """The assignment with the most expected haplotypes; ties go to the first in sorted order,
+    so that the same call set always scores the same (a set's order varies between runs)."""
     best = None
-    for p in pairs:
+    for p in sorted(pairs):
         left = list(expected)
         right = 0
         for h in p:

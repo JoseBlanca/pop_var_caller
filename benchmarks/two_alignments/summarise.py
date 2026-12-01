@@ -39,6 +39,13 @@ def main():
         print(f"{cat}\t{mode}\t{t['cases']}\t{t['case_right']}\t{t['case_split']}\t"
               f"{t['case_wrong']}\t| {t['s_right']}\t{t['s_split']}\t{t['s_wrong']}\t"
               f"{t['s_nocall']}\t| {t['invented']}\t{t['missed']}")
+    failed = os.path.join(d, "failed.txt")
+    if os.path.exists(failed):
+        print()
+        print("pvc runs that failed (their cases are not scored above):")
+        with open(failed) as fh:
+            for line in fh:
+                print("  " + line.rstrip())
     print()
     print("cases not right (run, mode, case, verdict, samples right/split/wrong/nocall, "
           "invented, missed):")

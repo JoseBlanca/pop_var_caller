@@ -78,7 +78,8 @@ def from_truth_vcf(vcf_path, fasta_path, sites, category, samples=None, clear=Tr
             assert (ws, we) == (s, e), f"{case}: a truth record crosses the window"
             expected.append((case, smp, *haps))
         c = dict(site)
-        c.update(case=case, category=category, start=s, end=e)
+        c.update(case=case, category=category, start=s, end=e, scan_start=site["start"],
+                 scan_end=site["end"])
         cases.append(c)
     return cases, expected
 
@@ -87,15 +88,18 @@ def tomato_genotype(counts, haps):
     """A sample's genotype from its reads, or None when the reads do not settle it.
 
     counts: {haplotype: reads of this sample}. Homozygous when one haplotype has 3 or more reads
-    and no other has any; heterozygous when exactly two have 2 or more reads each and no third has
-    any. Anything else (one or two reads, or a third haplotype) is left unscored."""
+    and no other observed haplotype has any. Heterozygous when exactly two have reads, each 3 or
+    more and the smaller at least a third of the two together: tomato libraries stutter, and a
+    stutter product that is a real allele elsewhere in the cohort can take one or two of a
+    sample's reads. Anything else is left unscored."""
     seen = {h: k for h, k in counts.items() if k > 0}
     if len(seen) == 1:
         (h, k), = seen.items()
         return (h, h) if k >= 3 else None
-    if len(seen) == 2 and all(k >= 2 for k in seen.values()):
-        a, b = sorted(seen)
-        return (a, b)
+    if len(seen) == 2:
+        (a, ka), (b, kb) = sorted(seen.items())
+        if min(ka, kb) >= 3 and min(ka, kb) * 3 >= ka + kb:
+            return (a, b)
     return None
 
 
@@ -117,10 +121,10 @@ def main():
                                   [site], "issue1", clear=False)
             cases += c
             expected += e
-        write("issue1", cases, expected, ["note", "reporter_case"])
+        write("issue1", cases, expected, ["note", "reporter_case", "scan_start", "scan_end"])
     elif args.dataset == "hg002":
         cases, expected = from_truth_vcf(args.truth, args.ref, sites, "hg002", ["HG002"])
-        write("hg002", cases, expected, ["shape", "note"])
+        write("hg002", cases, expected, ["shape", "note", "scan_start", "scan_end"])
     elif args.dataset == "stutter":
         alleles, genotypes = {}, {}
         for kind in ("segment", "bundle"):
@@ -139,9 +143,9 @@ def main():
             for smp, a, b in genotypes[unit]:
                 expected.append((site["case"], smp, alleles[(unit, a)][3], alleles[(unit, b)][3]))
             c = dict(site)
-            c.update(category="stutter", chrom=chrom, start=s, end=e)
+            c.update(category="stutter", chrom=chrom, start=s, end=e, scan_start=s, scan_end=e)
             cases.append(c)
-        write("stutter", cases, expected, ["unit", "shape", "note"])
+        write("stutter", cases, expected, ["unit", "shape", "note", "scan_start", "scan_end"])
     else:
         fa = pysam.FastaFile(args.ref)
         found = {}
@@ -150,7 +154,7 @@ def main():
                 found.setdefault(r["name"], []).append(r)
         cases, expected = [], []
         for site in sites:
-            rows = found[site["window"]]
+            rows = found[site["unit"]]
             haps = {}
             for r in rows:
                 per = {}
@@ -171,9 +175,11 @@ def main():
             r0 = rows[0]
             c = dict(site)
             c.update(category="tomato", chrom=r0["chrom"], start=r0["start"], end=r0["end"],
-                     haplotypes=len(haps), scored_samples=scored)
+                     haplotypes=len(haps), scored_samples=scored, scan_start=r0["start"],
+                     scan_end=r0["end"])
             cases.append(c)
-        write("tomato", cases, expected, ["shape", "note", "haplotypes", "scored_samples"])
+        write("tomato", cases, expected, ["shape", "note", "haplotypes", "scored_samples",
+                                          "scan_start", "scan_end"])
 
 
 if __name__ == "__main__":

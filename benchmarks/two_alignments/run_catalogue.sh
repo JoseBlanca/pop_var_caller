@@ -7,7 +7,9 @@
 # mode (call-from-alignments --defaults) and, where the dataset is small enough, psp mode
 # (generate-psps, then call-from-psps --defaults), and scores each call set against the expected
 # haplotypes. Prints one line per case that is not right, then totals per category and mode.
-# Exit status 0 whatever the score; 2 if a run could not be made.
+# Exit status 0 whatever the score; 2 if an input could not be built. A pvc run that fails (or is
+# killed: generate-psps hung once on the 63 tomato CRAMs, see the report) is listed in failed.txt
+# and in the summary, and its cases are not scored.
 #
 # Inputs it builds once into WORK (default <checkout>/tmp/two_alignments), then reuses:
 #   constructed/<config>/   make_constructed.py, four configurations (seconds)
@@ -46,6 +48,8 @@ echo "pvc: $pvc ($("$pvc" --version 2>/dev/null | head -1))" | tee "$results/pvc
 echo "results: $results"
 
 die() { echo "run_catalogue: $*" >&2; exit 2; }
+# A pvc run that fails is recorded in failed.txt and its cases are left unscored; the rest go on.
+failed() { echo "run_catalogue: $*" >&2; echo "$*" >> "$results/failed.txt"; return 1; }
 want() { [[ ",$only," == *",$1,"* ]]; }
 
 # regions_of <cases.tsv> <out.bed>: every window widened by 500 bases, merged, as pvc's --regions.
@@ -69,15 +73,15 @@ call() {
   if [[ $mode == direct ]]; then
     "$pvc" call-from-alignments --reference "$ref" --catalog "$cat" "${args[@]}" --regions "$bed" \
       --defaults --threads "$threads" --output "$out.vcf" --log "$out.log" --force --quiet \
-      --tmp-dir "$work/pvc_tmp" ${extra[@]+"${extra[@]}"} || die "$name $mode failed (log $out.log)"
+      --tmp-dir "$work/pvc_tmp" ${extra[@]+"${extra[@]}"} || { failed "$name $mode failed (log $out.log)"; return 1; }
   else
     rm -rf "$out.psps"
     "$pvc" generate-psps --reference "$ref" --catalog "$cat" "${args[@]}" --regions "$bed" \
       --output-dir "$out.psps" --force --quiet ${extra[@]+"${extra[@]}"} > "$out.generate.log" 2>&1 \
-      || die "$name generate-psps failed (log $out.generate.log)"
+      || { failed "$name generate-psps failed (log $out.generate.log)"; return 1; }
     "$pvc" call-from-psps --reference "$ref" --catalog "$cat" --psp "$out.psps" --regions "$bed" \
       --defaults --threads "$threads" --output "$out.vcf" --log "$out.log" --force --quiet \
-      --tmp-dir "$work/pvc_tmp" || die "$name $mode failed (log $out.log)"
+      --tmp-dir "$work/pvc_tmp" || { failed "$name $mode failed (log $out.log)"; return 1; }
     rm -rf "$out.psps"
   fi
 }
@@ -95,7 +99,12 @@ score() {
 two_ways() {
   local name=$1 ref=$2 cases=$3
   shift 3
-  awk -F'\t' -v OFS='\t' 'NR > 1 { print $3, $4 - 10, $5 + 10, $1 }' "$cases" > "$results/$name.windows.bed"
+  # The window the site was found in (scan_start, scan_end) where the case has one; otherwise
+  # the case window widened by 10 bases. A window longer than the reads leaves no spanning read,
+  # and the check then sees nothing.
+  awk -F'\t' -v OFS='\t' 'NR == 1 { for (i = 1; i <= NF; i++) col[$i] = i; next }
+      { if ("scan_start" in col) print $3, $col["scan_start"], $col["scan_end"], $1
+        else print $3, $4 - 10, $5 + 10, $1 }' "$cases" > "$results/$name.windows.bed"
   "${py[@]}" "$here/find_sites.py" --ref "$ref" --windows "$results/$name.windows.bed" \
     --alignments "$@" --out "$results/$name.two_ways.tsv" --all 2> /dev/null
 }
@@ -122,8 +131,8 @@ if want constructed; then
     two_ways "constructed_$cfg" "$d/reference.fa" "$d/cases.tsv" "$d"/bams/*.bam
     for mode in direct psp; do
       echo "[run]   constructed $cfg $mode"
-      call "constructed_$cfg" $mode "$d/reference.fa" "$cat" "$results/constructed_$cfg.bed" "$d"/bams/*.bam
-      score "constructed_$cfg" $mode "$d/cases.tsv" "$d/expected.tsv" "$d/reference.fa"
+      call "constructed_$cfg" $mode "$d/reference.fa" "$cat" "$results/constructed_$cfg.bed" "$d"/bams/*.bam \
+        && score "constructed_$cfg" $mode "$d/cases.tsv" "$d/expected.tsv" "$d/reference.fa"
     done
   done
 fi
@@ -143,8 +152,8 @@ if want stutter; then
   two_ways stutter "$s/reference.fa" "$here/catalogue/stutter_cases.tsv" "$s"/bams/*.bam
   for mode in direct psp; do
     echo "[run]   stutter $mode"
-    call stutter $mode "$s/reference.fa" "$cat" "$results/stutter.bed" "$s"/bams/*.bam
-    score stutter $mode "$here/catalogue/stutter_cases.tsv" "$here/catalogue/stutter_expected.tsv" "$s/reference.fa"
+    call stutter $mode "$s/reference.fa" "$cat" "$results/stutter.bed" "$s"/bams/*.bam \
+      && score stutter $mode "$here/catalogue/stutter_cases.tsv" "$here/catalogue/stutter_expected.tsv" "$s/reference.fa"
   done
 fi
 
@@ -167,8 +176,8 @@ if want hg002; then
     [[ $depth == 30x ]] && modes+=(psp)
     for mode in "${modes[@]}"; do
       echo "[run]   hg002 $depth $mode"
-      call "hg002_$depth" $mode "$grch38" "$cat" "$results/hg002_$depth.bed" "$bam"
-      score "hg002_$depth" $mode "$cases" "$results/hg002_$depth.expected.tsv" "$grch38"
+      call "hg002_$depth" $mode "$grch38" "$cat" "$results/hg002_$depth.bed" "$bam" \
+        && score "hg002_$depth" $mode "$cases" "$results/hg002_$depth.expected.tsv" "$grch38"
     done
   done
   extra=()
@@ -184,8 +193,8 @@ if want tomato; then
   two_ways tomato63 "$tomato_fa" "$here/catalogue/tomato_cases.tsv" "${crams[@]}"
   for mode in direct psp; do
     echo "[run]   tomato63 $mode"
-    call tomato63 $mode "$tomato_fa" "$cat" "$results/tomato63.bed" "${crams[@]}"
-    score tomato63 $mode "$here/catalogue/tomato_cases.tsv" "$here/catalogue/tomato_expected.tsv" "$tomato_fa"
+    call tomato63 $mode "$tomato_fa" "$cat" "$results/tomato63.bed" "${crams[@]}" \
+      && score tomato63 $mode "$here/catalogue/tomato_cases.tsv" "$here/catalogue/tomato_expected.tsv" "$tomato_fa"
   done
 fi
 
@@ -201,8 +210,8 @@ if want issue1; then
     two_ways "issue1_$c" "$d/reference.fa" "$cases" "$d"/bams/*.bam
     for mode in direct psp; do
       echo "[run]   issue1 $c $mode"
-      call "issue1_$c" $mode "$d/reference.fa" "$cat" "$results/issue1_$c.bed" "$d"/bams/*.bam
-      score "issue1_$c" $mode "$cases" "$here/catalogue/issue1_expected.tsv" "$d/reference.fa"
+      call "issue1_$c" $mode "$d/reference.fa" "$cat" "$results/issue1_$c.bed" "$d"/bams/*.bam \
+        && score "issue1_$c" $mode "$cases" "$here/catalogue/issue1_expected.tsv" "$d/reference.fa"
     done
   done
 fi

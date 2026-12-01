@@ -17,7 +17,7 @@ benchmarks/two_alignments/run_catalogue.sh <pvc binary> --only constructed,issue
 
 It prints one line per case that is not right and totals per category and mode, and writes
 `summary.txt`, `coverage_table.tsv` and every VCF under `tmp/two_alignments/results/<time>/`. About
-four minutes on the laptop at 4 threads once the inputs exist. The first run builds the inputs it
+three minutes on the laptop at 4 threads once the inputs exist. The first run builds the inputs it
 lacks into `tmp/two_alignments/` (git-ignored): the constructed cases in seconds, the stuttering
 cohort in about 15 minutes (it needs the simulator: `cargo build --release --example
 ng_str_stutter_benchmark`). HG002's BAMs and the tomato CRAMs are read from the main checkout's
