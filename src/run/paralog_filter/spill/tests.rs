@@ -76,6 +76,7 @@ fn a_snp_two_samples_covered() -> SpillEntry {
         contig: ContigId(3),
         position: Position(1_000_000),
         is_repeat_tract: false,
+        window_record_offset: None,
         line: b"SL4.0ch04\t1000000\t.\tA\tG\t42.5\tPASS\tAF=0.5;AC=1\tGT:GQ:AD\t0/1:30:5,5\t0/0:99:8,0"
             .to_vec(),
         samples: vec![
@@ -92,6 +93,7 @@ fn a_tract_two_samples_covered() -> SpillEntry {
         contig: ContigId(3),
         position: Position(2_000_000),
         is_repeat_tract: true,
+        window_record_offset: None,
         line: b"SL4.0ch04\t2000000\t.\tATAT\tAT\t31.0\tPASS\tAN=4;DP=12;STR;RU=AT;PERIOD=2\tGT:GQ:DP:AD:REPCN\t1/1:30:6:0,6:2\t0/0:99:6:6,0:4"
             .to_vec(),
         samples: vec![
@@ -108,6 +110,7 @@ fn a_tiny_record() -> SpillEntry {
         contig: ContigId(1),
         position: Position(300),
         is_repeat_tract: false,
+        window_record_offset: None,
         line: b"AB".to_vec(),
         samples: vec![a_sample_with_a_window(0.5, 2.0, 3, 130)],
     }
@@ -200,6 +203,7 @@ fn holds_the_same_bits(left: &SpillEntry, right: &SpillEntry) -> bool {
         contig,
         position,
         is_repeat_tract,
+        window_record_offset,
         line,
         samples,
     } = left;
@@ -207,6 +211,7 @@ fn holds_the_same_bits(left: &SpillEntry, right: &SpillEntry) -> bool {
         contig: other_contig,
         position: other_position,
         is_repeat_tract: other_is_repeat_tract,
+        window_record_offset: other_window_record_offset,
         line: other_line,
         samples: other_samples,
     } = right;
@@ -214,6 +219,7 @@ fn holds_the_same_bits(left: &SpillEntry, right: &SpillEntry) -> bool {
     contig == other_contig
         && position == other_position
         && is_repeat_tract == other_is_repeat_tract
+        && window_record_offset == other_window_record_offset
         && line == other_line
         && samples_hold_the_same_bits(samples, other_samples)
 }
@@ -536,6 +542,7 @@ fn a_repeat_tract_round_trips_with_its_tract_flag_and_its_read_counts() {
         contig: ContigId(0),
         position: Position(1),
         is_repeat_tract: true,
+        window_record_offset: None,
         line: b"SL4.0ch00\t1\t.\tATATAT\tATATATAT\t61.0\tPASS\tAF=0.25\tGT:GQ:AD\t0/1:20:4,4"
             .to_vec(),
         samples: vec![
@@ -709,9 +716,10 @@ fn the_encoding_matches_the_layout_the_spec_fixes() {
             0x01, // contig 1, one varint byte                          — offset 0
             0xAC, 0x02, // position 300, two varint bytes               — offsets 1, 2
             0x00, // is_repeat_tract = false                           — offset 3
-            0x02, // the line is two bytes long                         — offset 4
-            b'A', b'B', // the line                                     — offsets 5, 6
-            0x01, // one sample                                         — offset 7
+            0x00, // window_record_offset: none                        — offset 4
+            0x02, // the line is two bytes long                         — offset 5
+            b'A', b'B', // the line                                     — offsets 6, 7
+            0x01, // one sample                                         — offset 8
             0x00, 0x00, 0x00, 0x3F, // gc_fraction 0.5, an f32's bits little-endian
             0x00, 0x00, 0x00, 0x40, // mean_depth 2.0
             0x03, // ref_reads 3
@@ -832,27 +840,28 @@ fn a_body_cut_anywhere_inside_names_the_field_the_bytes_ran_out_in() {
         (1, "position"),
         (2, "position"),
         (3, "is_repeat_tract"),
-        (4, "line_length"),
-        (5, "line"),
+        (4, "window_record_offset"),
+        (5, "line_length"),
         (6, "line"),
-        (7, "sample_count"),
-        (8, "gc_fraction"),
+        (7, "line"),
+        (8, "sample_count"),
         (9, "gc_fraction"),
         (10, "gc_fraction"),
         (11, "gc_fraction"),
-        (12, "mean_depth"),
+        (12, "gc_fraction"),
         (13, "mean_depth"),
         (14, "mean_depth"),
         (15, "mean_depth"),
-        (16, "ref_reads"),
-        (17, "alt_reads"),
+        (16, "mean_depth"),
+        (17, "ref_reads"),
         (18, "alt_reads"),
+        (19, "alt_reads"),
     ];
 
     let whole = raw_body(&a_tiny_record());
     assert_eq!(
         whole.len(),
-        19,
+        20,
         "the byte list moved and the offsets below move with it"
     );
 
@@ -980,6 +989,7 @@ fn a_read_count_too_large_for_its_field_is_refused() {
     encode_u64_leb128(0, &mut body); // contig
     encode_u64_leb128(1, &mut body); // position
     body.push(0); // not a tract, so the samples carry read counts
+    body.push(0); // not a window record's flank changes
     encode_u64_leb128(0, &mut body); // an empty line
     encode_u64_leb128(1, &mut body); // one sample
     body.extend_from_slice(&0.5f32.to_bits().to_le_bytes());
@@ -1044,6 +1054,7 @@ fn a_line_longer_than_the_ceiling_is_refused_before_it_is_read() {
     encode_u64_leb128(0, &mut body); // contig
     encode_u64_leb128(1, &mut body); // position
     body.push(0); // not a tract, so generic-locus rows
+    body.push(0); // not a window record's flank changes
     encode_u64_leb128(u64::from(u32::MAX), &mut body); // a line of four billion bytes
     body.extend_from_slice(&vec![b'X'; 4096]);
 
@@ -1146,6 +1157,7 @@ fn a_sample_count_larger_than_the_body_is_an_error_and_not_an_allocation() {
         0x00, // contig 0
         0x01, // position 1
         0x00, // not a tract, so generic-locus rows
+        0x00, // not a window record's flank changes
         0x00, // an empty line
     ];
     encode_u64_leb128(900_000, &mut body);
@@ -1170,6 +1182,7 @@ fn a_sample_count_past_the_ceiling_is_refused_before_the_samples_are_built() {
         0x00, // contig 0
         0x01, // position 1
         0x00, // not a tract, so generic-locus rows
+        0x00, // not a window record's flank changes
         0x00, // an empty line
     ];
     encode_u64_leb128(10_000_000, &mut body);
@@ -1350,6 +1363,7 @@ fn any_entry() -> impl Strategy<Value = (SpillEntry, RecordFragments)> {
                         contig: ContigId(contig),
                         position: Position(position),
                         is_repeat_tract,
+                        window_record_offset: None,
                         line,
                         samples,
                     },
@@ -1755,4 +1769,17 @@ fn reading_with_fragments_in_two_steps_refuses_what_one_step_refuses() {
         same(&read_with_fragments_in_two_steps(whole, 2), &read_back),
         "the whole file reads back as the two entries written, with their fragments"
     );
+}
+
+/// A window record's flank record carries its offset to the window record, on either side.
+#[test]
+fn a_flank_record_s_offset_round_trips() {
+    for offset in [-2_i8, -1, 1, 2, i8::MIN, i8::MAX] {
+        let entry = SpillEntry {
+            window_record_offset: Some(offset),
+            ..a_tiny_record()
+        };
+        let came_back = assert_round_trips(&entry);
+        assert_eq!(came_back.window_record_offset, Some(offset));
+    }
 }

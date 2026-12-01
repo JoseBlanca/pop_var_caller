@@ -218,6 +218,115 @@ impl<'s> FlankTally<'s> {
     }
 }
 
+/// **Add a sample's partial reads to the flank tallies**: each read that held one flank and
+/// reached past it shows that flank as its first (or last) bases. A read whose sequence may run
+/// on past what it showed, and one the window's lengths do not fit, are left out.
+fn add_partial_reads<'s>(
+    sample: &'s SampleSupport,
+    parts: &WindowParts<'_>,
+    locus_len: LocusLen,
+    left: &mut FlankTally<'s>,
+    right: &mut FlankTally<'s>,
+) {
+    for partial in &sample.partials {
+        if partial.sequence_may_run_on_past.is_some() {
+            continue;
+        }
+        let witness = ReadWitness::Partial {
+            positions: partial.witnessed_in_locus.clone(),
+        };
+        let bases = &partial.bases[..];
+        match HeldFlank::of_witness(&witness, locus_len, partial.held_flank) {
+            Some(HeldFlank::Left) if parts.left_len > 0 && bases.len() >= parts.left_len => {
+                left.add(&bases[..parts.left_len], partial.num_reads);
+            }
+            Some(HeldFlank::Right) if parts.right_len > 0 && bases.len() >= parts.right_len => {
+                right.add(&bases[bases.len() - parts.right_len..], partial.num_reads);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// **Every covering sample's reads by the bases they show over each window flank** — the reads
+/// that hold that flank whole, crossing or partial, as the rule above reads them. The
+/// hidden-duplication filter scores a window record's flank changes on these reads when it writes
+/// them as a record of their own (`run::paralog_filter::flank_changes`): they are the reads a
+/// SNP/indel record there would count. `None` for a bundle with no run, or with no window bases
+/// on either side. A crossing read whose allele deletes across the window's edge counts in
+/// `covering` only.
+pub(crate) fn flank_reads_by_sample(
+    observation: &CohortObservation,
+    detail: &SsrBundleDetail,
+) -> Option<Vec<SampleFlankReads>> {
+    let parts = WindowParts::of(&observation.alleles[0], detail)?;
+    let locus_len = LocusLen::of_region(observation.region);
+    let owned = |tally: FlankTally<'_>| FlankReads {
+        reads_by_bases: tally
+            .reads_of
+            .into_iter()
+            .map(|(bases, reads)| (bases.to_vec().into_boxed_slice(), reads))
+            .collect(),
+        covering: tally.covering,
+    };
+    Some(
+        observation
+            .per_sample
+            .iter()
+            .map(|sample| {
+                let mut left = FlankTally::default();
+                let mut right = FlankTally::default();
+                for row in &sample.supported {
+                    let reads = row.support.num_reads;
+                    let split = observation
+                        .flank_deletion_of(row.allele)
+                        .is_none()
+                        .then(|| parts.split(&observation.alleles[row.allele]))
+                        .flatten();
+                    match split {
+                        Some((left_flank, _, right_flank)) => {
+                            left.add(left_flank, reads);
+                            right.add(right_flank, reads);
+                        }
+                        None => {
+                            left.covering = left.covering.saturating_add(reads);
+                            right.covering = right.covering.saturating_add(reads);
+                        }
+                    }
+                }
+                add_partial_reads(sample, &parts, locus_len, &mut left, &mut right);
+                SampleFlankReads {
+                    sample: sample.sample,
+                    left: owned(left),
+                    right: owned(right),
+                }
+            })
+            .collect(),
+    )
+}
+
+/// **One sample's reads over each window flank of an STR bundle**, by the bases they show there
+/// (`vcf::TractAnnotation::flank_reads`).
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct SampleFlankReads {
+    /// The run sample, as the record's columns number them.
+    pub sample: usize,
+    /// Over the left flank.
+    pub left: FlankReads,
+    /// Over the right flank.
+    pub right: FlankReads,
+}
+
+/// Reads over one window flank: how many show each sequence there, and how many held the flank in
+/// all (some show it as no sequence: an allele deleting across the window's edge).
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct FlankReads {
+    /// Reads by the flank's bases, sorted by the bases.
+    pub reads_by_bases: Vec<(Box<[u8]>, u32)>,
+    /// Every read that held the flank.
+    pub covering: u32,
+}
+
 /// One sample's offered sequences, added to `offered`.
 fn offer_for_sample<'s>(
     observation: &'s CohortObservation,
@@ -258,24 +367,7 @@ fn offer_for_sample<'s>(
             }
         }
     }
-    for partial in &sample.partials {
-        if partial.sequence_may_run_on_past.is_some() {
-            continue;
-        }
-        let witness = ReadWitness::Partial {
-            positions: partial.witnessed_in_locus.clone(),
-        };
-        let bases = &partial.bases[..];
-        match HeldFlank::of_witness(&witness, locus_len, partial.held_flank) {
-            Some(HeldFlank::Left) if parts.left_len > 0 && bases.len() >= parts.left_len => {
-                left.add(&bases[..parts.left_len], partial.num_reads);
-            }
-            Some(HeldFlank::Right) if parts.right_len > 0 && bases.len() >= parts.right_len => {
-                right.add(&bases[bases.len() - parts.right_len..], partial.num_reads);
-            }
-            _ => {}
-        }
-    }
+    add_partial_reads(sample, parts, locus_len, &mut left, &mut right);
 
     let lefts = left.agreed(bar, parts.reference_left);
     let rights = right.agreed(bar, parts.reference_right);

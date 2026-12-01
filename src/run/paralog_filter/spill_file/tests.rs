@@ -48,6 +48,7 @@ fn a_record_at(position: u64) -> SpillEntry {
         contig: ContigId(2),
         position: Position(position),
         is_repeat_tract: false,
+        window_record_offset: None,
         line: format!("SL4.0ch03\t{position}\t.\tA\tG\t42.5\tPASS\tAF=0.5\tGT:AD\t0/1:5,5")
             .into_bytes(),
         samples: vec![

@@ -96,6 +96,7 @@ fn a_generic_locus(samples: Vec<(WindowCoverage, u32, u32)>) -> SpillEntry {
         contig: ContigId(0),
         position: Position(100),
         is_repeat_tract: false,
+        window_record_offset: None,
         line: b"line".to_vec(),
         samples: samples
             .into_iter()

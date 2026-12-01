@@ -48,6 +48,7 @@ fn a_record(contig: u32, position: u64, filter: &str) -> SpillEntry {
         contig: ContigId(contig),
         position: Position(position),
         is_repeat_tract: false,
+        window_record_offset: None,
         line: format!(
             "chr{contig}\t{position}\t.\tA\tG\t42.5\t{filter}\tAN=2;DP=10\tGT:AD\t0/1:5,5"
         )
@@ -225,6 +226,7 @@ fn a_record_the_verdict_does_not_touch_is_written_unchanged() {
             dropped: 0,
             tagged: 0,
             unscored: 1,
+            ..WhatTheFilterDid::default()
         }
     );
 }
@@ -283,6 +285,7 @@ fn a_removed_record_is_not_written() {
             dropped: 1,
             tagged: 0,
             unscored: 1,
+            ..WhatTheFilterDid::default()
         },
         "the scored record goes, the unscored one stays"
     );
@@ -328,6 +331,7 @@ fn tagging_writes_what_dropping_leaves_out_on_the_filter_s_id() {
             dropped: 0,
             tagged: 1,
             unscored: 1,
+            ..WhatTheFilterDid::default()
         },
         "nothing is dropped when the operator asked to tag"
     );
@@ -645,6 +649,7 @@ fn a_windowed_rate_decides_the_verdict_and_the_probability_written() {
             dropped: 0,
             tagged: 1,
             unscored: 1,
+            ..WhatTheFilterDid::default()
         }
     );
     assert_eq!(lines[0].split('\t').nth(6), Some("hiddenDup"));
@@ -731,4 +736,104 @@ fn the_first_refusal_in_file_order_is_the_one_reported() {
         panic!("expected the first record's patch failure, got {failure:?}")
     };
     assert_eq!(ordinal, 1);
+}
+
+// ---------------------------------------------------------------- window records' flank changes
+
+/// A window record's flank changes parked beside it, pointing at it `offset` entries away.
+fn a_flank_record(position: u64, offset: i8) -> SpillEntry {
+    SpillEntry {
+        window_record_offset: Some(offset),
+        ..a_record(0, position, "PASS")
+    }
+}
+
+/// A window record: a repeat tract.
+fn a_window_record(position: u64) -> SpillEntry {
+    SpillEntry {
+        is_repeat_tract: true,
+        ..a_record(0, position, "PASS")
+    }
+}
+
+/// **A flank record is written only where its window record is flagged**, and then judged on its
+/// own ratio: the first window record is dropped and its flank record written, the second kept and
+/// its flank record not written.
+#[test]
+fn a_flank_record_is_written_only_where_its_window_record_is_dropped() {
+    let (spill, output) = a_spill_and_an_output(
+        "a_flank_record_is_written_only_where_its_window_record_is_dropped",
+        vec![
+            a_flank_record(100, 1),
+            a_window_record(100),
+            a_flank_record(108, -2),
+            a_window_record(200),
+            a_flank_record(203, -1),
+        ],
+    );
+    let mut verdicts = verdicts_that_remove_nothing(vec![9.0, 9.0, -5.0, -9.0, -9.0]);
+    verdicts.windowed = Some(crate::paralog::windowed_prior::WindowedVerdicts {
+        config: crate::paralog::windowed_prior::WindowedPriorConfig {
+            window_bases: 50_000,
+            shrink_records: 10.0,
+        },
+        // The first flank record is itself above the cut, the second below it.
+        posteriors: vec![0.995, 0.995, 0.01, 0.001, 0.001],
+        posterior_cut: Some(0.99),
+        occupied_bins: 1,
+        local_rates: None,
+        pulled_towards: 0.02,
+    });
+
+    let (did, lines) = write_and_read_back(&spill, &output, &verdicts, false);
+
+    let positions: Vec<&str> = lines
+        .iter()
+        .map(|line| line.split('\t').nth(1).expect("a POS column"))
+        .collect();
+    assert_eq!(
+        positions,
+        vec!["108", "200"],
+        "the flagged window record goes with its flagged flank record, its other flank record is \
+         written, and the kept window record's flank record is not"
+    );
+    assert_eq!(did.dropped, 2);
+    assert_eq!(did.written, 2);
+    assert_eq!(did.flank_records_written, 1);
+    assert_eq!(did.flank_records_not_needed, 1);
+}
+
+/// **Tagging writes what dropping writes, plus the flagged records on the filter's id** — so the
+/// flagged window record's flank record is written in both, and the file filtered on `PASS` is the
+/// dropping run's.
+#[test]
+fn tagging_also_writes_a_flagged_window_record_s_flank_record() {
+    let (spill, output) = a_spill_and_an_output(
+        "tagging_also_writes_a_flagged_window_record_s_flank_record",
+        vec![a_flank_record(100, 1), a_window_record(100)],
+    );
+    let mut verdicts = verdicts_that_remove_nothing(vec![-5.0, 9.0]);
+    verdicts.windowed = Some(crate::paralog::windowed_prior::WindowedVerdicts {
+        config: crate::paralog::windowed_prior::WindowedPriorConfig {
+            window_bases: 50_000,
+            shrink_records: 10.0,
+        },
+        posteriors: vec![0.01, 0.995],
+        posterior_cut: Some(0.99),
+        occupied_bins: 1,
+        local_rates: None,
+        pulled_towards: 0.02,
+    });
+
+    let (did, lines) = write_and_read_back(&spill, &output, &verdicts, true);
+
+    assert_eq!(
+        lines.len(),
+        2,
+        "the flank record, then the tagged window record"
+    );
+    assert_eq!(lines[0].split('\t').nth(6), Some("PASS"));
+    assert_eq!(lines[1].split('\t').nth(6), Some("hiddenDup"));
+    assert_eq!(did.tagged, 1);
+    assert_eq!(did.flank_records_written, 1);
 }

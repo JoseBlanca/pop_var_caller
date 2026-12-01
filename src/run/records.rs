@@ -789,10 +789,15 @@ pub fn evidence_for_output(
         // run counts, read off the alleles it keeps.
         repeat_tract: match locus.alleles().kind() {
             LocusKind::Ssr(detail) => Some(TractAnnotation::new(detail.motif)),
-            LocusKind::SsrBundle(detail) => Some(TractAnnotation::bundle(
-                detail.runs.iter().map(|run| run.motif()).collect(),
-                Vec::new(),
-            )),
+            LocusKind::SsrBundle(detail) => Some(
+                TractAnnotation::bundle(
+                    detail.runs.iter().map(|run| run.motif()).collect(),
+                    Vec::new(),
+                )
+                .with_flank_reads(
+                    crate::calling::allele_candidates::flank_reads_by_sample(observation, detail),
+                ),
+            ),
             LocusKind::Generic => None,
         },
         filter: filter_for(locus, selection),
