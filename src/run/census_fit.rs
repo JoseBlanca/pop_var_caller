@@ -406,6 +406,9 @@ pub fn every_read_group_pooled(cohort: &CohortCensusEvidence) -> BTreeMap<ReadGr
 /// this assembles and the numbers the parameters file writes cannot be two different lists**: an
 /// earlier version took the values here and the estimates in `parameters_file_of`, which let a
 /// caller hand the run one coefficient and the file another with nothing to notice.
+///
+/// `batching` is who was sequenced beside whom, as the run declared it
+/// (`estimate-parameters --sequencing-batches`), or one batch holding everything.
 #[must_use]
 pub fn parameters_from_the_fit(
     fit: &CohortFit,
@@ -413,6 +416,7 @@ pub fn parameters_from_the_fit(
     slippage_group_of: &BTreeMap<ReadGroupId, u32>,
     inbreeding: &[Estimate<InbreedingF>],
     ploidy: Ploidy,
+    batching: SequencingBatches,
 ) -> RunParameters {
     // **The clean class's rate is the sequencing error rate.** The fit models two: how often a
     // read misreads a base at an ordinary position, and how often a read disagrees with the
@@ -509,7 +513,7 @@ pub fn parameters_from_the_fit(
         &error_rate_by_read_group,
         &minted_by_read_group,
         &contamination_by_read_group,
-        SequencingBatches::all_together_over(cohort.read_groups().len(), cohort.len()),
+        batching,
         inbreeding.iter().map(|estimate| estimate.value).collect(),
         RunParameters::seed_from_moments(
             fit.generic.fitted_alternative_frequency(),
@@ -1432,6 +1436,7 @@ mod writing_the_parameters_file {
             &pooled,
             &stated,
             crate::types::Ploidy::try_new(2).expect("diploid"),
+            SequencingBatches::all_together_over(open.read_groups().len(), open.len()),
         );
         let terms = open
             .terms()
@@ -1534,7 +1539,7 @@ mod a_sample_with_repeat_tracts_only {
                 quadrature_nodes: 8,
                 max_passes: 40,
                 duplicated_positions: false,
-                estimate_contamination: false,
+                contamination_batches: None,
                 starting_points: vec![StartingPoint::spanning_the_class_separation()[1]],
                 ..JointFitConfig::default()
             },
@@ -1570,6 +1575,7 @@ mod a_sample_with_repeat_tracts_only {
             &pooled,
             &inbreeding,
             crate::types::Ploidy::try_new(2).expect("diploid"),
+            SequencingBatches::all_together_over(cohort.read_groups().len(), cohort.len()),
         );
         assert_eq!(
             parameters.calibration_by_read_group()[4],

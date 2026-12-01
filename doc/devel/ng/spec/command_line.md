@@ -287,7 +287,8 @@ the rulings did not say:
 | Option | Default | What it controls | Proposed |
 |---|---|---|---|
 | `--inbreeding` | fitted | States the inbreeding coefficient for every sample instead of fitting it | keep |
-| `--skip-contamination` | off | Treats every read group as uncontaminated instead of estimating it | keep |
+| `--skip-contamination` | off | Treats every read group as uncontaminated instead of estimating it | **removed 2026-11-30** (owner): contamination is off unless `--sequencing-batches` is given; a run passing it is refused saying so |
+| `--sequencing-batches FILE` | **absent**: no contamination estimated | Two tab-separated columns, sample and batch. Each listed sample's contamination is fitted against its batch's allele frequencies (`parameter_prepass_joint_fit.md` §3.4.3); unlisted samples are uncontaminated. One batch a sample, not a read group: `PU` is seldom set, and a user knows experiments by sample | added 2026-11-30 (owner) |
 | `--str-param-estimates-at-once N` | 1 | How many groups of repeat tracts are fitted at once; memory against speed | change: rename `--str-strata-at-once`, advanced |
 | `--threads` | **absent** | — | change: add it (agreed, owner, 2026-10-16). The fit already runs on every core through the global thread pool, so today it can only be narrowed with `RAYON_NUM_THREADS` |
 

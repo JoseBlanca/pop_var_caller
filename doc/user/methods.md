@@ -435,7 +435,9 @@ The claimed rate is a geometric mean over every read at every position it covers
 read claims is the worse of its base and mapping qualities (section 2). A read group without
 data gets a default error rate of 1 in 1,000.
 
-**Contamination.** Each read comes from the sample with probability 1 − *c* and from another
+**Contamination.** It is estimated only for the samples listed with `--sequencing-batches`, a
+file that puts each sample in the batch it was sequenced with; any other sample is taken as
+uncontaminated. Each read comes from the sample with probability 1 − *c* and from another
 individual with probability *c*. The fit sums over the genotypes of both, and draws them at
 different allele frequencies, following verifyBamID2 (Zhang et al. 2020):
 
@@ -447,13 +449,18 @@ different allele frequencies, following verifyBamID2 (Zhang et al. 2020):
   contamination: on a simulated panel of four subpopulations at an F_ST of 0.2, a
   sample contaminated
   at 3% was then estimated at 0.5%.
-- *The contaminant's genotype* is drawn at the cohort's pooled frequencies, without inbreeding:
-  a contaminating library is whichever other sample was handled beside it, not one of similar
-  ancestry.
+- *The contaminant's genotype* is drawn, without inbreeding, at the allele frequencies of the
+  sample's batch: the mean of the batch's genotypes, the sample's own included. A contaminating
+  library is whichever other sample was handled beside it, not one of similar ancestry. On a
+  simulated cohort of two diverged groups at 3×, each group sequenced as one batch, a sample
+  contaminated at 5% by its own group was estimated at 6.0% against its batch and at 2.3%
+  against the whole cohort.
 
 The fit keeps the *c*, between 0 and 0.5, that makes the reads most probable, and reports 0
-unless a positive value explains the reads better. It uses only positions with reads in at least
-8 samples, a pooled allele frequency between 2% and 98%, and no sign of mismapping, and needs
+unless that value explains the reads clearly better than none: twice the gain in log-likelihood
+must reach 10.83, which chance exceeds once in a thousand. It uses only positions with reads in
+at least 8 samples, a pooled allele frequency between 2% and 98%, and a probability of at least
+one half, from the first fit, of being an ordinary position that varies in the cohort, and needs
 at least 100 of them; with fewer than 8 samples there is no estimate. A sample that alone
 supplies more than half of its own fitted frequency, such as one at the far end of an axis, is
 reported as *not identified*, and calling treats its read groups as uncontaminated.
@@ -462,6 +469,13 @@ reported as *not identified*, and calling treats its read groups as uncontaminat
 sample contaminated at 3% was estimated at 2.6% at 30 reads a position and at 1.0% at 3 reads,
 while the 39 clean samples were at or near 0. It separates a contaminated sample from clean
 ones; it understates the share, most at low depth.
+
+**A sample much more heterozygous than the cohort predicts reads as contaminated.** The
+inbreeding coefficient cannot go below 0, so a sample's extra heterozygotes are explained as
+another individual's reads instead. In a simulated F2 of 100 offspring at 1×, none contaminated,
+the 6 offspring that were most heterozygous (74% to 89% of their genome, against 50% expected)
+were estimated at 28% to 42%. Leave such samples, F1s, F2s and other crosses, out of the
+`--sequencing-batches` file.
 
 **Stutter.** At each sampled repeat the parameter fit sums over the sample's possible pairs of
 allele lengths, with the sample's F, and asks which stutter numbers make the observed spread of

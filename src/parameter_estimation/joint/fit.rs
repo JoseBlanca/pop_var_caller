@@ -60,8 +60,8 @@ use super::census::{
     CensusError, CohortCensusEvidence, CohortRefusal, DepthCap, DepthCode, SampleGenericSections,
 };
 use super::contamination::{
-    ContaminationConfig, NotIdentifiedReason, SampleContaminationEstimates, fit_contamination_over,
-    not_identified_anywhere,
+    ContaminationBatches, ContaminationConfig, NotIdentifiedReason, SampleContaminationEstimates,
+    fit_contamination_over, not_identified_anywhere,
 };
 
 mod beta_quadrature;
@@ -690,15 +690,20 @@ pub struct JointFitConfig {
     /// How the share of a sample's reads that came from another individual is measured
     /// ([`contamination`](super::contamination)), which the fit runs once it has converged.
     pub contamination: ContaminationConfig,
-    /// **Whether contamination is estimated at all.** Off, every read group is returned as
-    /// `NotIdentifiedReason::NotAsked`:
-    /// no fraction anywhere, which the parameters file writes as no contamination table and a
-    /// calling run reads as uncontaminated. On by default.
+    /// **Whether contamination is estimated, for which samples, and against whom.** `None`, the
+    /// default, returns every read group as `NotIdentifiedReason::NotAsked`: no fraction
+    /// anywhere, which the parameters file writes as no contamination table and a calling run
+    /// reads as uncontaminated. `Some` fits the samples its batches name, each against the other
+    /// samples of its own batch ([`ContaminationBatches`]).
+    ///
+    /// **Off by default since 2026-11-30**: a cohort does not say who was sequenced beside whom,
+    /// and a fraction fitted against the whole cohort on a cohort nobody suspected put minority
+    /// reads of real heterozygotes down to contamination.
     ///
     /// **What turning it off saves** is contamination's markers — per marker an expected allele
     /// count a sample and four read counts a read group. A run that estimates it prints what they
     /// hold, on its `contamination:` progress line.
-    pub estimate_contamination: bool,
+    pub contamination_batches: Option<ContaminationBatches>,
     /// Whether positions a sample carries more copies of than the reference get a class of
     /// their own ([`DuplicatedPositions`]).
     ///
@@ -832,7 +837,7 @@ impl Default for JointFitConfig {
             // a coarser reading of the same codes, it would be the wrong depths.
             edges: Arc::new(DepthBinEdges::for_census()),
             contamination: ContaminationConfig::default(),
-            estimate_contamination: true,
+            contamination_batches: None,
             duplicated_positions: true,
             coverage_odds: Vec::new(),
             genotype_posteriors: false,
@@ -1753,6 +1758,7 @@ pub fn fit_jointly(
             lent,
             depth_cap,
             config,
+            &names,
             &group_index,
             &groups,
             &stage,
@@ -2074,6 +2080,7 @@ fn the_winners_errors_and_contamination(
     lent: &[SampleGenericSections<'_>],
     depth_cap: DepthCap,
     config: &JointFitConfig,
+    names: &[String],
     group_index: &[Vec<usize>],
     groups: &[ReadGroupId],
     stage: &StageProgress,
@@ -2156,8 +2163,16 @@ fn the_winners_errors_and_contamination(
     // sample, which is the contamination signature exactly; measured over 63 tomato
     // accessions with those positions left in, the median accession came back 6.5%
     // contaminated.
-    let contamination = if config.estimate_contamination {
-        stage.always(|into| format!("SNP/indel fit: fitting each sample's contamination; {into}"));
+    let contamination = if let Some(batches) = &config.contamination_batches {
+        let batch_of_sample = batches.of_each_sample(names);
+        let asked = batch_of_sample.iter().flatten().count();
+        stage.always(|into| {
+            format!(
+                "SNP/indel fit: fitting the contamination of {asked} of {} sample(s), each \
+                 against the samples of its own sequencing batch; {into}",
+                names.len()
+            )
+        });
         fit_contamination_over(
             lent,
             depth_cap,
@@ -2166,13 +2181,14 @@ fn the_winners_errors_and_contamination(
             &parameters.hom_excess,
             &statistics.noisy_posterior,
             &statistics.segregating_posterior,
+            &batch_of_sample,
             &config.contamination,
         )
     } else {
         stage.always(|into| {
             format!(
-                "SNP/indel fit: contamination not estimated, as the run asked; every \
-                     read group is taken as uncontaminated; {into}"
+                "SNP/indel fit: contamination not estimated, as no sequencing batches were \
+                 declared; every read group is taken as uncontaminated; {into}"
             )
         });
         not_identified_anywhere(lent, NotIdentifiedReason::NotAsked)
@@ -4987,7 +5003,7 @@ mod whole_fit_tests {
         let config = JointFitConfig {
             quadrature_nodes: 8,
             duplicated_positions: false,
-            estimate_contamination: false,
+            contamination_batches: None,
             ..JointFitConfig::default()
         };
         let cold = fit_jointly(&mut as_cohort(&cohort.samples), &config).expect("the cohort pools");
@@ -5056,7 +5072,7 @@ mod whole_fit_tests {
         let config = JointFitConfig {
             quadrature_nodes: 8,
             duplicated_positions: false,
-            estimate_contamination: false,
+            contamination_batches: None,
             ..JointFitConfig::default()
         };
         let cold = fit_jointly(&mut as_cohort(&cohort.samples), &config).expect("the cohort pools");
@@ -5607,6 +5623,9 @@ mod whole_fit_tests {
                 quadrature_nodes: 12,
                 max_passes: 30,
                 starting_points: vec![StartingPoint::spanning_the_class_separation()[1]],
+                contamination_batches: Some(
+                    super::super::contamination::ContaminationBatches::Everyone,
+                ),
                 ..JointFitConfig::default()
             },
         )
@@ -5765,7 +5784,7 @@ mod whole_fit_tests {
                 quadrature_nodes: 12,
                 max_passes: 40,
                 duplicated_positions: false,
-                estimate_contamination: false,
+                contamination_batches: None,
                 starting_points: vec![StartingPoint::spanning_the_class_separation()[1]],
                 ..JointFitConfig::default()
             },
@@ -5936,7 +5955,7 @@ mod whole_fit_tests {
                 quadrature_nodes: 8,
                 max_passes: 40,
                 duplicated_positions: false,
-                estimate_contamination: false,
+                contamination_batches: None,
                 starting_points: vec![StartingPoint::spanning_the_class_separation()[1]],
                 ..JointFitConfig::default()
             },
@@ -6039,7 +6058,7 @@ mod whole_fit_tests {
                 quadrature_nodes: 8,
                 max_passes: 40,
                 duplicated_positions: false,
-                estimate_contamination: false,
+                contamination_batches: None,
                 starting_points: vec![StartingPoint::spanning_the_class_separation()[1]],
                 ..JointFitConfig::default()
             },
@@ -6094,7 +6113,7 @@ mod whole_fit_tests {
             quadrature_nodes: 8,
             max_passes: 40,
             duplicated_positions: false,
-            estimate_contamination: false,
+            contamination_batches: None,
             starting_points: vec![StartingPoint::spanning_the_class_separation()[1]],
             ..JointFitConfig::default()
         };
@@ -6173,7 +6192,7 @@ mod whole_fit_tests {
                 quadrature_nodes: 8,
                 max_passes: 40,
                 duplicated_positions: false,
-                estimate_contamination: false,
+                contamination_batches: None,
                 starting_points: vec![StartingPoint::spanning_the_class_separation()[1]],
                 ..JointFitConfig::default()
             },
@@ -6534,7 +6553,7 @@ mod whole_fit_tests {
         );
         let config = JointFitConfig {
             duplicated_positions: false,
-            estimate_contamination: false,
+            contamination_batches: None,
             ..JointFitConfig::default()
         };
         let mut cohort = as_cohort(&drawn.samples);
@@ -6658,7 +6677,7 @@ mod whole_fit_tests {
             b: 2.0,
         };
         let config = JointFitConfig {
-            estimate_contamination: false,
+            contamination_batches: None,
             max_passes: 6,
             ..JointFitConfig::default()
         };
@@ -6726,7 +6745,7 @@ mod whole_fit_tests {
             );
             let config = JointFitConfig {
                 duplicated_positions: duplicated_share > 0.0,
-                estimate_contamination: false,
+                contamination_batches: None,
                 ..JointFitConfig::default()
             };
             fit_jointly(&mut as_cohort(&drawn.samples), &config).expect("a drawn cohort fits")
@@ -6851,7 +6870,7 @@ mod whole_fit_tests {
                 seed,
             );
             let config = JointFitConfig {
-                estimate_contamination: false,
+                contamination_batches: None,
                 duplicated_positions: false,
                 ..JointFitConfig::default()
             };
@@ -6901,7 +6920,7 @@ mod whole_fit_tests {
             77,
         );
         let config = JointFitConfig {
-            estimate_contamination: false,
+            contamination_batches: None,
             duplicated_positions: true,
             ..JointFitConfig::default()
         };

@@ -53,7 +53,8 @@ summary of the results.
   as priors during calling, such as each sample's inbreeding coefficient. See
   [Estimated parameters](parameters.md).
 - **Read group**: one `@RG` line of a BAM or CRAM header, usually one library sequenced on one
-  lane. pvc estimates base-quality calibration and contamination per read group.
+  lane. pvc estimates base-quality calibration per read group, and contamination per read group
+  for the samples you list as sequenced together.
 - **STR** (short tandem repeat): a stretch of DNA where a unit of 1 to 6 bases repeats, such as
   `ACACACACAC`. pvc calls an STR as one locus whose alleles are whole repeat sequences.
 - **STR bundle**: repeats lying within 15 bases of each other, close enough that one read spans

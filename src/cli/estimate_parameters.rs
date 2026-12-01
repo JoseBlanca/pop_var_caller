@@ -61,6 +61,7 @@ use crate::parameter_estimation::joint::fit::{
     DuplicatedPositions, EarlierFit, FrequencyDensity, JointFitConfig, SiteClassNoise,
 };
 use crate::parameter_estimation::joint::loci::{ReferenceDigest, SelectionError, UnambiguousRuns};
+use crate::parameter_estimation::joint::sequencing_batches::SequencingBatches;
 use crate::parameter_estimation::joint::ssr_fit::penalised_fit::PenalisedFitConfig;
 use crate::parameter_estimation::progress::StageProgress;
 use crate::read::input::read_groups::ReadGroups;
@@ -78,8 +79,11 @@ use crate::run::{
 };
 use crate::types::{ContigId, InbreedingF, Ploidy, ReadGroupId};
 
+mod sequencing_batches_file;
 #[cfg(test)]
 mod tests;
+
+use sequencing_batches_file::DeclaredSampleBatches;
 
 #[cfg(test)]
 /// What this subcommand is called on the command line.
@@ -136,12 +140,26 @@ pub struct EstimateParametersArgs {
     #[arg(long, default_value_t = 0)]
     pub threads: usize,
 
-    /// Do not estimate contamination: every read group is taken as uncontaminated.
+    /// Which samples were sequenced together, to estimate their contamination.
     ///
-    /// Contamination is the share of a library's reads that came from another individual. Use
-    /// this when the samples are known to be clean, or when contamination would not change the
-    /// calls you need; the parameters file then holds no contamination table.
-    #[arg(long, help_heading = "Advanced")]
+    /// Contamination is the share of a library's reads that came from another individual. It is
+    /// estimated only with this file: two tab-separated columns, a sample name and a batch name,
+    /// one sample a line (`#` starts a comment). A batch is a set of samples that could have
+    /// contaminated one another, such as one sequencing experiment. Each listed sample's
+    /// contamination is fitted against the other samples of its batch, so a batch needs two or
+    /// more. A sample not listed is taken as uncontaminated.
+    ///
+    /// Leave out samples much more heterozygous than the rest of the cohort, such as F1s, F2s
+    /// and other crosses: at low depth their extra heterozygotes look like contamination, and
+    /// an overestimated contamination costs heterozygous calls.
+    #[arg(long, value_name = "FILE")]
+    pub sequencing_batches: Option<PathBuf>,
+
+    /// **Removed; a run that gives it is refused** with
+    /// [`EstimateParametersCliError::RemovedOption`]. Contamination is off unless
+    /// `--sequencing-batches` names the samples to estimate it for, so there is nothing left to
+    /// skip. Hidden from `--help`, and kept so that a script still passing it is told why.
+    #[arg(long, hide = true)]
     pub skip_contamination: bool,
 
     /// A parameters file an earlier run of this command wrote, to start the SNP/indel fit from.
@@ -174,6 +192,15 @@ pub enum EstimateParametersCliError {
     /// The run's log could not be opened.
     #[error(transparent)]
     Log(#[from] crate::cli::run_output::LogFileError),
+
+    /// The `--sequencing-batches` file could not be read, or does not describe this run.
+    #[error("--sequencing-batches {}: {why}", path.display())]
+    SequencingBatches {
+        /// The file.
+        path: PathBuf,
+        /// Why not.
+        why: String,
+    },
 
     /// The `--start-from` file could not be used.
     #[error("--start-from {}: {why}", path.display())]
@@ -463,13 +490,34 @@ fn say_what_this_run_does(
 }
 
 /// The SNP/indel fit's settings this run asked for: the defaults, at the run's ploidy, and with
-/// contamination estimated unless `--skip-contamination` said not to.
-fn ordinary_position_config(args: &EstimateParametersArgs, ploidy: Ploidy) -> JointFitConfig {
+/// contamination estimated for the samples `--sequencing-batches` lists, if it was given.
+fn ordinary_position_config(
+    ploidy: Ploidy,
+    batches: Option<&DeclaredSampleBatches>,
+) -> JointFitConfig {
     JointFitConfig {
         ploidy,
-        estimate_contamination: !args.skip_contamination,
+        contamination_batches: batches.map(DeclaredSampleBatches::for_the_fit),
         ..JointFitConfig::default()
     }
+}
+
+/// **The `--sequencing-batches` file's text**, read before any psp is opened so that a missing
+/// file costs nothing; it is checked against the run's samples once they are known.
+fn the_batches_files_text(
+    args: &EstimateParametersArgs,
+) -> Result<Option<(PathBuf, String)>, EstimateParametersCliError> {
+    args.sequencing_batches
+        .as_ref()
+        .map(|path| {
+            std::fs::read_to_string(path)
+                .map(|text| (path.clone(), text))
+                .map_err(|source| EstimateParametersCliError::SequencingBatches {
+                    path: path.clone(),
+                    why: format!("could not be read: {source}"),
+                })
+        })
+        .transpose()
 }
 
 /// The repeat-tract fit's settings: production's, which no option changes.
@@ -484,6 +532,13 @@ fn refuse_removed_options(args: &EstimateParametersArgs) -> Result<(), EstimateP
             option: "--str-param-estimates-at-once",
             why: "the repeat-tract fit now holds one class's table of read counts at a time, \
                   whatever the thread count, so there is no number to choose",
+        });
+    }
+    if args.skip_contamination {
+        return Err(EstimateParametersCliError::RemovedOption {
+            option: "--skip-contamination",
+            why: "contamination is estimated only for the samples --sequencing-batches lists, so \
+                  without that option it is already skipped",
         });
     }
     Ok(())
@@ -523,6 +578,7 @@ fn fit_and_assemble(
             path: args.output.clone(),
         });
     }
+    let batches_file = the_batches_files_text(args)?;
 
     let OpenedCensuses {
         cohort,
@@ -541,7 +597,26 @@ fn fit_and_assemble(
             }),
         }
     })?;
-    let mut generic = ordinary_position_config(args, ploidy);
+    let batches = batches_file
+        .map(|(path, text)| {
+            let samples: Vec<&str> = read_groups
+                .read_groups_per_sample()
+                .iter()
+                .map(|sample| &*sample.sample)
+                .collect();
+            DeclaredSampleBatches::parse(&text, &samples)
+                .map_err(|why| EstimateParametersCliError::SequencingBatches { path, why })
+        })
+        .transpose()?;
+    if let Some(batches) = &batches {
+        tracing::info!(
+            "contamination: estimated for {} sample(s) in {} sequencing batch(es); the other \
+             samples are taken as uncontaminated",
+            batches.batch_of.len(),
+            batches.names.len()
+        );
+    }
+    let mut generic = ordinary_position_config(ploidy, batches.as_ref());
     generic.earlier_fit = args
         .start_from
         .as_deref()
@@ -565,7 +640,12 @@ fn fit_and_assemble(
     // default — joined to the run's samples by name, and carrying which of the three it was.
     let inbreeding =
         declared.of_each_sample_over(&read_groups, &fitted_inbreeding_of(&fit.generic.hom_excess));
-    let parameters = parameters_from_the_fit(&fit, &evidence, &pooled, &inbreeding, ploidy);
+    let batching = batches.as_ref().map_or_else(
+        || SequencingBatches::all_together(&read_groups),
+        |batches| batches.for_the_run(&read_groups),
+    );
+    let parameters =
+        parameters_from_the_fit(&fit, &evidence, &pooled, &inbreeding, ploidy, batching);
     let terms = evidence
         .terms()
         .expect("a cohort of one or more samples records terms")

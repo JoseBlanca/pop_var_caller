@@ -12,7 +12,7 @@ says otherwise.
 |---|---|---|
 | `--ploidy` | 2 | your samples are haploid or polyploid. At most 16. `estimate-parameters` fits diploid samples only, so at any other ploidy call with `--defaults` and `--ploidy`, in either mode. |
 | `estimate-parameters --inbreeding` | estimated per sample | you know the samples' inbreeding coefficient, for example `0.99` for fully inbred lines. It must be below 1: at 1 no heterozygote could be called, whatever the reads show. It applies the same value to every sample. |
-| `estimate-parameters --skip-contamination` | contamination estimated | the samples are known to be clean. |
+| `estimate-parameters --sequencing-batches` | contamination not estimated | you suspect contamination. Give a file with two tab-separated columns, a sample name and a batch name, one sample per line; a batch is a set of samples sequenced together, such as one experiment. Each listed sample's contamination is estimated against the other samples of its batch, so a batch needs at least two. Unlisted samples are taken as uncontaminated. Leave out samples much more heterozygous than the rest, such as F1s and F2s: at low depth their extra heterozygotes look like contamination. |
 
 ## Which sites are written
 
@@ -75,7 +75,7 @@ are off by default, and they cannot be given together. A psp records the choice,
 
 ## Estimating the parameters (`estimate-parameters`)
 
-`--inbreeding` and `--skip-contamination` are under [Material](#material).
+`--inbreeding` and `--sequencing-batches` are under [Material](#material).
 
 | Option | Default | Change it when |
 |---|---|---|
