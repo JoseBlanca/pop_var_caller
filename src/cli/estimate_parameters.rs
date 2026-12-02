@@ -149,9 +149,8 @@ pub struct EstimateParametersArgs {
     /// contamination is fitted against the other samples of its batch, so a batch needs two or
     /// more. A sample not listed is taken as uncontaminated.
     ///
-    /// Leave out samples much more heterozygous than the rest of the cohort, such as F1s, F2s
-    /// and other crosses: at low depth their extra heterozygotes look like contamination, and
-    /// an overestimated contamination costs heterozygous calls.
+    /// At about 2 reads a position, contamination of a few percent is not detected, so an
+    /// estimate of 0 there does not show that a sample is clean.
     #[arg(long, value_name = "FILE")]
     pub sequencing_batches: Option<PathBuf>,
 

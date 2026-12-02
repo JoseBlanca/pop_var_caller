@@ -470,12 +470,22 @@ sample contaminated at 3% was estimated at 2.6% at 30 reads a position and at 1.
 while the 39 clean samples were at or near 0. It separates a contaminated sample from clean
 ones; it understates the share, most at low depth.
 
-**A sample much more heterozygous than the cohort predicts reads as contaminated.** The
-inbreeding coefficient cannot go below 0, so a sample's extra heterozygotes are explained as
-another individual's reads instead. In a simulated F2 of 100 offspring at 1×, none contaminated,
-the 6 offspring that were most heterozygous (74% to 89% of their genome, against 50% expected)
-were estimated at 28% to 42%. Leave such samples, F1s, F2s and other crosses, out of the
-`--sequencing-batches` file.
+**At about 2 reads a position, contamination of a few percent is not detected.** In simulated
+cohorts of 100 samples, 10 contaminated at 5% and 10 at 2%, every one of the 20 was estimated at 0
+at 2 reads a position, in an outbred cohort, a cohort of inbred lines and a cohort of lines with
+F1 hybrids. The same cohorts at 15 reads found all 20 (the 5% ones at 3% to 6%, the 2% ones at
+0.7% to 2.6%) and no clean sample. The contamination still harms the calls when it is not
+detected: in the inbred lines at 2 reads, 705 genotypes were called wrong against 323 in the same
+cohort uncontaminated. So at this depth a reported 0 does not show that a sample is clean.
+
+**A sample much more heterozygous than the cohort predicts is not read as contaminated.** The
+inbreeding coefficient cannot go below 0, so before a share of another sample's reads is
+reported, the fit checks whether a heterozygote excess explains those reads as well, and reports
+no contamination when it does. A contaminant at a few percent puts its alleles on a few percent
+of a sample's reads and a heterozygote on half, so at depth the two are told apart. On a
+simulated F2 of 98 plants, none contaminated, no plant was reported contaminated at 2× or 15×.
+Without this check, up to 18 plants were reported at 11% to 50%. Samples contaminated at 2% and
+5% among 100 at 15× were all still found.
 
 **Stutter.** At each sampled repeat the parameter fit sums over the sample's possible pairs of
 allele lengths, with the sample's F, and asks which stutter numbers make the observed spread of
