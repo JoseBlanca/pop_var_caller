@@ -593,6 +593,8 @@ In words:
   length, is in repeats of that class. Its total is fitted per class too, as how much the allele
   lengths vary from one repeat to the next. The parameters file writes this as the
   *between-repeat share*, 1/(1 + total): a total of 10, the built-in value, is a share of 1/11.
+  An allele that also changes a base beside the repeat pays for that change as a SNP would,
+  unless other samples carry it.
 - F_s enters as in section 7.
 - The expected copies are recomputed from the posteriors, and the loop repeats.
 

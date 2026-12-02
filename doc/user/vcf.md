@@ -65,6 +65,7 @@ test's Phred by only a few, so at a weight of one a lopsided artifact would pass
 | `MQREF`, `MQALT`, `MQDIFF` | mean mapping quality of the reads supporting the reference and each alternative allele, and their difference. A strongly negative `MQDIFF` means the alternative reads map worse, a sign of reads from elsewhere in the genome |
 | `STR` | flag: the record is an STR or an STR bundle |
 | `RU`, `PERIOD` | the repeat unit and its length, one value per repeat in a bundle |
+| `REPSTART`, `REPEND` | STR records: the repeat's first and last reference base, which can differ from `POS` because the record starts where its alleles first differ |
 | `PARALOG_LR`, `PARALOG_POST` | the hidden-duplication filter's evidence, and its probability that the site is a hidden duplication |
 
 `ABPEN`, `SPPEN` and `BQPEN` appear only when there were reads to test, and `BQPEN` only when
@@ -128,10 +129,15 @@ wrong.
 
 ## STR records
 
-- An STR allele is written as the whole repeat sequence with up to six bases on each side of it,
-  and the reference allele is the reference over the same stretch. There are no symbolic alleles.
-- A SNP or small indel within six bases of a repeat is part of the STR record's alleles, not a
-  record of its own.
+- pvc genotypes a repeat together with up to six bases on each side of it, but writes the result
+  as separate records: one for the repeat, and one for each of those bases that changes. The
+  repeat's record starts where its alleles first differ, as any VCF record does; `REPSTART` and
+  `REPEND` give the repeat's first and last base, and `REPCN` the number of repeat units in each
+  called allele. There are no symbolic alleles.
+- Where a sample is heterozygous in two of these records, they are written phased (`0|1`, with one
+  `PS`), so which change beside the repeat goes with which repeat allele can still be read.
+- A repeat with a small insertion or deletion in the six bases beside it is written as one record
+  covering both.
 - All the alleles at one repeat are in one record.
 - Select STR records with `bcftools view -i 'STR=1'`, or exclude them with `-e 'STR=1'`.
 - If an allele would be empty (a repeat deleted entirely), every allele gets the reference base
@@ -167,6 +173,6 @@ more reads than one copy gives, in the samples that carry it, and an allele bala
 the number of copies, never a homozygous alternative genotype. pvc measures each sample's
 expected depth for one copy from its own reads. It removes sites that the duplication explains
 better, accepting by default that 1 in 100 removed sites was a true variant (`--hidden-dup-fdr`).
-When pvc removes an STR record, the SNPs beside the repeat that were part of its alleles are judged
-on their own reads, and written as records of their own if they pass.
+When pvc removes an STR record, or tags it with `--hidden-dup-tag`, the SNPs beside the repeat are
+judged on their own reads, and written as records of their own if they pass.
 If some samples have no depth model, pvc warns on the terminal.
