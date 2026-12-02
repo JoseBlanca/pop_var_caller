@@ -812,6 +812,23 @@ pub const MIN_FILL_CHECK_SITES: u32 = 30;
 /// it ran, and where the neighbour-evidence pass ran, the read check of its population links — in
 /// total in the log, and per sample at debug level.
 pub fn report_read_phase(finished: &FinishedVcf) {
+    let split = finished.str_split_tally;
+    tracing::info!(
+        "STR records: {} with a flank change written as a repeat record and one record per changed \
+         flank base, {} written as one record trimmed to its changed bases ({} of them because a \
+         split record would have shared a position with another); {} flank records of flagged \
+         repeats written one record per base",
+        run_output::with_thousands(split.windows_split),
+        run_output::with_thousands(split.records_trimmed),
+        run_output::with_thousands(split.windows_kept_for_position),
+        run_output::with_thousands(split.flank_records_split),
+    );
+    if split.shared_positions > 0 {
+        tracing::debug!(
+            "{} positions carry two records, as calling wrote them",
+            run_output::with_thousands(split.shared_positions)
+        );
+    }
     if let Some(tally) = finished.read_phase_tally {
         tracing::info!(
             "phase from reads alone: {} sample columns written phased, in {} blocks of two records or \

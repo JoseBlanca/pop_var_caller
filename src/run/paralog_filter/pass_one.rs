@@ -107,9 +107,19 @@ pub fn entries_for(
     if flank_records.is_empty() {
         return vec![own];
     }
+    // **Marked as a flank record**, so the writer's last step, which splits the window record into
+    // its repeat and its flank bases, writes these instead of the window's own flank bases where
+    // the filter flags the window (`crate::vcf::str_split`).
     let mut flank_entries: Vec<SpillEntry> = flank_records
         .iter()
-        .map(|flank_record| entry_for(flank_record, windows, contigs, ploidy))
+        .map(|flank_record| {
+            let mut entry = entry_for(flank_record, windows, contigs, ploidy);
+            entry.line = crate::vcf::str_split::with_internal_flag(
+                entry.line,
+                crate::vcf::str_split::FLANK_RECORD_KEY,
+            );
+            entry
+        })
         .collect();
     let before = flank_entries
         .iter()

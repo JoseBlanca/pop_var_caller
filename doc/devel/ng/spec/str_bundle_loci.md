@@ -611,6 +611,12 @@ cross-platform VCF checksums moved with the header alone**: with the four change
 back (`STR`'s description, `RU` and `PERIOD`'s `Number`, the new `REPCNB`), each new file hashes to
 its old checksum; they were re-recorded (`cli/cross_platform_digests.rs`).
 
+*Changed 2026-12-02 (`vcf_output.md` §3.4).* **The record is written by the writer's last step in
+the form that section gives**: a window record (a segment read through its flank window is a
+one-run bundle) becomes a repeat record trimmed to the bases that change plus one record per
+changed flank base. A one-run window's repeat record writes `REPCN`, as a segment's did before the
+window; a bundle of several runs keeps `REPCNB`.
+
 ### 7.6 Reads that end inside a bundle
 
 *Added 2026-10-12. The owner's decision of 2026-10-11 (§11, fifth item) was to add these reads

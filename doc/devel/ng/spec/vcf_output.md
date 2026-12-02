@@ -187,6 +187,66 @@ In emission order:
   fitted number's warrant lives ([`parameters_file.md`](parameters_file.md)); a VCF header is
   where nobody looks for it. The warning still reaches stderr at fit time.
 
+### 3.4 An STR record that holds a flank change is written as several records (2026-12-02)
+
+**The problem.** Since fix A an STR locus is called over its repeat and up to six reference bases
+on each side, its *window* (`str_bundle_loci.md` §7.2), and its alleles span the window. A SNP
+beside the repeat is then part of the STR allele: at HG002 chr1:15,977,333 the record
+`TCTTTCTTTTTTTTTTTTTTAGATGG > TCTCTC…,TCTCTC…T…` holds a homozygous `T>C` at 15,977,336 and a
+heterozygous one-base insertion in the T run, which the GIAB truth writes as two records. A tool
+that compares variants one record at a time (`bcftools isec`, a join on `CHROM:POS:REF:ALT`) finds
+neither in the window spelling.
+
+**The rule.** The call is made over the window as before; **the writer's last step**, after the
+hidden-duplication filter, refinement and phase from reads, rewrites each such record from its
+finished line (`src/vcf/str_split.rs`):
+
+- **a repeat record**: its alleles are the window alleles' bases between the two flanks, the
+  distinct ones, trimmed of the bases they all share at either end (one base kept where an allele
+  would be empty; where a repeat part is empty, the reference base before the repeat is prefixed,
+  which must not itself vary). It keeps `STR`, `RU`, `PERIOD`, the copy numbers (`REPCN` where the
+  window holds one run, `REPCNB` where it holds several) and gains `REPSTART`/`REPEND`, the
+  repeat's first and last reference base;
+- **one record per flank base** where some window allele differs from the reference's — a
+  multi-allelic SNP where alleles carry different bases there;
+- each record's **genotype** is the window genotype with each allele replaced by its part. A
+  sample heterozygous in two or more of a window's records, or whose window genotype is already
+  phased, has them written **phased**: `a|b` in the window genotype's copy order, `PS` the window's
+  phase set or else the position of the sample's first heterozygous record of the window (only
+  where the header declares `PS`);
+- **`GP`** sums the window genotypes' posteriors that become each genotype (the exact marginal);
+  **`GQ`** follows from it and is never below the window's; **`PL`** takes the best window
+  likelihood that becomes each genotype; **`AD`** sums the window alleles' reads; `DP` is the
+  window's;
+- **`QUAL`** is the chance that no sample carries a non-reference allele of the record, from those
+  posteriors, no higher than the window's. A posterior the file rounds to 0 (three decimals) is
+  bounded by the genotype's `PL` instead, at most 5 in 10,000;
+- `AF` sums the window alleles' frequencies, `AC`/`AN` are recounted, `MQREF`/`MQALT`/`MQDIFF`
+  are the window alleles' means weighed by their reads; `FILTER`, `PARALOG_LR`, `PARALOG_POST` are
+  the window's;
+- a record that varies in no allele is not written.
+
+**Left whole, trimmed.** A window record with an indel in a flank (an allele the run parse could
+not cut at the window's flanks; the encoder lists them under an internal key the last step
+removes), and every other STR record — a segment with no room for a window, a record widened over
+its flanks (`str_edge_deletion_alleles.md` §5.8) — is written as one record trimmed of the bases its
+alleles share at either end.
+
+**The hidden-duplication filter judges the window record whole** (`hidden_paralog_filter.md`
+§3.8). Where it flags one, the window's flank changes also reach the last step as the filter's
+flank records, judged on their own reads; they are written one record per base, and the window's
+own flank records at the bases they cover are not. In drop mode only they remain; in tag mode the
+window's repeat record is written beside them, tagged.
+
+**No position carries two records because of this step.** The step works on clusters of records
+whose spans overlap. Where a record it would write shares its position with another record, the
+window is written as one trimmed record instead, and failing that as it came. Positions shared
+before this step (the generic-then-tract tie of §5, a flagged window that cannot be split beside
+its flank record in tag mode) are left as they were.
+
+Why: measured in `reports/reviews/str_record_form_2026-12-02.md` (the five forms compared) and
+`reports/reviews/str_split_2026-12-02.md` (this build).
+
 ---
 
 ## 5. The fixed columns
@@ -197,7 +257,9 @@ In emission order:
 - **ID** — `.` always. Neither production writer fills it; nothing consumes it. (The repeat
   catalog could stamp a stable tract id here one day — deferred, §13.)
 - **REF** — the reference bases of the whole span, uppercase `{A,C,G,T,N}`. For a tract record
-  that is the whole tract; for a generic record the whole chained locus.
+  that is the whole tract; for a generic record the whole chained locus. *Since 2026-12-02 (§3.4)
+  a tract record is trimmed to the bases its alleles do not share; `REPCN` and `REPSTART`/`REPEND`
+  describe the whole tract.*
 - **ALT** — every non-reference allele in the record's allele-table order, comma-joined, each a
   full-span literal sequence. A multi-allelic site is **one record** — never split, never
   symbolic. `.` when a written record has no alternative (only reachable for a filtered tract
@@ -277,6 +339,9 @@ Declarations, with what the value is and which records carry it:
   production filter built on this family is the one that costs SNP recall at the knee
   ([`mapq_diff_filter`](../../reports/) history); one honest contrast plus a downstream threshold
   is enough surface.
+- **`REPSTART`, `REPEND`** (2026-12-02, §3.4) — on a tract record whose call read the bases
+  beside the repeat, the repeat's first and last reference base, so a reader can tell the repeat
+  from the trimmed record's span.
 - **`STR`, `RU`, `PERIOD` — the tract marker and its annotations, always together (§3).** The
   flag is GATK's convention and exists so that pulling either kind of record out of the file is
   one filter expression, not a presence test on a string field. `PERIOD` is production's one
