@@ -49,6 +49,16 @@ callset — plus a third the same files can answer and the site-level two cannot
   tract for a variant that is not in it. `records_near_each_tract` and
   `compare_genotypes` carry the cases.
 
+  **`--tract-readout covering` reads a little more than the tract where a record
+  needs it** (2026-12-02, `doc/devel/reports/reviews/fix_a_tr_regression_2026-12-02.md`).
+  A record written over the repeat and its flank, carrying a flank SNP with a
+  length change, trims to one change that starts on the flank; read over the
+  tract alone, its added bases are lost and a call identical to the truth is
+  scored wrong. Covering mode widens the compared DNA to take such changes in
+  whole (`covering_readout`) and splits equal-length changes into single-base
+  substitutions. It is the default since that date; `--tract-readout tract`, the behaviour
+  of every run before, stays to reproduce their figures.
+
   **This is the question a discovery round moves and the other two barely see.**
   Admitting an allele that was hiding under stutter does not usually add a
   variant site — the site was already variant — it turns a homozygote into the
@@ -531,6 +541,29 @@ def edit_of(
     )
 
 
+def split_substitution(edit: Edit | None, reference: str, first: int) -> list[Edit]:
+    """An equal-length change as the single-base substitutions it is made of; anything else as is.
+
+    Exact, because a change that keeps the length moves no base: `TTTTTTTTGT -> TTTTTTGTTT`
+    is a `T -> G` and a `G -> T`, and nothing else. `Haplotype.apply` writes a multi-base change
+    at its first position, so without the split a change running from inside a tract onto its
+    flank is read as if all its bases were inside (`chr4:110,087,804`, where pvc writes the
+    truth's two SNPs, one in the run and one on the flank, as one record). Used by the covering
+    readout only.
+    """
+    if edit is None:
+        return []
+    if edit.span <= 1 or len(edit.bases) != edit.span:
+        return [edit]
+    out = []
+    for offset, base in enumerate(edit.bases):
+        position = edit.pos + offset
+        index = position - first
+        if not 0 <= index < len(reference) or reference[index] != base:
+            out.append(Edit(position, 1, base))
+    return out
+
+
 class Haplotype:
     """One copy of the reference window, with changes laid on it.
 
@@ -592,6 +625,7 @@ def haplotype_pairs(
     reference: str,
     phased: bool,
     readout: tuple[int, int],
+    split: bool = False,
 ) -> set[tuple[str, ...]] | None:
     """Every sequence pair this side's records could describe over `readout`.
 
@@ -626,7 +660,9 @@ def haplotype_pairs(
                     first,
                     reference,
                 )
-                if edit is not None and not haplotype.apply(edit):
+                pieces = split_substitution(edit, reference, first) if split else (
+                    [] if edit is None else [edit])
+                if not all(haplotype.apply(piece) for piece in pieces):
                     return None
             built.append(haplotype.read(*readout))
         return tuple(sorted(built))
@@ -651,7 +687,8 @@ def haplotype_pairs(
 
 
 def offered_sequences(
-    records: list[VcfRecord], first: int, reference: str, readout: tuple[int, int]
+    records: list[VcfRecord], first: int, reference: str, readout: tuple[int, int],
+    split: bool = False,
 ) -> frozenset[str]:
     """Every sequence the caller's own alleles could have spelled over `readout`.
 
@@ -684,7 +721,13 @@ def offered_sequences(
     out = set()
     for choice in choices:
         haplotype = Haplotype(first, reference)
-        if all(edit is None or haplotype.apply(edit) for edit in choice):
+        pieces = [
+            piece
+            for edit in choice
+            for piece in (split_substitution(edit, reference, first) if split
+                          else ([] if edit is None else [edit]))
+        ]
+        if all(haplotype.apply(piece) for piece in pieces):
             out.add(haplotype.read(*readout))
     return frozenset(out)
 
@@ -1155,6 +1198,86 @@ def records_near_each_tract(
     return out
 
 
+# The two ways the genotype comparison can choose the DNA it reads out; see
+# `covering_readout`. `tract` is the behaviour of every run before 2026-12-02.
+READOUT_TRACT = "tract"
+READOUT_COVERING = "covering"
+READOUT_MODES = (READOUT_TRACT, READOUT_COVERING)
+
+
+# How close (in reference bases) a further change of length must sit to the covering readout's
+# edge to be taken in as well; see `covering_readout`.
+COVERING_CHAIN_GAP = 5
+
+
+def covering_readout(
+    tract: tuple[int, int],
+    records: list[VcfRecord],
+    first: int,
+    reference: str,
+) -> tuple[int, int]:
+    """The tract, widened to take in every change of length that alters it from outside, and the
+    changes of length chained to those.
+
+    **Why the tract's own bases are not always enough.** `Haplotype.apply` writes a change's
+    replacement bases at the change's *first* position, and a change that is both a substitution
+    and a change of length cannot be left-aligned. A record whose alleles are written over the
+    tract plus some flank, and which carries a flank substitution as well as a length change in
+    the repeat, trims to one such change starting in the flank: at `chr1:15,977,333` pvc writes
+    `TCTTTC T14 AGATGG -> TCTCTC T15 AGATGG`, the truth writes the substitution at 15,977,336
+    and the insertion at the tract's first base, and the trimmed change is `TTC -> CTCT` at
+    15,977,336. Its added T lands on the flank, the tract reads 14 Ts, and a call that is base
+    for base the truth is scored as never having offered the truth's allele. The same happens on
+    the right: at `chr1:112,979,826` the trimmed change is `G -> AA` on the first base after an
+    `A10`.
+
+    **What widens it.** It starts from a change of length (from either side's records, any
+    allele) that occupies reference bases and overlaps the tract or abuts it, or, for a complex
+    change, lies within [`COVERING_CHAIN_GAP`] bases of it. Where there is
+    none, the readout is the tract, exactly as [`READOUT_TRACT`] reads it. Once widened, every
+    further change of length whose span lies within [`COVERING_CHAIN_GAP`] bases of the readout
+    is taken in too, repeated until nothing more is. The chaining is needed because two callers place one event's
+    pieces differently: at `chr1:206,844,482` GATK deletes `T` and `AC` where the truth deletes
+    `TAT`, which is the same DNA, and a readout widened only to GATK's `AC` cuts the truth's
+    deletion off and reads two different sequences. **A substitution never widens it**, so a
+    flank SNP on its own is not charged to the tract (pins 4 and 7); one inside the widened
+    readout is compared, which is right: there the two sides' bases are only comparable as a
+    whole.
+    """
+    edits: list[Edit] = []
+    for record in records:
+        for allele in range(1, 1 + len(record.alt.split(","))):
+            edit = edit_of(record, allele, first, reference)
+            if edit is not None and len(edit.bases) != edit.span:
+                edits.append(edit)
+    low, high = tract
+    # The seed. A deletion seeds where it overlaps or abuts the tract; it has been left-aligned,
+    # so one further away does not alter it. A complex change seeds from up to
+    # `COVERING_CHAIN_GAP` bases away, because it has not been and cannot be left-aligned:
+    # `T -> CAC` on the second base after an `(AC)21` is an `AC` added to the repeat plus a
+    # substitution (`chr1:102,475,817`). An insertion occupies no reference base; inside the
+    # tract it is read already, and outside it does not alter it.
+    for edit in edits:
+        last = edit.pos + edit.span - 1
+        reach = COVERING_CHAIN_GAP if edit.span and edit.bases else 1
+        if edit.span and edit.pos <= tract[1] + reach and last >= tract[0] - reach:
+            low, high = min(low, edit.pos), max(high, last)
+    changed = (low, high) != tract
+    while changed:
+        changed = False
+        for edit in edits:
+            # A deletion or complex change occupies `pos .. pos + span - 1`; an insertion sits
+            # between `pos - 1` and `pos`.
+            left = edit.pos
+            right = edit.pos + edit.span - 1 if edit.span else edit.pos
+            if left <= high + COVERING_CHAIN_GAP and right >= low - COVERING_CHAIN_GAP:
+                if left < low or right > high:
+                    low, high = min(low, left), max(high, right)
+                    changed = True
+    window_last = first + len(reference) - 1
+    return max(low, first), min(high, window_last)
+
+
 def compare_genotypes(
     query: list[VcfRecord],
     truth: list[VcfRecord],
@@ -1163,6 +1286,7 @@ def compare_genotypes(
     truth_column: int,
     tract_bases: dict[tuple[str, int, int], tuple[int, str]],
     truth_errors: TruthErrors | None = None,
+    readout_mode: str = READOUT_TRACT,
 ) -> tuple[dict[str, GenotypeCell], list[tuple[str, int, int, str, str, bool | None]]]:
     """How often the caller says the tract holds what the truth says it holds.
 
@@ -1264,16 +1388,22 @@ def compare_genotypes(
             return (
                 haplotype_pairs(
                     truth_records, truth_genotypes, first, reference,
-                    truth_phased, readout,
+                    truth_phased, readout, covering,
                 ),
                 haplotype_pairs(
-                    query_records, query_genotypes, first, reference, False, readout
+                    query_records, query_genotypes, first, reference, False, readout,
+                    covering,
                 ),
             )
 
         # BED is half-open and zero-based, so the tract's own bases are
         # `start + 1` to `end` one-based inclusive.
         tract = (start + 1, end)
+        covering = readout_mode == READOUT_COVERING
+        if covering:
+            tract = covering_readout(
+                tract, list(truth_records) + list(query_records), first, reference
+            )
         expected, called = pairs_over(tract)
         if expected is None or called is None:
             cell.tracts_both_call += 1
@@ -1283,13 +1413,13 @@ def compare_genotypes(
             record_verdict(
                 *cell.score_haplotypes(
                     called, expected,
-                    offered_sequences(query_records, first, reference, tract),
+                    offered_sequences(query_records, first, reference, tract, covering),
                 )
             )
 
         neighbourhood = (
-            max(window[0], tract[0] - GENOTYPE_REACH),
-            min(window[1], tract[1] + GENOTYPE_REACH),
+            max(window[0], start + 1 - GENOTYPE_REACH),
+            min(window[1], end + GENOTYPE_REACH),
         )
         wide_expected, wide_called = pairs_over(neighbourhood)
         if wide_expected is None or wide_called is None:
@@ -1373,7 +1503,8 @@ def _pin_record(pos: int, ref: str, alt: str, genotype: str) -> VcfRecord:
 
 
 def _pin_compare(
-    tract_bases: str, period: int, truth: list, query: list
+    tract_bases: str, period: int, truth: list, query: list,
+    readout_mode: str = READOUT_TRACT,
 ) -> tuple[GenotypeCell, list]:
     """One hand-built tract through the whole genotype comparison."""
     reference = _pin_reference(tract_bases)
@@ -1387,6 +1518,7 @@ def _pin_compare(
         0,
         0,
         {("chr1", *PIN_TRACT): (PIN_FIRST, reference)},
+        readout_mode=readout_mode,
     )
     return cells[period_class_of(period)], verdicts
 
@@ -1571,6 +1703,71 @@ def self_test() -> int:
     check("a listed span matching no tract is reported", flagged.unmatched(),
           [("chr1", 500, 510)])
 
+    # 9. **A call written over the tract plus flank, carrying a flank SNP.** The
+    #    `chr1:15,977,333` shape: the truth writes a SNP two bases before the
+    #    tract and a one-base insertion at its start; the caller writes one
+    #    record over flank, tract and flank with both. Over the tract alone the
+    #    trimmed change starts on the flank and its added base is read there,
+    #    so the tract alone calls the identical DNA wrong; the covering readout
+    #    reads the whole change and calls it right. Pin 6 is the same shape.
+    flank_call = dict(
+        truth=[(98, "G", "A", "1|1"), (100, "C", "CT", "0|1")],
+        query=[(96, "TAGCCTTTTTTTTTTGACGAC",
+                "TAACCTTTTTTTTTTGACGAC,TAACCTTTTTTTTTTTGACGAC", "1/2")],
+    )
+    cell, _ = _pin_compare("TTTTTTTTTT", 1, **flank_call)
+    check("a flank-spanning call over the tract alone reads wrong", cell.genotype_right, 0)
+    cell, _ = _pin_compare("TTTTTTTTTT", 1, readout_mode=READOUT_COVERING, **flank_call)
+    check("and over the covering readout reads right", cell.genotype_right, 1)
+    #    An equal-length change from inside the tract onto its flank
+    #    (`chr4:110,087,804`): the truth writes two SNPs, the caller one record.
+    mnp_call = dict(
+        truth=[(108, "T", "G", "1|1"), (112, "A", "C", "1|1")],
+        query=[(108, "TTTGA", "GTTGC", "1/1")],
+    )
+    cell, _ = _pin_compare("TTTTTTTTTT", 1, **mnp_call)
+    check("an equal-length change across the edge over the tract alone reads wrong",
+          cell.genotype_right, 0)
+    cell, _ = _pin_compare("TTTTTTTTTT", 1, readout_mode=READOUT_COVERING, **mnp_call)
+    check("and over the covering readout reads right", cell.genotype_right, 1)
+    cell, _ = _pin_compare(
+        "TTTTTTTTTT", 1, readout_mode=READOUT_COVERING,
+        truth=[(99, "C", "A", "1|1"), (100, "C", "CTTT", "1|1")],
+        query=[(99, "CC", "ACTTT", "1|1")],
+    )
+    check("pin 6 over the covering readout reads right", cell.genotype_right, 1)
+    #    The mirror image, on the right flank (`chr1:112,979,826`): the truth
+    #    inserts a T in the repeat and changes the flank's first base G to T
+    #    on the same copy; the caller writes one record with both.
+    right_call = dict(
+        truth=[(100, "C", "CT", "0|1"), (111, "G", "T", "0|1")],
+        query=[(96, "TAGCCTTTTTTTTTTGACGAC", "TAGCCTTTTTTTTTTTTACGAC", "0/1")],
+    )
+    cell, _ = _pin_compare("TTTTTTTTTT", 1, **right_call)
+    check("a right-flank call over the tract alone reads wrong", cell.genotype_right, 0)
+    cell, _ = _pin_compare("TTTTTTTTTT", 1, readout_mode=READOUT_COVERING, **right_call)
+    check("and over the covering readout reads right", cell.genotype_right, 1)
+    check("a flank SNP alone still widens nothing",
+          covering_readout((101, 110), [_pin_record(100, "C", "T", "0|1")],
+                           PIN_FIRST, _pin_reference("TTTTTTTTTT")), (101, 110))
+    cell, _ = _pin_compare(
+        "AAAAAAAAAA", 1, readout_mode=READOUT_COVERING,
+        truth=[(100, "C", "CAAA", "1|1")],
+        query=[(100, "C", "CAAA", "1/1"), (111, "G", "T", "0/1")],
+    )
+    check("pin 4 over the covering readout stays right", cell.genotype_right, 1)
+    #    A call written over the flank whose alleles differ only inside the
+    #    tract trims to a change inside it, widens nothing, and is scored on
+    #    the tract as before — a truth flank SNP it does not carry is not
+    #    charged to the tract, as with a record written over the tract alone.
+    cell, _ = _pin_compare(
+        "TTTTTTTTTT", 1, readout_mode=READOUT_COVERING,
+        truth=[(98, "G", "A", "1|1"), (100, "C", "CT", "1|1")],
+        query=[(96, "TAGCCTTTTTTTTTTGACGAC", "TAGCCTTTTTTTTTTTGACGAC", "1/1")],
+    )
+    check("a flank-spanning call changing only the tract is scored on the tract",
+          cell.genotype_right, 1)
+
     for one in failures:
         print(f"FAIL {one}", file=sys.stderr)
     print(
@@ -1647,6 +1844,16 @@ def main() -> int:
         help="TSV of spans (contig, first, last; 1-based inclusive) where the truth "
         "is known to be wrong; tracts overlapping one are scored in their own "
         f"class, '{FLAGGED_CLASS}'",
+    )
+    parser.add_argument(
+        "--tract-readout",
+        choices=READOUT_MODES,
+        default=READOUT_COVERING,
+        help="what DNA the genotype comparison reads: 'covering' (the default since "
+        "2026-12-02), the tract widened to take in every change that alters it but starts or "
+        "ends on its flank (see covering_readout); or 'tract', the tract's own bases only, "
+        "which scores a call writing a flank change with a length change as wrong even when "
+        "it is the truth's, kept to reproduce figures made before",
     )
     parser.add_argument(
         "--keep-work",
@@ -1726,6 +1933,7 @@ def main() -> int:
                     truth_samples.index(in_truth),
                     tract_reference_bases(args.reference, ground, work),
                     truth_errors,
+                    args.tract_readout,
                 )
                 for contig, first, last in truth_errors.unmatched() if truth_errors else []:
                     print(f"  truth-error span {contig}:{first}-{last} matched no "

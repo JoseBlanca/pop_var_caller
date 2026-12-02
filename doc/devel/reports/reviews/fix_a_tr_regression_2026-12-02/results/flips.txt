@@ -1,0 +1,64 @@
+== 5x
+homopolymer tract R->W 140 W->R 221
+homopolymer cover R->W 95 W->R 235
+period2plus tract R->W 90 W->R 174
+period2plus cover R->W 52 W->R 185
+   2 ('homopolymer', 'R->W tract, covering:', (False, False))
+   92 ('homopolymer', 'R->W tract, covering:', (True, False))
+   46 ('homopolymer', 'R->W tract, covering:', (True, True))
+   3 ('homopolymer', 'W->R tract, covering:', (False, False))
+   218 ('homopolymer', 'W->R tract, covering:', (False, True))
+   2 ('period2plus', 'R->W tract, covering:', (False, False))
+   51 ('period2plus', 'R->W tract, covering:', (True, False))
+   37 ('period2plus', 'R->W tract, covering:', (True, True))
+   6 ('period2plus', 'W->R tract, covering:', (False, False))
+   168 ('period2plus', 'W->R tract, covering:', (False, True))
+== 10x
+homopolymer tract R->W 204 W->R 210
+homopolymer cover R->W 143 W->R 230
+period2plus tract R->W 142 W->R 146
+period2plus cover R->W 67 W->R 158
+   1 ('homopolymer', 'R->W tract, covering:', (False, False))
+   1 ('homopolymer', 'R->W tract, covering:', (False, True))
+   132 ('homopolymer', 'R->W tract, covering:', (True, False))
+   70 ('homopolymer', 'R->W tract, covering:', (True, True))
+   3 ('homopolymer', 'W->R tract, covering:', (False, False))
+   207 ('homopolymer', 'W->R tract, covering:', (False, True))
+   3 ('period2plus', 'R->W tract, covering:', (False, False))
+   66 ('period2plus', 'R->W tract, covering:', (True, False))
+   73 ('period2plus', 'R->W tract, covering:', (True, True))
+   10 ('period2plus', 'W->R tract, covering:', (False, False))
+   135 ('period2plus', 'W->R tract, covering:', (False, True))
+   1 ('period2plus', 'W->R tract, covering:', (True, True))
+== 30x
+homopolymer tract R->W 179 W->R 118
+homopolymer cover R->W 80 W->R 132
+period2plus tract R->W 127 W->R 100
+period2plus cover R->W 37 W->R 114
+   2 ('homopolymer', 'R->W tract, covering:', (False, False))
+   2 ('homopolymer', 'R->W tract, covering:', (False, True))
+   72 ('homopolymer', 'R->W tract, covering:', (True, False))
+   103 ('homopolymer', 'R->W tract, covering:', (True, True))
+   7 ('homopolymer', 'W->R tract, covering:', (False, False))
+   111 ('homopolymer', 'W->R tract, covering:', (False, True))
+   4 ('period2plus', 'R->W tract, covering:', (False, False))
+   34 ('period2plus', 'R->W tract, covering:', (True, False))
+   89 ('period2plus', 'R->W tract, covering:', (True, True))
+   12 ('period2plus', 'W->R tract, covering:', (False, False))
+   88 ('period2plus', 'W->R tract, covering:', (False, True))
+== 50x
+homopolymer tract R->W 162 W->R 101
+homopolymer cover R->W 59 W->R 114
+period2plus tract R->W 115 W->R 91
+period2plus cover R->W 24 W->R 107
+   2 ('homopolymer', 'R->W tract, covering:', (False, True))
+   53 ('homopolymer', 'R->W tract, covering:', (True, False))
+   107 ('homopolymer', 'R->W tract, covering:', (True, True))
+   6 ('homopolymer', 'W->R tract, covering:', (False, False))
+   95 ('homopolymer', 'W->R tract, covering:', (False, True))
+   2 ('period2plus', 'R->W tract, covering:', (False, False))
+   1 ('period2plus', 'R->W tract, covering:', (False, True))
+   21 ('period2plus', 'R->W tract, covering:', (True, False))
+   91 ('period2plus', 'R->W tract, covering:', (True, True))
+   9 ('period2plus', 'W->R tract, covering:', (False, False))
+   82 ('period2plus', 'W->R tract, covering:', (False, True))

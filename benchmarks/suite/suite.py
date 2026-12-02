@@ -28,6 +28,11 @@ def parse_args():
     p.add_argument("--slice", action="store_true", help="the small test configuration")
     p.add_argument("--rerun-competitors", action="store_true")
     p.add_argument("--rescore", action="store_true", help="redo every scoring step")
+    p.add_argument("--score-only", action="store_true",
+                   help="score the stored calls and run no caller: every pvc and competitor step "
+                        "is passed over, done or not, and a scoring step whose calls are not on "
+                        "disk is skipped; pvc is not built. With --pvc-commit, rescores an earlier "
+                        "commit's stored calls")
     p.add_argument("--redo-step", action="append", help="redo this step (its name), any kind")
     p.add_argument("--external-config", help="configuration file of an external benchmark")
     p.add_argument("--tomato-crams", help="directory of tomato CRAMs (a machine profile sets it)")
@@ -99,6 +104,19 @@ def _steps(ctx, name):
         raise SuiteError(f"{name}: {err}")
 
 
+def _scorable(runner, step):
+    """With --score-only: whether to run `step`. Never a caller (pvc or competitor); a scoring step
+    only when the calls it scores are on disk, so a call set never made is passed over, not failed."""
+    if step.kind in ("pvc", "competitor"):
+        return False
+    if step.kind == "score":
+        calls = runner.fingerprint(step).get("calls")
+        if isinstance(calls, dict) and calls.get("missing"):
+            runner.ctx.log(f"no calls on disk, not scored: {step.name}")
+            return False
+    return True
+
+
 def status(ctx, names):
     runner = Runner(ctx)
     for name in names:
@@ -132,7 +150,7 @@ def main():
         except SuiteError as err:
             sys.exit(f"error: {err}")
     elif not args.summary_only:
-        if not args.no_build:
+        if not (args.no_build or args.score_only):
             build_pvc(ctx)
         runner = Runner(ctx)
         failures = []
@@ -151,6 +169,8 @@ def main():
                     continue
                 for step in steps:
                     if not ctx.selected(step):
+                        continue
+                    if ctx.score_only and not _scorable(runner, step):
                         continue
                     try:
                         runner.run(step)

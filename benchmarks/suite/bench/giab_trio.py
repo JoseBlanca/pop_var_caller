@@ -18,9 +18,10 @@ DESCRIPTION = """
 Human (GRCh38). GIAB HG002 (child), HG003 (father) and HG004 (mother) called together over 100
 random regions where all three are GIAB-confident (452 kb). 5×, 10× and 30× are downsampled by the
 suite from the full reads (seed 42); "300x" is the full reads. Each member is scored by RTG vcfeval
-against its own GIAB v4.2.1 truth. The Mendelian rows count sites where all three have a called
-genotype and at least one is not reference, and how many of those the child's genotype cannot
-inherit; the "GIAB truth" rows are the same count on the three truth sets merged, the floor.
+against its own GIAB v4.2.1 truth, inside the regions; the truth is kept 100 bases beyond them so
+that a call crossing a region's edge can be matched. The Mendelian rows count sites where all three
+have a called genotype and at least one is not reference, and how many of those the child's
+genotype cannot inherit; the "GIAB truth" rows are the same count on the three truth sets merged, the floor.
 pvc runs with --call-satellites (off by default), so repeats too long for its repeat model are
 called with the SNP/indel model instead of left uncalled.
 """
@@ -34,8 +35,6 @@ ARMS = ["pvc_defaults", "pvc_fitted", "gatk", "freebayes", "deepvariant"]
 def steps(ctx):
     trio = ctx.data("benchmarks", "giab", "mendelian")
     full = {s: os.path.join(trio, "bam", f"{s}.trio_common_random_100.sorted.bam") for s in SAMPLES}
-    truth = {s: os.path.join(trio, "vcf", f"{s}_GRCh38_1_22_v4.2.1_benchmark.trio_common_random_100.vcf.gz")
-             for s in SAMPLES}
     src_bed = os.path.join(trio, "bed", "trio_common_evaluable.random_100.seed42.bed")
     if not os.path.exists(src_bed):
         src_bed = giab_sources.data_file("giab_trio/trio_common_evaluable.random_100.seed42.bed")
@@ -45,17 +44,18 @@ def steps(ctx):
     more, catalog, scoring = arms.reference_steps(ctx, "GRCh38", reference)
     out.extend(more)
 
-    # The data checkout's alignments and truth where it has them, else fetched from GIAB over the
-    # trio's regions (lib/giab_sources.py).
+    # The data checkout's alignments where it has them, else fetched from GIAB over the trio's
+    # regions (lib/giab_sources.py). The truth is GIAB's whole file cut by the suite with its
+    # margin, never the data checkout's copy cut exactly to the regions (giab_sources.TRUTH_MARGIN).
+    truth = {}
     for s in SAMPLES:
         if not os.path.exists(full[s]):
             step, full[s] = giab_sources.fetched(ctx, "giab_trio", s, src_bed, reference)
             out.append(step)
-        if not os.path.exists(truth[s]):
-            more, whole, _ = giab_sources.whole_truth(ctx, s)
-            out.extend(more)
-            step, truth[s] = giab_sources.cut_truth(ctx, f"giab_trio_{s}", whole, src_bed)
-            out.append(step)
+        more, whole, _ = giab_sources.whole_truth(ctx, s)
+        out.extend(more)
+        step, truth[s] = giab_sources.cut_truth(ctx, f"giab_trio_{s}", whole, src_bed)
+        out.append(step)
 
     step, regions = inputs.regions_step(ctx, "giab_trio", src_bed, 5)
     out.append(step)

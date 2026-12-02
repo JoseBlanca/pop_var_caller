@@ -20,6 +20,7 @@ class Context:
         self.machine = args.machine
         self.rerun_competitors = args.rerun_competitors
         self.rescore = args.rescore
+        self.score_only = getattr(args, "score_only", False)
         self.redo_steps = set(args.redo_step or [])
         self.only = _split(args.only)
         self.depths = _split(args.depth)

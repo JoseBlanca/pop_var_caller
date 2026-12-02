@@ -1,0 +1,25 @@
+0
+suite_truth  pvc_d589b239_5x	truth=12180	false_calls=1720	missed=7614
+padded_truth pvc_d589b239_5x	truth=12180	false_calls=1697	missed=7610
+suite_truth  pvc_9486bc6f_5x	truth=12180	false_calls=2174	missed=7357
+padded_truth pvc_9486bc6f_5x	truth=12180	false_calls=1987	missed=7343
+suite_truth  pvc_d589b239_10x	truth=12174	false_calls=1864	missed=4640
+padded_truth pvc_d589b239_10x	truth=12174	false_calls=1821	missed=4632
+suite_truth  pvc_9486bc6f_10x	truth=12175	false_calls=2318	missed=4506
+padded_truth pvc_9486bc6f_10x	truth=12175	false_calls=1989	missed=4479
+suite_truth  pvc_d589b239_30x	truth=12164	false_calls=1556	missed=2336
+padded_truth pvc_d589b239_30x	truth=12164	false_calls=1492	missed=2321
+suite_truth  pvc_9486bc6f_30x	truth=12165	false_calls=1953	missed=2237
+padded_truth pvc_9486bc6f_30x	truth=12165	false_calls=1522	missed=2193
+suite_truth  pvc_d589b239_50x	truth=12163	false_calls=1468	missed=2069
+padded_truth pvc_d589b239_50x	truth=12163	false_calls=1399	missed=2052
+suite_truth  pvc_9486bc6f_50x	truth=12165	false_calls=1851	missed=1940
+padded_truth pvc_9486bc6f_50x	truth=12165	false_calls=1393	missed=1889
+suite_truth  gatk_30x	truth=12135	false_calls=998	missed=2670
+padded_truth gatk_30x	truth=12135	false_calls=992	missed=2667
+suite_truth  deepvariant_30x	truth=12158	false_calls=1029	missed=2159
+padded_truth deepvariant_30x	truth=12158	false_calls=1026	missed=2157
+suite_truth  freebayes_30x	truth=12169	false_calls=1801	missed=3646
+padded_truth freebayes_30x	truth=12169	false_calls=1785	missed=3635
+suite_truth  hipstr_30x	truth=12177	false_calls=1001	missed=6306
+padded_truth hipstr_30x	truth=12177	false_calls=757	missed=6288

@@ -1,0 +1,320 @@
+contig	pos	minimal_indel_pos	in_region	region	run_in_region	whole_truth_near	pvc_changes	gatk	deepvariant	freebayes	hipstr	old_pvc_near
+chr1	8147211	8147217	no	None	end	8147216 CAA>C 0/1	[-2]	none	none	none	none	0
+chr1	12614697	12614703	no	None	end	12614702 CT>C 1/0	[-1]	none	none	none	same	0
+chr1	15608942	15608948	yes	(15608926, 15609318)	all	-	[1]	none	none	none	same	0
+chr1	18626597	18626603	no	None	end	18626602 CA>C 1/1	[-1]	none	none	none	none	0
+chr1	18681159	18681165	no	None	end	18681164 TA>T 1/0;18681164 TAAA>T 0/1	[-3, -1]	none	none	none	none	0
+chr1	20849041	20849047	no	None	end	20849046 C>CA 0/1	[1]	none	none	none	none	0
+chr1	27293430	27293436	no	None	end	27293435 T>TA 1/1	[1, 1]	none	none	none	same	0
+chr1	31608392	31608398	no	None	end	31608397 C>CAAAAAA 0/1	[6]	none	none	none	none	0
+chr1	39066273	39066278	no	None	end	39066277 A>AG 1/0	[1]	none	none	none	same	0
+chr1	52178273	52178279	no	None	end	-	[-1]	none	none	none	none	0
+chr1	59250456	59250462	no	None	end	59250461 CT>C 1/0	[-1]	none	none	none	same	0
+chr1	64305585	64305591	no	None	end	64305590 TA>T 1/1	[-1, -1]	none	none	none	same	0
+chr1	70116541	70116547	no	None	end	70116546 CA>C 1/0	[-1]	none	none	none	none	0
+chr1	73796017	73796023	no	None	end	73796022 CA>C 1/1	[-1, -1]	none	none	none	same	0
+chr1	78731002	78731008	no	None	end	78731007 GTTT>G 0/1	[-3]	none	none	none	same	0
+chr1	85679558	85679564	no	None	end	85679563 G>GT 0/1;85679563 G>GTT 1/0	[1, 2]	none	none	none	other[2, 2]	0
+chr1	105818152	105818158	no	None	end	105818157 CA>C 1/1	[-1, -1]	none	none	none	none	0
+chr1	109870505	109870511	no	None	end	109870510 C>CTT 0/1;109870510 C>CTTTT 1/0	[2, 4]	none	none	none	none	0
+chr1	155170335	155170341	no	None	end	155170340 CA>C 1/0	[-1]	none	none	none	same	0
+chr1	158042904	158042910	no	None	end	158042909 T>TA 1/1	[1, 1]	none	none	none	same	0
+chr1	171304764	171304776	no	None	end	171304775 A>AAAG 0/1	[3]	none	none	none	none	0
+chr1	178625626	178625630	no	None	end	178625630 C>CAAAAAAAAAAAAAAAAAAAAA 1/1	[20, 20]	none	none	none	none	0
+chr1	179495891	179495897	no	None	end	179495896 C>CT 1/0	[1]	none	none	none	same	0
+chr1	180840224	180840230	no	None	end	180840229 CA>C 1/1	[-1, -1]	none	none	none	same	0
+chr1	183007896	183007902	no	None	end	183007901 A>AT 0/1	[1]	none	none	none	same	0
+chr1	183338144	183338150	no	None	end	183338149 T>TAAAAAA 0/1	[6]	none	none	none	none	0
+chr1	183579733	183579739	no	None	end	183579738 C>CA 0/1	[1]	none	none	none	none	0
+chr1	195028153	195028159	no	None	end	195028158 A>ATTT 1/1	[3, 3]	none	none	none	same	0
+chr1	200526131	200526137	no	None	end	200526136 AT>A 0/1;200526136 ATT>A 1/0	[-2, -1]	none	none	none	other[-2, -2]	0
+chr1	204036829	204036835	no	None	end	204036834 C>CA 1/1	[1, 1]	none	none	none	same	0
+chr1	227148767	227148773	no	None	end	227148772 CAAAAA>C 0/1;227148772 CAAAAAA>C 1/0	[-6, -5]	none	none	none	same	0
+chr1	236334585	236334591	no	None	end	236334590 CA>C 1/1	[-1, -1]	none	none	none	same	0
+chr1	240884072	240884078	no	None	end	240884077 CAAA>C 1/1	[-3, -3]	none	none	none	same	0
+chr2	13000186	13000192	no	None	end	13000191 C>CA 1/0;13000191 C>CAA 0/1	[1, 2]	none	none	none	same	0
+chr2	20257038	20257044	no	None	end	20257043 C>CA 1/1	[1]	none	none	none	none	0
+chr2	22411244	22411250	no	None	end	22411249 CTT>C 1/0	[-2]	none	none	none	same	0
+chr2	23361386	23361392	no	None	end	23361391 A>AATG 1/0	[3]	none	none	none	same	0
+chr2	32978650	32978667	yes	(32978666, 32978707)	end	32978666 A>AT 1/0	[1]	none	none	none	same	0
+chr2	57317114	57317120	no	None	end	57317119 C>CAA 0/1	[1]	none	none	none	none	0
+chr2	62272844	62272850	no	None	end	62272849 T>TA 1/0	[1]	none	none	none	same	0
+chr2	62683653	62683659	no	None	end	62683658 CA>C 0/1	[-1]	none	none	none	same	0
+chr2	76231084	76231090	no	None	end	76231089 C>CTA 0/1	[2]	none	none	none	same	0
+chr2	108622968	108622974	no	None	end	108622973 AT>A 1/1	[-1, -1]	none	none	none	same	0
+chr2	125969512	125969518	no	None	end	125969517 G>GT 1/0	[1]	none	none	none	none	0
+chr2	129834606	129834612	no	None	end	129834611 C>CA 1/0	[1]	none	none	none	none	0
+chr2	150482723	150482729	yes	(150482716, 150482771)	all	-	[13]	none	none	none	none	0
+chr2	170946763	170946769	no	None	end	170946768 C>CA 0/1	[1]	none	none	none	none	0
+chr2	195677744	195677750	no	None	end	195677749 AT>A 0/1	[-1]	none	none	none	same	0
+chr2	200930501	200930507	no	None	end	200930506 CTT>C 1/0	[-2]	none	none	none	same	0
+chr2	228098754	228098760	no	None	end	228098759 TA>T 1/1	[-1, -1]	none	none	none	same	0
+chr2	228850832	228850838	no	None	end	228850837 CA>C 0/1;228850837 CAA>C 1/0	[-2, -1]	none	none	none	same	0
+chr2	232128446	232128452	no	None	end	232128451 A>AT 1/1	[1]	none	none	none	none	0
+chr2	232716369	232716375	no	None	end	232716374 GTT>G 0/1;232716374 GTTTT>G 1/0	[-4, -2]	none	none	none	same	0
+chr3	753830	753836	no	None	end	753835 CTT>C 1/0;753835 CTTT>C 0/1	[-3, -2]	none	none	none	none	0
+chr3	1921794	1921800	no	None	end	1921799 G>GTT 1/1	[2, 2]	none	none	none	same	0
+chr3	15900554	15900560	no	None	end	15900559 C>CA 0/1	[1]	none	none	none	none	0
+chr3	22153459	22153465	no	None	end	22153464 C>CTTT 1/0;22153464 CT>C 0/1	[-1, 3]	none	none	none	other[-1]	0
+chr3	23223009	23223041	yes	(23223000, 23223395)	all	-	[-1]	none	none	none	none	0
+chr3	24118968	24118974	no	None	end	24118973 GT>G 1/0	[-1]	none	none	none	none	0
+chr3	30086620	30086624	no	None	end	30086623 A>AT 1/1	[1, 1]	none	none	none	same	0
+chr3	31838503	31838509	no	None	end	31838508 CAA>C 0/1	[-3]	none	none	none	same	0
+chr3	37624184	37624201	no	None	end	37624200 C>CTTTTTT 1/0	[6]	none	none	none	none	0
+chr3	48391101	48391107	no	None	end	48391106 CAAAAAAAAAAA>C 1/1	[-11, -11]	none	none	none	other[-12, -11]	0
+chr3	52628359	52628365	no	None	end	52628364 CA>C 1/0	[-1]	none	none	none	same	0
+chr3	57682276	57682282	no	None	end	57682281 CAA>C 1/1	[-2, -2]	none	none	none	same	0
+chr3	94833440	94833446	no	None	end	94833445 G>GAAAA 0/1	[4]	none	none	none	same	0
+chr3	105053442	105053448	no	None	end	105053447 T>TAAA 0/1	[3]	none	none	none	same	0
+chr3	113172191	113172197	no	None	end	113172196 G>GT 1/1	[1, 1]	none	none	none	same	0
+chr3	114267611	114267617	no	None	end	114267616 CT>C 1/0;114267616 CTTTTTT>C 0/1	[-6, -1]	none	none	none	same	0
+chr3	121584179	121584205	yes	(121584204, 121584305)	end	121584204 G>GAGGA 0/1;121584204 G>GAGGAAGCAAGGA 1/0	[4, 12]	none	none	none	none	0
+chr3	128647688	128647694	no	None	end	128647693 G>GA 1/0	[1]	none	none	none	same	0
+chr3	167057967	167057973	no	None	end	167057972 GA>G 1/1	[-1, -1]	none	none	none	same	0
+chr3	168275640	168275646	no	None	end	168275645 G>GT 1/1	[1, 1]	none	none	none	same	0
+chr3	170428135	170428141	no	None	end	170428140 C>CAA 1/0	[2]	none	none	none	same	0
+chr3	170836912	170836918	no	None	end	170836917 CTT>C 1/0;170836917 CTTTTTTTTTTTTT>C 0/1	[-13, -2]	none	none	none	same	0
+chr3	183647119	183647125	no	None	end	183647124 TA>T 0/1	[-1]	none	none	none	same	0
+chr3	191232326	191232332	no	None	end	191232331 T>TAA 0/1	[1]	none	none	none	same	0
+chr4	2205869	2205875	no	None	end	2205874 CA>C 0/1	[-1]	none	none	none	same	0
+chr4	5556174	5556180	no	None	end	5556179 CAAAAAA>C 1/1	[-6, -6]	none	none	none	other[-6]	0
+chr4	12687379	12687385	no	None	end	12687384 C>CA 0/1	[1]	none	none	none	same	0
+chr4	17141094	17141100	no	None	end	17141092 C>T 1/1;17141099 CA>C 1/0;17141099 CAA>C 0/1	[-2, -1]	none	none	none	same	0
+chr4	26121868	26121874	no	None	end	26121873 CT>C 1/0;26121873 CTTT>C 0/1	[-3, -1]	none	none	none	same	0
+chr4	27032047	27032053	no	None	end	27032052 C>CT 1/1	[1, 1]	none	none	none	none	0
+chr4	41004831	41004837	no	None	end	41004836 C>CAA 1/1	[2, 2]	none	none	none	none	0
+chr4	66357149	66357155	no	None	end	66357154 G>GT 0/1;66357154 GT>G 1/0	[-1, 1]	none	none	none	none	0
+chr4	77110037	77110043	no	None	end	77110042 GA>G 0/1	[-1]	none	none	none	same	0
+chr4	78962840	78962846	no	None	end	78962845 T>TA 1/0	[1]	none	none	none	none	0
+chr4	83933538	83933544	no	None	end	83933543 T>TA 0/1	[1]	none	none	none	same	0
+chr4	95391752	95391758	no	None	end	95391757 TA>T 1/0	[-1]	none	none	none	same	0
+chr4	99195054	99195060	no	None	end	99195059 GT>G 1/1	[-1, -1]	none	none	none	same	0
+chr4	104629342	104629348	no	None	end	104629347 CA>C 1/1	[-2, -1]	none	none	none	other[-1, -1]	0
+chr4	105928608	105928614	no	None	end	105928613 C>CA 1/0	[1]	none	none	none	same	0
+chr4	123237667	123237673	no	None	end	123237672 CAA>C 1/1	[-2, -2]	none	none	none	same	0
+chr4	136785849	136785855	yes	(136785829, 136785891)	all	-	[-1]	none	none	none	none	0
+chr4	146155747	146155753	no	None	end	146155752 CA>C 1/0	[-1]	none	none	none	none	0
+chr4	164773024	164773030	no	None	end	164773029 TAAA>T 1/1	[-3, -3]	none	none	none	other[-3]	0
+chr4	165097488	165097494	no	None	end	165097493 C>CAA 1/0	[2]	none	none	none	same	0
+chr4	169653635	169653641	no	None	end	169653640 C>CA 1/0	[1]	none	none	none	none	0
+chr4	174433261	174433267	no	None	end	174433266 CTT>C 1/0	[-2]	none	none	none	none	0
+chr4	178921329	178921335	no	None	end	178921334 CA>C 1/0	[-1]	none	none	none	same	0
+chr4	184036534	184036540	no	None	end	184036539 T>TA 1/1	[2]	none	none	none	same	0
+chr5	10352505	10352511	no	None	end	10352510 C>CAAAA 1/1	[4, 4]	none	none	none	none	0
+chr5	27249777	27249802	no	None	end	27249801 C>CA 1/0	[1]	none	none	none	none	0
+chr5	50502047	50502053	no	None	end	50502052 A>AGTGTGTGT 1/1	[8, 8]	none	none	none	same	0
+chr5	51769964	51769970	no	None	end	51769969 GA>G 0/1	[-1]	none	none	none	same	0
+chr5	53575525	53575557	yes	(53575534, 53575583)	end	53575530 CTT>C 1/1	[-3, -2]	none	none	none	none	0
+chr5	60304646	60304652	no	None	end	60304651 C>CA 1/0	[1]	none	none	none	same	0
+chr5	83284047	83284053	no	None	end	-	[-1]	none	none	none	none	0
+chr5	99871063	99871069	no	None	end	99871068 CTTTT>C 0/1;99871068 CTTTTTTTTTTT>C 1/0	[-11, -4]	none	none	none	same	0
+chr5	106789292	106789298	no	None	end	106789297 CA>C 0/1	[-1]	none	none	none	same	0
+chr5	116466054	116466060	no	None	end	116466059 TAA>T 1/0	[-2]	none	none	none	same	0
+chr5	120637312	120637318	no	None	end	120637317 G>GA 0/1;120637317 G>GAAA 1/0	[1, 3]	none	none	none	none	0
+chr5	130919337	130919343	no	None	end	130919342 C>CAAAAAAAAAA 0/1	[10]	none	none	none	same	0
+chr5	151356334	151356340	no	None	end	151356339 C>CAAAAAAAAAAAAAAAAAAA 0/1;151356339 C>CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 1/0	[18, 18]	none	none	none	none	0
+chr5	155399812	155399812	no	None	all	155399811 AAAG>A 0/1	[-3]	none	none	none	none	0
+chr5	164861800	164861806	no	None	end	164861805 CA>C 1/0;164861805 CAA>C 0/1	[-2, -2]	other[-3]	none	none	other[-2]	0
+chr5	170208896	170208902	no	None	end	170208901 C>CA 1/1	[1, 1]	none	none	none	none	0
+chr5	172379308	172379314	no	None	end	172379313 TA>T 0/1	[-1]	none	none	none	same	0
+chr6	3389263	3389269	no	None	end	3389268 C>CA 0/1	[1]	none	none	none	none	0
+chr6	5732807	5732813	no	None	end	5732812 C>CAA 1/0	[2]	none	none	none	same	0
+chr6	13666595	13666601	no	None	end	13666600 CA>C 1/0;13666600 CAAAAAA>C 0/1	[-6, -6]	none	none	none	other[-6]	0
+chr6	18597803	18597809	yes	(18597784, 18597825)	start	-	[-1]	none	none	none	none	0
+chr6	23738880	23738886	no	None	end	23738885 CAA>C 0/1;23738885 CAAAA>C 1/0	[-3, -2]	none	none	none	none	0
+chr6	53800242	53800248	no	None	end	53800247 CTTT>C 0/1;53800247 CTTTT>C 1/0	[-4, -3]	none	none	none	other[-3, -3]	0
+chr6	56398411	56398416	no	None	end	56398416 CA>C 0/1	[-1]	none	none	none	other[-1, -1]	0
+chr6	63618872	63618878	no	None	end	63618877 CA>C 1/1	[-1, -1]	none	none	none	same	0
+chr6	68497726	68497732	no	None	end	68497731 C>CA 1/1	[1, 1]	none	none	none	none	0
+chr6	70351248	70351254	no	None	end	70351253 C>CA 1/1	[1, 1]	none	none	none	none	0
+chr6	79098669	79098675	no	None	end	79098674 G>GT 0/1	[1]	none	none	none	same	0
+chr6	80446715	80446721	no	None	end	80446720 A>ATT 1/0	[2]	none	none	none	same	0
+chr6	83526168	83526174	no	None	end	83526173 CT>C 1/1	[-1, -1]	none	none	none	same	0
+chr6	115285992	115285998	no	None	end	115285997 C>CAAAAAA 1/1	[6]	none	none	none	none	0
+chr6	123851239	123851245	no	None	end	123851244 A>ATTT 0/1	[3]	none	none	none	none	0
+chr6	146863334	146863340	no	None	end	146863339 AT>A 1/1	[-1, -1]	none	none	none	same	0
+chr6	154330320	154330326	no	None	end	154330325 CT>C 0/1	[-1]	none	none	none	none	0
+chr6	168749933	168749939	no	None	end	168749938 CA>C 1/1	[-1, -1]	none	none	none	same	0
+chr7	1133746	1133752	no	None	end	1133751 C>CAA 1/0	[2]	none	none	none	same	0
+chr7	4850211	4850217	no	None	end	4850216 T>TA 1/1	[1]	none	none	none	same	0
+chr7	5278871	5278877	no	None	end	5278876 GT>G 1/1	[-1, -1]	none	none	none	same	0
+chr7	16636297	16636303	no	None	end	-	[-1]	none	none	none	none	0
+chr7	23604992	23604998	no	None	end	23604997 CA>C 0/1	[-1]	none	none	none	same	0
+chr7	29872793	29872799	no	None	end	29872798 C>CAAA 1/0;29872798 C>CAAAAA 0/1	[5, 5]	none	none	none	none	0
+chr7	31895984	31895992	no	None	end	31895991 T>TTACATACATACA 0/1;31895991 T>TTACATACATACATACA 1/0	[-6, 16]	none	none	none	none	0
+chr7	47264973	47264973	no	None	end	47264972 TTC>T 1/1	[-2]	none	none	none	none	0
+chr7	55984712	55984718	no	None	end	55984717 CAA>C 0/1	[-2]	none	none	none	same	0
+chr7	64575231	64575237	no	None	end	64575236 CT>C 0/1	[-1]	none	none	none	none	0
+chr7	72193182	72193193	no	None	end	72193192 AAAAAG>A 0/1	[-5]	none	none	none	none	0
+chr7	77637852	77637858	no	None	end	77637857 C>CAA 1/0;77637857 C>CAAA 0/1	[2, 3]	none	none	none	same	0
+chr7	85684548	85684554	no	None	end	85684553 CAA>C 1/0	[-2]	none	none	none	same	0
+chr7	107462606	107462612	no	None	end	107462611 T>TAA 1/0	[2]	none	none	none	same	0
+chr7	110766576	110766582	no	None	end	110766581 TA>T 1/0	[-1]	none	none	none	none	0
+chr7	113953650	113953671	no	None	all	113953670 T>TC 1/1	[1, 1]	none	none	none	same	0
+chr7	127626351	127626357	no	None	end	127626356 C>CA 0/1;127626356 C>CAAAAAAAA 1/0	[1, 8]	none	none	none	same	0
+chr7	139347683	139347689	no	None	end	139347688 T>TAA 1/0	[2]	none	none	none	same	0
+chr7	140216934	140216940	no	None	end	140216939 TA>T 0/1	[-1]	none	none	none	same	0
+chr7	155190569	155190575	no	None	end	155190574 A>AC 1/0;155190576 C>CCCCA 0/1	[3]	none	none	none	same	0
+chr7	155602782	155602788	no	None	end	155602787 C>CA 1/0	[1]	none	none	none	same	0
+chr8	11711742	11711748	no	None	end	11711747 CA>C 1/1	[-1, -1]	none	none	none	same	0
+chr8	13627201	13627207	no	None	end	13627206 TAA>T 1/1	[-2, -2]	none	none	none	none	0
+chr8	17790342	17790348	no	None	end	17790347 CA>C 1/1	[-1, -1]	none	none	none	none	0
+chr8	22822349	22822355	no	None	end	22822354 A>AGT 1/1	[2, 2]	none	none	none	same	0
+chr8	36649372	36649378	no	None	end	36649377 CA>C 1/1	[-1, -1]	none	none	none	none	0
+chr8	55217236	55217242	no	None	end	55217241 C>CAAA 1/1	[3, 3]	none	none	none	same	0
+chr8	55230358	55230364	no	None	end	55230363 C>CTTT 1/1	[3, 3]	none	none	none	same	0
+chr8	68093385	68093391	no	None	end	68093390 CAA>C 0/1	[-2]	none	none	none	same	0
+chr8	68801890	68801896	no	None	end	68801895 T>TA 0/1	[1]	none	none	none	same	0
+chr8	91620964	91620970	no	None	end	91620969 C>CA 1/0;91620969 C>CAA 0/1	[1, 2]	none	none	none	none	0
+chr8	120281560	120281566	no	None	end	120281565 T>TAA 0/1	[2]	none	none	none	same	0
+chr8	134892404	134892410	no	None	end	134892409 A>AT 0/1	[1]	none	none	none	same	0
+chr9	7297362	7297368	no	None	end	7297367 C>CAA 1/0;7297367 CAA>C 0/1	[-2, 2]	none	none	none	same	0
+chr9	8388977	8388983	no	None	end	8388982 C>CT 1/0	[1]	none	none	none	same	0
+chr9	25887005	25887011	no	None	end	25887010 C>CA 0/1	[1]	none	none	none	none	0
+chr9	29643422	29643428	no	None	end	29643427 GA>G 1/1	[-1, -1]	none	none	none	same	0
+chr9	71289870	71289876	no	None	end	71289875 C>CAA 1/1	[2, 2]	none	none	none	none	0
+chr9	87997720	87997726	no	None	end	87997725 CA>C 1/0	[-1]	none	none	none	none	0
+chr9	93232959	93232965	no	None	end	93232964 C>CA 1/0;93232964 C>CAA 0/1	[1, 2]	none	none	none	same	0
+chr9	93378296	93378302	no	None	end	93378301 C>CT 0/1;93378301 CT>C 1/0	[-1, 1]	none	none	none	same	0
+chr9	95320761	95320767	no	None	end	95320766 CT>C 1/0	[-1]	none	none	none	same	0
+chr9	106754546	106754552	no	None	end	106754551 C>CA 1/1	[1, 1]	none	none	none	none	0
+chr9	110450462	110450468	no	None	end	110450467 G>GTT 1/0	[2]	none	none	none	same	0
+chr9	132260012	132260018	no	None	end	132260017 A>AT 1/1	[1]	none	none	none	none	0
+chr10	487562	487568	no	None	end	487567 GTT>G 1/1	[-2]	none	none	none	none	0
+chr10	1993472	1993478	no	None	end	1993477 T>TCAAAA 1/0	[5]	none	none	none	same	0
+chr10	7640143	7640149	no	None	end	7640148 C>CAAA 0/1;7640148 CA>C 1/0	[-1, 3]	none	none	none	none	0
+chr10	9601597	9601603	no	None	end	9601602 CAA>C 1/0;9601602 CAAAAAAAAA>C 0/1	[-9, -2]	none	none	none	same	0
+chr10	14739611	14739617	no	None	end	14739616 G>GATGA 0/1	[4]	none	none	none	same	0
+chr10	20851614	20851620	no	None	end	20851619 C>CA 0/1	[1]	none	none	none	same	0
+chr10	31791174	31791180	no	None	end	31791179 C>CTT 1/1	[2, 2]	none	none	none	same	0
+chr10	43352128	43352134	no	None	end	43352133 C>CAA 0/1;43352133 C>CAAA 1/0	[2, 3]	none	none	none	none	0
+chr10	56806253	56806259	no	None	end	56806258 TA>T 0/1	[-1]	none	none	none	same	0
+chr10	62960922	62960928	no	None	end	62960927 CA>C 1/1	[-1, -1]	none	none	none	none	0
+chr10	66977429	66977435	no	None	end	66977434 C>CA 1/0;66977434 CA>C 0/1	[-1, 1]	none	none	none	same	0
+chr10	102702015	102702021	no	None	end	102702020 CAA>C 1/1	[-2, -2]	none	none	none	same	0
+chr10	103202416	103202422	no	None	end	103202421 TA>T 1/0	[-1]	none	none	none	same	0
+chr10	103375114	103375120	no	None	end	103375119 C>CA 0/1	[1]	none	none	none	same	0
+chr10	104001053	104001059	no	None	end	104001058 C>CA 1/1	[1]	none	none	none	none	0
+chr10	105888911	105888917	no	None	end	105888916 G>GA 0/1	[1]	none	none	none	same	0
+chr10	115245494	115245500	no	None	end	115245499 CA>C 1/1	[-1, -1]	none	none	none	same	0
+chr10	115287919	115287925	no	None	end	115287924 GT>G 1/0	[-1]	none	none	none	none	0
+chr10	124970828	124970834	no	None	end	124970833 G>GTT 1/0;124970833 GTT>G 0/1	[-2, 2]	none	none	none	none	0
+chr10	126795262	126795268	no	None	end	126795267 T>TA 0/1	[1]	none	none	none	same	0
+chr10	127128331	127128337	no	None	end	127128336 AT>A 1/1	[-1, -1]	none	none	none	same	0
+chr10	127216304	127216310	no	None	end	127216309 TA>T 1/1	[-1, -1]	none	none	none	same	0
+chr11	1788445	1788451	no	None	end	1788450 CA>C 1/1	[-1, -1]	none	none	none	none	0
+chr11	58175100	58175106	no	None	end	58175105 C>CA 1/0	[1]	none	none	none	same	0
+chr11	72087282	72087288	no	None	end	72087287 CTTTTTTTTT>C 1/1	[-9, -9]	none	none	none	same	0
+chr11	87386059	87386065	no	None	end	87386064 C>CA 0/1;87386064 CAA>C 1/0	[-2, 1]	none	none	none	same	0
+chr11	116348042	116348048	no	None	end	116348047 TAA>T 1/0	[-2]	none	none	none	same	0
+chr11	118048941	118048965	yes	(118048951, 118048989)	end	118048946 C>CAAAAAAAAAAAA 0/1;118048946 C>CAAAAAAAAAAAAAAAA 1/0	[5, 16]	none	none	none	none	0
+chr11	122495531	122495537	no	None	end	122495526 C>G 1/0;122495527 T>A 1/0;122495528 C>G 1/0;122495529 C>A 1/0;122495530 A>C 1/0;122495532 CTCAGAAAAA>C 1/0;122495542 A>C 1/0;122495544 A>T 1/0;122495545 A>C 1/0;122495546 A>T 1/0;122495547 A>C 1/0;122495549 A>G 1/0	[-13]	none	none	none	none	0
+chr11	125973013	125973019	no	None	end	125973018 C>CTTTTTTTTTTTTTTT 1/0;125973018 CT>C 0/1	[-1, -1]	none	none	none	same	0
+chr12	9962248	9962254	no	None	end	9962253 CTT>C 1/0	[-2]	none	none	none	same	0
+chr12	20310521	20310527	no	None	end	20310526 TAA>T 1/0;20310526 TAAA>T 0/1	[-3, -2]	none	none	none	same	0
+chr12	21169740	21169746	no	None	end	21169745 A>AT 1/1	[1, 1]	none	none	none	same	0
+chr12	26952082	26952088	no	None	end	26952087 CT>C 0/1	[-1]	none	none	none	none	0
+chr12	41713002	41713008	no	None	end	41713007 CTTT>C 1/1	[-3, -3]	none	none	none	other[-3]	0
+chr12	53015973	53015979	no	None	end	53015978 CA>C 1/1	[-1, -1]	none	none	none	same	0
+chr12	55890473	55890479	no	None	end	55890478 C>CA 1/1	[1, 24]	none	none	none	none	0
+chr12	61938225	61938231	no	None	end	61938230 T>TA 1/0	[1]	none	none	none	other[-1, 1]	0
+chr12	87461272	87461278	no	None	end	87461277 C>CAAA 1/0	[3]	none	none	none	none	0
+chr12	95819304	95819310	no	None	end	95819309 CTT>C 1/1	[-2, -2]	none	none	none	same	0
+chr12	96228411	96228417	no	None	end	96228416 CA>C 0/1	[-1]	none	none	none	none	0
+chr12	96394793	96394799	no	None	end	96394798 CA>C 1/0	[-1]	none	none	none	same	0
+chr12	105339387	105339393	no	None	end	105339392 A>ATTT 1/0	[3]	none	none	none	same	0
+chr12	106765424	106765430	no	None	end	106765429 CAA>C 0/1	[-2]	none	none	none	none	0
+chr12	120884545	120884551	no	None	end	120884550 TA>T 1/0	[-1]	none	none	none	same	0
+chr13	19854622	19854628	no	None	end	19854627 C>CA 1/1	[1, 1]	none	none	none	same	0
+chr13	20969893	20969893	no	None	end	20969898 C>CAAAAAA 1/1	[-6, -5]	none	none	none	none	0
+chr13	21119037	21119043	no	None	end	21119042 CA>C 1/1	[-1, -1]	none	none	none	same	0
+chr13	32492911	32492917	no	None	end	32492916 G>GT 1/1	[1, 1]	none	none	none	same	0
+chr13	32817695	32817701	no	None	end	32817700 C>CT 1/0;32817700 C>CTT 0/1	[1, 2]	none	none	none	other[2, 2]	0
+chr13	39730768	39730774	no	None	end	39730773 C>CAA 1/0;39730773 CA>C 0/1	[-1, 2]	none	none	none	other[-1, 1]	0
+chr13	59917884	59917890	no	None	end	59917889 C>CAA 1/0;59917889 C>CAAA 0/1	[1, 1]	none	none	none	none	0
+chr13	62911365	62911371	no	None	end	62911370 CA>C 1/0;62911370 CAA>C 0/1	[-2, -1]	none	none	none	same	0
+chr13	113142380	113142386	no	None	end	113142385 CA>C 1/0	[-1]	none	none	none	same	0
+chr14	22169412	22169418	no	None	end	22169417 C>CA 0/1	[1]	none	none	none	same	0
+chr14	26587303	26587309	no	None	end	26587308 T>TAA 1/1	[2, 2]	none	none	none	same	0
+chr14	39041863	39041869	no	None	end	39041868 C>CAA 1/1	[2, 2]	none	none	none	same	0
+chr14	41401355	41401361	no	None	end	41401360 C>CA 1/0;41401360 C>CAA 0/1	[1, 2]	none	none	none	other[1, 1]	0
+chr14	46880798	46880804	no	None	end	46880803 CA>C 1/1	[-1, -1]	none	none	none	same	0
+chr14	57092466	57092472	no	None	end	57092471 C>CA 1/1	[1, 1]	none	none	none	same	0
+chr14	64989267	64989273	no	None	end	64989272 C>CA 1/1	[1]	none	none	none	other[1, 1]	0
+chr14	70824245	70824251	no	None	end	70824250 CA>C 1/0;70824250 CAA>C 0/1	[-2, -1]	none	none	none	other[-2, -2]	0
+chr14	75163547	75163553	no	None	end	75163552 CA>C 0/1	[-1]	none	none	none	same	0
+chr14	84236889	84236895	no	None	end	84236894 A>ATT 0/1;84236894 A>ATTTTT 1/0	[2, 5]	none	none	none	same	0
+chr14	102160942	102160948	no	None	end	102160947 C>CA 1/0	[1]	none	none	none	same	0
+chr15	38338033	38338039	no	None	end	38338038 TA>T 1/0	[-1]	none	none	none	none	0
+chr15	39280904	39280910	no	None	end	39280909 TAAAAAAAAA>T 1/1	[-9, -9]	none	none	none	same	0
+chr15	48805530	48805537	no	None	end	48805536 T>TC 1/0	[1]	none	none	none	same	0
+chr15	59593399	59593405	no	None	end	59593404 G>GT 0/1	[1]	none	none	none	none	0
+chr15	60363024	60363030	no	None	end	60363029 CA>C 0/1;60363029 CAAAAA>C 1/0	[-5, -1]	none	none	none	same	0
+chr15	65984520	65984526	no	None	end	65984525 C>CAAA 1/0;65984525 C>CAAAA 0/1	[4, 4]	none	none	none	none	0
+chr15	72359688	72359694	no	None	end	72359693 C>CA 1/1	[1, 1]	none	none	none	none	0
+chr15	78367970	78367976	no	None	end	78367975 C>CA 1/0	[1]	none	none	none	same	0
+chr15	83075755	83075761	no	None	end	83075760 C>CA 0/1	[1]	none	none	none	same	0
+chr15	83328578	83328584	no	None	end	83328583 T>TCC 1/0	[4, 4]	none	none	none	none	0
+chr15	92036354	92036364	no	None	end	92036363 T>TC 1/1	[1, 1]	none	none	none	same	0
+chr15	98342873	98342878	no	None	end	98342878 CAA>C 1/1	[-3, -2]	none	none	none	none	0
+chr16	7327808	7327814	no	None	end	7327813 CT>C 1/1	[-1, -1]	none	none	none	same	0
+chr16	8652453	8652459	no	None	end	8652458 CA>C 1/0;8652458 CAA>C 0/1	[-2]	none	none	none	none	0
+chr16	10147450	10147456	no	None	end	10147455 C>CA 1/1	[1, 1]	none	none	none	none	0
+chr16	11604639	11604645	no	None	end	11604644 TA>T 1/0;11604644 TAAAA>T 0/1	[-4, -1]	none	none	none	none	0
+chr16	24581095	24581101	no	None	end	24581100 CAAAAAAA>C 1/1	[-7, -7]	none	none	none	same	0
+chr16	24961498	24961519	no	None	end	24961518 A>AT 1/0	[1]	none	none	none	none	0
+chr16	27973434	27973440	no	None	end	27973439 CAAAA>C 0/1	[-4]	none	none	none	none	0
+chr16	49058609	49058615	no	None	end	49058614 A>AT 1/0;49058614 ATT>A 0/1	[-2, 1]	none	none	none	none	0
+chr16	55078088	55078094	no	None	end	55078093 C>CA 0/1	[1]	none	none	none	same	0
+chr16	59490068	59490074	no	None	end	59490073 CT>C 1/0	[-1]	none	none	none	same	0
+chr16	66267581	66267604	yes	(66267597, 66267756)	end	66267595 C>CCACACA 1/1	[-6, 6]	none	none	none	none	0
+chr16	73202902	73202908	no	None	end	73202907 CT>C 0/1	[-1]	none	none	none	none	0
+chr16	74645740	74645746	no	None	end	74645745 CT>C 1/1	[-1, -1]	none	none	none	same	0
+chr16	75333117	75333123	yes	(75332765, 75333332)	all	-	[8]	none	none	none	none	0
+chr16	79960619	79960625	no	None	end	79960624 A>AT 1/0	[1]	none	none	none	same	0
+chr16	82714707	82714713	no	None	end	82714712 TA>T 1/1	[-1, -1]	none	none	none	none	0
+chr17	2211096	2211102	no	None	end	2211101 T>TA 1/0;2211101 T>TAAAA 0/1	[1, 4]	none	none	none	same	0
+chr17	4771175	4771194	no	None	end	4771193 CTATT>C 1/1	[-4, -4]	none	none	none	same	0
+chr17	29737915	29737921	no	None	end	29737920 C>CTTATTTAT 1/0	[8]	none	none	none	same	0
+chr17	30252528	30252534	no	None	end	30252533 C>CA 0/1	[1]	none	none	none	none	0
+chr17	46980661	46980667	no	None	end	46980666 C>CAAAAAA 1/0;46980666 C>CAAAAAAAAAAAAAAAAAAAA 0/1	[6, 6]	none	none	none	none	0
+chr17	58028709	58028715	no	None	end	58028714 C>CA 1/1	[1, 1]	none	none	none	none	0
+chr17	58282284	58282290	no	None	end	58282289 CT>C 1/0	[-1]	none	none	none	none	0
+chr17	67712711	67712717	no	None	end	67712716 CTT>C 1/0	[-2]	none	none	none	none	0
+chr17	78230225	78230231	no	None	end	78230230 G>GA 1/0;78230230 G>GAAAAA 0/1	[1, 5]	none	none	none	none	0
+chr18	704435	704435	no	None	end	704440 G>GAAAAA 1/1	[5, 5]	none	none	none	same	0
+chr18	807326	807332	no	None	end	807331 C>CA 1/0;807331 C>CAA 0/1	[1, 2]	none	none	none	other[1, 1]	0
+chr18	6343992	6343998	no	None	end	6343997 G>GAA 1/0	[2]	none	none	none	same	0
+chr18	12292481	12292487	no	None	end	12292486 CAA>C 1/1	[-2, -2]	none	none	none	same	0
+chr18	13833358	13833364	no	None	end	13833363 C>CGTGTGTGTGTGTGTGTGTGT 1/1	[20, 20]	none	none	none	same	0
+chr18	27860662	27860668	no	None	end	27860667 CT>C 1/0;27860667 CTT>C 0/1	[-2, -1]	none	none	none	same	0
+chr18	30484240	30484246	no	None	end	30484245 C>CAA 0/1	[2]	none	none	none	same	0
+chr18	42485307	42485313	no	None	end	42485312 G>GGT 1/1	[2, 2]	none	none	none	same	0
+chr18	46134413	46134419	no	None	end	46134418 C>CAA 0/1	[2]	none	none	none	same	0
+chr18	57770062	57770068	no	None	end	57770067 ATTT>A 1/1	[-3, -3]	none	none	none	same	0
+chr18	68494626	68494632	no	None	end	68494631 CA>C 1/1	[-1, -1]	none	none	none	same	0
+chr18	75093104	75093110	no	None	end	75093109 G>GTT 1/0;75093109 GTTTTTTTTTTTTTTTTT>G 0/1	[-17, -17]	none	none	none	none	0
+chr19	9326100	9326106	no	None	end	9326105 A>AT 0/1;9326105 AT>A 1/0	[-1, 1]	none	none	none	same	0
+chr19	16184049	16184055	no	None	end	16184054 A>ATTTTTTTT 1/1	[7, 8]	none	none	none	none	0
+chr19	40286220	40286226	no	None	end	40286225 C>CA 1/0	[1]	none	none	none	none	0
+chr19	40505216	40505221	no	None	end	40505221 CA>C 1/0	[-1]	none	none	none	other[-1, -1]	0
+chr19	47064716	47064722	no	None	end	47064721 T>TA 0/1	[1]	none	none	none	none	0
+chr19	58094872	58094878	no	None	end	58094877 CA>C 1/1	[-1, -1]	none	none	none	none	0
+chr20	1040091	1040097	no	None	end	1040096 T>TA 1/0	[1]	none	none	none	same	0
+chr20	2449073	2449079	no	None	end	2449078 C>CAAAAA 1/0;2449078 C>CAAAAAAA 0/1	[5, 7]	none	none	none	same	0
+chr20	6407500	6407506	no	None	end	6407505 CT>C 1/1	[-1, -1]	none	none	none	same	0
+chr20	12090417	12090423	no	None	end	12090422 CA>C 1/0	[-1]	none	none	none	none	0
+chr20	16371584	16371590	no	None	end	16371589 C>CAA 1/0	[2]	none	none	none	same	0
+chr20	24095597	24095603	no	None	end	24095602 G>GT 0/1	[1]	none	none	none	same	0
+chr20	24667518	24667524	no	None	end	24667523 CAA>C 0/1	[-2]	none	none	none	other[-2, -2]	0
+chr20	35707022	35707028	no	None	end	35707027 T>TA 1/1	[1, 1]	none	none	none	same	0
+chr20	38498064	38498070	no	None	end	38498069 C>CA 1/0	[1]	none	none	none	same	0
+chr20	43562412	43562418	yes	(43562254, 43562933)	all	-	[-1]	none	none	none	none	0
+chr20	45927884	45927890	no	None	end	45927889 CA>C 1/1	[-1, -1]	none	none	none	same	0
+chr20	55880031	55880037	no	None	end	55880036 GAAA>G 1/1	[-4, -3]	none	none	none	same	0
+chr21	15109891	15109897	no	None	end	15109896 AT>A 1/0	[-1]	none	none	none	same	0
+chr21	16728442	16728448	no	None	end	16728437 G>C 1/1;16728439 C>T 1/1;16728447 C>CAA 1/0;16728447 C>CAAA 0/1	[2, 2]	none	none	none	none	0
+chr21	34842487	34842493	no	None	end	34842492 C>CA 1/0;34842492 C>CAA 0/1	[1, 2]	none	none	none	none	0
+chr21	38124721	38124727	no	None	end	38124726 CA>C 1/0	[-1]	none	none	none	same	0
+chr22	26623760	26623766	no	None	end	26623765 T>TA 1/0;26623765 TA>T 0/1	[-1, 1]	none	none	none	none	0
+chr22	41170957	41170963	no	None	end	41170962 C>CT 0/1	[1]	none	none	none	none	0

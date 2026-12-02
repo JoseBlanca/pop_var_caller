@@ -59,6 +59,7 @@ def steps(ctx):
     calling = os.path.join(inputs_dir, "truth", "calling.bed")
     confident = os.path.join(inputs_dir, "truth", "confident.bed")
     truth = os.path.join(inputs_dir, "truth", "truth.vcf.gz")
+    truth_bed = os.path.join(inputs_dir, "truth", "truth_cut.bed")
 
     def cut_truth(d):
         with open(GRCH38 + ".fai") as fh:
@@ -78,7 +79,13 @@ def steps(ctx):
                 s, e = max(int(f[1]), ground[f[0]][0]), min(int(f[2]), ground[f[0]][1])
                 if s < e:
                     dst.write(f"{f[0]}\t{s}\t{e}\n")
-        m = run_commands([("truth", f"bcftools view --no-version -R {q(calling)} "
+        # Cut to whole chromosomes, so no evaluation region ends where the truth does except at a
+        # chromosome's end; for the slice, widened by the suite's margin (giab_sources.TRUTH_MARGIN).
+        with open(truth_bed, "w") as fh:
+            for c, (s, e) in ground.items():
+                fh.write(f"{c}\t{max(0, s - giab_sources.TRUTH_MARGIN)}\t"
+                         f"{min(lengths[c], e + giab_sources.TRUTH_MARGIN)}\n")
+        m = run_commands([("truth", f"bcftools view --no-version -R {q(truth_bed)} "
                                     f"{q(whole_truth)} -Oz -o {q(truth)} "
                                     f"&& bcftools index -t {q(truth)}")],
                          os.path.join(d, "logs"))
@@ -87,7 +94,8 @@ def steps(ctx):
     out.append(Step("giab_genome/truth", "input", cut_truth,
                     {"truth": file_identity(whole_truth), "bed": file_identity(whole_bed),
                      "contigs": [SLICE[0]] if ctx.slice else CONTIGS,
-                     "slice": SLICE if ctx.slice else None}))
+                     "slice": SLICE if ctx.slice else None,
+                     **({"truth_margin": giab_sources.TRUTH_MARGIN} if ctx.slice else {})}))
 
     for depth in depths:
         base = dict(benchmark="giab_genome",

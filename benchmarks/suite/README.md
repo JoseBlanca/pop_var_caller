@@ -29,7 +29,14 @@ benchmarks/suite/run_suite.sh --only hg002_tr --depth 30x --caller pvc
 benchmarks/suite/run_suite.sh --status                # steps done, and the next one, per benchmark
 benchmarks/suite/run_suite.sh --summary-only          # rebuild results.tsv and summary.md
 benchmarks/suite/run_suite.sh --slice --only speed    # the small test configuration
+benchmarks/suite/run_suite.sh --score-only --only hg002_tr                       # rescore, run no caller
+benchmarks/suite/run_suite.sh --score-only --pvc-commit d589b239 --only hg002_tr # an earlier commit's calls
 ```
+
+`--score-only` scores the calls already on disk and runs no caller, pvc or competitor, whether
+its step is done or not; a call set that was never made is passed over. With `--pvc-commit` it
+rescores an earlier commit's stored calls, which is how a change to the scoring reaches results
+already made; `--pvc-commit` is refused without it, since this checkout's pvc is not that commit's.
 
 It runs on the host and starts the dev container itself, with 6 cores (the laptop's fast ones;
 `--threads N` to change) and 32 GB (`BENCH_MEM=48g` to change). It refuses a checkout with
@@ -110,6 +117,15 @@ How each is scored:
   genotype must match, or only the alleles — split into SNPs and indels, plus each caller's best F1
   over a sweep of its QUAL threshold. Records count as each caller writes them, except freebayes,
   kept at QUAL ≥ 20 as its documentation advises.
+- **The truth is kept 100 bases beyond the scored regions.** Each benchmark cuts GIAB's whole truth
+  file to its regions widened by `TRUTH_MARGIN` (100) bases a side (`lib/giab_sources.py`), and
+  scores inside the regions themselves (vcfeval's evaluation regions, `-e`; the tract scorer's
+  `--confident-bed`). Cut exactly to the regions, as before 2026-12-02, the truth lost the records
+  a call crossing a region's edge has to be matched against, and such a call was counted false
+  although GIAB carries the same change: 263 of the 319 new false indels of one pvc build on the
+  tandem-repeat benchmark at 30× (`doc/devel/reports/reviews/fix_a_tr_regression_2026-12-02.md`).
+  The data checkout's truth copies cut exactly to the regions are no longer read; on a machine
+  without GIAB's whole tandem-repeat file, it is downloaded once.
 - **The three error types:** every call set vcfeval scores is scored again by pvc_eval
   (github.com/JoseBlanca/pvc_eval, `lib/pvc_eval.py`), which sorts each error into *wrong GT (truth
   ref)*, *wrong GT (truth var)* or *no call (./.)*, per SNP, indel, STR and complex locus. vcfeval
@@ -118,7 +134,11 @@ How each is scored:
   it; its commit is recorded, and its interpreter (free-threaded Python 3.15 with numpy) is in the
   dev image. With no checkout the suite scores with vcfeval alone.
 - **STRs:** `benchmarks/lib/tract_qual_experiment.py` on HG002 and `scripts/ng_str_stutter_score.py`
-  on the simulation, which compare the rebuilt DNA over each repeat. On HG002, tracts where GIAB's
+  on the simulation, which compare the rebuilt DNA over each repeat. On HG002 the scorer reads the
+  tract widened over any change of length that alters it from its flank (`--tract-readout
+  covering`, `TRACT_READOUT` in `bench/hg002_tr.py`): read over the tract's own bases alone, a
+  record that writes a flank change together with a repeat length change lost its added bases, and
+  a call identical to the truth was scored wrong. On HG002, tracts where GIAB's
   truth is known to be wrong are listed, with the evidence and the date, in
   `data/hg002_tr/truth_errors.tsv`; they are scored in a class of their own,
   `flagged_truth_error`, beside the homopolymer and period-2+ rows, not dropped.
@@ -190,6 +210,8 @@ once its figures are no longer wanted.
 - `suite.py` — inside the container: builds pvc and the simulator, runs the steps, writes the
   table and summary.
 - `bench/` — one module per benchmark, each a list of steps.
+- Self-tests: `python3 -m lib.giab_sources --self-test` (from `benchmarks/suite/`), the truth
+  cut's padding; `benchmarks/lib/tract_qual_experiment.py --self-test`, the tract scorer.
 - `lib/` — the step runner (`steps.py`), measurement (`measure.py`), how each caller is run
   (`callers.py`, `arms.py`), inputs (`inputs.py`), scorers (`vcfeval.py`, `mendelian.py`,
   `agreement.py`, `stutter_score_callers.py`, `hipstr_qual.py`), and the table (`results.py`).
