@@ -1,0 +1,332 @@
+pvc: /Users/jose/devel/pop_var_caller-cq-flank-handling/tmp/runs/pvc_arms4 (pvc 0.1.0)
+results: /Users/jose/devel/pop_var_caller-cq-two-alignments-cases/tmp/two_alignments/results/20261202_173954
+[run]   constructed s1_d3 direct
+[run]   constructed s1_d3 psp
+[run]   constructed s1_d100 direct
+[run]   constructed s1_d100 psp
+[run]   constructed s20_d3 direct
+[run]   constructed s20_d3 psp
+[run]   constructed s20_d100 direct
+[run]   constructed s20_d100 psp
+[run]   constructed_bwa s1_d3 direct
+[run]   constructed_bwa s1_d3 psp
+[run]   constructed_bwa s1_d100 direct
+[run]   constructed_bwa s1_d100 psp
+[run]   constructed_bwa s20_d3 direct
+[run]   constructed_bwa s20_d3 psp
+[run]   constructed_bwa s20_d100 direct
+[run]   constructed_bwa s20_d100 psp
+[run]   constructed_stutter s1_d3 direct
+[run]   constructed_stutter s1_d3 psp
+[run]   constructed_stutter s1_d100 direct
+[run]   constructed_stutter s1_d100 psp
+[run]   constructed_stutter s20_d3 direct
+[run]   constructed_stutter s20_d3 psp
+[run]   constructed_stutter s20_d100 direct
+[run]   constructed_stutter s20_d100 psp
+[run]   stutter direct
+[run]   stutter psp
+[run]   hg002 5x direct
+[run]   hg002 30x direct
+[run]   hg002 30x psp
+[run]   hg002 300x direct
+[run]   prev_tr_5x direct
+[run]   prev_tr_30x direct
+[run]   prev_v421_30x direct
+[run]   prev_tr_50x direct
+[run]   prev_v421_50x direct
+[run]   tomato63 direct
+warning: 3 of 63 sample(s) have no coverage model, so the hidden-duplication filter used no coverage evidence from them: sample SRS3394712_SRR7279484 (the coverage fit refused this sample's histogram: mode/median 0.372 outside [0.500, 1.500]: the depth mode landed on a wrong copy-number peak); sample SRS3394549 (the coverage fit refused this sample's histogram: mode/median 0.409 outside [0.500, 1.500]: the depth mode landed on a wrong copy-number peak); sample SRS3394549_SRR7279515 (the coverage fit refused this sample's histogram: mode/median 0.432 outside [0.500, 1.500]: the depth mode landed on a wrong copy-number peak)
+[run]   tomato63 psp
+warning: 3 of 63 sample(s) have no coverage model, so the hidden-duplication filter used no coverage evidence from them: sample SRS3394549 (the coverage fit refused this sample's histogram: mode/median 0.409 outside [0.500, 1.500]: the depth mode landed on a wrong copy-number peak); sample SRS3394549_SRR7279515 (the coverage fit refused this sample's histogram: mode/median 0.432 outside [0.500, 1.500]: the depth mode landed on a wrong copy-number peak); sample SRS3394712_SRR7279484 (the coverage fit refused this sample's histogram: mode/median 0.372 outside [0.500, 1.500]: the depth mode landed on a wrong copy-number peak)
+[run]   issue1 case1_split_AC direct
+[run]   issue1 case1_split_AC psp
+[run]   issue1 case2_homopolymer direct
+[run]   issue1 case2_homopolymer psp
+[run]   issue1 case3_written_twice direct
+[run]   issue1 case3_written_twice psp
+category	mode	cases	right	split	wrong	| samples right	split	wrong	nocall	ambiguous	| invented	missed
+constructed	direct	60	33	0	27	| 579	6	41	4	0	| 6	13
+constructed	psp	60	33	0	27	| 579	6	41	4	0	| 6	13
+constructed_bwa	direct	60	33	0	27	| 579	6	41	4	0	| 6	13
+constructed_bwa	psp	60	33	0	27	| 579	6	41	4	0	| 6	13
+constructed_stutter	direct	60	33	0	27	| 578	6	43	3	0	| 8	12
+constructed_stutter	psp	60	33	0	27	| 578	6	43	3	0	| 8	12
+hg002	direct	84	63	2	19	| 63	2	19	0	0	| 18	23
+hg002	psp	28	25	1	2	| 25	1	2	0	0	| 3	2
+issue1	direct	3	2	1	0	| 4	2	0	0	0	| 0	0
+issue1	psp	3	2	1	0	| 4	2	0	0	0	| 0	0
+prev_str_edge	direct	104	54	4	37	| 54	4	37	0	9	| 29	43
+stutter	direct	15	7	0	8	| 734	0	16	0	0	| 3	1
+stutter	psp	15	7	0	8	| 734	0	16	0	0	| 3	1
+tomato	direct	15	9	0	6	| 389	0	6	0	14	| 3	2
+tomato	psp	15	9	0	6	| 389	0	6	0	14	| 3	2
+
+cases not right (run, mode, case, verdict, samples right/split/wrong/nocall, invented, missed):
+  constructed_bwa_s1_d3	direct	del_plus_unit@bwa_s1_d3	wrong	0/0/1/0	0	1
+  constructed_bwa_s1_d3	direct	del_plus_unit_long_repeat@bwa_s1_d3	wrong	0/0/1/0	0	1
+  constructed_bwa_s1_d3	direct	snp_next_to_indel_generic@bwa_s1_d3	wrong	0/0/1/0	0	1
+  constructed_bwa_s1_d3	direct	two_repeats_15_apart@bwa_s1_d3	wrong	0/0/1/0	0	1
+  constructed_bwa_s1_d3	direct	interrupted_repeat@bwa_s1_d3	wrong	0/0/1/0	0	1
+  constructed_bwa_s1_d3	direct	het_one_base_apart@bwa_s1_d3	wrong	0/0/1/0	1	1
+  constructed_bwa_s1_d3	direct	three_alleles@bwa_s1_d3	wrong	0/0/1/0	1	1
+  constructed_bwa_s1_d3	direct	snp_plus_unit_issue1@bwa_s1_d3	wrong	0/0/1/0	0	1
+  constructed_bwa_s1_d3	direct	homopolymer_plus_insertion_issue1@bwa_s1_d3	wrong	0/0/1/0	0	1
+  constructed_bwa_s1_d3	direct	snp_completes_unit@bwa_s1_d3	wrong	0/0/1/0	0	1
+  constructed_bwa_s1_d3	direct	snp_beside_deletion_chr10@bwa_s1_d3	wrong	0/0/1/0	1	2
+  constructed_bwa_s1_d3	direct	tomato_ch06_shape@bwa_s1_d3	wrong	0/0/1/0	1	1
+  constructed_bwa_s1_d3	psp	del_plus_unit@bwa_s1_d3	wrong	0/0/1/0	0	1
+  constructed_bwa_s1_d3	psp	del_plus_unit_long_repeat@bwa_s1_d3	wrong	0/0/1/0	0	1
+  constructed_bwa_s1_d3	psp	snp_next_to_indel_generic@bwa_s1_d3	wrong	0/0/1/0	0	1
+  constructed_bwa_s1_d3	psp	two_repeats_15_apart@bwa_s1_d3	wrong	0/0/1/0	0	1
+  constructed_bwa_s1_d3	psp	interrupted_repeat@bwa_s1_d3	wrong	0/0/1/0	0	1
+  constructed_bwa_s1_d3	psp	het_one_base_apart@bwa_s1_d3	wrong	0/0/1/0	1	1
+  constructed_bwa_s1_d3	psp	three_alleles@bwa_s1_d3	wrong	0/0/1/0	1	1
+  constructed_bwa_s1_d3	psp	snp_plus_unit_issue1@bwa_s1_d3	wrong	0/0/1/0	0	1
+  constructed_bwa_s1_d3	psp	homopolymer_plus_insertion_issue1@bwa_s1_d3	wrong	0/0/1/0	0	1
+  constructed_bwa_s1_d3	psp	snp_completes_unit@bwa_s1_d3	wrong	0/0/1/0	0	1
+  constructed_bwa_s1_d3	psp	snp_beside_deletion_chr10@bwa_s1_d3	wrong	0/0/1/0	1	2
+  constructed_bwa_s1_d3	psp	tomato_ch06_shape@bwa_s1_d3	wrong	0/0/1/0	1	1
+  constructed_bwa_s20_d3	direct	del_plus_unit@bwa_s20_d3	wrong	18/0/2/0	0	0
+  constructed_bwa_s20_d3	direct	del_plus_unit_long_repeat@bwa_s20_d3	wrong	19/0/1/0	0	0
+  constructed_bwa_s20_d3	direct	snp_next_to_indel_generic@bwa_s20_d3	wrong	18/0/1/1	0	0
+  constructed_bwa_s20_d3	direct	snp_next_to_indel_str@bwa_s20_d3	wrong	18/0/2/0	0	0
+  constructed_bwa_s20_d3	direct	indel_slides_edge@bwa_s20_d3	wrong	18/0/2/0	0	0
+  constructed_bwa_s20_d3	direct	two_repeats_5_apart@bwa_s20_d3	wrong	19/0/0/1	0	0
+  constructed_bwa_s20_d3	direct	two_repeats_15_apart@bwa_s20_d3	wrong	17/0/2/1	0	0
+  constructed_bwa_s20_d3	direct	interrupted_repeat@bwa_s20_d3	wrong	17/0/3/0	0	0
+  constructed_bwa_s20_d3	direct	het_one_base_apart@bwa_s20_d3	wrong	16/0/4/0	0	0
+  constructed_bwa_s20_d3	direct	three_alleles@bwa_s20_d3	wrong	17/0/3/0	0	0
+  constructed_bwa_s20_d3	direct	snp_plus_unit_issue1@bwa_s20_d3	wrong	18/0/1/1	0	0
+  constructed_bwa_s20_d3	direct	homopolymer_plus_insertion_issue1@bwa_s20_d3	wrong	19/0/1/0	0	0
+  constructed_bwa_s20_d3	direct	snp_completes_unit@bwa_s20_d3	wrong	19/0/1/0	0	0
+  constructed_bwa_s20_d3	direct	snp_beside_deletion_chr10@bwa_s20_d3	wrong	16/0/4/0	0	0
+  constructed_bwa_s20_d3	direct	tomato_ch06_shape@bwa_s20_d3	wrong	12/6/2/0	2	0
+  constructed_bwa_s20_d3	psp	del_plus_unit@bwa_s20_d3	wrong	18/0/2/0	0	0
+  constructed_bwa_s20_d3	psp	del_plus_unit_long_repeat@bwa_s20_d3	wrong	19/0/1/0	0	0
+  constructed_bwa_s20_d3	psp	snp_next_to_indel_generic@bwa_s20_d3	wrong	18/0/1/1	0	0
+  constructed_bwa_s20_d3	psp	snp_next_to_indel_str@bwa_s20_d3	wrong	18/0/2/0	0	0
+  constructed_bwa_s20_d3	psp	indel_slides_edge@bwa_s20_d3	wrong	18/0/2/0	0	0
+  constructed_bwa_s20_d3	psp	two_repeats_5_apart@bwa_s20_d3	wrong	19/0/0/1	0	0
+  constructed_bwa_s20_d3	psp	two_repeats_15_apart@bwa_s20_d3	wrong	17/0/2/1	0	0
+  constructed_bwa_s20_d3	psp	interrupted_repeat@bwa_s20_d3	wrong	17/0/3/0	0	0
+  constructed_bwa_s20_d3	psp	het_one_base_apart@bwa_s20_d3	wrong	16/0/4/0	0	0
+  constructed_bwa_s20_d3	psp	three_alleles@bwa_s20_d3	wrong	17/0/3/0	0	0
+  constructed_bwa_s20_d3	psp	snp_plus_unit_issue1@bwa_s20_d3	wrong	18/0/1/1	0	0
+  constructed_bwa_s20_d3	psp	homopolymer_plus_insertion_issue1@bwa_s20_d3	wrong	19/0/1/0	0	0
+  constructed_bwa_s20_d3	psp	snp_completes_unit@bwa_s20_d3	wrong	19/0/1/0	0	0
+  constructed_bwa_s20_d3	psp	snp_beside_deletion_chr10@bwa_s20_d3	wrong	16/0/4/0	0	0
+  constructed_bwa_s20_d3	psp	tomato_ch06_shape@bwa_s20_d3	wrong	12/6/2/0	2	0
+  constructed_s1_d3	direct	del_plus_unit@s1_d3	wrong	0/0/1/0	0	1
+  constructed_s1_d3	direct	del_plus_unit_long_repeat@s1_d3	wrong	0/0/1/0	0	1
+  constructed_s1_d3	direct	snp_next_to_indel_generic@s1_d3	wrong	0/0/1/0	0	1
+  constructed_s1_d3	direct	two_repeats_15_apart@s1_d3	wrong	0/0/1/0	0	1
+  constructed_s1_d3	direct	interrupted_repeat@s1_d3	wrong	0/0/1/0	0	1
+  constructed_s1_d3	direct	het_one_base_apart@s1_d3	wrong	0/0/1/0	1	1
+  constructed_s1_d3	direct	three_alleles@s1_d3	wrong	0/0/1/0	1	1
+  constructed_s1_d3	direct	snp_plus_unit_issue1@s1_d3	wrong	0/0/1/0	0	1
+  constructed_s1_d3	direct	homopolymer_plus_insertion_issue1@s1_d3	wrong	0/0/1/0	0	1
+  constructed_s1_d3	direct	snp_completes_unit@s1_d3	wrong	0/0/1/0	0	1
+  constructed_s1_d3	direct	snp_beside_deletion_chr10@s1_d3	wrong	0/0/1/0	1	2
+  constructed_s1_d3	direct	tomato_ch06_shape@s1_d3	wrong	0/0/1/0	1	1
+  constructed_s1_d3	psp	del_plus_unit@s1_d3	wrong	0/0/1/0	0	1
+  constructed_s1_d3	psp	del_plus_unit_long_repeat@s1_d3	wrong	0/0/1/0	0	1
+  constructed_s1_d3	psp	snp_next_to_indel_generic@s1_d3	wrong	0/0/1/0	0	1
+  constructed_s1_d3	psp	two_repeats_15_apart@s1_d3	wrong	0/0/1/0	0	1
+  constructed_s1_d3	psp	interrupted_repeat@s1_d3	wrong	0/0/1/0	0	1
+  constructed_s1_d3	psp	het_one_base_apart@s1_d3	wrong	0/0/1/0	1	1
+  constructed_s1_d3	psp	three_alleles@s1_d3	wrong	0/0/1/0	1	1
+  constructed_s1_d3	psp	snp_plus_unit_issue1@s1_d3	wrong	0/0/1/0	0	1
+  constructed_s1_d3	psp	homopolymer_plus_insertion_issue1@s1_d3	wrong	0/0/1/0	0	1
+  constructed_s1_d3	psp	snp_completes_unit@s1_d3	wrong	0/0/1/0	0	1
+  constructed_s1_d3	psp	snp_beside_deletion_chr10@s1_d3	wrong	0/0/1/0	1	2
+  constructed_s1_d3	psp	tomato_ch06_shape@s1_d3	wrong	0/0/1/0	1	1
+  constructed_s20_d3	direct	del_plus_unit@s20_d3	wrong	18/0/2/0	0	0
+  constructed_s20_d3	direct	del_plus_unit_long_repeat@s20_d3	wrong	19/0/1/0	0	0
+  constructed_s20_d3	direct	snp_next_to_indel_generic@s20_d3	wrong	18/0/1/1	0	0
+  constructed_s20_d3	direct	snp_next_to_indel_str@s20_d3	wrong	18/0/2/0	0	0
+  constructed_s20_d3	direct	indel_slides_edge@s20_d3	wrong	18/0/2/0	0	0
+  constructed_s20_d3	direct	two_repeats_5_apart@s20_d3	wrong	19/0/0/1	0	0
+  constructed_s20_d3	direct	two_repeats_15_apart@s20_d3	wrong	17/0/2/1	0	0
+  constructed_s20_d3	direct	interrupted_repeat@s20_d3	wrong	17/0/3/0	0	0
+  constructed_s20_d3	direct	het_one_base_apart@s20_d3	wrong	16/0/4/0	0	0
+  constructed_s20_d3	direct	three_alleles@s20_d3	wrong	17/0/3/0	0	0
+  constructed_s20_d3	direct	snp_plus_unit_issue1@s20_d3	wrong	18/0/1/1	0	0
+  constructed_s20_d3	direct	homopolymer_plus_insertion_issue1@s20_d3	wrong	19/0/1/0	0	0
+  constructed_s20_d3	direct	snp_completes_unit@s20_d3	wrong	19/0/1/0	0	0
+  constructed_s20_d3	direct	snp_beside_deletion_chr10@s20_d3	wrong	16/0/4/0	0	0
+  constructed_s20_d3	direct	tomato_ch06_shape@s20_d3	wrong	12/6/2/0	2	0
+  constructed_s20_d3	psp	del_plus_unit@s20_d3	wrong	18/0/2/0	0	0
+  constructed_s20_d3	psp	del_plus_unit_long_repeat@s20_d3	wrong	19/0/1/0	0	0
+  constructed_s20_d3	psp	snp_next_to_indel_generic@s20_d3	wrong	18/0/1/1	0	0
+  constructed_s20_d3	psp	snp_next_to_indel_str@s20_d3	wrong	18/0/2/0	0	0
+  constructed_s20_d3	psp	indel_slides_edge@s20_d3	wrong	18/0/2/0	0	0
+  constructed_s20_d3	psp	two_repeats_5_apart@s20_d3	wrong	19/0/0/1	0	0
+  constructed_s20_d3	psp	two_repeats_15_apart@s20_d3	wrong	17/0/2/1	0	0
+  constructed_s20_d3	psp	interrupted_repeat@s20_d3	wrong	17/0/3/0	0	0
+  constructed_s20_d3	psp	het_one_base_apart@s20_d3	wrong	16/0/4/0	0	0
+  constructed_s20_d3	psp	three_alleles@s20_d3	wrong	17/0/3/0	0	0
+  constructed_s20_d3	psp	snp_plus_unit_issue1@s20_d3	wrong	18/0/1/1	0	0
+  constructed_s20_d3	psp	homopolymer_plus_insertion_issue1@s20_d3	wrong	19/0/1/0	0	0
+  constructed_s20_d3	psp	snp_completes_unit@s20_d3	wrong	19/0/1/0	0	0
+  constructed_s20_d3	psp	snp_beside_deletion_chr10@s20_d3	wrong	16/0/4/0	0	0
+  constructed_s20_d3	psp	tomato_ch06_shape@s20_d3	wrong	12/6/2/0	2	0
+  constructed_stutter_s1_d3	direct	del_plus_unit@stutter_s1_d3	wrong	0/0/1/0	0	1
+  constructed_stutter_s1_d3	direct	del_plus_unit_long_repeat@stutter_s1_d3	wrong	0/0/1/0	0	1
+  constructed_stutter_s1_d3	direct	snp_next_to_indel_generic@stutter_s1_d3	wrong	0/0/1/0	0	1
+  constructed_stutter_s1_d3	direct	two_repeats_15_apart@stutter_s1_d3	wrong	0/0/1/0	0	1
+  constructed_stutter_s1_d3	direct	interrupted_repeat@stutter_s1_d3	wrong	0/0/1/0	0	1
+  constructed_stutter_s1_d3	direct	het_one_base_apart@stutter_s1_d3	wrong	0/0/1/0	1	1
+  constructed_stutter_s1_d3	direct	three_alleles@stutter_s1_d3	wrong	0/0/1/0	1	1
+  constructed_stutter_s1_d3	direct	snp_plus_unit_issue1@stutter_s1_d3	wrong	0/0/1/0	0	1
+  constructed_stutter_s1_d3	direct	homopolymer_plus_insertion_issue1@stutter_s1_d3	wrong	0/0/1/0	1	1
+  constructed_stutter_s1_d3	direct	snp_completes_unit@stutter_s1_d3	wrong	0/0/1/0	0	1
+  constructed_stutter_s1_d3	direct	snp_beside_deletion_chr10@stutter_s1_d3	wrong	0/0/1/0	1	1
+  constructed_stutter_s1_d3	direct	tomato_ch06_shape@stutter_s1_d3	wrong	0/0/1/0	1	1
+  constructed_stutter_s1_d3	psp	del_plus_unit@stutter_s1_d3	wrong	0/0/1/0	0	1
+  constructed_stutter_s1_d3	psp	del_plus_unit_long_repeat@stutter_s1_d3	wrong	0/0/1/0	0	1
+  constructed_stutter_s1_d3	psp	snp_next_to_indel_generic@stutter_s1_d3	wrong	0/0/1/0	0	1
+  constructed_stutter_s1_d3	psp	two_repeats_15_apart@stutter_s1_d3	wrong	0/0/1/0	0	1
+  constructed_stutter_s1_d3	psp	interrupted_repeat@stutter_s1_d3	wrong	0/0/1/0	0	1
+  constructed_stutter_s1_d3	psp	het_one_base_apart@stutter_s1_d3	wrong	0/0/1/0	1	1
+  constructed_stutter_s1_d3	psp	three_alleles@stutter_s1_d3	wrong	0/0/1/0	1	1
+  constructed_stutter_s1_d3	psp	snp_plus_unit_issue1@stutter_s1_d3	wrong	0/0/1/0	0	1
+  constructed_stutter_s1_d3	psp	homopolymer_plus_insertion_issue1@stutter_s1_d3	wrong	0/0/1/0	1	1
+  constructed_stutter_s1_d3	psp	snp_completes_unit@stutter_s1_d3	wrong	0/0/1/0	0	1
+  constructed_stutter_s1_d3	psp	snp_beside_deletion_chr10@stutter_s1_d3	wrong	0/0/1/0	1	1
+  constructed_stutter_s1_d3	psp	tomato_ch06_shape@stutter_s1_d3	wrong	0/0/1/0	1	1
+  constructed_stutter_s20_d3	direct	del_plus_unit@stutter_s20_d3	wrong	18/0/2/0	0	0
+  constructed_stutter_s20_d3	direct	del_plus_unit_long_repeat@stutter_s20_d3	wrong	19/0/1/0	0	0
+  constructed_stutter_s20_d3	direct	snp_next_to_indel_generic@stutter_s20_d3	wrong	18/0/1/1	0	0
+  constructed_stutter_s20_d3	direct	snp_next_to_indel_str@stutter_s20_d3	wrong	17/0/3/0	1	0
+  constructed_stutter_s20_d3	direct	indel_slides_edge@stutter_s20_d3	wrong	18/0/2/0	0	0
+  constructed_stutter_s20_d3	direct	two_repeats_5_apart@stutter_s20_d3	wrong	19/0/0/1	0	0
+  constructed_stutter_s20_d3	direct	two_repeats_15_apart@stutter_s20_d3	wrong	16/0/3/1	0	0
+  constructed_stutter_s20_d3	direct	interrupted_repeat@stutter_s20_d3	wrong	17/0/3/0	0	0
+  constructed_stutter_s20_d3	direct	het_one_base_apart@stutter_s20_d3	wrong	16/0/4/0	0	0
+  constructed_stutter_s20_d3	direct	three_alleles@stutter_s20_d3	wrong	17/0/3/0	0	0
+  constructed_stutter_s20_d3	direct	snp_plus_unit_issue1@stutter_s20_d3	wrong	19/0/1/0	0	0
+  constructed_stutter_s20_d3	direct	homopolymer_plus_insertion_issue1@stutter_s20_d3	wrong	19/0/1/0	0	0
+  constructed_stutter_s20_d3	direct	snp_completes_unit@stutter_s20_d3	wrong	19/0/1/0	0	0
+  constructed_stutter_s20_d3	direct	snp_beside_deletion_chr10@stutter_s20_d3	wrong	16/0/4/0	0	0
+  constructed_stutter_s20_d3	direct	tomato_ch06_shape@stutter_s20_d3	wrong	12/6/2/0	2	0
+  constructed_stutter_s20_d3	psp	del_plus_unit@stutter_s20_d3	wrong	18/0/2/0	0	0
+  constructed_stutter_s20_d3	psp	del_plus_unit_long_repeat@stutter_s20_d3	wrong	19/0/1/0	0	0
+  constructed_stutter_s20_d3	psp	snp_next_to_indel_generic@stutter_s20_d3	wrong	18/0/1/1	0	0
+  constructed_stutter_s20_d3	psp	snp_next_to_indel_str@stutter_s20_d3	wrong	17/0/3/0	1	0
+  constructed_stutter_s20_d3	psp	indel_slides_edge@stutter_s20_d3	wrong	18/0/2/0	0	0
+  constructed_stutter_s20_d3	psp	two_repeats_5_apart@stutter_s20_d3	wrong	19/0/0/1	0	0
+  constructed_stutter_s20_d3	psp	two_repeats_15_apart@stutter_s20_d3	wrong	16/0/3/1	0	0
+  constructed_stutter_s20_d3	psp	interrupted_repeat@stutter_s20_d3	wrong	17/0/3/0	0	0
+  constructed_stutter_s20_d3	psp	het_one_base_apart@stutter_s20_d3	wrong	16/0/4/0	0	0
+  constructed_stutter_s20_d3	psp	three_alleles@stutter_s20_d3	wrong	17/0/3/0	0	0
+  constructed_stutter_s20_d3	psp	snp_plus_unit_issue1@stutter_s20_d3	wrong	19/0/1/0	0	0
+  constructed_stutter_s20_d3	psp	homopolymer_plus_insertion_issue1@stutter_s20_d3	wrong	19/0/1/0	0	0
+  constructed_stutter_s20_d3	psp	snp_completes_unit@stutter_s20_d3	wrong	19/0/1/0	0	0
+  constructed_stutter_s20_d3	psp	snp_beside_deletion_chr10@stutter_s20_d3	wrong	16/0/4/0	0	0
+  constructed_stutter_s20_d3	psp	tomato_ch06_shape@stutter_s20_d3	wrong	12/6/2/0	2	0
+  hg002_300x	direct	hg002_chr7_37293691@300x	split	0/1/0/0	0	0
+  hg002_300x	direct	hg002_chr10_85818290@300x	wrong	0/0/1/0	1	0
+  hg002_300x	direct	hg002_chr1_239974901@300x	wrong	0/0/1/0	2	2
+  hg002_30x	direct	hg002_chr7_37293691@30x	split	0/1/0/0	0	0
+  hg002_30x	direct	hg002_chr20_34899358@30x	wrong	0/0/1/0	1	0
+  hg002_30x	direct	hg002_chr1_239974901@30x	wrong	0/0/1/0	2	2
+  hg002_30x	psp	hg002_chr7_37293691@30x	split	0/1/0/0	0	0
+  hg002_30x	psp	hg002_chr20_34899358@30x	wrong	0/0/1/0	1	0
+  hg002_30x	psp	hg002_chr1_239974901@30x	wrong	0/0/1/0	2	2
+  hg002_5x	direct	hg002_chr7_74132457@5x	wrong	0/0/1/0	1	1
+  hg002_5x	direct	hg002_chr4_28055882@5x	wrong	0/0/1/0	2	2
+  hg002_5x	direct	hg002_chr6_155938045@5x	wrong	0/0/1/0	0	1
+  hg002_5x	direct	hg002_chr7_64004401@5x	wrong	0/0/1/0	1	2
+  hg002_5x	direct	hg002_chr16_57864155@5x	wrong	0/0/1/0	0	1
+  hg002_5x	direct	hg002_chr4_76276332@5x	wrong	0/0/1/0	1	1
+  hg002_5x	direct	hg002_chr7_37293691@5x	wrong	0/0/1/0	2	2
+  hg002_5x	direct	hg002_chr9_112767114@5x	wrong	0/0/1/0	0	1
+  hg002_5x	direct	hg002_chr4_73191312@5x	wrong	0/0/1/0	1	2
+  hg002_5x	direct	hg002_chr1_44500775@5x	wrong	0/0/1/0	0	1
+  hg002_5x	direct	hg002_chr10_85818290@5x	wrong	0/0/1/0	1	1
+  hg002_5x	direct	hg002_chr10_28797699@5x	wrong	0/0/1/0	0	1
+  hg002_5x	direct	hg002_chr20_34899358@5x	wrong	0/0/1/0	1	0
+  hg002_5x	direct	hg002_chr1_239974901@5x	wrong	0/0/1/0	2	2
+  hg002_5x	direct	hg002_chr17_70035156@5x	wrong	0/0/1/0	0	1
+  issue1_case3_written_twice	direct	issue1_case3_written_twice	split	0/2/0/0	0	0
+  issue1_case3_written_twice	psp	issue1_case3_written_twice	split	0/2/0/0	0	0
+  prev_tr_30x	direct	prev_chr6_10870621@30x	wrong	0/0/1/0	0	1
+  prev_tr_30x	direct	prev_chr17_7312110@30x	ambiguous	0/0/0/0	0	0
+  prev_tr_30x	direct	prev_chr1_239974936@30x	wrong	0/0/1/0	2	2
+  prev_tr_30x	direct	prev_chr13_47712572@30x	split	0/1/0/0	0	0
+  prev_tr_30x	direct	prev_chr8_17009368@30x	split	0/1/0/0	0	0
+  prev_tr_30x	direct	prev_chr9_114630279@30x	ambiguous	0/0/0/0	0	0
+  prev_tr_30x	direct	prev_chr2_199167450@30x	ambiguous	0/0/0/0	0	0
+  prev_tr_30x	direct	prev_chr2_61596385@30x	wrong	0/0/1/0	1	0
+  prev_tr_30x	direct	prev_chr20_34899471@30x	wrong	0/0/1/0	1	0
+  prev_tr_30x	direct	prev_chr5_52469441@30x	wrong	0/0/1/0	1	1
+  prev_tr_30x	direct	prev_chr3_155458385@30x	wrong	0/0/1/0	1	1
+  prev_tr_30x	direct	prev_chr9_7195127@30x	wrong	0/0/1/0	1	1
+  prev_tr_50x	direct	prev_chr17_7312110@50x	ambiguous	0/0/0/0	0	0
+  prev_tr_50x	direct	prev_chr1_239974936@50x	wrong	0/0/1/0	2	2
+  prev_tr_50x	direct	prev_chr13_47712572@50x	split	0/1/0/0	0	0
+  prev_tr_50x	direct	prev_chr8_17009368@50x	split	0/1/0/0	0	0
+  prev_tr_50x	direct	prev_chr14_99685318@50x	wrong	0/0/1/0	1	0
+  prev_tr_50x	direct	prev_chr9_114630279@50x	ambiguous	0/0/0/0	0	0
+  prev_tr_50x	direct	prev_chr2_199167450@50x	ambiguous	0/0/0/0	0	0
+  prev_tr_50x	direct	prev_chr2_61596385@50x	wrong	0/0/1/0	1	0
+  prev_tr_50x	direct	prev_chr20_34899471@50x	wrong	0/0/1/0	1	0
+  prev_tr_50x	direct	prev_chr5_52469441@50x	wrong	0/0/1/0	0	1
+  prev_tr_50x	direct	prev_chr3_155458385@50x	wrong	0/0/1/0	1	1
+  prev_tr_50x	direct	prev_chr9_7195127@50x	wrong	0/0/1/0	1	1
+  prev_tr_5x	direct	prev_chr10_28797709@5x	wrong	0/0/1/0	0	1
+  prev_tr_5x	direct	prev_chr6_10870621@5x	wrong	0/0/1/0	0	1
+  prev_tr_5x	direct	prev_chr10_38115067@5x	wrong	0/0/1/0	1	2
+  prev_tr_5x	direct	prev_chr7_100179264@5x	wrong	0/0/1/0	0	1
+  prev_tr_5x	direct	prev_chr17_7312110@5x	ambiguous	0/0/0/0	0	0
+  prev_tr_5x	direct	prev_chr1_239974936@5x	wrong	0/0/1/0	2	2
+  prev_tr_5x	direct	prev_chr6_145683269@5x	wrong	0/0/1/0	1	2
+  prev_tr_5x	direct	prev_chr13_47712572@5x	wrong	0/0/1/0	0	1
+  prev_tr_5x	direct	prev_chr1_168123538@5x	wrong	0/0/1/0	1	2
+  prev_tr_5x	direct	prev_chr6_160587752@5x	wrong	0/0/1/0	1	2
+  prev_tr_5x	direct	prev_chr9_26105013@5x	wrong	0/0/1/0	0	1
+  prev_tr_5x	direct	prev_chr8_17009368@5x	wrong	0/0/1/0	1	2
+  prev_tr_5x	direct	prev_chr1_204112502@5x	wrong	0/0/1/0	1	2
+  prev_tr_5x	direct	prev_chr14_99685318@5x	wrong	0/0/1/0	1	1
+  prev_tr_5x	direct	prev_chr9_114630279@5x	ambiguous	0/0/0/0	0	0
+  prev_tr_5x	direct	prev_chr2_199167450@5x	ambiguous	0/0/0/0	0	0
+  prev_tr_5x	direct	prev_chr2_61596385@5x	wrong	0/0/1/0	0	1
+  prev_tr_5x	direct	prev_chr1_231886865@5x	wrong	0/0/1/0	0	0
+  prev_tr_5x	direct	prev_chr2_106069167@5x	wrong	0/0/1/0	1	2
+  prev_tr_5x	direct	prev_chr20_34899471@5x	wrong	0/0/1/0	1	0
+  prev_tr_5x	direct	prev_chr17_70035175@5x	wrong	0/0/1/0	0	1
+  prev_tr_5x	direct	prev_chr9_130111686@5x	wrong	0/0/1/0	1	1
+  prev_tr_5x	direct	prev_chr6_72910557@5x	wrong	0/0/1/0	0	1
+  prev_tr_5x	direct	prev_chr5_52469441@5x	wrong	0/0/1/0	1	2
+  prev_tr_5x	direct	prev_chr3_155458385@5x	wrong	0/0/1/0	1	2
+  prev_tr_5x	direct	prev_chr9_7195127@5x	wrong	0/0/1/0	1	2
+  stutter	direct	stutter_chr2_734490	wrong	49/0/1/0	0	1
+  stutter	direct	stutter_chr3_613643	wrong	48/0/2/0	0	0
+  stutter	direct	stutter_chr1_533751	wrong	44/0/6/0	2	0
+  stutter	direct	stutter_chr1_813104	wrong	48/0/2/0	0	0
+  stutter	direct	stutter_chr1_412125	wrong	49/0/1/0	0	0
+  stutter	direct	stutter_chr3_944566	wrong	49/0/1/0	0	0
+  stutter	direct	stutter_chr4_22309	wrong	48/0/2/0	1	0
+  stutter	direct	stutter_chr1_873206	wrong	49/0/1/0	0	0
+  stutter	psp	stutter_chr2_734490	wrong	49/0/1/0	0	1
+  stutter	psp	stutter_chr3_613643	wrong	48/0/2/0	0	0
+  stutter	psp	stutter_chr1_533751	wrong	44/0/6/0	2	0
+  stutter	psp	stutter_chr1_813104	wrong	48/0/2/0	0	0
+  stutter	psp	stutter_chr1_412125	wrong	49/0/1/0	0	0
+  stutter	psp	stutter_chr3_944566	wrong	49/0/1/0	0	0
+  stutter	psp	stutter_chr4_22309	wrong	48/0/2/0	1	0
+  stutter	psp	stutter_chr1_873206	wrong	49/0/1/0	0	0
+  tomato63	direct	tomato_SL4.0ch08_49104062	wrong	37/0/1/0	0	0
+  tomato63	direct	tomato_SL4.0ch05_10815261	wrong	26/0/1/0	0	0
+  tomato63	direct	tomato_SL4.0ch02_39749763	wrong	14/0/1/0	0	1
+  tomato63	direct	tomato_SL4.0ch09_6205499	wrong	40/0/1/0	1	0
+  tomato63	direct	tomato_SL4.0ch04_36646764	wrong	44/0/1/0	1	0
+  tomato63	direct	tomato_SL4.0ch01_3505539	wrong	19/0/1/0	1	1
+  tomato63	psp	tomato_SL4.0ch08_49104062	wrong	37/0/1/0	0	0
+  tomato63	psp	tomato_SL4.0ch05_10815261	wrong	26/0/1/0	0	0
+  tomato63	psp	tomato_SL4.0ch02_39749763	wrong	14/0/1/0	0	1
+  tomato63	psp	tomato_SL4.0ch09_6205499	wrong	40/0/1/0	1	0
+  tomato63	psp	tomato_SL4.0ch04_36646764	wrong	44/0/1/0	1	0
+  tomato63	psp	tomato_SL4.0ch01_3505539	wrong	19/0/1/0	1	1
+coverage table: /Users/jose/devel/pop_var_caller-cq-two-alignments-cases/tmp/two_alignments/results/20261202_173954/coverage_table.tsv

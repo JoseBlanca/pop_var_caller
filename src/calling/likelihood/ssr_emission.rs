@@ -1437,6 +1437,8 @@ impl MatchedPrefixLetters {
 fn letter_score(scores: BaseScores, read_base: u8, candidate_base: u8) -> f64 {
     if read_base == UNKNOWN_BASE {
         0.0
+    } else if let Some(score) = crate::locus_generation::low_quality_letter_ln(read_base, candidate_base) {
+        score
     } else {
         scores.pick(read_base, candidate_base)
     }

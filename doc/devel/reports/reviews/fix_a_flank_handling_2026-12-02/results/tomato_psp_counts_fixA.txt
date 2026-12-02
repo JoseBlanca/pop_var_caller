@@ -1,0 +1,8 @@
+str_sample_loci	276516
+distinct_complete_mean	3.73	p99	13
+distinct_folded_mean	1.35	p99	5
+distinct_resolved_mean	1.25	p99	4
+obs_rows_per_locus_mean	7.12	p90	14
+complete_reads_share	0.660
+str_obs_rows	1967684	rows_with_unknown	989045	reads_on_them	1042554
+psp_kb	3416200

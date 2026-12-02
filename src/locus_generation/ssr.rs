@@ -85,6 +85,9 @@ enum WindowSide {
 /// Base quality below which a read's base in the flank window is written as unknown.
 const WINDOW_FLANK_MIN_BASE_QUALITY: u8 = 20;
 
+/// Shortest homopolymer beside a window flank after which `FlankArms::after_run` masks the flank.
+const MIN_MASKED_RUN: usize = 8;
+
 /// Which kind of repeat ground a [`MeasuredRepeat`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MeasuredGround {
@@ -269,6 +272,64 @@ impl SsrLocus {
     /// Returns the qualities of `bases` with the window's ends cut off, for the quality gate: a
     /// read is not dropped for a poor tail in the flank when its repeat was read well. A ground
     /// with no window answers every quality and changes nothing.
+    /// **The window-flank bases a read reaches just after sequencing through a homopolymer of at
+    /// least [`MIN_MASKED_RUN`] bases, written as unknown whatever their quality**
+    /// (`FlankArms::after_run`): a forward read's right window when the hull ends on such a run, a
+    /// reverse read's left window when it starts on one. Reads reaching that flank before the run
+    /// keep their letters, so a flank change there is read from them alone.
+    pub(super) fn mask_after_runs(&self, bases: &mut [u8], side: WindowSide, reverse: bool) {
+        if !super::FLANK_ARMS.after_run {
+            return;
+        }
+        let (before, after) = self.repeat.window_flanks;
+        let hull_len = self.repeat.tract_len() as usize;
+        let hull_start = self.left_flank_len();
+        let hull = &self.tract_with_margin_bases[hull_start..hull_start + hull_len];
+        let len = bases.len();
+        let run_from = |mut at: usize, step_back: bool| -> usize {
+            let base = hull[at];
+            let mut n = 1;
+            loop {
+                if step_back {
+                    if at == 0 {
+                        break;
+                    }
+                    at -= 1;
+                } else {
+                    at += 1;
+                    if at >= hull.len() {
+                        break;
+                    }
+                }
+                if hull[at] != base {
+                    break;
+                }
+                n += 1;
+            }
+            n
+        };
+        if reverse
+            && before > 0
+            && before < hull_len
+            && matches!(side, WindowSide::Both | WindowSide::Start)
+            && run_from(before, false) >= MIN_MASKED_RUN
+        {
+            for base in bases.iter_mut().take(before.min(len)) {
+                *base = UNKNOWN_BASE;
+            }
+        }
+        if !reverse
+            && after > 0
+            && after < hull_len
+            && matches!(side, WindowSide::Both | WindowSide::End)
+            && run_from(hull_len - after - 1, true) >= MIN_MASKED_RUN
+        {
+            for base in bases.iter_mut().rev().take(after.min(len)) {
+                *base = UNKNOWN_BASE;
+            }
+        }
+    }
+
     fn mask_window_flanks<'q>(
         &self,
         bases: &mut [u8],
@@ -282,11 +343,25 @@ impl SsrLocus {
         let hull_len = self.repeat.tract_len() as usize;
         let len = bases.len();
         let mut inner = 0..len;
+        let arms = *super::FLANK_ARMS;
+        let hull_start = self.left_flank_len();
+        let hull = &self.tract_with_margin_bases[hull_start..hull_start + hull_len];
+        // What a low-quality base becomes: unknown, its letter in lower case, or (`nref`) unknown
+        // only where it differs from the reference's base at the same place in the window.
+        let masked = |base: u8, reference: u8| -> u8 {
+            if arms.low_quality_letters && base.is_ascii_uppercase() && base != b'N' {
+                base.to_ascii_lowercase()
+            } else if arms.n_only_where_differs && base == reference {
+                base
+            } else {
+                UNKNOWN_BASE
+            }
+        };
         if matches!(side, WindowSide::Both | WindowSide::Start) {
             let reach = before.min(len).min(hull_len);
             for at in 0..reach {
                 if quals[at] < WINDOW_FLANK_MIN_BASE_QUALITY {
-                    bases[at] = UNKNOWN_BASE;
+                    bases[at] = masked(bases[at], hull[at]);
                 }
             }
             inner.start = reach;
@@ -295,7 +370,7 @@ impl SsrLocus {
             let reach = after.min(len).min(hull_len);
             for back in 0..reach {
                 if quals[len - 1 - back] < WINDOW_FLANK_MIN_BASE_QUALITY {
-                    bases[len - 1 - back] = UNKNOWN_BASE;
+                    bases[len - 1 - back] = masked(bases[len - 1 - back], hull[hull_len - 1 - back]);
                 }
             }
             inner.end = (len - reach).max(inner.start);
