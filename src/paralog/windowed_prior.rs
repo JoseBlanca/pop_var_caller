@@ -39,8 +39,8 @@
 //! calibration briefly holds an index (8 bytes) a record to sort them, then one probability (8
 //! bytes) a record until pass three. All of it is flat in the sample count. The time is one
 //! iteration per occupied bin over the records in its window, twice (once to find the typical
-//! rate, once towards it), so it grows with the window: about `2 × records × W / 10,000 ×
-//! iterations` logistic evaluations, at most 50 iterations a bin.
+//! rate, once towards it), so it grows with the window: about `2 × records × W / 10,000 × 26`
+//! logistic evaluations, 26 being the bisection's rounds a bin ([`local_rate`]).
 
 use rayon::prelude::*;
 
@@ -48,10 +48,12 @@ use crate::paralog::prior::{logit, sigmoid};
 
 /// The width of a bin: every record in one bin shares one local rate.
 pub const LOCAL_PRIOR_BIN_BASES: u64 = 10_000;
-/// The iteration stops when the local rate moves by less than this.
-pub const LOCAL_PRIOR_TOLERANCE: f64 = 1e-7;
-/// The iteration's cap.
-pub const LOCAL_PRIOR_MAX_ITERATIONS: usize = 50;
+/// **How narrow the bracket on a bin rate's log-odds is when the bisection stops.** A record's
+/// probability is `σ(LR + logit rate)`, and σ changes by at most a quarter of its argument's
+/// change, so the rate's error moves no probability by more than about 1.3 in 10 million, below
+/// the sixth decimal `PARALOG_POST` is written to. On the rate itself it is a relative error of
+/// about 5 in 10 million.
+pub const LOCAL_PRIOR_LOGIT_TOLERANCE: f64 = 1e-6;
 /// The local rate is held inside `[floor, 1 − floor]`, so its log-odds stay finite.
 pub const LOCAL_PRIOR_FLOOR: f64 = 1e-9;
 
@@ -142,10 +144,21 @@ impl WindowedVerdicts {
 /// **One bin's rate**: the fixed point of `π_b = (Σ σ(LR_i + logit π_b) + K·π) / (n + K)`.
 ///
 /// `ratios` are the finite ratios in the bin's window, `global_rate` is `π` and `shrink_records` is
-/// `K`. The iteration starts at `π`, stops when the rate moves by less than
-/// [`LOCAL_PRIOR_TOLERANCE`] or after [`LOCAL_PRIOR_MAX_ITERATIONS`], and holds the rate inside
-/// `[LOCAL_PRIOR_FLOOR, 1 − LOCAL_PRIOR_FLOOR]`. A window with no records and no pull (`n + K = 0`)
-/// has nothing to estimate from and keeps `π`.
+/// `K`. The rate is held inside `[LOCAL_PRIOR_FLOOR, 1 − LOCAL_PRIOR_FLOOR]`. A window with no
+/// records and no pull (`n + K = 0`) has nothing to estimate from and keeps `π`.
+///
+/// **Found by bisection on the rate's log-odds**, not by repeating the update. Write `g(p)` for
+/// the right-hand side. Then `(n + K)·(g(p) − p) = p(1 − p)·ℓ'(p)`, where
+/// `ℓ(p) = Σ ln(1 − p + p·e^LR_i) + K·π·ln p + K·(1 − π)·ln(1 − p)` is the window's
+/// log-likelihood with the pull counted as `K` extra records. `ℓ` is concave, so `g(p) − p` is
+/// positive below the fixed point and negative above it, and halving a bracket on that sign cannot
+/// miss it. Repeating the update instead multiplies a rate near the floor by only about
+/// `Σ e^LR_i / (n + K)` a round, so it can need thousands of rounds to leave the floor, and a rule
+/// that stops it on a small step can stop it there: the rule used until 2026-12-02, a step below
+/// 1e-7, left a bin at HG002 chr7:97.92 Mb at 9.8 in a billion where the fixed point is 0.14
+/// (`doc/devel/reports/reviews/dup_filter_prior_one_sample_2026-12-01.md` §3). The bracket starts
+/// at the floor and its complement and is halved until it is narrower than
+/// [`LOCAL_PRIOR_LOGIT_TOLERANCE`]: 26 rounds, every bin.
 #[must_use]
 pub fn local_rate(ratios: &[f64], global_rate: f64, shrink_records: f64) -> f64 {
     let global_rate = clamp_rate(global_rate);
@@ -154,18 +167,22 @@ pub fn local_rate(ratios: &[f64], global_rate: f64, shrink_records: f64) -> f64 
         return global_rate;
     }
     let pull = shrink_records * global_rate;
-    let mut rate = global_rate;
-    for _ in 0..LOCAL_PRIOR_MAX_ITERATIONS {
-        let offset = logit(rate);
+    // `(n + K)·(g(p) − p)` at the log-odds `offset`: positive while the fixed point lies above.
+    let excess = |offset: f64| -> f64 {
         let expected: f64 = ratios.iter().map(|&ratio| sigmoid(ratio + offset)).sum();
-        let next = clamp_rate((expected + pull) / denominator);
-        let settled = (next - rate).abs() < LOCAL_PRIOR_TOLERANCE;
-        rate = next;
-        if settled {
-            break;
+        expected + pull - denominator * sigmoid(offset)
+    };
+    let mut low = logit(LOCAL_PRIOR_FLOOR);
+    let mut high = logit(1.0 - LOCAL_PRIOR_FLOOR);
+    while high - low > LOCAL_PRIOR_LOGIT_TOLERANCE {
+        let middle = 0.5 * (low + high);
+        if excess(middle) > 0.0 {
+            low = middle;
+        } else {
+            high = middle;
         }
     }
-    rate
+    clamp_rate(sigmoid(0.5 * (low + high)))
 }
 
 /// The probability `σ(LR + logit rate)` that a record with this ratio is a duplication.
@@ -427,8 +444,63 @@ mod tests {
             "pulled {pulled}, bisection {expected}"
         );
 
-        assert!((local_rate(&[], 0.1, 10.0) - 0.1).abs() < 1e-12);
+        // To the bisection's precision: a relative error below 5 in 10 million.
+        assert!((local_rate(&[], 0.1, 10.0) - 0.1).abs() < 1e-7);
         assert!((local_rate(&[], 0.1, 0.0) - 0.1).abs() < 1e-12);
+    }
+
+    /// **A window anchored at the floor reaches its fixed point, not the floor.** The nine ratios
+    /// are the window around HG002 chr7:97.92 Mb at 30x, where the run-wide rate was zero, so the
+    /// anchor is the floor, 1e-9. Their `Σ e^LR` is 175.5 against `n + K` = 19, so the window's
+    /// own rate is far above the floor: 0.1406
+    /// (`doc/devel/reports/reviews/dup_filter_prior_one_sample_2026-12-01.md` §3). The update
+    /// repeated from the floor multiplies the rate by about 9 a round; the rule used until
+    /// 2026-12-02 stopped after one round, at 9.8 in a billion, because that round moved the rate
+    /// by less than 1e-7.
+    #[test]
+    fn a_window_anchored_at_the_floor_reaches_its_fixed_point() {
+        let ratios = [
+            4.9461, 2.5455, 2.9877, 0.8276, -27.7378, -29.3847, -25.363, -25.5819, -25.2126,
+        ];
+        let shrink = LOCAL_PRIOR_SHRINK_RECORDS;
+        let anchor = LOCAL_PRIOR_FLOOR;
+
+        // What the old rule kept: one update from the floor, which moved less than 1e-7.
+        let update = |p: f64| {
+            let s: f64 = ratios.iter().map(|&r| sigmoid(r + logit(p))).sum();
+            (s + shrink * anchor) / (ratios.len() as f64 + shrink)
+        };
+        let old = update(anchor);
+        assert!(
+            (old - anchor).abs() < 1e-7 && old < 1e-8,
+            "one update: {old}"
+        );
+
+        let rate = local_rate(&ratios, anchor, shrink);
+        let expected = fixed_point_by_bisection(&ratios, anchor, shrink);
+        assert!((rate - 0.1406).abs() < 1e-3, "rate {rate}");
+        assert!(
+            ((rate - expected) / expected).abs() < 1e-6,
+            "rate {rate}, independent bisection {expected}"
+        );
+        // A fixed point: one more update leaves it where it is.
+        assert!(((update(rate) - rate) / rate).abs() < 1e-6);
+        // The cluster's strongest record, +4.95, goes from a probability of about one in a
+        // million to 0.958.
+        assert!((posterior_at(4.9461, rate) - 0.958).abs() < 1e-3);
+    }
+
+    /// **Where nothing in the window argues for a duplication, the rate stays at the floor**, and
+    /// where everything does it reaches the ceiling, so the bracket's two ends are reachable.
+    #[test]
+    fn the_local_rate_reaches_both_ends_of_its_range() {
+        let clean = local_rate(&[-20.0; 30], LOCAL_PRIOR_FLOOR, LOCAL_PRIOR_SHRINK_RECORDS);
+        assert!(clean < 1.000_001 * LOCAL_PRIOR_FLOOR, "clean: {clean}");
+        let duplicated = local_rate(&[40.0; 30], 1.0, 0.0);
+        assert!(
+            duplicated > 1.0 - 1.000_001 * LOCAL_PRIOR_FLOOR,
+            "duplicated: {duplicated}"
+        );
     }
 
     /// **With one rate everywhere, the tail-FDR rule on probabilities flags what the run-wide
