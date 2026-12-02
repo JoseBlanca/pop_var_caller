@@ -214,6 +214,7 @@ pub(crate) fn score_one_sample(
     let SampleScoringBuffers {
         sample,
         seed_concentration,
+        flank_change_prior,
         cohort_expected_copies,
         genotype_likelihoods,
         sample_concentration,
@@ -329,9 +330,14 @@ pub(crate) fn score_one_sample(
                 prior_row,
             );
             model.fill_genotype_log_priors(&mut row, inbreeding);
-            drop(row);
-            add_flank_genotype_penalty(prior_row);
-            add_flank_cohort_penalty(prior_row, cohort_expected_copies, sample_expected_copies);
+            // At an STR bundle, what its candidates' changes to the bases beside the repeat cost
+            // (`FlankChangePrior`); nothing anywhere else.
+            flank_change_prior.add_to_prior_row(
+                prior_row,
+                genotypes.genotype_allele_counts(),
+                cohort_expected_copies,
+                sample_expected_copies,
+            );
         }
     }
 
@@ -1694,216 +1700,6 @@ fn str_prior_of<'a>(
 /// **What an STR bundle's prior is read from, looked up once per locus**: each reference run's
 /// own reference count and its stratum's allele length variation (`str_bundle_loci.md` §7.4). The
 /// reference counts are the reference allele's run parse, entry 0 of the candidates.
-/// **Each STR bundle candidate's changes to the window flanks** — the bases before the first
-/// reference run and after the last — as `(left, right)`, each `None` where that side is the
-/// reference's and otherwise the side's bases and how many changes they make: one per substituted
-/// base where the side keeps the reference's length, one (an indel) where it does not.
-/// `FlankArms::flank_prior` / `flank_prior_alpha`.
-type FlankSide = Option<(Vec<u8>, i32)>;
-
-fn window_flank_changes(
-    candidates: &CandidateAlleles,
-    candidate_parses: &[crate::region_typing::run_parse::RunParse],
-) -> Vec<(FlankSide, FlankSide)> {
-    let reference = candidates.reference();
-    let none = vec![(None, None); candidates.len()];
-    let Some(reference_parse) = candidate_parses.first() else {
-        return none;
-    };
-    let (Some(first), Some(last)) = (reference_parse.runs().first(), reference_parse.runs().last())
-    else {
-        return none;
-    };
-    let reference_left = &reference[..first.start as usize];
-    let reference_right = &reference[last.end as usize..];
-    let side = |shown: &[u8], expected: &[u8]| -> FlankSide {
-        if shown == expected {
-            None
-        } else if shown.len() == expected.len() {
-            Some((shown.to_vec(), shown.iter().zip(expected).filter(|(a, b)| a != b).count() as i32))
-        } else {
-            Some((shown.to_vec(), i32::from(!crate::locus_generation::FLANK_ARMS.flank_prior_substitutions_only)))
-        }
-    };
-    candidates
-        .iter()
-        .zip(candidate_parses)
-        .map(|(bases, parse)| {
-            let (Some(first), Some(last)) = (parse.runs().first(), parse.runs().last()) else {
-                return (None, None);
-            };
-            let (start, end) = (first.start as usize, last.end as usize);
-            if start > end || end > bases.len() {
-                return (None, None);
-            }
-            (side(&bases[..start], reference_left), side(&bases[end..], reference_right))
-        })
-        .collect()
-}
-
-/// **Each candidate's seed concentration times `ratio` per window-flank change it makes**
-/// (`FlankArms::flank_prior_alpha`) — measured and not adopted: under a concentrated STR prior it
-/// prices a homozygous flank change as two changes, so true homozygous flank SNPs come out
-/// heterozygous.
-fn penalise_window_flank_changes(changes: &[(FlankSide, FlankSide)], ratio: f64, seed: &mut [f64]) {
-    for (slot, (left, right)) in seed.iter_mut().zip(changes) {
-        let edits = left.as_ref().map_or(0, |s| s.1) + right.as_ref().map_or(0, |s| s.1);
-        if edits > 0 {
-            *slot = (*slot * ratio.powi(edits)).max(crate::genetics::MIN_ALT_CONCENTRATION);
-        }
-    }
-}
-
-thread_local! {
-    /// The log-prior to add to each genotype at the STR bundle being called
-    /// (`FlankArms::flank_prior`); empty at every other locus.
-    static FLANK_GENOTYPE_PENALTY: std::cell::RefCell<Vec<f64>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// **Each genotype's log-prior penalty for the window-flank changes it carries**
-/// (`FlankArms::flank_prior`): `ln(ratio)` per distinct change, counted once however many of the
-/// genotype's copies carry it, so a homozygous flank SNP pays what a heterozygous one does — as on
-/// the SNP/indel path, where both cost about one alternative concentration. `ratio` is that path's
-/// alternative concentration over its reference one.
-fn set_flank_genotype_penalty(
-    changes: &[(FlankSide, FlankSide)],
-    genotypes: &crate::calling::GenotypeTableView<'_>,
-    ratio: f64,
-) {
-    if crate::locus_generation::FLANK_ARMS.flank_prior_cohort {
-        set_flank_cohort_penalty(changes, genotypes, ratio);
-        return;
-    }
-    let allele_count = genotypes.allele_count();
-    let arms = *crate::locus_generation::FLANK_ARMS;
-    let per_change = ratio.ln() * if arms.flank_prior_half { 0.5 } else { 1.0 };
-    FLANK_GENOTYPE_PENALTY.with(|penalty| {
-        let mut penalty = penalty.borrow_mut();
-        penalty.clear();
-        if changes.iter().all(|(l, r)| l.is_none() && r.is_none()) {
-            return;
-        }
-        for counts in genotypes.genotype_allele_counts().chunks_exact(allele_count) {
-            let mut lefts: Vec<&FlankSide> = Vec::new();
-            let mut rights: Vec<&FlankSide> = Vec::new();
-            for (allele, &copies) in counts.iter().enumerate() {
-                if copies == 0 {
-                    continue;
-                }
-                let (left, right) = &changes[allele];
-                if left.is_some() && !lefts.contains(&left) {
-                    lefts.push(left);
-                }
-                if right.is_some() && !rights.contains(&right) {
-                    rights.push(right);
-                }
-            }
-            let edits: i32 = lefts.iter().chain(&rights).map(|s| s.as_ref().map_or(0, |s| s.1)).sum();
-            penalty.push(f64::from(edits) * per_change);
-        }
-    });
-}
-
-/// What [`add_flank_cohort_penalty`] needs at one STR bundle (`FlankArms::flank_prior_cohort`):
-/// each distinct window-flank change, the alleles carrying it and how many changes it makes; the
-/// genotype table's copy rows; and the seed ratio, at half strength where `priorhalf` is set.
-struct FlankCohortPenalty {
-    carriers: Vec<(Vec<usize>, i32)>,
-    genotype_copies: Vec<u32>,
-    allele_count: usize,
-    ratio: f64,
-}
-
-thread_local! {
-    static FLANK_COHORT_PENALTY: std::cell::RefCell<Option<FlankCohortPenalty>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// **The flank prior as the SNP/indel path's prior would price the same change, learned from the
-/// cohort**: a genotype carrying a window-flank change pays `ln((θ + c) / (1 + c))` per change,
-/// where `c` is the expected copies of that change the other samples carry. At one sample, or a
-/// change no other sample shows, that is `ln θ`; a change common in the cohort costs nearly
-/// nothing — what a Dirichlet prior of reference weight one and alternative weight `θ` gives a
-/// biallelic SNP after seeing the other samples.
-fn set_flank_cohort_penalty(
-    changes: &[(FlankSide, FlankSide)],
-    genotypes: &crate::calling::GenotypeTableView<'_>,
-    ratio: f64,
-) {
-    let mut carriers: Vec<((u8, &FlankSide), Vec<usize>, i32)> = Vec::new();
-    for (allele, (left, right)) in changes.iter().enumerate() {
-        for (side, tag) in [(left, 0u8), (right, 1u8)] {
-            let Some((_, edits)) = side else { continue };
-            match carriers.iter_mut().find(|(key, _, _)| *key == (tag, side)) {
-                Some(entry) => entry.1.push(allele),
-                None => carriers.push(((tag, side), vec![allele], *edits)),
-            }
-        }
-    }
-    let arms = *crate::locus_generation::FLANK_ARMS;
-    let ratio = if arms.flank_prior_half { ratio.sqrt() } else { ratio };
-    FLANK_COHORT_PENALTY.with(|slot| {
-        *slot.borrow_mut() = (!carriers.is_empty()).then(|| FlankCohortPenalty {
-            carriers: carriers.into_iter().map(|(_, a, e)| (a, e)).collect(),
-            genotype_copies: genotypes.genotype_allele_counts().to_vec(),
-            allele_count: genotypes.allele_count(),
-            ratio,
-        });
-    });
-}
-
-/// Add [`set_flank_cohort_penalty`]'s penalty to one sample's prior row, where one is set.
-fn add_flank_cohort_penalty(prior_row: &mut [LogProb], cohort: &[f64], sample: &[f64]) {
-    FLANK_COHORT_PENALTY.with(|slot| {
-        let slot = slot.borrow();
-        let Some(p) = slot.as_ref() else { return };
-        if p.genotype_copies.len() != prior_row.len() * p.allele_count || cohort.len() != p.allele_count {
-            return;
-        }
-        let cost: Vec<f64> = p
-            .carriers
-            .iter()
-            .map(|(alleles, edits)| {
-                let others: f64 = alleles
-                    .iter()
-                    .map(|&a| (cohort[a] - sample.get(a).copied().unwrap_or(0.0)).max(0.0))
-                    .sum();
-                f64::from(*edits) * ((p.ratio + others) / (1.0 + others)).ln()
-            })
-            .collect();
-        for (slot, copies) in prior_row.iter_mut().zip(p.genotype_copies.chunks_exact(p.allele_count)) {
-            let add: f64 = p
-                .carriers
-                .iter()
-                .zip(&cost)
-                .filter(|((alleles, _), _)| alleles.iter().any(|&a| copies[a] > 0))
-                .map(|(_, c)| c)
-                .sum();
-            *slot = LogProb(slot.get() + add);
-        }
-    });
-}
-
-/// Clear the genotype penalty, at every locus that is not an STR bundle under `flank_prior`.
-fn clear_flank_genotype_penalty() {
-    FLANK_COHORT_PENALTY.with(|slot| *slot.borrow_mut() = None);
-    FLANK_GENOTYPE_PENALTY.with(|penalty| penalty.borrow_mut().clear());
-}
-
-/// Add the genotype penalty, where one is set for a row of this length.
-fn add_flank_genotype_penalty(prior_row: &mut [LogProb]) {
-    FLANK_GENOTYPE_PENALTY.with(|penalty| {
-        let penalty = penalty.borrow();
-        if penalty.len() == prior_row.len() {
-            for (slot, add) in prior_row.iter_mut().zip(penalty.iter()) {
-                *slot = LogProb(slot.get() + add);
-            }
-        }
-    });
-}
-
-
 fn bundle_prior_of<'a>(
     detail: &SsrBundleDetail,
     candidate_parses: &[crate::region_typing::run_parse::RunParse],
@@ -2557,7 +2353,6 @@ where
         // **The repeat locus's prior, looked up once here** and read both by the seed below and
         // by every build of the tract's likelihood table ([`StrLocusPrior`] says why it must be
         // one lookup). `None` at an ordinary site.
-        clear_flank_genotype_penalty();
         let str_prior = str_prior_of(evidence, parameters);
         let allele_length_variation_rung = match (evidence, &str_prior) {
             (LocusEvidence::Generic { .. }, _) => {
@@ -2587,18 +2382,16 @@ where
                     .flat_map(|parse| parse.copies())
                     .collect();
                 let _ = fill_ssr_bundle_seed(&run_counts, prior, scratch.seed_concentration_mut());
-                let arms = *crate::locus_generation::FLANK_ARMS;
-                if arms.flank_prior || arms.flank_prior_alpha {
-                    let seed = parameters.prior_seed();
-                    let ratio = (seed.alpha_alt_total() / seed.alpha_ref()).clamp(1e-12, 1.0);
-                    let changes = window_flank_changes(&candidates, candidate_parses);
-                    if arms.flank_prior_alpha {
-                        penalise_window_flank_changes(&changes, ratio, scratch.seed_concentration_mut());
-                    }
-                    if arms.flank_prior {
-                        set_flank_genotype_penalty(&changes, &genotypes, ratio);
-                    }
-                }
+                // **A change to the bases beside the repeat is priced as the SNP/indel path prices
+                // a SNP**, at the square root of that path's alternative-to-reference ratio and
+                // relaxed by the other samples' copies (`FlankChangePrior`; `str_bundle_loci.md`
+                // §7.4.1). The length-keyed seed above gives such an allele its length's full weight.
+                let seed = parameters.prior_seed();
+                scratch.flank_change_prior_mut().fill(
+                    candidates.iter(),
+                    candidate_parses,
+                    seed.alpha_alt_total() / seed.alpha_ref(),
+                );
                 Some(prior.rung())
             }
             (

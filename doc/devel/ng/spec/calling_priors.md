@@ -660,6 +660,10 @@ the alleles that sit on it**, so the total is a property of the locus and not of
 of one length the cohort happened to show. Open (Q3, §11), and it needs the interrupted-repeat work
 to say how the division should be weighted.
 
+*Added 2026-12-02.* **An allele of the same length that changes a base beside the repeat** (in the
+flank window an STR bundle's record holds) is not left at its rung's weight: its genotypes pay a
+SNP's prior for the change ([`str_bundle_loci.md`](str_bundle_loci.md) §7.4.1).
+
 ### 5.3 What is and is not measured here
 
 **The marginalized prior is adopted on the STR path by argument, not yet by measurement, and that

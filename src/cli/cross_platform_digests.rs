@@ -1367,7 +1367,13 @@ mod tests {
     /// `cq-fix-a-window`): an STR locus covers its repeat and up to 6 flank bases each side, so the
     /// fixture's tract record, the census of its tract and the fit read from it all change. Linux
     /// (glibc) is not yet compared.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "a65d655d087fe0b67656d53e0481d2ac";
+    ///
+    /// **Re-recorded 2026-12-02 on macOS (arm64) only**, for the flank-handling change (branch
+    /// `cq-flank-handling`): a low-quality flank base that agrees with the reference keeps its
+    /// letter, and a candidate that changes a flank base pays a SNP's prior. One byte group moves:
+    /// at the STR record chrV:195 one sample's GQ goes from 41 to 51, its genotype and PL
+    /// unchanged. It was `a65d655d087fe0b67656d53e0481d2ac`. Linux (glibc) is not yet compared.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "3d719b485daca5f474f735a79ea61535";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

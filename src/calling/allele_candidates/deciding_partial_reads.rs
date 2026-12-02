@@ -47,7 +47,7 @@ use crate::cohort_observation::{
     AlleleSupport, CohortObservation, PartialObservation, SampleSupport, SupportedAllele,
 };
 use crate::locus_generation::{
-    FlankDeletion, HeldFlank, LocusLen, ReadWitness, agrees_where_known,
+    FlankDeletion, HeldFlank, LocusLen, ReadWitness, UNKNOWN_BASE, agrees_where_known,
     ends_where_known, has_unknown_base, starts_where_known,
 };
 
@@ -250,7 +250,7 @@ fn read_as_the_reference_in_the_window(
     let len = spelling.len();
     let mut filled = spelling.to_vec();
     for (at, base) in filled.iter_mut().enumerate() {
-        if !crate::locus_generation::is_unknown(*base) {
+        if *base != UNKNOWN_BASE {
             continue;
         }
         let from_the_end = len - at;

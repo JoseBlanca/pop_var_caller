@@ -349,10 +349,6 @@ pub fn letters_after_runs(
         if read_base == UNKNOWN_BASE {
             continue;
         }
-        if let Some(score) = crate::locus_generation::low_quality_letter_ln(read_base, candidate_base) {
-            total_ln += score;
-            continue;
-        }
         total_ln += match context {
             None => {
                 if read_base == candidate_base {

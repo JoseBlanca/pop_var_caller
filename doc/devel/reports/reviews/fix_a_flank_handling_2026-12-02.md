@@ -34,7 +34,7 @@ heterozygous tracts right at 10×), but it invents more alleles than it recovers
 
 ## 1. How the arms were built and measured
 
-One binary built from this branch runs every alternative, chosen by the environment variable
+At the measurement commit (069cce05), one binary built from this branch ran every alternative, chosen by the environment variable
 `PVC_FLANK_ARM` (`FlankArms` in `src/locus_generation/mod.rs`). Unset, its calls are fix A's byte
 for byte (checked on HG002 at all four depths). This is measurement scaffolding, not a proposed
 interface.
@@ -240,15 +240,63 @@ almost nothing, which is what kept tomato at fix A's level; the stuttering bench
 showed the single-sample form losing 75 bundle cells and the cohort form none. Measured on HG002
 (one sample, 5×–50×), tomato (63 samples at about 3×) and the 50-sample benchmark only.
 
-**Before merging**, the switches would become the default behaviour, the `afterrun`, `lowq`,
-`pad`, allele-weight and substitution-only code would be removed, and the touched modules would
-need unit tests for the two kept changes (none were written for this measurement). Clippy flags five uses of `f64::ln` and `f64::powi` in the scaffolding; the project's own `float` functions must replace them, since the cross-platform digests depend on them.
+## 5. The adopted change (owner's approval, 2026-12-02)
+
+The owner approved the two recommended changes. They are now the caller's default behaviour on this
+branch; the switches and the code of every other alternative are removed. §1–§4 above are the
+record of the measurement, made at commit 069cce05.
+
+**What is in the code.**
+
+- `SsrLocus::mask_window_flanks` (`src/locus_generation/ssr.rs`): a window-flank base read below
+  Phred 20 is written as `N` only where it differs from the reference's base at the same place,
+  counted from the window's outer edge. It applies wherever the window is masked: a complete read
+  at both ends, a partial read at the end it held.
+- `genotype_prior::flank_change` (`FlankChangePrior`): the charge of §1's cohort form, built once
+  per STR bundle beside the seed (`summarise_condition.rs`), kept in the calling scratch, and added
+  to each sample's prior row on every seeded pass (`score_one_sample`). Its logarithm is the
+  project's cross-platform one (`crate::float::ln`).
+- Tests: the `N` rule for a complete read (both ends, a read one repeat unit longer than the
+  reference), and for a partial read from each end; the prior at one sample, a heterozygous and a
+  homozygous carrier charged the same, a change the cohort shares charged less, a shared change
+  charged once and two changes twice, a right-flank change, and a length change charged nothing.
+
+**Specs.** `str_bundle_loci.md` §7.4.1 (new: the flank-change prior), `calling_priors.md` §5.2 (a
+pointer to it), `psp_file_format.md` ("Format 1.2": the `N` rule; the format version does not
+change, since a kept letter is a valid byte and no file of the earlier rule was released), and
+`hidden_paralog_filter.md` §3 ("Low-quality flank bases"). No sentence of `doc/user` became false;
+`methods.md` §8 describes the STR prior's seed by length only, which is still true of the seed but
+no longer the whole prior at a repeat with a flank change.
+
+**The final build gives the measured numbers exactly** (`final_check.sh`; `results/*_final_build*`):
+its HG002 calls at 5×, 10×, 30× and 50× are byte for byte those of the measured arm, so every HG002
+figure in §3.1 holds unchanged; on tomato, the same 7 of 11 windows, the same flank-change counts
+(2,618 and 2,284 sample-loci) and the same psp row counts; the stuttering benchmark's cells and the
+case catalogue's table are the same as in §3.3.
+
+**Gate** (`results/gate_final_build.out`, three passes, against the baseline recorded on
+126eaf48): 35 of the 66 outputs differ, as for the measured arm, and the passes agree with each
+other. Instructions: every step within 0.1% of the baseline except calling, which retires 0.2% to
+3.0% fewer (`tomato16-call-from-psps` −3.0%, `tomato315-call-from-psps` −2.0%, `hg002-call-from-psps`
+−1.2%). One memory flag, `tomato16-estimate-parameters` 31.2 MB against 29.9 (+7.2%, tolerance
+3.4%). Total wall time 132.8 s against 133.2 s (−0.3%). **The gate's baseline is not re-recorded on
+this branch**; it is re-recorded when the change reaches `main`.
+
+**Cross-platform digests: one re-recorded, on macOS only.** The 21-sample fixture's calls moved:
+at the STR record chrV:195 one sample's GQ rises from 41 to 51, its genotype and PL unchanged; no
+other byte of the VCF and no byte of the fitted parameters moves. `OF_21_SAMPLES_CALLS_MD5` is
+re-recorded (`a65d655d…` → `3d719b48…`). Linux has not been compared, as for fix A's own
+re-recording.
+
+**Tests.** The library and integration tests pass (5,377 library tests; 9 ignored, as on `main`);
+clippy is clean on all targets and `scripts/check_float_ban.sh` passes.
 
 ## Files
 
 `fix_a_flank_handling_2026-12-02/`:
 
-- `run_all.sh` — every measurement, in order;
+- `run_all.sh` — every measurement, in order, at commit 069cce05;
+- `final_check.sh` — the measurement set on the final build;
 - `hg002_arm.sh`, `hg002_run.sh`, `hg002_score.sh`, `hg002_score_cov.sh`, `common_scoring.sh`,
   `summary_hg002.py`, `het_tracts.py` — HG002 calls and scores (the earlier reports' scripts, with
   outputs moved to this worktree);
@@ -258,8 +306,6 @@ need unit tests for the two kept changes (none were written for this measurement
 - `run_explain.sh` — `--explain-loci` over a few regions;
 - `results/` — the tables behind §2 and §3.
 
-Code: `src/locus_generation/mod.rs` (`FlankArms`, `is_unknown`), `src/locus_generation/ssr.rs`
-(`mask_window_flanks`, `mask_after_runs`), `src/locus_generation/ssr/classify.rs`
-(`padded_complete`), `src/calling/likelihood/ssr_emission.rs` and `src/misread_context.rs` (lower
-case letters), `src/calling/inference/summarise_condition.rs` (`window_flank_changes`,
-`set_flank_genotype_penalty`, `set_flank_cohort_penalty`).
+Code: `src/locus_generation/ssr.rs` (`mask_window_flanks`), `src/calling/genotype_prior/flank_change.rs`,
+`src/calling/inference/summarise_condition.rs` (where the prior is built and charged),
+`src/calling/scratch.rs`. The removed alternatives are at commit 069cce05.

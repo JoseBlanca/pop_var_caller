@@ -552,6 +552,41 @@ record's length-spectrum rung is the weakest of the runs'. For one run this is t
 bit (`a_one_run_bundles_seed_is_its_runs_segment_seed`). Each run's offsets are measured from its
 own count in the reference allele's parse.
 
+#### 7.4.1 A change to the bases beside the repeat (added 2026-12-02)
+
+**A candidate that changes a window-flank base pays a SNP's prior for it**
+(`genotype_prior::flank_change`, `FlankChangePrior`). The seed above is keyed by run counts, so a
+candidate whose bases before the first run or after the last differ from the reference's — a SNP or
+a small indel beside the repeat, inside the flank window two-alignments fix A added — took its
+length's full weight, where the SNP/indel path would have charged the same change a SNP's prior.
+
+The charge is on the genotype, not the allele. For each distinct flank change any of a genotype's
+alleles carries, the genotype's log-prior gains `ln((θ + c) / (1 + c))` per changed base:
+
+- **θ** is the square root of the SNP/indel path's alternative-to-reference concentration ratio
+  (`SpectrumSeed`), about 1 in 32 at that path's default of 1 in 1,000;
+- **c** is the expected copies of that change the other samples carry, the calling loop's
+  leave-one-out term. At one sample `c` is zero and the charge is `ln θ`; a change common in the
+  cohort costs almost nothing, as a Dirichlet prior with reference weight one and alternative weight
+  θ would give a biallelic SNP after seeing the other samples;
+- a change counts **once per genotype**, however many of its copies carry it, so a homozygous
+  carrier pays what a heterozygous one does, as on the SNP/indel path;
+- a flank of the reference's length counts one change per substituted base; a flank of another
+  length counts one (an indel). A change of run length alone is no flank change.
+
+It is charged on every seeded pass and not on the first, flat one, and only at bundles.
+
+**Why.** Without it, on HG002 at 30× fix A called 77 false flank variants pre-fix-A calling did
+not, most of them the base beside a homopolymer misread as one more copy of the run by the reads
+that had just sequenced through it; with it, 41. **Why the square root.** The full ratio loses 66
+heterozygous tracts at 5× on HG002 and 123 true flank variants; the square root loses none of the
+tracts. **Why the cohort term.** Charged in full at every sample, a common flank change in a cohort
+is suppressed: on the 63-accession tomato cohort that dropped about 1,300 flank-change genotypes
+pre-fix-A calling makes, and on the 50-sample stuttering benchmark 75 bundle cells; with `c`, both
+stay at fix A's level. Measured in `reports/reviews/fix_a_flank_handling_2026-12-02.md`, which also
+records the forms not adopted (the charge on the allele's concentration, which charges a homozygote
+twice; substitutions only).
+
 ### 7.5 The record
 
 One multi-allelic record over the hull, widened over the flanks by edge deletions exactly as an STR

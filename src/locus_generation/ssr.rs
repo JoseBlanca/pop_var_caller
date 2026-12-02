@@ -85,9 +85,6 @@ enum WindowSide {
 /// Base quality below which a read's base in the flank window is written as unknown.
 const WINDOW_FLANK_MIN_BASE_QUALITY: u8 = 20;
 
-/// Shortest homopolymer beside a window flank after which `FlankArms::after_run` masks the flank.
-const MIN_MASKED_RUN: usize = 8;
-
 /// Which kind of repeat ground a [`MeasuredRepeat`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MeasuredGround {
@@ -251,20 +248,30 @@ impl SsrLocus {
             - self.repeat.tract_len() as usize
     }
 
-    /// **A read's low-quality bases in the flank window, written as unknown**
-    /// ([`UNKNOWN_BASE`]), and the qualities the read's quality gate is to judge: those of its
-    /// bases outside the window.
+    /// **A read's low-quality bases in the flank window that disagree with the reference, written
+    /// as unknown** ([`UNKNOWN_BASE`]), and the qualities the read's quality gate is to judge:
+    /// those of its bases outside the window.
     ///
     /// The window's flank bases are mostly fixed sequence, and a misread there makes the read's
     /// bases a sequence of their own that no haplotype carries — one more observation, and a read
     /// whose letters disagree with every candidate. A base read at Phred below
-    /// [`WINDOW_FLANK_MIN_BASE_QUALITY`] there says little about which sequence the read
-    /// carries, so it is written as unknown, which every later comparison treats as agreeing
-    /// with any letter ([`agrees_where_known`](super::agrees_where_known)): it counts for no
-    /// candidate and against none.
+    /// [`WINDOW_FLANK_MIN_BASE_QUALITY`] that differs from the reference's base at the same place
+    /// in the window says little about which sequence the read carries, so it is written as
+    /// unknown, which every later comparison treats as agreeing with any letter
+    /// ([`agrees_where_known`](super::agrees_where_known)): it counts for no candidate and against
+    /// none. The place is counted from the window's outer edge, the read's first bases against the
+    /// window's first, its last against the window's last.
     ///
-    /// **Not the reference's letter**, which the first version wrote. That made a homozygous
-    /// carrier of a flank SNP show reference reads it never had — 1 to 6 per carrier at
+    /// **A low-quality base that agrees with the reference keeps its letter** (2026-12-02,
+    /// `fix_a_flank_handling_2026-12-02.md`). Written as unknown, such a base counted for nothing,
+    /// so at the base after a homopolymer — read below Phred 20 by most reads that just crossed the
+    /// run — the few misread copies that cleared Phred 20 were left to decide: on HG002 at 30× that
+    /// was 27 more false flank variants than when the base counted for the reference. Kept, it
+    /// counts for the reference as it reads. A low-quality base showing another letter stays
+    /// neutral, so a carrier of a flank SNP still shows no reference reads it never had.
+    ///
+    /// **Not the reference's letter everywhere**, which the first version wrote. That made a
+    /// homozygous carrier of a flank SNP show reference reads it never had — 1 to 6 per carrier at
     /// SL4.0ch01:15,078,668 on tomato — which biased its genotype towards the reference and gave
     /// the hidden-duplication filter false evidence for a collapsed copy
     /// (`two_alignments_fix_a_final2_2026-12-01.md`).
@@ -272,64 +279,6 @@ impl SsrLocus {
     /// Returns the qualities of `bases` with the window's ends cut off, for the quality gate: a
     /// read is not dropped for a poor tail in the flank when its repeat was read well. A ground
     /// with no window answers every quality and changes nothing.
-    /// **The window-flank bases a read reaches just after sequencing through a homopolymer of at
-    /// least [`MIN_MASKED_RUN`] bases, written as unknown whatever their quality**
-    /// (`FlankArms::after_run`): a forward read's right window when the hull ends on such a run, a
-    /// reverse read's left window when it starts on one. Reads reaching that flank before the run
-    /// keep their letters, so a flank change there is read from them alone.
-    pub(super) fn mask_after_runs(&self, bases: &mut [u8], side: WindowSide, reverse: bool) {
-        if !super::FLANK_ARMS.after_run {
-            return;
-        }
-        let (before, after) = self.repeat.window_flanks;
-        let hull_len = self.repeat.tract_len() as usize;
-        let hull_start = self.left_flank_len();
-        let hull = &self.tract_with_margin_bases[hull_start..hull_start + hull_len];
-        let len = bases.len();
-        let run_from = |mut at: usize, step_back: bool| -> usize {
-            let base = hull[at];
-            let mut n = 1;
-            loop {
-                if step_back {
-                    if at == 0 {
-                        break;
-                    }
-                    at -= 1;
-                } else {
-                    at += 1;
-                    if at >= hull.len() {
-                        break;
-                    }
-                }
-                if hull[at] != base {
-                    break;
-                }
-                n += 1;
-            }
-            n
-        };
-        if reverse
-            && before > 0
-            && before < hull_len
-            && matches!(side, WindowSide::Both | WindowSide::Start)
-            && run_from(before, false) >= MIN_MASKED_RUN
-        {
-            for base in bases.iter_mut().take(before.min(len)) {
-                *base = UNKNOWN_BASE;
-            }
-        }
-        if !reverse
-            && after > 0
-            && after < hull_len
-            && matches!(side, WindowSide::Both | WindowSide::End)
-            && run_from(hull_len - after - 1, true) >= MIN_MASKED_RUN
-        {
-            for base in bases.iter_mut().rev().take(after.min(len)) {
-                *base = UNKNOWN_BASE;
-            }
-        }
-    }
-
     fn mask_window_flanks<'q>(
         &self,
         bases: &mut [u8],
@@ -341,27 +290,15 @@ impl SsrLocus {
             return quals;
         }
         let hull_len = self.repeat.tract_len() as usize;
-        let len = bases.len();
-        let mut inner = 0..len;
-        let arms = *super::FLANK_ARMS;
         let hull_start = self.left_flank_len();
         let hull = &self.tract_with_margin_bases[hull_start..hull_start + hull_len];
-        // What a low-quality base becomes: unknown, its letter in lower case, or (`nref`) unknown
-        // only where it differs from the reference's base at the same place in the window.
-        let masked = |base: u8, reference: u8| -> u8 {
-            if arms.low_quality_letters && base.is_ascii_uppercase() && base != b'N' {
-                base.to_ascii_lowercase()
-            } else if arms.n_only_where_differs && base == reference {
-                base
-            } else {
-                UNKNOWN_BASE
-            }
-        };
+        let len = bases.len();
+        let mut inner = 0..len;
         if matches!(side, WindowSide::Both | WindowSide::Start) {
             let reach = before.min(len).min(hull_len);
             for at in 0..reach {
-                if quals[at] < WINDOW_FLANK_MIN_BASE_QUALITY {
-                    bases[at] = masked(bases[at], hull[at]);
+                if quals[at] < WINDOW_FLANK_MIN_BASE_QUALITY && bases[at] != hull[at] {
+                    bases[at] = UNKNOWN_BASE;
                 }
             }
             inner.start = reach;
@@ -369,8 +306,11 @@ impl SsrLocus {
         if matches!(side, WindowSide::Both | WindowSide::End) {
             let reach = after.min(len).min(hull_len);
             for back in 0..reach {
-                if quals[len - 1 - back] < WINDOW_FLANK_MIN_BASE_QUALITY {
-                    bases[len - 1 - back] = masked(bases[len - 1 - back], hull[hull_len - 1 - back]);
+                let at = len - 1 - back;
+                if quals[at] < WINDOW_FLANK_MIN_BASE_QUALITY
+                    && bases[at] != hull[hull_len - 1 - back]
+                {
+                    bases[at] = UNKNOWN_BASE;
                 }
             }
             inner.end = (len - reach).max(inner.start);
@@ -1102,13 +1042,37 @@ mod tests {
         quals[2] = 5;
         locus.mask_window_flanks(&mut bases, &quals, WindowSide::Start);
         assert_eq!(
-            &bases, b"NNNNNACACACA",
-            "the last bases, past the window, are left"
+            &bases, b"GGNCAACACACA",
+            "only the low-quality flank base that differs from the reference; the last bases, past \
+             the window, are left"
         );
         let mut from_the_right = b"CACTTGGA".to_vec();
         let quals = vec![5u8; from_the_right.len()];
         locus.mask_window_flanks(&mut from_the_right, &quals, WindowSide::End);
-        assert_eq!(&from_the_right, b"CACNNNNN");
+        assert_eq!(&from_the_right, b"CACTTGNA");
+    }
+
+    /// **A low-quality flank base that reads as the reference's keeps its letter**, at both ends
+    /// of a complete read, so a correctly read base still counts for the reference; one that
+    /// reads as another letter is unknown. Counted from the window's outer edges, so a read one
+    /// repeat unit longer than the reference is compared with the right bases at its far end.
+    #[test]
+    fn a_low_quality_flank_base_is_unknown_only_where_it_differs_from_the_reference() {
+        let locus = window_locus();
+        // Window `GGTCA` + one more `AC` than the reference + `TTGCA`.
+        let mut bases = b"GGTCAACACACACACACTTGCA".to_vec();
+        let quals = vec![5u8; bases.len()];
+        locus.mask_window_flanks(&mut bases, &quals, WindowSide::Both);
+        assert_eq!(
+            &bases, b"GGTCAACACACACACACTTGCA",
+            "every low-quality flank base agrees"
+        );
+        let mut bases = b"GCTCAACACACACACACTTGAA".to_vec();
+        locus.mask_window_flanks(&mut bases, &quals, WindowSide::Both);
+        assert_eq!(
+            &bases, b"GNTCAACACACACACACTTGNA",
+            "the two that differ are unknown"
+        );
     }
 
     /// A ground with no window changes nothing.

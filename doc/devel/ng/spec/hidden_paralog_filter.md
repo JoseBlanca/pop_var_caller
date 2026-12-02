@@ -611,7 +611,8 @@ one after it. Both are pure functions of the record, so the spill and the file d
 thread count.
 
 **Low-quality flank bases.** The STR generator writes a window-flank base read below Phred 20 as
-unknown (`N`), and the flank tallies count such a read for the one flank it agrees with, or for
+unknown (`N`) where it differs from the reference's base there (one that agrees keeps its letter,
+since 2026-12-02), and the flank tallies count such a read for the one flank it agrees with, or for
 none. Until 2026-12-01 it wrote the reference's letter there; in a homozygous carrier one or two
 low-quality alternative bases then counted as reference reads, which removed the
 homozygous-alternative veto §3.2 relies on (SL4.0ch01:15,078,668 `T>C`: ratio 8.6 against `main`'s

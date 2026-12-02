@@ -148,6 +148,11 @@ pub struct CallingScratch<SsrEmissionScratch> {
     ///
     /// [`genotype_prior`]: super::genotype_prior
     seed_concentration: Vec<f64>,
+    /// **The locus's flank-change prior**: at an STR bundle, the changes its candidates make to
+    /// the bases beside the repeat, charged on every seeded pass
+    /// ([`FlankChangePrior`](super::genotype_prior::FlankChangePrior)); empty at every other
+    /// locus. Built once per locus, with the seed.
+    flank_change_prior: crate::calling::genotype_prior::FlankChangePrior,
     /// One entry per allele: the sample being scored, its own concentration — the seed plus
     /// what the *other* samples showed here.
     sample_concentration: Vec<f64>,
@@ -335,6 +340,8 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
         alleles: &CandidateAlleles,
         genotypes: &GenotypeTableView<'_>,
     ) {
+        // The previous locus's flank changes must not be charged here; a bundle fills its own.
+        self.flank_change_prior.clear();
         assert_eq!(
             genotypes.allele_count(),
             alleles.len(),
@@ -655,6 +662,14 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
     pub fn seed_concentration_mut(&mut self) -> &mut [f64] {
         self.assert_prepared();
         &mut self.seed_concentration
+    }
+
+    /// The locus's flank-change prior, to fill (or clear) once per locus, beside the seed.
+    #[inline]
+    pub fn flank_change_prior_mut(
+        &mut self,
+    ) -> &mut crate::calling::genotype_prior::FlankChangePrior {
+        &mut self.flank_change_prior
     }
 
     #[cfg(test)]
@@ -1300,6 +1315,7 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
         SampleScoringBuffers {
             sample,
             seed_concentration: &self.seed_concentration,
+            flank_change_prior: &self.flank_change_prior,
             cohort_expected_copies: &self.cohort_expected_copies,
             genotype_likelihoods: &self.genotype_likelihoods[genotype_row],
             sample_concentration: &mut self.sample_concentration,
@@ -1471,6 +1487,9 @@ pub(crate) struct SampleScoringBuffers<'a> {
     /// The locus's seed concentration — one entry per allele, the same for every sample,
     /// and what the prior falls back to where the cohort says nothing.
     pub seed_concentration: &'a [f64],
+    /// The locus's flank-change prior, added to the prior row on a seeded pass; empty except at
+    /// an STR bundle whose candidates change a window-flank base.
+    pub flank_change_prior: &'a crate::calling::genotype_prior::FlankChangePrior,
     /// The cohort's expected allele copies as the previous pass left them, this sample's
     /// own contribution included.
     pub cohort_expected_copies: &'a [f64],

@@ -12,7 +12,7 @@ use super::read_region::{
 use super::{MeasuredGround, RepeatDelimiter, SsrLocus, WindowSide};
 use crate::alignment::{ReadBases, RepeatContext, RepeatGeometry, RepeatSpan, StutterModel};
 use crate::bam::alignment_input::CigarOp;
-use crate::locus_generation::{FlankDeletion, HeldFlank, LocusLen, ReadWitness, UNKNOWN_BASE};
+use crate::locus_generation::{FlankDeletion, HeldFlank, LocusLen, ReadWitness};
 use crate::read::aligned_read::AlignedRead;
 use crate::types::Bp;
 use std::ops::Range;
@@ -346,14 +346,8 @@ pub(super) fn classify_read<A: RepeatDelimiter>(
             let spelled = input_span.expect("the guard checked it is Some");
             complete_or_low_quality(locus, read, spelled, flank_deletion, qual_buffer)
         }
-        RepeatSpan::FromLeft(tract) => {
-            padded_complete(read, &region, &tract, HeldFlank::Left, locus, qual_buffer)
-                .unwrap_or_else(|| partial(read, &region, &tract, HeldFlank::Left, locus))
-        }
-        RepeatSpan::FromRight(tract) => {
-            padded_complete(read, &region, &tract, HeldFlank::Right, locus, qual_buffer)
-                .unwrap_or_else(|| partial(read, &region, &tract, HeldFlank::Right, locus))
-        }
+        RepeatSpan::FromLeft(tract) => partial(read, &region, &tract, HeldFlank::Left, locus),
+        RepeatSpan::FromRight(tract) => partial(read, &region, &tract, HeldFlank::Right, locus),
         RepeatSpan::Unanchored => Classified::NoObservation(NoObservationReason::NoBorderAnchored),
     }
 }
@@ -1004,7 +998,6 @@ fn complete_or_low_quality(
     let tract_qual = &read.qual[tract.clone()];
     let mut bases: Box<[u8]> = read.seq[tract].into();
     let gated = locus.mask_window_flanks(&mut bases, tract_qual, WindowSide::Both);
-    locus.mask_after_runs(&mut bases, WindowSide::Both, read.flag & 0x10 != 0);
     if passes_quality_gate(gated, MIN_REGION_Q1, qual_buffer) {
         Classified::Observed {
             bases,
@@ -1016,98 +1009,6 @@ fn complete_or_low_quality(
     } else {
         Classified::NoObservation(NoObservationReason::LowQuality)
     }
-}
-
-/// Fewest bases of the far window flank a read must show, matching the reference's and not
-/// continuing the repeat, for [`padded_complete`] to call it complete.
-const MIN_PADDED_WINDOW_MATCH: usize = 3;
-
-/// **A read that crossed the repeat and stopped inside the far window flank, as a complete read
-/// with the window bases it never reached unknown** (`FlankArms::pad_window`) — or `None`, and the
-/// read stays the partial it was.
-///
-/// Fix A measures a repeat with up to six flank bases a side, so a read has to reach that much
-/// further to be complete than it did before. A read ending in those bases has still shown where
-/// the repeat ends, when its last bases are the far flank's first ones, and enough of them that
-/// they cannot be more copies of the repeat. Such a read is kept as complete, its missing window
-/// bases written as unknown, so a low-coverage allele keeps the complete reads it had before fix A.
-fn padded_complete(
-    read: &AlignedRead,
-    region: &Range<usize>,
-    tract: &Range<u64>,
-    border: HeldFlank,
-    locus: &SsrLocus,
-    qual_buffer: &mut Vec<u8>,
-) -> Option<Classified> {
-    if !crate::locus_generation::FLANK_ARMS.pad_window {
-        return None;
-    }
-    let (before, after) = locus.repeat.window_flanks;
-    let tract = to_usize(tract);
-    if tract.is_empty() {
-        return None;
-    }
-    let absolute = region.start + tract.start..region.start + tract.end;
-    let bases = &read.seq[absolute.clone()];
-    let quals = &read.qual[absolute.clone()];
-    let hull_start = locus.left_flank_len();
-    let hull_len = locus.repeat.tract_len() as usize;
-    let hull = &locus.tract_with_margin_bases[hull_start..hull_start + hull_len];
-    let period = locus.repeat.delimiter_motif.period().max(1);
-    let len = bases.len();
-    // The longest stretch of the far window flank the read ends on (or starts with), between the
-    // floor and one short of the whole window, that is not the repeat carried on.
-    let shown = |j: usize| -> bool {
-        match border {
-            HeldFlank::Left => {
-                let flank = &hull[hull_len - after..];
-                len >= j + period
-                    && bases[len - j..] == flank[..j]
-                    && (0..j).any(|i| bases[len - j + i] != bases[len - j - period + i % period])
-            }
-            HeldFlank::Right => {
-                let flank = &hull[..before];
-                len >= j + period
-                    && bases[..j] == flank[before - j..]
-                    && (0..j).any(|x| {
-                        let phase = (x as i64 - j as i64).rem_euclid(period as i64) as usize;
-                        bases[x] != bases[j + phase]
-                    })
-            }
-        }
-    };
-    let (window, read_stops_here) = match border {
-        HeldFlank::Left => (after, absolute.end == read.seq.len()),
-        HeldFlank::Right => (before, absolute.start == 0),
-    };
-    if window <= MIN_PADDED_WINDOW_MATCH || !read_stops_here {
-        return None;
-    }
-    let j = (MIN_PADDED_WINDOW_MATCH..window).rev().find(|&j| shown(j))?;
-    let missing = window - j;
-    let (padded, padded_quals): (Box<[u8]>, Vec<u8>) = match border {
-        HeldFlank::Left => (
-            bases.iter().copied().chain(std::iter::repeat_n(UNKNOWN_BASE, missing)).collect(),
-            quals.iter().copied().chain(std::iter::repeat_n(0, missing)).collect(),
-        ),
-        HeldFlank::Right => (
-            std::iter::repeat_n(UNKNOWN_BASE, missing).chain(bases.iter().copied()).collect(),
-            std::iter::repeat_n(0, missing).chain(quals.iter().copied()).collect(),
-        ),
-    };
-    let mut padded = padded;
-    let gated = locus.mask_window_flanks(&mut padded, &padded_quals, WindowSide::Both);
-    locus.mask_after_runs(&mut padded, WindowSide::Both, read.flag & 0x10 != 0);
-    if !passes_quality_gate(gated, MIN_REGION_Q1, qual_buffer) {
-        return None;
-    }
-    Some(Classified::Observed {
-        bases: padded,
-        read_witness: ReadWitness::Complete,
-        flank_deletion: FlankDeletion::NONE,
-        held_flank: None,
-        q_sum: ln_p_err_sum(quals),
-    })
 }
 
 /// `Σ ln(P_err)` over base qualities — the per-read base-quality error mass on the tract, in
@@ -1217,14 +1118,6 @@ fn partial(
             HeldFlank::Left => WindowSide::Start,
             HeldFlank::Right => WindowSide::End,
         },
-    );
-    locus.mask_after_runs(
-        &mut bases,
-        match border {
-            HeldFlank::Left => WindowSide::Start,
-            HeldFlank::Right => WindowSide::End,
-        },
-        read.flag & 0x10 != 0,
     );
     Classified::Observed {
         flank_deletion: crate::locus_generation::FlankDeletion::NONE,

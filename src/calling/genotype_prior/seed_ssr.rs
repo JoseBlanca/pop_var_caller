@@ -144,6 +144,10 @@ const SHAPE_FLOOR: f64 = 1e-12;
 /// counts rather than sequences precisely so that change lands in this one function
 /// (`calling_priors.md` §5.2, open as that spec's Q3).
 ///
+/// **At an STR bundle, a candidate that changes a base beside the repeat pays more on top**: its
+/// genotypes are charged a SNP's prior for the change (`genotype_prior::flank_change`,
+/// `str_bundle_loci.md` §7.4.1).
+///
 /// ## The two outermost classes hold everything that far or further
 ///
 /// The fit's window reaches one repeat past the read offsets the census records, and reads can

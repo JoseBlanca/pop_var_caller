@@ -1,0 +1,51 @@
+
+## tract scorer: right over the tract alone / over the tract +-10
+depth	class	main	base	nref_gpriorhalf	final
+5x	homopolymer	1988 / 1941	2053 / 2056	2051 / 2060	2051 / 2060
+5x	period2plus	1429 / 1404	1470 / 1480	1470 / 1481	1470 / 1481
+10x	homopolymer	2934 / 2915	2911 / 2970	2922 / 2986	2922 / 2986
+10x	period2plus	2356 / 2359	2344 / 2411	2344 / 2413	2344 / 2413
+30x	homopolymer	3545 / 3556	3490 / 3587	3502 / 3602	3502 / 3602
+30x	period2plus	2922 / 2948	2888 / 2990	2892 / 2999	2892 / 2999
+50x	homopolymer	3612 / 3630	3547 / 3650	3554 / 3665	3554 / 3665
+50x	period2plus	2956 / 2984	2926 / 3029	2928 / 3034	2928 / 3034
+
+## corrected tract scorer (--tract-readout covering): right, homopolymer / longer; then tracts right in main and wrong here / wrong in main and right here
+depth	class	main	base	nref_gpriorhalf	final
+5x	all	1981 / 1423; -0 +0	2104 / 1513; -174 +385	2103 / 1514; -170 +381	2103 / 1514; -170 +381
+10x	all	2922 / 2359; -0 +0	2995 / 2427; -235 +376	3009 / 2428; -223 +378	3009 / 2428; -223 +378
+30x	all	3543 / 2928; -0 +0	3602 / 2994; -111 +236	3615 / 3002; -93 +239	3615 / 3002; -93 +239
+50x	all	3613 / 2961; -0 +0	3662 / 3033; -79 +200	3674 / 3038; -68 +206	3674 / 3038; -68 +206
+
+## atomised: length / tract / flank / all right (homopolymer of 3,944; longer of 3,397)
+depth	class	main	base	nref_gpriorhalf	final
+5x	homopolymer	2210 / 2115 / 3621 / 1950	2307 / 2239 / 3611 / 2065	2304 / 2237 / 3626 / 2068	2304 / 2237 / 3626 / 2068
+5x	period2plus	1657 / 1545 / 3082 / 1421	1726 / 1626 / 3074 / 1501	1724 / 1625 / 3075 / 1502	1724 / 1625 / 3075 / 1502
+10x	homopolymer	3062 / 3005 / 3758 / 2927	3102 / 3073 / 3739 / 2989	3112 / 3084 / 3752 / 3004	3112 / 3084 / 3752 / 3004
+10x	period2plus	2533 / 2471 / 3198 / 2399	2568 / 2517 / 3192 / 2451	2570 / 2518 / 3197 / 2453	2570 / 2518 / 3197 / 2453
+30x	homopolymer	3648 / 3612 / 3851 / 3582	3675 / 3664 / 3829 / 3617	3681 / 3672 / 3850 / 3631	3681 / 3672 / 3850 / 3631
+30x	period2plus	3079 / 3051 / 3247 / 2999	3109 / 3085 / 3249 / 3042	3118 / 3094 / 3257 / 3052	3118 / 3094 / 3257 / 3052
+50x	homopolymer	3710 / 3679 / 3856 / 3654	3729 / 3720 / 3840 / 3679	3737 / 3729 / 3862 / 3694	3737 / 3729 / 3862 / 3694
+50x	period2plus	3112 / 3085 / 3255 / 3041	3147 / 3129 / 3258 / 3090	3153 / 3134 / 3261 / 3095	3153 / 3134 / 3261 / 3095
+
+## atomised all right, by the truth's zygosity: heterozygous / homozygous tracts
+depth	class	main	base	nref_gpriorhalf	final
+5x	all	1689 / 1682	1768 / 1798	1768 / 1802	1768 / 1802
+10x	all	3325 / 2001	3381 / 2059	3379 / 2078	3379 / 2078
+30x	all	4467 / 2114	4506 / 2153	4507 / 2176	4507 / 2176
+50x	all	4575 / 2120	4597 / 2172	4605 / 2184	4605 / 2184
+(of 4967 het, 2374 hom)
+
+## tracts whose 10 flank bases a side are called wrong
+depth	class	main	base	nref_gpriorhalf	final
+5x	all	638	656	640	640
+10x	all	385	410	392	392
+30x	all	243	263	234	234
+50x	all	230	243	218	218
+
+## haplotypes over tract +-15: right or split, invented, missed (of 15,169)
+depth	class	main	base	nref_gpriorhalf	final
+5x	all	11999, 1424, 3384	12128, 1278, 3197	12136, 1253, 3199	12136, 1253, 3199
+10x	all	13533, 922, 1510	13596, 862, 1428	13630, 803, 1436	13630, 803, 1436
+30x	all	14536, 605, 452	14579, 569, 422	14611, 522, 424	14611, 522, 424
+50x	all	14640, 551, 361	14691, 495, 351	14714, 468, 348	14714, 468, 348

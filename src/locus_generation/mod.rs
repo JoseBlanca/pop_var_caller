@@ -471,85 +471,12 @@ pub fn is_low_base_quality(base_quality: u8) -> bool {
 }
 
 /// **The letter an observation holds where its read's base is unknown.** The STR generator writes
-/// it over a flank-window base read below Phred 20 (`SsrLocus::mask_window_flanks`), and a
+/// it over a flank-window base read below Phred 20 that differs from the reference's base there
+/// (`SsrLocus::mask_window_flanks`), and a
 /// sequencer writes it where it could not call a base. Such a base says nothing about which
 /// sequence the read carries, so every comparison of an observation with a sequence treats it as
 /// agreeing ([`agrees_where_known`]).
 pub const UNKNOWN_BASE: u8 = b'N';
-
-/// **Experimental switches for the flank-handling alternatives** (branch `cq-flank-handling`,
-/// `doc/devel/reports/reviews/fix_a_flank_handling_2026-12-02.md`), read once from the
-/// environment variable `PVC_FLANK_ARM`, a comma-separated list. Unset, the caller behaves as
-/// fix A on main. **Measurement scaffolding, not an interface.**
-///
-/// - `nref`: a low-quality window-flank base is written as unknown only where it differs from the
-///   reference's base there; one that agrees keeps its letter.
-/// - `lowq`: a low-quality window-flank base keeps its letter, in lower case. Every comparison
-///   treats it as unknown except the read likelihood, which scores it at a low-quality error rate.
-/// - `pad`: a read that crossed the repeat and stopped inside the far window flank, after at
-///   least three bases that match that flank and do not continue the repeat, is a complete read
-///   with its missing window bases unknown.
-/// - `prior`: at an STR bundle, each base a candidate edits in the window flanks (outside the
-///   first and last reference run) multiplies its prior weight by the SNP/indel path's ratio of
-///   alternative to reference concentration.
-/// - `strand`: a candidate that changes a window-flank base is not offered, and not kept when
-///   only reference-filled spellings carry it, unless reads from both directions show it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct FlankArms {
-    pub n_only_where_differs: bool,
-    pub low_quality_letters: bool,
-    pub pad_window: bool,
-    pub flank_prior: bool,
-    pub flank_prior_alpha: bool,
-    pub flank_prior_half: bool,
-    pub flank_prior_cohort: bool,
-    pub flank_prior_substitutions_only: bool,
-    pub both_strands: bool,
-    pub after_run: bool,
-}
-
-/// The switches as `PVC_FLANK_ARM` set them (see [`FlankArms`]).
-pub static FLANK_ARMS: std::sync::LazyLock<FlankArms> = std::sync::LazyLock::new(|| {
-    let value = std::env::var("PVC_FLANK_ARM").unwrap_or_default();
-    let has = |name: &str| value.split(',').any(|part| part.trim() == name);
-    FlankArms {
-        n_only_where_differs: has("nref"),
-        low_quality_letters: has("lowq"),
-        pad_window: has("pad"),
-        flank_prior: has("prior"),
-        flank_prior_alpha: has("prioralpha"),
-        flank_prior_half: has("priorhalf"),
-        flank_prior_cohort: has("priorcohort"),
-        flank_prior_substitutions_only: has("priorsub"),
-        both_strands: has("strand"),
-        after_run: has("afterrun"),
-    }
-});
-
-/// The misread rate the read likelihood charges a low-quality letter (`FlankArms::low_quality_letters`):
-/// Phred 10, about the error of a base an Illumina run calls below Phred 20.
-pub const LOW_QUALITY_LETTER_ERROR: f64 = 0.1;
-
-/// **A read base against a candidate base, in log space, where the read base is a low-quality
-/// letter** (lower case): `None` for any other read base.
-#[inline]
-pub fn low_quality_letter_ln(read_base: u8, candidate_base: u8) -> Option<f64> {
-    if !read_base.is_ascii_lowercase() {
-        return None;
-    }
-    Some(if read_base.to_ascii_uppercase() == candidate_base {
-        (1.0 - LOW_QUALITY_LETTER_ERROR).ln()
-    } else {
-        (LOW_QUALITY_LETTER_ERROR / 3.0).ln()
-    })
-}
-
-/// **Whether a read's base is unknown to every comparison but the read likelihood**: the
-/// [`UNKNOWN_BASE`], or a low-quality letter written in lower case (`FlankArms::low_quality_letters`).
-#[inline]
-pub fn is_unknown(base: u8) -> bool {
-    base == UNKNOWN_BASE || base.is_ascii_lowercase()
-}
 
 /// **Whether the bases a read `shown` are `sequence`, wherever the read's base is known**: the
 /// same length, and every base either the same or [`UNKNOWN_BASE`]. Two observations that differ
@@ -563,7 +490,7 @@ pub fn agrees_where_known(shown: &[u8], sequence: &[u8]) -> bool {
             && shown
                 .iter()
                 .zip(sequence)
-                .all(|(&read, &other)| read == other || is_unknown(read)))
+                .all(|(&read, &other)| read == other || read == UNKNOWN_BASE))
 }
 
 /// [`agrees_where_known`] for a read that stopped before the end of the sequence: whether
@@ -581,7 +508,7 @@ pub fn ends_where_known(sequence: &[u8], shown: &[u8]) -> bool {
 
 /// Whether an observation's bases hold an [`UNKNOWN_BASE`].
 pub fn has_unknown_base(shown: &[u8]) -> bool {
-    shown.iter().any(|&base| is_unknown(base))
+    shown.contains(&UNKNOWN_BASE)
 }
 
 /// One distinct `(bases, witness, read group, flank deletion, held flank)` the reads showed at a
