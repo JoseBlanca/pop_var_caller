@@ -284,3 +284,54 @@ uv run --with numpy python lr_ladder.py 30x=$T/hg002/30x/calls.vcf.gz:$T/hg002/3
 
 The mean depth over the 1,000 intervals is 301.3 (`samtools depth -a`), so 30x keeps
 30 / 301.3 of the reads (`samtools view -s 42.099552`).
+
+## Addendum, 2026-12-02: the bin-rate fit repaired
+
+**What changed.** `local_rate` (`src/paralog/windowed_prior.rs`) no longer repeats the update
+until a step is small. It finds the same fixed point by bisection on the rate's log-odds, between
+the floor (1e-9) and its complement, halving until the bracket is narrower than 1e-6: 26 halvings,
+every bin. Nothing else about the prior changed: the pull of 10 records, the floor, the 10,000-base
+bins, the 50,000-base window and the two rounds of fits are as before.
+
+**Why bisection, not a relative stop with a higher cap.** The update repeated from a rate near the
+floor multiplies it by about `Σ e^LR / (n + K)` a round: 9 at the chr7 window, but as little as
+1.01 in a window whose evidence only just favours a duplication, which would need about 2,000
+rounds to leave the floor. A relative stop can also stop early where the iteration converges
+slowly. Bisection cannot miss: the window's log-likelihood, with the pull counted as 10 extra
+records, is concave in the rate, so the update's excess over the rate is positive below the fixed
+point and negative above it. Its precision is set on the log-odds, which is what a record's
+probability is computed from: the bracket moves no `PARALOG_POST` by more than 1.3 in 10 million,
+below the sixth decimal it is written to.
+
+**HG002 over the 1,000 intervals** (`run_hg002.sh`'s commands, the repaired build): the records
+that move by more than 0.01 are those §3 predicted, 19 at 5x, 17 at 10x and 10 at 30x, and the
+highest posteriors are 0.674, 0.681 and 0.958. At 30x the chr7 cluster reads 0.958, 0.676, 0.764
+and 0.272. **No record is tagged at any depth, before or after**, and no column but
+`PARALOG_POST` changes. The written posteriors match the Python model with exactly solved bin
+rates (`match_solved.py`) to within 0.00003, the size the ratio's four printed decimals allow.
+
+**The gate** (`scripts/code_quality_oracle.sh`, three passes against the baseline recorded on
+defa9247): five VCF checksums move, and in each only `PARALOG_POST` changes, by tiny amounts. No
+FILTER, genotype or other field moves, and no window-coverage file or psp changes.
+
+| output | records | records whose `PARALOG_POST` changed | largest change |
+|---|---|---|---|
+| tomato16, from psps, from alignments, and refined (three files) | 1,791 | 8 | 0.000019 |
+| tomato63 | 5,258 | 1 | 0.000001 |
+| tomato1 (one accession, 8 Mb) | 18,063 | 49 | 0.000002 |
+
+HG002's 317 kb, tomato3x and tomato315 are unchanged. On tomato16 the old rule's absolute step of
+1e-7 was coarse against its anchor of 1.1 in 100,000, so it stopped about 1% short of the fixed
+point; the repaired fit removes that. tomato3x's anchor is at the floor, as on HG002, but no window
+there holds a ratio that moves a printed posterior.
+
+**Cost.** The old rule took a median of 1 to 5 rounds a bin fit, depending on the input, and at
+most 37 (tomato1); on every floor-anchored input it took exactly 1, which was the defect
+(`rounds_summary.py` over a build that printed each fit's rounds). The bisection takes 26 rounds
+everywhere, so the logistic evaluations in the fit grow 2.7-fold (tomato16) to 28-fold (HG002 at
+5x to 30x, where the old fit did almost nothing). In whole-process instructions retired this is
+small: tomato1, the largest input, went from 113.03 to 113.36 billion (+0.3%), and every other
+calling step in the gate moved by 0.2% or less, all inside the gate's 2% tolerance and no more
+than steps the change cannot touch (tomato315's generate-psps, +0.3%). On HG002's 1,000
+intervals the increase is 0.04% to 0.15%. The work per bin is the records in its window times 26,
+flat in the sample count.
