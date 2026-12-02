@@ -14,6 +14,15 @@ tracts. A later change to pvc's typing does not move the tract list; delete
 `HIPSTR_REGIONS_VERSION` are in the step's fingerprint, so a fix to how either list is written
 stops the run at the stale list rather than scoring on it.
 
+**The tracts are compared with the scorer's `covering` readout** (`TRACT_READOUT`): the DNA
+compared is the tract, widened to take in whole any change of length that alters it from its
+flank. Read over the tract alone, a record written over the repeat and its flank that adds bases
+and changes a flank base had its added bases dropped, and a call identical to the truth was scored
+wrong (doc/devel/reports/reviews/fix_a_tr_regression_2026-12-02.md, section 1).
+
+**The truth is GIAB's whole file cut to the regions widened by 100 bases**
+(`giab_sources.TRUTH_MARGIN`); both scorers still count only the regions themselves.
+
 **Two GIAB truth records are flagged, not trusted** (`data/hg002_tr/truth_errors.tsv`). The scorer
 scores the tracts they sit at in a class of their own, `flagged_truth_error`, so they are neither
 counted against a caller nor dropped unseen.
@@ -30,13 +39,16 @@ from lib.steps import Step, file_identity
 TITLE = "HG002 tandem repeats — STR genotypes, one human sample"
 DESCRIPTION = """
 Human (GRCh38). GIAB HG002 tandem-repeat benchmark v1.0.1: 50,000 regions (6.09 Mb), 36,497 truth
-records, called alone at 5× to 50× (downsampled from the 288× source, seed 42) and at the full
-depth ("300x"). STR rows: per repeat tract, split into homopolymers and repeats of period 2 or more,
-how many tracts the truth calls variant, how many the caller also calls, and how often the caller's
-genotype is right — compared as the two rebuilt DNA sequences over the tract, and as their repeat
-lengths. Small-variant rows: RTG vcfeval inside the regions. HipSTR runs as it was run on this
-benchmark before (`--use-unpaired --min-reads 5`) over pvc's typed repeat loci; GATK HaplotypeCaller
-with 6 pair-HMM threads; freebayes in blocks of regions, its calls kept at QUAL 20 or more.
+records inside them, called alone at 5× to 50× (downsampled from the 288× source, seed 42) and at
+the full depth ("300x"). STR rows: per repeat tract, split into homopolymers and repeats of period
+2 or more, how many tracts the truth calls variant, how many the caller also calls, and how often
+the caller's genotype is right — compared as the two rebuilt DNA sequences, and as their repeat
+lengths, over the tract widened to take in whole any change of length that alters it from its
+flank. Small-variant rows: RTG vcfeval inside the regions. The truth is kept 100 bases beyond each
+region, so that a call crossing a region's edge can be matched; only the regions are scored.
+HipSTR runs as it was run on this benchmark before (`--use-unpaired --min-reads 5`) over pvc's
+typed repeat loci; GATK HaplotypeCaller with 6 pair-HMM threads; freebayes in blocks of regions,
+its calls kept at QUAL 20 or more.
 pvc runs with --call-satellites (off by default), so repeats too long for its repeat model are
 called with the SNP/indel model instead of left uncalled.
 """
@@ -56,6 +68,13 @@ TRACTS_VERSION = 2
 # as HipSTR reads it; version 1 wrote the 0-based BED start, so every HipSTR region began on its
 # left flank's last base and HipSTR's REF allele carried that base (2026-11-30).
 HIPSTR_REGIONS_VERSION = 2
+# What DNA the tract scorer compares (tract_qual_experiment.py --tract-readout). "covering": the
+# tract widened over every change of length that alters it from its flank, and equal-length changes
+# split into single-base substitutions. The scorer's other readout, "tract" (the tract's own bases
+# only, every run before 2026-12-02), scores a call that writes a flank change together with a
+# length change as wrong even when it is the truth's (fix_a_tr_regression_2026-12-02.md, section
+# 1.1); it stays in the scorer to reproduce earlier figures, not for the suite.
+TRACT_READOUT = "covering"
 TRUTH_ERRORS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data",
                             "hg002_tr", "truth_errors.tsv")
 HIPSTR_QUAL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib",
@@ -65,7 +84,6 @@ q = shlex.quote
 
 def steps(ctx):
     data = ctx.data("benchmarks", "ssr_hg002")
-    truth = os.path.join(data, "truth", "HG002_GRCh38_TandemRepeats_v1.0.1_50000.vcf.gz")
     tier = os.path.join(data, "regions", "HG002_GRCh38_TandemRepeats_v1.0.1_Tier_50000.bed")
     if not os.path.exists(tier):
         tier = giab_sources.data_file("hg002_tr/HG002_GRCh38_TandemRepeats_v1.0.1_Tier_50000.bed.gz")
@@ -177,11 +195,12 @@ def steps(ctx):
                             lambda: {"source": file_identity(full),
                                      "mean_depth": file_identity(mean_file)}))
             bams[depth] = path
-    if not os.path.exists(truth):
-        more, whole = giab_sources.tr_truth(ctx)
-        out.extend(more)
-        step, truth = giab_sources.cut_truth(ctx, "hg002_tr", whole, whole_tier)
-        out.append(step)
+    # GIAB's whole file cut by the suite, with its margin; never the data checkout's copy cut
+    # exactly to the 50,000 regions (giab_sources.TRUTH_MARGIN).
+    more, whole = giab_sources.tr_truth(ctx)
+    out.extend(more)
+    step, truth = giab_sources.cut_truth(ctx, "hg002_tr", whole, whole_tier)
+    out.append(step)
 
     for depth in depths:
         bam = bams[depth]
@@ -257,7 +276,7 @@ def _str_score_step(ctx, callset, base, truth, regions, tracts, depth):
                f"--calibration-out {q(os.path.join(d, 'calibration.tsv'))} "
                f"--sweep-out {q(os.path.join(d, 'sweep.tsv'))} "
                f"--genotype-out {q(genotype)} --genotype-sample HG002 "
-               f"--truth-errors {q(TRUTH_ERRORS)}")
+               f"--truth-errors {q(TRUTH_ERRORS)} --tract-readout {TRACT_READOUT}")
         run_commands([("tract_score", cmd)], os.path.join(d, "logs"))
         rows = []
         with open(genotype) as fh:
@@ -276,7 +295,7 @@ def _str_score_step(ctx, callset, base, truth, regions, tracts, depth):
     return Step(f"{callset.step_name}/score_tracts", "score", action,
                 lambda: {"calls": file_identity(callset.path), "truth": file_identity(truth),
                          "tracts": file_identity(tracts), "scorer": file_identity(scorer),
-                         "truth_errors": file_identity(TRUTH_ERRORS),
+                         "truth_errors": file_identity(TRUTH_ERRORS), "readout": TRACT_READOUT,
                          **({"min_qual": min_qual} if min_qual is not None else {})},
                 attrs={"caller": arms.ARM_CALLER[callset.arm], "depth": depth,
                        "home": "pvc" if kind == "pvc" else "competitor"})

@@ -15,10 +15,10 @@ DESCRIPTION = """
 Human (GRCh38). GIAB HG002, HG003 and HG004, each called alone over its own 100 random regions of
 GIAB's confident regions (HG002 572 kb, HG003 401 kb, HG004 453 kb). Depths 5× to 50× are
 downsampled from the full reads (seed 42); "300x" is the full reads (about 300×). Truth: GIAB
-v4.2.1 small variants, scored by RTG vcfeval inside the sample's confident regions. "genotype
-match" needs the alleles and the genotype right; "allele match" only the alleles. Records are
-scored as each caller writes them (its own filters), except freebayes, kept at QUAL ≥ 20. The
-best_f1 rows are each caller's best F1 over a sweep of its QUAL threshold. pvc (fitted) fits its
+v4.2.1 small variants, kept 100 bases beyond each region so that a call crossing a region's edge
+can be matched, scored by RTG vcfeval inside the sample's regions. "genotype match" needs the
+alleles and the genotype right; "allele match" only the alleles. Records are scored as each caller
+writes them (its own filters), except freebayes, kept at QUAL ≥ 20. The best_f1 rows are each caller's best F1 over a sweep of its QUAL threshold. pvc (fitted) fits its
 parameters from that one sample's data with `estimate-parameters`.
 pvc runs with --call-satellites (off by default), so repeats too long for its repeat model are
 called with the SNP/indel model instead of left uncalled.
@@ -91,14 +91,12 @@ def steps(ctx):
                                                       fractions[(s, depth)])
                 out.append(step)
                 aligned[(s, depth)] = path
-        local_truth = os.path.join(panel, "vcf", f"{s}_GRCh38_1_22_v4.2.1_benchmark.selected_100.vcf.gz")
-        if os.path.exists(local_truth):
-            truths[s] = local_truth
-        else:
-            more, whole, _ = giab_sources.whole_truth(ctx, s)
-            out.extend(more)
-            step, truths[s] = giab_sources.cut_truth(ctx, f"giab_panel_{s}", whole, bed_of(s))
-            out.append(step)
+        # GIAB's whole file cut by the suite with its margin, never the data checkout's copy cut
+        # exactly to the regions (giab_sources.TRUTH_MARGIN).
+        more, whole, _ = giab_sources.whole_truth(ctx, s)
+        out.extend(more)
+        step, truths[s] = giab_sources.cut_truth(ctx, f"giab_panel_{s}", whole, bed_of(s))
+        out.append(step)
 
     for s in samples:
         regions = os.path.join(regions_dir, f"{s}.bed")

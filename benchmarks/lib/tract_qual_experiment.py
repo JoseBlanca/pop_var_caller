@@ -56,7 +56,8 @@ callset — plus a third the same files can answer and the site-level two cannot
   tract alone, its added bases are lost and a call identical to the truth is
   scored wrong. Covering mode widens the compared DNA to take such changes in
   whole (`covering_readout`) and splits equal-length changes into single-base
-  substitutions. The default, `tract`, is the behaviour of every run before.
+  substitutions. It is the default since that date; `--tract-readout tract`, the behaviour
+  of every run before, stays to reproduce their figures.
 
   **This is the question a discovery round moves and the other two barely see.**
   Admitting an allele that was hiding under stutter does not usually add a
@@ -1847,10 +1848,12 @@ def main() -> int:
     parser.add_argument(
         "--tract-readout",
         choices=READOUT_MODES,
-        default=READOUT_TRACT,
-        help="what DNA the genotype comparison reads: 'tract', the tract's own bases (the "
-        "behaviour before 2026-12-02), or 'covering', the tract widened to take in every "
-        "change that alters it but starts or ends on its flank (see covering_readout)",
+        default=READOUT_COVERING,
+        help="what DNA the genotype comparison reads: 'covering' (the default since "
+        "2026-12-02), the tract widened to take in every change that alters it but starts or "
+        "ends on its flank (see covering_readout); or 'tract', the tract's own bases only, "
+        "which scores a call writing a flank change with a length change as wrong even when "
+        "it is the truth's, kept to reproduce figures made before",
     )
     parser.add_argument(
         "--keep-work",

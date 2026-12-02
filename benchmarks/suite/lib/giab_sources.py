@@ -12,7 +12,11 @@ suite fetches the same data from their public sources as input steps, made once:
   (`data/giab_panel/fractions.tsv`); `samtools view -s` keeps a read by its name and the seed, so
   the same fraction keeps the same reads.
 - **Truth**: GIAB's v4.2.1 small-variant VCF and confident regions per sample, and the HG002
-  tandem-repeat benchmark v1.0.1, cut to each benchmark's regions.
+  tandem-repeat benchmark v1.0.1, cut to each benchmark's regions **widened by `TRUTH_MARGIN`
+  bases a side** (`cut_truth`). The scorers still count only what lies inside the regions
+  themselves (vcfeval's `-e`, the tract scorer's `--confident-bed`); the margin only keeps the
+  truth records a call crossing a region's edge has to be matched against. Every benchmark cuts its
+  truth here, from the whole GIAB file, never from a copy someone cut earlier.
 
 The region lists this project chose (the panel's 100 regions per sample, the trio's 100, the
 tandem-repeat benchmark's 50,000) are in `benchmarks/suite/data/`, so every machine uses the same
@@ -20,6 +24,7 @@ ground; the 5 Mb set's list is `benchmarks/human_genome_bottle/HG002_bench_azar_
 """
 
 import csv
+import gzip
 import os
 import shlex
 
@@ -110,23 +115,76 @@ def whole_truth(ctx, sample):
     return [Step(f"giab/truth/{sample}", "input", action, {"vcf": vcf_url, "bed": bed_url})], vcf, bed
 
 
+# How far beyond each evaluation region the truth is kept. vcfeval matches a call against the
+# truth by haplotype, and its evaluation regions (`-e`) already let a call that crosses a region's
+# edge be matched against truth records across it, but only if those records are in the truth file.
+# Cutting the truth exactly to the regions removed them: a call spanning the edge, or a deletion
+# anchored on the base just before the region, was then counted false (or the truth's own record
+# missed) although GIAB carries exactly that change. On the HG002 tandem-repeat benchmark this was
+# 263 of 319 "false" indels of one pvc build at 30x, and 16 of its tracts scored wrong
+# (doc/devel/reports/reviews/fix_a_tr_regression_2026-12-02.md, sections 2.3 and 3.1). The shape
+# found there is a repeat that starts outside a region and ends inside it (an 18-base A run with 2
+# of its bases inside, say); 100 bases takes in such a repeat and its truth record, while a call
+# that reaches further than that outside a region can still lose its match.
+# Keeping more truth outside the regions changes nothing that is counted by itself, since the
+# evaluation regions still decide what is.
+TRUTH_MARGIN = 100
+
+
+def padded_regions(lines, margin):
+    """BED lines widened by `margin` a side, starts clipped at 0, overlaps merged, sorted.
+
+    Merged so that `bcftools view -R` sees each stretch once and writes each record once.
+    """
+    spans = {}
+    for line in lines:
+        if not line.strip() or line.startswith(("#", "track", "browser")):
+            continue
+        f = line.split()
+        spans.setdefault(f[0], []).append((max(0, int(f[1]) - margin), int(f[2]) + margin))
+    out = []
+    for chrom in sorted(spans):
+        merged = []
+        for start, end in sorted(spans[chrom]):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        out.extend(f"{chrom}\t{s}\t{e}\n" for s, e in merged)
+    return out
+
+
 def cut_truth(ctx, name, vcf, regions):
-    """(step, path): a truth VCF cut to a benchmark's regions, indexed."""
-    path = _inputs(ctx, "cut", name, "truth.vcf.gz")
+    """(step, path): a truth VCF cut to a benchmark's regions widened by `TRUTH_MARGIN`, indexed.
+
+    The scoring is still restricted to `regions` themselves; see `TRUTH_MARGIN` for why the cut
+    is wider. The step and its directory carry the margin, so a different margin makes a new cut
+    rather than stopping on the old one.
+    """
+    path = _inputs(ctx, f"cut_margin{TRUTH_MARGIN}", name, "truth.vcf.gz")
 
     def action(d):
-        m = run_commands([("cut", f"bcftools view --no-version -R {q(regions)} {q(vcf)} "
+        padded = os.path.join(d, "regions_padded.bed")
+        opener = gzip.open if regions.endswith(".gz") else open
+        with opener(regions, "rt") as fh:
+            lines = padded_regions(fh, TRUTH_MARGIN)
+        with open(padded, "w") as fh:
+            fh.writelines(lines)
+        m = run_commands([("cut", f"bcftools view --no-version -R {q(padded)} {q(vcf)} "
                                   f"| bcftools sort -Oz -o {q(path)} && bcftools index -t {q(path)}")],
                          os.path.join(d, "logs"))
         return {"measurement": m}
 
-    return Step(f"giab/cut/{name}", "input", action,
-                lambda: {"vcf": file_identity(vcf), "regions": file_identity(regions)}), path
+    return Step(f"giab/cut_margin{TRUTH_MARGIN}/{name}", "input", action,
+                lambda: {"vcf": file_identity(vcf), "regions": file_identity(regions),
+                         "margin": TRUTH_MARGIN}), path
 
 
 def tr_truth(ctx):
-    """(steps, path): the HG002 tandem-repeat benchmark v1.0.1, whole."""
-    local = ctx.data("benchmarks", "ssr_hg002", "truth", "HG002_GRCh38_TandemRepeats_v1.0.1_50000.vcf.gz")
+    """(steps, path): the HG002 tandem-repeat benchmark v1.0.1, whole: the data checkout's copy if
+    it has one, else GIAB's, downloaded once. Never the checkout's copy cut to the 50,000 regions
+    (`..._50000.vcf.gz`), which was cut exactly to them (`TRUTH_MARGIN`)."""
+    local = ctx.data("benchmarks", "ssr_hg002", "truth", os.path.basename(TR_TRUTH_URL))
     if os.path.exists(local):
         return [], local
     path = _inputs(ctx, "truth", "tandem_repeats", os.path.basename(TR_TRUTH_URL))
@@ -191,3 +249,23 @@ def panel_fractions():
     with open(data_file("giab_panel/fractions.tsv")) as fh:
         return {(r["sample"], r["depth"]): float(r["fraction"])
                 for r in csv.DictReader(fh, delimiter="\t")}
+
+
+def self_test():
+    """The padding of `padded_regions`: widened, clipped at 0, overlaps and abutments merged."""
+    got = padded_regions(["chr2\t500\t600\n", "chr1\t50\t60\n", "chr1\t300\t400\n",
+                          "# comment\n", "chr1\t150\t200\n", "\n", "chr1\t1000\t1001\n"], 100)
+    want = ["chr1\t0\t500\n", "chr1\t900\t1101\n", "chr2\t400\t700\n"]
+    assert got == want, got
+    # Abutting after padding (end 200 + 100 == start 400 - 100) merges too.
+    assert padded_regions(["c\t100\t200\n", "c\t400\t500\n"], 100) == ["c\t0\t600\n"]
+    assert padded_regions(["c\t100\t200\n", "c\t401\t500\n"], 100) == ["c\t0\t300\n",
+                                                                           "c\t301\t600\n"]
+    assert padded_regions(["c\t10\t20\n"], 0) == ["c\t10\t20\n"]
+    print("giab_sources self-test: ok")
+
+
+if __name__ == "__main__":
+    import sys
+    if "--self-test" in sys.argv:
+        self_test()

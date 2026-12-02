@@ -262,8 +262,12 @@ depths from 5× to 300×. The alignment files are on disk.
 
 **Scoring.**
 - `tract_qual_experiment.py`: right genotypes per tract, split into homopolymers and repeats of
-  period 2 or more.
+  period 2 or more. Since 2026-12-02 it compares the tract widened over any change of length that
+  alters it from its flank (`--tract-readout covering`); the tract's own bases alone scored a call
+  that writes a flank change with a length change as wrong even when it was the truth's
+  (`doc/devel/reports/reviews/fix_a_tr_regression_2026-12-02.md`, §1).
 - vcfeval for the non-repeat SNPs and indels in the same regions.
+- The truth for both is GIAB's whole file cut to the regions widened by 100 bases (§5.1).
 
 **Estimate.** About 3 hours. GATK at 300× over 6 Mb is most of it. Under 3 GB.
 
@@ -409,7 +413,14 @@ The 2,169-sample cohort on `kimura` is left out of this plan (§2).
 ### 5.1 SNPs and indels: vcfeval, one way for every caller
 
 Each run uses vcfeval with `--ref-overlap`, against the truth, inside the benchmark's confident
-regions. I chose vcfeval directly over hap.py, because hap.py is built only for x86 and this machine
+regions (its evaluation regions, `-e`).
+
+**The truth is cut wider than the regions.** Every benchmark cuts GIAB's whole truth file to its
+regions widened by 100 bases a side (`TRUTH_MARGIN`, `benchmarks/suite/lib/giab_sources.py`);
+`-e` still decides what is counted. Until 2026-12-02 the truth was cut exactly to the regions, so
+a call crossing a region's edge, or a deletion anchored on the base before one, could not be
+matched against the truth record just outside, and was counted false although GIAB carries the
+same change (`doc/devel/reports/reviews/fix_a_tr_regression_2026-12-02.md`, §2). I chose vcfeval directly over hap.py, because hap.py is built only for x86 and this machine
 cannot emulate x86. hap.py's own vcfeval engine gives the same matching.
 
 vcfeval writes the matched and unmatched records as four VCFs:
@@ -540,7 +551,7 @@ benchmarks/suite/
     steps.py         the step runner of §6.1: markers, fingerprints, the stop file
     measure.py       time and memory (§3.3)
     callers.py       how each caller is run; arms.py builds the four arms of §4.1 from it
-    inputs.py        region lists, depth ladders, indexed truth copies
+    inputs.py        region lists, depth ladders
     vcfeval.py       §5.1
     mendelian.py     §4.2
     agreement.py     §4.7

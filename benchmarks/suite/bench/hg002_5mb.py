@@ -13,8 +13,8 @@ TITLE = "HG002 over 5 Mb — one human sample, accuracy, speed and memory"
 DESCRIPTION = """
 Human (GRCh38). GIAB HG002 over 1,000 GIAB-confident intervals (5.08 Mb), called alone at 30×
 (downsampled by the suite, seed 42) and at its full depth ("full", about 300×). Truth: GIAB v4.2.1
-small variants, scored by RTG vcfeval inside the intervals, as for the per-sample panel. The time
-and memory rows are each caller's whole pipeline on this one sample at 6 threads: pvc both ways
+small variants, kept 100 bases beyond each interval, scored by RTG vcfeval inside the intervals,
+as for the per-sample panel. The time and memory rows are each caller's whole pipeline on this one sample at 6 threads: pvc both ways
 (one step, and generate-psps + estimate-parameters + call-from-psps), GATK HaplotypeCaller with 6
 pair-HMM threads, freebayes as 6 processes over blocks of the intervals.
 pvc runs with --call-satellites (off by default), so repeats too long for its repeat model are
@@ -28,7 +28,6 @@ ARMS = ["pvc_defaults", "pvc_fitted", "gatk", "freebayes", "deepvariant"]
 def steps(ctx):
     data = ctx.data("benchmarks", "human_genome_bottle")
     full = {"HG002": os.path.join(data, "crams", "HG002_reads_selected_1000_rg.cram")}
-    truth = os.path.join(data, "results", "HG002_bottle_reference_1000rg.vcf.gz")
     intervals = os.path.join(data, "HG002_bench_azar_merged_1000.bed")
     depths = ["30x"] if ctx.slice else DEPTHS
     ref_steps, GRCH38 = giab_sources.grch38(ctx)
@@ -39,12 +38,11 @@ def steps(ctx):
     if not os.path.exists(full["HG002"]):
         step, full["HG002"] = giab_sources.fetched(ctx, "hg002_5mb", "HG002", intervals, GRCH38)
         out.append(step)
-    if os.path.exists(truth):
-        step, truth = inputs.truth_step(ctx, "hg002_5mb", truth)
-    else:
-        more, whole, _ = giab_sources.whole_truth(ctx, "HG002")
-        out.extend(more)
-        step, truth = giab_sources.cut_truth(ctx, "hg002_5mb", whole, intervals)
+    # GIAB's whole file cut by the suite with its margin, never the data checkout's copy cut
+    # exactly to the intervals (giab_sources.TRUTH_MARGIN).
+    more, whole, _ = giab_sources.whole_truth(ctx, "HG002")
+    out.extend(more)
+    step, truth = giab_sources.cut_truth(ctx, "hg002_5mb", whole, intervals)
     out.append(step)
     step, regions = inputs.regions_step(ctx, "hg002_5mb", intervals, 10)
     out.append(step)

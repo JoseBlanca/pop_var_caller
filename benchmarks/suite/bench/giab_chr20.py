@@ -44,6 +44,10 @@ def steps(ctx):
     truth_steps, whole_truth, whole_bed = giab_sources.whole_truth(ctx, "HG002")
     region = f"{SLICE[0]}:{SLICE[1] + 1}-{SLICE[2]}" if ctx.slice else CONTIG
     start, end = (SLICE[1], SLICE[2]) if ctx.slice else (0, None)
+    # The truth over the whole chromosome; for the slice, over the slice widened by the suite's
+    # margin (giab_sources.TRUTH_MARGIN), so that a call crossing the slice's edge can be matched.
+    truth_region = (f"{SLICE[0]}:{max(1, SLICE[1] + 1 - giab_sources.TRUTH_MARGIN)}-"
+                    f"{SLICE[2] + giab_sources.TRUTH_MARGIN}" if ctx.slice else CONTIG)
     depths = ["10x"] if ctx.slice else DEPTHS
     inputs_dir = os.path.join(ctx.results_root, "inputs", "giab_chr20")
     ref_steps, GRCH38 = giab_sources.grch38(ctx)
@@ -85,14 +89,15 @@ def steps(ctx):
                 s, e = max(int(f[1]), start), min(int(f[2]), stop)
                 if s < e:
                     dst.write(f"{CONTIG}\t{s}\t{e}\n")
-        m = run_commands([("truth", f"bcftools view --no-version -r {region} {q(whole_truth)} "
+        m = run_commands([("truth", f"bcftools view --no-version -r {truth_region} {q(whole_truth)} "
                                     f"-Oz -o {q(truth)} && bcftools index -t {q(truth)}")],
                          os.path.join(d, "logs"))
         return {"measurement": m}
 
     out.append(Step("giab_chr20/truth", "input", cut_truth,
                     {"truth": file_identity(whole_truth), "bed": file_identity(whole_bed),
-                     "region": region}))
+                     "region": region,
+                     **({"truth_region": truth_region} if ctx.slice else {})}))
 
     ladder, aligned = inputs.depth_ladder(ctx, "giab_chr20", GRCH38, {"HG002": alignment},
                                           calling, depths)

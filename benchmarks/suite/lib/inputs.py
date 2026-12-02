@@ -77,20 +77,3 @@ def depth_ladder(ctx, name, reference, full, regions, depths):
                               lambda s=s: {"alignment": file_identity(full[s]), "seed": 42,
                                            "mean_depth": file_identity(depth_file)}))
     return steps, alignment
-
-
-def truth_step(ctx, name, truth):
-    """An indexed copy of a truth VCF, for a truth file stored without its index.
-
-    The data checkout is mounted read-only, so the index cannot be written beside the original.
-    Returns (step, path of the copy).
-    """
-    path = os.path.join(ctx.results_root, "inputs", name, "truth", "truth.vcf.gz")
-
-    def action(step_dir):
-        m = run_commands([("index_truth", f"bcftools view --no-version {truth} -Oz -o {path} "
-                                          f"&& bcftools index -t {path}")],
-                         os.path.join(step_dir, "logs"))
-        return {"measurement": m}
-
-    return Step(f"{name}/truth", "input", action, {"truth": file_identity(truth)}), path

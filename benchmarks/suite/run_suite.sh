@@ -13,6 +13,8 @@
 #       --note "6 of 114 blocks sat on single sites for over a day"   a stopped step's time, kept
 #
 # Other options: --threads N (default 6, the laptop's fast cores), --rescore, --redo-step NAME,
+# --score-only (score the stored calls, run no caller), --pvc-commit SHA (with --score-only only:
+# score that commit's stored calls rather than this checkout's),
 # --allow-dirty (run with uncommitted changes; the commit is recorded as <sha>-dirty),
 # --data-root DIR (the checkout holding benchmarks/ and its data; from a worktree, the main
 # checkout, found automatically).
@@ -33,6 +35,8 @@ threads=""
 profile=""
 allow_dirty=0
 data_root=""
+commit_override=""
+score_only=0
 pass=()
 slice=0
 stop=0
@@ -43,6 +47,8 @@ while [[ $# -gt 0 ]]; do
         --threads) threads="$2"; shift ;;
         --profile) profile="$2"; shift ;;
         --data-root) data_root="$2"; shift ;;
+        --pvc-commit) commit_override="$2"; shift ;;
+        --score-only) score_only=1; pass+=(--score-only) ;;
         --slice) slice=1; pass+=(--slice) ;;
         --stop-at)
             # The next time the clock reads HH:MM, local time (the virtual machine runs on UTC).
@@ -126,6 +132,13 @@ if [[ -n "$(git -C "$PROJECT_DIR" status --porcelain --untracked-files=no -- "${
         exit 1
     fi
     commit="$commit-dirty"
+fi
+
+# An earlier commit's stored calls can be rescored, never rerun: this checkout's pvc is not that
+# commit's, so a caller step labelled with it would run the wrong binary.
+if [[ -n "$commit_override" ]]; then
+    [[ $score_only == 1 ]] || { echo "--pvc-commit needs --score-only" >&2; exit 1; }
+    commit="$commit_override"
 fi
 
 mem="${BENCH_MEM:-32g}"
