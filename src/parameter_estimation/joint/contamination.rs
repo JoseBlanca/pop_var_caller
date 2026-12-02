@@ -1268,7 +1268,7 @@ fn fit_alpha(
         .filter(|&m| markers[m].depth[unit] > 0)
         .collect();
 
-    let score = |alpha: f64| -> f64 {
+    let score = |alpha: f64, own_hom_excess: f64| -> f64 {
         covered
             .iter()
             .map(|&m| {
@@ -1279,7 +1279,7 @@ fn fit_alpha(
                         marker.depth_low[unit]..=marker.depth_high[unit],
                         frequency_at(&lines[m], coordinates),
                         contaminant_frequency(m),
-                        hom_excess,
+                        own_hom_excess,
                         error,
                         alpha,
                     )
@@ -1287,12 +1287,48 @@ fn fit_alpha(
             .sum()
     };
 
-    let alpha = golden(0.0, 0.5, &score);
-    // The bracket never reaches zero, and zero is the answer that matters most: a clean sample
-    // must be able to come back clean rather than at the smallest value the search can express.
-    // **And a fraction is kept only where it explains the reads clearly better than none** — see
-    // [`MIN_LIKELIHOOD_RATIO`].
-    if 2.0 * (score(alpha) - score(0.0)) < MIN_LIKELIHOOD_RATIO {
+    // **First, the answer as it always was**: the sample's own genotypes drawn with its fitted F,
+    // and a fraction kept only where it explains the reads clearly better than none — see
+    // [`MIN_LIKELIHOOD_RATIO`]. The bracket never reaches zero, and zero is the answer that
+    // matters most: a clean sample must be able to come back clean rather than at the smallest
+    // value the search can express.
+    let alpha = golden(0.0, 0.5, |a| score(a, hom_excess));
+    if 2.0 * (score(alpha, hom_excess) - score(0.0, hom_excess)) < MIN_LIKELIHOOD_RATIO {
+        return 0.0;
+    }
+
+    // **Then the same fraction must survive the sample's own heterozygosity being set free.**
+    // The fitted F cannot go below 0, so a plant more heterozygous than the panel's frequencies
+    // predict — an F2 plant, an F1 — has extra heterozygotes that the test above can only read
+    // as another sample's reads. Here they are first offered to the plant itself: its homozygote
+    // excess is searched between OWN_HOM_EXCESS_FLOOR and its fitted F, with and without a
+    // fraction, and the fraction must still add [`MIN_RATIO_OVER_FREE_HETEROZYGOSITY`]. A
+    // contaminant at a few percent puts its alleles on a few of a sample's reads, where a
+    // heterozygote puts them on half, so at depth the two explanations part and a contaminated
+    // sample passes easily (`contamination_fix.md`); at two or three reads a position they
+    // barely part, which is why the bar here is low and the fraction reported is the first
+    // test's.
+    let best_own = |alpha: f64| -> (f64, f64) {
+        if hom_excess <= OWN_HOM_EXCESS_FLOOR {
+            return (hom_excess, score(alpha, hom_excess));
+        }
+        let h = golden_steps(OWN_HOM_EXCESS_FLOOR, hom_excess, 20, |h| score(alpha, h));
+        let (at_h, at_fitted) = (score(alpha, h), score(alpha, hom_excess));
+        if at_fitted >= at_h {
+            (hom_excess, at_fitted)
+        } else {
+            (h, at_h)
+        }
+    };
+    let (_, null) = best_own(0.0);
+    // Alternate the two from the first test's answer, so the alternative never scores below it.
+    let (mut free_alpha, mut own) = (alpha, best_own(alpha).0);
+    for _ in 0..2 {
+        free_alpha = golden_steps(0.0, 0.5, 20, |a| score(a, own));
+        own = best_own(free_alpha).0;
+    }
+    let alternative = score(free_alpha, own).max(score(alpha, hom_excess));
+    if 2.0 * (alternative - null) < MIN_RATIO_OVER_FREE_HETEROZYGOSITY {
         0.0
     } else {
         alpha
@@ -1312,14 +1348,35 @@ fn fit_alpha(
 /// move the score always was: the counts of markers and reads behind the number travel with it.
 const MIN_LIKELIHOOD_RATIO: f64 = 10.83;
 
+/// **How much a fraction must still add once the sample's own heterozygosity is free**: twice
+/// the gain in log-likelihood, against the 2.71 that a parameter bounded at zero exceeds by chance
+/// once in twenty (half the time it sits at the bound, and half the time it is a chi-square with
+/// one degree of freedom, which passes 2.71 once in ten).
+///
+/// **This is the second of two tests, and the first is the strict one**: a fraction has already
+/// beaten none by [`MIN_LIKELIHOOD_RATIO`] with the sample's fitted F. What this one asks is only
+/// whether a heterozygote excess explains those reads as well, which for an F2 plant read as
+/// contaminated it does entirely (a ratio of 0) and for a sample truly contaminated at a few
+/// percent it does not. Measured in `contamination_fix.md`.
+const MIN_RATIO_OVER_FREE_HETEROZYGOSITY: f64 = 2.71;
+
+/// The lowest homozygote excess the contamination fit offers a sample's own genotype: −1, where
+/// every segregating marker at frequency one half is heterozygous, as in an F1 of two lines.
+const OWN_HOM_EXCESS_FLOOR: f64 = -1.0;
+
 /// The largest value of a one-dimensional score on `[low, high]`, by golden section. Thirty
 /// steps take a bracket of a half down to two parts in ten million.
-fn golden(low: f64, high: f64, mut score: impl FnMut(f64) -> f64) -> f64 {
+fn golden(low: f64, high: f64, score: impl FnMut(f64) -> f64) -> f64 {
+    golden_steps(low, high, 30, score)
+}
+
+/// [`golden`] with a chosen number of steps.
+fn golden_steps(low: f64, high: f64, steps: usize, mut score: impl FnMut(f64) -> f64) -> f64 {
     const PHI: f64 = 0.618_033_988_749_895;
     let (mut low, mut high) = (low, high);
     let (mut c, mut d) = (high - PHI * (high - low), low + PHI * (high - low));
     let (mut fc, mut fd) = (score(c), score(d));
-    for _ in 0..30 {
+    for _ in 0..steps {
         if fc > fd {
             high = d;
             d = c;
@@ -1401,11 +1458,15 @@ fn read_share(copies: usize, error: f64) -> f64 {
 
 fn genotype_priors(frequency: f64, hom_excess: f64) -> [f64; 3] {
     let (p, q) = (frequency, 1.0 - frequency);
-    [
-        q * q + hom_excess * p * q,
-        2.0 * p * q * (1.0 - hom_excess),
-        p * p + hom_excess * p * q,
-    ]
+    // Below 0 a homozygote's share can go negative at a skewed frequency: floor it and
+    // renormalise, so a heterozygote excess means "as heterozygous as the frequency allows".
+    let raw = [
+        (q * q + hom_excess * p * q).max(1e-9),
+        (2.0 * p * q * (1.0 - hom_excess)).max(1e-9),
+        (p * p + hom_excess * p * q).max(1e-9),
+    ];
+    let total = raw[0] + raw[1] + raw[2];
+    [raw[0] / total, raw[1] / total, raw[2] / total]
 }
 
 /// `P(k of n reads showed the allele)`, without the binomial coefficient — it is the same for
@@ -2256,11 +2317,46 @@ mod tests {
         variable_every: usize,
         donor_from_own_group: bool,
     ) -> Vec<SampleCensusEvidence> {
+        drawn_panel(
+            samples,
+            markers,
+            depth,
+            groups,
+            fst,
+            libraries,
+            seed,
+            on_g,
+            variable_every,
+            donor_from_own_group,
+            None,
+        )
+    }
+
+    /// The panel every generator above draws. `heterozygous`, when given as `(plants, share)`,
+    /// makes each of the first `plants` samples heterozygous at about `share` of the segregating
+    /// markers whatever its drawn genotype — plants far more heterozygous than the panel's
+    /// frequencies predict, as F2 plants or F1s can be. Those draws come from a generator of their own, so every other
+    /// panel is drawn exactly as before.
+    #[allow(clippy::too_many_arguments, reason = "the panel's whole description")]
+    fn drawn_panel(
+        samples: usize,
+        markers: usize,
+        depth: f64,
+        groups: usize,
+        fst: f64,
+        libraries: &[DrawnLibrary],
+        seed: u64,
+        on_g: &dyn Fn(usize, usize) -> bool,
+        variable_every: usize,
+        donor_from_own_group: bool,
+        heterozygous: Option<(usize, f64)>,
+    ) -> Vec<SampleCensusEvidence> {
         const ERROR: f64 = 0.002;
         let sections = samples * libraries.len();
         let slot = |sample: usize, library: usize| sample * libraries.len() + library;
         let mut rng = Rng(seed);
         let edges = DepthBinEdges::for_census();
+        let mut own_rng = Rng(seed ^ 0x0E7E_2026);
         let mut codes: Vec<PackedDepthCodes> = (0..sections)
             .map(|_| PackedDepthCodes::never_walked(markers))
             .collect();
@@ -2285,9 +2381,18 @@ mod tests {
                     }
                 })
                 .collect();
-            let genotypes: Vec<u32> = (0..samples)
+            let mut genotypes: Vec<u32> = (0..samples)
                 .map(|s| rng.binomial(2, per_group[group_of(s)]))
                 .collect();
+            if let Some((plants, share)) = heterozygous
+                && ancestral > 0.0
+            {
+                for genotype in &mut genotypes[..plants] {
+                    if own_rng.uniform() < share {
+                        *genotype = 1;
+                    }
+                }
+            }
             for s in 0..samples {
                 for (library, settings) in libraries.iter().enumerate() {
                     let reads = rng.poisson(depth * settings.depth_share);
@@ -2605,8 +2710,20 @@ mod tests {
         spiked: Option<f64>,
         seed: u64,
     ) -> Vec<f64> {
+        fitted_with_a_heterozygous_plant(depth, variable_every, spiked, None, seed)
+    }
+
+    /// [`fitted_on_a_mostly_invariant_panel`], with its first `heterozygous.0` plants made
+    /// heterozygous at a share `heterozygous.1` of the segregating positions at least.
+    fn fitted_with_a_heterozygous_plant(
+        depth: f64,
+        variable_every: usize,
+        spiked: Option<f64>,
+        heterozygous: Option<(usize, f64)>,
+        seed: u64,
+    ) -> Vec<f64> {
         use super::super::fit::{JointFitConfig, fit_jointly};
-        let panel = structured_panel_with_a_second_allele(
+        let panel = drawn_panel(
             40,
             40_000,
             depth,
@@ -2620,6 +2737,7 @@ mod tests {
             &|_, _| false,
             variable_every,
             false,
+            heterozygous,
         );
         let fit = fit_jointly(
             &mut as_cohort(&panel),
@@ -2706,6 +2824,32 @@ mod tests {
             assert_eq!(
                 worst_clean, 0.0,
                 "a clean plant came back at {worst_clean} at {depth}x"
+            );
+        }
+    }
+
+    /// **A plant far more heterozygous than the panel's frequencies predict is not read as
+    /// contaminated.** Five plants of forty are heterozygous at 80% or more of the segregating
+    /// positions, where their frequencies predict about a third: F2 plants that inherited unusually
+    /// little of either parent whole, or F1s. (One such plant alone stands apart on the panel's
+    /// axes and is refused as its own echo, which is a different answer.) Its fitted F cannot go below 0, so unless the fit lets its own
+    /// heterozygosity rise, the extra heterozygotes have nowhere to go but another sample's reads
+    /// (on a simulated F2 at 15×, the shipped fit put the five most heterozygous plants at the
+    /// 0.5 bound; `contamination_fix.md`).
+    #[test]
+    fn a_plant_much_more_heterozygous_than_its_frequencies_reads_clean() {
+        for (depth, seed) in [
+            (2.0, 0x4E7E_0002),
+            (3.0, 0x4E7E_0003),
+            (15.0, 0x4E7E_0015),
+            (30.0, 0x4E7E_0030),
+        ] {
+            let alpha = fitted_with_a_heterozygous_plant(depth, 20, None, Some((5, 0.8)), seed);
+            eprintln!("heterozygous plants, {depth}x: came back {:?}", &alpha[..5]);
+            assert!(
+                alpha[..5].iter().all(|&a| a == 0.0),
+                "a heterozygous plant came back contaminated at {depth}x: {:?}",
+                &alpha[..5]
             );
         }
     }
