@@ -731,7 +731,7 @@ stretches copied from haplotypes that other samples carry. This is the copying m
 Stephens (2003) that most imputation tools use. Three things are particular to pvc:
 
 - The templates come from the cohort itself. For each sample and each window of the
-  genome, up to 16 other samples are chosen, those that agree best with it over stretches of
+  genome, up to 32 other samples are chosen, those that agree best with it over stretches of
   the window. There is no reference panel. One more template stands for "none of them": it
   carries the cohort's allele frequencies.
 - Inbreeding is a state of the model. A sample is, stretch by stretch, either copying two
@@ -772,7 +772,7 @@ Reads do not enter a genotype's evidence a second time: they already made the li
 
 The genome is taken in windows of 2 Mb, with 1 Mb of margin on each side. On a large cohort the
 windows are shortened, down to 500 kb, to keep the refinement within its memory budget
-(`--refine-window-bytes`). In each window the refinement makes five rounds. In the first, the
+(`--refine-window-bytes`). In each window the refinement makes nine rounds. In the first, the
 templates are the other samples' genotype posteriors. In each round, every sample is solved
 against the others' current haplotypes. A forward–backward pass over its sites gives the
 probability of each state. One path of states is drawn at random, and the sample's two
@@ -781,8 +781,9 @@ drawn haplotypes. Where a template copied this same sample in the round before, 
 sample's own reads leave its genotype unsure, that template is read with the cohort's
 frequencies in place of the stretch it copied, so a sample does not count its own reads twice.
 Drawing paths makes the method a sampler, like Beagle 4.1's, not an exact calculation: the
-genotype written is the average of the posteriors of rounds two to five, not a converged
-posterior. The random draws are seeded, so a run gives the same output at any number of
+genotype written is the average of the posteriors of rounds six to nine, not a converged
+posterior. The first five are left out of it because the haplotypes they copy are still settling:
+the first round's come from the calls alone, which at one or two reads a site say little. The random draws are seeded, so a run gives the same output at any number of
 threads.
 
 It applies to SNPs, indels and STRs alike, at sites with any number of alleles, in diploid
@@ -794,7 +795,7 @@ samples only.
 |---|---|---|---|
 | Beagle 4.1 | genotype likelihoods from a VCF | the cohort, and a reference panel of phased haplotypes if given | hidden Markov model of haplotypes; samples haplotypes for each sample in turn |
 | STITCH | the reads, at a given list of biallelic SNPs | *K* ancestral haplotypes, estimated; no panel | EM over the ancestral haplotypes; built for low coverage |
-| pvc | genotype likelihoods; read pairs for the phase | up to 16 other samples of the cohort per window; no panel | hidden Markov model with an autozygous state; five rounds of sampled haplotypes |
+| pvc | genotype likelihoods; read pairs for the phase | up to 32 other samples of the cohort per window; no panel | hidden Markov model with an autozygous state; nine rounds of sampled haplotypes |
 
 Beagle 4.1 (Browning and Browning 2016) is compared rather than Beagle 5 because it takes
 genotype likelihoods. STITCH is Davies et al. (2016). Like Beagle, pvc starts from genotype
@@ -876,7 +877,7 @@ at the ends.
 | Calling loop (8) | the prior is the seed alone, so the loop settles at once | cost in proportion to the samples; rare alleles get a prior that reflects their rarity | the prior carries much of the weight, so F and the allele frequencies matter most here | the reads decide; the prior changes few genotypes |
 | QUAL (9) | the probability that this sample is not homozygous for the reference | samples without reads do not change it; the prior asks for less evidence as the cohort grows, 20 Phred at 3,000 samples against 28 at one (at θ = 1/1,000) | `SPPEN` and `BQPEN` are off at 3 alternative reads or fewer | all penalties at full strength |
 | Hidden-duplication filter (10) | runs | runs | runs with less power: at low depth a sample's depth at one site is noisy | runs |
-| Refinement (11) | cannot run | 16 templates per sample whatever the cohort size; the window shortens to bound memory | where it helps most, in inbred cohorts; in outbred cohorts results are mixed (section 11) | changes little: the reads already settle the genotypes |
+| Refinement (11) | cannot run | 32 templates per sample whatever the cohort size; the window shortens to bound memory | where it helps most, in inbred cohorts; in outbred cohorts results are mixed (section 11) | changes little: the reads already settle the genotypes |
 | Phase (12) | from reads only | from the cohort and from reads | few read pairs cover two sites: from reads alone, 20 of 289 heterozygous SNPs (7%) were phased in 100 regions of the human sample HG002 at 3× | from reads alone, 197 of 289 (68%) in the same regions at 30×, and little more beyond, because 32 reads per site are kept for phasing |
 
 A single sample at low depth is the hardest case, and the weakest: there is no cohort to give
