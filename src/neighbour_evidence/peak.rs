@@ -14,7 +14,7 @@
 //! So the expected peak is
 //!
 //! ```text
-//! peak = (counted + 1.05 kB × walking threads × walked records) × (1 + 0.16)
+//! peak = (counted + 1.35 kB × walking threads × walked records) × (1 + 0.16)
 //! ```
 //!
 //! where *walking threads* is the run's threads or its samples, whichever is fewer, since a thread
@@ -45,12 +45,16 @@ use crate::neighbour_evidence::windows::{NEAR_MARGIN_BASES, WindowSizes};
 use crate::progress_text::with_thousands;
 
 /// **The walks' working arrays, bytes a walked record a thread**: the templates' allele shares, the
-/// sample's likelihoods, posteriors and drawn paths. *Measured* 2026-11-25 at 1.04 to 1.07 kB on the
-/// memory probe's drawn cohort, at tomato25's mix of 2.8 alleles a record on average, 100- to
-/// 400-kb cores, 1 to 6 threads (`refine_memory_overhead_2026-11-25.md` §3). It grows with the
-/// alleles a record carries, about 136 bytes an allele (the shares of 16 templates and the
-/// background, `f64`).
-pub const WALK_BYTES_A_RECORD_A_THREAD: u64 = 1_050;
+/// sample's likelihoods, posteriors and drawn paths. *Measured* 2026-12-02 at 1.32 to 1.39 kB on
+/// tomato25's spill (2,176 samples, chromosome 1 at 44.0–45.5 Mb, 500-kb cores, mimalloc), as what
+/// the program held beyond the budget's count at 48 threads less the same at 24, over 24 threads
+/// and the window's walked records (`refine_walk_memory_32_templates_2026-12-02.md`). It grew from
+/// 0.86 kB there with 16 templates, the count before 2026-12-02; the drawn cohort of the memory
+/// probe, at 2.8 alleles a record, gave 1.05 kB with 16 and about 1.63 kB with 32
+/// (`refine_memory_overhead_2026-11-25.md` §3), so a cohort with more alleles a record holds more.
+/// It grows with the alleles a record carries, about 264 bytes an allele (the shares of 32 templates
+/// and the background, `f64`).
+pub const WALK_BYTES_A_RECORD_A_THREAD: u64 = 1_350;
 
 /// **What the budget counts, bytes a sample a walked record**, at a window filled to the budget
 /// with thinned margins: 2,314 MB for 45,600 walked records of 300 samples on the drawn cohort
@@ -76,8 +80,9 @@ pub const RECORDS_A_KB_CEILING: u64 = 150;
 /// **The allocator's slack, a share of what the program holds**: 16%, what tomato25's highest
 /// window showed (103.0 GB measured against about 89 GB held, glibc, 48 threads), in the middle of
 /// what mimalloc, pvc's allocator, held on the drawn cohort at its default settings (12 to 25%,
-/// Linux, 1 to 6 threads). With mimalloc returning freed memory at once (`purge_delay` 0) it was
-/// 6 to 7%.
+/// Linux, 1 to 6 threads). With mimalloc returning freed memory at once (`purge_delay` 0), as pvc
+/// runs it, it was 6 to 7% there, and 8 to 13% on tomato25's windows at 48 threads (2026-12-02,
+/// `refine_walk_memory_32_templates_2026-12-02.md`), so 16% errs high.
 pub const ALLOCATOR_SLACK: f64 = 0.16;
 
 /// **The share of the memory limit above which the run warns**: 85% (owner, 2026-11-26). The

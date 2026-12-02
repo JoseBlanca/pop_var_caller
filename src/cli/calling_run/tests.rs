@@ -400,8 +400,8 @@ fn a_round_is_cut_into_up_to_four_regions_a_thread_over_the_same_ground() {
 }
 
 /// **Refinement's memory is judged before calling, and never stops the run**: tomato25's 2,176
-/// samples at 70 GB and 48 threads fit a 118-GB unit (92 GB expected, 78%) and the decision carries
-/// the limit and the scratch directory on to every window; at 100 GB (131.8 GB expected) the run is
+/// samples at 70 GB and 48 threads fit a 118-GB unit (95 GB expected, 81%) and the decision carries
+/// the limit and the scratch directory on to every window; at 100 GB (136.3 GB expected) the run is
 /// warned and goes on with the same decision; and a run whose limit cannot be read goes on,
 /// unchecked.
 #[test]
@@ -431,10 +431,10 @@ fn refinement_memory_is_judged_before_calling_and_only_warns() {
 
     let (warned, warning) =
         refinement_memory_checked(at(100_000_000_000), unit, Some(scratch), 48, 90_000_000);
-    let warning = warning.expect("131.8 GB (122.8 GiB) of 118 GB is over 85%");
+    let warning = warning.expect("136.3 GB (127.0 GiB) of 118 GB is over 85%");
     assert!(warning.contains("This is an upper bound"), "{warning}");
     assert!(
-        warning.contains("--refine-window-bytes 75161927680 (70.0 GiB) or less"),
+        warning.contains("--refine-window-bytes 73014444032 (68.0 GiB) or less"),
         "{warning}"
     );
     assert_eq!(

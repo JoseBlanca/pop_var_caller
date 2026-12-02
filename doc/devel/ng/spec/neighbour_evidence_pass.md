@@ -635,13 +635,14 @@ past it the run stops (§2.2).
 **The run checks its expected peak against the memory it may use, and warns** (2026-11-25, a
 warning rather than a stop since 2026-11-26; `src/neighbour_evidence/peak.rs`,
 `refine_peak_guard_2026-11-25.md`, `refine_memory_warn_and_open_files_2026-11-26.md`). The process
-holds more than the budget counts: each walking thread's arrays, about 1.05 kB a walked record, and the
+holds more than the budget counts: each walking thread's arrays, about 1.35 kB a walked record (32
+templates; `refine_walk_memory_32_templates_2026-12-02.md`), and the
 allocator's slack, memory freed and not yet returned, measured at 12 to 25% of what is held under
 mimalloc's defaults (`refine_memory_overhead_2026-11-25.md`). On 2,176 tomato samples at 48 threads
 the peak was 103.0 GB at an 80-GB budget. So the run estimates
 
 ```text
-peak = (counted + 1.05 kB × min(threads, samples) × walked records) × 1.16
+peak = (counted + 1.35 kB × min(threads, samples) × walked records) × 1.16
 ```
 
 and compares it with the smaller of the machine's memory and the control group's limit (cgroup v2
