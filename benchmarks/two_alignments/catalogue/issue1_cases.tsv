@@ -1,0 +1,4 @@
+case	category	chrom	start	end	note	reporter_case	scan_start	scan_end
+issue1_case1_split_AC	issue1	chr1	895	935	G907C plus one extra AC unit beside (AC)9; minimap2 puts the insertion in the flank	case1_split_AC	895	935
+issue1_case2_homopolymer	issue1	chr1	60045	60085	A14 gains one A plus a CTC insertion two bases on; minimap2 writes one 4-base insertion and a mismatch	case2_homopolymer	60045	60085
+issue1_case3_written_twice	issue1	chr1	35830	35870	A35845C plus three extra AT units; some reads give the units to the flank, others to the STR	case3_written_twice	35830	35870

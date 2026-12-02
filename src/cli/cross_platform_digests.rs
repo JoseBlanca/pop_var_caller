@@ -326,7 +326,12 @@ mod tests {
     /// 0.041 log-likelihood units higher (−44.866 to −44.825). The density's second shape moves
     /// from 39.387 to 35.699, its first from 1.3258 to 1.1890, the invariant share from 0.97121 to
     /// 0.97580. It was `bc971190b6a04d1fbb8aca218364c032`. Recorded on the macOS host (arm64) only.
-    const FITTED_PARAMETERS_MD5: &str = "a0ce16cd85c30ebb9b3c682b19d00b05";
+    ///
+    /// **Re-recorded 2026-12-01 on macOS (arm64) only**, for two-alignments fix A (branch
+    /// `cq-fix-a-window`): an STR locus covers its repeat and up to 6 flank bases each side, so the
+    /// fixture's tract record, the census of its tract and the fit read from it all change. Linux
+    /// (glibc) is not yet compared.
+    const FITTED_PARAMETERS_MD5: &str = "7f9f933539b6f19a0de2a3ebe845f5fd";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -559,7 +564,12 @@ mod tests {
     /// lies within 250 bases of the 600-base contig's end, so it is now scored by the
     /// hidden-duplication filter and gains `PARALOG_LR` and `PARALOG_POST`; no other byte moves. It
     /// was `ecf5fbdcc083fb82809009c3d1f128de`. Recorded on the macOS host (arm64) only.
-    const CALLS_MD5: &str = "c0b21add13c18a034124b240052d8489";
+    ///
+    /// **Re-recorded 2026-12-01 on macOS (arm64) only**, for two-alignments fix A (branch
+    /// `cq-fix-a-window`): an STR locus covers its repeat and up to 6 flank bases each side, so the
+    /// fixture's tract record, the census of its tract and the fit read from it all change. Linux
+    /// (glibc) is not yet compared.
+    const CALLS_MD5: &str = "d6c870e6f91ebb2199b65f7bab7e183c";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -729,7 +739,12 @@ mod tests {
     /// 0.97413 to 0.97720; the libraries' error multipliers in their third digit (read group 1
     /// 6.444 to 6.380). It was `81f82740851e52c2ba37165184d0b76a`. Recorded on the macOS host
     /// (arm64) only.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "02b3c475486b33d11a4986f757c537fd";
+    ///
+    /// **Re-recorded 2026-12-01 on macOS (arm64) only**, for two-alignments fix A (branch
+    /// `cq-fix-a-window`): an STR locus covers its repeat and up to 6 flank bases each side, so the
+    /// fixture's tract record, the census of its tract and the fit read from it all change. Linux
+    /// (glibc) is not yet compared.
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "89a36f5e6da1e9a3203abfe785e043b7";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -938,7 +953,12 @@ mod tests {
     /// lies within 250 bases of the 600-base contig's end, so it is now scored by the
     /// hidden-duplication filter and gains `PARALOG_LR` and `PARALOG_POST`; no other byte moves. It
     /// was `f7698d080ce313c24c58c5ca3eda7aa8`. Recorded on the macOS host (arm64) only.
-    const WITH_ERRORS_CALLS_MD5: &str = "1fc92097b29aea35933e55a0619420e8";
+    ///
+    /// **Re-recorded 2026-12-01 on macOS (arm64) only**, for two-alignments fix A (branch
+    /// `cq-fix-a-window`): an STR locus covers its repeat and up to 6 flank bases each side, so the
+    /// fixture's tract record, the census of its tract and the fit read from it all change. Linux
+    /// (glibc) is not yet compared.
+    const WITH_ERRORS_CALLS_MD5: &str = "6fb20cd3af9b2de2b78097f251d81c2d";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1116,7 +1136,12 @@ mod tests {
     /// moves by more than 0.057 of it. It was `e16b29242babebdc03b366f82a780913`. Measured on 400,
     /// 59 and one tomato samples and HG002 chr20 at 5× and 30× before it was recorded. Recorded on
     /// the macOS host (arm64).
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "3a92b5c4fad52c5fbf9b99edd11f2cc3";
+    ///
+    /// **Re-recorded 2026-12-01 on macOS (arm64) only**, for two-alignments fix A (branch
+    /// `cq-fix-a-window`): an STR locus covers its repeat and up to 6 flank bases each side, so the
+    /// fixture's tract record, the census of its tract and the fit read from it all change. Linux
+    /// (glibc) is not yet compared.
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "e278ed656910b4fd8061f5c192b094e6";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1337,7 +1362,12 @@ mod tests {
     /// is now scored by the hidden-duplication filter and gains `PARALOG_LR` and `PARALOG_POST`; no
     /// other byte moves. It was `eb0beb4d49bb19039caa9efa2f2d1c8c`. Recorded on the macOS host
     /// (arm64) only.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "b4c7655415dc419a7d23b9ffa255f07d";
+    ///
+    /// **Re-recorded 2026-12-01 on macOS (arm64) only**, for two-alignments fix A (branch
+    /// `cq-fix-a-window`): an STR locus covers its repeat and up to 6 flank bases each side, so the
+    /// fixture's tract record, the census of its tract and the fit read from it all change. Linux
+    /// (glibc) is not yet compared.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "a65d655d087fe0b67656d53e0481d2ac";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

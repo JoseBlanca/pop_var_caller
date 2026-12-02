@@ -1,0 +1,738 @@
+#explain_loci_columns_version=1
+#coordinates=1-based, both ends included, as in a VCF; candidate numbers are the allele numbers a written record's GT uses before alleles no genotype names are dropped
+#likelihood=natural log of the probability of the sample's reads given the genotype
+contig	start	end	step	sample	subject	value	detail
+chr10	101188401	101188401	locus	.	.	not_built	.
+chr10	101188401	101188401	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188402	101188402	locus	.	.	not_built	.
+chr10	101188402	101188402	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188403	101188403	locus	.	.	not_built	.
+chr10	101188403	101188403	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188404	101188404	locus	.	.	not_built	.
+chr10	101188404	101188404	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188405	101188405	locus	.	.	not_built	.
+chr10	101188405	101188405	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188406	101188406	locus	.	.	not_built	.
+chr10	101188406	101188406	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188407	101188407	locus	.	.	not_built	.
+chr10	101188407	101188407	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188408	101188408	locus	.	.	not_built	.
+chr10	101188408	101188408	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188409	101188409	locus	.	.	not_built	.
+chr10	101188409	101188409	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188410	101188412	locus	.	.	generic	alleles=2;covering_samples=1;selection=selected
+chr10	101188410	101188412	allele	.	GCC	kept_as_candidate_0	cohort_reads=2;best_sample=HG002;best_sample_reads=2;best_sample_share=0.500
+chr10	101188410	101188412	allele	.	GC	kept_as_candidate_1	cohort_reads=2;best_sample=HG002;best_sample_reads=2;best_sample_share=0.500
+chr10	101188410	101188412	reads	HG002	GCC	2	forward=1;placed_left=0;read_groups=1
+chr10	101188410	101188412	reads	HG002	GC	2	forward=1;placed_left=0;read_groups=1
+chr10	101188410	101188412	callable	HG002	.	callable	reads_on_no_candidate=0
+chr10	101188410	101188412	likelihood	HG002	0/0	-11.9759	exact=-11.975914060060905
+chr10	101188410	101188412	likelihood	HG002	0/1	-2.7789	exact=-2.7788812462671064
+chr10	101188410	101188412	likelihood	HG002	1/1	-14.7466	exact=-14.7466454061986
+chr10	101188410	101188412	genotype	HG002	.	0/1	GQ=10.4;reads_were_uninformative=false
+chr10	101188410	101188412	site	.	.	10.4	uncorrected_qual=10.4;converged=true;passes=2;ABPEN=0.0;SPPEN=0.0;BQPEN=0.0;filter=PASS
+chr10	101188410	101188412	paralog	.	.	kept	LR=-6.1761;posterior=0.000000
+chr10	101188410	101188412	outcome	.	.	written	why=handed to the VCF
+chr10	101188413	101188413	locus	.	.	not_built	.
+chr10	101188413	101188413	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188414	101188414	locus	.	.	not_built	.
+chr10	101188414	101188414	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188415	101188415	locus	.	.	not_built	.
+chr10	101188415	101188415	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188416	101188416	locus	.	.	not_built	.
+chr10	101188416	101188416	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188417	101188417	locus	.	.	not_built	.
+chr10	101188417	101188417	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188418	101188418	locus	.	.	not_built	.
+chr10	101188418	101188418	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188419	101188419	locus	.	.	not_built	.
+chr10	101188419	101188419	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188420	101188420	locus	.	.	not_built	.
+chr10	101188420	101188420	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188421	101188421	locus	.	.	not_built	.
+chr10	101188421	101188421	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188422	101188422	locus	.	.	not_built	.
+chr10	101188422	101188422	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188423	101188423	locus	.	.	not_built	.
+chr10	101188423	101188423	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188424	101188424	locus	.	.	not_built	.
+chr10	101188424	101188424	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188425	101188425	locus	.	.	not_built	.
+chr10	101188425	101188425	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188426	101188426	locus	.	.	not_built	.
+chr10	101188426	101188426	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188427	101188427	locus	.	.	not_built	.
+chr10	101188427	101188427	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188428	101188428	locus	.	.	not_built	.
+chr10	101188428	101188428	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188429	101188429	locus	.	.	not_built	.
+chr10	101188429	101188429	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188430	101188430	locus	.	.	not_built	.
+chr10	101188430	101188430	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188431	101188431	locus	.	.	not_built	.
+chr10	101188431	101188431	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188432	101188432	locus	.	.	not_built	.
+chr10	101188432	101188432	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188433	101188433	locus	.	.	not_built	.
+chr10	101188433	101188433	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188434	101188434	locus	.	.	not_built	.
+chr10	101188434	101188434	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188435	101188435	locus	.	.	not_built	.
+chr10	101188435	101188435	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188436	101188436	locus	.	.	not_built	.
+chr10	101188436	101188436	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188437	101188437	locus	.	.	not_built	.
+chr10	101188437	101188437	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188438	101188438	locus	.	.	not_built	.
+chr10	101188438	101188438	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188439	101188439	locus	.	.	not_built	.
+chr10	101188439	101188439	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188440	101188440	locus	.	.	not_built	.
+chr10	101188440	101188440	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188441	101188441	locus	.	.	not_built	.
+chr10	101188441	101188441	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188442	101188442	locus	.	.	not_built	.
+chr10	101188442	101188442	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188443	101188443	locus	.	.	not_built	.
+chr10	101188443	101188443	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188444	101188444	locus	.	.	generic	alleles=2;covering_samples=1;selection=selected
+chr10	101188444	101188444	allele	.	A	kept_as_candidate_0	cohort_reads=7;best_sample=HG002;best_sample_reads=7;best_sample_share=0.700
+chr10	101188444	101188444	allele	.	C	kept_as_candidate_1	cohort_reads=3;best_sample=HG002;best_sample_reads=3;best_sample_share=0.300
+chr10	101188444	101188444	reads	HG002	A	7	forward=3;placed_left=0;read_groups=1
+chr10	101188444	101188444	reads	HG002	C	3	forward=0;placed_left=0;read_groups=1
+chr10	101188444	101188444	callable	HG002	.	callable	reads_on_no_candidate=0
+chr10	101188444	101188444	likelihood	HG002	0/0	-6.0789	exact=-6.078926994103595
+chr10	101188444	101188444	likelihood	HG002	0/1	-7.8774	exact=-7.877389392233186
+chr10	101188444	101188444	likelihood	HG002	1/1	-48.1150	exact=-48.11500848923616
+chr10	101188444	101188444	genotype	HG002	.	0/0	GQ=37.8;reads_were_uninformative=false
+chr10	101188444	101188444	site	.	.	.	uncorrected_qual=0.0;converged=true;passes=2
+chr10	101188444	101188444	outcome	.	.	not_written	why=no sample was called carrying an alternative allele, or those that were had uninformative reads
+chr10	101188445	101188445	locus	.	.	not_built	.
+chr10	101188445	101188445	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188446	101188446	locus	.	.	not_built	.
+chr10	101188446	101188446	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188447	101188447	locus	.	.	not_built	.
+chr10	101188447	101188447	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188448	101188448	locus	.	.	not_built	.
+chr10	101188448	101188448	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188449	101188449	locus	.	.	not_built	.
+chr10	101188449	101188449	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188450	101188450	locus	.	.	not_built	.
+chr10	101188450	101188450	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188451	101188451	locus	.	.	not_built	.
+chr10	101188451	101188451	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188452	101188452	locus	.	.	not_built	.
+chr10	101188452	101188452	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188453	101188453	locus	.	.	not_built	.
+chr10	101188453	101188453	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188454	101188454	locus	.	.	not_built	.
+chr10	101188454	101188454	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188455	101188455	locus	.	.	not_built	.
+chr10	101188455	101188455	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188456	101188456	locus	.	.	not_built	.
+chr10	101188456	101188456	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188457	101188457	locus	.	.	not_built	.
+chr10	101188457	101188457	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188458	101188458	locus	.	.	not_built	.
+chr10	101188458	101188458	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188459	101188459	locus	.	.	not_built	.
+chr10	101188459	101188459	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188460	101188460	locus	.	.	not_built	.
+chr10	101188460	101188460	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188461	101188461	locus	.	.	not_built	.
+chr10	101188461	101188461	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188462	101188462	locus	.	.	not_built	.
+chr10	101188462	101188462	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188463	101188463	locus	.	.	not_built	.
+chr10	101188463	101188463	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188464	101188464	locus	.	.	not_built	.
+chr10	101188464	101188464	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188465	101188465	locus	.	.	not_built	.
+chr10	101188465	101188465	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188466	101188466	locus	.	.	not_built	.
+chr10	101188466	101188466	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188467	101188467	locus	.	.	not_built	.
+chr10	101188467	101188467	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188468	101188468	locus	.	.	not_built	.
+chr10	101188468	101188468	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188469	101188469	locus	.	.	not_built	.
+chr10	101188469	101188469	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188470	101188470	locus	.	.	not_built	.
+chr10	101188470	101188470	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188471	101188471	locus	.	.	generic	alleles=2;covering_samples=1;selection=selected
+chr10	101188471	101188471	allele	.	A	kept_as_candidate_0	cohort_reads=13;best_sample=HG002;best_sample_reads=13;best_sample_share=0.867
+chr10	101188471	101188471	allele	.	C	kept_as_candidate_1	cohort_reads=2;best_sample=HG002;best_sample_reads=2;best_sample_share=0.133
+chr10	101188471	101188471	reads	HG002	A	13	forward=6;placed_left=3;read_groups=1
+chr10	101188471	101188471	reads	HG002	C	2	forward=0;placed_left=0;read_groups=1
+chr10	101188471	101188471	callable	HG002	.	callable	reads_on_no_candidate=0
+chr10	101188471	101188471	likelihood	HG002	0/0	-3.6564	exact=-3.6563545981797003
+chr10	101188471	101188471	likelihood	HG002	0/1	-11.2566	exact=-11.2566496607456
+chr10	101188471	101188471	likelihood	HG002	1/1	-83.1031	exact=-83.10314154777603
+chr10	101188471	101188471	genotype	HG002	.	0/0	GQ=63.0;reads_were_uninformative=false
+chr10	101188471	101188471	site	.	.	.	uncorrected_qual=0.0;converged=true;passes=1
+chr10	101188471	101188471	outcome	.	.	not_written	why=no sample was called carrying an alternative allele, or those that were had uninformative reads
+chr10	101188472	101188472	locus	.	.	not_built	.
+chr10	101188472	101188472	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188473	101188473	locus	.	.	not_built	.
+chr10	101188473	101188473	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188474	101188474	locus	.	.	not_built	.
+chr10	101188474	101188474	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188475	101188475	locus	.	.	not_built	.
+chr10	101188475	101188475	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188476	101188476	locus	.	.	not_built	.
+chr10	101188476	101188476	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188477	101188477	locus	.	.	not_built	.
+chr10	101188477	101188477	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188478	101188478	locus	.	.	not_built	.
+chr10	101188478	101188478	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188479	101188479	locus	.	.	not_built	.
+chr10	101188479	101188479	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188480	101188480	locus	.	.	not_built	.
+chr10	101188480	101188480	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188481	101188481	locus	.	.	not_built	.
+chr10	101188481	101188481	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188482	101188482	locus	.	.	not_built	.
+chr10	101188482	101188482	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188483	101188483	locus	.	.	not_built	.
+chr10	101188483	101188483	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188484	101188484	locus	.	.	not_built	.
+chr10	101188484	101188484	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188485	101188485	locus	.	.	not_built	.
+chr10	101188485	101188485	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188486	101188486	locus	.	.	not_built	.
+chr10	101188486	101188486	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188487	101188487	locus	.	.	not_built	.
+chr10	101188487	101188487	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188488	101188488	locus	.	.	not_built	.
+chr10	101188488	101188488	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188489	101188489	locus	.	.	not_built	.
+chr10	101188489	101188489	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188490	101188490	locus	.	.	not_built	.
+chr10	101188490	101188490	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188491	101188491	locus	.	.	not_built	.
+chr10	101188491	101188491	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188492	101188492	locus	.	.	not_built	.
+chr10	101188492	101188492	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188493	101188493	locus	.	.	not_built	.
+chr10	101188493	101188493	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188494	101188494	locus	.	.	generic	alleles=3;covering_samples=1;selection=selected
+chr10	101188494	101188494	allele	.	T	kept_as_candidate_0	cohort_reads=14;best_sample=HG002;best_sample_reads=14;best_sample_share=0.875
+chr10	101188494	101188494	allele	.	C	below_support	cohort_reads=1;best_sample=HG002;best_sample_reads=1;best_sample_share=0.062
+chr10	101188494	101188494	allele	.	G	below_support	cohort_reads=1;best_sample=HG002;best_sample_reads=1;best_sample_share=0.062
+chr10	101188494	101188494	reads	HG002	T	14	forward=7;placed_left=7;read_groups=1
+chr10	101188494	101188494	reads	HG002	C	1	forward=0;placed_left=1;read_groups=1
+chr10	101188494	101188494	reads	HG002	G	1	forward=0;placed_left=0;read_groups=1
+chr10	101188494	101188494	callable	HG002	.	callable	reads_on_no_candidate=2
+chr10	101188494	101188494	likelihood	HG002	0/0	-2.3210	exact=-2.321003870124569
+chr10	101188494	101188494	genotype	HG002	.	0/0	GQ=99.0;reads_were_uninformative=true
+chr10	101188494	101188494	site	.	.	.	uncorrected_qual=0.0;converged=true;passes=1
+chr10	101188494	101188494	outcome	.	.	not_written	why=no sample was called carrying an alternative allele, or those that were had uninformative reads
+chr10	101188495	101188495	locus	.	.	not_built	.
+chr10	101188495	101188495	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188496	101188496	locus	.	.	not_built	.
+chr10	101188496	101188496	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188497	101188497	locus	.	.	not_built	.
+chr10	101188497	101188497	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188498	101188498	locus	.	.	not_built	.
+chr10	101188498	101188498	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188499	101188499	locus	.	.	not_built	.
+chr10	101188499	101188499	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188500	101188500	locus	.	.	not_built	.
+chr10	101188500	101188500	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188501	101188501	locus	.	.	not_built	.
+chr10	101188501	101188501	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188502	101188502	locus	.	.	not_built	.
+chr10	101188502	101188502	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188503	101188503	locus	.	.	not_built	.
+chr10	101188503	101188503	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188504	101188504	locus	.	.	not_built	.
+chr10	101188504	101188504	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188505	101188505	locus	.	.	generic	alleles=2;covering_samples=1;selection=selected
+chr10	101188505	101188505	allele	.	A	kept_as_candidate_0	cohort_reads=15;best_sample=HG002;best_sample_reads=15;best_sample_share=0.882
+chr10	101188505	101188505	allele	.	C	kept_as_candidate_1	cohort_reads=2;best_sample=HG002;best_sample_reads=2;best_sample_share=0.118
+chr10	101188505	101188505	reads	HG002	A	15	forward=7;placed_left=9;read_groups=1
+chr10	101188505	101188505	reads	HG002	C	2	forward=0;placed_left=1;read_groups=1
+chr10	101188505	101188505	callable	HG002	.	callable	reads_on_no_candidate=0
+chr10	101188505	101188505	likelihood	HG002	0/0	-3.6847	exact=-3.6847348799230986
+chr10	101188505	101188505	likelihood	HG002	0/1	-12.6618	exact=-12.661833636826456
+chr10	101188505	101188505	likelihood	HG002	1/1	-92.8943	exact=-92.89429637336737
+chr10	101188505	101188505	genotype	HG002	.	0/0	GQ=69.0;reads_were_uninformative=false
+chr10	101188505	101188505	site	.	.	.	uncorrected_qual=0.0;converged=true;passes=1
+chr10	101188505	101188505	outcome	.	.	not_written	why=no sample was called carrying an alternative allele, or those that were had uninformative reads
+chr10	101188506	101188506	locus	.	.	not_built	.
+chr10	101188506	101188506	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188507	101188507	locus	.	.	not_built	.
+chr10	101188507	101188507	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188508	101188508	locus	.	.	not_built	.
+chr10	101188508	101188508	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188509	101188509	locus	.	.	not_built	.
+chr10	101188509	101188509	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188510	101188510	locus	.	.	not_built	.
+chr10	101188510	101188510	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188511	101188511	locus	.	.	not_built	.
+chr10	101188511	101188511	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188512	101188512	locus	.	.	not_built	.
+chr10	101188512	101188512	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188513	101188513	locus	.	.	not_built	.
+chr10	101188513	101188513	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188514	101188514	locus	.	.	not_built	.
+chr10	101188514	101188514	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188515	101188515	locus	.	.	not_built	.
+chr10	101188515	101188515	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188516	101188516	locus	.	.	not_built	.
+chr10	101188516	101188516	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188517	101188517	locus	.	.	not_built	.
+chr10	101188517	101188517	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188518	101188518	locus	.	.	generic	alleles=2;covering_samples=1;selection=selected
+chr10	101188518	101188518	allele	.	G	kept_as_candidate_0	cohort_reads=15;best_sample=HG002;best_sample_reads=15;best_sample_share=0.882
+chr10	101188518	101188518	allele	.	C	kept_as_candidate_1	cohort_reads=2;best_sample=HG002;best_sample_reads=2;best_sample_share=0.118
+chr10	101188518	101188518	reads	HG002	G	15	forward=7;placed_left=11;read_groups=1
+chr10	101188518	101188518	reads	HG002	C	2	forward=0;placed_left=2;read_groups=1
+chr10	101188518	101188518	callable	HG002	.	callable	reads_on_no_candidate=0
+chr10	101188518	101188518	likelihood	HG002	0/0	-4.0955	exact=-4.095470424941762
+chr10	101188518	101188518	likelihood	HG002	0/1	-12.4427	exact=-12.442662352937239
+chr10	101188518	101188518	likelihood	HG002	1/1	-100.1249	exact=-100.12487688077513
+chr10	101188518	101188518	genotype	HG002	.	0/0	GQ=66.3;reads_were_uninformative=false
+chr10	101188518	101188518	site	.	.	.	uncorrected_qual=0.0;converged=true;passes=1
+chr10	101188518	101188518	outcome	.	.	not_written	why=no sample was called carrying an alternative allele, or those that were had uninformative reads
+chr10	101188519	101188519	locus	.	.	not_built	.
+chr10	101188519	101188519	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188520	101188520	locus	.	.	not_built	.
+chr10	101188520	101188520	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188521	101188521	locus	.	.	not_built	.
+chr10	101188521	101188521	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188522	101188522	locus	.	.	generic	alleles=2;covering_samples=1;selection=selected
+chr10	101188522	101188522	allele	.	C	kept_as_candidate_0	cohort_reads=15;best_sample=HG002;best_sample_reads=15;best_sample_share=0.882
+chr10	101188522	101188522	allele	.	T	kept_as_candidate_1	cohort_reads=2;best_sample=HG002;best_sample_reads=2;best_sample_share=0.118
+chr10	101188522	101188522	reads	HG002	C	15	forward=7;placed_left=13;read_groups=1
+chr10	101188522	101188522	reads	HG002	T	2	forward=0;placed_left=2;read_groups=1
+chr10	101188522	101188522	callable	HG002	.	callable	reads_on_no_candidate=0
+chr10	101188522	101188522	likelihood	HG002	0/0	-5.2987	exact=-5.2986713582738645
+chr10	101188522	101188522	likelihood	HG002	0/1	-12.1827	exact=-12.18265575336706
+chr10	101188522	101188522	likelihood	HG002	1/1	-90.4044	exact=-90.40440628077714
+chr10	101188522	101188522	genotype	HG002	.	0/0	GQ=59.9;reads_were_uninformative=false
+chr10	101188522	101188522	site	.	.	.	uncorrected_qual=0.0;converged=true;passes=1
+chr10	101188522	101188522	outcome	.	.	not_written	why=no sample was called carrying an alternative allele, or those that were had uninformative reads
+chr10	101188523	101188523	locus	.	.	not_built	.
+chr10	101188523	101188523	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188524	101188524	locus	.	.	not_built	.
+chr10	101188524	101188524	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188525	101188526	locus	.	.	not_built	.
+chr10	101188525	101188526	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188527	101188527	locus	.	.	not_built	.
+chr10	101188527	101188527	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188528	101188528	locus	.	.	not_built	.
+chr10	101188528	101188528	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188529	101188557	locus	.	.	repeat_bundle	alleles=8;covering_samples=1;selection=selected
+chr10	101188529	101188557	allele	.	AAATACAAAAAAAAAAAAAAAAATAGGCA	kept_as_candidate_0	cohort_reads=0
+chr10	101188529	101188557	allele	.	AAANNNAAAAAAAAAAAAAAAAATAGGCA	not_selected	cohort_reads=3;best_sample=HG002;best_sample_reads=3;best_sample_share=0.300
+chr10	101188529	101188557	allele	.	AAATACAAAAAAAAAAAAAAAAAAAAAAANNNNN	not_selected	cohort_reads=1;best_sample=HG002;best_sample_reads=1;best_sample_share=0.100
+chr10	101188529	101188557	allele	.	AAATACAAAAAAAAAAAAAAAAAAAAAANNNNNA	not_selected	cohort_reads=2;best_sample=HG002;best_sample_reads=2;best_sample_share=0.200
+chr10	101188529	101188557	allele	.	AAATACAAAAAAAAAAAAAAAAANNNGNN	not_selected	cohort_reads=1;best_sample=HG002;best_sample_reads=1;best_sample_share=0.100
+chr10	101188529	101188557	allele	.	AAATACAAAAAAAAAAAAAAAAANNNNNN	not_selected	cohort_reads=1;best_sample=HG002;best_sample_reads=1;best_sample_share=0.100
+chr10	101188529	101188557	allele	.	AANNNNAAAAAAAAAAAAAAAAAAAAAATAGGCA	not_selected	cohort_reads=1;best_sample=HG002;best_sample_reads=1;best_sample_share=0.100
+chr10	101188529	101188557	allele	.	ANNNNNAAAAAAAAAAAAAAAAATAGGCA	not_selected	cohort_reads=1;best_sample=HG002;best_sample_reads=1;best_sample_share=0.100
+chr10	101188529	101188557	reads	HG002	AAANNNAAAAAAAAAAAAAAAAATAGGCA	3	forward=0;placed_left=2;read_groups=1
+chr10	101188529	101188557	reads	HG002	AAATACAAAAAAAAAAAAAAAAAAAAAAANNNNN	1	forward=1;placed_left=1;read_groups=1
+chr10	101188529	101188557	reads	HG002	AAATACAAAAAAAAAAAAAAAAAAAAAANNNNNA	2	forward=2;placed_left=2;read_groups=1
+chr10	101188529	101188557	reads	HG002	AAATACAAAAAAAAAAAAAAAAANNNGNN	1	forward=1;placed_left=0;read_groups=1
+chr10	101188529	101188557	reads	HG002	AAATACAAAAAAAAAAAAAAAAANNNNNN	1	forward=1;placed_left=1;read_groups=1
+chr10	101188529	101188557	reads	HG002	AANNNNAAAAAAAAAAAAAAAAAAAAAATAGGCA	1	forward=0;placed_left=1;read_groups=1
+chr10	101188529	101188557	reads	HG002	ANNNNNAAAAAAAAAAAAAAAAATAGGCA	1	forward=0;placed_left=1;read_groups=1
+chr10	101188529	101188557	evidence	HG002	AAANNNAAAAAAAAAAAAAAAAATAGGCA	3	witness=complete;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	AAATACAAAAAAAAAAAAAAAAAAAAAAANNNNN	1	witness=complete;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	AAATACAAAAAAAAAAAAAAAAAAAAAANNNNNA	2	witness=complete;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	AAATACAAAAAAAAAAAAAAAAANNNGNN	1	witness=complete;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	AAATACAAAAAAAAAAAAAAAAANNNNNN	1	witness=complete;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	AANNNNAAAAAAAAAAAAAAAAAAAAAATAGGCA	1	witness=complete;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	ANNNNNAAAAAAAAAAAAAAAAATAGGCA	1	witness=complete;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	AAATACA	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	AAATACAAAAA	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	AAANACAAAAAA	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	AAATACAAAAAAAAAAAAAAAAA	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	AAATNCAAAAAAAAAAAAAAAAATA	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	AAANACAAAAAAAAAAAAAAAAATAG	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	AANNNNAAAAAAAAAAAAAAAAAAAAAATAGG	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	AAAAAAAAAAAAAAAAAAAAANNNNNN	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	AAAAAAAAATAGGCA	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	AAAAAAATAGGCA	2	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	AAANNGNNN	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	ATAGGNA	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	GCA	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	evidence	HG002	A	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188529	101188557	callable	HG002	.	callable	reads_on_no_candidate=10
+chr10	101188529	101188557	likelihood	HG002	0/0	-31.9977	exact=-31.99768327332004
+chr10	101188529	101188557	genotype	HG002	.	0/0	GQ=99.0;reads_were_uninformative=true
+chr10	101188529	101188557	site	.	.	.	uncorrected_qual=0.0;converged=true;passes=1
+chr10	101188529	101188557	outcome	.	.	not_written	why=no sample was called carrying an alternative allele, or those that were had uninformative reads
+chr10	101188558	101188558	locus	.	.	generic	alleles=3;covering_samples=1;selection=selected
+chr10	101188558	101188558	allele	.	T	kept_as_candidate_0	cohort_reads=14;best_sample=HG002;best_sample_reads=14;best_sample_share=0.875
+chr10	101188558	101188558	allele	.	A	below_support	cohort_reads=1;best_sample=HG002;best_sample_reads=1;best_sample_share=0.062
+chr10	101188558	101188558	allele	.	G	below_support	cohort_reads=1;best_sample=HG002;best_sample_reads=1;best_sample_share=0.062
+chr10	101188558	101188558	reads	HG002	T	14	forward=8;placed_left=5;read_groups=1
+chr10	101188558	101188558	reads	HG002	A	1	forward=1;placed_left=1;read_groups=1
+chr10	101188558	101188558	reads	HG002	G	1	forward=1;placed_left=1;read_groups=1
+chr10	101188558	101188558	callable	HG002	.	callable	reads_on_no_candidate=2
+chr10	101188558	101188558	likelihood	HG002	0/0	-3.9397	exact=-3.9396985769888873
+chr10	101188558	101188558	genotype	HG002	.	0/0	GQ=99.0;reads_were_uninformative=true
+chr10	101188558	101188558	site	.	.	.	uncorrected_qual=0.0;converged=true;passes=1
+chr10	101188558	101188558	outcome	.	.	not_written	why=no sample was called carrying an alternative allele, or those that were had uninformative reads
+chr10	101188559	101188559	locus	.	.	not_built	.
+chr10	101188559	101188559	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188560	101188560	locus	.	.	not_built	.
+chr10	101188560	101188560	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188561	101188561	locus	.	.	generic	alleles=2;covering_samples=1;selection=selected
+chr10	101188561	101188561	allele	.	T	kept_as_candidate_0	cohort_reads=14;best_sample=HG002;best_sample_reads=14;best_sample_share=0.875
+chr10	101188561	101188561	allele	.	G	kept_as_candidate_1	cohort_reads=2;best_sample=HG002;best_sample_reads=2;best_sample_share=0.125
+chr10	101188561	101188561	reads	HG002	T	14	forward=8;placed_left=4;read_groups=1
+chr10	101188561	101188561	reads	HG002	G	2	forward=2;placed_left=1;read_groups=1
+chr10	101188561	101188561	callable	HG002	.	callable	reads_on_no_candidate=0
+chr10	101188561	101188561	likelihood	HG002	0/0	-5.6614	exact=-5.6613748662180505
+chr10	101188561	101188561	likelihood	HG002	0/1	-11.3534	exact=-11.353364558381383
+chr10	101188561	101188561	likelihood	HG002	1/1	-111.5276	exact=-111.5276417449644
+chr10	101188561	101188561	genotype	HG002	.	0/0	GQ=54.7;reads_were_uninformative=false
+chr10	101188561	101188561	site	.	.	.	uncorrected_qual=0.0;converged=true;passes=2
+chr10	101188561	101188561	outcome	.	.	not_written	why=no sample was called carrying an alternative allele, or those that were had uninformative reads
+chr10	101188562	101188562	locus	.	.	not_built	.
+chr10	101188562	101188562	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188563	101188563	locus	.	.	not_built	.
+chr10	101188563	101188563	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188564	101188564	locus	.	.	generic	alleles=2;covering_samples=1;selection=selected
+chr10	101188564	101188564	allele	.	T	kept_as_candidate_0	cohort_reads=14;best_sample=HG002;best_sample_reads=14;best_sample_share=0.875
+chr10	101188564	101188564	allele	.	G	kept_as_candidate_1	cohort_reads=2;best_sample=HG002;best_sample_reads=2;best_sample_share=0.125
+chr10	101188564	101188564	reads	HG002	T	14	forward=8;placed_left=4;read_groups=1
+chr10	101188564	101188564	reads	HG002	G	2	forward=2;placed_left=1;read_groups=1
+chr10	101188564	101188564	callable	HG002	.	callable	reads_on_no_candidate=0
+chr10	101188564	101188564	likelihood	HG002	0/0	-3.5971	exact=-3.5971047713052133
+chr10	101188564	101188564	likelihood	HG002	0/1	-11.9103	exact=-11.91034086203715
+chr10	101188564	101188564	likelihood	HG002	1/1	-113.9026	exact=-113.9026496246342
+chr10	101188564	101188564	genotype	HG002	.	0/0	GQ=66.1;reads_were_uninformative=false
+chr10	101188564	101188564	site	.	.	.	uncorrected_qual=0.0;converged=true;passes=1
+chr10	101188564	101188564	outcome	.	.	not_written	why=no sample was called carrying an alternative allele, or those that were had uninformative reads
+chr10	101188565	101188565	locus	.	.	generic	alleles=2;covering_samples=1;selection=selected
+chr10	101188565	101188565	allele	.	G	kept_as_candidate_0	cohort_reads=7;best_sample=HG002;best_sample_reads=7;best_sample_share=0.438
+chr10	101188565	101188565	allele	.	A	kept_as_candidate_1	cohort_reads=9;best_sample=HG002;best_sample_reads=9;best_sample_share=0.562
+chr10	101188565	101188565	reads	HG002	G	7	forward=6;placed_left=1;read_groups=1
+chr10	101188565	101188565	reads	HG002	A	9	forward=4;placed_left=4;read_groups=1
+chr10	101188565	101188565	callable	HG002	.	callable	reads_on_no_candidate=0
+chr10	101188565	101188565	likelihood	HG002	0/0	-66.9810	exact=-66.98100002040916
+chr10	101188565	101188565	likelihood	HG002	0/1	-11.1081	exact=-11.108097787324759
+chr10	101188565	101188565	likelihood	HG002	1/1	-53.0504	exact=-53.050397457731954
+chr10	101188565	101188565	genotype	HG002	.	0/1	GQ=99.0;reads_were_uninformative=false
+chr10	101188565	101188565	site	.	.	175.6	uncorrected_qual=212.7;converged=true;passes=1;ABPEN=0.0;SPPEN=28.6;BQPEN=8.5;filter=PASS
+chr10	101188565	101188565	paralog	.	.	kept	LR=-9.8950;posterior=0.000000
+chr10	101188565	101188565	outcome	.	.	written	why=handed to the VCF
+chr10	101188566	101188566	locus	.	.	not_built	.
+chr10	101188566	101188566	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188567	101188567	locus	.	.	not_built	.
+chr10	101188567	101188567	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188568	101188568	locus	.	.	not_built	.
+chr10	101188568	101188568	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188569	101188569	locus	.	.	not_built	.
+chr10	101188569	101188569	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188570	101188570	locus	.	.	not_built	.
+chr10	101188570	101188570	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188571	101188571	locus	.	.	not_built	.
+chr10	101188571	101188571	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188572	101188572	locus	.	.	not_built	.
+chr10	101188572	101188572	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188573	101188573	locus	.	.	not_built	.
+chr10	101188573	101188573	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188574	101188574	locus	.	.	not_built	.
+chr10	101188574	101188574	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188575	101188575	locus	.	.	not_built	.
+chr10	101188575	101188575	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188576	101188576	locus	.	.	not_built	.
+chr10	101188576	101188576	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188577	101188577	locus	.	.	not_built	.
+chr10	101188577	101188577	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188578	101188578	locus	.	.	not_built	.
+chr10	101188578	101188578	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188579	101188579	locus	.	.	not_built	.
+chr10	101188579	101188579	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188580	101188580	locus	.	.	not_built	.
+chr10	101188580	101188580	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188581	101188581	locus	.	.	not_built	.
+chr10	101188581	101188581	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188582	101188582	locus	.	.	not_built	.
+chr10	101188582	101188582	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188583	101188583	locus	.	.	not_built	.
+chr10	101188583	101188583	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188584	101188584	locus	.	.	not_built	.
+chr10	101188584	101188584	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188585	101188585	locus	.	.	not_built	.
+chr10	101188585	101188585	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188586	101188586	locus	.	.	not_built	.
+chr10	101188586	101188586	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188587	101188587	locus	.	.	not_built	.
+chr10	101188587	101188587	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188588	101188588	locus	.	.	not_built	.
+chr10	101188588	101188588	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188589	101188589	locus	.	.	not_built	.
+chr10	101188589	101188589	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188590	101188590	locus	.	.	not_built	.
+chr10	101188590	101188590	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188591	101188591	locus	.	.	not_built	.
+chr10	101188591	101188591	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188592	101188592	locus	.	.	generic	alleles=2;covering_samples=1;selection=selected
+chr10	101188592	101188592	allele	.	A	kept_as_candidate_0	cohort_reads=14;best_sample=HG002;best_sample_reads=14;best_sample_share=0.875
+chr10	101188592	101188592	allele	.	G	kept_as_candidate_1	cohort_reads=2;best_sample=HG002;best_sample_reads=2;best_sample_share=0.125
+chr10	101188592	101188592	reads	HG002	A	14	forward=11;placed_left=3;read_groups=1
+chr10	101188592	101188592	reads	HG002	G	2	forward=1;placed_left=1;read_groups=1
+chr10	101188592	101188592	callable	HG002	.	callable	reads_on_no_candidate=0
+chr10	101188592	101188592	likelihood	HG002	0/0	-3.6006	exact=-3.600624655219769
+chr10	101188592	101188592	likelihood	HG002	0/1	-11.9127	exact=-11.912686593769815
+chr10	101188592	101188592	likelihood	HG002	1/1	-110.6790	exact=-110.67901681213421
+chr10	101188592	101188592	genotype	HG002	.	0/0	GQ=66.1;reads_were_uninformative=false
+chr10	101188592	101188592	site	.	.	.	uncorrected_qual=0.0;converged=true;passes=1
+chr10	101188592	101188592	outcome	.	.	not_written	why=no sample was called carrying an alternative allele, or those that were had uninformative reads
+chr10	101188593	101188593	locus	.	.	not_built	.
+chr10	101188593	101188593	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188594	101188594	locus	.	.	not_built	.
+chr10	101188594	101188594	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188595	101188595	locus	.	.	not_built	.
+chr10	101188595	101188595	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188596	101188596	locus	.	.	not_built	.
+chr10	101188596	101188596	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188597	101188597	locus	.	.	not_built	.
+chr10	101188597	101188597	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188598	101188598	locus	.	.	not_built	.
+chr10	101188598	101188598	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188599	101188599	locus	.	.	not_built	.
+chr10	101188599	101188599	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188600	101188600	locus	.	.	not_built	.
+chr10	101188600	101188600	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188601	101188601	locus	.	.	not_built	.
+chr10	101188601	101188601	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188602	101188602	locus	.	.	not_built	.
+chr10	101188602	101188602	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188603	101188603	locus	.	.	not_built	.
+chr10	101188603	101188603	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188604	101188604	locus	.	.	not_built	.
+chr10	101188604	101188604	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188605	101188605	locus	.	.	generic	alleles=3;covering_samples=1;selection=selected
+chr10	101188605	101188605	allele	.	A	kept_as_candidate_0	cohort_reads=12;best_sample=HG002;best_sample_reads=12;best_sample_share=0.857
+chr10	101188605	101188605	allele	.	C	below_support	cohort_reads=1;best_sample=HG002;best_sample_reads=1;best_sample_share=0.071
+chr10	101188605	101188605	allele	.	G	below_support	cohort_reads=1;best_sample=HG002;best_sample_reads=1;best_sample_share=0.071
+chr10	101188605	101188605	reads	HG002	A	12	forward=10;placed_left=1;read_groups=1
+chr10	101188605	101188605	reads	HG002	C	1	forward=1;placed_left=1;read_groups=1
+chr10	101188605	101188605	reads	HG002	G	1	forward=1;placed_left=0;read_groups=1
+chr10	101188605	101188605	callable	HG002	.	callable	reads_on_no_candidate=2
+chr10	101188605	101188605	likelihood	HG002	0/0	-6.6870	exact=-6.687048544622648
+chr10	101188605	101188605	genotype	HG002	.	0/0	GQ=99.0;reads_were_uninformative=true
+chr10	101188605	101188605	site	.	.	.	uncorrected_qual=0.0;converged=true;passes=1
+chr10	101188605	101188605	outcome	.	.	not_written	why=no sample was called carrying an alternative allele, or those that were had uninformative reads
+chr10	101188606	101188606	locus	.	.	not_built	.
+chr10	101188606	101188606	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188607	101188607	locus	.	.	not_built	.
+chr10	101188607	101188607	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188608	101188608	locus	.	.	not_built	.
+chr10	101188608	101188608	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188609	101188609	locus	.	.	generic	alleles=2;covering_samples=1;selection=selected
+chr10	101188609	101188609	allele	.	T	kept_as_candidate_0	cohort_reads=12;best_sample=HG002;best_sample_reads=12;best_sample_share=0.857
+chr10	101188609	101188609	allele	.	G	kept_as_candidate_1	cohort_reads=2;best_sample=HG002;best_sample_reads=2;best_sample_share=0.143
+chr10	101188609	101188609	reads	HG002	T	12	forward=11;placed_left=2;read_groups=1
+chr10	101188609	101188609	reads	HG002	G	2	forward=1;placed_left=1;read_groups=1
+chr10	101188609	101188609	callable	HG002	.	callable	reads_on_no_candidate=0
+chr10	101188609	101188609	likelihood	HG002	0/0	-3.5996	exact=-3.599569890882946
+chr10	101188609	101188609	likelihood	HG002	0/1	-10.5257	exact=-10.525688993160951
+chr10	101188609	101188609	likelihood	HG002	1/1	-93.9804	exact=-93.98039128341787
+chr10	101188609	101188609	genotype	HG002	.	0/0	GQ=60.1;reads_were_uninformative=false
+chr10	101188609	101188609	site	.	.	.	uncorrected_qual=0.0;converged=true;passes=1
+chr10	101188609	101188609	outcome	.	.	not_written	why=no sample was called carrying an alternative allele, or those that were had uninformative reads
+chr10	101188610	101188610	locus	.	.	not_built	.
+chr10	101188610	101188610	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188611	101188611	locus	.	.	not_built	.
+chr10	101188611	101188611	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188612	101188612	locus	.	.	not_built	.
+chr10	101188612	101188612	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188613	101188613	locus	.	.	generic	alleles=3;covering_samples=1;selection=selected
+chr10	101188613	101188613	allele	.	A	kept_as_candidate_0	cohort_reads=12;best_sample=HG002;best_sample_reads=12;best_sample_share=0.857
+chr10	101188613	101188613	allele	.	C	below_support	cohort_reads=1;best_sample=HG002;best_sample_reads=1;best_sample_share=0.071
+chr10	101188613	101188613	allele	.	T	below_support	cohort_reads=1;best_sample=HG002;best_sample_reads=1;best_sample_share=0.071
+chr10	101188613	101188613	reads	HG002	A	12	forward=10;placed_left=1;read_groups=1
+chr10	101188613	101188613	reads	HG002	C	1	forward=1;placed_left=1;read_groups=1
+chr10	101188613	101188613	reads	HG002	T	1	forward=1;placed_left=1;read_groups=1
+chr10	101188613	101188613	callable	HG002	.	callable	reads_on_no_candidate=2
+chr10	101188613	101188613	likelihood	HG002	0/0	-3.2382	exact=-3.2382144016082757
+chr10	101188613	101188613	genotype	HG002	.	0/0	GQ=99.0;reads_were_uninformative=true
+chr10	101188613	101188613	site	.	.	.	uncorrected_qual=0.0;converged=true;passes=1
+chr10	101188613	101188613	outcome	.	.	not_written	why=no sample was called carrying an alternative allele, or those that were had uninformative reads
+chr10	101188614	101188614	locus	.	.	not_built	.
+chr10	101188614	101188614	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188615	101188615	locus	.	.	not_built	.
+chr10	101188615	101188615	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188616	101188616	locus	.	.	generic	alleles=2;covering_samples=1;selection=selected
+chr10	101188616	101188616	allele	.	A	kept_as_candidate_0	cohort_reads=12;best_sample=HG002;best_sample_reads=12;best_sample_share=0.857
+chr10	101188616	101188616	allele	.	G	kept_as_candidate_1	cohort_reads=2;best_sample=HG002;best_sample_reads=2;best_sample_share=0.143
+chr10	101188616	101188616	reads	HG002	A	12	forward=10;placed_left=1;read_groups=1
+chr10	101188616	101188616	reads	HG002	G	2	forward=2;placed_left=2;read_groups=1
+chr10	101188616	101188616	callable	HG002	.	callable	reads_on_no_candidate=0
+chr10	101188616	101188616	likelihood	HG002	0/0	-4.0509	exact=-4.050925109886022
+chr10	101188616	101188616	likelihood	HG002	0/1	-10.3335	exact=-10.333548947035808
+chr10	101188616	101188616	likelihood	HG002	1/1	-93.3824	exact=-93.38235850957565
+chr10	101188616	101188616	genotype	HG002	.	0/0	GQ=57.3;reads_were_uninformative=false
+chr10	101188616	101188616	site	.	.	.	uncorrected_qual=0.0;converged=true;passes=1
+chr10	101188616	101188616	outcome	.	.	not_written	why=no sample was called carrying an alternative allele, or those that were had uninformative reads
+chr10	101188617	101188617	locus	.	.	not_built	.
+chr10	101188617	101188617	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188618	101188618	locus	.	.	not_built	.
+chr10	101188618	101188618	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188619	101188619	locus	.	.	not_built	.
+chr10	101188619	101188619	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188620	101188620	locus	.	.	not_built	.
+chr10	101188620	101188620	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188621	101188621	locus	.	.	not_built	.
+chr10	101188621	101188621	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188622	101188622	locus	.	.	not_built	.
+chr10	101188622	101188622	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188623	101188623	locus	.	.	not_built	.
+chr10	101188623	101188623	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188624	101188624	locus	.	.	not_built	.
+chr10	101188624	101188624	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188625	101188625	locus	.	.	not_built	.
+chr10	101188625	101188625	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188626	101188626	locus	.	.	not_built	.
+chr10	101188626	101188626	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188627	101188627	locus	.	.	not_built	.
+chr10	101188627	101188627	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188628	101188628	locus	.	.	not_built	.
+chr10	101188628	101188628	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188629	101188629	locus	.	.	not_built	.
+chr10	101188629	101188629	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188630	101188630	locus	.	.	not_built	.
+chr10	101188630	101188630	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188631	101188631	locus	.	.	not_built	.
+chr10	101188631	101188631	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188632	101188632	locus	.	.	not_built	.
+chr10	101188632	101188632	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188633	101188633	locus	.	.	not_built	.
+chr10	101188633	101188633	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188634	101188634	locus	.	.	not_built	.
+chr10	101188634	101188634	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188635	101188635	locus	.	.	not_built	.
+chr10	101188635	101188635	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188636	101188636	locus	.	.	not_built	.
+chr10	101188636	101188636	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188637	101188637	locus	.	.	not_built	.
+chr10	101188637	101188637	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188638	101188638	locus	.	.	not_built	.
+chr10	101188638	101188638	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188639	101188639	locus	.	.	not_built	.
+chr10	101188639	101188639	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188640	101188640	locus	.	.	not_built	.
+chr10	101188640	101188640	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188641	101188641	locus	.	.	not_built	.
+chr10	101188641	101188641	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188642	101188642	locus	.	.	not_built	.
+chr10	101188642	101188642	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188643	101188643	locus	.	.	not_built	.
+chr10	101188643	101188643	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188644	101188644	locus	.	.	not_built	.
+chr10	101188644	101188644	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188645	101188645	locus	.	.	not_built	.
+chr10	101188645	101188645	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188646	101188646	locus	.	.	not_built	.
+chr10	101188646	101188646	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188647	101188647	locus	.	.	not_built	.
+chr10	101188647	101188647	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188648	101188648	locus	.	.	not_built	.
+chr10	101188648	101188648	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188649	101188649	locus	.	.	not_built	.
+chr10	101188649	101188649	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188650	101188650	locus	.	.	not_built	.
+chr10	101188650	101188650	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188651	101188651	locus	.	.	not_built	.
+chr10	101188651	101188651	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188652	101188652	locus	.	.	not_built	.
+chr10	101188652	101188652	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188653	101188653	locus	.	.	not_built	.
+chr10	101188653	101188653	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188654	101188654	locus	.	.	not_built	.
+chr10	101188654	101188654	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188655	101188655	locus	.	.	not_built	.
+chr10	101188655	101188655	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188656	101188656	locus	.	.	not_built	.
+chr10	101188656	101188656	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188657	101188657	locus	.	.	not_built	.
+chr10	101188657	101188657	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188658	101188658	locus	.	.	not_built	.
+chr10	101188658	101188658	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188659	101188659	locus	.	.	not_built	.
+chr10	101188659	101188659	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188660	101188660	locus	.	.	not_built	.
+chr10	101188660	101188660	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188661	101188661	locus	.	.	not_built	.
+chr10	101188661	101188661	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188662	101188662	locus	.	.	not_built	.
+chr10	101188662	101188662	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188663	101188663	locus	.	.	not_built	.
+chr10	101188663	101188663	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188664	101188664	locus	.	.	not_built	.
+chr10	101188664	101188664	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188665	101188665	locus	.	.	not_built	.
+chr10	101188665	101188665	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188666	101188666	locus	.	.	not_built	.
+chr10	101188666	101188666	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188667	101188667	locus	.	.	not_built	.
+chr10	101188667	101188667	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188668	101188668	locus	.	.	not_built	.
+chr10	101188668	101188668	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188669	101188669	locus	.	.	not_built	.
+chr10	101188669	101188669	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188670	101188670	locus	.	.	not_built	.
+chr10	101188670	101188670	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188671	101188671	locus	.	.	not_built	.
+chr10	101188671	101188671	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188672	101188672	locus	.	.	not_built	.
+chr10	101188672	101188672	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188673	101188673	locus	.	.	not_built	.
+chr10	101188673	101188673	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188674	101188674	locus	.	.	not_built	.
+chr10	101188674	101188674	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188675	101188675	locus	.	.	not_built	.
+chr10	101188675	101188675	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188676	101188676	locus	.	.	not_built	.
+chr10	101188676	101188676	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188677	101188677	locus	.	.	not_built	.
+chr10	101188677	101188677	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188678	101188678	locus	.	.	not_built	.
+chr10	101188678	101188678	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188679	101188679	locus	.	.	not_built	.
+chr10	101188679	101188679	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188680	101188680	locus	.	.	not_built	.
+chr10	101188680	101188680	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188681	101188681	locus	.	.	not_built	.
+chr10	101188681	101188681	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188682	101188682	locus	.	.	not_built	.
+chr10	101188682	101188682	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188683	101188683	locus	.	.	not_built	.
+chr10	101188683	101188683	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188684	101188684	locus	.	.	not_built	.
+chr10	101188684	101188684	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188685	101188685	locus	.	.	not_built	.
+chr10	101188685	101188685	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188686	101188686	locus	.	.	not_built	.
+chr10	101188686	101188686	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188687	101188687	locus	.	.	not_built	.
+chr10	101188687	101188687	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188688	101188688	locus	.	.	not_built	.
+chr10	101188688	101188688	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188689	101188689	locus	.	.	not_built	.
+chr10	101188689	101188689	outcome	.	.	too_quiet	why=no sample showed enough reads disagreeing with the reference for a locus to be built
+chr10	101188690	101188719	locus	.	.	repeat_bundle	alleles=1;covering_samples=1;selection=selected
+chr10	101188690	101188719	allele	.	CGTCTCAAAAAAAAAAAAAAAAAAGAATGT	kept_as_candidate_0	cohort_reads=0
+chr10	101188690	101188719	evidence	HG002	C	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188690	101188719	evidence	HG002	CGN	2	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188690	101188719	evidence	HG002	CGTCTCA	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188690	101188719	evidence	HG002	CNNNNNAAA	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188690	101188719	evidence	HG002	CGTCTCAAAAAAA	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188690	101188719	evidence	HG002	CGTCTCAAAAAAAAA	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188690	101188719	evidence	HG002	CGTCTCAAAAAAAAAAAAA	2	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188690	101188719	evidence	HG002	CGTCTCAAAAAAAAAAAAAAAAAAAA	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188690	101188719	evidence	HG002	CGTCTCAAAAAAAAAAAAAAAAAAGAAAG	1	witness=partial;flank_deletion=0+0;read_group=0
+chr10	101188690	101188719	callable	HG002	.	callable	reads_on_no_candidate=0
+chr10	101188690	101188719	likelihood	HG002	0/0	-6.3469	exact=-6.346871669103379
+chr10	101188690	101188719	genotype	HG002	.	0/0	GQ=99.0;reads_were_uninformative=true
+chr10	101188690	101188719	site	.	.	.	uncorrected_qual=0.0;converged=true;passes=1
+chr10	101188690	101188719	outcome	.	.	not_written	why=no sample was called carrying an alternative allele, or those that were had uninformative reads

@@ -32,6 +32,7 @@ use std::path::PathBuf;
 
 use super::{
     LrHistogramShape, PassTwoError, TargetFdr, score_the_parked_records_and_resolve_the_cut,
+    score_the_parked_records_and_resolve_the_cut_windowed,
 };
 use crate::paralog::{
     CalibrationConfig, CoverageFitConfig, DEFAULT_FALLBACK_PARALOG_PRIOR,
@@ -111,6 +112,7 @@ fn a_generic_locus(position: u64, samples: Vec<(WindowCoverage, u32, u32)>) -> S
         contig: ContigId(0),
         position: Position(position),
         is_repeat_tract: false,
+        window_record_offset: None,
         line: format!("chr1\t{position}\t.\tA\tG\t42\tPASS\t.\tGT\t0/1").into_bytes(),
         samples: samples
             .into_iter()
@@ -130,6 +132,7 @@ fn a_repeat_tract(position: u64, windows: Vec<WindowCoverage>) -> SpillEntry {
         contig: ContigId(0),
         position: Position(position),
         is_repeat_tract: true,
+        window_record_offset: None,
         line: format!("chr1\t{position}\t.\tAT\tATAT\t42\tPASS\t.\tGT\t0/1").into_bytes(),
         samples: windows
             .into_iter()
@@ -1259,4 +1262,43 @@ fn the_first_refusal_in_file_order_is_the_one_reported() {
         panic!("expected the narrow record's refusal, got {failure:?}")
     };
     assert_eq!(mismatch.position, 100);
+}
+
+// ---------------------------------------------------------------- window records' flank changes
+
+/// **A window record's flank changes are scored but stay out of the fit**: they are another
+/// spelling of a record already counted, so the histogram the duplication rate is fitted from
+/// holds the window record and not its flank record.
+#[test]
+fn a_flank_record_is_scored_but_left_out_of_the_fit() {
+    let context = a_context_over(6);
+    let flank_record = SpillEntry {
+        window_record_offset: Some(-1),
+        ..a_record_shaped_like_a_variant(110, 6)
+    };
+    let spill = a_spill_holding(
+        "a_flank_record_is_scored_but_left_out_of_the_fit",
+        vec![a_record_shaped_like_a_duplication(100, 6), flank_record],
+    );
+
+    let verdicts = score_the_parked_records_and_resolve_the_cut_windowed(
+        &spill,
+        &context,
+        target(0.01),
+        &default_config(),
+        crate::paralog::windowed_prior::WindowedPriorConfig::for_window(50_000).as_ref(),
+    )
+    .expect("the spill is readable");
+
+    assert_eq!(verdicts.ratios.len(), 2, "both keep a slot");
+    assert!(verdicts.ratios[1].is_finite(), "the flank record is scored");
+    assert_eq!(
+        verdicts.records_in_the_fit, 1,
+        "only the window record is in the fit"
+    );
+    let windowed = verdicts.windowed.expect("a windowed run");
+    assert!(
+        windowed.posteriors[1].is_finite(),
+        "the flank record gets a probability at its window record's rate"
+    );
 }

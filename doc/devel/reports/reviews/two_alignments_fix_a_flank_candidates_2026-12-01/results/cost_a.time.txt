@@ -1,0 +1,95 @@
+== call_hg002.1.time
+        9.70 real        11.88 user         2.96 sys
+           373702656  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               23016  page reclaims
+                  82  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                  22  voluntary context switches
+              525182  involuntary context switches
+        235325194043  instructions retired
+         61840904819  cycles elapsed
+           254837480  peak memory footprint
+== call_hg002.2.time
+        9.83 real        11.92 user         2.87 sys
+           418693120  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               25828  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                  16  voluntary context switches
+              528588  involuntary context switches
+        235244517823  instructions retired
+         61758498690  cycles elapsed
+           257934104  peak memory footprint
+== call_tomato.1.time
+       40.74 real       154.60 user         5.61 sys
+           428883968  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               26452  page reclaims
+                   4  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                1378  voluntary context switches
+              349857  involuntary context switches
+       2740627790055  instructions retired
+        680551562573  cycles elapsed
+           327762784  peak memory footprint
+== call_tomato.2.time
+       40.96 real       155.66 user         5.66 sys
+           431046656  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               26583  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                  88  voluntary context switches
+              343631  involuntary context switches
+       2739974815064  instructions retired
+        680135420814  cycles elapsed
+           321848112  peak memory footprint
+== generate.time
+       30.43 real        34.17 user         1.83 sys
+           230080512  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               14067  page reclaims
+                 206  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                  19  voluntary context switches
+               40355  involuntary context switches
+        741023893850  instructions retired
+        160302207173  cycles elapsed
+           181469832  peak memory footprint

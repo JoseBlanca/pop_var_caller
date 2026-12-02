@@ -431,6 +431,31 @@ at a bundle now goes straight to the rungs; `notPeriodic` is never a bundle's ve
 *(Segments lost it too on 2026-10-22, owner: it refused real variants there as well —
 [`candidate_alleles_ssr.md`](candidate_alleles_ssr.md) §7.)*
 
+**Flank and repeat seen apart (adopted 2026-12-01).** Since every STR segment is called as a bundle
+over its repeat and up to 6 flank bases a side, a flank SNP inside that window is a candidate only
+where two crossing reads of one sample carry it with the same repeat. At a few reads a position its
+carriers often stop inside the repeat, or cross with different repeat lengths, and the SNP is lost
+although the reads show it. So selection also offers window sequences built from parts the reads
+show apart (`allele_candidates/flank_and_repeat_candidates.rs`). Per sample the window is cut at
+the reference runs into a left flank, a repeat part and a right flank:
+
+- a flank's bases are *agreed* when at least two reads holding that flank whole — crossing, or
+  partial reads that held that side — show them, and a tenth of those reads (the bar above, asked
+  of the flank alone);
+- a repeat part *stands* when the sample's crossing reads show it at the bar whatever their flanks,
+  when it is the repeat part of a sequence that cleared the bar in some sample, or when it is the
+  reference's;
+- each combination of agreed flanks holding a non-reference one is paired with the standing repeat
+  parts of its crossing carriers; where none of those stands, with the carriers' repeat parts that
+  read as whole copies of the runs with no base edited inside; where no crossing read carries it,
+  with the sample's standing repeat parts, or the reference's.
+
+An offered sequence already in the table is admitted whatever its own reads; one that is not is
+appended to the table with no reads. Both go in only into the room the cap leaves, so they never
+displace a sequence that cleared the bar nor make a locus `tooManyAlleles`. The read model then
+prices them as any candidate. Measured in
+`reports/reviews/two_alignments_fix_a_flank_candidates_2026-12-01.md`.
+
 ### 7.3 Read likelihood: stutter in every run
 
 **A read is scored against an allele as the allele with any combination of slips, one per run at

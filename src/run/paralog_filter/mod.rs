@@ -40,6 +40,7 @@ use crate::types::GenomePosition;
 use crate::vcf::RecordPlace;
 
 pub mod finish;
+pub mod flank_changes;
 pub mod pass_one;
 pub mod pass_three;
 pub mod pass_two;
@@ -56,7 +57,8 @@ pub use finish::{
     WhereTheTimeWent, fit_score_and_write_the_calls_explaining, what_to_tell_the_operator,
 };
 pub use pass_one::{
-    CalledRecordSink, PassOneError, PreparedRecord, RecordPreparer, SpillingSink, entry_for,
+    CalledRecordSink, PassOneError, PreparedRecord, RecordPreparer, SpillingSink, entries_for,
+    entry_for,
 };
 #[cfg(test)]
 pub use pass_three::write_the_records_the_filter_kept;

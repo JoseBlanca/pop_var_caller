@@ -9,7 +9,7 @@ use super::read_region::{
     Footprint, MIN_REGION_Q1, extract_region, flank_truncated, passes_quality_gate, read_footprint,
     tract_span_from_input, widen_region,
 };
-use super::{MeasuredGround, RepeatDelimiter, SsrLocus};
+use super::{MeasuredGround, RepeatDelimiter, SsrLocus, WindowSide};
 use crate::alignment::{ReadBases, RepeatContext, RepeatGeometry, RepeatSpan, StutterModel};
 use crate::bam::alignment_input::CigarOp;
 use crate::locus_generation::{FlankDeletion, HeldFlank, LocusLen, ReadWitness};
@@ -143,6 +143,7 @@ pub(super) fn classify_read<A: RepeatDelimiter>(
     if let Some(tract) = tract_needing_no_alignment(read, &region, locus, reference) {
         let tract = to_usize(&tract);
         return complete_or_low_quality(
+            locus,
             read,
             region.start + tract.start..region.start + tract.end,
             FlankDeletion::NONE,
@@ -238,7 +239,7 @@ pub(super) fn classify_read<A: RepeatDelimiter>(
             && aligned_before >= MIN_ALIGNED_FLANK_BASES
             && aligned_after >= MIN_ALIGNED_FLANK_BASES
         {
-            return complete_or_low_quality(read, span.clone(), flank_deletion, qual_buffer);
+            return complete_or_low_quality(locus, read, span.clone(), flank_deletion, qual_buffer);
         }
     }
 
@@ -255,7 +256,7 @@ pub(super) fn classify_read<A: RepeatDelimiter>(
             (left, right),
         )
     {
-        return complete_or_low_quality(read, spelled, deleted, qual_buffer);
+        return complete_or_low_quality(locus, read, spelled, deleted, qual_buffer);
     }
     match span {
         RepeatSpan::Between(tract)
@@ -273,6 +274,7 @@ pub(super) fn classify_read<A: RepeatDelimiter>(
                 {
                     let wtract = to_usize(&wtract);
                     complete_or_low_quality(
+                        locus,
                         read,
                         wide.start + wtract.start..wide.start + wtract.end,
                         FlankDeletion::NONE,
@@ -297,9 +299,10 @@ pub(super) fn classify_read<A: RepeatDelimiter>(
             // one-unit contraction, double-counting the deleted base.
             match input_span {
                 Some(spelled) => {
-                    complete_or_low_quality(read, spelled, flank_deletion, qual_buffer)
+                    complete_or_low_quality(locus, read, spelled, flank_deletion, qual_buffer)
                 }
                 None => complete_or_low_quality(
+                    locus,
                     read,
                     region.start + tract.start..region.start + tract.end,
                     FlankDeletion::NONE,
@@ -341,7 +344,7 @@ pub(super) fn classify_read<A: RepeatDelimiter>(
                 } =>
         {
             let spelled = input_span.expect("the guard checked it is Some");
-            complete_or_low_quality(read, spelled, flank_deletion, qual_buffer)
+            complete_or_low_quality(locus, read, spelled, flank_deletion, qual_buffer)
         }
         RepeatSpan::FromLeft(tract) => partial(read, &region, &tract, HeldFlank::Left, locus),
         RepeatSpan::FromRight(tract) => partial(read, &region, &tract, HeldFlank::Right, locus),
@@ -986,15 +989,18 @@ fn to_usize(range: &Range<u64>) -> Range<usize> {
 /// (region-relative for the delimiter's spans, absolute already for the input-alignment
 /// span), so this function cannot be handed a range in the wrong frame silently.
 fn complete_or_low_quality(
+    locus: &SsrLocus,
     read: &AlignedRead,
     tract: Range<usize>,
     flank_deletion: FlankDeletion,
     qual_buffer: &mut Vec<u8>,
 ) -> Classified {
     let tract_qual = &read.qual[tract.clone()];
-    if passes_quality_gate(tract_qual, MIN_REGION_Q1, qual_buffer) {
+    let mut bases: Box<[u8]> = read.seq[tract].into();
+    let gated = locus.mask_window_flanks(&mut bases, tract_qual, WindowSide::Both);
+    if passes_quality_gate(gated, MIN_REGION_Q1, qual_buffer) {
         Classified::Observed {
-            bases: read.seq[tract].into(),
+            bases,
             read_witness: ReadWitness::Complete,
             flank_deletion,
             held_flank: None,
@@ -1104,9 +1110,18 @@ fn partial(
     // **At a bundle, a read ending inside the hull is kept as a partial too**: it counts toward
     // the hull's depth, which the hidden-duplication filter's coverage windows read, and calling
     // scores it as a lower bound from the flank it held (`str_bundle_loci.md` §6.1, §7.6).
+    let mut bases: Box<[u8]> = region_seq[tract.clone()].into();
+    locus.mask_window_flanks(
+        &mut bases,
+        &region_qual[tract.clone()],
+        match border {
+            HeldFlank::Left => WindowSide::Start,
+            HeldFlank::Right => WindowSide::End,
+        },
+    );
     Classified::Observed {
         flank_deletion: crate::locus_generation::FlankDeletion::NONE,
-        bases: region_seq[tract.clone()].into(),
+        bases,
         read_witness,
         held_flank,
         // Partials are kept without the quality gate (spec §3), but still carry the BQ moment.

@@ -259,6 +259,7 @@ struct ScoredRecord {
     ratio: f64,
     contig: u32,
     position: u64,
+    window_record_offset: Option<i8>,
 }
 
 /// Why one body produced no ratio.
@@ -391,6 +392,8 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
     // duplication rate needs it — 12 bytes a record.
     let mut contigs: Vec<u32> = Vec::new();
     let mut positions: Vec<u64> = Vec::new();
+    // Each flank record's place in the spill, with its window record's.
+    let mut flank_records: Vec<(usize, usize)> = Vec::new();
     // **Copy on one thread, unpack and score on the pool, fold on this thread.** The spill is a
     // stream of variable-length entries with no index, so nothing can seek into it: one thread
     // walks it. But that thread only copies each entry's compressed body off the stream, one
@@ -442,6 +445,7 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
                             ratio,
                             contig: entry.contig.0,
                             position: entry.position.0,
+                            window_record_offset: entry.window_record_offset,
                         })
                     },
                 )
@@ -455,13 +459,24 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
                     ratio,
                     contig,
                     position,
+                    window_record_offset,
                 } = record.map_err(|failure| match failure {
                     ScoringFailure::Spill(source) => {
                         PassTwoError::Spill(spill.naming_this_file(source))
                     }
                     ScoringFailure::CohortSize(mismatch) => PassTwoError::CohortSize(mismatch),
                 })?;
-                histogram.push(ratio);
+                // **A window record's flank changes stay out of the fit**: they are another
+                // spelling of a record already in it, written only where that record is dropped,
+                // so counting both would count the same reads twice in how common duplications
+                // are. They are judged against the cut the fit resolves.
+                match window_record_offset {
+                    None => histogram.push(ratio),
+                    Some(offset) => {
+                        let index = ratios.len();
+                        flank_records.push((index, window_record_of(index, offset)));
+                    }
+                }
                 ratios.push(ratio);
                 if windowed.is_some() {
                     contigs.push(contig);
@@ -488,8 +503,16 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
     );
 
     let records_in_the_fit = histogram.total();
+    let is_flank_record = |index: usize| {
+        flank_records
+            .binary_search_by_key(&index, |&(flank, _)| flank)
+            .is_ok()
+    };
     let ratios_outside_the_histogram = ratios
         .iter()
+        .enumerate()
+        .filter(|&(index, _)| !is_flank_record(index))
+        .map(|(_, ratio)| ratio)
         .filter(|ratio| {
             ratio.is_finite()
                 && (**ratio < lr_histogram.lowest_ratio || **ratio > lr_histogram.highest_ratio)
@@ -502,6 +525,7 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
             &ratios,
             &contigs,
             &positions,
+            &flank_records,
             calibration.prior.prior_probability,
             target_fdr.get(),
             windowed,
@@ -517,6 +541,16 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
         config: *config,
         lr_histogram,
     })
+}
+
+/// **The spill index of the window record a flank record at `index` points to.** The offset was
+/// written by pass one beside the window record itself, so it lands inside the spill; a damaged
+/// one that would not is clamped to `index`, which leaves the flank record judged against
+/// itself and never against a neighbour's verdict.
+pub(super) fn window_record_of(index: usize, offset: i8) -> usize {
+    index
+        .checked_add_signed(isize::from(offset))
+        .unwrap_or(index)
 }
 
 #[cfg(test)]

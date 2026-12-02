@@ -3849,6 +3849,37 @@ mod tests {
         );
     }
 
+    /// **A segment measured with its flank window**: a read whose window flank holds an unknown
+    /// base (read below Phred 20) is the reference's there and counts, and one with a known
+    /// letter that differs carries another sequence and does not.
+    #[test]
+    fn an_unknown_base_in_the_window_flank_keeps_a_read_in_the_census() {
+        let mut writer = ssr_writer();
+        let tract = b"ATATATATATAT";
+        let widened = SampleLocusObservations {
+            region: GenomeRegion {
+                contig: ContigId(0),
+                start: Position(97),
+                end: Position(114),
+            },
+            reference_bases: [&b"GCA"[..], tract, b"TCG"].concat().into_boxed_slice(),
+            kind: LocusKind::SsrBundle(crate::locus_generation::SsrBundleDetail::default()),
+            ..ssr_locus(vec![
+                observation(&[&b"GNA"[..], tract, b"TCN"].concat(), 0, 2),
+                observation(&[&b"GTA"[..], tract, b"TCG"].concat(), 0, 1),
+            ])
+        };
+        writer.add_locus(&widened);
+        let records = writer.finish();
+        let ssr = ssr_of(&records, 0, AT_SIX_REPEATS);
+        assert_eq!(
+            ssr.offsets(0).at(0),
+            2,
+            "the two reads with unknown flank bases"
+        );
+        assert_eq!(ssr.bases_compared(), 2 * 12);
+    }
+
     /// A read whose tract slipped a whole unit has no base-for-base correspondence with the
     /// reference, so it contributes its offset and **nothing to the denominator**. If it did,
     /// the STR error rate would be a ratio of two quantities counted over different reads.

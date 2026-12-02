@@ -57,6 +57,7 @@ pub use header::{
 };
 pub use writer::{FinishedVcf, RecordPlace, VcfWriteError, VcfWriter, writer_reads_fragments};
 
+use crate::calling::allele_candidates::SampleFlankReads;
 use crate::calling::quality::artifact_correction::ArtifactPenalties;
 use crate::read_phase::record_reads::RecordReadAlleles;
 use crate::types::{GenomeRegion, Genotype, GenotypeRows, Motif, Phred, Position};
@@ -753,6 +754,37 @@ pub struct TractAnnotation {
     /// How the record was widened over the tract's flanks, if it was
     /// (`str_edge_deletion_alleles.md` §5.8). Boxed: nearly every tract record is not.
     widening: Option<Box<TractWidening>>,
+    /// **Where an STR bundle's flank bases end**, at a bundle whose window holds flank bases beside
+    /// its runs; `None` at a segment and at a bundle with no run. Read by the hidden-duplication
+    /// filter, which writes a dropped window record's flank changes as a record of their own
+    /// ([`crate::run::paralog_filter::flank_changes`]).
+    window_flanks: Option<WindowFlanks>,
+    /// **Each covering sample's reads by the bases they show over each window flank**, crossing
+    /// and partial reads alike, at an STR bundle with window flanks; `None` elsewhere. Never
+    /// written: the hidden-duplication filter counts a window record's flank changes on these
+    /// reads ([`crate::run::paralog_filter::flank_changes`]).
+    flank_reads: Option<Box<[SampleFlankReads]>>,
+}
+
+/// **How many of an STR bundle record's reference bases lie before its first run and after its
+/// last one** — the window's flank bases, which the SNP/indel path no longer calls
+/// (`str_bundle_loci.md` §7.2) — **and which alleles can be cut there.**
+///
+/// An allele's own flanks are its first `left` and its last `right` bases, as candidate selection
+/// cuts a window sequence, so a repeat-length change stays between them. That cut is only the
+/// allele's flanks where the allele's runs lie exactly between the two: an allele with a base
+/// inserted or deleted in a flank has its runs shifted, and its first `left` bases then hold a
+/// repeat base, not a flank. `cuts_cleanly` says which, at the allele's index, from the allele's
+/// run parse (`run_parse.rs`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct WindowFlanks {
+    /// Reference bases before the first run.
+    pub left: u16,
+    /// Reference bases after the last run.
+    pub right: u16,
+    /// Whether allele `i`'s runs start `left` bases in and end `right` bases from its end, at
+    /// the allele's index. Always true for the reference.
+    pub cuts_cleanly: Box<[bool]>,
 }
 
 /// The repeat ground a tract record annotates: one motif, or an STR bundle's runs.
@@ -798,6 +830,8 @@ impl TractAnnotation {
         Self {
             repeat: RepeatGround::Segment(motif),
             widening: None,
+            window_flanks: None,
+            flank_reads: None,
         }
     }
 
@@ -822,6 +856,8 @@ impl TractAnnotation {
                 run_counts_per_allele,
             },
             widening: None,
+            window_flanks: None,
+            flank_reads: None,
         }
     }
 
@@ -836,6 +872,8 @@ impl TractAnnotation {
         match self.repeat {
             RepeatGround::Bundle { run_motifs, .. } => Self {
                 widening: self.widening,
+                window_flanks: self.window_flanks,
+                flank_reads: self.flank_reads,
                 ..Self::bundle(run_motifs, counts)
             },
             RepeatGround::Segment(_) => self,
@@ -881,8 +919,11 @@ impl TractAnnotation {
     /// The same annotation for a record widened over its flanks.
     #[must_use]
     pub fn widened(self, widening: TractWidening) -> Self {
+        // A widened record's alleles carry flank bases past the window's, so the window's cut no
+        // longer marks their flanks.
         Self {
             widening: Some(Box::new(widening)),
+            window_flanks: None,
             ..self
         }
     }
@@ -892,6 +933,38 @@ impl TractAnnotation {
     #[must_use]
     pub fn widening(&self) -> Option<&TractWidening> {
         self.widening.as_deref()
+    }
+
+    /// The same annotation, saying where the bundle's window flanks end.
+    #[must_use]
+    pub fn with_window_flanks(self, window_flanks: WindowFlanks) -> Self {
+        Self {
+            window_flanks: Some(window_flanks),
+            ..self
+        }
+    }
+
+    /// The same annotation, carrying each covering sample's reads over the window flanks.
+    #[must_use]
+    pub fn with_flank_reads(self, flank_reads: Option<Vec<SampleFlankReads>>) -> Self {
+        Self {
+            flank_reads: flank_reads.map(Vec::into_boxed_slice),
+            ..self
+        }
+    }
+
+    /// Each covering sample's reads over the window flanks, where the record carries them.
+    #[inline]
+    #[must_use]
+    pub fn flank_reads(&self) -> Option<&[SampleFlankReads]> {
+        self.flank_reads.as_deref()
+    }
+
+    /// Where the bundle's window flanks end, where it has them ([`WindowFlanks`]).
+    #[inline]
+    #[must_use]
+    pub fn window_flanks(&self) -> Option<&WindowFlanks> {
+        self.window_flanks.as_ref()
     }
 
     /// **The annotation of a record whose alleles were rebuilt from this one's**: allele `i` of
@@ -920,9 +993,12 @@ impl TractAnnotation {
             },
             segment @ RepeatGround::Segment(_) => segment,
         };
+        // Renumbered and widened: the window's cut no longer marks these alleles' flanks.
         Self {
             repeat,
             widening: Some(Box::new(widening)),
+            window_flanks: None,
+            flank_reads: None,
         }
     }
 

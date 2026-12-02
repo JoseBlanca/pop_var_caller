@@ -153,7 +153,8 @@ where
             region.end.get(),
             delimiter_motif,
             edge_run_periods(&runs, hull.len() as u64),
-        );
+        )
+        .with_window_flanks(window_flanks(&runs, hull.len()));
 
         let seed = seed_for_repeat(
             self.hulls
@@ -177,6 +178,20 @@ where
                 runs: runs.into_boxed_slice(),
             }),
         }))
+    }
+}
+
+/// **The fixed sequence at each end of a hull** — before its first run and after its last —
+/// which is the flank window typing widened it over (`region_typing::widen_str_ground`), and at
+/// an unwidened bundle whatever fixed bases its members leave there. A hull with no run is
+/// fixed sequence throughout, and has no window: each of its bases may be the variant.
+fn window_flanks(runs: &[ReferenceRun], hull_len: usize) -> (usize, usize) {
+    match (runs.first(), runs.last()) {
+        (Some(first), Some(last)) => (
+            first.offset() as usize,
+            hull_len.saturating_sub(last.end() as usize),
+        ),
+        _ => (0, 0),
     }
 }
 

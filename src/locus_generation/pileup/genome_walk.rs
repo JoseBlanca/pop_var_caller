@@ -47,11 +47,6 @@ use super::open_record::{
 };
 use super::read_sampling;
 use super::{PreparedRead, ReadLengthError, WalkerConfig};
-use crate::bam::alignment_input::CigarOp;
-use crate::locus_generation::AdjacentTracts;
-use crate::locus_generation::tract_edge::{
-    EDGE_REACH_BP, TractGround, place_length_changes_on_the_tract,
-};
 use crate::ref_seq::RefSeq;
 use crate::types::ContigId;
 
@@ -480,9 +475,7 @@ where
                 self.admitting
                     .sort_by(|a, b| admission_key(a).cmp(&admission_key(b)));
             }
-            for mut r in self.admitting.drain(..) {
-                self.state
-                    .place_length_changes_beside_tracts(&mut r, &self.reference)?;
+            for r in self.admitting.drain(..) {
                 self.state.admit_read(r)?;
             }
 
@@ -563,21 +556,6 @@ where
             self.state.enter_chrom(first.chrom_id);
         }
         Ok(())
-    }
-}
-
-impl<I, F> PileupWalker<I, F>
-where
-    I: RegionReadSource,
-    F: RefSeq,
-{
-    /// Tell the walk just pointed at a region which STR segments touch its edges, so every read
-    /// it admits is rewritten for them ([`WalkerState::edge_tracts`]). Call after
-    /// [`move_to_region`](Self::move_to_region), which forgets the last region's.
-    pub fn place_reads_beside(&mut self, tracts: AdjacentTracts) {
-        if tracts.before.is_some() || tracts.after.is_some() {
-            self.state.edge_tracts_pending = Some(tracts);
-        }
     }
 }
 
@@ -897,40 +875,6 @@ struct WalkerState {
     /// starts *after* any column the fast lane builds there, so the held locus still goes out
     /// first.
     sealed: Option<SampleLocusObservations>,
-    /// **The STR segments touching this region's edges, until the first read is admitted** —
-    /// set by [`PileupWalker::place_reads_beside`], resolved into
-    /// [`Self::edge_tracts`] by fetching their reference, which only the walk holds.
-    edge_tracts_pending: Option<AdjacentTracts>,
-    /// Each touching STR segment with the reference a read's length change beside it is judged
-    /// against: the segment and the [`EDGE_REACH_BP`] bases before it. Every read admitted is
-    /// rewritten for each, the same rewrite the STR path makes for that tract
-    /// (`locus_generation::tract_edge`). The buffers are kept across regions.
-    edge_tracts: [EdgeTract; 2],
-}
-
-/// One STR segment beside the walked region, and the reference under it — see
-/// [`WalkerState::edge_tracts`]. Positions 0-based, as [`TractGround`] takes them.
-#[derive(Debug, Default)]
-struct EdgeTract {
-    /// Whether this slot holds a tract for the current region.
-    active: bool,
-    bases: Vec<u8>,
-    bases_start: u32,
-    first: u32,
-    last: u32,
-    period: usize,
-}
-
-impl EdgeTract {
-    fn ground(&self) -> TractGround<'_> {
-        TractGround {
-            bases: &self.bases,
-            bases_start: self.bases_start,
-            first: self.first,
-            last: self.last,
-            period: self.period,
-        }
-    }
 }
 
 impl WalkerState {
@@ -971,8 +915,6 @@ impl WalkerState {
             fast_column_enabled: std::env::var_os("PVC_FAST_COLUMN")
                 .is_none_or(|value| value != "0"),
             sealed: None,
-            edge_tracts_pending: None,
-            edge_tracts: Default::default(),
         }
     }
 
@@ -1064,15 +1006,7 @@ impl WalkerState {
             // positions in a region they may not even be on, and
             // `positions_short_of_cap` would blame this region for the last one's losses.
             ceiling_losses_by_end,
-            // Region-scoped: the tracts belong to the region being entered, which says them
-            // through `PileupWalker::place_reads_beside` after this. The buffers are kept.
-            edge_tracts_pending,
-            edge_tracts,
         } = self;
-        *edge_tracts_pending = None;
-        for tract in edge_tracts.iter_mut() {
-            tract.active = false;
-        }
         *region_end = bound;
         *junction_start_pending = junction_start;
         *junction = None;
@@ -1105,73 +1039,6 @@ impl WalkerState {
 
         // The walk's own counters are per region, because `fold_region_walk` sums them.
         *summary = RunSummary::default();
-    }
-
-    /// **Rewrite `read` so a length change beside a touching STR segment is written on the
-    /// tract**, the same rewrite the STR path makes before it measures that tract
-    /// (`locus_generation::tract_edge`). The reads have been left-aligned already, as the STR
-    /// path's are before its rewrite, so both paths judge one alignment.
-    ///
-    /// The tracts' reference is fetched at the first read admitted, the first moment the walk
-    /// is sure to need it. A read with no indel, or none reaching a tract, costs one CIGAR scan.
-    fn place_length_changes_beside_tracts<F: RefSeq>(
-        &mut self,
-        read: &mut PreparedRead,
-        reference: &F,
-    ) -> Result<(), WalkerError> {
-        if let Some(tracts) = self.edge_tracts_pending.take() {
-            for (slot, tract) in self
-                .edge_tracts
-                .iter_mut()
-                .zip([tracts.before, tracts.after])
-            {
-                let Some(tract) = tract else {
-                    continue;
-                };
-                // 1-based inclusive `from..=tract.end`.
-                let from = tract.start.saturating_sub(u64::from(EDGE_REACH_BP)).max(1);
-                reference
-                    .fetch_into(
-                        ContigId(read.chrom_id),
-                        from,
-                        tract.end + 1 - from,
-                        &mut slot.bases,
-                    )
-                    .map_err(|source| WalkerError::Fasta {
-                        chrom_id: read.chrom_id,
-                        start: from as u32,
-                        start_plus_len: (tract.end + 1) as u32,
-                        source,
-                    })?;
-                slot.bases_start = (from - 1) as u32;
-                slot.first = (tract.start - 1) as u32;
-                slot.last = (tract.end - 1) as u32;
-                slot.period = tract.period;
-                slot.active = true;
-            }
-        }
-        if !self.edge_tracts.iter().any(|tract| tract.active)
-            || !read
-                .cigar
-                .iter()
-                .any(|op| matches!(op, CigarOp::Insertion(_) | CigarOp::Deletion(_)))
-        {
-            return Ok(());
-        }
-        // 0-based half-open footprint of the read's alignment.
-        let (read_first, read_end) = (read.alignment_start - 1, read.alignment_end);
-        for tract in self.edge_tracts.iter().filter(|tract| tract.active) {
-            if read_end <= tract.bases_start || read_first > tract.last + 1 {
-                continue;
-            }
-            place_length_changes_on_the_tract(
-                &mut read.cigar,
-                &read.seq,
-                read_first,
-                &tract.ground(),
-            );
-        }
-        Ok(())
     }
 
     fn admit_read(&mut self, read: PreparedRead) -> Result<(), WalkerError> {

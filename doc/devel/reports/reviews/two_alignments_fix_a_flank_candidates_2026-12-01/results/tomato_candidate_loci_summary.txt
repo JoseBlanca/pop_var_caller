@@ -1,0 +1,3 @@
+candidate loci	515
+by kind	a_other 357	a_reference 158
+locus-samples	1620

@@ -47,7 +47,6 @@ use crate::calling::likelihood::generic::{
 use crate::calling::quality::artifact_correction::correct_site_quality;
 use crate::calling::{CandidateAlleles, LocusInference, ReferenceBesideLocus, SampleGenotypeCall};
 use crate::cohort_observation::{CohortObservation, LocusBorder, PartialObservation};
-use crate::float;
 use crate::locus_generation::{LocusKind, LocusLen, WitnessedLocusPositions};
 use crate::read_phase::record_reads::RecordReadAlleles;
 use crate::ref_seq::{EvictableRefSeq, RefSeq, RefSeqError};
@@ -214,38 +213,6 @@ where
 /// it does. **Zero turns the threshold off** — no quality is below zero.
 pub const DEFAULT_MIN_SITE_QUALITY: f32 = 1.0;
 
-/// **The read length the share of a deletion's reads cut short is measured against**
-/// ([`deletion_reads_cut_short_share`]): reads that stop inside the stretch past the locus a
-/// carrier still matches the reference over are that stretch's length in this many.
-///
-/// A constant because no read length reaches the merge; 150 is the Illumina length of every
-/// benchmark here (GIAB HG002's are 148, tomato's 150 to 151). **Shorter reads make the share
-/// larger than this assumes**, so at 100-base reads the test keeps a spelling on less evidence
-/// than it should; longer reads make it smaller, so the test re-reads more than it needs to.
-/// Measured on HG002 with 100 here against its 148-base reads: no site turned wrong, and half of
-/// the sites fix 2 turns right were re-read again.
-pub const READ_LENGTH_FOR_THE_CUT_SHORT_SHARE: usize = 150;
-
-/// **How far past the stretch a carrier's read can still run and be laid straight**, in bases,
-/// before counting one more for every base the deletion removes: the aligner clips a few
-/// mismatching bases rather than open a gap, and a longer gap costs more, so it takes a longer
-/// run of matches past the stretch to pay for it. Without the per-base part three long
-/// deletions on HG002 (18 to 24 bases) kept their cut-short spellings at 50×.
-pub const CUT_SHORT_REACH_PAST_THE_STRETCH: usize = 5;
-
-/// **How unlikely the spelling's reads must be if they were all the deletion cut short** — the
-/// upper tail of a binomial over the two alleles' complete reads, at the share
-/// [`deletion_reads_cut_short_share`] expects.
-pub const CUT_SHORT_SIGNIFICANCE: f64 = 0.01;
-
-/// **How many times the expected share of cut-short reads the spelling must reach**, besides
-/// being significant. A cohort of thousands makes any excess over the modelled share
-/// significant, and the model is an approximation; twice the share is a margin the
-/// approximation cannot cover. No HG002 or stuttering-benchmark decision depends on it; on 63
-/// tomato accessions one does, SL4.0ch02:39,723,766, where 18 reads against 29 pass the binomial
-/// but about 10 of the 47 are expected cut short (4 genotypes change).
-pub const CUT_SHORT_MIN_SHARE_MULTIPLE: f64 = 2.0;
-
 /// **Re-read the reads the mapper laid straight across the reference where a longer allele began**
 /// — one ordinary locus, before candidate selection sees it (item 2 of the GIAB report on
 /// 5d2abae4; `doc/devel/ng/spec/read_likelihoods.md` §5.3).
@@ -273,8 +240,7 @@ pub const CUT_SHORT_MIN_SHARE_MULTIPLE: f64 = 2.0;
 /// a substitution spelling whose departure from the reference `A` carries too, and with at least
 /// half as many complete reads as `A`, is `A` without its insertion, a haplotype of its own
 /// ([`is_the_longer_allele_without_its_insertion`]); where `A` is a deletion, which has no
-/// insertion to take out, the reads decide: half as many as `A`'s, and more than `A`'s carriers
-/// cut short could account for ([`too_many_to_be_the_deletion_cut_short`]).
+/// insertion to take out, `S` is always re-read.
 ///
 /// `S`'s entry in the allele table is kept with no complete reads behind it, which candidate
 /// selection's admission rule then declines. A locus where nothing qualifies is left untouched,
@@ -311,18 +277,6 @@ where
         }
     }
     let reference_len = observation.alleles[0].len();
-    // A deletion's carriers can be cut short anywhere along the stretch past the locus they
-    // still match the reference over, which can be as long as a read: measuring it needs the
-    // reference that far, and only where some allele is a deletion.
-    let flank = if observation
-        .alleles
-        .iter()
-        .any(|allele| allele.len() < reference_len)
-    {
-        flank + READ_LENGTH_FOR_THE_CUT_SHORT_SHARE
-    } else {
-        flank
-    };
     fetch_flanks(reference, observation.region, flank, scratch)?;
 
     // **The longer alleles are tried best-supported first, ties by bases** — never in the merge
@@ -369,30 +323,19 @@ where
             }
             // **A haplotype of its own**: spelled as `allele` without its insertion, and with
             // too many reads to be `allele`'s carriers cut short. Either alone is not enough —
-            // see [`is_the_longer_allele_without_its_insertion`]. Against a deletion, which has
-            // no insertion to take out, the reads alone decide: its carriers cut short are those
-            // whose read stopped along the stretch past the locus they still match the
-            // reference over, and a substitution with more reads than that stretch explains is a
-            // haplotype (GIAB HG002 chr10:28,797,709, a `G>A` joining a flank to an `A` run, 7
-            // reads against the deletion's 9 beside a 9-base stretch) — while beside a long
-            // repeat a third to a half of the carriers stop inside it (chr1:239,974,936 at 30x,
-            // 10 against 14 beside 10 and 22 bases), and that is the deletion.
+            // see [`is_the_longer_allele_without_its_insertion`]. **Against a deletion, never**:
+            // the deletion has no insertion to take out, and a substitution spelling it cut short
+            // is re-read. The real SNP beside a real deletion that once needed an exception here
+            // (GIAB HG002 chr10:28,797,709, a `G>A` joining a flank to an `A15` run) lies inside
+            // that run's STR flank window now, where the STR path reads each read's bases whole
+            // (two-alignments fix A, 2026-12-01; the exception and its expected share of
+            // cut-short reads were removed with no HG002 tandem-repeat tract changing at 5×,
+            // 10× or 30×, one at 50×).
             let haplotype_of_its_own = |border| {
                 let enough_reads =
                     complete_reads[spelling].saturating_mul(2) >= complete_reads[longer];
                 if allele.len() < bases.len() {
-                    let share = deletion_reads_cut_short_share(
-                        &scratch.before,
-                        &scratch.after,
-                        allele,
-                        bases,
-                    );
-                    return enough_reads
-                        && too_many_to_be_the_deletion_cut_short(
-                            complete_reads[spelling],
-                            complete_reads[longer],
-                            share,
-                        );
+                    return false;
                 }
                 is_the_longer_allele_without_its_insertion(
                     bases,
@@ -519,103 +462,6 @@ fn is_the_longer_allele_without_its_insertion(
             .find(departs)
             .is_some_and(|last| longer.starts_with(&spelling[..=last])),
     }
-}
-
-/// **The share of a deletion's complete-or-cut-short reads expected to be cut short** and so to
-/// spell `spelling`: the deletion `deletion` followed by the reference past the locus (right
-/// border), or preceded by the reference before it (left border), on whichever borders that
-/// holds — reads cut short at either spell the same bases, so the two shares add.
-///
-/// A carrier's read laid straight across the reference keeps matching it past the locus while
-/// the reference matches itself shifted by the length the deletion removes: the stretch is a run
-/// or repeat the deletion slides along. A read that stops inside that stretch, or a few bases
-/// past it ([`CUT_SHORT_REACH_PAST_THE_STRETCH`], one more per deleted base), gives the aligner
-/// no reason to open a gap; every read that covers the spelling and runs on further is aligned
-/// with the gap. So the share is that reach over the number of places a read of
-/// [`READ_LENGTH_FOR_THE_CUT_SHORT_SHARE`] can end and still cover the spelling, capped at one.
-#[must_use]
-pub fn deletion_reads_cut_short_share(
-    before: &[u8],
-    after: &[u8],
-    deletion: &[u8],
-    spelling: &[u8],
-) -> f64 {
-    let shift = spelling.len() - deletion.len();
-    let reach = |stretch: usize| (stretch + CUT_SHORT_REACH_PAST_THE_STRETCH + shift) as f64;
-    let ends = (READ_LENGTH_FOR_THE_CUT_SHORT_SHARE + 1)
-        .saturating_sub(spelling.len())
-        .max(1) as f64;
-    let mut share = 0.0;
-    if carrier_sequence_starts_with(deletion, after, spelling) {
-        let stretch = after
-            .iter()
-            .zip(after.iter().skip(shift))
-            .take_while(|(base, shifted)| base == shifted)
-            .count();
-        share += reach(stretch) / ends;
-    }
-    if carrier_sequence_ends_with(before, deletion, spelling) {
-        let stretch = before
-            .iter()
-            .rev()
-            .zip(before.iter().rev().skip(shift))
-            .take_while(|(base, shifted)| base == shifted)
-            .count();
-        share += reach(stretch) / ends;
-    }
-    share.min(1.0)
-}
-
-/// **Whether `spelling_reads` against `deletion_reads` are more than the deletion's carriers cut
-/// short could account for**, when a share `share` of them is expected cut short: the spelling's
-/// reads are at least [`CUT_SHORT_MIN_SHARE_MULTIPLE`] times the expected number, and a binomial
-/// over all the reads gives that many or more a chance below [`CUT_SHORT_SIGNIFICANCE`].
-///
-/// **The test carries the small counts itself.** One sample read three to six times holding two
-/// cut-short reads against two or four complete ones is likely enough at any share (2 of 4 has a
-/// chance above 1 in 100 once the share passes 5%), and is re-read; the floor of six complete
-/// deletion reads this replaced (f1843cba) was a stand-in for that.
-#[must_use]
-pub fn too_many_to_be_the_deletion_cut_short(
-    spelling_reads: u64,
-    deletion_reads: u64,
-    share: f64,
-) -> bool {
-    let reads = spelling_reads + deletion_reads;
-    #[allow(clippy::cast_precision_loss)]
-    let expected = share * reads as f64;
-    #[allow(clippy::cast_precision_loss)]
-    let above_the_margin = spelling_reads as f64 >= CUT_SHORT_MIN_SHARE_MULTIPLE * expected;
-    above_the_margin && binomial_upper_tail(reads, spelling_reads, share) < CUT_SHORT_SIGNIFICANCE
-}
-
-/// P(X ≥ `at_least`) for X binomial over `trials` with success chance `chance`, summed in log
-/// space so thousands of samples' reads do not underflow.
-fn binomial_upper_tail(trials: u64, at_least: u64, chance: f64) -> f64 {
-    if at_least == 0 || chance >= 1.0 {
-        return 1.0;
-    }
-    if chance <= 0.0 {
-        return 0.0;
-    }
-    let (ln_chance, ln_miss) = (float::ln(chance), float::ln_1p(-chance));
-    #[allow(clippy::cast_precision_loss)]
-    let ln_term =
-        |k: u64, ln_choose: f64| ln_choose + k as f64 * ln_chance + (trials - k) as f64 * ln_miss;
-    let mut ln_choose = 0.0_f64;
-    let mut tail = 0.0;
-    for k in 0..=trials {
-        if k > 0 {
-            #[allow(clippy::cast_precision_loss)]
-            {
-                ln_choose += float::ln((trials - k + 1) as f64) - float::ln(k as f64);
-            }
-        }
-        if k >= at_least {
-            tail += float::exp(ln_term(k, ln_choose));
-        }
-    }
-    tail.min(1.0)
 }
 
 /// The reference `flank` bases either side of `region`, into `scratch`, each stopped at the
@@ -768,6 +614,32 @@ pub fn read_alleles_for_record(
     .with_dropped_by_the_cap(captured.dropped_by_the_cap)
 }
 
+/// **The written allele a dropped spelling with unknown bases stands for**: the one candidate
+/// allele it agrees with wherever its bases are known
+/// ([`agrees_where_known`](crate::locus_generation::agrees_where_known)), with the same flank
+/// deletion. Compared with the candidates' own bases, so a sequence candidate selection added
+/// for such spellings (the reference's letters in the window's unknown bases) is one of them.
+/// `None` for a spelling with no unknown base, and where two candidates agree or none does —
+/// such reads are evidence for no allele over another, and `AD` leaves them out.
+fn the_one_written_allele_it_agrees_with(
+    locus: &LocusInference,
+    observation: &CohortObservation,
+    table_index: usize,
+) -> Option<usize> {
+    let spelling = &observation.alleles[table_index];
+    if !crate::locus_generation::has_unknown_base(spelling) {
+        return None;
+    }
+    let deletion = observation.flank_deletion_of(table_index);
+    let candidates = locus.alleles();
+    let mut agreeing = candidates.iter().enumerate().filter(|&(written, bases)| {
+        candidates.flank_deletion(written) == deletion
+            && crate::locus_generation::agrees_where_known(spelling, bases)
+    });
+    let (only, _) = agreeing.next()?;
+    agreeing.next().is_none().then_some(only)
+}
+
 /// **Everything a record needs that the called locus does not already carry**, gathered while
 /// the cohort observation is still in hand.
 ///
@@ -863,14 +735,27 @@ pub fn evidence_for_output(
         // index into the first and `support.sample` into the second, which is exactly the
         // translation this loop already does for the counts.
         sample.window_coverage = observation.window_coverage[covering];
+        // Reads of a dropped spelling with unknown bases that `AD` counts for the written allele
+        // they agree with; taken out of the leftover below, which counted them as dropped.
+        let mut reads_of_known_spellings = 0_u32;
         for row in &support.supported {
             // **The merge's allele index is not the record's.** A row whose allele candidate
             // selection dropped has no slot to be counted in, and its reads reach `DP` through
-            // the leftover below rather than through any `AD`.
-            let Some(written) = remap.candidate_for(row.allele) else {
-                continue;
+            // the leftover below rather than through any `AD` — **unless its spelling holds an
+            // unknown base** (a flank-window base read below Phred 20) and agrees with exactly
+            // one written allele wherever its bases are known: those reads are that allele's.
+            let written = match remap.candidate_for(row.allele) {
+                Some(written) => usize::from(written.get()),
+                None => match the_one_written_allele_it_agrees_with(locus, observation, row.allele)
+                {
+                    Some(written) => {
+                        reads_of_known_spellings =
+                            reads_of_known_spellings.saturating_add(row.support.num_reads);
+                        written
+                    }
+                    None => continue,
+                },
             };
-            let written = usize::from(written.get());
             sample.allele_reads[written] =
                 sample.allele_reads[written].saturating_add(row.support.num_reads);
             allele_mapq[written].reads += u64::from(row.support.num_reads);
@@ -897,7 +782,8 @@ pub fn evidence_for_output(
         // `supported`, and nothing these reads showed reaches it.
         let dropped = unmatched
             .get(covering)
-            .map_or(0, |leftover| leftover.num_reads);
+            .map_or(0, |leftover| leftover.num_reads)
+            .saturating_sub(reads_of_known_spellings);
         let partial = support.partials.iter().fold(0_u32, |total, partial| {
             total.saturating_add(partial.num_reads)
         });
@@ -943,10 +829,15 @@ pub fn evidence_for_output(
         // run counts, read off the alleles it keeps.
         repeat_tract: match locus.alleles().kind() {
             LocusKind::Ssr(detail) => Some(TractAnnotation::new(detail.motif)),
-            LocusKind::SsrBundle(detail) => Some(TractAnnotation::bundle(
-                detail.runs.iter().map(|run| run.motif()).collect(),
-                Vec::new(),
-            )),
+            LocusKind::SsrBundle(detail) => Some(
+                TractAnnotation::bundle(
+                    detail.runs.iter().map(|run| run.motif()).collect(),
+                    Vec::new(),
+                )
+                .with_flank_reads(
+                    crate::calling::allele_candidates::flank_reads_by_sample(observation, detail),
+                ),
+            ),
             LocusKind::Generic => None,
         },
         filter: filter_for(locus, selection),

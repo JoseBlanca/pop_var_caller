@@ -759,6 +759,12 @@ pub fn partition_resident_in(
 
     let mut out = Vec::new();
     let mut emitted_upto = 0;
+    let features = widen_str_ground(
+        features,
+        contig_len,
+        STR_WINDOW_FLANK_BP,
+        config.criteria.bundle_threshold,
+    );
     for region in fill_generic_gaps(features, contig, contig_len) {
         emit_into(&mut out, region, &wanted, &mut emitted_upto);
     }
@@ -844,8 +850,11 @@ fn emit_into(
 fn charge_region(counts: &mut TypedRegionCounts, region: &TypedRegion, requested: &[GenomeRegion]) {
     let bp = region.region.len();
     match &region.kind {
-        RegionKind::SsrSegment(_) => {
+        RegionKind::SsrSegment(segment) => {
             counts.ssr_loci += 1;
+            // The segment's own span: its region is widened over flank bases
+            // (`widen_str_ground`), which were never charged as repeat coverage.
+            let bp = segment.tract_len();
             // This repeat coverage DID yield a locus, so it is not part of the gap.
             //
             // **Only the part inside the request is cancelled**, because only that part
@@ -855,7 +864,7 @@ fn charge_region(counts: &mut TypedRegionCounts, region: &TypedRegion, requested
             // one. What is inside the request is a subset of the coverage charged for it,
             // so this cannot.
             let inside: u64 = clipped_to_requested(
-                &[(region.region.start.get() - 1, region.region.end.get())],
+                &[(segment.start() - 1, segment.end())],
                 region.region.contig,
                 requested,
             )
@@ -1483,6 +1492,70 @@ pub(crate) fn coverage_runs(intervals: &[RepeatInterval]) -> Vec<CoverageRun> {
     spans
 }
 
+/// **How many flank bases an STR locus measures on each side of its repeat**, at most: the window
+/// over which a read's bases are one allele, whatever its alignment wrote there
+/// (`doc/devel/reports/reviews/two_alignments_fix_a_window_2026-12-01.md`).
+///
+/// Near a repeat a mapper can write one haplotype's reads with different CIGARs — a 2-base
+/// deletion before the repeat and an extra unit, or a substitution and a 4-base insertion — and a
+/// caller that builds alleles from where the CIGAR put each event sees two alleles where there is
+/// one. Read over the repeat and this many bases either side, every read of the haplotype that
+/// crosses the window shows the same bases, so they are one sequence.
+pub const STR_WINDOW_FLANK_BP: u64 = 6;
+
+/// **Every STR segment and bundle widened over up to `window` flank bases each side**, taken from
+/// the generic ground beside it, so that the STR path measures a read's bases across the repeat
+/// and its flanks as one sequence and the SNP/indel path never sees those flanks.
+///
+/// A side is widened by `min(window, gap − clearance)` bases, never below zero, where `gap` is the
+/// number of bases between the repeat and the next repeat feature (or the contig's end) on that
+/// side, and `clearance` the flank the STR path anchors a read on beyond the widened region
+/// (`bundle_threshold`). So the anchor stays on sequence no repeat feature holds — the condition
+/// typing already guarantees for an unwidened segment — and two widened neighbours never overlap
+/// while `window ≤ clearance`.
+///
+/// A satellite is not widened. `features` must be coordinate-ordered and non-overlapping, as
+/// [`fill_generic_gaps`] needs; the answer is too.
+pub(crate) fn widen_str_ground(
+    mut features: Vec<TypedRegion>,
+    contig_len: u64,
+    window: u64,
+    clearance: u64,
+) -> Vec<TypedRegion> {
+    if window == 0 {
+        return features;
+    }
+    let is_str = |kind: &RegionKind| {
+        matches!(
+            kind,
+            RegionKind::SsrSegment(_) | RegionKind::SsrBundle { .. }
+        )
+    };
+    let spans: Vec<(u64, u64)> = features
+        .iter()
+        .map(|f| (f.region.start.get(), f.region.end.get()))
+        .collect();
+    for (at, feature) in features.iter_mut().enumerate() {
+        if !is_str(&feature.kind) {
+            continue;
+        }
+        let (start, end) = spans[at];
+        let gap_before = match at.checked_sub(1) {
+            Some(previous) => start - spans[previous].1 - 1,
+            None => start - 1,
+        };
+        let gap_after = match spans.get(at + 1) {
+            Some(&(next_start, _)) => next_start - end - 1,
+            None => contig_len.saturating_sub(end),
+        };
+        let left = window.min(gap_before.saturating_sub(clearance));
+        let right = window.min(gap_after.saturating_sub(clearance));
+        feature.region.start = Position(start - left);
+        feature.region.end = Position(end + right);
+    }
+    features
+}
+
 /// Fill every gap between `features` with `Generic`, so the result tiles
 /// `[1, contig_len]` exactly.
 ///
@@ -1603,6 +1676,68 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use segment_criteria::DEFAULT_BUNDLE_THRESHOLD;
+
+    /// A typed region of `kind` over `start..=end` on contig 0.
+    fn feature(start: u64, end: u64, kind: RegionKind) -> TypedRegion {
+        TypedRegion {
+            region: GenomeRegion {
+                contig: ContigId(0),
+                start: Position(start),
+                end: Position(end),
+            },
+            kind,
+        }
+    }
+
+    fn segment_kind(start: u64, end: u64) -> RegionKind {
+        RegionKind::SsrSegment(
+            SsrSegment::new("chr1".into(), start, end, Motif::new(b"AC").unwrap(), 1.0).unwrap(),
+        )
+    }
+
+    fn spans(features: &[TypedRegion]) -> Vec<(u64, u64)> {
+        features
+            .iter()
+            .map(|f| (f.region.start.get(), f.region.end.get()))
+            .collect()
+    }
+
+    /// **A repeat with room on both sides is widened by the whole window**, and one whose
+    /// neighbour is close is widened only as far as leaves its anchor clear of that neighbour.
+    #[test]
+    fn str_ground_is_widened_by_the_window_where_the_anchor_stays_clear() {
+        let features = vec![
+            feature(101, 120, segment_kind(101, 120)),
+            // 20 bases after the first repeat: 5 of them are left for each side's window.
+            feature(141, 160, segment_kind(141, 160)),
+            feature(300, 2_500, RegionKind::Satellite),
+        ];
+        let widened = widen_str_ground(features, 3_000, 15, 15);
+        assert_eq!(
+            spans(&widened),
+            vec![(86, 125), (136, 175), (300, 2_500)],
+            "the satellite is not widened, and the two repeats 20 bases apart are widened 5 \
+             bases towards each other, leaving each one's 15-base anchor clear"
+        );
+    }
+
+    /// **Near a contig's end a window shrinks too**, and a repeat whose flank is no longer than
+    /// the anchor is not widened at all on that side.
+    #[test]
+    fn a_window_stops_short_of_the_contig_end_by_the_anchor() {
+        let widened = widen_str_ground(vec![feature(16, 30, segment_kind(16, 30))], 50, 15, 15);
+        assert_eq!(spans(&widened), vec![(16, 35)]);
+    }
+
+    /// A window of zero leaves typing as it was.
+    #[test]
+    fn a_zero_window_widens_nothing() {
+        let features = vec![feature(101, 120, segment_kind(101, 120))];
+        assert_eq!(
+            spans(&widen_str_ground(features, 3_000, 0, 15)),
+            vec![(101, 120)]
+        );
+    }
 
     /// The absorption as it is defined: [`absorb_into`] over every member, then every
     /// locus, repeated until a pass absorbs nothing — the oracle for [`absorb_by_sweep`].
@@ -2337,7 +2472,15 @@ mod tests {
         };
         assert_eq!(l.start(), tract_start_0 as u64 + 1);
         assert_eq!(l.motif().as_bytes(), b"AT");
-        assert_eq!(regions[1].region.start.get(), l.start(), "region == tract");
+        // The region is the tract widened over its flank window, as far as the anchor beyond
+        // it (the bundle radius) leaves room in the fixture's 60-base flank.
+        let room =
+            (tract_start_0 as u64).saturating_sub(catalog_config().criteria.bundle_threshold);
+        assert_eq!(
+            regions[1].region.start.get(),
+            l.start() - STR_WINDOW_FLANK_BP.min(room),
+            "region == tract widened over the flank window"
+        );
     }
 
     /// A 2 kb array is **one** `Satellite`, and the locus inside it is **swallowed**
@@ -3018,7 +3161,11 @@ mod tests {
             .find(|r| matches!(r.kind, RegionKind::SsrBundle { .. }))
             .expect("the two tracts are one bundle")
             .region;
-        let hull_len = hull.len();
+        // The bundle's region is its hull widened over the flank window on each side; a
+        // satellite is not widened, and the cap is on the hull itself.
+        let widened_len = hull.len();
+        let hull_len = widened_len - 2 * STR_WINDOW_FLANK_BP;
+        let hull_middle = (hull.start.get() + hull.end.get()) / 2;
 
         for (cap, is_satellite) in [
             (hull_len - 1, true),
@@ -3029,7 +3176,7 @@ mod tests {
             let (regions, counts) = two_close_tracts_capped_at(cap);
             let at_hull = regions
                 .iter()
-                .find(|r| r.region == hull)
+                .find(|r| r.region.start.get() <= hull_middle && hull_middle <= r.region.end.get())
                 .unwrap_or_else(|| panic!("cap {cap}: a region over the hull: {regions:#?}"));
             assert_eq!(
                 matches!(at_hull.kind, RegionKind::Satellite),
@@ -3048,7 +3195,7 @@ mod tests {
                     "cap {cap}: it is counted as a satellite, with its bases"
                 );
             } else {
-                assert_eq!((counts.ssr_bundles, counts.ssr_bundle_bp), (1, hull_len));
+                assert_eq!((counts.ssr_bundles, counts.ssr_bundle_bp), (1, widened_len));
                 assert_eq!((counts.satellites, counts.satellite_bp), (0, 0));
             }
         }
@@ -3215,7 +3362,7 @@ mod tests {
         );
         assert_eq!(
             hull.end,
-            Position(267),
+            Position(267 + STR_WINDOW_FLANK_BP),
             "the hull ends on the detected repeat's last base, past every member: {members:?}"
         );
     }
@@ -3861,7 +4008,14 @@ mod tests {
         );
         let cleaned = segment_criteria::prefilter(&raw, &config.criteria);
         let coverage_bp: u64 = coverage_runs(&cleaned).iter().map(|r| r.len()).sum();
-        let locus_bp = bp_of(|k| matches!(k, RegionKind::SsrSegment(_)));
+        // A locus's own tract, not its region widened over the flank window.
+        let locus_bp: u64 = yielded
+            .iter()
+            .filter_map(|r| match &r.kind {
+                RegionKind::SsrSegment(segment) => Some(segment.tract_len()),
+                _ => None,
+            })
+            .sum();
         assert!(
             coverage_bp > 0 && locus_bp > 0,
             "the fixture must have both"

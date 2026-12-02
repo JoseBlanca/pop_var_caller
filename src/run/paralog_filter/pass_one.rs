@@ -20,6 +20,7 @@
 //! Spec: `doc/devel/ng/spec/hidden_paralog_filter.md` §3.4, §3.6.
 
 use crate::read_phase::fragments::RecordFragments;
+use crate::run::paralog_filter::flank_changes::flank_change_records;
 use crate::types::Ploidy;
 use crate::vcf::encode::{record_line, written_position};
 use crate::vcf::{HeaderContig, VcfRecord, VcfWriteError, VcfWriter};
@@ -81,9 +82,56 @@ pub fn entry_for(
         contig: record.region().contig,
         position: crate::types::Position(written_position(record)),
         is_repeat_tract: record.is_repeat_tract(),
+        window_record_offset: None,
         line: record_line(record, contigs, ploidy).into_bytes(),
         samples,
     }
+}
+
+/// **Every spill entry one finished record parks, in spill order**: the record's own
+/// ([`entry_for`]), and, at a window record, its flank changes as records of their own
+/// ([`flank_change_records`]), each pointing back at the window record.
+///
+/// **The order is the file's.** A flank record written at the window record's own position goes
+/// before it — the writer lets a SNP/indel record and a repeat tract share a position only in
+/// that order — and every other one after it.
+#[must_use]
+pub fn entries_for(
+    record: &VcfRecord,
+    windows: &[WindowCoverage],
+    contigs: &[HeaderContig],
+    ploidy: Ploidy,
+) -> Vec<SpillEntry> {
+    let own = entry_for(record, windows, contigs, ploidy);
+    let flank_records = flank_change_records(record);
+    if flank_records.is_empty() {
+        return vec![own];
+    }
+    let mut flank_entries: Vec<SpillEntry> = flank_records
+        .iter()
+        .map(|flank_record| entry_for(flank_record, windows, contigs, ploidy))
+        .collect();
+    let before = flank_entries
+        .iter()
+        .take_while(|entry| entry.position == own.position)
+        .count();
+    let after = flank_entries.len() - before;
+    for (index, entry) in flank_entries.iter_mut().enumerate() {
+        // At most two flank records, so the offsets are -2..=2 and never 0.
+        let offset = if index < before {
+            before - index
+        } else {
+            index - before + 1
+        };
+        let offset = i8::try_from(offset).expect("at most two flank records");
+        entry.window_record_offset = Some(if index < before { offset } else { -offset });
+    }
+    let mut entries = Vec::with_capacity(1 + before + after);
+    let mut flank_entries = flank_entries.into_iter();
+    entries.extend(flank_entries.by_ref().take(before));
+    entries.push(own);
+    entries.extend(flank_entries);
+    entries
 }
 
 /// **Where pass one puts each finished record**, chosen once when the run starts.
@@ -187,10 +235,14 @@ impl CalledRecordSink {
                     .write_record(&record, fragments)
                     .map_err(PassOneError::Vcf)
             }
-            (Self::ParkedOnTheSpill(sink), PreparedRecord::ForTheSpill(entry)) => sink
-                .spill
-                .append_encoded(&entry)
-                .map_err(PassOneError::Spill),
+            (Self::ParkedOnTheSpill(sink), PreparedRecord::ForTheSpill(entries)) => {
+                for entry in &entries {
+                    sink.spill
+                        .append_encoded(entry)
+                        .map_err(PassOneError::Spill)?;
+                }
+                Ok(())
+            }
             (Self::StraightToTheVcf(_), PreparedRecord::ForTheSpill(_))
             | (Self::ParkedOnTheSpill(_), PreparedRecord::ForTheVcf(..)) => panic!(
                 "a record prepared for one sink reached the other; the preparer is taken from the \
@@ -218,10 +270,21 @@ impl CalledRecordSink {
                 .write_record(record, fragments)
                 .map_err(PassOneError::Vcf),
             Self::ParkedOnTheSpill(sink) => {
-                let entry = entry_for(record, windows, &sink.contigs, sink.ploidy);
-                sink.spill
-                    .append(&entry, &fragments)
-                    .map_err(PassOneError::Spill)
+                let entries = entries_for(record, windows, &sink.contigs, sink.ploidy);
+                for entry in &entries {
+                    // The read fragments belong to the record's own alleles; a flank record has
+                    // none of its own.
+                    let none = RecordFragments::default();
+                    let fragments = if entry.window_record_offset.is_none() {
+                        &fragments
+                    } else {
+                        &none
+                    };
+                    sink.spill
+                        .append(entry, fragments)
+                        .map_err(PassOneError::Spill)?;
+                }
+                Ok(())
             }
         }
     }
@@ -252,8 +315,8 @@ pub enum RecordPreparer {
 pub enum PreparedRecord {
     /// The record itself, for the VCF writer, with its fragments beside it.
     ForTheVcf(Box<VcfRecord>, RecordFragments),
-    /// Its spill entry, encoded.
-    ForTheSpill(EncodedSpillEntry),
+    /// Its spill entries, encoded, in spill order ([`entries_for`]).
+    ForTheSpill(Vec<EncodedSpillEntry>),
 }
 
 impl RecordPreparer {
@@ -271,7 +334,20 @@ impl RecordPreparer {
         match self {
             Self::ForTheVcf => Ok(PreparedRecord::ForTheVcf(Box::new(record), fragments)),
             Self::ForTheSpill { contigs, ploidy } => {
-                EncodedSpillEntry::of(&entry_for(&record, windows, contigs, *ploidy), &fragments)
+                let none = RecordFragments::default();
+                entries_for(&record, windows, contigs, *ploidy)
+                    .iter()
+                    .map(|entry| {
+                        // The read fragments belong to the record's own alleles; a flank record
+                        // has none of its own.
+                        let fragments = if entry.window_record_offset.is_none() {
+                            &fragments
+                        } else {
+                            &none
+                        };
+                        EncodedSpillEntry::of(entry, fragments)
+                    })
+                    .collect::<Result<Vec<_>, _>>()
                     .map(PreparedRecord::ForTheSpill)
                     .map_err(PassOneError::SpillEntry)
             }

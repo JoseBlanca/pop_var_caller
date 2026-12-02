@@ -59,6 +59,8 @@ If a psp for a sample is already in the directory, the command refuses before re
 and takes its final name only once it is complete. A run that fails deletes its partial file; a
 run that is killed leaves it behind for you to delete.
 
+psps written by an earlier version of pvc are refused: write them again from their alignments.
+
 ### 2. Estimate the parameters
 
 ```

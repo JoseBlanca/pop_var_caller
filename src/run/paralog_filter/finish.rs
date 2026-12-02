@@ -450,6 +450,15 @@ pub fn what_to_tell_the_operator(run: &FilteredRun) -> Vec<String> {
          {} were scored, {} could not be",
         did.dropped, did.tagged, did.written, verdicts.records_in_the_fit, did.unscored,
     )];
+    // **Flank changes of window records**, parked beside each STR window record so that a flagged
+    // one does not take a well-supported flank SNP with it (`flank_changes`).
+    if did.flank_records_written + did.flank_records_not_needed > 0 {
+        lines.push(format!(
+            "  {} flank change record(s) of flagged STR windows written on their own reads; {} \
+             not needed, their window record kept",
+            did.flank_records_written, did.flank_records_not_needed,
+        ));
+    }
 
     lines.push(format!(
         "  duplication rate {:.6} ({}), cut at {}, over {} of {} sample(s) with a coverage model",

@@ -219,6 +219,12 @@ pub fn tail_fdr_posterior_cut(posteriors: &[f64], target_fdr: f64) -> Option<f64
 /// `ratios`, `contigs` and `positions` are parallel, in spill order. `global_rate` is the run's
 /// fitted rate (or its fallback), and `target_fdr` the operator's target.
 ///
+/// `flank_records` lists, sorted by the first, each window record's flank changes parked as a
+/// record of their own and the window record it belongs to, as spill indices
+/// (`run::paralog_filter::flank_changes`). **They take no part in the bins' rates or the cut**:
+/// they are another spelling of a record already counted. Each gets the probability its own ratio
+/// has at its window record's bin rate, `NaN` where the window record was not scored.
+///
 /// **Two rounds of bin rates.** The first pulls every bin towards `global_rate`; the median of
 /// those rates is the typical window's rate; the second pulls every bin towards that median, and
 /// its rates are the ones the records get. See [`WindowedVerdicts::pulled_towards`].
@@ -231,6 +237,7 @@ pub fn windowed_verdicts(
     ratios: &[f64],
     contigs: &[u32],
     positions: &[u64],
+    flank_records: &[(usize, usize)],
     global_rate: f64,
     target_fdr: f64,
     config: &WindowedPriorConfig,
@@ -242,8 +249,13 @@ pub fn windowed_verdicts(
 
     // The scored records, by contig and then position. The spill is already in that order; the
     // sort is what lets this not depend on it.
+    let is_flank_record = |i: usize| {
+        flank_records
+            .binary_search_by_key(&i, |&(flank, _)| flank)
+            .is_ok()
+    };
     let mut order: Vec<usize> = (0..ratios.len())
-        .filter(|&i| ratios[i].is_finite())
+        .filter(|&i| ratios[i].is_finite() && !is_flank_record(i))
         .collect();
     order.sort_by_key(|&i| (contigs[i], positions[i]));
 
@@ -313,6 +325,11 @@ pub fn windowed_verdicts(
     let rates = rates_pulled_towards(pulled_towards);
 
     let mut posteriors = vec![f64::NAN; ratios.len()];
+    // The bin rate of every window record a flank record belongs to.
+    let mut window_record_rates: std::collections::HashMap<usize, f64> = flank_records
+        .iter()
+        .map(|&(_, window_record)| (window_record, f64::NAN))
+        .collect();
     for (contig, rates) in contig_records.iter().zip(&rates) {
         // Bins and records are both in position order, so one walk pairs each record with its
         // bin's rate.
@@ -323,10 +340,25 @@ pub fn windowed_verdicts(
                 bin_at += 1;
             }
             posteriors[record] = posterior_at(contig.ratios[k], rates[bin_at]);
+            if let Some(rate) = window_record_rates.get_mut(&record) {
+                *rate = rates[bin_at];
+            }
         }
     }
 
     let posterior_cut = tail_fdr_posterior_cut(&posteriors, target_fdr);
+    for &(flank, window_record) in flank_records {
+        let rate = window_record_rates
+            .get(&window_record)
+            .copied()
+            .unwrap_or(f64::NAN);
+        if let Some(posterior) = posteriors.get_mut(flank)
+            && rate.is_finite()
+            && ratios[flank].is_finite()
+        {
+            *posterior = posterior_at(ratios[flank], rate);
+        }
+    }
 
     let mut all_rates = rates.concat();
     let occupied_bins = all_rates.len();
@@ -488,7 +520,7 @@ mod tests {
             calibrate_from_the_ratio_histogram(&histogram, 0.01, &CalibrationConfig::default());
         let rate = run_wide.prior.prior_probability;
         let config = WindowedPriorConfig::for_window(50_000).expect("a window above zero");
-        let windowed = windowed_verdicts(&ratios, &contigs, &positions, rate, 0.01, &config);
+        let windowed = windowed_verdicts(&ratios, &contigs, &positions, &[], rate, 0.01, &config);
         let dense = windowed.posteriors[10_000];
         let isolated = windowed.posteriors[10_020];
         assert!(
@@ -523,7 +555,8 @@ mod tests {
 
         let run_wide = 0.2;
         let config = WindowedPriorConfig::for_window(50_000).expect("a window above zero");
-        let windowed = windowed_verdicts(&ratios, &contigs, &positions, run_wide, 0.01, &config);
+        let windowed =
+            windowed_verdicts(&ratios, &contigs, &positions, &[], run_wide, 0.01, &config);
 
         // A clean window's first-round rate is about the pull alone, 10 records at 0.2 over its 50
         // records and the 10: about 0.033.
@@ -556,7 +589,7 @@ mod tests {
         let positions: Vec<u64> = (0..50u64).map(|i| i * 1_000_000).collect();
         let contigs = vec![0u32; ratios.len()];
         let config = WindowedPriorConfig::for_window(50_000).expect("a window above zero");
-        let windowed = windowed_verdicts(&ratios, &contigs, &positions, 0.1, 0.01, &config);
+        let windowed = windowed_verdicts(&ratios, &contigs, &positions, &[], 0.1, 0.01, &config);
         assert!(
             (windowed.pulled_towards - 0.1).abs() < 0.02,
             "one record a window barely moves its rate: anchor {}",
@@ -569,7 +602,7 @@ mod tests {
     #[test]
     fn with_no_scored_record_the_anchor_is_the_run_wide_rate() {
         let config = WindowedPriorConfig::for_window(50_000).expect("a window above zero");
-        let windowed = windowed_verdicts(&[f64::NAN], &[0], &[10], 0.07, 0.01, &config);
+        let windowed = windowed_verdicts(&[f64::NAN], &[0], &[10], &[], 0.07, 0.01, &config);
         assert_eq!(windowed.pulled_towards, 0.07);
         assert_eq!(windowed.occupied_bins, 0);
     }
@@ -586,11 +619,12 @@ mod tests {
             &[f64::NAN, 10.0, -10.0],
             &[0, 0, 0],
             &[10, 20, 30],
+            &[],
             0.1,
             0.5,
             &config,
         );
-        let without = windowed_verdicts(&[10.0, -10.0], &[0, 0], &[20, 30], 0.1, 0.5, &config);
+        let without = windowed_verdicts(&[10.0, -10.0], &[0, 0], &[20, 30], &[], 0.1, 0.5, &config);
         assert!(with.posteriors[0].is_nan());
         assert!(!with.flags(with.posteriors[0]));
         assert_eq!(with.posteriors[1], without.posteriors[0]);

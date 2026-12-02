@@ -1,0 +1,16 @@
+case	category	chrom	start	end	unit	shape	note	scan_start	scan_end
+stutter_chr3_158394	stutter	chr3	158393	158493	bun00275	gap_vs_mismatches	usual 158427A>G 158431-AGG (28 spanning reads); other 158427A>G 158433G>A; written another way: - spanning, 2 partial	158393	158493
+stutter_chr2_734490	stutter	chr2	734489	734632	bun00215	gap_vs_mismatches	usual 734563-AAAAC (4 spanning reads); other 734573A>C 734578C>A; written another way: - spanning, 7 partial	734489	734632
+stutter_chr3_613643	stutter	chr3	613642	613768	bun00321	gap_vs_mismatches	usual 613715+AAAACA (5 spanning reads); other 613706G>A 613714A>C 613715C>A; written another way: - spanning, 4 partial	613642	613768
+stutter_chr3_298113	stutter	chr3	298112	298226	seg01721	gap_vs_mismatches	usual 298169+TTTATC (6 spanning reads); other 298169T>C; written another way: - spanning, 13 partial	298112	298226
+stutter_chr1_533751	stutter	chr1	533750	533884	bun00071	gap_vs_mismatches	usual 533807-ATTTTT (60 spanning reads); other 533838T>G 533844G>T; written another way: - spanning, 11 partial	533750	533884
+stutter_chr2_949934	stutter	chr2	949933	950038	seg01467	indel_other_length	usual 949963+CTGCTG (18 spanning reads); other 950009-AA; written another way: - spanning, 3 partial	949933	950038
+stutter_chr1_227594	stutter	chr1	227593	227685	bun00034	indel_other_length	usual 227648+TTT (82 spanning reads); other 227648-A; written another way: - spanning, 30 partial	227593	227685
+stutter_chr1_813104	stutter	chr1	813103	813229	seg00602	indel_other_length	usual 813132+TTTT 813133A>T (5 spanning reads); other 813132-AA; written another way: - spanning, 15 partial	813103	813229
+stutter_chr1_412125	stutter	chr1	412124	412221	bun00063	indel_other_length	usual 412167A>C 412169G>C 412171-GAAGAG (19 spanning reads); other 412154+CACA; written another way: - spanning, 3 partial	412124	412221
+stutter_chr2_114324	stutter	chr2	114323	114413	seg00822	indel_other_length	usual 114374-CAGCAGCAGC (202 spanning reads); other 114383-C; written another way: - spanning, 38 partial	114323	114413
+stutter_chr1_743021	stutter	chr1	743020	743164	seg00549	indel_pair	usual 743051-AACAATAACAAT 743135-CC 743138C>A (1 spanning reads); other 743125-CAATAACAATCCAC; written another way: 743125-CAATAACAATCCAC=1 spanning, 4 partial	743020	743164
+stutter_chr1_480190	stutter	chr1	480189	480270	seg00351	indel_pair	usual 480217+A 480219+AC (12 spanning reads); other 480217+ACA 480218C>A 480219A>C; written another way: 480217+ACA 480218C>A 480219A>C=4 spanning, 5 partial	480189	480270
+stutter_chr3_944566	stutter	chr3	944565	944662	bun00366	indel_pair	usual 944595+CTTTTCTTTTCTTT 944611+T (84 spanning reads); other 944610T>C 944611C>T; written another way: - spanning, 74 partial	944565	944662
+stutter_chr4_22309	stutter	chr4	22308	22429	bun00379	indel_pair	usual 22339-CAG 22374+GAAAAAGAAAAA (75 spanning reads); other 22374-G; written another way: - spanning, 91 partial	22308	22429
+stutter_chr1_873206	stutter	chr1	873205	873319	bun00120	indel_pair	usual 873236-AGAT 873269+TA (133 spanning reads); other 873236-AGAT 873283T>A; written another way: - spanning, 24 partial	873205	873319

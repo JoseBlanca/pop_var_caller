@@ -1,0 +1,4 @@
+2026-12-01T21:34:57Z DEBUG report: hidden-duplication filter: 19372 record(s) dropped, 0 tagged, 185999 written; 205320 were scored, 4 could not be
+2026-12-01T21:34:57Z DEBUG report:   4 flank change record(s) of flagged STR windows written on their own reads; 1374 not needed, their window record kept
+2026-12-01T21:35:40Z DEBUG report: hidden-duplication filter: 0 record(s) dropped, 19372 tagged, 205371 written; 205320 were scored, 4 could not be
+2026-12-01T21:35:40Z DEBUG report:   47 flank change record(s) of flagged STR windows written on their own reads; 1374 not needed, their window record kept

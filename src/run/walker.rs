@@ -190,7 +190,6 @@ impl AlignmentFilesWalker<RunSegments> {
         reads: SampleReads,
         generators: GeneratorSet,
     ) -> Self {
-        let generators = generators.calling_over(segmentation.analysed_regions());
         Self::new(RunSegments::of(segmentation), reads, generators)
     }
 }

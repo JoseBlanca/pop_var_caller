@@ -1416,15 +1416,15 @@ fn a_spelling_that_is_a_deletion_followed_by_the_reference_is_reread() {
     );
 }
 
-/// **A SNP that joins a run, as well supported as the deletion it would be cut from, is a
-/// haplotype of its own** (GIAB HG002 chr10:28,797,709). `TAAAAAG` sits before an `A` run: the
-/// deletion `T` followed by the run spells `TAAAAAA`, and so does the `G>A` that joins the flank
-/// to the run. A read of the deletion cut short shows that only when it stops inside the run, a
-/// small share of the deletion's carriers; 7 reads against the deletion's 9 are a haplotype. At
-/// HG002 they were re-read as the deletion, the SNP was never offered, the deletion was called
-/// `1/1`, and the merge with the STR record wrote the other haplotype six bases short.
+/// **A substitution that spells a deletion cut short is re-read however many reads it has.**
+/// `TAAAAAG` sits before an `A` run: the deletion `T` followed by the run spells `TAAAAAA`, and so
+/// does a `G>A` joining the flank to the run. At GIAB HG002 chr10:28,797,709 that `G>A` is real,
+/// and an exception kept it as a haplotype when it had enough reads (fix 2). That site now lies in
+/// the `A15` run's STR flank window, where each read's bases are one sequence whatever its
+/// alignment (two-alignments fix A), so the generic path no longer needs the exception, and 7
+/// reads against the deletion's 9 are re-read as the deletion here.
 #[test]
-fn a_snp_as_common_as_the_deletion_it_spells_is_left_alone() {
+fn a_substitution_spelling_a_deletion_cut_short_is_reread_however_many_reads_it_has() {
     const CONTIG: &[u8] = b"CCCCCTAAAAAGAAAAAAAAAAAAAAACCCC";
     let mut observation = observed(
         &[b"TAAAAAG", b"T", b"TAAAAAA"],
@@ -1437,24 +1437,14 @@ fn a_snp_as_common_as_the_deletion_it_spells_is_left_alone() {
         &mut ReferenceBesideScratch::default(),
     )
     .expect("the fixture reference serves every flank");
-    let sample = &observation.per_sample[0];
-    assert!(sample.partials.is_empty(), "{:?}", sample.partials);
-    assert_eq!(
-        sample
-            .supported
-            .iter()
-            .map(|row| row.allele)
-            .collect::<Vec<_>>(),
-        vec![1, 2],
-    );
+    let partials = &observation.per_sample[0].partials;
+    assert_eq!(partials.len(), 1, "{partials:?}");
+    assert_eq!(&*partials[0].bases, b"TAAAAAA");
 }
 
-/// **A few reads are re-read as the deletion cut short, though they pass the half-as-many test**
-/// — the chr10 shape above with the counts of one sample at 5×. A homozygous deletion read three
-/// to six times has one or two reads cut short often enough: beside this 9-base stretch about 1
-/// read in 7 is, and two or three of them among four to eight reads are not unlikely. At GIAB
-/// HG002 5× the half-as-many test alone called `1/2` with an allele no haplotype carries at
-/// chr1:231,886,865 (2 reads against 4, GQ 17) and chr2:106,069,167 (2 against 2), where the
+/// **A few reads are re-read as the deletion cut short** — the chr10 shape above with the counts
+/// of one sample at 5×. At GIAB HG002 5× keeping them called `1/2` with an allele no haplotype
+/// carries at chr1:231,886,865 (2 reads against 4) and chr2:106,069,167 (2 against 2), where the
 /// truth has the deletion alone.
 #[test]
 fn a_snp_against_a_deletion_with_few_complete_reads_is_reread() {
@@ -1489,88 +1479,6 @@ fn a_snp_against_a_deletion_with_few_complete_reads_is_reread() {
             Some(LocusBorder::Right)
         );
     }
-}
-
-/// **The reads are counted over the cohort**, so three samples each showing the chr10 shape at 3
-/// against 4 keep the SNP, as one sample at 9 against 12 does: 9 of 21 reads, where a 9-base
-/// stretch explains about 3. Three samples at 1 against 2 do not — 3 of 9 is within what the
-/// deletion cut short gives.
-#[test]
-fn a_snp_against_a_deletion_is_judged_on_the_pooled_reads() {
-    const CONTIG: &[u8] = b"CCCCCTAAAAAGAAAAAAAAAAAAAAACCCC";
-    let samples_of = |deletion_reads: u32, snp_reads: u32| {
-        (0..3)
-            .map(|sample| {
-                covering(
-                    sample,
-                    vec![
-                        row(1, deletion_reads, 60 * deletion_reads),
-                        row(2, snp_reads, 60 * snp_reads),
-                    ],
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    let one_sample = vec![covering(0, vec![row(1, 12, 720), row(2, 9, 540)])];
-    for (samples, kept) in [
-        (samples_of(4, 3), true),
-        (one_sample, true),
-        (samples_of(2, 1), false),
-    ] {
-        let mut observation = observed(&[b"TAAAAAG", b"T", b"TAAAAAA"], samples);
-        observation.region = region(6, 12);
-        reread_spellings_cut_short(
-            &reference_of(CONTIG),
-            &mut observation,
-            &mut ReferenceBesideScratch::default(),
-        )
-        .expect("the fixture reference serves every flank");
-        for sample in &observation.per_sample {
-            assert_eq!(sample.partials.is_empty(), kept, "{:?}", sample.partials);
-        }
-    }
-}
-
-/// **Beside a long run, a SNP as common as at chr10 is the deletion cut short**: with 60 `A`s
-/// past the locus a carrier's read laid straight across matches the reference for 54 bases, and
-/// about 4 reads in 9 stop there. 10 reads against 14 is what GIAB HG002 chr1:239,974,936 showed
-/// at 30x, where the truth is the deletion alone and keeping the spelling called `1/2` with an
-/// allele no haplotype carries. The same counts beside the 15-base run are a haplotype.
-#[test]
-fn a_snp_against_a_deletion_beside_a_long_run_is_reread() {
-    let long_run: Vec<u8> = [&b"CCCCCTAAAAAG"[..], &[b'A'; 60], b"CCCC"].concat();
-    let short_run: &[u8] = b"CCCCCTAAAAAGAAAAAAAAAAAAAAACCCC";
-    for (contig, reread_expected) in [(long_run.as_slice(), true), (short_run, false)] {
-        let mut observation = observed(
-            &[b"TAAAAAG", b"T", b"TAAAAAA"],
-            vec![covering(0, vec![row(1, 14, 840), row(2, 10, 600)])],
-        );
-        observation.region = region(6, 12);
-        reread_spellings_cut_short(
-            &reference_of(contig),
-            &mut observation,
-            &mut ReferenceBesideScratch::default(),
-        )
-        .expect("the fixture reference serves every flank");
-        let partials = &observation.per_sample[0].partials;
-        assert_eq!(!partials.is_empty(), reread_expected, "{partials:?}");
-    }
-}
-
-/// **The expected share of cut-short reads** is the stretch a carrier still matches the
-/// reference over, plus the reach past it, over the places a 150-base read can end: 9 + 5 + 6
-/// bases in 144 beside the 15-base run; and the two borders' shares add where the spelling
-/// matches at both (`AAAA` with two `A`s either side of the locus and none further: the deletion
-/// `AA` followed by the reference, or preceded by it, and no stretch either side).
-#[test]
-fn the_cut_short_share_follows_the_stretch_and_both_borders() {
-    let share = deletion_reads_cut_short_share(b"CCCCC", b"AAAAAAAAAAAAAAACCCC", b"T", b"TAAAAAA");
-    assert!((share - 20.0 / 144.0).abs() < 1e-12, "{share}");
-    let both = deletion_reads_cut_short_share(b"CCCAA", b"AAGGG", b"AA", b"AAAA");
-    assert!((both - 2.0 * 7.0 / 147.0).abs() < 1e-12, "{both}");
-    // A cohort of thousands: 30,000 reads, a share twice the expected, is no underflow.
-    assert!(too_many_to_be_the_deletion_cut_short(9_000, 21_000, 0.14));
-    assert!(!too_many_to_be_the_deletion_cut_short(5_000, 25_000, 0.14));
 }
 
 /// **A repeat tract is never re-read**: its reads are re-aligned against flanks the tract carries,
@@ -1805,4 +1713,36 @@ fn the_base_before_a_tracts_left_flank_is_read_off_the_reference() {
     )
     .expect("a fetch that is never made cannot fail");
     assert_eq!(answer, None);
+}
+
+/// **A dropped spelling with an unknown base counts in `AD` for the one written allele it agrees
+/// with** (a flank-window base read below Phred 20 is written `N`): `NTG` agrees with `ATG` alone
+/// and is its read; `ANG` agrees with both written alleles, so it is evidence for neither and stays
+/// in the reads no written allele explains. `DP` is unchanged either way.
+#[test]
+fn a_spelling_with_an_unknown_base_counts_for_the_one_written_allele_it_agrees_with() {
+    let observation = observed(
+        &[b"ACG", b"ATG", b"ANG", b"NTG"],
+        vec![covering(
+            0,
+            vec![row(0, 4, 240), row(1, 3, 180), row(2, 1, 60), row(3, 1, 60)],
+        )],
+    );
+    let (remap, unmatched) = selected(&observation);
+    let locus = locus_called_over(&[b"ACG", b"ATG"], vec![called(&[0, 1], false)], true, None);
+
+    let evidence = evidence_for_output(
+        &locus,
+        &observation,
+        &remap,
+        &unmatched,
+        SelectionVerdict::Selected,
+        None,
+        None,
+        0.0,
+    );
+
+    assert_eq!(evidence.samples[0].allele_reads, vec![4, 4]);
+    assert_eq!(evidence.samples[0].reads_no_written_allele_explains, 1);
+    assert_eq!(evidence.allele_mapq[1].reads, 4);
 }

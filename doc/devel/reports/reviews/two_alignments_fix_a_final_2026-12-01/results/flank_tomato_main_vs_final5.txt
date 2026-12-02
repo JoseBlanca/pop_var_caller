@@ -1,0 +1,9 @@
+## tomato
+main_only	true 0	false 0	unknown 1998	(distinct loci: true 0 false 0 unknown 700)
+a_only	true 0	false 0	unknown 1569	(distinct loci: true 0 false 0 unknown 520)
+why lost	true	<2 complete 0	of which partial carry 0	of which masked 0	split 0	candidate 0	psp n/a 0	flank rule would offer 0	another sample brings it 0
+why lost	false	<2 complete 0	of which partial carry 0	of which masked 0	split 0	candidate 0	psp n/a 0	flank rule would offer 0	another sample brings it 0
+why lost	.	<2 complete 1376	of which partial carry 211	of which masked 108	split 87	candidate 474	psp n/a 61	flank rule would offer 154	another sample brings it 1064
+per locus main_only	./a candidate 497	./flank rule would offer 12	./no sample has 2 reads 159	./psp n/a 32
+per locus a_only	./a candidate 366	./flank rule would offer 25	./no sample has 2 reads 88	./psp n/a 41
+by class	a_only/./del1:63  a_only/./del2:56  a_only/./ins1:114  a_only/./ins2:135  a_only/./junction:549  a_only/./snp:652  main_only/./del1:48  main_only/./del2:79  main_only/./ins1:76  main_only/./ins2:52  main_only/./junction:915  main_only/./snp:828

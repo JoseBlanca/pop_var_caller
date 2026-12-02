@@ -46,6 +46,7 @@ fn a_record(position: u64, samples: usize, depth: f32) -> SpillEntry {
         contig: ContigId(0),
         position: Position(position),
         is_repeat_tract: false,
+        window_record_offset: None,
         line: format!("chr0\t{position}\t.\tA\tG\t42.5\tPASS\tAN=2;DP=10\tGT:AD{columns}")
             .into_bytes(),
         samples: (0..samples)

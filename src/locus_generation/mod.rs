@@ -19,7 +19,6 @@
 
 pub mod pileup;
 pub mod ssr;
-pub(crate) mod tract_edge;
 mod witness;
 
 /// The witness vocabulary, re-exported so no consumer's import path names the file it
@@ -255,6 +254,34 @@ impl SampleLocusObservations {
         let mut compared = 0u32;
         for observation in &self.observations {
             if observation.read_witness != ReadWitness::Complete {
+                // **At an STR locus a partial read is compared over the end it anchored**
+                // (two-alignments fix A, 2026-12-01). A repeat measured with its flank window
+                // has fewer reads crossing it whole, and at a few reads a position a variant
+                // seen only by partial reads would never reach the keep threshold. A read that
+                // held a flank shows the start (or end) of its carrier's sequence, and it is
+                // non-reference when those bases are not the reference's own start (or end).
+                if matches!(self.kind, LocusKind::Generic) {
+                    continue;
+                }
+                let Some(side) = HeldFlank::of_witness(
+                    &observation.read_witness,
+                    LocusLen::of_region(self.region),
+                    observation.held_flank,
+                ) else {
+                    continue;
+                };
+                compared = compared.saturating_add(observation.num_obs);
+                let bases = &*observation.bases;
+                let reference = &*self.reference_bases;
+                let agrees = bases.len() <= reference.len()
+                    && observation.flank_deletion.is_none()
+                    && match side {
+                        HeldFlank::Left => starts_where_known(reference, bases),
+                        HeldFlank::Right => ends_where_known(reference, bases),
+                    };
+                if !agrees {
+                    non_reference = non_reference.saturating_add(observation.num_obs);
+                }
                 continue;
             }
             compared = compared.saturating_add(observation.num_obs);
@@ -441,6 +468,46 @@ pub const LOW_BASE_QUALITY_BELOW: u8 = 20;
 /// real overlap would otherwise mark a share of every allele's reads low quality.
 pub fn is_low_base_quality(base_quality: u8) -> bool {
     (1..LOW_BASE_QUALITY_BELOW).contains(&base_quality)
+}
+
+/// **The letter an observation holds where its read's base is unknown.** The STR generator writes
+/// it over a flank-window base read below Phred 20 (`SsrLocus::mask_window_flanks`), and a
+/// sequencer writes it where it could not call a base. Such a base says nothing about which
+/// sequence the read carries, so every comparison of an observation with a sequence treats it as
+/// agreeing ([`agrees_where_known`]).
+pub const UNKNOWN_BASE: u8 = b'N';
+
+/// **Whether the bases a read `shown` are `sequence`, wherever the read's base is known**: the
+/// same length, and every base either the same or [`UNKNOWN_BASE`]. Two observations that differ
+/// only at unknown bases agree with the same sequences, which is what makes them count as one
+/// sequence for candidate selection. Only the read's unknown bases are wildcards, not the
+/// sequence's: a candidate or a reference never holds one where the read has a letter.
+#[inline]
+pub fn agrees_where_known(shown: &[u8], sequence: &[u8]) -> bool {
+    shown == sequence
+        || (shown.len() == sequence.len()
+            && shown
+                .iter()
+                .zip(sequence)
+                .all(|(&read, &other)| read == other || read == UNKNOWN_BASE))
+}
+
+/// [`agrees_where_known`] for a read that stopped before the end of the sequence: whether
+/// `shown` agrees with the first `shown.len()` bases of `sequence`.
+pub fn starts_where_known(sequence: &[u8], shown: &[u8]) -> bool {
+    shown.len() <= sequence.len() && agrees_where_known(shown, &sequence[..shown.len()])
+}
+
+/// [`starts_where_known`] from the other end: whether `shown` agrees with the last `shown.len()`
+/// bases of `sequence`.
+pub fn ends_where_known(sequence: &[u8], shown: &[u8]) -> bool {
+    shown.len() <= sequence.len()
+        && agrees_where_known(shown, &sequence[sequence.len() - shown.len()..])
+}
+
+/// Whether an observation's bases hold an [`UNKNOWN_BASE`].
+pub fn has_unknown_base(shown: &[u8]) -> bool {
+    shown.contains(&UNKNOWN_BASE)
 }
 
 /// One distinct `(bases, witness, read group, flank deletion, held flank)` the reads showed at a
@@ -673,11 +740,10 @@ impl FlankDeletion {
 /// `pileup/open_record.rs`). Two copies of the comparison that drifted apart would count such an
 /// insertion twice, or not at all.
 ///
-/// **It judges what is left on the edge after the split.** Before either path reads a read
-/// beside an STR segment, both cut an insertion on the segment's last base where the repeat's
-/// units stop and write the units inside the tract ([`tract_edge`], rule 2), so the insertion
-/// this rule sees holds no leading unit: an extra `A` and a flank `TCT` written as one `ATCT`
-/// reach it as `TCT` alone.
+/// **Since STR ground covers its flank window** (`region_typing::widen_str_ground`) the edge
+/// this rule judges is the window's, a few bases from the repeat, where the last base is
+/// usually fixed sequence; an insertion of the repeat's own units sits inside the window and
+/// never reaches it.
 #[inline]
 pub(crate) fn right_junction_insertion_extends_the_repeat(
     last_inserted_base: u8,
@@ -765,9 +831,11 @@ impl SequenceObservation {
         if !self.flank_deletion.is_none() {
             return false;
         }
+        // An unknown base (`UNKNOWN_BASE`) agrees with the reference's: it is evidence for no
+        // sequence, so it cannot make a read non-reference.
         match (&*self.bases, reference_bases) {
-            ([shown], [reference]) => shown == reference,
-            (shown, reference) => *shown == *reference,
+            ([shown], [reference]) => shown == reference || *shown == UNKNOWN_BASE,
+            (shown, reference) => agrees_where_known(shown, reference),
         }
     }
 }
@@ -826,40 +894,6 @@ pub struct SsrBundleDetail {
     pub runs: Box<[ReferenceRun]>,
 }
 
-/// **An STR segment touching a region's edge** — the tract a generic region's walk rewrites
-/// reads beside ([`tract_edge`]). 1-based inclusive, on the region's own contig.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AdjacentTract {
-    /// The tract's first base.
-    pub start: u64,
-    /// The tract's last base.
-    pub end: u64,
-    /// Its motif's period, in bases.
-    pub period: usize,
-}
-
-impl AdjacentTract {
-    fn of(segment: &SsrSegment) -> Self {
-        Self {
-            start: segment.start(),
-            end: segment.end(),
-            period: segment.period(),
-        }
-    }
-}
-
-/// **The STR segments either side of a region**: the one ending on the base before its first,
-/// and the one starting on the base after its last. Only the dispatcher sees the region stream,
-/// so only it can say. A bundle, a satellite, a requested-region edge or a generic neighbour is
-/// `None`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct AdjacentTracts {
-    /// The tract ending at the region's first base minus one.
-    pub before: Option<AdjacentTract>,
-    /// The tract starting at the region's last base plus one.
-    pub after: Option<AdjacentTract>,
-}
-
 /// Generates a sample's loci from one segment of kind `S`, streaming **one locus at a
 /// time**.
 ///
@@ -890,14 +924,6 @@ pub trait LocusGenerator<S: ?Sized> {
     ) {
         let _ = adjoins_repeat_ground;
         self.begin_segment(region);
-    }
-
-    /// Told, after the region is begun, which STR segments touch its edges. Defaulted to drop
-    /// the fact: only the generic pileup generator acts on it, rewriting the reads it walks so a
-    /// length change beside a tract is written where the tract path also sees it
-    /// ([`tract_edge`]). The STR path makes the same rewrite for its own tract.
-    fn note_adjacent_tracts(&mut self, tracts: AdjacentTracts) {
-        let _ = tracts;
     }
 
     /// The next locus of the segment begun, or `None` once it has no more.
@@ -1324,12 +1350,10 @@ impl<S: ?Sized> GeneratorSlot<S> {
         bp: u64,
         counts: &mut LocusCounts,
         adjoins_repeat_ground: bool,
-        tracts: AdjacentTracts,
     ) -> bool {
         match self {
             GeneratorSlot::Generator(generator) => {
                 generator.begin_segment_after_repeat_ground(region, adjoins_repeat_ground);
-                generator.note_adjacent_tracts(tracts);
                 true
             }
             GeneratorSlot::Unfilled(reason) => {
@@ -1395,21 +1419,6 @@ pub struct GeneratorSet {
     /// (`pileup/open_record.rs`, `claimed_junction_insertion`). Kept here because the
     /// dispatcher is the only thing that sees the region stream whole.
     repeat_ground_reach: Option<(ContigId, u64)>,
-    /// The last region dispatched, when it was an STR segment — what
-    /// [`begin_region_followed_by`](Self::begin_region_followed_by) hands the next region as
-    /// the tract before it, if it touches.
-    last_tract: Option<(ContigId, AdjacentTract)>,
-    /// **The ground the run calls**, sorted, when the run says it
-    /// ([`calling_over`](Self::calling_over)); empty means every tract is called.
-    ///
-    /// A cohort locus belongs to the run whose analysed ground holds its first base, so a tract
-    /// that starts before a requested region — typing hands it to the walk whole — is walked but
-    /// never called by this run. The generic region after it must then not give the tract an
-    /// insertion's leading units: nobody would count them (HG002 chr13:36,219,100, an `A16`
-    /// tract two bases before its benchmark region, whose `AAAAAG` insertion lost its five `A`s).
-    /// Such a tract is left out of [`AdjacentTracts`], and the generic region keeps the whole
-    /// insertion, as before the rewrite.
-    called_ground: Vec<GenomeRegion>,
 }
 
 impl GeneratorSet {
@@ -1426,8 +1435,6 @@ impl GeneratorSet {
             counts: LocusCounts::default(),
             current: None,
             repeat_ground_reach: None,
-            last_tract: None,
-            called_ground: Vec::new(),
         }
     }
 
@@ -1440,32 +1447,6 @@ impl GeneratorSet {
             GeneratorSlot::Unfilled(UnhandledReason::NotImplemented),
             GeneratorSlot::Unfilled(UnhandledReason::NotImplemented),
         )
-    }
-
-    /// This set, told the ground the run calls: its analysed regions
-    /// ([`Segmentation::analysed_regions`](crate::run::segments::Segmentation::analysed_regions)).
-    /// See `called_ground`.
-    #[must_use]
-    pub fn calling_over(mut self, analysed_regions: &[GenomeRegion]) -> Self {
-        self.called_ground = analysed_regions.to_vec();
-        self.called_ground
-            .sort_by_key(|region| (region.contig, region.start.get()));
-        self
-    }
-
-    /// Whether this run calls a locus starting at `start` on `contig`: a run told no ground
-    /// calls every one.
-    fn calls_a_locus_starting_at(&self, contig: ContigId, start: u64) -> bool {
-        if self.called_ground.is_empty() {
-            return true;
-        }
-        let after = self
-            .called_ground
-            .partition_point(|region| (region.contig, region.start.get()) <= (contig, start));
-        after
-            .checked_sub(1)
-            .and_then(|at| self.called_ground.get(at))
-            .is_some_and(|region| region.contig == contig && start <= region.end.get())
     }
 
     /// The running tally — readable at any point, final once the stream is exhausted.
@@ -1521,13 +1502,6 @@ impl GeneratorSet {
     /// over an undrained region silently abandons its remaining loci. The iterator upholds
     /// this, which is why it is a documented contract rather than a runtime guard.
     pub fn begin_region(&mut self, region: TypedRegion) {
-        self.begin_region_followed_by(region, None);
-    }
-
-    /// [`begin_region`](Self::begin_region), with the region the stream holds next, if any —
-    /// so a generic region is told the STR segment that starts on the base after its last
-    /// ([`AdjacentTracts`]).
-    pub fn begin_region_followed_by(&mut self, region: TypedRegion, next: Option<&TypedRegion>) {
         self.counts.regions_in += 1;
         let bp = region.region.len();
         // Copied out (GenomeRegion is Copy) only for readability, so `region` can still move
@@ -1542,59 +1516,32 @@ impl GeneratorSet {
         });
         self.repeat_ground_reach = (!matches!(region.kind, RegionKind::Generic))
             .then_some((geometry.contig, geometry.end.get()));
-        let tracts = AdjacentTracts {
-            before: self.last_tract.and_then(|(contig, tract)| {
-                (contig == geometry.contig && tract.end + 1 == geometry.start.get())
-                    .then_some(tract)
-            }),
-            after: next.and_then(|next| match &next.kind {
-                RegionKind::SsrSegment(segment)
-                    if next.region.contig == geometry.contig
-                        && geometry.end.get() + 1 == next.region.start.get() =>
-                {
-                    Some(AdjacentTract::of(segment))
-                }
-                _ => None,
-            }),
-        };
-        // Only a tract this run calls ([`Self::called_ground`]).
-        let called =
-            |tract: &AdjacentTract| self.calls_a_locus_starting_at(geometry.contig, tract.start);
-        let tracts = AdjacentTracts {
-            before: tracts.before.filter(called),
-            after: tracts.after.filter(called),
-        };
-        self.last_tract = match &region.kind {
-            RegionKind::SsrSegment(segment) => Some((geometry.contig, AdjacentTract::of(segment))),
-            _ => None,
-        };
         let filled = match &region.kind {
             RegionKind::Satellite => {
                 self.counts
                     .record_unhandled(UnhandledReason::OutOfScope, bp);
                 false
             }
-            RegionKind::SsrSegment(_) => self.ssr.begin(
-                geometry,
-                bp,
-                &mut self.counts,
-                adjoins_repeat_ground,
-                tracts,
-            ),
-            RegionKind::Generic => self.generic.begin(
-                geometry,
-                bp,
-                &mut self.counts,
-                adjoins_repeat_ground,
-                tracts,
-            ),
-            RegionKind::SsrBundle { .. } => self.ssr_bundle.begin(
-                geometry,
-                bp,
-                &mut self.counts,
-                adjoins_repeat_ground,
-                tracts,
-            ),
+            // **An STR segment widened over its flank window is measured as a one-member bundle
+            // over its region** (`region_typing::widen_str_ground`): a read's allele is its bases
+            // across the repeat and those flanks, whatever its CIGAR wrote there, and stutter is
+            // priced in the repeat run found in it. One typing could not widen — a neighbouring
+            // repeat feature exactly the anchor's length away on both sides — is measured alone.
+            RegionKind::SsrSegment(segment) if is_widened(segment, geometry) => self
+                .ssr_bundle
+                .begin(geometry, bp, &mut self.counts, adjoins_repeat_ground),
+            RegionKind::SsrSegment(_) => {
+                self.ssr
+                    .begin(geometry, bp, &mut self.counts, adjoins_repeat_ground)
+            }
+            RegionKind::SsrBundle { .. } => {
+                self.ssr_bundle
+                    .begin(geometry, bp, &mut self.counts, adjoins_repeat_ground)
+            }
+            RegionKind::Generic => {
+                self.generic
+                    .begin(geometry, bp, &mut self.counts, adjoins_repeat_ground)
+            }
         };
         if filled {
             self.counts.regions_handled += 1;
@@ -1615,6 +1562,14 @@ impl GeneratorSet {
             return Ok(None);
         };
         let produced = match &region.kind {
+            RegionKind::SsrSegment(segment) if is_widened(segment, region.region) => {
+                let member = [BundleMember::new(
+                    segment.start(),
+                    segment.end(),
+                    segment.motif(),
+                )];
+                self.ssr_bundle.next(&member, reads)
+            }
             RegionKind::SsrSegment(segment) => self.ssr.next(segment, reads),
             RegionKind::Generic => self.generic.next(&(), reads),
             RegionKind::SsrBundle { members } => self.ssr_bundle.next(members, reads),
@@ -1630,6 +1585,12 @@ impl GeneratorSet {
             None => Ok(None),
         }
     }
+}
+
+/// **Whether an STR segment's region was widened over its flanks**
+/// ([`widen_str_ground`](crate::region_typing::widen_str_ground)).
+fn is_widened(segment: &SsrSegment, region: GenomeRegion) -> bool {
+    region.start.get() != segment.start() || region.end.get() != segment.end()
 }
 
 /// Lazily turns a typed-region stream into a sample's loci — the public surface of locus
@@ -1673,9 +1634,9 @@ pub struct SampleLocusObservationsIterator<T> {
     // rather than an omission** — see the `Drop` impl for what it would take.
     generators: GeneratorSet,
     reads: SampleReads,
-    /// The region after the one being drained, read one ahead so a region can be told the
-    /// STR segment that follows it ([`GeneratorSet::begin_region_followed_by`]). `None` before
-    /// the first region and once the stream is exhausted.
+    /// The region after the one being drained, read one ahead. `None` before the first region
+    /// and once the stream is exhausted. (It once let a generic region be told the STR segment
+    /// that follows it; nothing reads that now, and the read-ahead could go.)
     lookahead: Option<TypedRegion>,
     /// A failure the stream gave while being read ahead, reported where the region it stood in
     /// for would have been begun.
@@ -1753,8 +1714,7 @@ where
                         return None;
                     };
                     self.read_ahead();
-                    self.generators
-                        .begin_region_followed_by(region, self.lookahead.as_ref());
+                    self.generators.begin_region(region);
                 }
             }
         }
@@ -2862,6 +2822,71 @@ mod tests {
             ],
         );
         assert_eq!(l.non_reference_and_compared_reads().0, 2);
+    }
+
+    /// **At an STR locus a partial read is compared over the end it held** (two-alignments fix
+    /// A): a left-held read showing the reference's own first bases agrees with it, one whose
+    /// bases are not the reference's start does not, and a right-held read is judged by the
+    /// reference's end. A repeat measured with its flank window has few reads crossing it
+    /// whole at a few reads a position, and a variant only partial reads show must still be
+    /// able to reach the keep threshold.
+    #[test]
+    fn at_an_str_locus_a_partial_read_is_compared_over_the_end_it_held() {
+        let len = LocusLen::from_positions(8);
+        let l = SampleLocusObservations {
+            kind: LocusKind::SsrBundle(SsrBundleDetail::default()),
+            ..locus_over_reference(
+                region(10, 17),
+                b"GTACACAC",
+                vec![
+                    obs(b"GTACACAC", ReadWitness::Complete, 1),
+                    obs(b"GTAC", ReadWitness::from_left(4, len).unwrap(), 3),
+                    SequenceObservation {
+                        held_flank: Some(HeldFlank::Left),
+                        ..obs(b"GTACACACAC", ReadWitness::from_left(8, len).unwrap(), 2)
+                    },
+                    obs(b"GAC", ReadWitness::from_right(3, len).unwrap(), 4),
+                ],
+            )
+        };
+        // The right-held `GAC` is not the reference's end `CAC`; the long left-held read runs
+        // on past the reference's length. Both count; the left-held `GTAC` agrees.
+        assert_eq!(l.non_reference_and_compared_reads(), (6, 10));
+    }
+
+    /// **An unknown base is no evidence of a non-reference read**: a complete read and a left-held
+    /// partial whose only differences from the reference are `N`s count as reference reads, and
+    /// a read with a known letter that differs still counts as non-reference.
+    #[test]
+    fn an_unknown_base_does_not_make_a_read_non_reference() {
+        let len = LocusLen::from_positions(8);
+        let l = SampleLocusObservations {
+            kind: LocusKind::SsrBundle(SsrBundleDetail::default()),
+            ..locus_over_reference(
+                region(10, 17),
+                b"GTACACAC",
+                vec![
+                    obs(b"NTACACAN", ReadWitness::Complete, 2),
+                    obs(b"GNAC", ReadWitness::from_left(4, len).unwrap(), 3),
+                    obs(b"NAACACAC", ReadWitness::Complete, 1),
+                ],
+            )
+        };
+        assert_eq!(l.non_reference_and_compared_reads(), (1, 6));
+    }
+
+    /// The comparison behind it: only the read's unknown bases are wildcards, and lengths must
+    /// agree.
+    #[test]
+    fn agrees_where_known_treats_only_the_reads_unknown_bases_as_wildcards() {
+        assert!(agrees_where_known(b"ANGT", b"ACGT"));
+        assert!(agrees_where_known(b"ANGT", b"ATGT"));
+        assert!(!agrees_where_known(b"ACGT", b"ANGT"));
+        assert!(!agrees_where_known(b"ANG", b"ACGT"));
+        assert!(starts_where_known(b"ACGT", b"AN"));
+        assert!(!starts_where_known(b"AC", b"ACG"));
+        assert!(ends_where_known(b"ACGT", b"NT"));
+        assert!(!ends_where_known(b"ACGT", b"NA"));
     }
 
     /// A locus nobody covered has no non-reference reads, and that is an answer rather

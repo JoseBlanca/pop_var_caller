@@ -1,0 +1,37 @@
+# Sites named in the earlier STR-edge reviews (doc/devel/reports/reviews/: issue1_str_neighbour_split_2026-11-28, str_edge_after_issue1_2026-11-30, str_edge_pooled_evidence_2026-11-30, str_edge_fix2_low_depth_2026-11-30, str_edge_fix2_early_stop_2026-11-30): every HG002 site those files name. chr1:813,131 is in the stuttering category, issue 1's cases in their own. truth: tr = GIAB HG002 tandem-repeat v1.0.1 (the 5x/30x/50x tandem-repeat BAMs); v421 = GIAB v4.2.1 small variants (the human_genome_bottle CRAM, subsampled with seed 42 as the held-out check did). status: ok, truth_error (the report found the truth wrong) or suspect: both are scored AMBIGUOUS.
+case	chrom	start	end	truth	status	source	shape	note
+prev_chr10_28797709	chr10	28797690	28797750	tr	ok	fix2_early_stop §1	real SNP beside real deletion	fix 2's motivating case (also named 28,797,702 and 28,797,708): G>A plus AA on one haplotype, TAAAAAGA>T on the other; must stay two
+prev_chr6_10870621	chr6	10870600	10870660	tr	ok	after_issue1 §4.3; pooled_evidence	misread last base split by rule 2	A17; fixed by the lone-misread rule at 30x
+prev_chr10_38115067	chr10	38115045	38115140	tr	ok	after_issue1 §4.3; pooled_evidence	misread last base split by rule 2	(GT)25; fixed by the lone-misread rule at 30x and 50x
+prev_chr7_100179264	chr7	100179240	100179300	tr	ok	after_issue1 §3; pooled_evidence	SNP completing a unit	G>T before T13 (also named 100,179,263); false het at 30x
+prev_chr17_7312110	chr17	7312090	7312150	tr	suspect	after_issue1 §4.3	misread last base (T26 A)	T20; 19 of 30 long-allele reads end T26 A; truth suspect, scored ambiguous
+prev_chr1_239974936	chr1	239974900	239975000	tr	ok	fix2_low_depth §3; fix2_early_stop §3	deletion cut short beside a repeat	homozygous AGGAC>A; fix 2 kept its cut-short spelling
+prev_chr7_125386722	chr7	125386700	125386760	v421	ok	fix2_early_stop §11	deletion cut short beside a repeat	homozygous 18-base deletion TATATGTGATATATAATAC>T; the held-out check's loss
+prev_chr6_145683269	chr6	145683250	145683300	tr	ok	pooled_evidence	real SNP-plus-unit allele	18 joined reads; a real SNP-plus-unit allele
+prev_chr13_47712572	chr13	47712547	47712600	tr	ok	pooled_evidence	flank errors scored as a joined run	3 reads with a joined run; lost by the joined-run change at 30x
+prev_chr11_96149417	chr11	96149400	96149450	tr	ok	pooled_evidence	every long-allele read ends in one extra base	A16
+prev_chr12_51201535	chr12	51201515	51201570	tr	ok	pooled_evidence	partial reads drop a length	A10; allele A12 with 13 reads
+prev_chr19_45954856	chr19	45954835	45954900	tr	ok	pooled_evidence	lone-misread rule gain	turned right at 5x
+prev_chr1_168123538	chr1	168123515	168123600	tr	ok	after_issue1 §4.4	remainder dropped for low quality	(AC)21
+prev_chr6_160587752	chr6	160587730	160587820	tr	ok	after_issue1 §4.4	remainder dropped for low quality	(TG)24
+prev_chr9_26105013	chr9	26104990	26105075	tr	ok	after_issue1 §4.4	remainder outside the benchmark region	(TG)22
+prev_chr8_17009368	chr8	17009345	17009430	tr	ok	after_issue1 §4.4	split of an insertion that is not a repeat	(TA)21
+prev_chr1_204112502	chr1	204112480	204112550	tr	ok	after_issue1 §4.5	read starting on the generic record's first base	(CA)13; a true CT remainder
+prev_chr14_99685318	chr14	99685295	99685345	tr	ok	after_issue1 §4.7	junk read's insertion moved	C8
+prev_chr9_83662274	chr9	83662250	83662300	tr	ok	after_issue1 §4.6	one haplotype, two treatments	reads that stop before the pinning mismatch
+prev_chr9_114630279	chr9	114630255	114630335	tr	truth_error	after_issue1 §3.3	SNP completing a unit	T>C before (ATCC)9 (also named 114,630,280); truth-set error, scored ambiguous
+prev_chr2_199167450	chr2	199167430	199167505	tr	truth_error	after_issue1 §4.8	insertion of units	(CA)18 (also named 199,167,451); truth-set error, scored ambiguous
+prev_chr3_192538257	chr3	192538237	192538320	tr	ok	after_issue1 §6.1	right-flank deletion beside real SNPs	the mirror rule would pull the deletion into the tract
+prev_chr2_61596385	chr2	61596365	61596460	tr	ok	after_issue1 §6.1	right-flank deletion beside real SNPs	the mirror rule would pull the deletion into the tract
+prev_chr1_231886865	chr1	231886845	231886905	tr	ok	fix2_low_depth §3	deletion cut short (5x)	truth CCT>C het; fix 2 wrote 1/2 with CTT
+prev_chr2_106069167	chr2	106069147	106069210	tr	ok	fix2_low_depth §3	deletion cut short (5x)	truth TCTTTTTTC>T het
+prev_chr20_34899471	chr20	34899450	34899510	tr	ok	fix2_low_depth §3	real SNP beside deletion (5x gain)	truth homozygous T>C
+prev_chr17_70035175	chr17	70035155	70035250	tr	ok	fix2_early_stop §3-4	other haplotype cut short	ATT>A on one haplotype, TA insertion and T>A on the other
+prev_chr1_64356009	chr1	64355990	64356077	tr	ok	fix2_early_stop §3	deletion cut short beside a long repeat	10 against 15 beside 42 bases
+prev_chr2_107004987	chr2	107004965	107005074	tr	ok	fix2_early_stop §3	long deletion cut short	24-base deletion
+prev_chr9_130111686	chr9	130111665	130111770	tr	ok	fix2_early_stop §3	long deletion cut short	24-base deletion
+prev_chr20_61726814	chr20	61726795	61726880	tr	ok	fix2_early_stop §3	long deletion cut short	18-base deletion
+prev_chr6_72910557	chr6	72910538	72910630	tr	ok	fix2_early_stop §3	real SNP beside a long stretch	fix 2's gain the share test gives up
+prev_chr5_52469441	chr5	52469420	52469494	tr	ok	fix2_early_stop §3	real SNP beside a 9-base deletion	fix 2's gain the share test gives up
+prev_chr3_155458385	chr3	155458365	155458450	tr	ok	fix2_early_stop §3	real SNP beside a long stretch	fix 2's gain the share test gives up (50x)
+prev_chr9_7195127	chr9	7195105	7195201	tr	ok	fix2_early_stop §3	real SNP beside a long stretch	fix 2's gain the share test gives up (50x)

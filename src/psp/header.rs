@@ -494,7 +494,15 @@ pub const MAX_HEADER_BODY_BYTES: u64 = (16 * 1024 * 1024) - HEADER_FRAMING_BYTES
 /// **1.1 since 2026-11-03**, when each record's head gained the change in its walked region's
 /// first chain id (read phase spec §2.4). **A 1.0 psp is refused** (owner, 2026-11-03: no
 /// backward compatibility), with the message to write it again.
-pub const FORMAT_VERSION: (u16, u16) = (1, 1);
+///
+/// **1.2 since 2026-12-01** (two-alignments fix A), when an STR locus came to cover its repeat and
+/// up to [`STR_WINDOW_FLANK_BP`](crate::region_typing::STR_WINDOW_FLANK_BP) flank bases each side,
+/// and a record head's non-reference and compared read counts came to include, at an STR locus,
+/// the partial reads compared over the end they held. A flank-window base an STR read showed below
+/// Phred 20 is written as `N` ([`UNKNOWN_BASE`](crate::locus_generation::UNKNOWN_BASE)). The
+/// layout is unchanged; what a record covers and counts is not, so a 1.1 psp, typed and counted
+/// the old way, is refused.
+pub const FORMAT_VERSION: (u16, u16) = (1, 2);
 
 /// The largest integer a TOML value can carry: TOML's integer is signed 64-bit.
 ///
@@ -716,11 +724,12 @@ impl Header {
         }
         // **No backward compatibility for minors either** (owner, 2026-11-03): a psp from before
         // 1.1 has no walked region's first chain id in its heads, and read-backed phase keys its
-        // read cap on it (read phase spec §2.4).
+        // read cap on it (read phase spec §2.4); one from before 1.2 types its STR loci without
+        // their flank window (two-alignments fix A).
         if format_version.1 < FORMAT_VERSION.1 {
             return Err(written_by_another_pvc(format!(
                 "this pvc reads format {}.{} or a later {}.x; earlier psps lack the chain-id base \
-                 read-backed phase needs",
+                 read-backed phase needs, or type their repeats without their flank window",
                 FORMAT_VERSION.0, FORMAT_VERSION.1, FORMAT_VERSION.0
             )));
         }
@@ -2056,7 +2065,7 @@ mod tests {
         assert_eq!(&bytes[..4], b"NGP\n");
         let body = body_of(&bytes);
         for expected in [
-            "format-version = \"1.1\"",
+            "format-version = \"1.2\"",
             "sample = \"SRR7279481\"",
             "genomic-block-size-bp = 100000",
             "look-back-window-log = 15",
@@ -2221,7 +2230,7 @@ mod tests {
         let mut written = a_written_header();
         let bytes = written.encode().expect("a valid header encodes");
         let body = body_of(&bytes)
-            .replace("format-version = \"1.1\"", "format-version = \"1.4\"")
+            .replace("format-version = \"1.2\"", "format-version = \"1.4\"")
             .replace("sample = ", "a-key-a-later-minor-added = 4000\nsample = ");
 
         written.format_version = (1, 4);
@@ -2239,9 +2248,9 @@ mod tests {
     fn the_writer_refuses_to_stamp_a_version_it_does_not_produce() {
         let mut header = a_written_header();
         header.format_version = (2, 1);
-        let refused = header.encode().expect_err("this writer produces 1.1");
+        let refused = header.encode().expect_err("this writer produces 1.2");
         assert!(
-            refused.to_string().contains("produces 1.1"),
+            refused.to_string().contains("produces 1.2"),
             "got {refused}"
         );
     }

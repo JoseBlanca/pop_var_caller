@@ -40,8 +40,9 @@ use crate::types::ContigId;
 
 /// **What the filter did to the run's records**, for the run report and spec §3.5's lines.
 ///
-/// The four counts partition the records pass one parked: every parked record is written or
-/// dropped, and every written one is tagged or untouched.
+/// Every record pass one parked is written, dropped, or — a window record's flank changes parked
+/// beside it ([`super::flank_changes`]) whose window record was not flagged — not needed; every
+/// written one is tagged or untouched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WhatTheFilterDid {
     /// Records written to the VCF — the survivors, plus the tagged ones.
@@ -56,6 +57,13 @@ pub struct WhatTheFilterDid {
     /// field — **and they are counted**, because a run where this is every record produced a
     /// file the filter never looked at, and nothing else about the output would say so.
     pub unscored: u64,
+    /// **Window records' flank changes written as records of their own**, because their window
+    /// record was flagged; counted in `written` too. One flagged itself is counted in `dropped`
+    /// (or `tagged`) like any record.
+    pub flank_records_written: u64,
+    /// Window records' flank changes not written, because their window record was not flagged
+    /// and holds them. Counted nowhere else.
+    pub flank_records_not_needed: u64,
 }
 
 /// What can go wrong writing the calls back.
@@ -245,6 +253,9 @@ struct PreparedBatch {
 /// **One record with its verdict reached and, unless it is dropped, its line patched** — all a
 /// pure function of the record and its ratio, so it is done on the pool.
 struct PreparedRecord {
+    /// Whether this is a window record's flank changes, and if so whether its window record was
+    /// flagged — `None` for every other record.
+    flank_record_needed: Option<bool>,
     place: RecordPlace,
     contig: ContigId,
     written_at: u64,
@@ -321,29 +332,16 @@ fn prepare_one(
     // PANIC-FREE: the lengths were compared with the spill's count before the walk, and the
     // reader refuses a spill holding any other number of entries, so `index` is below both.
     let ratio = verdicts.ratios[index];
+    let (flagged, posterior) = verdict_at(verdicts, index);
 
-    // **The verdict and the probability**: the window's where the run used one, or the run-wide
-    // rate's at a window of 0. Either way a record with no finite ratio has no probability and is
-    // not flagged.
-    let (flagged, posterior) = match &verdicts.windowed {
-        Some(windowed) => {
-            let posterior = windowed.posteriors[index];
-            (
-                ratio.is_finite() && windowed.flags(posterior),
-                (ratio.is_finite() && posterior.is_finite()).then_some(posterior),
-            )
-        }
-        None => (
-            verdicts.calibration.flags(ratio),
-            if ratio.is_finite() {
-                verdicts.calibration.posterior(ratio)
-            } else {
-                None
-            },
-        ),
-    };
+    // **A window record's flank changes are written only where the window record is flagged**
+    // ([`super::flank_changes`]); otherwise the window record holds them.
+    let flank_record_needed = entry.window_record_offset.map(|offset| {
+        let window_record = super::pass_two::window_record_of(index, offset);
+        window_record < verdicts.ratios.len() && verdict_at(verdicts, window_record).0
+    });
 
-    let line = if flagged && !tag_instead_of_dropping {
+    let line = if flank_record_needed == Some(false) || (flagged && !tag_instead_of_dropping) {
         None
     } else {
         // **What decides the fields is whether the record was scored — a finite ratio** (spec
@@ -377,6 +375,7 @@ fn prepare_one(
     };
 
     Ok(PreparedRecord {
+        flank_record_needed,
         place: RecordPlace::from(&entry),
         contig: entry.contig,
         written_at: entry.position.get(),
@@ -386,6 +385,30 @@ fn prepare_one(
         line,
         fragments,
     })
+}
+
+/// **Whether the record at spill index `index` is flagged, and its probability**: the window's
+/// where the run used one, or the run-wide rate's at a window of 0. Either way a record with no
+/// finite ratio has no probability and is not flagged.
+fn verdict_at(verdicts: &ParalogVerdicts, index: usize) -> (bool, Option<f64>) {
+    let ratio = verdicts.ratios[index];
+    match &verdicts.windowed {
+        Some(windowed) => {
+            let posterior = windowed.posteriors[index];
+            (
+                ratio.is_finite() && windowed.flags(posterior),
+                (ratio.is_finite() && posterior.is_finite()).then_some(posterior),
+            )
+        }
+        None => (
+            verdicts.calibration.flags(ratio),
+            if ratio.is_finite() {
+                verdicts.calibration.posterior(ratio)
+            } else {
+                None
+            },
+        ),
+    }
 }
 
 /// **What only the writing thread can do with a prepared record**, in spill order: keep its
@@ -398,6 +421,7 @@ fn write_one(
     did: &mut WhatTheFilterDid,
 ) -> Result<(), PassThreeError> {
     let PreparedRecord {
+        flank_record_needed,
         place,
         contig,
         written_at,
@@ -407,6 +431,10 @@ fn write_one(
         line,
         fragments,
     } = record;
+    if flank_record_needed == Some(false) {
+        did.flank_records_not_needed += 1;
+        return Ok(());
+    }
     if let Some(explained) = explained
         && explained.wants(contig, written_at)
     {
@@ -437,6 +465,9 @@ fn write_one(
             source,
         })?;
     did.written += 1;
+    if flank_record_needed == Some(true) {
+        did.flank_records_written += 1;
+    }
     Ok(())
 }
 

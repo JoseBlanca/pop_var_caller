@@ -28,6 +28,8 @@
 //!     contig           varint    -- the three fields the writer's ordering check reads
 //!     position         varint
 //!     is_repeat_tract  u8        -- 0 or 1
+//!     window_record_offset  i8   -- 0 for an ordinary record; for a window record's flank
+//!                                   changes, the window record's place less this entry's
 //!     line_length      varint
 //!     line             bytes     -- the record's line, no newline
 //!     sample_count     varint    -- the run's sample count, dense
@@ -139,6 +141,7 @@ mod field {
     pub const CONTIG: &str = "contig";
     pub const POSITION: &str = "position";
     pub const IS_REPEAT_TRACT: &str = "is_repeat_tract";
+    pub const WINDOW_RECORD_OFFSET: &str = "window_record_offset";
     pub const LINE_LENGTH: &str = "line_length";
     pub const LINE: &str = "line";
     pub const SAMPLE_COUNT: &str = "sample_count";
@@ -200,7 +203,7 @@ const MAX_SAMPLE_BYTES: usize = 4 + 4 + 5 + 5;
 /// damage — and a frame records its own size, so this is checked before anything is allocated
 /// for it.
 const MAX_BODY_BYTES: usize =
-    3 * MAX_VARINT_BYTES + 1 + MAX_LINE_BYTES + MAX_SAMPLES * MAX_SAMPLE_BYTES;
+    3 * MAX_VARINT_BYTES + 2 + MAX_LINE_BYTES + MAX_SAMPLES * MAX_SAMPLE_BYTES;
 
 /// The longest compressed frame the decoder will read for something that inflates to at most
 /// `inflated` bytes.
@@ -218,7 +221,7 @@ const fn max_frame_bytes(inflated: usize) -> usize {
 /// reads it in one process, but a run resumed from a kept spill may be a different build. **Raise
 /// it whenever an entry is written or read differently**, so such a build refuses the spill rather
 /// than misreading it.
-pub const SPILL_FORMAT: u32 = 1;
+pub const SPILL_FORMAT: u32 = 2;
 
 /// The level each frame is compressed at.
 ///
@@ -242,6 +245,12 @@ pub struct SpillEntry {
     /// Whether the record is a repeat tract. Part of the ordering rule: a tract may share a
     /// position with the generic locus that owns its anchor base, and nothing else may.
     pub is_repeat_tract: bool,
+    /// **`Some(offset)` where this entry is a window record's flank changes, written as a record
+    /// of their own** ([`super::flank_changes`]): the window record is the entry `offset` places
+    /// from this one, before it where negative. Pass two leaves such an entry out of the fit of
+    /// how common duplications are, and pass three writes it only where the window record is
+    /// flagged. `None` for every other record.
+    pub window_record_offset: Option<i8>,
     /// The record's VCF line as the encoder produced it, with no trailing newline.
     pub line: Vec<u8>,
     /// What each sample showed, one entry per sample in the run's order — dense, so a sample
@@ -966,6 +975,7 @@ fn encode_body(entry: &SpillEntry, out: &mut Vec<u8>) {
         contig,
         position,
         is_repeat_tract,
+        window_record_offset,
         line,
         samples,
     } = entry;
@@ -973,6 +983,8 @@ fn encode_body(entry: &SpillEntry, out: &mut Vec<u8>) {
     encode_u64_leb128(u64::from(contig.get()), out);
     encode_u64_leb128(position.get(), out);
     out.push(u8::from(*is_repeat_tract));
+    // An offset of 0 would name the entry itself, so 0 is free to mean "none".
+    out.push(window_record_offset.map_or(0, |offset| offset.to_le_bytes()[0]));
     encode_u64_leb128(line.len() as u64, out);
     out.extend_from_slice(line);
     encode_u64_leb128(samples.len() as u64, out);
@@ -1220,6 +1232,13 @@ fn decode_body<R: BufRead>(source: &mut R) -> Result<SpillEntry, SpillError> {
     let contig = read_u32(source, field::CONTIG)?;
     let position = read_varint(source, field::POSITION)?;
     let is_repeat_tract = read_bool(source, field::IS_REPEAT_TRACT)?;
+    let window_record_offset =
+        match read_byte(source, field::WINDOW_RECORD_OFFSET)?.ok_or(SpillError::Truncated {
+            field: field::WINDOW_RECORD_OFFSET,
+        })? {
+            0 => None,
+            byte => Some(i8::from_le_bytes([byte])),
+        };
 
     let line = read_line(source)?;
 
@@ -1244,6 +1263,7 @@ fn decode_body<R: BufRead>(source: &mut R) -> Result<SpillEntry, SpillError> {
         contig: ContigId(contig),
         position: Position(position),
         is_repeat_tract,
+        window_record_offset,
         line,
         samples,
     })

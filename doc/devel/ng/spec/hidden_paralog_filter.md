@@ -375,6 +375,8 @@ entry :=
     contig          varint     -- the three fields the writer's ordering check reads
     position        varint     -- (`place_of`, writer.rs)
     is_repeat_tract u8         -- 0 or 1
+    window_record_offset i8    -- 0 for an ordinary record; for a window record's flank changes
+                                  (§3.8), the window record's place less this entry's
     line            bytes      -- length-prefixed; the record's line, no newline
     samples         varint     -- the run's sample count, dense
     per sample:
@@ -433,6 +435,9 @@ where every entry carries a justification. *The VCF as its own spill*: it rewrit
 so the I/O is the same, and it makes an uncalibrated VCF a thing that exists on disk and can be
 consumed by mistake. *Holding records in memory*: the entry is per sample per record, so it is the
 cohort size times the record count.
+
+**Spill format 2 (2026-12-01)** adds `window_record_offset` (§3.8); a resume point written by a
+build with format 1 is refused.
 
 ### 3.5 Pass three — the verdict, and what the file says
 
@@ -534,6 +539,9 @@ pub struct SpillEntry {
     pub contig: ContigId,
     pub position: Position,
     pub is_repeat_tract: bool,
+    /// `Some(offset)` at a window record's flank changes (§3.8): the window record is the entry
+    /// `offset` places away.
+    pub window_record_offset: Option<i8>,
     pub line: Vec<u8>,
     /// One per sample, in the run's order: both signals; a sample at zero total reads is
     /// absent from the score, as in production (§3.2).
@@ -555,6 +563,64 @@ pub struct ParalogVerdicts {
 ```
 
 ---
+
+### 3.8 A window record's flank changes — judged apart from its repeat (2026-12-01)
+
+**The problem.** Since fix A, an STR record covers its repeat and up to six flank bases on each
+side, its *window* (`str_bundle_loci.md` §7.2), so a SNP in those flank bases is written inside the
+STR record's alleles instead of as a record of its own. The filter judges a record whole. Where the
+repeat's read split looks like a collapsed duplication, the window record is dropped and a
+well-supported flank SNP goes with it. On 63 tomato accessions this dropped 11 window records with
+flank changes `main` wrote as records of their own and kept; at SL4.0ch04:47,169,678 a `T>G` in 24
+accessions with 139 carrier reads went with a window record at a likelihood ratio of 3.9.
+
+**The rule.** For each window record, pass one also parks its flank changes as records of their
+own, one a side — what the SNP/indel path would have written there — right beside the window record
+(`run/paralog_filter/flank_changes.rs`). Pass two scores them on their own read split, and leaves them
+out of the fit of how common duplications are, since they are another spelling of a record already
+counted. Pass three writes a flank record **only where its window record is flagged**, and then
+judges it as any record: dropped (or tagged) if its own score is over the cut. A window record the
+filter keeps is written as before and its flank records are not written.
+
+**Why this, and not testing the flank part and the repeat part of the window record separately.**
+Either way, a flagged repeat with an unflagged flank change has to produce a record holding the
+flank change alone, so the flank record is needed in both designs. Writing it only when the window
+record is flagged leaves every kept window record as it was, adds no rule for a flagged flank part
+inside a kept record, and reproduces what `main` does in the one case that differs: the repeat
+dropped, the flank SNP judged on its own reads.
+
+**What a flank record holds.** An allele's flanks are its first and last bases at the reference's
+flank lengths, the cut candidate selection makes; the distinct flanks of one side are the record's
+alleles, trimmed to the columns where some allele differs from the reference, so only substitutions
+come out. Its reads are the reads that hold that flank whole, crossing or partial, by the bases they
+show — the reads candidate selection already tallies for the flank-and-repeat rule. Each sample's
+genotype is its window genotype with each allele replaced by its flank; `PL` takes the best
+likelihood and `GP` the summed posterior of the window genotypes that become each flank genotype;
+`GQ` and `QUAL` come from those posteriors (`QUAL` no higher than the window record's); `FILTER` is
+the window record's.
+
+**Left out.** An allele whose runs the run parse does not place exactly between the two cuts (an
+indel in a flank: its first bases are not its flank), whose carriers are then not called in the
+flank record; a window record widened over generic records (`str_edge_deletion_alleles.md` §5.8); and
+a right-flank change on the window's last base, whose record would share a position with a deletion
+starting just past the window, which the writer refuses.
+
+**Placement.** A flank record at the window record's own position is parked before it, since the
+writer lets a SNP/indel record and a repeat tract share a position only in that order; every other
+one after it. Both are pure functions of the record, so the spill and the file do not depend on the
+thread count.
+
+**Low-quality flank bases.** The STR generator writes a window-flank base read below Phred 20 as
+unknown (`N`), and the flank tallies count such a read for the one flank it agrees with, or for
+none. Until 2026-12-01 it wrote the reference's letter there; in a homozygous carrier one or two
+low-quality alternative bases then counted as reference reads, which removed the
+homozygous-alternative veto §3.2 relies on (SL4.0ch01:15,078,668 `T>C`: ratio 8.6 against `main`'s
+−72.6). With the base written as unknown, the window record there is no longer flagged (ratio
+−28.7), and on the tomato cohort 7 of the 11 windows that change measured keep their flank change:
+4 because their window record is kept, 3 through flank records. Of the other 4, one is a widened
+record, and at three the flank record is flagged on its own reads. Measured in
+`reports/reviews/two_alignments_fix_a_final_2026-12-01.md` and
+`reports/reviews/two_alignments_fix_a_final2_2026-12-01.md`.
 
 ## 4. One sample and three thousand, three reads and three hundred
 

@@ -23,13 +23,12 @@
 
 use super::{
     CursorLedger, GeneratorCounts, LocusGenerationError, LocusGenerator, LocusKind,
-    SampleLocusObservations, SequenceObservation, SsrDetail,
+    SampleLocusObservations, SequenceObservation, SsrDetail, UNKNOWN_BASE,
 };
 use crate::alignment::ssr_unit_robust::SsrUnitRobustAligner;
 use crate::alignment::{
     BestPathAligner, PerQualityEmission, RepeatContext, RepeatSpan, StutterModel,
 };
-use crate::bam::alignment_input::CigarOp;
 use crate::read::filtering::ReadFilterCounts;
 use crate::read::input::SampleReads;
 #[cfg(test)]
@@ -64,7 +63,27 @@ struct MeasuredRepeat {
     /// deletion the delimiter's own spelling implies is recorded
     /// (`classify::flank_deletion_the_delimiter_implies`).
     ground: MeasuredGround,
+    /// **How many bases at each end of the measured ground are flank window** — fixed sequence
+    /// before the first reference run and after the last, which typing added to the repeat
+    /// (`region_typing::widen_str_ground`). `(0, 0)` at a segment measured alone. A read's
+    /// low-quality bases there are written as unknown ([`SsrLocus::mask_window_flanks`]).
+    window_flanks: (usize, usize),
 }
+
+/// Which ends of a read's bases over the measured ground lie on the reference's flank window: a
+/// complete read's both, a partial read's the end it anchored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowSide {
+    /// Both ends: a complete read.
+    Both,
+    /// The start only: a read that held the left flank.
+    Start,
+    /// The end only: a read that held the right flank.
+    End,
+}
+
+/// Base quality below which a read's base in the flank window is written as unknown.
+const WINDOW_FLANK_MIN_BASE_QUALITY: u8 = 20;
 
 /// Which kind of repeat ground a [`MeasuredRepeat`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +122,15 @@ impl MeasuredRepeat {
             delimiter_motif,
             edge_run_periods,
             ground: MeasuredGround::BundleHull,
+            window_flanks: (0, 0),
         }
+    }
+
+    /// This ground with `window_flanks` bases of flank window at its two ends.
+    #[must_use]
+    pub fn with_window_flanks(mut self, window_flanks: (usize, usize)) -> Self {
+        self.window_flanks = window_flanks;
+        self
     }
 
     /// The repeat's first base, 1-based.
@@ -142,6 +169,7 @@ impl From<&SsrSegment> for MeasuredRepeat {
                 right: period,
             },
             ground: MeasuredGround::Segment,
+            window_flanks: (0, 0),
         }
     }
 }
@@ -218,6 +246,65 @@ impl SsrLocus {
         self.tract_with_margin_bases.len()
             - self.left_flank_len()
             - self.repeat.tract_len() as usize
+    }
+
+    /// **A read's low-quality bases in the flank window, written as unknown**
+    /// ([`UNKNOWN_BASE`]), and the qualities the read's quality gate is to judge: those of its
+    /// bases outside the window.
+    ///
+    /// The window's flank bases are mostly fixed sequence, and a misread there makes the read's
+    /// bases a sequence of their own that no haplotype carries — one more observation, and a read
+    /// whose letters disagree with every candidate. A base read at Phred below
+    /// [`WINDOW_FLANK_MIN_BASE_QUALITY`] there says little about which sequence the read
+    /// carries, so it is written as unknown, which every later comparison treats as agreeing
+    /// with any letter ([`agrees_where_known`](super::agrees_where_known)): it counts for no
+    /// candidate and against none.
+    ///
+    /// **Not the reference's letter**, which the first version wrote. That made a homozygous
+    /// carrier of a flank SNP show reference reads it never had — 1 to 6 per carrier at
+    /// SL4.0ch01:15,078,668 on tomato — which biased its genotype towards the reference and gave
+    /// the hidden-duplication filter false evidence for a collapsed copy
+    /// (`two_alignments_fix_a_final2_2026-12-01.md`).
+    ///
+    /// Returns the qualities of `bases` with the window's ends cut off, for the quality gate: a
+    /// read is not dropped for a poor tail in the flank when its repeat was read well. A ground
+    /// with no window answers every quality and changes nothing.
+    fn mask_window_flanks<'q>(
+        &self,
+        bases: &mut [u8],
+        quals: &'q [u8],
+        side: WindowSide,
+    ) -> &'q [u8] {
+        let (before, after) = self.repeat.window_flanks;
+        if (before, after) == (0, 0) || bases.len() != quals.len() {
+            return quals;
+        }
+        let hull_len = self.repeat.tract_len() as usize;
+        let len = bases.len();
+        let mut inner = 0..len;
+        if matches!(side, WindowSide::Both | WindowSide::Start) {
+            let reach = before.min(len).min(hull_len);
+            for at in 0..reach {
+                if quals[at] < WINDOW_FLANK_MIN_BASE_QUALITY {
+                    bases[at] = UNKNOWN_BASE;
+                }
+            }
+            inner.start = reach;
+        }
+        if matches!(side, WindowSide::Both | WindowSide::End) {
+            let reach = after.min(len).min(hull_len);
+            for back in 0..reach {
+                if quals[len - 1 - back] < WINDOW_FLANK_MIN_BASE_QUALITY {
+                    bases[len - 1 - back] = UNKNOWN_BASE;
+                }
+            }
+            inner.end = (len - reach).max(inner.start);
+        }
+        if inner.is_empty() {
+            quals
+        } else {
+            &quals[inner]
+        }
     }
 }
 
@@ -443,9 +530,6 @@ pub struct SsrGenerator<R: RawRefSeq + EvictableRefSeq + Send + 'static, A: Repe
     slide_buffer: Vec<u8>,
     /// Reused scratch for the quality gate.
     qual_buffer: Vec<u8>,
-    /// Reused scratch for the reference under a read that is left-aligned before its length
-    /// change is placed on the tract ([`place_reads_length_changes`](Self::place_reads_length_changes)).
-    read_reference: Vec<u8>,
     config: SsrGeneratorConfig,
     counts: SsrGeneratorCounts,
     /// The region of the segment begun, from [`begin_segment`](LocusGenerator::begin_segment) —
@@ -517,7 +601,6 @@ where
             margin_buffer: Vec::new(),
             slide_buffer: Vec::new(),
             qual_buffer: Vec::new(),
-            read_reference: Vec::new(),
             config,
             counts: SsrGeneratorCounts::default(),
             current_region: None,
@@ -819,85 +902,6 @@ where
         ))
     }
 
-    /// **Each read's length change beside the tract, written where the SNP/indel path will also
-    /// see it** (GitHub issue 1; [`tract_edge`](super::tract_edge)).
-    ///
-    /// A read with an indel is left-aligned first — the SNP/indel path's read preparer does the
-    /// same to every read, and the two paths must judge one alignment — and then
-    /// [`place_length_changes_on_the_tract`](super::tract_edge::place_length_changes_on_the_tract)
-    /// moves a flank indel pinned by a mismatch onto the tract's first base and splits an
-    /// insertion on its last base where the repeat's units stop. The SNP/indel path calls the
-    /// same function, for the same tract, on the reads it walks beside it.
-    ///
-    /// **STR segments only.** A bundle's hull is measured as one stretch of several repeats, and
-    /// the SNP/indel path beside it is not told one; neither path rewrites a read there.
-    ///
-    /// Left-aligning here alone, before the rule existed, was built and measured to change no call
-    /// ([`slide_reach`]'s module note); it is here now because the rule must see what the
-    /// other path sees.
-    ///
-    /// Returns the index in `reads` of **the one read whose split left bases that look like the
-    /// next unit misread** ([`EdgeRewrite::leftover_looks_misread`](super::tract_edge::EdgeRewrite::leftover_looks_misread)),
-    /// or `None` when no read or more than one did; [`lone_misread_leftover_as_a_lower_bound`]
-    /// says why only one.
-    fn place_reads_length_changes(
-        &mut self,
-        reads: &mut [crate::read::aligned_read::AlignedRead],
-        locus: &SsrLocus,
-        region: GenomeRegion,
-    ) -> Result<Option<usize>, LocusGenerationError> {
-        if locus.repeat.ground != MeasuredGround::Segment {
-            return Ok(None);
-        }
-        let ground = super::tract_edge::TractGround {
-            bases: &locus.tract_with_margin_bases,
-            bases_start: (locus.margin_start.get() - 1) as u32,
-            first: (locus.repeat.start() - 1) as u32,
-            last: (locus.repeat.end() - 1) as u32,
-            period: locus.repeat.delimiter_motif.period(),
-        };
-        let mut misread_leftover = None;
-        let mut misread_leftovers = 0usize;
-        for (read_index, read) in reads.iter_mut().enumerate() {
-            if !read
-                .cigar
-                .iter()
-                .any(|op| matches!(op, CigarOp::Insertion(_) | CigarOp::Deletion(_)))
-            {
-                continue;
-            }
-            let reference_span =
-                u64::from(crate::bam::alignment_input::cigar_ref_span(&read.cigar));
-            if reference_span == 0 {
-                continue;
-            }
-            self.reference
-                .fetch_into(
-                    region.contig,
-                    read.pos,
-                    reference_span,
-                    &mut self.read_reference,
-                )
-                .map_err(|source| LocusGenerationError::Reference { region, source })?;
-            crate::alignment::indel_norm::left_align_indels(
-                &mut read.cigar,
-                &read.seq,
-                &self.read_reference,
-            );
-            let rewrite = super::tract_edge::place_length_changes_on_the_tract(
-                &mut read.cigar,
-                &read.seq,
-                (read.pos - 1) as u32,
-                &ground,
-            );
-            if rewrite.leftover_looks_misread {
-                misread_leftovers += 1;
-                misread_leftover = Some(read_index);
-            }
-        }
-        Ok(misread_leftover.filter(|_| misread_leftovers == 1))
-    }
-
     /// Steps (2) to (4): fetch the reads over the repeat-plus-margin query span, admitting on
     /// relevance (overlap, which `SampleReads` applies) — not spanning — and depth-cap them;
     /// classify each against `locus` (delimit, recover, gate); tally the outcomes into the
@@ -926,7 +930,7 @@ where
         // alone, so that the cap's places go to reads that can measure the tract. They are
         // still reads that covered the locus and produced no observation, so they are added to
         // `reads_without_observation` below, as they were when the cap kept them.
-        let mut capped = fetch_capped_reads(
+        let capped = fetch_capped_reads(
             self.cursor_for(contig, reads, region)?,
             query_span,
             seed,
@@ -940,11 +944,9 @@ where
         self.counts.outside_tract_before_cap += capped.set_aside;
         self.counts.reads_discarded_by_cap += reads_discarded_by_cap;
 
-        let lone_misread_leftover =
-            self.place_reads_length_changes(&mut capped.kept, locus, region)?;
         let reach = self.slide_reach(locus, contig, region)?;
         let mut outcomes = Vec::with_capacity(capped.kept.len());
-        for (read_index, read) in capped.kept.iter().enumerate() {
+        for read in &capped.kept {
             let outcome = classify::classify_read(
                 read,
                 locus,
@@ -953,12 +955,9 @@ where
                 &mut self.align_scratch,
                 &mut self.qual_buffer,
             );
-            let outcome = slide_reach::demoted_if_short_of_the_slide(outcome, read, locus, reach);
-            outcomes.push(if lone_misread_leftover == Some(read_index) {
-                lone_misread_leftover_as_a_lower_bound(outcome, locus)
-            } else {
-                outcome
-            });
+            outcomes.push(slide_reach::demoted_if_short_of_the_slide(
+                outcome, read, locus, reach,
+            ));
         }
 
         let tallied = tally::tally(
@@ -975,117 +974,79 @@ where
     }
 }
 
-/// **A complete read whose extra units end in what looks like the next unit misread, when it is
-/// the only read of its sample at this tract to show that, becomes a lower bound** — "at least
-/// these bases", held from the left flank — instead of a measurement of the whole tract.
-///
-/// Rule 2 ([`tract_edge`](super::tract_edge)) moves an insertion's leading units inside the
-/// tract and leaves the rest on the edge. When that rest is the start of one more unit with one
-/// base changed — `A12` read as `A13` then `C` — the read may have misread the tract's last base
-/// rather than carry a longer allele and a flank insertion, and as a complete read it would put
-/// its weight on the longer allele. HG002 chr6:10,870,621 and chr10:38,115,067 were called
-/// wrong that way.
-///
-/// **Only a lone read, because a real allele shows in every read that carries it.** Demoting
-/// every such read was measured on HG002's tandem-repeat benchmark and lost 2 to 6 tracts more
-/// than it fixed at each of 5×, 30× and 50×: where the extra base is real, all the allele's
-/// reads became lower bounds and the allele was never offered. A misread is one read's; so the
-/// rule acts only when one read of the sample shows the pattern, and decides nothing about the
-/// tract or the allele — the read still counts, for at least what it saw.
-///
-/// Across the range: the count is one sample's reads at one tract, so the cohort's size does not
-/// change it. At three reads a position a real allele seen in one read is demoted too, and still
-/// counts as a lower bound. At several hundred, two misreads at one tract are likely and the rule
-/// then does nothing — today's behaviour, where one misread among hundreds weighs little.
-///
-/// A read that is not a plain complete observation (already partial, or with a flank deletion)
-/// is returned unchanged.
-fn lone_misread_leftover_as_a_lower_bound(
-    outcome: classify::Classified,
-    locus: &SsrLocus,
-) -> classify::Classified {
-    use crate::locus_generation::{HeldFlank, LocusLen, ReadWitness};
-    match outcome {
-        classify::Classified::Observed {
-            bases,
-            read_witness: ReadWitness::Complete,
-            flank_deletion,
-            held_flank: None,
-            q_sum,
-        } if flank_deletion.is_none() => {
-            let locus_len = LocusLen::from_positions(locus.repeat.tract_len());
-            let covered = u16::try_from(locus.repeat.tract_len()).unwrap_or(u16::MAX);
-            match ReadWitness::from_left(covered, locus_len) {
-                Some(read_witness) => classify::Classified::Observed {
-                    bases,
-                    read_witness,
-                    flank_deletion,
-                    held_flank: Some(HeldFlank::Left),
-                    q_sum,
-                },
-                None => {
-                    classify::Classified::NoObservation(classify::NoObservationReason::OutsideTract)
-                }
-            }
-        }
-        other => other,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::locus_generation::{LocusLen, ReadWitness};
+    use crate::locus_generation::LocusLen;
 
-    /// **A lone read with a misread-looking leftover keeps its bases and becomes a lower bound
-    /// held from the left**; a read that is already partial is left as it was.
-    #[test]
-    fn a_lone_misread_leftover_read_becomes_a_lower_bound_from_the_left() {
-        // An `A12` tract at 1-based 7..=18.
-        let locus = SsrLocus {
-            repeat: SsrSegment::new("chr1".into(), 7, 18, Motif::new(b"A").unwrap(), 1.0)
-                .unwrap()
-                .into(),
-            tract_with_margin_bases: b"GGGGGGAAAAAAAAAAAACCCCCC"[..].into(),
-            margin_start: Position(1),
-        };
-        let locus_len = LocusLen::from_positions(12);
-        let thirteen: Box<[u8]> = b"AAAAAAAAAAAAA"[..].into();
-        let complete = classify::Classified::Observed {
-            bases: thirteen.clone(),
-            read_witness: ReadWitness::Complete,
-            flank_deletion: crate::locus_generation::FlankDeletion::NONE,
-            held_flank: None,
-            q_sum: -1.0,
-        };
-        let classify::Classified::Observed {
-            bases,
-            read_witness,
-            held_flank,
-            ..
-        } = lone_misread_leftover_as_a_lower_bound(complete, &locus)
-        else {
-            panic!("the read still counts");
-        };
-        assert_eq!(bases, thirteen);
-        assert_eq!(read_witness, ReadWitness::from_left(12, locus_len).unwrap());
-        assert_eq!(held_flank, Some(crate::locus_generation::HeldFlank::Left));
-
-        let partial = classify::Classified::Observed {
-            bases: b"AAAAAAAA"[..].into(),
-            read_witness: ReadWitness::from_left(8, locus_len).unwrap(),
-            flank_deletion: crate::locus_generation::FlankDeletion::NONE,
-            held_flank: None,
-            q_sum: -1.0,
-        };
-        assert_eq!(
-            lone_misread_leftover_as_a_lower_bound(partial.clone(), &locus),
-            partial
-        );
-    }
     use crate::ref_seq::InMemoryRefSeq;
     use crate::region_typing::segment_criteria::Motif;
     use crate::types::ReadGroupId;
+
+    /// A hull `GGTCA ACACACAC TTGCA` (window flanks of 5) between 3-base anchors `NNN`.
+    fn window_locus() -> SsrLocus {
+        SsrLocus {
+            repeat: MeasuredRepeat::bundle_hull(
+                4,
+                21,
+                Motif::new(b"AC").unwrap(),
+                EdgeRunPeriods {
+                    left: None,
+                    right: None,
+                },
+            )
+            .with_window_flanks((5, 5)),
+            tract_with_margin_bases: b"AAAGGTCAACACACACTTGCAAAA".to_vec().into(),
+            margin_start: Position(1),
+        }
+    }
+
+    /// **A complete read's low-quality bases in the flank window are written as unknown**,
+    /// a well-read flank base that differs is kept, the repeat's bases are never touched, and
+    /// the quality gate is handed the repeat's qualities alone.
+    #[test]
+    fn low_quality_window_flank_bases_are_written_as_unknown() {
+        let locus = window_locus();
+        let mut bases = b"GGACAACACACACACTTGGA".to_vec();
+        let mut quals = vec![30u8; bases.len()];
+        quals[2] = 5; // flank `T` read as `A`: masked
+        quals[8] = 5; // inside the repeat: kept
+        quals[18] = 30; // flank `C` read as `G`, well read: kept
+        let gated = locus.mask_window_flanks(&mut bases, &quals, WindowSide::Both);
+        assert_eq!(&bases, b"GGNCAACACACACACTTGGA");
+        assert_eq!(gated.len(), bases.len() - 10, "the repeat's qualities only");
+    }
+
+    /// **A partial read is masked from the end it anchored only**: its other end lies wherever
+    /// the read stopped, not on the far flank window.
+    #[test]
+    fn a_partial_read_is_masked_from_its_anchored_end_only() {
+        let locus = window_locus();
+        let mut bases = b"GGACAACACACA".to_vec();
+        let mut quals = vec![5u8; bases.len()];
+        quals[2] = 5;
+        locus.mask_window_flanks(&mut bases, &quals, WindowSide::Start);
+        assert_eq!(
+            &bases, b"NNNNNACACACA",
+            "the last bases, past the window, are left"
+        );
+        let mut from_the_right = b"CACTTGGA".to_vec();
+        let quals = vec![5u8; from_the_right.len()];
+        locus.mask_window_flanks(&mut from_the_right, &quals, WindowSide::End);
+        assert_eq!(&from_the_right, b"CACNNNNN");
+    }
+
+    /// A ground with no window changes nothing.
+    #[test]
+    fn a_ground_without_a_window_masks_nothing() {
+        let mut locus = window_locus();
+        locus.repeat = locus.repeat.with_window_flanks((0, 0));
+        let mut bases = b"GGACAACACACACACTTGGA".to_vec();
+        let quals = vec![5u8; bases.len()];
+        let gated = locus.mask_window_flanks(&mut bases, &quals, WindowSide::Both);
+        assert_eq!(&bases, b"GGACAACACACACACTTGGA");
+        assert_eq!(gated.len(), quals.len());
+    }
 
     /// A 100-base contig `chr1` with a known repeating pattern, so a fetched span can be
     /// checked byte-for-byte.

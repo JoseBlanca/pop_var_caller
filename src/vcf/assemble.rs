@@ -210,15 +210,48 @@ pub fn assemble_record(
     // widening adds flank bases to them: each is parsed against the bundle's reference runs, the
     // reference allele being the reference hull (`str_bundle_loci.md` §7.1, §7.5).
     if let LocusKind::SsrBundle(detail) = locus.alleles().kind() {
-        let counts = alleles
+        let parses: Vec<_> = alleles
             .iter()
-            .map(|allele| {
-                parse_into_runs(allele, &alleles[0], &detail.runs)
-                    .copies()
-                    .collect()
-            })
+            .map(|allele| parse_into_runs(allele, &alleles[0], &detail.runs))
+            .collect();
+        let counts = parses
+            .iter()
+            .map(|parse| parse.copies().collect())
             .collect();
         repeat_tract = repeat_tract.map(|tract| tract.with_run_counts_of_alleles(counts));
+        // **Where the window's flank bases end**: before the first run and after the last, over
+        // the reference hull — the cut candidate selection makes (`str_bundle_loci.md` §7.2) — and
+        // which alleles' runs the parse placed exactly between the two cuts.
+        if let (Some(first), Some(last)) = (detail.runs.first(), detail.runs.last())
+            && let (Ok(left), Some(right)) = (
+                u16::try_from(first.offset()),
+                (alleles[0].len() as u64)
+                    .checked_sub(last.end())
+                    .and_then(|right| u16::try_from(right).ok()),
+            )
+        {
+            let cuts_cleanly = alleles
+                .iter()
+                .zip(&parses)
+                .map(
+                    |(allele, parse)| match (parse.runs().first(), parse.runs().last()) {
+                        (Some(first_run), Some(last_run)) => {
+                            first_run.start as usize == usize::from(left)
+                                && allele.len().checked_sub(last_run.end as usize)
+                                    == Some(usize::from(right))
+                        }
+                        _ => false,
+                    },
+                )
+                .collect();
+            repeat_tract = repeat_tract.map(|tract| {
+                tract.with_window_flanks(crate::vcf::WindowFlanks {
+                    left,
+                    right,
+                    cuts_cleanly,
+                })
+            });
+        }
     }
     let flanks = match locus.alleles().kind() {
         LocusKind::Ssr(detail) => Some((&*detail.left_flank, &*detail.right_flank)),
