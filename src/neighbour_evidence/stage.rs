@@ -30,7 +30,7 @@ use super::phase::{
 use super::records::{RecordNumbers, SiteRecord};
 use super::refine::{
     FillCheck, HIDDEN_RECORDS_PER_SAMPLE_PER_WINDOW, MAX_HIDDEN_SHARE, MISMATCH, NoReadRule,
-    PHASING_ROUNDS, Phasing, RefinedRecord, held_solve_bytes, record_window_bytes,
+    BURN_IN_ROUNDS, PHASING_ROUNDS, Phasing, RefinedRecord, held_solve_bytes, record_window_bytes,
     refine_window_with_reads, round_store_bytes, solution_chunk_bytes, window_key,
     written_result_bytes,
 };
@@ -192,7 +192,7 @@ impl NeighbourEvidenceDecision {
         if self.ran {
             format!(
                 "<ran=yes,why=\"{why}\",templates={MAX_TEMPLATES},mismatch={MISMATCH},core={},margin={},margin_floor={},window_bytes={},\
-                 rounds={PHASING_ROUNDS},haplotype_templates={MAX_TEMPLATES},\
+                 rounds={PHASING_ROUNDS},burn_in_rounds={BURN_IN_ROUNDS},haplotype_templates={MAX_TEMPLATES},\
                  hidden_per_window={HIDDEN_RECORDS_PER_SAMPLE_PER_WINDOW},\
                  hidden_share={MAX_HIDDEN_SHARE},extra_paths={EXTRA_PATHS_PER_ROUND},\
                  lean_min={LEAN_MIN},path_agreement={},join_records={SHARED_RECORDS_TO_JOIN},\

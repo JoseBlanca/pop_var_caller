@@ -48,10 +48,16 @@ use super::model::GenotypePairs;
 use super::records::{SampleRow, SiteRecord};
 use std::ops::Range;
 
-/// The most templates a walk copies from, the background aside (`K`, §3.3) — what the prototype
-/// ran; 2, 4 and 8 measured worse on every cohort of the 2026-11-05 report (40 samples at 1× to 30×,
-/// and an F2 of 20 offspring at 1×).
-pub const MAX_TEMPLATES: usize = 16;
+/// **The most templates a walk copies from**, the background aside (`K`, §3.3). 2, 4 and 8 measured
+/// worse than 16 on every cohort of the 2026-11-05 report (40 samples at 1× to 30×, and an F2 of 20
+/// offspring at 1×). On the 100-sample cohorts of
+/// `doc/devel/ng/research/neighbour_evidence/interaction/imputation_gap.md`, 16 was the limit: with
+/// the other samples' true haplotypes as templates, 16 of them left an outbred cohort at 5× with
+/// 1,421 wrong SNP genotypes and 64 with 682. With estimated ones, 32 cut the wrong genotypes by
+/// 10% to 50% in each of six cohorts (outbred at 2× 7,196 → 6,493, an F2 at 2× 568 → 287, inbred
+/// lines at 2× 323 → 226); 64 gained a tenth more in the outbred ones at two and a half times the
+/// walk's time again. A walk's cost grows with `K²`: 32 took twice 16's.
+pub const MAX_TEMPLATES: usize = 32;
 
 /// The most of a sample's informative records its templates are chosen over (§3.3).
 pub const AGREEMENT_RECORDS: usize = 500;

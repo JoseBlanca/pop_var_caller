@@ -363,18 +363,22 @@ struct SolvedSite {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Phasing {
     rounds: usize,
+    /// The first rounds, whose results are not averaged: the haplotypes are still settling.
+    burn_in: usize,
     window_key: u64,
     extra_paths: usize,
     path_agreement: PathAgreement,
     reads_in_draw: bool,
 }
 
-/// **How many paths a run's window draws**, at [`PHASING_ROUNDS`]: what the window budget counts
-/// each allele pair's packed bits at.
-pub(super) const PHASED_PATHS: usize = (PHASING_ROUNDS - 1) * (1 + EXTRA_PATHS_PER_ROUND);
+/// **How many paths a run's window draws**, at [`PHASING_ROUNDS`] after [`BURN_IN_ROUNDS`]: what the
+/// window budget counts each allele pair's packed bits at.
+pub(super) const PHASED_PATHS: usize =
+    (PHASING_ROUNDS - BURN_IN_ROUNDS) * (1 + EXTRA_PATHS_PER_ROUND);
 
 // The default rounds' paths fit the link test's masks.
-const _: () = assert!((PHASING_ROUNDS - 1) * (1 + EXTRA_PATHS_PER_ROUND) <= MAX_PATHS);
+const _: () = assert!(BURN_IN_ROUNDS >= 1 && BURN_IN_ROUNDS < PHASING_ROUNDS);
+const _: () = assert!(PHASED_PATHS <= MAX_PATHS);
 
 impl Phasing {
     /// No phasing: one round, the pass as it was before phasing.
@@ -382,6 +386,7 @@ impl Phasing {
     pub fn none() -> Self {
         Self {
             rounds: 1,
+            burn_in: 0,
             window_key: 0,
             extra_paths: 0,
             path_agreement: PathAgreement::ALL,
@@ -389,11 +394,11 @@ impl Phasing {
         }
     }
 
-    /// The phased pass's [`PHASING_ROUNDS`], for the window whose draws `window_key` keys
-    /// ([`window_key`]).
+    /// The phased pass's [`PHASING_ROUNDS`], the first [`BURN_IN_ROUNDS`] not averaged, for the
+    /// window whose draws `window_key` keys ([`window_key`]).
     #[must_use]
     pub fn rounds_for(window_key: u64) -> Self {
-        Self::new(PHASING_ROUNDS, window_key)
+        Self::with_burn_in(PHASING_ROUNDS, BURN_IN_ROUNDS, window_key)
     }
 
     /// `rounds` rounds keyed by `window_key`, each averaged round drawing
@@ -406,14 +411,38 @@ impl Phasing {
     /// ([`MAX_PATHS`]: 8 rounds at most with 8 extra paths a round).
     #[must_use]
     pub fn new(rounds: usize, window_key: u64) -> Self {
+        Self::with_burn_in(rounds, 1, window_key)
+    }
+
+    /// `rounds` rounds keyed by `window_key`, the first `burn_in` of them not averaged: rounds
+    /// `burn_in + 1` to `rounds` give the written genotypes and the phase. One round is
+    /// [`Phasing::none`].
+    ///
+    /// # Panics
+    ///
+    /// If `rounds` is 0, `burn_in` leaves no round averaged, or the averaged rounds would draw
+    /// more paths than the link test holds ([`MAX_PATHS`]).
+    #[must_use]
+    pub fn with_burn_in(rounds: usize, burn_in: usize, window_key: u64) -> Self {
         assert!(rounds > 0, "a window is solved in at least one round");
-        let paths = (rounds - 1) * (1 + EXTRA_PATHS_PER_ROUND);
+        if rounds == 1 {
+            return Self {
+                window_key,
+                ..Self::none()
+            };
+        }
+        assert!(
+            (1..rounds).contains(&burn_in),
+            "{rounds} rounds with {burn_in} not averaged leave none to average"
+        );
+        let paths = (rounds - burn_in) * (1 + EXTRA_PATHS_PER_ROUND);
         assert!(
             paths <= MAX_PATHS,
-            "{rounds} rounds draw {paths} paths; the phase's link test holds {MAX_PATHS}"
+            "{rounds} rounds, {burn_in} not averaged, draw {paths} paths; the phase's link test holds {MAX_PATHS}"
         );
         Self {
             rounds,
+            burn_in,
             window_key,
             extra_paths: EXTRA_PATHS_PER_ROUND,
             path_agreement: PathAgreement::ALL,
@@ -442,7 +471,7 @@ impl Phasing {
 
     /// How many paths the window's averaged rounds draw: each round's own and its extra ones.
     fn paths(self) -> usize {
-        (self.rounds - 1) * (1 + self.extra_paths)
+        (self.rounds - self.burn_in) * (1 + self.extra_paths)
     }
 
     fn is_on(self) -> bool {
@@ -455,16 +484,16 @@ impl Phasing {
         self.is_on() && self.reads_in_draw && !fragments.is_empty()
     }
 
-    /// Whether `round`'s results enter the written mean: round 1 alone without phasing, rounds 2
-    /// on with it — round 1 is the pass without phasing.
+    /// Whether `round`'s results enter the written mean: round 1 alone without phasing, the rounds
+    /// after the burn-in with it — round 1 is the pass without phasing.
     fn averages(self, round: usize) -> bool {
-        !self.is_on() || round >= 2
+        !self.is_on() || round > self.burn_in
     }
 
     /// How many rounds the written mean is over.
     fn averaged_rounds(self) -> f64 {
         if self.is_on() {
-            (self.rounds - 1) as f64
+            (self.rounds - self.burn_in) as f64
         } else {
             1.0
         }
@@ -479,9 +508,21 @@ pub fn window_key(contig: u32, position: u64) -> u64 {
     (u64::from(contig) << 40) ^ position
 }
 
-/// **The rounds a phased window is solved in** (phasing spec §2.2: a starting value, measured on one
-/// cohort; 3 and 8 to be measured).
-pub const PHASING_ROUNDS: usize = 5;
+/// **The rounds a phased window is solved in** (phasing spec §2.2), the first [`BURN_IN_ROUNDS`] of
+/// them not averaged. Five rounds averaged from the second left the haplotypes the samples copy
+/// from still settling at 1× and 2×: on the 100-sample cohorts of
+/// `doc/devel/ng/research/neighbour_evidence/interaction/imputation_gap.md`, nine rounds averaged
+/// from the sixth cut the wrong SNP genotypes of an outbred cohort at 2× from 6,493 to 4,467 and of
+/// an F2 at 1× from 1,007 to 569 (32 templates both); inbred lines at 2× stayed at 226 to 228. Seven
+/// rounds averaged from the fourth gave 5,096 and 670; ten averaged from the sixth, 4,162 and 546
+/// for 45 paths rather than 36. The walks take nine rounds' time, not five.
+pub const PHASING_ROUNDS: usize = 9;
+
+/// **The first rounds of a phased window whose results are not averaged** (a burn-in): each round
+/// copies the haplotypes the round before drew, and the first draws, from the samples' `GP` alone,
+/// are poor templates at low depth. Four rounds are averaged, the same paths as before, so the
+/// phase's link test and its memory are unchanged.
+pub const BURN_IN_ROUNDS: usize = 5;
 
 /// **How many core records of each sample are hidden from the rounds in each window, at most**, for
 /// the fill check (phasing spec §4.1): a run of one window must be able to reach the check's 30
