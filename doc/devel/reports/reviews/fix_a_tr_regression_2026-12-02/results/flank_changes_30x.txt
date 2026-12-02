@@ -1,0 +1,15 @@
+7237 records
+16 ('flank change NOT in truth', 'left', 'next base becomes run base')
+52 ('flank change NOT in truth', 'left', 'other position or base')
+18 ('flank change NOT in truth', 'right', 'next base becomes run base')
+40 ('flank change NOT in truth', 'right', 'other position or base')
+58 ('flank change in truth', 'left', 'next base becomes run base')
+315 ('flank change in truth', 'left', 'other position or base')
+55 ('flank change in truth', 'right', 'next base becomes run base')
+372 ('flank change in truth', 'right', 'other position or base')
+
+real	3m11.737s
+user	2m4.337s
+sys	1m9.767s
+
+[exited with code 0]

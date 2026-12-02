@@ -1,0 +1,117 @@
+chr1	119200277	period2plus	C. most reads partial (stop inside the window)	missed an allele (het called hom)	9	0	29
+chr1	195815969	homopolymer	B. most complete reads carry unknown flank bases	no record	4	4	20
+chr1	200579615	period2plus	D. other	extra allele (hom called het)	31	0	23
+chr1	226169558	homopolymer	B. most complete reads carry unknown flank bases	extra allele (hom called het)	6	6	19
+chr1	245065073	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	10	9	24
+chr1	37751201	homopolymer	B. most complete reads carry unknown flank bases	missed an allele (het called hom)	9	7	16
+chr1	40011809	homopolymer	B. most complete reads carry unknown flank bases	no record	6	6	16
+chr1	40185826	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	4	4	21
+chr1	50836951	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	9	9	19
+chr1	53933135	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	16	13	26
+chr1	61466667	period2plus	C. most reads partial (stop inside the window)	missed an allele (het called hom)	4	0	41
+chr1	77711528	period2plus	D. other	extra allele (hom called het)	12	4	19
+chr10	28858406	homopolymer	B. most complete reads carry unknown flank bases	one allele wrong length	9	8	13
+chr10	29906077	homopolymer	B. most complete reads carry unknown flank bases	no record	16	16	15
+chr10	70408160	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	12	11	4
+chr10	76132966	homopolymer	B. most complete reads carry unknown flank bases	other	5	4	9
+chr11	10929623	homopolymer	B. most complete reads carry unknown flank bases	one allele wrong length	9	9	15
+chr11	125665869	homopolymer	B. most complete reads carry unknown flank bases	one allele wrong length	9	9	26
+chr11	2348427	period2plus	D. other	extra allele (hom called het)	24	1	21
+chr11	47950192	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	3	3	24
+chr11	80073291	homopolymer	B. most complete reads carry unknown flank bases	one allele wrong length	12	12	12
+chr12	3551790	period2plus	D. other	no record	20	0	7
+chr12	6321826	homopolymer	B. most complete reads carry unknown flank bases	missed an allele (het called hom)	8	8	15
+chr12	67518586	homopolymer	B. most complete reads carry unknown flank bases	missed an allele (het called hom)	11	10	23
+chr12	70407460	homopolymer	B. most complete reads carry unknown flank bases	one allele wrong length	6	6	9
+chr12	95615562	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	11	11	13
+chr13	24812684	homopolymer	C. most reads partial (stop inside the window)	missed an allele (het called hom)	5	1	13
+chr13	57043260	period2plus	C. most reads partial (stop inside the window)	extra allele (hom called het)	8	0	23
+chr13	73001582	homopolymer	B. most complete reads carry unknown flank bases	missed an allele (het called hom)	1	1	17
+chr14	102483394	period2plus	D. other	other	25	3	10
+chr14	102483433	period2plus	D. other	other	19	2	28
+chr14	25866564	period2plus	D. other	extra allele (hom called het)	5	0	7
+chr14	31831468	period2plus	D. other	extra allele (hom called het)	20	0	23
+chr14	37181064	period2plus	C. most reads partial (stop inside the window)	missed an allele (het called hom)	9	0	41
+chr14	67134953	homopolymer	B. most complete reads carry unknown flank bases	one allele wrong length	13	13	22
+chr14	67825078	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	13	12	20
+chr14	92537841	homopolymer	D. other	extra allele (hom called het)	24	4	11
+chr15	35045521	homopolymer	B. most complete reads carry unknown flank bases	extra allele (hom called het)	10	10	21
+chr15	78434763	homopolymer	B. most complete reads carry unknown flank bases	no record	20	14	13
+chr16	50258595	homopolymer	A. truth cut at the region edge (fix A's call matches the uncut truth?)	one allele wrong length	19	7	19
+chr16	53020823	period2plus	C. most reads partial (stop inside the window)	missed an allele (het called hom)	8	0	29
+chr17	31448392	homopolymer	A. truth cut at the region edge (fix A's call matches the uncut truth?)	flank or in-run substitution	12	12	13
+chr17	46836095	period2plus	B. most complete reads carry unknown flank bases	one allele wrong length	7	7	21
+chr17	50287550	homopolymer	A. truth cut at the region edge (fix A's call matches the uncut truth?)	flank or in-run substitution	19	18	20
+chr17	65105266	homopolymer	A. truth cut at the region edge (fix A's call matches the uncut truth?)	flank or in-run substitution	17	1	13
+chr17	81649754	homopolymer	B. most complete reads carry unknown flank bases	missed an allele (het called hom)	11	11	24
+chr17	9573080	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	16	12	2
+chr18	2507491	homopolymer	A. truth cut at the region edge (fix A's call matches the uncut truth?)	other	20	15	13
+chr18	57735967	homopolymer	D. other	flank or in-run substitution	14	8	8
+chr18	79395680	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	6	5	4
+chr18	7972513	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	30	21	12
+chr19	13745727	period2plus	D. other	one allele wrong length	18	6	16
+chr19	24260833	homopolymer	B. most complete reads carry unknown flank bases	one allele wrong length	11	10	26
+chr19	46292100	period2plus	C. most reads partial (stop inside the window)	missed an allele (het called hom)	16	4	35
+chr2	105457324	period2plus	D. other	missed an allele (het called hom)	10	3	14
+chr2	112632755	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	17	16	12
+chr2	144019435	period2plus	B. most complete reads carry unknown flank bases	no record	3	2	21
+chr2	152480633	homopolymer	B. most complete reads carry unknown flank bases	one allele wrong length	10	10	20
+chr2	163567881	period2plus	C. most reads partial (stop inside the window)	no record	0	0	20
+chr2	168855605	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	22	22	11
+chr2	170964892	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	8	8	16
+chr2	182246405	homopolymer	B. most complete reads carry unknown flank bases	other	13	11	14
+chr2	205123656	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	17	16	11
+chr2	43062502	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	7	7	18
+chr2	61596384	homopolymer	A. truth cut at the region edge (fix A's call matches the uncut truth?)	one allele wrong length	22	12	15
+chr20	33517452	homopolymer	B. most complete reads carry unknown flank bases	extra allele (hom called het)	25	17	14
+chr20	49960511	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	10	10	20
+chr20	7342683	homopolymer	B. most complete reads carry unknown flank bases	extra allele (hom called het)	16	16	21
+chr20	8546313	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	7	5	9
+chr21	16357493	period2plus	D. other	other	12	4	17
+chr22	21910991	homopolymer	D. other	one allele wrong length	24	3	9
+chr3	109167705	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	8	8	8
+chr3	14888168	homopolymer	A. truth cut at the region edge (fix A's call matches the uncut truth?)	flank or in-run substitution	15	4	17
+chr3	189467252	period2plus	A. truth cut at the region edge (fix A's call matches the uncut truth?)	extra allele (hom called het)	19	7	11
+chr3	3112019	homopolymer	B. most complete reads carry unknown flank bases	extra allele (hom called het)	8	6	6
+chr3	61908121	homopolymer	B. most complete reads carry unknown flank bases	no record	11	11	12
+chr3	7474440	homopolymer	A. truth cut at the region edge (fix A's call matches the uncut truth?)	one allele wrong length	16	9	6
+chr4	164910536	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	5	5	25
+chr4	165012308	homopolymer	A. truth cut at the region edge (fix A's call matches the uncut truth?)	one allele wrong length	17	8	16
+chr4	81772892	period2plus	D. other	extra allele (hom called het)	26	4	10
+chr4	82599755	homopolymer	A. truth cut at the region edge (fix A's call matches the uncut truth?)	one allele wrong length	12	11	16
+chr5	121280381	homopolymer	B. most complete reads carry unknown flank bases	one allele wrong length	15	13	15
+chr5	122959286	homopolymer	A. truth cut at the region edge (fix A's call matches the uncut truth?)	flank or in-run substitution	26	7	13
+chr5	133349295	period2plus	D. other	flank or in-run substitution	11	3	16
+chr5	165555741	period2plus	D. other	one allele wrong length	16	2	15
+chr5	168195551	period2plus	B. most complete reads carry unknown flank bases	flank or in-run substitution	10	8	15
+chr5	168281637	homopolymer	A. truth cut at the region edge (fix A's call matches the uncut truth?)	one allele wrong length	13	13	19
+chr5	174982821	period2plus	D. other	one allele wrong length	17	2	6
+chr5	22342504	period2plus	C. most reads partial (stop inside the window)	no record	3	0	20
+chr6	132802296	homopolymer	B. most complete reads carry unknown flank bases	extra allele (hom called het)	14	14	14
+chr6	158185147	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	23	15	18
+chr6	34820814	homopolymer	A. truth cut at the region edge (fix A's call matches the uncut truth?)	flank or in-run substitution	12	8	20
+chr6	62520878	homopolymer	B. most complete reads carry unknown flank bases	one allele wrong length	12	8	16
+chr6	71628701	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	6	6	6
+chr6	79107611	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	13	11	19
+chr6	80370795	period2plus	D. other	extra allele (hom called het)	13	3	24
+chr6	91562892	homopolymer	D. other	flank or in-run substitution	18	6	7
+chr7	107492168	period2plus	B. most complete reads carry unknown flank bases	no record	5	3	23
+chr7	122195008	period2plus	D. other	no record	16	2	22
+chr7	15255534	homopolymer	B. most complete reads carry unknown flank bases	flank or in-run substitution	15	13	10
+chr7	31571023	homopolymer	D. other	no record	12	0	11
+chr7	47864576	period2plus	C. most reads partial (stop inside the window)	missed an allele (het called hom)	9	1	24
+chr7	76388086	homopolymer	D. other	no record	11	4	19
+chr7	78876321	homopolymer	A. truth cut at the region edge (fix A's call matches the uncut truth?)	extra allele (hom called het)	3	3	14
+chr8	124810386	period2plus	D. other	extra allele (hom called het)	24	1	17
+chr8	14240327	homopolymer	A. truth cut at the region edge (fix A's call matches the uncut truth?)	other	20	19	15
+chr8	26435698	homopolymer	B. most complete reads carry unknown flank bases	extra allele (hom called het)	2	2	20
+chr8	28205001	homopolymer	A. truth cut at the region edge (fix A's call matches the uncut truth?)	flank or in-run substitution	6	5	8
+chr8	28570624	homopolymer	B. most complete reads carry unknown flank bases	no record	9	7	27
+chr8	34455444	period2plus	C. most reads partial (stop inside the window)	flank or in-run substitution	16	8	45
+chr8	8580089	homopolymer	A. truth cut at the region edge (fix A's call matches the uncut truth?)	flank or in-run substitution	12	10	19
+chr9	117645408	period2plus	D. other	extra allele (hom called het)	17	10	14
+chr9	132561604	period2plus	B. most complete reads carry unknown flank bases	one allele wrong length	5	4	16
+chr9	19170200	homopolymer	B. most complete reads carry unknown flank bases	missed an allele (het called hom)	9	9	18
+chr9	20721981	period2plus	Z. no STR locus built	no record	0	0	0
+chr9	96808335	homopolymer	B. most complete reads carry unknown flank bases	no record	10	10	8
+chr9	99367961	period2plus	B. most complete reads carry unknown flank bases	flank or in-run substitution	10	8	14
