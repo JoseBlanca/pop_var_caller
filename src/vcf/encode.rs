@@ -318,9 +318,55 @@ pub fn info_column(record: &VcfRecord) -> String {
         fields.push("STR".to_string());
         fields.push(format!("RU={units}"));
         fields.push(format!("PERIOD={periods}"));
+        fields.extend(repeat_proper(record));
     }
 
     fields.join(";")
+}
+
+/// **Where the repeat lies inside an STR record read through a flank window** (`REPSTART`,
+/// `REPEND`: its first and last reference base), and, under the internal key
+/// [`UNCLEAN_ALLELES_KEY`](super::str_split::UNCLEAN_ALLELES_KEY), the alternatives the run parse
+/// could not cut at the window's flanks (an indel in a flank). The writer's last step
+/// ([`super::str_split`]) cuts the record there and removes the internal key. Empty at a record
+/// with no window flanks, or widened over them.
+fn repeat_proper(record: &VcfRecord) -> Vec<String> {
+    let Some(tract) = record.repeat_tract() else {
+        return Vec::new();
+    };
+    let Some(flanks) = tract.window_flanks() else {
+        return Vec::new();
+    };
+    if tract.widening().is_some() || (flanks.left == 0 && flanks.right == 0) {
+        return Vec::new();
+    }
+    let region = record.region();
+    let Some(end) = region.end.get().checked_sub(u64::from(flanks.right)) else {
+        return Vec::new();
+    };
+    let start = region.start.get() + u64::from(flanks.left);
+    if start > end {
+        return Vec::new();
+    }
+    let mut fields = vec![format!("REPSTART={start}"), format!("REPEND={end}")];
+    let padding = record.padding_base();
+    let lengths_agree = flanks.cuts_cleanly.len() == record.alleles().len();
+    let unclean: Vec<String> = record
+        .alleles()
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|&(index, _)| !lengths_agree || !flanks.cuts_cleanly[index])
+        .map(|(_, allele)| padded(allele, padding))
+        .collect();
+    if !unclean.is_empty() {
+        fields.push(format!(
+            "{}={}",
+            super::str_split::UNCLEAN_ALLELES_KEY,
+            unclean.join(",")
+        ));
+    }
+    fields
 }
 
 /// The `AF` values: each alternative's share of the cohort's expected allele copies.

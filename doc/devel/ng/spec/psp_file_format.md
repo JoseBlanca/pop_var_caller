@@ -552,7 +552,11 @@ though its STR records covered ground they do not, so **the version rises to 1.2
 refused**, as `WrittenByAnotherPvc`, under the 2026-11-03 rule.
 
 **A flank-window base read below Phred 20 is written as `N`** in an STR observation's bases
-(`SsrLocus::mask_window_flanks`; `locus_generation::UNKNOWN_BASE`). `observation-bases` holds raw
+(`SsrLocus::mask_window_flanks`; `locus_generation::UNKNOWN_BASE`) **where it differs from the
+reference's base at the same place in the window**, counted from the window's outer edge; one that
+agrees keeps its letter (since 2026-12-02, under the same version: the bytes of such a base were
+already a valid letter, and no file of the earlier rule was released;
+`doc/devel/reports/reviews/fix_a_flank_handling_2026-12-02.md`). `observation-bases` holds raw
 bytes, so no field changes. An `N` stands for a base the read could not read, and every consumer
 treats it as agreeing with any letter: it scores nothing for or against any candidate, it does not
 make a read non-reference in the record head's counts, and a spelling that differs from a sequence

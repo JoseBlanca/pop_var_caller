@@ -463,6 +463,8 @@ const INFO_DECLARATIONS: &[&str] = &[
     r#"##INFO=<ID=STR,Number=0,Type=Flag,Description="This record is a repeat-tract locus: an STR segment, or an STR bundle with at least one run">"#,
     r#"##INFO=<ID=RU,Number=.,Type=String,Description="Repeat unit of the tract, reference strand; at an STR bundle, one per run in order">"#,
     r#"##INFO=<ID=PERIOD,Number=.,Type=Integer,Description="Repeat unit length in bases; at an STR bundle, one per run in order">"#,
+    r#"##INFO=<ID=REPSTART,Number=1,Type=Integer,Description="STR record whose call reads the bases beside the repeat: first reference base of the repeat">"#,
+    r#"##INFO=<ID=REPEND,Number=1,Type=Integer,Description="STR record whose call reads the bases beside the repeat: last reference base of the repeat">"#,
 ];
 
 /// **What the low-base-quality test adds to the header, and only when it ran** — for the reason

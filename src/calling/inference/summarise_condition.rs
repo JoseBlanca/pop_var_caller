@@ -214,6 +214,7 @@ pub(crate) fn score_one_sample(
     let SampleScoringBuffers {
         sample,
         seed_concentration,
+        flank_change_prior,
         cohort_expected_copies,
         genotype_likelihoods,
         sample_concentration,
@@ -329,6 +330,14 @@ pub(crate) fn score_one_sample(
                 prior_row,
             );
             model.fill_genotype_log_priors(&mut row, inbreeding);
+            // At an STR bundle, what its candidates' changes to the bases beside the repeat cost
+            // (`FlankChangePrior`); nothing anywhere else.
+            flank_change_prior.add_to_prior_row(
+                prior_row,
+                genotypes.genotype_allele_counts(),
+                cohort_expected_copies,
+                sample_expected_copies,
+            );
         }
     }
 
@@ -2373,6 +2382,16 @@ where
                     .flat_map(|parse| parse.copies())
                     .collect();
                 let _ = fill_ssr_bundle_seed(&run_counts, prior, scratch.seed_concentration_mut());
+                // **A change to the bases beside the repeat is priced as the SNP/indel path prices
+                // a SNP**, at the square root of that path's alternative-to-reference ratio and
+                // relaxed by the other samples' copies (`FlankChangePrior`; `str_bundle_loci.md`
+                // §7.4.1). The length-keyed seed above gives such an allele its length's full weight.
+                let seed = parameters.prior_seed();
+                scratch.flank_change_prior_mut().fill(
+                    candidates.iter(),
+                    candidate_parses,
+                    seed.alpha_alt_total() / seed.alpha_ref(),
+                );
                 Some(prior.rung())
             }
             (

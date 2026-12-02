@@ -1,0 +1,3 @@
+a_only	1360	(280 loci)
+main_only	3862	(774 loci)
+       2895980114133  instructions retired

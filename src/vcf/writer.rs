@@ -34,6 +34,7 @@ use super::VcfRecord;
 use super::encode::record_line;
 use super::header::{VcfHeaderMetadata, header_text, writes_phase_from_reads_alone};
 use super::read_phase_stage::{ReadPhaseStage, ReadPhaseTally};
+use super::str_split::{StrSplit, StrSplitTally};
 use crate::neighbour_evidence::line::RewriteTally;
 use crate::neighbour_evidence::phase::PassReadCounts;
 use crate::neighbour_evidence::refine::FillCheck;
@@ -85,6 +86,9 @@ pub struct RecordPlace {
 /// position, and exactly one shape of tie is legal — see [`Self::write_record`].
 pub struct VcfWriter {
     sink: Sink,
+    /// **The last step every line goes through**: an STR window record split into a repeat
+    /// record and its flank changes ([`super::str_split`]).
+    split: StrSplit,
     final_path: PathBuf,
     ploidy: Ploidy,
     metadata: VcfHeaderMetadata,
@@ -144,6 +148,8 @@ pub fn writer_reads_fragments(metadata: &VcfHeaderMetadata, ploidy: Ploidy) -> b
 pub struct FinishedVcf {
     /// Record lines in the file.
     pub records_written: u64,
+    /// What the last step did to STR records ([`super::str_split`]).
+    pub str_split_tally: StrSplitTally,
     /// The pass's counts, when it ran.
     pub neighbour_evidence: Option<RewriteTally>,
     /// What phase from reads alone did, when it ran.
@@ -196,8 +202,11 @@ impl VcfWriter {
             }
             None => LineStage::None,
         };
+        // The split's records are phased where the header declares `PS`.
+        let may_phase = !matches!(stage, LineStage::None);
         Ok(Self {
             sink,
+            split: StrSplit::new(may_phase),
             final_path: final_path.to_path_buf(),
             ploidy,
             metadata,
@@ -282,11 +291,15 @@ impl VcfWriter {
             LineStage::Refinement(stage) => {
                 // Each line the stage completes goes straight to the file, a chunk of a core at a
                 // time, rather than the whole core held until the stage returns.
-                let (sink, final_path, written) =
-                    (&mut self.sink, &self.final_path, &mut self.records_written);
+                let (sink, split, final_path, written) = (
+                    &mut self.sink,
+                    &mut self.split,
+                    &self.final_path,
+                    &mut self.records_written,
+                );
                 stage
                     .push_writing(place, line, fragments, &mut |_, line| {
-                        write_one_line(sink, final_path, written, &line)
+                        write_one_line(sink, split, final_path, written, &line)
                     })
                     .map_err(VcfWriteError::from)
             }
@@ -313,6 +326,7 @@ impl VcfWriter {
     fn write_checked_line(&mut self, line: &[u8]) -> Result<(), VcfWriteError> {
         write_one_line(
             &mut self.sink,
+            &mut self.split,
             &self.final_path,
             &mut self.records_written,
             line,
@@ -407,10 +421,16 @@ impl VcfWriter {
         let mut read_phase_tally = None;
         let mut stage = std::mem::replace(&mut self.stage, LineStage::None);
         if let LineStage::Refinement(stage) = &mut stage {
-            let (sink, final_path, written) =
-                (&mut self.sink, &self.final_path, &mut self.records_written);
+            let (sink, split, final_path, written) = (
+                &mut self.sink,
+                &mut self.split,
+                &self.final_path,
+                &mut self.records_written,
+            );
             stage
-                .finish_writing(&mut |_, line| write_one_line(sink, final_path, written, &line))
+                .finish_writing(&mut |_, line| {
+                    write_one_line(sink, split, final_path, written, &line)
+                })
                 .map_err(VcfWriteError::from)?;
             neighbour_evidence = Some(stage.tally());
             fill_checks = self
@@ -434,10 +454,18 @@ impl VcfWriter {
             read_phase_tally = Some(stage.tally());
             self.write_released()?;
         }
+        {
+            let (sink, final_path, written) =
+                (&mut self.sink, &self.final_path, &mut self.records_written);
+            self.split
+                .finish(&mut |line| write_raw_line(sink, final_path, written, line))?;
+        }
+        let str_split_tally = self.split.tally();
         let records_written = self.records_written;
         self.sink.finish(&self.final_path)?;
         Ok(FinishedVcf {
             records_written,
+            str_split_tally,
             neighbour_evidence,
             read_phase_tally,
             fill_checks,
@@ -449,6 +477,19 @@ impl VcfWriter {
 /// **Writes one line and its newline to the file**, counting it — what every line the writer
 /// writes goes through, its order already checked.
 fn write_one_line(
+    sink: &mut Sink,
+    split: &mut StrSplit,
+    final_path: &Path,
+    written: &mut u64,
+    line: &[u8],
+) -> Result<(), VcfWriteError> {
+    split.push(line, &mut |out| {
+        write_raw_line(sink, final_path, written, out)
+    })
+}
+
+/// Writes one line and its newline to the file, counting it: the split's output.
+fn write_raw_line(
     sink: &mut Sink,
     final_path: &Path,
     written: &mut u64,

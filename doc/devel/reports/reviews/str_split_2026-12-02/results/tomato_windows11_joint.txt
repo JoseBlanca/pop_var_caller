@@ -1,0 +1,13 @@
+window	main's changed bases	joint	joint_tag	joint_refined
+SL4.0ch01:15059553-15059572	1	yes	yes	yes
+SL4.0ch01:15078653-15078673	1	yes	yes	yes
+SL4.0ch01:33011782-33011803	1	no	no	no
+SL4.0ch04:47168478-47168497	5	yes	yes	yes
+SL4.0ch04:47169660-47169679	2	yes	yes	yes
+SL4.0ch05:10783428-10783447	1	yes	yes	yes
+SL4.0ch06:22935213-22935232	1	yes	yes	yes
+SL4.0ch06:28470539-28470564	1	no	no	no
+SL4.0ch06:28495568-28495588	0	no	no	no
+SL4.0ch08:30958970-30958989	1	yes	yes	yes
+SL4.0ch12:18035334-18035353	1	no	no	no
+written		7	7	7

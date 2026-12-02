@@ -471,7 +471,8 @@ pub fn is_low_base_quality(base_quality: u8) -> bool {
 }
 
 /// **The letter an observation holds where its read's base is unknown.** The STR generator writes
-/// it over a flank-window base read below Phred 20 (`SsrLocus::mask_window_flanks`), and a
+/// it over a flank-window base read below Phred 20 that differs from the reference's base there
+/// (`SsrLocus::mask_window_flanks`), and a
 /// sequencer writes it where it could not call a base. Such a base says nothing about which
 /// sequence the read carries, so every comparison of an observation with a sequence treats it as
 /// agreeing ([`agrees_where_known`]).

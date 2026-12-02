@@ -291,6 +291,7 @@ fn a_short_likelihood_row_is_refused() {
         SampleScoringBuffers {
             sample: 0,
             seed_concentration: &[1.0, 0.5],
+            flank_change_prior: &crate::calling::genotype_prior::FlankChangePrior::default(),
             // Consistent with the sample's own `[1.0, 1.0]` below: a cohort total under
             // this sample's own contribution trips a **debug-only** check inside
             // `fill_sample_concentration`, so a fixture with one would keep passing in
@@ -383,6 +384,7 @@ fn a_short_posterior_row_is_refused() {
         SampleScoringBuffers {
             sample: 0,
             seed_concentration: &[1.0, 0.5],
+            flank_change_prior: &crate::calling::genotype_prior::FlankChangePrior::default(),
             cohort_expected_copies: &[3.0, 1.0],
             genotype_likelihoods: &likelihoods,
             sample_concentration: &mut sample_concentration,
@@ -422,6 +424,7 @@ fn a_seed_of_the_wrong_width_is_refused() {
         SampleScoringBuffers {
             sample: 0,
             seed_concentration: &[1.0, 0.5, 0.5],
+            flank_change_prior: &crate::calling::genotype_prior::FlankChangePrior::default(),
             cohort_expected_copies: &[2.0, 1.0],
             genotype_likelihoods: &likelihoods,
             sample_concentration: &mut sample_concentration,
@@ -1427,6 +1430,7 @@ fn a_prior_row_of_the_wrong_width_is_refused_on_a_flat_pass() {
         SampleScoringBuffers {
             sample: 0,
             seed_concentration: &[1.0, 0.5],
+            flank_change_prior: &crate::calling::genotype_prior::FlankChangePrior::default(),
             cohort_expected_copies: &[2.0, 1.0],
             genotype_likelihoods: &likelihoods,
             sample_concentration: &mut sample_concentration,
@@ -1462,6 +1466,7 @@ fn an_expected_copies_row_of_the_wrong_width_is_refused_on_a_flat_pass() {
         SampleScoringBuffers {
             sample: 0,
             seed_concentration: &[1.0, 0.5, 0.5],
+            flank_change_prior: &crate::calling::genotype_prior::FlankChangePrior::default(),
             cohort_expected_copies: &[2.0, 1.0, 1.0],
             genotype_likelihoods: &likelihoods,
             sample_concentration: &mut sample_concentration,

@@ -1,0 +1,175 @@
+=== making tomato3x's BAM copy of SRR7279529.p1.bench.cram ===
+=== making tomato315's 315 files ===
+binary: /Users/jose/devel/pop_var_caller-cq-str-split/tmp/srf/runs/pvc_joint
+inputs: /Users/jose/devel/pop_var_caller/benchmarks, /Users/jose/genomes
+=== pass 1 of 3 (1-minute load 2.47) ===
+  catalog-tomato                        3.63 s   1290.2 MB
+  catalog-grch38                       13.86 s   3571.4 MB
+  tomato16-generate-psps                3.24 s    264.8 MB
+  tomato16-estimate-parameters         39.57 s     31.5 MB
+  tomato16-call-from-psps               1.27 s     88.2 MB
+  tomato16-call-from-alignments         1.67 s    857.3 MB
+  tomato16-call-refined                 1.37 s    102.7 MB
+  tomato63-call-from-alignments         4.89 s   4024.2 MB
+  tomato1-call-from-alignments          4.81 s    357.0 MB
+  hg002-generate-psps                  11.53 s    255.4 MB
+  hg002-estimate-parameters            11.39 s     66.7 MB
+  hg002-call-from-psps                  4.33 s    100.8 MB
+  hg002-call-from-alignments           10.00 s    264.1 MB
+  tomato3x-generate-psps                1.75 s    240.0 MB
+  tomato3x-generate-psps-bam            1.67 s     72.6 MB
+  tomato3x-estimate-parameters          8.43 s     36.3 MB
+  tomato3x-call-from-psps               1.16 s     51.8 MB
+  tomato3x-call-from-alignments         1.31 s    220.0 MB
+  tomato3x-call-from-bam                1.20 s     51.1 MB
+  tomato315-generate-psps               7.60 s     49.4 MB
+  tomato315-call-from-psps              1.98 s    365.0 MB
+  tomato315-call-from-alignments        3.11 s    472.4 MB
+  tomato315-call-refined                7.65 s    347.2 MB
+DIFFERS: tomato16/psps/SRS3394594.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394606.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394638.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394674.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394687.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394705.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394706.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394707.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394708.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394709.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394710.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394711.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394712.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394712_SRR7279484.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394713.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394714.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/parameters.toml
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/from_psps.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/from_alignments.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato63/from_alignments.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: hg002/from_psps.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: hg002/from_alignments.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato16/refined.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato1/from_alignments.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: hg002/psps/HG002.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: hg002/parameters.toml
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato3x/psps_b/SRS3394641_SRR7279529.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato3x/psps_c/SRS3394641_SRR7279529.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato3x/from_psps.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato3x/from_alignments.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato3x/from_bam.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato315/from_psps.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato315/from_alignments.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato315/psps
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+DIFFERS: tomato315/refined.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-str-split/tmp/cq_joint/outputs/baseline to diff against)
+=== pass 2 of 3 (1-minute load 5.70) ===
+  catalog-tomato                        3.77 s   1434.3 MB
+  catalog-grch38                       14.72 s   3377.3 MB
+  tomato16-generate-psps                3.26 s    265.5 MB
+  tomato16-estimate-parameters         32.68 s     31.5 MB
+  tomato16-call-from-psps               1.21 s     94.4 MB
+  tomato16-call-from-alignments         1.63 s    870.2 MB
+  tomato16-call-refined                 1.36 s     92.3 MB
+  tomato63-call-from-alignments         4.80 s   3954.0 MB
+  tomato1-call-from-alignments          4.78 s    359.8 MB
+  hg002-generate-psps                  12.79 s    248.0 MB
+  hg002-estimate-parameters            13.43 s     69.6 MB
+  hg002-call-from-psps                  4.67 s     97.2 MB
+  hg002-call-from-alignments           10.75 s    249.1 MB
+  tomato3x-generate-psps                1.74 s    238.6 MB
+  tomato3x-generate-psps-bam            1.67 s     72.6 MB
+  tomato3x-estimate-parameters          8.65 s     36.3 MB
+  tomato3x-call-from-psps               1.16 s     52.0 MB
+  tomato3x-call-from-alignments         1.31 s    227.0 MB
+  tomato3x-call-from-bam                1.20 s     51.1 MB
+  tomato315-generate-psps               7.72 s     49.6 MB
+  tomato315-call-from-psps              2.27 s    357.6 MB
+  tomato315-call-from-alignments        3.70 s    472.2 MB
+  tomato315-call-refined                8.86 s    320.6 MB
+=== pass 3 of 3 (1-minute load 8.14) ===
+  catalog-tomato                        4.36 s   1270.9 MB
+  catalog-grch38                       16.18 s   3266.7 MB
+  tomato16-generate-psps                3.36 s    271.6 MB
+  tomato16-estimate-parameters         30.97 s     31.4 MB
+  tomato16-call-from-psps               1.22 s     91.4 MB
+  tomato16-call-from-alignments         1.65 s    857.5 MB
+  tomato16-call-refined                 1.38 s     94.2 MB
+  tomato63-call-from-alignments         5.60 s   3993.2 MB
+  tomato1-call-from-alignments          4.81 s    357.4 MB
+  hg002-generate-psps                  11.79 s    271.6 MB
+  hg002-estimate-parameters            11.06 s     66.3 MB
+  hg002-call-from-psps                  4.30 s     99.5 MB
+  hg002-call-from-alignments           10.10 s    249.9 MB
+  tomato3x-generate-psps                1.82 s    237.6 MB
+  tomato3x-generate-psps-bam            1.67 s     72.6 MB
+  tomato3x-estimate-parameters          8.13 s     36.2 MB
+  tomato3x-call-from-psps               1.21 s     51.9 MB
+  tomato3x-call-from-alignments         1.36 s    220.0 MB
+  tomato3x-call-from-bam                1.24 s     51.0 MB
+  tomato315-generate-psps               7.51 s     50.0 MB
+  tomato315-call-from-psps              1.90 s    360.8 MB
+  tomato315-call-from-alignments        3.07 s    478.8 MB
+  tomato315-call-refined                7.03 s    336.3 MB
+
+timing and memory, fastest of 3 passes against the baseline's fastest (tolerance: 2% or the baseline's own spread, whichever is larger):
+  step                                   wall s (tol)        memory MB (tol)       instructions G (tol)
+  catalog-tomato                     3.63   -0.3% ( 9.1%)  1270.90   -3.5% ( 5.6%)   154.69   +0.0% ( 2.0%)
+  catalog-grch38                    13.86   +0.7% ( 2.0%)  3266.70   -3.4% ( 8.2%)   588.86   -0.0% ( 2.0%)
+  tomato16-generate-psps             3.24   -0.9% ( 2.0%)   264.80   +6.7% (21.4%)    69.37   -0.0% ( 2.0%)
+  tomato16-estimate-parameters      30.97   +8.2% ( 9.1%)    31.40   +7.9% ( 3.4%)  LARGER  3337.32   -0.0% ( 2.0%)
+  tomato16-call-from-psps            1.21   -2.4% ( 3.2%)    88.20   -6.9% ( 7.9%)    20.64   -3.0% ( 2.0%)  better
+  tomato16-call-from-alignments      1.63   -1.2% ( 3.0%)   857.30   +2.1% ( 4.4%)    44.94   -1.3% ( 2.0%)
+  tomato16-call-refined              1.36   +0.0% ( 2.9%)    92.30   -6.1% (10.2%)    34.82   -1.8% ( 2.0%)
+  tomato63-call-from-alignments      4.80   -0.6% ( 9.7%)  3954.00   +1.1% ( 2.2%)   226.78   -1.2% ( 2.0%)
+  tomato1-call-from-alignments       4.78   +0.6% ( 2.0%)   357.00   +0.5% ( 2.0%)   116.04   -0.2% ( 2.0%)
+  hg002-generate-psps               11.53   +1.4% ( 2.0%)   248.00   +0.3% ( 7.6%)   282.14   -0.0% ( 2.0%)
+  hg002-estimate-parameters         11.06   +3.0% ( 4.1%)    66.30   +0.2% ( 4.2%)   733.22   -0.0% ( 2.0%)
+  hg002-call-from-psps               4.30   +3.4% ( 3.6%)    97.20   -3.6% ( 3.2%)  better    54.85   -1.2% ( 2.0%)
+  hg002-call-from-alignments        10.00   +2.9% ( 2.2%)  SLOWER   249.10   -0.4% ( 2.5%)   202.50   -0.3% ( 2.0%)
+  tomato3x-generate-psps             1.74   +2.4% ( 2.9%)   237.60   +0.6% ( 2.3%)    37.83   +0.0% ( 2.0%)
+  tomato3x-generate-psps-bam         1.67   +1.8% ( 2.4%)    72.60   +0.3% ( 2.0%)    34.67   -0.0% ( 2.0%)
+  tomato3x-estimate-parameters       8.13   +6.7% ( 4.6%)  SLOWER    36.20   -0.5% ( 2.0%)   792.77   -0.0% ( 2.0%)
+  tomato3x-call-from-psps            1.16   +1.8% ( 2.6%)    51.80   -0.4% ( 2.0%)    15.06   -0.0% ( 2.0%)
+  tomato3x-call-from-alignments      1.31   +2.3% ( 4.7%)   220.00   +0.0% ( 2.0%)    19.05   -0.0% ( 2.0%)
+  tomato3x-call-from-bam             1.20   +3.4% ( 5.2%)    51.00   -0.2% ( 2.0%)    15.88   -0.0% ( 2.0%)
+  tomato315-generate-psps            7.51   +0.4% ( 2.9%)    49.40   -0.8% ( 9.8%)   117.42   -0.0% ( 2.0%)
+  tomato315-call-from-psps           1.90   +0.0% ( 6.3%)   357.60   +3.4% ( 3.2%)  LARGER    60.66   -2.1% ( 2.0%)  better
+  tomato315-call-from-alignments     3.07   +2.3% (29.7%)   472.20   +1.9% ( 2.3%)    84.03   -1.3% ( 2.0%)
+  tomato315-call-refined             7.03   +4.0% (13.8%)   320.60   +0.5% ( 6.1%)   541.21   -0.1% ( 2.0%)
+  TOTAL                            141.72   +6.4% ( 4.2%)  SLOWER                          -                          -
+
+VERDICT: OUTPUT DIFFERS (exit 1) — 472s

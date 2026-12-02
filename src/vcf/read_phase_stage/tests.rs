@@ -419,3 +419,17 @@ fn a_line_the_stage_cannot_read_is_written_as_it_came_and_counted() {
     let sites_only: &[u8] = b"chr1\t5\t.\tA\tG\t50\tPASS\t.\tGT";
     assert_eq!(with_phase(sites_only, &[]).as_deref(), Some(sites_only));
 }
+
+/// **A column whose line already carries a phase set keeps it** where the stage phases nothing
+/// there, so a phase written before the stage is not erased.
+#[test]
+fn a_phase_set_already_on_the_line_is_kept_where_the_stage_phases_nothing() {
+    let written = with_phase(
+        b"chr1\t5\t.\tA\tG\t50\tPASS\t.\tGT:GQ:PS\t0|1:40:3\t0/1:40:.",
+        &[None, None],
+    );
+    assert_eq!(
+        String::from_utf8(written.expect("a line")).expect("text"),
+        "chr1\t5\t.\tA\tG\t50\tPASS\t.\tGT:GQ:PS\t0|1:40:3\t0/1:40:."
+    );
+}

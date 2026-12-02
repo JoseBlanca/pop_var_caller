@@ -973,11 +973,12 @@ mod tests {
             })
             .collect();
         at.sort_unstable();
-        // The tract's record covers the tract and its flank window
-        // (`region_typing::widen_str_ground`), so it starts that many bases before the tract.
+        // The tract is called over its flank window (`region_typing::widen_str_ground`), and the
+        // writer's last step trims its record to the bases that change (`vcf::str_split`): the
+        // fixture's repeat-length change is written at the tract's first base.
         let varies_at = [
             FIRST_SAMPLES_SUBSTITUTION as u64 + 1,
-            TRACT.0 as u64 - crate::region_typing::STR_WINDOW_FLANK_BP,
+            TRACT.0 as u64 + 1,
             SECOND_SAMPLES_SUBSTITUTION as u64 + 1,
         ];
         assert_eq!(

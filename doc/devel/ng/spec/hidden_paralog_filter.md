@@ -605,13 +605,21 @@ flank record; a window record widened over generic records (`str_edge_deletion_a
 a right-flank change on the window's last base, whose record would share a position with a deletion
 starting just past the window, which the writer refuses.
 
+**Written one record per base, and in place of the window's own flank bases** (2026-12-02). The
+writer's last step splits every window record into a repeat record and one record per changed
+flank base (`vcf_output.md` §3.4). A flank record written here is marked for that step (an internal
+`INFO` flag it removes): it is written one record per base, and the window's own records at the
+bases it covers are not, so no base is written twice. In tag mode the window's repeat record is
+written tagged beside it; in drop mode only it remains.
+
 **Placement.** A flank record at the window record's own position is parked before it, since the
 writer lets a SNP/indel record and a repeat tract share a position only in that order; every other
 one after it. Both are pure functions of the record, so the spill and the file do not depend on the
 thread count.
 
 **Low-quality flank bases.** The STR generator writes a window-flank base read below Phred 20 as
-unknown (`N`), and the flank tallies count such a read for the one flank it agrees with, or for
+unknown (`N`) where it differs from the reference's base there (one that agrees keeps its letter,
+since 2026-12-02), and the flank tallies count such a read for the one flank it agrees with, or for
 none. Until 2026-12-01 it wrote the reference's letter there; in a homozygous carrier one or two
 low-quality alternative bases then counted as reference reads, which removed the
 homozygous-alternative veto §3.2 relies on (SL4.0ch01:15,078,668 `T>C`: ratio 8.6 against `main`'s

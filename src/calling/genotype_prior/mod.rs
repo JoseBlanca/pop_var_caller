@@ -75,10 +75,12 @@
 //! `doc/devel/ng/arch/calling_priors.md`.
 
 pub mod dirichlet_multinomial;
+pub mod flank_change;
 pub mod seed_generic;
 pub mod seed_ssr;
 
 pub use dirichlet_multinomial::MarginalizedDirichletPrior;
+pub use flank_change::FlankChangePrior;
 pub use seed_generic::{VariantClass, fill_locus_concentration, seed_from_population_moments};
 pub use seed_ssr::{
     BundlePrior, fill_bundle_seed_share_per_candidate, fill_seed_share_per_candidate,

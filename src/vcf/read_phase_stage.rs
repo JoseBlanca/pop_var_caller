@@ -526,7 +526,11 @@ fn with_phase(line: &[u8], phased: &[Option<(Heterozygote, BlockPlacement)>]) ->
                     // PANIC-FREE: writing to a `String` cannot fail.
                     write!(out, "{}", placed.phase_set).expect("a String takes any text");
                 }
-                None if index == phase_set_at => out.push('.'),
+                // A column whose line already holds a phase set keeps it: the stage writes `.`
+                // only where there is none.
+                None if index == phase_set_at => {
+                    out.push_str(if value.is_empty() { "." } else { value });
+                }
                 Some((heterozygote, placed)) if Some(index) == genotype_at => {
                     let (copy_0, copy_1) = heterozygote.on_copies(placed.upper_on_copy_0);
                     // PANIC-FREE: as above.
