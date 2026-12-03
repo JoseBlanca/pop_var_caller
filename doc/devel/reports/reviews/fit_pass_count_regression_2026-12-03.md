@@ -7,7 +7,16 @@ the data (commits 8f635ece to 909ea135, 5 to 8 November). At 6e3ef365 (3 Decembe
 is at pass 81 after 8 h 20 min and still not finished. This report finds the change responsible,
 explains the mechanism, and recommends a fix.
 
-**Answer.**
+**Update, same day: the fix built (§7).** The owner chose not to share the mismapped rate across
+libraries, since read groups are expected to differ, and asked instead for the census to take back
+the flank bases while calling keeps fix A's window. Branch `census-flanks` does that. On the
+100-sample reproduction the fit converges in **16 passes again**, to the old build's values within
+0.02 standard errors on every number calling reads; the calls of the one-sample HG002 benchmark
+with `--defaults` are byte-identical to `main`'s, and with a fitted parameters file 2 to 3 of about
+3,000 errors move at each depth. generate-psps costs about 5% more time on the simulated cohort and
+about 16% more on HG002's repeat-dense regions.
+
+**Answer (before the fix).**
 
 - **The cause is fix A's flank window (merge 67562442, 2 December), through the data, not through
   the fit's code.** Fix A widens every STR locus over 6 flank bases on each side; those bases leave
@@ -180,6 +189,8 @@ For comparison, today's build with the window set to 0 returns the old build's v
 
 ## 6. Recommended fix
 
+*Superseded: the owner chose the census change of §7 instead.*
+
 **Recommended: one mismapped-position error rate for the whole cohort, in place of one a
 library.** The class describes positions — two stretches of genome read as one — and how often
 reads disagree there is set mostly by how different the two stretches are, which every library
@@ -234,3 +245,128 @@ Across the range the caller has to cover:
 in the census although the generic walk no longer writes them). The census would then describe
 positions calling never scores at the generic path, and the fit would be anchored by an accident of
 where repeats sit.
+
+## 7. The fix built: the census takes back the flank bases, calling keeps the window
+
+Branch `census-flanks` (commit 93497fb0), from `main` 576b51d1.
+
+**What it does.** Calling is untouched: STR loci still cover the 6-base window, and no generic locus
+or record is made at a flank base. The census changes in two places:
+
+- **Which positions it keeps.** `select_kept_loci` now draws ordinary positions from the ground as
+  it was before the widening (`RepeatCatalog::genome_segments_unwidened`, the catalog's segments
+  with a window of 0). The flank bases are candidates again, and the threshold is computed over the
+  same amount of ground as before fix A, so the kept set is the old one. `estimate-contamination`'s
+  census-only walk reads the same unwidened ground.
+- **What it records there.** The flank bases are STR ground, so the generic walk no longer reaches
+  them. generate-psps now walks them a second time, for the census alone. `CensusPlan::of_run`
+  computes the flank stretches — ordinary ground before widening less ordinary ground after it
+  (`CensusPlan::str_flanks`). The gatherer opens the sample's files a second time and walks those
+  stretches as ordinary ground with the same generic locus generator and settings. It hands each
+  locus to the census writer, in genome order beside the main walk, and to nothing else: the psp
+  gets no record from that second walk. Base-quality calibration and the count of misreads after
+  runs read these loci too, as they did before fix A.
+
+**What it does not restore exactly.** A flank stretch is walked on its own, where before fix A it
+was part of a longer generic stretch. A read event that crosses the stretch's edge (an indel
+straddling the boundary, say) can come out as a different locus. On the 100 samples the census
+holds 4,050,766 non-reference reads against 4,050,680 before fix A, a difference of 86, about 2 in
+100,000.
+
+### 7.1 The reproduction: passes and fitted values
+
+The same 100 samples, psps written by the branch's build, the fit started from the same point as
+in §3.
+
+| Build | Passes to converge | Libraries whose mismapped rate ends at the bound | Mismapped share (in 10,000) |
+|---|---|---|---|
+| 909ea135 | 16 | 5 | 1.99 |
+| 6e3ef365 (`main`) | 37 | 34 | 1.36 |
+| 6e3ef365, window 0 | 16 | 5 | 1.99 |
+| `census-flanks` | **16** | 5 | 2.00 |
+
+Fitted values of `census-flanks` against 909ea135, in units of 909ea135's standard errors (against
+the window-0 build the figures are the same to the second digit):
+
+| Parameters | Median difference | Largest difference |
+|---|---|---|
+| Ordinary-position error rate (100 libraries) | 0.002 | 0.017 |
+| Homozygote excess (100 samples) | 0 | 0.043 |
+| Allele-frequency shapes, invariant share, duplicated share, carrier shapes | under 0.008 | — |
+| Mismapped-position error rate (100 libraries) | 0.045 | 0.37 |
+
+So the numbers calling reads come back to the old fit's to within a fiftieth of a standard error,
+and the mismapped rates to within about a third. The fit took 15 min 20 s at 4 threads, against 35
+min for the old build at 3 threads on a busier machine. Compare pass counts, not these times.
+
+### 7.2 Calls: HG002 tandem-repeat benchmark on the laptop
+
+The one-sample HG002 benchmark (`hg002_tr`, the regions and BAMs of `tmp/dv_gap/data`), at 10× and
+30×, `main` 576b51d1 against the branch, both built with the same profile. Scored with RTG vcfeval,
+genotype match, as the suite does. The SNP/indel split is made here by allele length.
+
+- **With `--defaults`** (the suite's `pvc_defaults` arm, `call-from-alignments`): **byte-identical
+  records** at both depths (18,829 and 20,860 records). `call-from-alignments` builds no census, so
+  nothing here can reach it.
+- **With a fitted parameters file** (generate-psps, a one-sample estimate-parameters,
+  call-from-psps, as the suite's `pvc_fitted` arm):
+
+| Depth | Build | SNP false | SNP missed | Indel false | Indel missed |
+|---|---|---|---|---|---|
+| 10× | `main` | 836 | 13,302 | 1,773 | 4,684 |
+| 10× | `census-flanks` | 838 | 13,299 | 1,775 | 4,685 |
+| 30× | `main` | 699 | 11,040 | 1,290 | 2,221 |
+| 30× | `census-flanks` | 701 | 11,042 | 1,292 | 2,222 |
+
+  Only 16 records (10×) and 5 (30×) change position, alleles or genotype; most of the others
+  change only QUAL, GQ or likelihoods, through the fitted values. Those move more here than on the
+  simulated cohort, because these regions are all beside repeats: the census gains 3.6% (10×) and
+  3.0% (30×) more non-reference reads. At 30× the ordinary-position error rate rises 2% (0.00256 to
+  0.00261, 5.7 standard errors), the mismapped share 5% (0.0284 to 0.0300), and the invariant share
+  falls by 3 standard errors. These are the numbers the fit gets when it sees the bases beside
+  repeats again. Tracts were not scored separately; at most the 21 records above can have changed a
+  tract's genotype.
+
+### 7.3 Other outputs
+
+- **`scripts/code_quality_oracle.sh --identity`** (main's baseline; `main` itself matches all 66
+  checksums): 31 of 66 differ on the branch. Every one is a psp (its census trailer), a fitted
+  parameters file, or a VCF called with one: the tomato16, hg002 and tomato3x fits and their calls,
+  and tomato315's psps. Everything made with `--defaults` matches: tomato63, tomato1,
+  tomato315's calls and both catalogs.
+- **`cli::cross_platform_digests`**: the three fitted-cohort tests moved, as expected, and were
+  re-recorded **on macOS only**. They need checking on Linux. The other unit tests of the touched
+  modules pass (`run::gatherer`, `repeat_catalog`, `parameter_estimation::joint::{loci,census}`,
+  `cli::estimate_contamination`, `run::census*`: 247 tests), plus a new test of the flank
+  arithmetic (`the_flanks_are_what_widening_took_from_the_ordinary_ground`).
+- **Psps written before this branch are refused by its fit**, with the message to write them again:
+  the kept positions differ, so the census digest does.
+
+### 7.4 Cost
+
+Measured at 4 threads on the laptop with other jobs running, so read these as approximate:
+
+| Input | Time, `main` → branch | Peak memory, `main` → branch | psp size |
+|---|---|---|---|
+| 10 simulated samples (4 Mb genome), generate-psps | 35–37 s → 38–39 s (about +5%) | 220–228 → 222 MB | unchanged in records; census +1 KB a sample |
+| HG002 30×, TR regions (dense repeats), generate-psps | 36 s → 43 s (+18%; a second run under load: 59 s) | 200 → 225 MB | +37 KB of 81.8 MB |
+| `call-from-alignments` | unchanged (16–28 s, same outputs) | unchanged | — |
+
+The extra time is the second read of every alignment that overlaps a flank, and its pileup. It
+grows with how much of the walked ground lies next to a repeat: a few percent on a genome-wide walk,
+more on a panel of repeat regions. The extra memory is the second set of open files and generator
+buffers.
+
+### 7.5 tomato_20 is a different problem
+
+On rick, tomato_20's fit went from 31 to 68 passes between 909ea135 and 6e3ef365, with a homozygote
+excess the slowest parameter. Its mismapped class is not the one that lost its anchor:
+- tomato's mismapped share is 1.30% at 909ea135 and 1.27% at 6e3ef365, with a standard error of
+  0.009%, so it is well determined both times;
+- the evidence differs by 0.14% (2,630,863 against 2,627,119 non-reference reads).
+
+So the flank window is unlikely to be the cause, and this change is unlikely to fix it. Testing it
+would mean copying the 32 CRAMs (8.9 GB) and writing 20 samples' psps over 91 Mb at 4 threads,
+several hours, so it was not run, as agreed. One candidate to check first: the homozygote-excess fix
+(B2, a0a8c66a), whose own commit message reports the tomato16 gate cohort's passes rising from 121
+to 137.
