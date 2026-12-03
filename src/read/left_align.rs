@@ -61,6 +61,9 @@ fn cigar_has_indel(cigar: &[CigarOp]) -> bool {
 pub struct LeftAlignScratch {
     /// The reference window for the read being prepared, refilled per indel-bearing read.
     reference_window: Vec<u8>,
+    /// The widened window the shift check reads, and its buffers.
+    shift_window: Vec<u8>,
+    shift: crate::read::shift_check::ShiftScratch,
 }
 
 /// Step 2's v1 preparer: **pass through, or canonicalise the indels** a read already carries.
@@ -86,12 +89,26 @@ pub struct LeftAlignPreparer<R: RefSeq> {
     /// ([`RefSeq::fetch_into`]), not production's raw bytes. An alignment has no business
     /// treating a base differently because a masking tool lowercased it (spec §6).
     reference: R,
+    /// The prior of the repeat-shift check ([`crate::read::shift_check`]), in Phred; `None`
+    /// skips the check, and then a read with no indel fetches no reference at all.
+    shift_prior: Option<f64>,
 }
 
 impl<R: RefSeq> LeftAlignPreparer<R> {
     /// Build over `reference`.
     pub fn new(reference: R) -> Self {
-        Self { reference }
+        Self {
+            reference,
+            shift_prior: crate::read::shift_check::shift_prior_phred(),
+        }
+    }
+
+    /// The same preparer without the repeat-shift check: indels left-aligned, qualities as the
+    /// file has them.
+    #[must_use]
+    pub fn without_shift_check(mut self) -> Self {
+        self.shift_prior = None;
+        self
     }
 
     /// The reference this preparer reads from. **Test/diagnostic only** — a driver holds the
@@ -153,6 +170,50 @@ impl<R: RefSeq> LeftAlignPreparer<R> {
         left_align_indels(&mut read.cigar, &read.seq, &scratch.reference_window);
         Ok(())
     }
+
+    /// Cap the qualities of bases whose mismatch a shifted alignment explains
+    /// ([`crate::read::shift_check`]).
+    fn check_shift(
+        &self,
+        read: &mut AlignedRead,
+        scratch: &mut LeftAlignScratch,
+        prior: f64,
+    ) -> Result<(), ReadPrepError> {
+        use crate::read::shift_check::{MAX_SHIFT, cap_shift_explained_bases};
+        use crate::ref_seq::RefSeqError;
+        let span = u64::from(cigar_ref_span(&read.cigar));
+        if span == 0 || read.qual.len() != read.seq.len() {
+            return Ok(());
+        }
+        let contig = ContigId(u32::try_from(read.ref_id).expect("ref_id fits u32"));
+        let margin = MAX_SHIFT as u64;
+        let start = read.pos.saturating_sub(margin).max(1);
+        let mut length = read.pos + span + margin - start;
+        match self
+            .reference
+            .fetch_into(contig, start, length, &mut scratch.shift_window)
+        {
+            Ok(()) => {}
+            Err(RefSeqError::OutOfBounds { contig_length, .. }) => {
+                length = (contig_length + 1).saturating_sub(start);
+                self.reference
+                    .fetch_into(contig, start, length, &mut scratch.shift_window)
+                    .map_err(ReadPrepError::Reference)?;
+            }
+            Err(e) => return Err(ReadPrepError::Reference(e)),
+        }
+        cap_shift_explained_bases(
+            &read.cigar,
+            read.pos,
+            &read.seq,
+            &mut read.qual,
+            &scratch.shift_window,
+            start,
+            prior,
+            &mut scratch.shift,
+        );
+        Ok(())
+    }
 }
 
 impl<R: RefSeq + EvictableRefSeq> ReadPreparer for LeftAlignPreparer<R> {
@@ -172,6 +233,9 @@ impl<R: RefSeq + EvictableRefSeq> ReadPreparer for LeftAlignPreparer<R> {
     ) -> Result<Option<PreparedRead>, ReadPrepError> {
         if cigar_has_indel(&read.cigar) {
             self.canonicalize(&mut read, scratch)?;
+        }
+        if let Some(prior) = self.shift_prior {
+            self.check_shift(&mut read, scratch, prior)?;
         }
         // The rest of the build — `alignment_end`, mate role, strand, `mq_log_err`, `qname`, the
         // raw qualities as `bq_baq` and the read group — is production's `--no-baq` arm, called
@@ -304,11 +368,12 @@ mod tests {
         ]));
     }
 
-    /// **The conditional fetch, pinned.** A read with no indel is built straight from the record:
-    /// the reference is never consulted, which is why this passes a reference that panics.
+    /// **The conditional fetch, pinned.** Without the repeat-shift check, a read with no indel is
+    /// built straight from the record: the reference is never consulted, which is why this passes
+    /// a reference that panics. (The check reads the reference for every read.)
     #[test]
     fn a_read_with_no_indel_never_fetches_a_reference_window() {
-        let preparer = LeftAlignPreparer::new(NeverFetched);
+        let preparer = LeftAlignPreparer::new(NeverFetched).without_shift_check();
         let mut scratch = LeftAlignScratch::default();
         let prepared = preparer
             .prepare_read(read_with(3, vec![CigarOp::Match(4)], b"ACGT"), &mut scratch)
@@ -328,7 +393,7 @@ mod tests {
     /// quality handling, since BAQ is deferred.
     #[test]
     fn base_qualities_pass_through_uncapped() {
-        let preparer = LeftAlignPreparer::new(NeverFetched);
+        let preparer = LeftAlignPreparer::new(NeverFetched).without_shift_check();
         let mut scratch = LeftAlignScratch::default();
         let mut read = read_with(1, vec![CigarOp::Match(4)], b"ACGT");
         read.qual = vec![2, 40, 11, 37];

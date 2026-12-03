@@ -1,0 +1,361 @@
+//! **Bases whose mismatch is an artefact of where the aligner put the read** — a base-alignment
+//! quality for one kind of misalignment: a read, or the end of a read, placed one or more repeat
+//! units away from where it came from.
+//!
+//! # The error this models
+//!
+//! Inside a tandem array the aligner has two ways to write a read that comes from a haplotype
+//! with a copy of the unit more or less than the reference: with the gap, or without it and with
+//! the read's end lined up against the neighbouring copy. Aligners charge a long gap far more than
+//! a few mismatches (a 20-base gap costs bwa-mem about six mismatches), so a read whose end
+//! reaches only a few bases past the gap is written without it — and **wherever two copies of the
+//! unit differ, the read then shows the other copy's base as a mismatch**. Several such reads give
+//! a false SNP at a fraction of a third or so; at a true homozygote they are the few reference
+//! reads that turn the call into a heterozygote. A read that is placed whole one unit off within
+//! the array does the same, and its mapping quality says nothing, because the alternative
+//! placement is in the same locus.
+//!
+//! On HG002's tandem-repeat benchmark at 30x, at pvc's false heterozygous SNPs where the truth
+//! has no variant, 31 in 100 of the reads showing the variant base fit the reference better with
+//! part of the read moved by up to 60 bases; at true heterozygous SNPs, 4 in 100 of the variant
+//! reads do.
+//!
+//! # What is computed
+//!
+//! For a read with at least one mismatch it asks: is there a shift `d` (1 to [`MAX_SHIFT`] bases
+//! either way) and a split point such that the part of the read on one side of the split, moved
+//! `d` bases along the reference, matches better? "Better" is a log-likelihood ratio in Phred: each
+//! mismatch the shift removes adds its base quality plus `10 log10 3` (it no longer needs one
+//! particular misread), each mismatch it creates subtracts the same. The shifted alignment then
+//! needs one insertion or deletion of `d` bases at the split, or none when the whole read moves,
+//! and that has a prior, [`SHIFT_PRIOR_PHRED`]. The probability that the read is misaligned is
+//!
+//! `p = LR · π / (1 + LR · π)`, with `LR = 10^(gain/10)` and `π = 10^(−prior/10)`,
+//!
+//! and **every base the shift turns from a mismatch into a match gets its quality capped at
+//! `−10 log10 p`** — the base-alignment quality idea (Li 2011, BAQ): a base quality can be no
+//! better than the chance the base is where the alignment says. The read's other bases, its
+//! CIGAR and its placement are not touched, so it still supports whatever it supported elsewhere,
+//! and no indel is invented.
+use crate::bam::alignment_input::CigarOp;
+
+/// How far along the reference a part of a read may be moved: one copy of a unit up to 60
+/// bases, which covers the short and medium minisatellites where the error is seen.
+pub const MAX_SHIFT: i64 = 60;
+
+/// Base qualities below this count neither as a mismatch removed nor as one created: such a
+/// base is already charged as near-noise downstream.
+const MIN_COUNTED_QUALITY: u8 = 10;
+
+/// The cheap pre-test's neighbourhood: aligned bases either side of a mismatch.
+const LOCAL_REACH: usize = 8;
+
+/// The cheap pre-test's tolerance: misfits against the shifted reference within the reach.
+const LOCAL_MISFITS: usize = 2;
+
+/// `10 log10 3`: a mismatch that becomes a match no longer needs one particular misread of three.
+const SPREAD_PHRED: f64 = 4.771_212_547_196_624;
+
+/// **Phred 60, one in a million**: the prior that a read's alternative alignment carries an
+/// insertion or deletion of the shift's length at the split, or that the whole read belongs one
+/// shift along.
+///
+/// At 60 a shift that explains one mismatch at base quality 35 (a gain of about 40) gives the
+/// base a cap of 20, so a single read of that kind still counts, weakened; one that explains two
+/// caps them near zero. Measured on HG002's tandem-repeat benchmark at 10x and 30x with the prior
+/// at 20, 40, 50, 60 and 80 (`doc/devel/reports/reviews/dv_gap_dvgap-snp_2026-12-03.md`): 20 and
+/// 40 remove the most false SNPs but lose 100 to 200 true ones; 80 loses few but removes about
+/// half as many false ones; 60 has the fewest SNP errors at both depths.
+pub const SHIFT_PRIOR_PHRED: f64 = 60.0;
+
+/// The prior in force: [`SHIFT_PRIOR_PHRED`], unless `PVC_SHIFT_PRIOR_PHRED` names another Phred
+/// value, or `off` to skip the check. **An experiment's switch, not an interface**: it exists so
+/// the check can be measured against the same build without it, and goes when the check is
+/// adopted or dropped.
+#[must_use]
+pub fn shift_prior_phred() -> Option<f64> {
+    static PRIOR: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *PRIOR.get_or_init(|| match std::env::var("PVC_SHIFT_PRIOR_PHRED") {
+        Ok(v) if v == "off" => None,
+        Ok(v) => v.parse::<f64>().ok().filter(|x| *x >= 0.0),
+        Err(_) => Some(SHIFT_PRIOR_PHRED),
+    })
+}
+
+/// Reused buffers, one set per worker.
+#[derive(Debug, Default)]
+pub struct ShiftScratch {
+    /// `(query index, reference index into the window)` of each aligned base.
+    pairs: Vec<(usize, usize)>,
+    /// Per aligned base, the Phred change if the base is read against the shifted reference.
+    delta_weight: Vec<f64>,
+    /// Indices into `pairs` of the counted mismatches.
+    mismatches: Vec<usize>,
+}
+
+/// The best shift found for one read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BestShift {
+    /// Log-likelihood ratio of the shifted alignment over the written one, in Phred.
+    pub gain_phred: f64,
+    /// How far the part moves along the reference.
+    pub shift: i64,
+    /// The shifted part is aligned bases `from..to` (indices into the aligned-base list).
+    pub from: usize,
+    pub to: usize,
+}
+
+/// Cap the quality of the bases a shifted alignment would explain, in place. `window` is the
+/// reference from 1-based `window_start`; it must cover the read's aligned span widened by
+/// [`MAX_SHIFT`] on each side where the contig allows. Returns the best shift when one was
+/// applied.
+pub fn cap_shift_explained_bases(
+    cigar: &[CigarOp],
+    read_pos: u64,
+    seq: &[u8],
+    qual: &mut [u8],
+    window: &[u8],
+    window_start: u64,
+    prior_phred: f64,
+    scratch: &mut ShiftScratch,
+) -> Option<BestShift> {
+    let pairs = &mut scratch.pairs;
+    pairs.clear();
+    let mut q = 0usize;
+    let mut r = read_pos;
+    for op in cigar {
+        match *op {
+            CigarOp::Match(l) | CigarOp::SeqMatch(l) | CigarOp::SeqMismatch(l) => {
+                for i in 0..l as usize {
+                    let rp = r + i as u64;
+                    if rp >= window_start {
+                        pairs.push((q + i, (rp - window_start) as usize));
+                    }
+                }
+                q += l as usize;
+                r += u64::from(l);
+            }
+            CigarOp::Insertion(l) | CigarOp::SoftClip(l) => q += l as usize,
+            CigarOp::Deletion(l) | CigarOp::Skip(l) => r += u64::from(l),
+            CigarOp::HardClip(_) | CigarOp::Padding(_) => {}
+        }
+    }
+    if pairs.is_empty() {
+        return None;
+    }
+    let counted = |qi: usize| qual.get(qi).is_some_and(|&b| b >= MIN_COUNTED_QUALITY);
+    let mismatch = |qi: usize, ri: usize| -> bool {
+        let b = seq[qi];
+        let rb = window[ri];
+        b != rb && b != b'N' && rb != b'N'
+    };
+    if !pairs
+        .iter()
+        .any(|&(qi, ri)| counted(qi) && ri < window.len() && mismatch(qi, ri))
+    {
+        return None;
+    }
+    let n = pairs.len();
+    let mismatches = &mut scratch.mismatches;
+    mismatches.clear();
+    mismatches.extend((0..n).filter(|&j| {
+        counted(pairs[j].0) && pairs[j].1 < window.len() && mismatch(pairs[j].0, pairs[j].1)
+    }));
+    let mut best: Option<BestShift> = None;
+    let dw = &mut scratch.delta_weight;
+    for d in (-MAX_SHIFT..=MAX_SHIFT).filter(|d| *d != 0) {
+        let first = pairs[0].1 as i64 + d;
+        let last = pairs[n - 1].1 as i64 + d;
+        if first < 0 || last >= window.len() as i64 || pairs[n - 1].1 >= window.len() {
+            continue;
+        }
+        // **A cheap test first**: a shift can only pay where it turns some mismatch into a match
+        // and the read around that mismatch still fits the shifted reference — at most
+        // [`LOCAL_MISFITS`] other misfits within [`LOCAL_REACH`] aligned bases. Most shifts fail
+        // it at once, and the full pass below runs only for the rest.
+        let fits_somewhere = mismatches.iter().any(|&j| {
+            let (qi, ri) = pairs[j];
+            if mismatch(qi, (ri as i64 + d) as usize) {
+                return false;
+            }
+            let lo = j.saturating_sub(LOCAL_REACH);
+            let hi = (j + LOCAL_REACH + 1).min(n);
+            (lo..hi)
+                .filter(|&k| {
+                    let (qk, rk) = pairs[k];
+                    counted(qk) && mismatch(qk, (rk as i64 + d) as usize)
+                })
+                .count()
+                <= LOCAL_MISFITS
+        });
+        if !fits_somewhere {
+            continue;
+        }
+        dw.clear();
+        let mut any_saved = false;
+        for &(qi, ri) in pairs.iter() {
+            if !counted(qi) {
+                dw.push(0.0);
+                continue;
+            }
+            let now = mismatch(qi, ri);
+            let then = mismatch(qi, (ri as i64 + d) as usize);
+            let w = f64::from(qual[qi]) + SPREAD_PHRED;
+            dw.push(match (now, then) {
+                (true, false) => {
+                    any_saved = true;
+                    w
+                }
+                (false, true) => -w,
+                _ => 0.0,
+            });
+        }
+        if !any_saved {
+            continue;
+        }
+        // Prefix shifted: bases 0..=k.
+        let mut cum = 0.0;
+        for (k, w) in dw.iter().enumerate() {
+            cum += w;
+            if best.is_none_or(|b| cum > b.gain_phred) {
+                best = Some(BestShift {
+                    gain_phred: cum,
+                    shift: d,
+                    from: 0,
+                    to: k + 1,
+                });
+            }
+        }
+        // Suffix shifted: bases k..n.
+        let mut cum = 0.0;
+        for k in (0..n).rev() {
+            cum += dw[k];
+            if best.is_none_or(|b| cum > b.gain_phred) {
+                best = Some(BestShift {
+                    gain_phred: cum,
+                    shift: d,
+                    from: k,
+                    to: n,
+                });
+            }
+        }
+    }
+    let best = best.filter(|b| b.gain_phred > 0.0)?;
+    // p = LR·π / (1 + LR·π); the cap is −10 log10 p.
+    let x = (best.gain_phred - prior_phred) / 10.0; // log10(LR·π)
+    let cap_phred = 10.0 * (1.0 + 10f64.powf(-x)).log10();
+    let cap = cap_phred.round().clamp(0.0, 93.0) as u8;
+    let mut changed = false;
+    for &(qi, ri) in &pairs[best.from..best.to] {
+        let shifted = (ri as i64 + best.shift) as usize;
+        let is_counted = qual.get(qi).is_some_and(|&b| b >= MIN_COUNTED_QUALITY);
+        if is_counted && mismatch(qi, ri) && !mismatch(qi, shifted) && qual[qi] > cap {
+            qual[qi] = cap;
+            changed = true;
+        }
+    }
+    changed.then_some(best)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reference of unique flank, a tandem array of five 10-base copies whose third copy
+    /// differs from the others at one base, and unique flank again.
+    fn array_reference() -> Vec<u8> {
+        let left = b"GATTACAGGCTTAGCCATGAGTCCTA".to_vec();
+        let unit = b"ACGTTGCAAC";
+        let odd = b"ACGTAGCAAC"; // differs at offset 4: T -> A
+        let right = b"TGGCATCCGATTGCATGGACTTCAGC".to_vec();
+        let mut r = left;
+        for copy in [unit, unit, odd, unit, unit] {
+            r.extend_from_slice(copy);
+        }
+        r.extend(right);
+        r
+    }
+
+    fn run(
+        read_seq: &[u8],
+        read_pos_1: u64,
+        reference: &[u8],
+        prior: f64,
+    ) -> (Vec<u8>, Option<BestShift>) {
+        let mut qual = vec![35u8; read_seq.len()];
+        let cigar = [CigarOp::Match(read_seq.len() as u32)];
+        let mut scratch = ShiftScratch::default();
+        let best = cap_shift_explained_bases(
+            &cigar,
+            read_pos_1,
+            read_seq,
+            &mut qual,
+            reference,
+            1,
+            prior,
+            &mut scratch,
+        );
+        (qual, best)
+    }
+
+    #[test]
+    fn a_read_that_matches_the_reference_is_left_alone() {
+        let r = array_reference();
+        let read = r[10..70].to_vec();
+        let (qual, best) = run(&read, 11, &r, 40.0);
+        assert!(best.is_none());
+        assert!(qual.iter().all(|&q| q == 35));
+    }
+
+    #[test]
+    fn a_read_end_placed_one_copy_off_has_the_other_copys_base_capped() {
+        // The read comes from a haplotype with one copy fewer: its first 40 bases are reference
+        // bases 10.. shifted by one copy (they read the array from copy 2 on), its last 20 the
+        // right flank. Written without the gap, against reference bases from 10, its bases at
+        // the odd copy's offset show the odd copy's neighbour.
+        let r = array_reference();
+        let array_start = 26;
+        // Read: left flank 6 bases, then copies 1,2,odd,4 skipped... build as the reference with
+        // copy 2 (the second unit) deleted, and align it from base 20 with no gap.
+        let mut hap = r[..array_start + 10].to_vec();
+        hap.extend_from_slice(&r[array_start + 20..]);
+        let read = hap[20..20 + 60].to_vec();
+        let (qual, best) = run(&read, 21, &r, 40.0);
+        let best = best.expect("the deletion's footprint is found");
+        assert_eq!(best.shift.abs(), 10);
+        // Exactly the mismatching bases the shift explains are capped, no other base.
+        let capped: Vec<usize> = (0..qual.len()).filter(|&i| qual[i] < 35).collect();
+        assert!(!capped.is_empty());
+        for &i in &capped {
+            assert_ne!(
+                read[i],
+                r[20 + i],
+                "a capped base was a mismatch as written"
+            );
+        }
+    }
+
+    #[test]
+    fn a_real_snp_in_unique_sequence_is_left_alone() {
+        let r = array_reference();
+        let mut read = r[0..40].to_vec();
+        read[5] = if read[5] == b'A' { b'C' } else { b'A' };
+        let (qual, _) = run(&read, 1, &r, 40.0);
+        assert_eq!(qual[5], 35);
+    }
+
+    #[test]
+    fn a_higher_prior_caps_less() {
+        let r = array_reference();
+        let array_start = 26;
+        let mut hap = r[..array_start + 10].to_vec();
+        hap.extend_from_slice(&r[array_start + 20..]);
+        // The read ends inside the array, so the shift explains only its two odd-copy bases.
+        let read = hap[..58].to_vec();
+        let (low, _) = run(&read, 1, &r, 20.0);
+        let (high, _) = run(&read, 1, &r, 120.0);
+        let min_low = *low.iter().min().unwrap();
+        let min_high = *high.iter().min().unwrap();
+        assert!(min_low < min_high, "{min_low} vs {min_high}");
+    }
+}
