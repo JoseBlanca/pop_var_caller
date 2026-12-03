@@ -677,7 +677,7 @@ fn prepare(args: &EstimateContaminationArgs) -> Result<Prepared, EstimateContami
     // ambiguous runs cut out, and then only the parts that are not repeat tracts.
     let masked = analysed.intersect(&unambiguous);
     let generic_regions: Vec<TypedRegion> = catalog
-        .genome_segments(&criteria, ReadScope::Regions(masked.spans()))
+        .genome_segments_unwidened(&criteria, ReadScope::Regions(masked.spans()))
         .map_err(EstimateContaminationCliError::Catalog)?
         .map(|item| item.map_err(EstimateContaminationCliError::Catalog))
         .collect::<Result<Vec<_>, _>>()?
