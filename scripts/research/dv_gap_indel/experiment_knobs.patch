@@ -1,0 +1,74 @@
+diff --git a/src/calling/allele_candidates/ssr.rs b/src/calling/allele_candidates/ssr.rs
+index 568cb01e..f35e3adc 100644
+--- a/src/calling/allele_candidates/ssr.rs
++++ b/src/calling/allele_candidates/ssr.rs
+@@ -486,11 +486,20 @@ impl SsrSelectionConfig {
+     /// against** — 85.8% and 1.22 where the plan quotes 86.1% and 1.26 — and it is recorded so that the difference is read as this
+     /// decision rather than as the defect that plan asks to be traced.
+     pub fn at_ploidy(ploidy: Ploidy) -> Self {
++        let mut shared = CandidateSelectionConfig {
++            max_candidate_alleles: DEFAULT_MAX_CANDIDATE_ALLELES_SSR,
++            ..CandidateSelectionConfig::DEFAULT
++        };
++        // EXPERIMENT (dvgap-indel): the tract path's read floor.
++        if let Some(floor) = std::env::var("PVC_EXP_SSR_FLOOR")
++            .ok()
++            .and_then(|v| v.parse::<u32>().ok())
++            .and_then(std::num::NonZeroU32::new)
++        {
++            shared.min_allele_support.floor = crate::cohort_observation::MinAltObs(floor);
++        }
+         Self {
+-            shared: CandidateSelectionConfig {
+-                max_candidate_alleles: DEFAULT_MAX_CANDIDATE_ALLELES_SSR,
+-                ..CandidateSelectionConfig::DEFAULT
+-            },
++            shared,
+             ploidy,
+             // Off. The driver switches it on from the run's `DiscoveryConfig`
+             // (`NG_TRACT_DISCOVERY=1` today), and off must stay byte-identical to the
+diff --git a/src/calling/inference/repeat_tract_parameters.rs b/src/calling/inference/repeat_tract_parameters.rs
+index 2112c194..d9d660a2 100644
+--- a/src/calling/inference/repeat_tract_parameters.rs
++++ b/src/calling/inference/repeat_tract_parameters.rs
+@@ -83,6 +83,22 @@
+ //! loop's driver (`inference::summarise_condition`).
+ 
+ use crate::alignment::StutterModel;
++
++/// EXPERIMENT (dvgap-indel): the stated stutter a tract with no fitted slippage is scored under.
++/// `PVC_EXP_DEFAULT_STUTTER=<share each way>` replaces HipSTR's shipped 0.05 each way.
++fn exp_default_stutter() -> StutterModel {
++    match std::env::var("PVC_EXP_DEFAULT_STUTTER").ok().and_then(|v| v.parse::<f64>().ok()) {
++        Some(each_way) => StutterModel::new(crate::alignment::StutterRates {
++            whole_repeat_longer_share: each_way,
++            whole_repeat_shorter_share: each_way,
++            whole_repeat_one_step_share: 0.95,
++            part_repeat_longer_share: 0.01,
++            part_repeat_shorter_share: 0.01,
++            part_repeat_one_step_share: 0.95,
++        }),
++        None => StutterModel::hipstr_shipped(),
++    }
++}
+ use crate::calling::genotype_prior::{
+     BundlePrior, fill_bundle_seed_share_per_candidate, fill_seed_share_per_candidate,
+ };
+@@ -372,7 +388,7 @@ impl TractScoringFits {
+                         ) {
+                             self.slippage_defaulted_by_an_unknown_read_group += 1;
+                         }
+-                        (StutterModel::hipstr_shipped(), Provenance::Defaulted)
++                        (exp_default_stutter(), Provenance::Defaulted)
+                     }
+                 };
+                 let rate =
+@@ -529,7 +545,7 @@ impl TractScoringFits {
+                                 NoSlippage::UnknownReadGroup | NoSlippage::GroupNotInTheFit { .. }
+                             );
+                             warrant = warrant.weaker_of(Provenance::Defaulted);
+-                            StutterModel::hipstr_shipped()
++                            exp_default_stutter()
+                         }
+                     };
+                     self.run_stutter.push(model);

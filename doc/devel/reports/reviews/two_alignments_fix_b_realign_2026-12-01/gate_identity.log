@@ -1,0 +1,129 @@
+=== making tomato3x's BAM copy of SRR7279529.p1.bench.cram ===
+=== making tomato315's 315 files ===
+=== building pvc (release, target-host) ===
+warning: function `state_cumulative_frequency` is never used
+  --> vendor/noodles-cram/src/codecs/rans_4x8/decode.rs:35:8
+   |
+35 | pub fn state_cumulative_frequency(s: u32) -> u16 {
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `state_step` is never used
+  --> vendor/noodles-cram/src/codecs/rans_4x8/decode.rs:39:8
+   |
+39 | pub fn state_step(s: u32, f: u16, g: u16) -> u32 {
+   |        ^^^^^^^^^^
+
+binary: /Users/jose/devel/pop_var_caller-cq-fix-b-realign/target-host/release/pvc
+inputs: /Users/jose/devel/pop_var_caller/benchmarks, /Users/jose/genomes
+=== pass 1 of 1 (1-minute load 5.98) ===
+  catalog-tomato                        4.41 s   1374.8 MB
+  catalog-grch38                       16.56 s   3381.5 MB
+  tomato16-generate-psps                3.83 s    289.0 MB
+  tomato16-estimate-parameters         40.62 s     35.2 MB
+  tomato16-call-from-psps               1.33 s     81.2 MB
+  tomato16-call-from-alignments         1.81 s    852.9 MB
+  tomato16-call-refined                 1.46 s     91.3 MB
+  tomato63-call-from-alignments         5.61 s   4020.6 MB
+  tomato1-call-from-alignments          5.33 s    354.8 MB
+  hg002-generate-psps                  13.83 s    290.2 MB
+  hg002-estimate-parameters            12.52 s     67.9 MB
+  hg002-call-from-psps                  4.61 s    103.9 MB
+  hg002-call-from-alignments           11.85 s    273.4 MB
+  tomato3x-generate-psps                2.11 s    239.3 MB
+  tomato3x-generate-psps-bam            2.04 s     71.8 MB
+  tomato3x-estimate-parameters          8.04 s     35.5 MB
+  tomato3x-call-from-psps               1.36 s     51.5 MB
+  tomato3x-call-from-alignments         1.65 s    220.6 MB
+  tomato3x-call-from-bam                1.54 s     51.0 MB
+  tomato315-generate-psps               9.71 s     47.8 MB
+  tomato315-call-from-psps              2.54 s    336.0 MB
+  tomato315-call-from-alignments        3.78 s    524.5 MB
+  tomato315-call-refined                4.89 s    324.8 MB
+DIFFERS: tomato16/psps/SRS3394594.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394606.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394638.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394674.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394706.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394707.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394708.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394709.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394710.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394711.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394712.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394712_SRR7279484.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394713.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/psps/SRS3394714.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/parameters.toml
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/from_psps.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/from_psps.windows
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/from_psps.windows.histograms
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/from_alignments.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/from_alignments.windows
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/from_alignments.windows.histograms
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato63/from_alignments.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato63/from_alignments.windows
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato63/from_alignments.windows.histograms
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: hg002/from_psps.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: hg002/from_psps.windows
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: hg002/from_psps.windows.histograms
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: hg002/from_alignments.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: hg002/from_alignments.windows
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: hg002/from_alignments.windows.histograms
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato16/refined.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato1/from_alignments.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: hg002/psps/HG002.psp
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: hg002/parameters.toml
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato315/from_psps.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato315/from_psps.windows
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato315/from_psps.windows.histograms
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato315/from_alignments.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato315/from_alignments.windows
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato315/from_alignments.windows.histograms
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato315/psps
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+DIFFERS: tomato315/refined.vcf
+      (no copy of the baseline's output in /Users/jose/devel/pop_var_caller-cq-fix-b-realign/tmp/code_quality_oracle/outputs/baseline to diff against)
+identity only: 175s; timing not compared
+exit 1

@@ -1,0 +1,9 @@
+sites worse with no TR truth record, crossing a TR region edge: 380; scored: 380
+covered	A	1	2
+covered	A	2	115
+covered	main	0	55
+covered	main	1	61
+covered	main	2	1
+covered	v421_has_record	False	1
+covered	v421_has_record	True	116
+not covered	263
