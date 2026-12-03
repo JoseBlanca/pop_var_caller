@@ -13,8 +13,8 @@ use crate::region_typing::segment_criteria::{
     self, RejectionReason, SsrSegment, SsrSegmentCriteria, is_compound, split_bundles,
 };
 use crate::region_typing::{
-    BundleMember, RegionKind, STR_WINDOW_FLANK_BP, TypedRegion, TypedRegionConfig,
-    clips_at_a_bed_edge, coverage_runs, fill_generic_gaps, resolve_features, widen_str_ground,
+    BundleMember, RegionKind, TypedRegion, TypedRegionConfig, clips_at_a_bed_edge, coverage_runs,
+    fill_generic_gaps, resolve_features, widen_str_ground,
 };
 use crate::repeat_catalog::criteria::StrRepeatCriteria;
 use crate::repeat_catalog::tally::{CatalogRejectionCounts, ContigTally};
@@ -33,12 +33,18 @@ use crate::types::{Bp, ContigId, GenomeRegion, Motif, Position};
 ///
 /// The [`ContigTally`] beside the regions is what cannot be read off them: this contig's
 /// repeat coverage, and what admission turned down here.
+///
+/// **`flank_window` is how far each STR segment and bundle is widened over its flanks**
+/// ([`widen_str_ground`]): [`STR_WINDOW_FLANK_BP`](crate::region_typing::STR_WINDOW_FLANK_BP) for the
+/// ground a walk is cut into, 0 for the ground the census draws its ordinary positions from
+/// ([`RepeatCatalog::genome_segments_unwidened`](crate::repeat_catalog::RepeatCatalog::genome_segments_unwidened)).
 pub fn segments_of_contig(
     chrom: &str,
     contig: ContigId,
     contig_len: Bp,
     rows: &[FoundRepeat],
     criteria: &StrRepeatCriteria,
+    flank_window: u64,
 ) -> (Vec<TypedRegion>, ContigTally) {
     if contig_len.get() == 0 {
         return (Vec::new(), ContigTally::default());
@@ -48,7 +54,7 @@ pub fn segments_of_contig(
     let features = widen_str_ground(
         features,
         contig_len.get(),
-        STR_WINDOW_FLANK_BP,
+        flank_window,
         criteria.classification.bundle_threshold,
     );
     (fill_generic_gaps(features, contig, contig_len.get()), tally)
@@ -81,13 +87,14 @@ pub fn segments_of_contig_in(
     rows: &[FoundRepeat],
     criteria: &StrRepeatCriteria,
     wanted: &[GenomeRegion],
+    flank_window: u64,
 ) -> (Vec<TypedRegion>, ContigTally) {
     let (features, tally) =
         repeat_features_of_contig(chrom, contig, contig_len, rows, criteria, Some(wanted));
     let features = widen_str_ground(
         features,
         contig_len.get(),
-        STR_WINDOW_FLANK_BP,
+        flank_window,
         criteria.classification.bundle_threshold,
     );
     let all = fill_generic_gaps(features, contig, contig_len.get());

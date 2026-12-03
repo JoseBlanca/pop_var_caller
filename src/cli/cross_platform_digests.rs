@@ -331,7 +331,11 @@ mod tests {
     /// `cq-fix-a-window`): an STR locus covers its repeat and up to 6 flank bases each side, so the
     /// fixture's tract record, the census of its tract and the fit read from it all change. Linux
     /// (glibc) is not yet compared.
-    const FITTED_PARAMETERS_MD5: &str = "7f9f933539b6f19a0de2a3ebe845f5fd";
+    ///
+    /// **Re-recorded 2026-12-03 on macOS (arm64) only** when the census took back the flank bases
+    /// beside each repeat (`fit_pass_count_regression_2026-12-03.md` §7): the fit reads more
+    /// ordinary positions, so its numbers, and the calls made with them, move. Check on Linux.
+    const FITTED_PARAMETERS_MD5: &str = "642e72a3bc3aeb828934025a2972408b";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -575,7 +579,11 @@ mod tests {
     /// change (chrV:194 over the window to `GTG>G` at chrV:201) with `REPSTART`/`REPEND`, and the
     /// header declares those two keys. No genotype or fitted number moves. It was
     /// `d6c870e6f91ebb2199b65f7bab7e183c`. Linux (glibc) is not yet compared.
-    const CALLS_MD5: &str = "244b35bdc61707d6915a278d4db5a893";
+    ///
+    /// **Re-recorded 2026-12-03 on macOS (arm64) only** when the census took back the flank bases
+    /// beside each repeat (`fit_pass_count_regression_2026-12-03.md` §7): the fit reads more
+    /// ordinary positions, so its numbers, and the calls made with them, move. Check on Linux.
+    const CALLS_MD5: &str = "796d1e2e6ea60e7262f292ee817daca1";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -750,7 +758,11 @@ mod tests {
     /// `cq-fix-a-window`): an STR locus covers its repeat and up to 6 flank bases each side, so the
     /// fixture's tract record, the census of its tract and the fit read from it all change. Linux
     /// (glibc) is not yet compared.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "89a36f5e6da1e9a3203abfe785e043b7";
+    ///
+    /// **Re-recorded 2026-12-03 on macOS (arm64) only** when the census took back the flank bases
+    /// beside each repeat (`fit_pass_count_regression_2026-12-03.md` §7): the fit reads more
+    /// ordinary positions, so its numbers, and the calls made with them, move. Check on Linux.
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "983f48625a502b580b8c048239401325";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -970,7 +982,11 @@ mod tests {
     /// change with `REPSTART`/`REPEND`, and the
     /// header declares those two keys. No genotype or fitted number moves. It was
     /// `6fb20cd3af9b2de2b78097f251d81c2d`. Linux (glibc) is not yet compared.
-    const WITH_ERRORS_CALLS_MD5: &str = "2496043bbfd1d27c91372a5a75977425";
+    ///
+    /// **Re-recorded 2026-12-03 on macOS (arm64) only** when the census took back the flank bases
+    /// beside each repeat (`fit_pass_count_regression_2026-12-03.md` §7): the fit reads more
+    /// ordinary positions, so its numbers, and the calls made with them, move. Check on Linux.
+    const WITH_ERRORS_CALLS_MD5: &str = "2f9ada11f2b3b55d4d81984058504c15";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1153,7 +1169,11 @@ mod tests {
     /// `cq-fix-a-window`): an STR locus covers its repeat and up to 6 flank bases each side, so the
     /// fixture's tract record, the census of its tract and the fit read from it all change. Linux
     /// (glibc) is not yet compared.
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "e278ed656910b4fd8061f5c192b094e6";
+    ///
+    /// **Re-recorded 2026-12-03 on macOS (arm64) only** when the census took back the flank bases
+    /// beside each repeat (`fit_pass_count_regression_2026-12-03.md` §7): the fit reads more
+    /// ordinary positions, so its numbers, and the calls made with them, move. Check on Linux.
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "bd130982c1ae6d921c26698dd3a6a5b9";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1391,7 +1411,11 @@ mod tests {
     /// change with `REPSTART`/`REPEND`, and the
     /// header declares those two keys. No genotype or fitted number moves. It was
     /// `3d719b485daca5f474f735a79ea61535`. Linux (glibc) is not yet compared.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "f2e5c6b915cc15e8083813c1cc917f75";
+    ///
+    /// **Re-recorded 2026-12-03 on macOS (arm64) only** when the census took back the flank bases
+    /// beside each repeat (`fit_pass_count_regression_2026-12-03.md` §7): the fit reads more
+    /// ordinary positions, so its numbers, and the calls made with them, move. Check on Linux.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "5379ddbcbea1862af368f25ac5ccfc4c";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).
