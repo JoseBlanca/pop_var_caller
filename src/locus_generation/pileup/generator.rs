@@ -582,12 +582,51 @@ struct PreparedSampleReads<R: RawRefSeq, P: ReadPreparer> {
     /// [`move_to_region`](RegionReadSource::move_to_region) — a shed error has by then
     /// been taken by `end_walk`, which is what stops it outliving its region.
     done: bool,
+    /// **The read-misplacement experiment's look-ahead** (`PVC_MISPLACE`,
+    /// [`crate::read::misplacement`]): `None` unless the switch is on, and then every read is
+    /// held until the stream has passed its last base. With it off this stream is what it was.
+    misplacement: Option<crate::read::misplacement::MisplacementLookahead>,
+    /// Whether the prepared stream underneath the look-ahead has ended for the region.
+    prepared_ended: bool,
+    /// The walk's own reference handle, which the look-ahead compares each read against.
+    reference: Arc<R>,
 }
 
 impl<R: RawRefSeq, P: ReadPreparer> Iterator for PreparedSampleReads<R, P> {
     type Item = PreparedRead;
 
     fn next(&mut self) -> Option<PreparedRead> {
+        if self.misplacement.is_none() {
+            return self.next_prepared();
+        }
+        loop {
+            let ended = self.prepared_ended;
+            let lookahead = self.misplacement.as_mut().expect("checked above");
+            if lookahead.oldest_is_ready(ended) {
+                return lookahead.release();
+            }
+            if ended {
+                return None;
+            }
+            match self.next_prepared() {
+                None => self.prepared_ended = true,
+                Some(read) => {
+                    let reference = Arc::clone(&self.reference);
+                    let lookahead = self.misplacement.as_mut().expect("checked above");
+                    if let Err(source) = lookahead.hold(read, &*reference) {
+                        let region = self.region;
+                        lookahead.reset();
+                        return self.shed(LocusGenerationError::Reference { region, source });
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
+    /// The next prepared read straight from the cursor — the stream before the look-ahead.
+    fn next_prepared(&mut self) -> Option<PreparedRead> {
         while !self.done {
             let read = match self.reads.next_read() {
                 None => {
@@ -672,6 +711,10 @@ impl<R: RawRefSeq, P: ReadPreparer> RegionReadSource for PreparedSampleReads<R, 
             })?;
         self.region = segment;
         self.done = false;
+        self.prepared_ended = false;
+        if let Some(lookahead) = self.misplacement.as_mut() {
+            lookahead.reset();
+        }
         Ok(())
     }
 }
@@ -1369,6 +1412,10 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             // clears this; without it the walker's construction peek would ask a cursor
             // that has no region and read the answer as end of input.
             done: true,
+            misplacement: crate::read::misplacement::model_from_env()
+                .map(crate::read::misplacement::MisplacementLookahead::new),
+            prepared_ended: true,
+            reference: Arc::clone(&self.reference),
         };
         // Taken **after** the cursor, which is the only fallible step: taken before, an
         // unopenable chromosome would carry the run's chain-id sequence off with the error.
