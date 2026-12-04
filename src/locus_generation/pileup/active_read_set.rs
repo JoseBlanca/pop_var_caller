@@ -450,6 +450,7 @@ impl ActiveReads {
         &mut self,
         walker_pos: u32,
         chain_ids: &mut ChainIdAllocator,
+        mut expired: Option<&mut VecDeque<ActiveRead>>,
     ) -> Result<(), WalkerError> {
         // Front to back, removing in place, so the survivors keep their relative order and
         // the queue is still ascending by `read_id` afterwards. `VecDeque::remove` shifts
@@ -487,6 +488,11 @@ impl ActiveReads {
             chain_ids.note_read_exit(leaving.read.chrom_id, walker_pos)?;
             if !leaving.ever_contributed.get() {
                 self.silent_exits += 1;
+            }
+            // The `PVC_EXP_PARTIAL` experiment keeps a read that left, for records that
+            // close after it did.
+            if let Some(expired) = expired.as_deref_mut() {
+                expired.push_back(leaving);
             }
         }
         self.min_alignment_end = next_min;
@@ -719,7 +725,7 @@ mod tests {
         );
 
         // The two solo reads end at 159 and 169; the pair's mates end at 149 and 179.
-        set.expire_passed(165, &mut chain_ids).unwrap();
+        set.expire_passed(165, &mut chain_ids, None).unwrap();
         let order = set.chain_order();
         assert_eq!(order.len(), set.len(), "one entry per surviving read");
         assert!(
@@ -742,7 +748,7 @@ mod tests {
         let _r0 = s.admit(solo_read("short", 0, 100, 10), &mut a).unwrap(); // ends 109
         let r1 = s.admit(solo_read("long", 0, 100, 200), &mut a).unwrap(); // ends 299
         // Move walker to 150 — short is past, long still active.
-        s.expire_passed(150, &mut a).unwrap();
+        s.expire_passed(150, &mut a, None).unwrap();
         assert_eq!(s.len(), 1);
         assert!(s.get_by_read_id(r1).is_some());
     }
@@ -758,7 +764,7 @@ mod tests {
         let _r1 = s.admit(solo_read("b", 0, 100, 50), &mut a).unwrap(); // ends 149
         let r2 = s.admit(solo_read("c", 0, 100, 1000), &mut a).unwrap(); // ends 1099
 
-        s.expire_passed(200, &mut a).unwrap();
+        s.expire_passed(200, &mut a, None).unwrap();
         assert_eq!(s.len(), 2, "middle read expired");
         assert_eq!(
             s.get_by_read_id(r0).map(|r| r.read.qname.as_ref()),

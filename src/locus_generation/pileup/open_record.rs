@@ -32,6 +32,54 @@ use crate::locus_generation::{
     read_placed_left,
 };
 
+/// Working memory for [`OpenPileupRecord::rescore_partial_reads`], kept by the walk across
+/// records.
+#[derive(Debug, Default)]
+pub(super) struct PartialRescoreScratch {
+    before: Vec<u8>,
+    after: Vec<u8>,
+    haps: Vec<Vec<u8>>,
+    bases: Vec<u8>,
+    quals: Vec<u8>,
+    shown: Vec<u8>,
+    scores: Vec<f64>,
+    hmm: super::partial_rescore::HmmScratch,
+}
+
+/// What the `PVC_EXP_PARTIAL` experiment did over a walk, for its log line.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PartialRescoreCounts {
+    /// Records re-scored.
+    pub records: u64,
+    /// Reads scored against the record's alleles.
+    pub reads_scored: u64,
+    /// Partial observations turned into complete ones.
+    pub partials_replaced: u64,
+    /// Reads added from their soft clips alone.
+    pub clipped_added: u64,
+    /// Re-placed reads whose bases were exactly the allele they fitted best.
+    pub on_best_allele: u64,
+    /// Reads no length explained decisively better than every other.
+    pub not_decisive: u64,
+    /// Reads decisive but still stopping inside the allele they fitted best.
+    pub not_crossing: u64,
+    /// Reads placed across the allele whose bases there are no candidate.
+    pub not_a_candidate: u64,
+}
+
+impl PartialRescoreCounts {
+    pub(super) fn add(&mut self, other: &Self) {
+        self.records += other.records;
+        self.reads_scored += other.reads_scored;
+        self.partials_replaced += other.partials_replaced;
+        self.clipped_added += other.clipped_added;
+        self.on_best_allele += other.on_best_allele;
+        self.not_decisive += other.not_decisive;
+        self.not_crossing += other.not_crossing;
+        self.not_a_candidate += other.not_a_candidate;
+    }
+}
+
 /// Pre-allocated capacity for `OpenPileupRecord::folded_reads` —
 /// sized for typical WGS coverage so the per-record fold doesn't
 /// pay 4–5 grow reallocations as contributors accumulate.
@@ -157,7 +205,6 @@ impl FoldedReads {
     /// Store `state` under `read_id`, keeping the order. The fold itself goes through
     /// [`locate`](Self::locate) + [`store_at`](Self::store_at) so it pays for one search;
     /// this is the form fixtures build a table with.
-    #[cfg(test)]
     fn insert(&mut self, read_id: u32, state: FoldedReadState) {
         let slot = self.locate(read_id);
         self.store_at(slot, read_id, state);
@@ -1009,6 +1056,591 @@ impl OpenPileupRecord {
     pub fn finalise(self) -> (SampleLocusObservations, RecordWitnessCounts) {
         let (locus, witness, _storage) = self.finalise_recycling();
         (locus, witness)
+    }
+
+    /// **Whether this record is one the `PVC_EXP_PARTIAL` experiment re-scores**
+    /// ([`partial_rescore`](super::partial_rescore)): one of its alleles differs in length from
+    /// the reference by [`min_indel_len`](super::partial_rescore::min_indel_len) or more and a
+    /// read crossed the whole record showing it. A record cut at the region's edge — one with a
+    /// slide or a junction it could not reach — is left alone.
+    pub(super) fn wants_partial_rescore(&self) -> bool {
+        if self.evidence_start > 0 || !self.slide_ends.is_empty() {
+            return false;
+        }
+        let min_len = super::partial_rescore::min_indel_len();
+        let ref_len = self.alleles[0].seq.len();
+        let long = |allele: &OpenAllele| allele.seq.len().abs_diff(ref_len) >= min_len;
+        if !self.alleles.iter().skip(1).any(long) {
+            return false;
+        }
+        let end = self.footprint_end_exclusive();
+        self.folded_reads.iter().any(|(_, state)| {
+            long(&self.alleles[state.allele_index])
+                && matches!(
+                    witness_of(&state.witnessed, self.pos, end),
+                    ReadWitness::Complete
+                )
+        })
+    }
+
+    /// **Re-place the reads this record holds as partial, and the reads whose soft clips reach
+    /// into it, against the alleles its complete reads showed** — the `PVC_EXP_PARTIAL`
+    /// experiment; see [`partial_rescore`](super::partial_rescore) for the rule and its reasons.
+    ///
+    /// `reads` is every read the walk still holds near the record, expired or not. A read is
+    /// turned into a complete observation of the bases it shows over the allele it fits best,
+    /// or left as it was.
+    pub(super) fn rescore_partial_reads<F: RefSeq>(
+        &mut self,
+        reads: &[&super::active_read_set::ActiveRead],
+        reference: &F,
+        scratch: &mut PartialRescoreScratch,
+        counts: &mut PartialRescoreCounts,
+    ) -> Result<(), RefSeqError> {
+        let mode = super::partial_rescore::mode();
+        if matches!(mode, 2 | 4 | 5 | 6) {
+            return self.extend_partials_with_clips(reads, reference, scratch, counts);
+        }
+        self.replace_partials_by_pair_hmm(reads, reference, scratch, counts)?;
+        if mode == 3 {
+            self.extend_partials_with_clips(reads, reference, scratch, counts)?;
+        }
+        Ok(())
+    }
+
+    /// Mode 1 of `PVC_EXP_PARTIAL`: the pair-HMM re-placement.
+    fn replace_partials_by_pair_hmm<F: RefSeq>(
+        &mut self,
+        reads: &[&super::active_read_set::ActiveRead],
+        reference: &F,
+        scratch: &mut PartialRescoreScratch,
+        counts: &mut PartialRescoreCounts,
+    ) -> Result<(), RefSeqError> {
+        use super::partial_rescore::{
+            HAPLOTYPE_SLACK, WINDOW_MARGIN, clipped_reach, decisive_ln_ratio, forward_ln,
+            min_indel_len, read_segment, viterbi_bases_over,
+        };
+        let pos = self.pos;
+        let end = self.footprint_end_exclusive();
+        let ref_len = self.alleles[0].seq.len();
+        let min_len = min_indel_len();
+
+        // Complete reads behind each bucket, and the pairs already standing complete here.
+        let mut complete = vec![0u32; self.alleles.len()];
+        let mut complete_chains: Vec<ChainId> = Vec::new();
+        let mut folded_chains: Vec<ChainId> = Vec::new();
+        for (_, state) in self.folded_reads.iter() {
+            folded_chains.push(state.chain_id);
+            if matches!(
+                witness_of(&state.witnessed, pos, end),
+                ReadWitness::Complete
+            ) {
+                complete[state.allele_index] += 1;
+                complete_chains.push(state.chain_id);
+            }
+        }
+        complete_chains.sort_unstable();
+        folded_chains.sort_unstable();
+        // The alleles a read is placed against: the reference, every allele two complete reads
+        // showed, and every long allele one complete read showed.
+        let candidates: Vec<usize> = (0..self.alleles.len())
+            .filter(|&k| {
+                k == 0
+                    || complete[k] >= 2
+                    || (complete[k] >= 1 && self.alleles[k].seq.len().abs_diff(ref_len) >= min_len)
+            })
+            .collect();
+        if candidates.len() < 2 {
+            return Ok(());
+        }
+        let max_diff = candidates
+            .iter()
+            .map(|&k| self.alleles[k].seq.len().abs_diff(ref_len))
+            .max()
+            .unwrap_or(0) as u32;
+        let margin = max_diff + WINDOW_MARGIN;
+        let window_lo = pos.saturating_sub(margin).max(1);
+        let window_hi = end - 1 + margin;
+        let hap_lo = window_lo.saturating_sub(max_diff + HAPLOTYPE_SLACK).max(1);
+        let hap_hi = window_hi + max_diff + HAPLOTYPE_SLACK;
+        let contig = ContigId(self.chrom_id);
+        scratch.before.clear();
+        if hap_lo < pos {
+            reference.fetch_into(
+                contig,
+                u64::from(hap_lo),
+                u64::from(pos - hap_lo),
+                &mut scratch.before,
+            )?;
+        }
+        match reference.fetch_into(
+            contig,
+            u64::from(end),
+            u64::from(hap_hi - end + 1),
+            &mut scratch.after,
+        ) {
+            Ok(()) => {}
+            Err(RefSeqError::OutOfBounds { contig_length, .. }) => {
+                let available = (contig_length + 1).saturating_sub(u64::from(end));
+                scratch.after.clear();
+                if available > 0 {
+                    reference.fetch_into(contig, u64::from(end), available, &mut scratch.after)?;
+                }
+            }
+            Err(other) => return Err(other),
+        }
+        scratch.haps.clear();
+        for &k in &candidates {
+            let mut hap = Vec::with_capacity(
+                scratch.before.len() + self.alleles[k].seq.len() + scratch.after.len(),
+            );
+            hap.extend_from_slice(&scratch.before);
+            hap.extend_from_slice(&self.alleles[k].seq);
+            hap.extend_from_slice(&scratch.after);
+            scratch.haps.push(hap);
+        }
+        let allele_start = scratch.before.len();
+        counts.records += 1;
+
+        let whole = WitnessedRefPositions::from_half_open_runs([(pos, end)])
+            .expect("a record covers at least its anchor");
+        let mut added_chains: Vec<ChainId> = Vec::new();
+        let ln_ratio = decisive_ln_ratio();
+        for active in reads {
+            let read = &active.read;
+            let (reach_lo, reach_hi) = clipped_reach(read);
+            if reach_hi < pos || reach_lo >= end {
+                continue;
+            }
+            let folded = self.folded_reads.get(active.read_id);
+            match folded {
+                Some(state) => {
+                    if matches!(
+                        witness_of(&state.witnessed, pos, end),
+                        ReadWitness::Complete
+                    ) {
+                        continue;
+                    }
+                    if complete_chains.binary_search(&active.chain_id).is_ok() {
+                        continue;
+                    }
+                }
+                None => {
+                    // Only a read whose alignment stays off the record and whose clip reaches
+                    // into it; one the walk saw here and set aside stays set aside.
+                    let aligned_touches = read.alignment_end >= pos && read.alignment_start < end;
+                    if aligned_touches
+                        || self.mate_overlap_losers.contains(&active.read_id)
+                        || self.reads_without_observation.contains(&active.read_id)
+                        || self.reads_discarded_by_cap.contains(&active.read_id)
+                        || folded_chains.binary_search(&active.chain_id).is_ok()
+                        || added_chains.contains(&active.chain_id)
+                    {
+                        continue;
+                    }
+                }
+            }
+            read_segment(
+                read,
+                window_lo,
+                window_hi,
+                &mut scratch.bases,
+                &mut scratch.quals,
+            );
+            if scratch.bases.is_empty() {
+                continue;
+            }
+            counts.reads_scored += 1;
+            scratch.scores.clear();
+            for hap in &scratch.haps {
+                let score = forward_ln(&scratch.bases, &scratch.quals, hap, &mut scratch.hmm);
+                scratch.scores.push(score);
+            }
+            let (best, &best_score) = scratch
+                .scores
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(&a.0)))
+                .expect("two candidates at least");
+            let best_len = self.alleles[candidates[best]].seq.len();
+            let decisive = candidates.iter().zip(&scratch.scores).all(|(&k, &score)| {
+                self.alleles[k].seq.len() == best_len || best_score - score >= ln_ratio
+            });
+            if !decisive {
+                counts.not_decisive += 1;
+                continue;
+            }
+            let allele_len = self.alleles[candidates[best]].seq.len();
+            let Some(min_q) = viterbi_bases_over(
+                &scratch.bases,
+                &scratch.quals,
+                &scratch.haps[best],
+                allele_start,
+                allele_start + allele_len,
+                &mut scratch.hmm,
+                &mut scratch.shown,
+            ) else {
+                counts.not_crossing += 1;
+                continue;
+            };
+            // **Only a read that then shows one of the candidates exactly**, unknown bases
+            // aside. A read the pair-HMM places across the allele but whose bases there spell
+            // something else is either misread there or carries a change the reference flanks
+            // do not — a neighbouring indel, at HG002 chr3:196,591,599 — and its best
+            // alignment is then no evidence of what it would have shown.
+            let Some(new_index) = candidates.iter().copied().find(|&k| {
+                crate::locus_generation::agrees_where_known(&scratch.shown, &self.alleles[k].seq)
+            }) else {
+                counts.not_a_candidate += 1;
+                continue;
+            };
+            let mapq = u32::from(read.mapq);
+            let contribution = AlleleSupportStats {
+                num_obs: 1,
+                q_sum: minted_ln_read_error(min_q, read.mq_log_err),
+                fwd: u32::from(!read.is_reverse_strand),
+                placed_left: u32::from(read_placed_left(
+                    u64::from(read.alignment_start),
+                    u64::from(read.alignment_end),
+                    u64::from(pos),
+                    u64::from(pos),
+                )),
+                low_quality: u32::from(crate::locus_generation::is_low_base_quality(min_q)),
+                mapq_sum: mapq,
+                mapq_sum_sq: u64::from(mapq) * u64::from(mapq),
+            };
+            if let Some(previous) = self.folded_reads.remove(active.read_id) {
+                subtract_contribution(
+                    &mut self.alleles[previous.allele_index].support,
+                    &previous.contribution,
+                );
+                counts.partials_replaced += 1;
+            } else {
+                added_chains.push(active.chain_id);
+                counts.clipped_added += 1;
+            }
+            if new_index == candidates[best] {
+                counts.on_best_allele += 1;
+            }
+            add_contribution(&mut self.alleles[new_index].support, &contribution);
+            self.folded_reads.insert(
+                active.read_id,
+                FoldedReadState {
+                    allele_index: new_index,
+                    contribution,
+                    chain_id: active.chain_id,
+                    read_group: read.read_group,
+                    witnessed: whole.clone(),
+                    // Placed by the pair-HMM across the whole record, so the reach checks the
+                    // walk applies to its own alignments do not apply.
+                    aligned_end_exclusive: u32::MAX,
+                    aligned_start: 1,
+                },
+            );
+        }
+        evict_unsupported_alleles(&mut self.alleles, &mut self.folded_reads);
+        Ok(())
+    }
+
+    /// **Mode 2 of `PVC_EXP_PARTIAL`: a partial read keeps its witness and gains the bases its
+    /// soft clip shows past the border it ran out at; a read whose clip alone reaches into the
+    /// record becomes a partial flush to the border its alignment holds.** What those bases are
+    /// worth is then the partial-read rule's to judge (`read_likelihoods.md` §5.3): a read
+    /// flush right is a suffix of the reference before the locus followed by the allele, one
+    /// flush left a prefix of the allele followed by the reference after it, compared exactly.
+    ///
+    /// No allele is proposed and no read becomes complete, so candidate selection and the
+    /// artifact tests, which read complete reads only, see what they saw before.
+    fn extend_partials_with_clips<F: RefSeq>(
+        &mut self,
+        reads: &[&super::active_read_set::ActiveRead],
+        reference: &F,
+        scratch: &mut PartialRescoreScratch,
+        counts: &mut PartialRescoreCounts,
+    ) -> Result<(), RefSeqError> {
+        use super::partial_rescore::{Anchor, bases_from_border, clipped_reach, soft_clips};
+        use crate::calling::likelihood::generic::{
+            carrier_sequence_ends_with, carrier_sequence_starts_with,
+        };
+        let mode = super::partial_rescore::mode();
+        let pos = self.pos;
+        let end = self.footprint_end_exclusive();
+        let locus_len = end - pos;
+        if locus_len < 2 {
+            return Ok(());
+        }
+        let longest = self.alleles.iter().map(|a| a.seq.len()).max().unwrap_or(0);
+        // The bases a read can tell alleles apart with: the longest allele and a margin of
+        // flank beyond it.
+        let cap = longest + super::partial_rescore::WINDOW_MARGIN as usize;
+        if mode != 3 {
+            counts.records += 1;
+        }
+        // Mode 4: the alleles a read whose bases fit exactly one of them is counted complete
+        // for — the reference, every allele two complete reads showed, every long allele one
+        // complete read showed — and the reference either side, as far as a read can reach.
+        let mut convert_to: Vec<usize> = Vec::new();
+        if matches!(mode, 4..=6) {
+            let ref_len = self.alleles[0].seq.len();
+            let min_len = super::partial_rescore::min_indel_len();
+            let mut complete = vec![0u32; self.alleles.len()];
+            for (_, state) in self.folded_reads.iter() {
+                if matches!(
+                    witness_of(&state.witnessed, pos, end),
+                    ReadWitness::Complete
+                ) {
+                    complete[state.allele_index] += 1;
+                }
+            }
+            // Modes 5 and 6 ask only the question the record was re-scored for: the reference
+            // against its long alleles.
+            convert_to = (0..self.alleles.len())
+                .filter(|&k| {
+                    k == 0
+                        || (mode == 4 && complete[k] >= 2)
+                        || (complete[k] >= 1
+                            && self.alleles[k].seq.len().abs_diff(ref_len) >= min_len)
+                })
+                .collect();
+            let contig = ContigId(self.chrom_id);
+            let flank = cap as u32;
+            let from = pos.saturating_sub(flank).max(1);
+            scratch.before.clear();
+            if from < pos {
+                reference.fetch_into(
+                    contig,
+                    u64::from(from),
+                    u64::from(pos - from),
+                    &mut scratch.before,
+                )?;
+            }
+            match reference.fetch_into(contig, u64::from(end), u64::from(flank), &mut scratch.after)
+            {
+                Ok(()) => {}
+                Err(RefSeqError::OutOfBounds { contig_length, .. }) => {
+                    let available = (contig_length + 1).saturating_sub(u64::from(end));
+                    scratch.after.clear();
+                    if available > 0 {
+                        reference.fetch_into(
+                            contig,
+                            u64::from(end),
+                            available,
+                            &mut scratch.after,
+                        )?;
+                    }
+                }
+                Err(other) => return Err(other),
+            }
+        }
+        let whole = WitnessedRefPositions::from_half_open_runs([(pos, end)])
+            .expect("a record covers at least its anchor");
+        let mut folded_chains: Vec<ChainId> =
+            self.folded_reads.iter().map(|(_, s)| s.chain_id).collect();
+        folded_chains.sort_unstable();
+        let mut added_chains: Vec<ChainId> = Vec::new();
+        for active in reads {
+            let read = &active.read;
+            let (left_clip, right_clip) = soft_clips(read);
+            let (reach_lo, reach_hi) = clipped_reach(read);
+            if reach_hi < pos || reach_lo >= end {
+                continue;
+            }
+            // Which border the alignment holds, and whether the clip on the record's side is
+            // what reaches into it.
+            let (anchor, folded) = match self.folded_reads.get(active.read_id) {
+                Some(state) => {
+                    let ReadWitness::Partial { positions } = witness_of(&state.witnessed, pos, end)
+                    else {
+                        continue;
+                    };
+                    let len = LocusLen::from_positions(u64::from(locus_len));
+                    let anchor = match (positions.is_flush_left(), positions.is_flush_right(len)) {
+                        (true, false) => Anchor::LeftAnchored,
+                        (false, true) => Anchor::RightAnchored,
+                        _ => continue,
+                    };
+                    // Only a read whose own clip lies on the side it ran out at has anything
+                    // to add.
+                    let clip = match anchor {
+                        Anchor::RightAnchored => left_clip,
+                        Anchor::LeftAnchored => right_clip,
+                    };
+                    if clip == 0 || positions.runs().len() != 1 {
+                        continue;
+                    }
+                    (anchor, true)
+                }
+                None => {
+                    if self.mate_overlap_losers.contains(&active.read_id)
+                        || self.reads_without_observation.contains(&active.read_id)
+                        || self.reads_discarded_by_cap.contains(&active.read_id)
+                        || folded_chains.binary_search(&active.chain_id).is_ok()
+                        || added_chains.contains(&active.chain_id)
+                    {
+                        continue;
+                    }
+                    if read.alignment_start >= end && left_clip > 0 {
+                        (Anchor::RightAnchored, false)
+                    } else if read.alignment_end < pos && right_clip > 0 {
+                        (Anchor::LeftAnchored, false)
+                    } else {
+                        continue;
+                    }
+                }
+            };
+            bases_from_border(
+                read,
+                anchor,
+                pos,
+                end,
+                cap,
+                &mut scratch.bases,
+                &mut scratch.quals,
+            );
+            if scratch.bases.is_empty() {
+                continue;
+            }
+            counts.reads_scored += 1;
+            // Mode 4: a read whose bases fit exactly one of the alleles is a complete read of it.
+            if matches!(mode, 4..=6) {
+                let mut fitting = convert_to.iter().copied().filter(|&k| {
+                    let allele = &self.alleles[k].seq;
+                    match anchor {
+                        Anchor::RightAnchored => {
+                            carrier_sequence_ends_with(&scratch.before, allele, &scratch.bases)
+                        }
+                        Anchor::LeftAnchored => {
+                            carrier_sequence_starts_with(allele, &scratch.after, &scratch.bases)
+                        }
+                    }
+                });
+                let (first, second) = (fitting.next(), fitting.next());
+                // Mode 5 and 6: bases that fit neither the reference nor a long allele are left
+                // as the walk minted them — they would speak for some other spelling.
+                if mode != 4 && first.is_none() {
+                    counts.not_a_candidate += 1;
+                    continue;
+                }
+                if let (true, Some(only), None) = (mode != 5, first, second) {
+                    let min_q = scratch.quals.iter().copied().min().unwrap_or(0);
+                    let ln_q = minted_ln_read_error(min_q, read.mq_log_err);
+                    let mapq = u32::from(read.mapq);
+                    let mut contribution = AlleleSupportStats {
+                        num_obs: 1,
+                        q_sum: ln_q,
+                        fwd: u32::from(!read.is_reverse_strand),
+                        placed_left: u32::from(read_placed_left(
+                            u64::from(read.alignment_start),
+                            u64::from(read.alignment_end),
+                            u64::from(pos),
+                            u64::from(pos),
+                        )),
+                        low_quality: u32::from(crate::locus_generation::is_low_base_quality(min_q)),
+                        mapq_sum: mapq,
+                        mapq_sum_sq: u64::from(mapq) * u64::from(mapq),
+                    };
+                    if folded {
+                        // PANIC-FREE: `get` found it above and nothing since has removed it.
+                        let previous = self
+                            .folded_reads
+                            .remove(active.read_id)
+                            .expect("folded above");
+                        subtract_contribution(
+                            &mut self.alleles[previous.allele_index].support,
+                            &previous.contribution,
+                        );
+                        // The worse of the two errors: what the walk minted over the bases it
+                        // placed, and what the bases added here carry.
+                        contribution.q_sum = contribution.q_sum.max(previous.contribution.q_sum);
+                        contribution.low_quality = contribution
+                            .low_quality
+                            .max(previous.contribution.low_quality);
+                        counts.partials_replaced += 1;
+                    } else {
+                        added_chains.push(active.chain_id);
+                        counts.clipped_added += 1;
+                    }
+                    counts.on_best_allele += 1;
+                    add_contribution(&mut self.alleles[only].support, &contribution);
+                    self.folded_reads.insert(
+                        active.read_id,
+                        FoldedReadState {
+                            allele_index: only,
+                            contribution,
+                            chain_id: active.chain_id,
+                            read_group: read.read_group,
+                            witnessed: whole.clone(),
+                            aligned_end_exclusive: u32::MAX,
+                            aligned_start: 1,
+                        },
+                    );
+                    continue;
+                }
+            }
+            let new_index = match find_allele_index(&self.alleles, &scratch.bases) {
+                Some(index) => index,
+                None => {
+                    self.alleles.push(OpenAllele::new(scratch.bases.clone()));
+                    self.alleles.len() - 1
+                }
+            };
+            if folded {
+                // PANIC-FREE: `get` found it above and nothing since has removed it.
+                let mut state = self
+                    .folded_reads
+                    .remove(active.read_id)
+                    .expect("folded above");
+                subtract_contribution(
+                    &mut self.alleles[state.allele_index].support,
+                    &state.contribution,
+                );
+                state.allele_index = new_index;
+                add_contribution(&mut self.alleles[new_index].support, &state.contribution);
+                self.folded_reads.insert(active.read_id, state);
+                counts.partials_replaced += 1;
+            } else {
+                let min_q = scratch.quals.iter().copied().min().unwrap_or(0);
+                let mapq = u32::from(read.mapq);
+                let contribution = AlleleSupportStats {
+                    num_obs: 1,
+                    q_sum: minted_ln_read_error(min_q, read.mq_log_err),
+                    fwd: u32::from(!read.is_reverse_strand),
+                    placed_left: u32::from(read_placed_left(
+                        u64::from(read.alignment_start),
+                        u64::from(read.alignment_end),
+                        u64::from(pos),
+                        u64::from(pos),
+                    )),
+                    low_quality: u32::from(crate::locus_generation::is_low_base_quality(min_q)),
+                    mapq_sum: mapq,
+                    mapq_sum_sq: u64::from(mapq) * u64::from(mapq),
+                };
+                // One position at the border it holds: flush there and not at the other.
+                let run = match anchor {
+                    Anchor::RightAnchored => (end - 1, end),
+                    Anchor::LeftAnchored => (pos, pos + 1),
+                };
+                let witnessed = WitnessedRefPositions::from_half_open_runs([run])
+                    .expect("a run of one position");
+                add_contribution(&mut self.alleles[new_index].support, &contribution);
+                self.folded_reads.insert(
+                    active.read_id,
+                    FoldedReadState {
+                        allele_index: new_index,
+                        contribution,
+                        chain_id: active.chain_id,
+                        read_group: read.read_group,
+                        witnessed,
+                        aligned_end_exclusive: u32::MAX,
+                        aligned_start: 1,
+                    },
+                );
+                added_chains.push(active.chain_id);
+                counts.clipped_added += 1;
+            }
+        }
+        evict_unsupported_alleles(&mut self.alleles, &mut self.folded_reads);
+        Ok(())
     }
 
     /// Convert into the finished locus ng emits: the region, the reference bytes under it,

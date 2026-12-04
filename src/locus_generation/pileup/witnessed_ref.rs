@@ -66,7 +66,6 @@ impl WitnessedRefPositions {
     /// only in the clippy step — under `cargo test --lib` the attribute is `cfg`-ed away
     /// entirely — where this errors with `no method named from_half_open_runs` in every
     /// profile.
-    #[cfg(test)]
     pub(super) fn from_half_open_runs(runs: impl IntoIterator<Item = (u32, u32)>) -> Option<Self> {
         canonicalise_runs(runs.into_iter().collect()).map(Self)
     }

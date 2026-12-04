@@ -36,14 +36,15 @@ use crate::types::{ChainId, ReadGroupId};
 use crate::locus_generation::SampleLocusObservations;
 use crate::types::GenomeRegion;
 
+use super::active_read_set::ActiveRead;
 use super::active_read_set::ActiveReads;
 use super::chain_id_allocator::{ChainIdAllocator, ChainIdAllocatorCounters};
 use super::decompose::ReadEvent;
 use super::errors::WalkerError;
 use super::fast_column::FastColumnScratch;
 use super::open_record::{
-    JunctionAtRegionStart, OpenPileupRecord, OpenPileupRecordTable, ReadContribution,
-    process_position,
+    JunctionAtRegionStart, OpenPileupRecord, OpenPileupRecordTable, PartialRescoreCounts,
+    PartialRescoreScratch, ReadContribution, process_position,
 };
 use super::read_sampling;
 use super::{PreparedRead, ReadLengthError, WalkerConfig};
@@ -386,7 +387,8 @@ where
             // emitted rather than dropped on the floor so the clamp can count
             // them.
             if self.reached_stop() {
-                self.state.flush_chromosome_into(&mut self.pending)?;
+                self.state
+                    .flush_chromosome_into(&self.reference, &mut self.pending)?;
                 self.done = true;
                 return Ok(());
             }
@@ -396,7 +398,8 @@ where
             // would leak open records whose anchors sit ahead of
             // the walker but inside the active set's coverage.
             if self.reads.peek().is_none() && self.state.active_reads.is_empty() {
-                self.state.flush_chromosome_into(&mut self.pending)?;
+                self.state
+                    .flush_chromosome_into(&self.reference, &mut self.pending)?;
                 self.done = true;
                 return Ok(());
             }
@@ -437,7 +440,8 @@ where
                 }
             };
             if let Some(new_chrom) = chrom_transition {
-                self.state.flush_chromosome_into(&mut self.pending)?;
+                self.state
+                    .flush_chromosome_into(&self.reference, &mut self.pending)?;
                 self.state.enter_chrom(new_chrom);
             }
 
@@ -487,7 +491,8 @@ where
             self.state
                 .process_position(&self.reference, &mut self.pending)?;
             self.state.expire_passed_reads()?;
-            self.state.close_aged_records_into(&mut self.pending);
+            self.state
+                .close_aged_records_into(&self.reference, &mut self.pending)?;
 
             // Advance walker_pos to the next interesting position:
             // walker_pos+1 if any active read still has events at
@@ -875,6 +880,55 @@ struct WalkerState {
     /// starts *after* any column the fast lane builds there, so the held locus still goes out
     /// first.
     sealed: Option<SampleLocusObservations>,
+    /// **The `PVC_EXP_PARTIAL` experiment's hold** — `None` unless it is on
+    /// ([`partial_rescore`](super::partial_rescore)). Records it re-scores wait here until
+    /// every read whose soft clip could reach them has been admitted, and every locus closed
+    /// after them waits behind them, so the output stays in coordinate order.
+    rescore: Option<Box<RescoreHold>>,
+}
+
+/// What the `PVC_EXP_PARTIAL` experiment keeps across walker steps.
+#[derive(Default)]
+struct RescoreHold {
+    /// Loci closed and waiting, in coordinate order.
+    held: VecDeque<HeldLocus>,
+    /// Reads that left the active set but may still reach a record not yet re-scored.
+    expired: VecDeque<ActiveRead>,
+    scratch: PartialRescoreScratch,
+    counts: PartialRescoreCounts,
+    /// The longest read admitted: how far past a record a read whose left clip reaches back
+    /// into it can start.
+    max_read_len: u32,
+}
+
+impl Drop for RescoreHold {
+    fn drop(&mut self) {
+        let c = &self.counts;
+        if c.records > 0 {
+            tracing::debug!(
+                "PVC_EXP_PARTIAL: records={} reads_scored={} partials_replaced={} clipped_added={} on_best_allele={} not_decisive={} not_crossing={} not_a_candidate={}",
+                c.records,
+                c.reads_scored,
+                c.partials_replaced,
+                c.clipped_added,
+                c.on_best_allele,
+                c.not_decisive,
+                c.not_crossing,
+                c.not_a_candidate
+            );
+        }
+    }
+}
+
+/// One closed locus in [`RescoreHold::held`].
+enum HeldLocus {
+    /// Finished, waiting only for the loci before it.
+    Ready(SampleLocusObservations),
+    /// To be re-scored once the walker reaches `release_at`.
+    Waiting {
+        record: OpenPileupRecord,
+        release_at: u32,
+    },
 }
 
 impl WalkerState {
@@ -915,6 +969,7 @@ impl WalkerState {
             fast_column_enabled: std::env::var_os("PVC_FAST_COLUMN")
                 .is_none_or(|value| value != "0"),
             sealed: None,
+            rescore: super::partial_rescore::enabled().then(Box::default),
         }
     }
 
@@ -1006,7 +1061,13 @@ impl WalkerState {
             // positions in a region they may not even be on, and
             // `positions_short_of_cap` would blame this region for the last one's losses.
             ceiling_losses_by_end,
+            // Region-scoped like `sealed`: what it holds belongs to the region being left.
+            rescore,
         } = self;
+        if let Some(hold) = rescore.as_deref_mut() {
+            hold.held.clear();
+            hold.expired.clear();
+        }
         *region_end = bound;
         *junction_start_pending = junction_start;
         *junction = None;
@@ -1153,6 +1214,9 @@ impl WalkerState {
         }
 
         self.last_admitted_locus = Some(read_locus);
+        if let Some(hold) = self.rescore.as_deref_mut() {
+            hold.max_read_len = hold.max_read_len.max(read.seq.len() as u32);
+        }
         self.active_reads.admit(read, &mut self.chain_ids)?;
         self.summary.reads_admitted += 1;
         Ok(())
@@ -1501,33 +1565,153 @@ impl WalkerState {
     /// the walker and append them to `out` in emission order.
     /// Returns without touching `out` if there are no aged records
     /// to drain.
-    fn close_aged_records_into(&mut self, out: &mut VecDeque<SampleLocusObservations>) {
+    fn close_aged_records_into<F: RefSeq>(
+        &mut self,
+        reference: &F,
+        out: &mut VecDeque<SampleLocusObservations>,
+    ) -> Result<(), WalkerError> {
         // The ordinary column's locus, if one is a step old. First, because the table is
         // empty whenever one is held — see `sealed`.
         self.emit_held_locus_into(out);
         self.open_records
             .drain_aged_into(self.walker_pos, &mut self.drained_buf);
-        if self.drained_buf.is_empty() {
-            return;
-        }
         // `finalise()` consumes each `OpenPileupRecord` by value, so
         // we drain the hoisted buffer rather than `into_iter()`ing
         // it; the backing `Vec` stays allocated and reusable.
-        for open in self.drained_buf.drain(..) {
-            // The witness tally is resolved at `finalise`. **Resolved there** because a
-            // witness is a read's extent measured against the record's *final* footprint,
-            // which only `finalise` knows and no later caller can reconstruct — the reads may
-            // have expired. Two of its counts the locus already carries
-            // (`reads_without_observation`, `reads_discarded_by_cap`) and the complete/partial
-            // split is read only by tests; the **holed** pair is kept, because nothing else in
-            // a non-test build can state how often a read was blind in the middle of a record.
+        let mut drained = std::mem::take(&mut self.drained_buf);
+        for open in drained.drain(..) {
+            self.route_closed_record(open, out);
+        }
+        self.drained_buf = drained;
+        self.release_held(reference, out, false)
+    }
+
+    /// Finalise a closed record and hand it over — or, under `PVC_EXP_PARTIAL`, put it in the
+    /// hold when it is to be re-scored or something before it is still held.
+    fn route_closed_record(
+        &mut self,
+        open: OpenPileupRecord,
+        out: &mut VecDeque<SampleLocusObservations>,
+    ) {
+        if let Some(hold) = self.rescore.as_deref_mut()
+            && (!hold.held.is_empty() || open.wants_partial_rescore())
+        {
+            if open.wants_partial_rescore() {
+                let release_at = open
+                    .footprint_end_exclusive()
+                    .saturating_add(hold.max_read_len);
+                hold.held.push_back(HeldLocus::Waiting {
+                    record: open,
+                    release_at,
+                });
+                return;
+            }
             let (record, witness, storage) = open.finalise_recycling();
             self.open_records.recycle(storage);
             self.summary.reads_with_holed_witness += u64::from(witness.reads_with_holed_witness);
             self.summary.hole_positions += u64::from(witness.hole_positions);
-            out.push_back(record);
-            self.summary.records_emitted += 1;
+            hold.held.push_back(HeldLocus::Ready(record));
+            return;
         }
+        // The witness tally is resolved at `finalise`. **Resolved there** because a
+        // witness is a read's extent measured against the record's *final* footprint,
+        // which only `finalise` knows and no later caller can reconstruct — the reads may
+        // have expired. Two of its counts the locus already carries
+        // (`reads_without_observation`, `reads_discarded_by_cap`) and the complete/partial
+        // split is read only by tests; the **holed** pair is kept, because nothing else in
+        // a non-test build can state how often a read was blind in the middle of a record.
+        let (record, witness, storage) = open.finalise_recycling();
+        self.open_records.recycle(storage);
+        self.summary.reads_with_holed_witness += u64::from(witness.reads_with_holed_witness);
+        self.summary.hole_positions += u64::from(witness.hole_positions);
+        out.push_back(record);
+        self.summary.records_emitted += 1;
+    }
+
+    /// Hand over a finished locus, behind whatever the `PVC_EXP_PARTIAL` hold still holds.
+    fn route_finished(
+        &mut self,
+        locus: SampleLocusObservations,
+        out: &mut VecDeque<SampleLocusObservations>,
+    ) {
+        if let Some(hold) = self.rescore.as_deref_mut()
+            && !hold.held.is_empty()
+        {
+            hold.held.push_back(HeldLocus::Ready(locus));
+            return;
+        }
+        out.push_back(locus);
+        self.summary.records_emitted += 1;
+    }
+
+    /// Re-score and hand over the held records the walker has gone far enough past — every
+    /// one when `force` — with the finished loci queued behind each, then forget the expired
+    /// reads nothing held or open can still need.
+    fn release_held<F: RefSeq>(
+        &mut self,
+        reference: &F,
+        out: &mut VecDeque<SampleLocusObservations>,
+        force: bool,
+    ) -> Result<(), WalkerError> {
+        let Some(hold) = self.rescore.as_deref_mut() else {
+            return Ok(());
+        };
+        while let Some(front) = hold.held.front() {
+            if let HeldLocus::Waiting { release_at, .. } = front
+                && !force
+                && self.walker_pos < *release_at
+            {
+                break;
+            }
+            // PANIC-FREE: `front` was `Some` on the line above.
+            match hold.held.pop_front().expect("front was Some") {
+                HeldLocus::Ready(locus) => {
+                    out.push_back(locus);
+                    self.summary.records_emitted += 1;
+                }
+                HeldLocus::Waiting { mut record, .. } => {
+                    let reads: Vec<&ActiveRead> = self
+                        .active_reads
+                        .iter()
+                        .chain(hold.expired.iter())
+                        .collect();
+                    let mut counts = PartialRescoreCounts::default();
+                    record
+                        .rescore_partial_reads(&reads, reference, &mut hold.scratch, &mut counts)
+                        .map_err(|source| WalkerError::Fasta {
+                            chrom_id: record.chrom_id,
+                            start: record.pos,
+                            start_plus_len: record.footprint_end_exclusive(),
+                            source,
+                        })?;
+                    hold.counts.add(&counts);
+                    let (locus, witness, storage) = record.finalise_recycling();
+                    self.open_records.recycle(storage);
+                    self.summary.reads_with_holed_witness +=
+                        u64::from(witness.reads_with_holed_witness);
+                    self.summary.hole_positions += u64::from(witness.hole_positions);
+                    out.push_back(locus);
+                    self.summary.records_emitted += 1;
+                }
+            }
+        }
+        // The first position anything still waiting or open can need a read to reach.
+        let mut needed_from = self.walker_pos;
+        if let Some(anchor) = self.open_records.first_open_anchor() {
+            needed_from = needed_from.min(anchor);
+        }
+        for held in &hold.held {
+            if let HeldLocus::Waiting { record, .. } = held {
+                needed_from = needed_from.min(record.pos);
+            }
+        }
+        while let Some(read) = hold.expired.front() {
+            if super::partial_rescore::clipped_reach(&read.read).1 >= needed_from {
+                break;
+            }
+            hold.expired.pop_front();
+        }
+        Ok(())
     }
 
     /// Hand over an ordinary column's locus once the walker has passed it — the moment the
@@ -1539,8 +1723,8 @@ impl WalkerState {
             .is_some_and(|locus| locus.region.end.0 < u64::from(self.walker_pos))
         {
             // PANIC-FREE: the predicate above only holds on `Some`.
-            out.push_back(self.sealed.take().expect("just tested as Some"));
-            self.summary.records_emitted += 1;
+            let locus = self.sealed.take().expect("just tested as Some");
+            self.route_finished(locus, out);
         }
     }
 
@@ -1553,8 +1737,9 @@ impl WalkerState {
             self.walker_pos > 0,
             "walker_pos starts at 1 and never decreases below 1",
         );
+        let expired = self.rescore.as_deref_mut().map(|hold| &mut hold.expired);
         self.active_reads
-            .expire_passed(self.walker_pos, &mut self.chain_ids)
+            .expire_passed(self.walker_pos, &mut self.chain_ids, expired)
     }
 
     fn advance(&mut self, next_pulled: Option<&PreparedRead>) -> Result<(), WalkerError> {
@@ -1592,16 +1777,16 @@ impl WalkerState {
     /// Finalise everything still in flight at end-of-chromosome
     /// (or end-of-input), appending the records to `out` in
     /// emission order.
-    fn flush_chromosome_into(
+    fn flush_chromosome_into<F: RefSeq>(
         &mut self,
+        reference: &F,
         out: &mut VecDeque<SampleLocusObservations>,
     ) -> Result<(), WalkerError> {
         // The held ordinary-column locus goes with the records it stood among, and first:
         // its anchor is the smallest of them. Unconditional here, as `drain_all` is — a
         // chromosome flush closes everything still in flight regardless of the walker.
         if let Some(locus) = self.sealed.take() {
-            out.push_back(locus);
-            self.summary.records_emitted += 1;
+            self.route_finished(locus, out);
         }
         // Drain remaining open records (anything that was still
         // open at end-of-chromosome is by definition ready to
@@ -1611,11 +1796,13 @@ impl WalkerState {
             // dropped rather than handed back: this runs once per chromosome, against
             // 86 million times for the loop that does hand it back, so the pool is
             // better left holding whatever the walk was using mid-chromosome.
-            let (record, witness, _storage) = open.finalise_recycling();
-            self.summary.reads_with_holed_witness += u64::from(witness.reads_with_holed_witness);
-            self.summary.hole_positions += u64::from(witness.hole_positions);
-            out.push_back(record);
-            self.summary.records_emitted += 1;
+            self.route_closed_record(open, out);
+        }
+        // Everything held is re-scored with the reads there are: no more will come on this
+        // chromosome.
+        self.release_held(reference, out, true)?;
+        if let Some(hold) = self.rescore.as_deref_mut() {
+            hold.expired.clear();
         }
         // Release any active-set reads so the active-count
         // bookkeeping is correct at the chromosome boundary. With

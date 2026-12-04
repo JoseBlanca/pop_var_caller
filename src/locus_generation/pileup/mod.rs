@@ -67,6 +67,7 @@ mod fast_column;
 mod generator;
 mod genome_walk;
 mod open_record;
+mod partial_rescore;
 /// **ng's, not a copy** — the deterministic per-read number both depth caps select on,
 /// so which reads survive a cap is a fact about the reads and not about the container
 /// that happens to hold them.
