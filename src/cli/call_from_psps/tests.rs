@@ -21,10 +21,6 @@ fn args_of(argv: &[&str]) -> CallFromPspsArgs {
     }
 }
 
-fn refusal_of(argv: &[&str]) -> clap::Error {
-    Cli::try_parse_from(argv).expect_err("this argument vector must be refused")
-}
-
 /// The shortest run a person can type.
 fn a_defaults_run() -> Vec<&'static str> {
     vec![
@@ -55,12 +51,13 @@ fn the_subcommand_is_spelled_call_from_psps() {
     );
 }
 
-/// **A run naming neither a parameters file nor the defaults is refused, and told both
-/// answers** — the same group direct mode uses, so the two commands cannot come to disagree
-/// about how a run says where its numbers come from.
+/// **A run naming neither a parameters file nor the defaults is refused before it reads
+/// anything, and told both answers**: `pvc estimate-parameters` for fitted numbers, or
+/// `--defaults` for the built-in ones. The psp named does not exist, so a refusal for any later
+/// reason would be a different error.
 #[test]
 fn a_run_that_names_neither_a_parameters_file_nor_the_defaults_is_refused() {
-    let refused = refusal_of(&[
+    let args = args_of(&[
         "pvc",
         "call-from-psps",
         "--reference",
@@ -70,9 +67,15 @@ fn a_run_that_names_neither_a_parameters_file_nor_the_defaults_is_refused() {
         "--output",
         "calls.vcf",
     ]);
+    let refused = run_call_from_psps(&args).expect_err("a run with no numbers is refused");
+    assert!(
+        matches!(refused, CallFromPspsCliError::NoParameterSource),
+        "and got: {refused:?}"
+    );
     let rendered = refused.to_string();
-    assert!(rendered.contains("--parameters"), "and got: {rendered}");
-    assert!(rendered.contains("--defaults"), "and got: {rendered}");
+    for named in ["--parameters", "--defaults", "pvc estimate-parameters"] {
+        assert!(rendered.contains(named), "{named} missing from: {rendered}");
+    }
 }
 
 /// **`--regions` parses, and is optional**: a run without it calls the psps' whole ground.

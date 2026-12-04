@@ -11,8 +11,8 @@
 //! # What it needs, and what it decides for itself
 //!
 //! In: the reference, the tandem-repeat catalog built beside it, one alignment file per
-//! sample, the stretch of genome to call over, and the model's numbers — either a parameters
-//! file or `--defaults`.
+//! sample, the stretch of genome to call over, and the model's numbers — a parameters file, or
+//! without one the numbers built into pvc.
 //!
 //! Out: **two files**. The VCF, and the run's log (`pvc_calls.log` beside it unless `--log` says
 //! otherwise), which holds every number the run scored with as a parameters file between two
@@ -80,15 +80,10 @@ use crate::vcf::writer::{VcfWriteError, VcfWriter, is_standard_output};
 
 /// `call-from-alignments` arguments.
 ///
-/// **`--parameters` and `--defaults` are one group, and exactly one of them is required.** A
-/// group rather than a pair of conflicting flags so that a run naming neither is told both
-/// answers rather than only the first: the message reads *one of --parameters, --defaults*.
+/// **Without `--parameters`, the run calls with the built-in numbers** (owner's decision,
+/// 2026-12-04; `doc/devel/ng/spec/command_line.md` §5.1): `--defaults` is implied, still
+/// accepted, and refused beside `--parameters`. `call-from-psps` still requires one of the two.
 #[derive(Debug, Args, Clone)]
-#[command(group(
-    clap::ArgGroup::new("where the numbers come from")
-        .required(true)
-        .args(["parameters", "defaults"])
-))]
 pub struct CallFromAlignmentsArgs {
     /// The reference FASTA every alignment file was made against. A `.fai` index is built
     /// beside it if there is none.
@@ -122,20 +117,31 @@ pub struct CallFromAlignmentsArgs {
     #[arg(long)]
     pub regions: Option<PathBuf>,
 
-    /// A parameters file, as `pvc estimate-parameters` writes it for this cohort.
+    /// A parameters file, as `pvc estimate-parameters` writes it for this cohort. Without it,
+    /// the run calls with the numbers built into pvc (see --defaults).
     ///
     /// It is refused if it was fitted against another reference, or for other samples or read
     /// groups.
     #[arg(long)]
     pub parameters: Option<PathBuf>,
 
-    /// Call with the numbers built into pvc instead of a parameters file.
+    /// Call with the numbers built into pvc. This is what a run without --parameters does, so
+    /// the flag is optional; it cannot be given with --parameters.
     ///
     /// These double every base's reported error probability (Illumina qualities are taken to be
     /// optimistic by about a factor of two), and assume no contamination and no inbreeding. They
     /// use built-in repeat stutter rates. Fitted numbers come from psp mode, through
     /// `pvc estimate-parameters`.
-    #[arg(long)]
+    //
+    // **True unless --parameters is given**, typed or not, so the parsed arguments — and the
+    // run's log, which records every setting — read the same with the flag as without it.
+    // Conflicts are checked only between typed arguments, so the implied value never clashes.
+    #[arg(
+        long,
+        conflicts_with = "parameters",
+        default_value_t = true,
+        default_value_if("parameters", clap::builder::ArgPredicate::IsPresent, "false")
+    )]
     pub defaults: bool,
 
     // The flags both calling commands share, in the order `--help` lists them.

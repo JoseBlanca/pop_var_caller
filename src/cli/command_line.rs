@@ -29,7 +29,7 @@ Two ways to run it:
   Direct mode — from alignments straight to a VCF, with the model's built-in numbers:
     pvc repeat-catalog --reference genome.fa
     pvc call-from-alignments --reference genome.fa --alignment s1.bam --alignment s2.bam \\
-        --output calls.vcf.gz --defaults
+        --output calls.vcf.gz
 
   psp mode — store each sample's evidence once, fit the cohort's parameters, then call:
     pvc repeat-catalog --reference genome.fa

@@ -77,12 +77,13 @@ pub const SUBCOMMAND: &str = "call-from-psps";
 
 /// Call a cohort of stored psps and write a VCF.
 ///
-/// **`--parameters` and `--defaults` are one group, and exactly one of them is required** — the
-/// same shape `call-from-alignments` uses, so that a run naming neither is told both answers.
+/// **`--parameters` and `--defaults` are one group: at most one at parse time, and a run naming
+/// neither is refused first thing in [`run_call_from_psps`]**, with a message that names
+/// `estimate-parameters` (clap's own missing-argument message cannot). `call-from-alignments` no longer asks: without
+/// `--parameters` it uses the built-in numbers (`doc/devel/ng/spec/command_line.md` §5.1).
 #[derive(Debug, Args, Clone)]
 #[command(group(
     clap::ArgGroup::new("where the numbers come from")
-        .required(true)
         .args(["parameters", "defaults"])
 ))]
 pub struct CallFromPspsArgs {
@@ -215,6 +216,12 @@ impl CallFromPspsArgs {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum CallFromPspsCliError {
+    /// Neither `--parameters` nor `--defaults` was given.
+    #[error(
+        "call-from-psps needs --parameters or --defaults: estimate the parameters with `pvc estimate-parameters`, or call with the built-in values with --defaults"
+    )]
+    NoParameterSource,
+
     /// The `--explain-loci` regions could not be read.
     #[error("reading the --explain-loci regions in {path}")]
     ExplainRegions {
@@ -426,6 +433,12 @@ impl From<calling_run::RunTailError> for CallFromPspsCliError {
 /// opened; then `--regions` against the ground the psps were written over; then the reference;
 /// then the rest of §6.2, every file against this run.
 pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCliError> {
+    // **A run that names no source for its numbers is refused before anything else**, and told
+    // how to get either (`doc/devel/ng/spec/command_line.md` §5.1).
+    if args.parameters.is_none() && !args.defaults {
+        return Err(CallFromPspsCliError::NoParameterSource);
+    }
+
     // **Everything a person typed is judged before a byte is read**, the same order the other
     // two commands use.
     if args.calling.threads > 0 {

@@ -77,7 +77,8 @@ pvc call-from-alignments --reference genome.fa \
     --output calls.vcf.gz --defaults
 ```
 
-`--defaults` or `--parameters <file>` is required. **A direct-mode run cannot fit its own
+`--defaults` or `--parameters <file>` is required (since 2026-12-04, `--defaults` is implied here;
+§5.1). **A direct-mode run cannot fit its own
 parameters**, so without a parameters file it calls with the constants compiled into the binary:
 no base-quality calibration, no contamination, no inbreeding. Today it also writes
 `calls.parameters.toml` beside the VCF, holding those numbers; §7 replaces that file with the
@@ -157,7 +158,7 @@ by the same sentence everywhere. These are the shared ones.
 | `--threads` | direct mode, `call-from-psps`, `repeat-catalog` | 0 = all cores; **1** in `repeat-catalog` | Parallelism; output never depends on it | change (§6) |
 | `--force` | `generate-psps`, `estimate-parameters`, `repeat-catalog` | off | Overwrite an existing output | change (§6) |
 | `--ploidy` | calling commands, `estimate-parameters` | 2 | Copies of each chromosome | keep |
-| `--parameters` / `--defaults` | calling commands | one required | Where the model's numbers come from | §5.1 |
+| `--parameters` / `--defaults` | calling commands | one required in `call-from-psps`; `--defaults` implied in `call-from-alignments` (2026-12-04) | Where the model's numbers come from | §5.1 |
 | ~~`--build-index-if-missing`~~ | — | — | Removed 2026-12-04: a missing index is refused, naming `samtools index` | — |
 
 ### 4.3 Calling options (`call-from-alignments`, `call-from-psps`)
@@ -336,6 +337,13 @@ its log (§7.3) and pass the edited copy with `--parameters`.
 **`--defaults` stays required** when no parameters file is given, so that calling with unfitted
 numbers is a deliberate choice, and its refusal message names `estimate-parameters` as the way to
 fitted ones.
+
+**Changed (owner, 2026-12-04): in direct mode `--defaults` is implied.** `call-from-alignments`
+without `--parameters` calls with the built-in numbers. `--defaults` is still accepted and means
+the same, and is still refused together with `--parameters`. The run records the built-in numbers
+exactly as a `--defaults` run does: `##pvcParameters=defaults` in the VCF, `defaults = true` among
+the log's settings, and the parameters block in the log. `call-from-psps` is unchanged: it still
+requires one of `--defaults` or `--parameters`.
 
 ### 5.2 One `call` subcommand, or two
 

@@ -47,7 +47,7 @@ direct modes are explained in [Calling](calling.md), and the options in [Options
 
 ```
 pvc call-from-alignments --reference genome.fa --alignment sample.bam \
-    --defaults --output calls.vcf.gz
+    --output calls.vcf.gz
 ```
 
 Direct mode with one sample keeps about one core busy, whatever `--threads` says: 1.3 on HG002
@@ -59,7 +59,7 @@ region:
 ```
 awk -v OFS='\t' '$1 == "chr1" { print $1, 0, $2 }' genome.fa.fai > chr1.bed
 pvc call-from-alignments --reference genome.fa --alignment sample.bam \
-    --defaults --regions chr1.bed --output chr1.vcf.gz --log chr1.log
+    --regions chr1.bed --output chr1.vcf.gz --log chr1.log
 ```
 
 Run one such command per chromosome, each with its own `--log`, and join the VCFs with

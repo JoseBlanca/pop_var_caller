@@ -64,11 +64,38 @@ fn the_subcommand_is_spelled_call_from_alignments() {
     assert!(args.parameters.is_none());
 }
 
-/// **A run has to say where its numbers come from**, and neither answer is the default: a run
-/// that silently guessed its parameters would produce a file nothing on it says was guessed.
+/// **A run naming neither a parameters file nor the defaults calls with the defaults**
+/// (`doc/devel/ng/spec/command_line.md` §5.1, 2026-12-04), and its arguments are the very ones a
+/// `--defaults` run parses into. Everything the run writes is made from these arguments — the
+/// numbers, the VCF's `##pvcParameters=defaults`, the log's settings and parameters block — except
+/// the command line itself, echoed as typed; so equal arguments are an identical run.
 #[test]
-fn a_run_that_names_neither_a_parameters_file_nor_the_defaults_is_refused() {
-    let refusal = refusal_of(&[
+fn a_run_that_names_neither_a_parameters_file_nor_the_defaults_calls_with_the_defaults() {
+    let mut without_the_flag = a_defaults_run();
+    without_the_flag.retain(|argument| *argument != "--defaults");
+
+    let implied = args_of(&without_the_flag);
+
+    assert!(implied.defaults);
+    assert!(implied.parameters.is_none());
+    assert_eq!(
+        format!("{implied:?}"),
+        format!("{:?}", args_of(&a_defaults_run())),
+        "the run without the flag parses into the run with it",
+    );
+
+    // The log records the setting from the parsed command line: `true` either way.
+    let matches = <Cli as clap::CommandFactory>::command()
+        .try_get_matches_from(&without_the_flag)
+        .expect("the command line parses");
+    let (_, ran) = matches.subcommand().expect("a subcommand ran");
+    assert_eq!(ran.get_one::<bool>("defaults"), Some(&true));
+}
+
+/// **A run with a parameters file is not a defaults run**: the implied `--defaults` gives way.
+#[test]
+fn a_run_with_a_parameters_file_is_not_a_defaults_run() {
+    let args = args_of(&[
         "pvc",
         "call-from-alignments",
         "--reference",
@@ -77,11 +104,14 @@ fn a_run_that_names_neither_a_parameters_file_nor_the_defaults_is_refused() {
         "one.cram",
         "--output",
         "calls.vcf.gz",
+        "--parameters",
+        "fitted.parameters.toml",
     ]);
 
-    assert!(
-        refusal.to_string().contains("--defaults"),
-        "the refusal names the flag that is missing, and got: {refusal}",
+    assert!(!args.defaults);
+    assert_eq!(
+        args.parameters,
+        Some(PathBuf::from("fitted.parameters.toml"))
     );
 }
 

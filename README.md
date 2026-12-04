@@ -75,7 +75,7 @@ alignments in one run.
 ```
 pvc call-from-alignments --reference genome.fa \
     --alignment s1.bam --alignment s2.bam \
-    --defaults --output calls.vcf.gz
+    --output calls.vcf.gz
 ```
 
 **psp mode: three steps, with parameters estimated from your data.** First summarise each
