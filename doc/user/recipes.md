@@ -1,26 +1,28 @@
 # Recipes
 
-A suggested sequence of commands for each common case. Every recipe assumes the repeat
-catalogue has been built once for the reference (`pvc repeat-catalog --reference genome.fa`; see
-[Preparing the inputs](inputs.md#the-repeat-catalogue)). The two modes are explained in
-[Calling](calling.md), and the options in [Options](options.md).
+Calling recipes for some common cases.
+
+Every recipe assumes that the repeat catalogue has been built once for the reference
+(`pvc repeat-catalog --reference genome.fa`; see
+[Preparing the inputs](inputs.md#the-repeat-catalogue)).
 
 ## A cohort
 
-Create the psp files. This step is done once per sample, so you don't need to redo it every time you use the same sample in a new variant calling. For instance, to add a new sample, you only have to create one new psp, the one for that sample. This is similar to the GATK gVCF workflow.
+First, create the psp files. This step is done once per sample, so you don't need to redo it
+every time you use the same sample in a new calling run. For instance, to add a new sample to
+a calling run, you only have to create one new psp, the one for that sample. This is similar to
+the GATK gVCF workflow.
 
 ```
 pvc generate-psps --reference genome.fa --alignment S1.bam --output-dir psps/
 pvc generate-psps --reference genome.fa --alignment S2.bam --output-dir psps/
 ```
 
-Use the evidence gathered from the whole genome to estimate the parameters, such as the stutter
-and error rates, and the inbreeding coefficient (F) of each sample. You can set F instead of
-estimating it: for instance, to set F to 0 in every sample, use `--inbreeding 0`.
-Estimating F was better in our tests: on a simulated tomato population of 50 samples at 3×,
-from fully outbred to fully inbred, each group's mean estimate was within 0.015 of the true
-value, and with the estimates 84.6% of the non-reference genotypes were right, against 79.2%
-with F set to 0 ([Accuracy](accuracy.md#simulated-inbreeding-does-a-wrong-f-cost-genotypes)).
+Estimate the parameters, such as the stutter and error rates and the inbreeding coefficient (F)
+of each sample, using the evidence gathered from the whole genome.
+
+You can set F instead of estimating it: for instance, to set F to 0 in every sample, use
+`--inbreeding 0`.
 
 ```
 pvc estimate-parameters --reference genome.fa --psp psps/ --output cohort.parameters.toml
@@ -33,18 +35,23 @@ pvc call-from-psps --reference genome.fa --psp psps/ \
     --parameters cohort.parameters.toml --output calls.vcf.gz
 ```
 
+If the cohort has many samples, you might need to raise the open-file limit for the calling
+step: `call-from-psps` keeps one file open per sample. pvc checks the limit before starting and
+says which value to set.
+
 ## One sample in direct mode
 
-**Direct mode with the built-in values is the quicker way.**
-On HG002 at 30×, it took 2 h 56 min and 1.3 GB, against 3 h 49 min for psp mode.
+Direct mode with the built-in values is faster than psp mode with estimated parameters: on
+HG002 at 30×, it took 2 h 56 min and 1.3 GB, against 3 h 49 min for psp mode. The psp and
+direct modes are explained in [Calling](calling.md), and the options in [Options](options.md).
 
 ```
 pvc call-from-alignments --reference genome.fa --alignment sample.bam \
     --defaults --output calls.vcf.gz
 ```
 
-**It keeps about one core busy**, whatever `--threads` says: 1.3 on HG002 at 30×. To finish
-sooner, call the chromosomes at the same time
+Direct mode with one sample keeps about one core busy, whatever `--threads` says: 1.3 on HG002
+at 30×. To finish sooner, call the chromosomes at the same time
 ([Splitting a run by region](calling.md#splitting-a-run-by-region)). For example, for
 chromosome 1, make a BED file that covers it, from the reference's index, and call only that
 region:
@@ -58,31 +65,30 @@ pvc call-from-alignments --reference genome.fa --alignment sample.bam \
 Run one such command per chromosome, each with its own `--log`, and join the VCFs with
 `bcftools concat` (see [A large cohort on a cluster](#a-large-cohort-on-a-cluster)).
 
-**What psp mode would add is three parameters measured on your own data**: the base-quality
+What psp mode would add is three parameters measured on your own data: the base-quality
 calibration of your libraries, the population diversity (here measured as how often the
 sample's two chromosome copies differ), and the stutter rates of each kind of repeat. The
 built-in calibration doubles every base's error probability, a factor chosen on three human
 Illumina genomes, and the built-in stutter is the same for every repeat. If your libraries are
 unlike those, or the STR calls matter to you, use the psp-mode commands of
-[A cohort](#a-cohort) with one sample. Either way the sample's inbreeding coefficient is taken
+the [cohort recipe](#a-cohort) with one sample. Either way the sample's inbreeding coefficient is taken
 as 0 (see [Estimated parameters](parameters.md#what-is-estimated)), and with one sample there
 is nothing to impute from.
 
 ## Imputation
 
 Imputation fills missing genotypes, and corrects poorly supported ones, using the samples that
-share stretches of chromosome. It is off by default. Turn it on in the calling step of
-[A cohort](#a-cohort):
+share stretches of chromosome. It is off by default. Turn it on in the calling step:
 
 ```
 pvc call-from-psps --reference genome.fa --psp psps/ \
     --parameters cohort.parameters.toml --refine-genotypes --output calls.vcf.gz
 ```
 
-Imputation needs diploid samples.
+Imputation requires diploid samples.
 
-**Imputation memory.** Imputation may hold up to `--refine-window-bytes`, 32 GB by default, at
-once; on 2,176 tomato samples at 48 threads the whole process peaked at about 1.3 times that.
+Imputation may use up to `--refine-window-bytes` of memory, 32 GB by default, at once; on
+2,176 tomato samples at 48 threads the whole process peaked at about 1.3 times that.
 On a smaller machine, lower it.
 
 ## A large cohort on a cluster
@@ -90,13 +96,13 @@ On a smaller machine, lower it.
 Each sample is processed on its own up to its psp file, the parameters are estimated once for
 the whole cohort, and each chromosome is then called on its own.
 
-**1. One job per sample**, writing that sample's psp over the whole genome:
+1. One job per sample, writing that sample's psp over the whole genome:
 
 ```
 pvc generate-psps --reference genome.fa --alignment S1.cram --output-dir psps/
 ```
 
-**2. One job estimating the parameters**, over every psp:
+2. One job estimating the parameters, over every psp:
 
 ```
 pvc estimate-parameters --reference genome.fa --psp psps/ \
@@ -106,7 +112,7 @@ pvc estimate-parameters --reference genome.fa --psp psps/ \
 One estimate for the whole genome gives the rarer STR classes more data than one estimate per
 chromosome would.
 
-**3. One BED per chromosome**, from the reference's index. Small contigs can go together in one
+3. One BED per chromosome, from the reference's index. Small contigs can go together in one
 BED.
 
 ```
@@ -114,7 +120,7 @@ mkdir -p beds
 awk -v OFS='\t' '{ print $1, 0, $2 > ("beds/" $1 ".bed") }' genome.fa.fai
 ```
 
-**4. One calling job per chromosome**, each reading the same psps:
+4. One calling job per chromosome, each reading the same psps:
 
 ```
 pvc call-from-psps --reference genome.fa --psp psps/ --parameters cohort.parameters.toml \
@@ -124,7 +130,7 @@ pvc call-from-psps --reference genome.fa --psp psps/ --parameters cohort.paramet
 Give each job its own `--log`, or its own output directory, so that no two jobs write to the
 same log. A job reads only its own chromosome's part of each psp.
 
-**5. Join the chromosomes**, in the reference's order:
+5. Join the chromosomes, in the reference's order:
 
 ```
 bcftools concat -O z -o calls.vcf.gz chr01.vcf.gz chr02.vcf.gz ...
@@ -134,13 +140,11 @@ bcftools index calls.vcf.gz
 Every chromosome's VCF has the same sample columns, because a directory's psps are taken in name
 order.
 
-- **Raise the open-file limit** on the calling jobs: `call-from-psps` keeps one file open per
-  sample. pvc checks the limit before starting and says which value to set.
-- **Splitting by chromosome can change a few calls**, because the hidden-duplication filter and
-  imputation then see one chromosome at a time
-  ([Splitting a run by region](calling.md#splitting-a-run-by-region)). A sex chromosome or an
-  organelle then gets a depth model of its own, and a short contig gives the filter few calls to
-  learn from.
+Splitting by chromosome can change a few calls, because the hidden-duplication filter and
+imputation then see one chromosome at a time
+([Splitting a run by region](calling.md#splitting-a-run-by-region)). A sex chromosome or an
+organelle then gets a depth model of its own, and a short contig gives the filter few calls to
+learn from.
 
 ## When something goes wrong
 
