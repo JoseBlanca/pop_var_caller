@@ -74,7 +74,7 @@ fn a_resumed_run_plans_the_windows_a_fresh_run_with_the_same_options_plans() {
     let inbreeding = vec![crate::types::InbreedingF::try_new(0.9).expect("a fraction"); 12];
     let fresh = |window_floor: u64, core_floor: Option<u64>| {
         calling_run::neighbour_evidence_decision(
-            calling_run::RefineGenotypesArg::On,
+            true,
             &inbreeding,
             crate::types::Ploidy::try_new(2).expect("two copies"),
             PathAgreement::DEFAULT,

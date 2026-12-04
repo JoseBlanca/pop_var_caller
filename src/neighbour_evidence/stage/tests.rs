@@ -6,51 +6,54 @@ fn diploid() -> Ploidy {
     Ploidy::try_new(2).expect("a ploidy")
 }
 
-/// **`auto` runs on a diploid cohort of at least ten samples with median inbreeding at least
-/// 0.5; `on` wherever it can; `off` never** — and every decision says why (§5).
+/// **On, the pass runs wherever it can — a diploid cohort of two or more samples, however
+/// inbred; off, never** — and every decision says why (§5).
 #[test]
 fn the_switch_and_the_cohort_decide() {
     let inbred = [0.9; 12];
-    let decision = decide(NeighbourEvidenceSwitch::Auto, &inbred, diploid());
+    let decision = decide(NeighbourEvidenceSwitch::On, &inbred, diploid());
     assert!(decision.ran);
-    assert_eq!(decision.why, "12 samples, median inbreeding 0.90");
-    assert!(!decide(NeighbourEvidenceSwitch::Auto, &inbred[..9], diploid()).ran);
-    assert!(!decide(NeighbourEvidenceSwitch::Auto, &[0.1; 12], diploid()).ran);
+    assert_eq!(
+        decision.why,
+        "switched on; 12 samples, median inbreeding 0.90"
+    );
     assert!(decide(NeighbourEvidenceSwitch::On, &[0.1; 3], diploid()).ran);
-    assert!(!decide(NeighbourEvidenceSwitch::On, &[0.9], diploid()).ran);
-    assert!(!decide(NeighbourEvidenceSwitch::Off, &inbred, diploid()).ran);
+    let decision = decide(NeighbourEvidenceSwitch::On, &[0.9], diploid());
+    assert!(!decision.ran);
+    assert_eq!(decision.why, "one sample: no other sample to copy from");
+    let decision = decide(NeighbourEvidenceSwitch::Off, &inbred, diploid());
+    assert!(!decision.ran);
+    assert_eq!(decision.why, "switched off");
     let tetraploid = Ploidy::try_new(4).expect("a ploidy");
     let decision = decide(NeighbourEvidenceSwitch::On, &inbred, tetraploid);
     assert!(!decision.ran);
     assert_eq!(decision.why, "ploidy 4; the pass models two copies");
     // The median of an even count is the mean of the middle two: 0.45 here.
-    assert!(
-        !decide(
-            NeighbourEvidenceSwitch::Auto,
+    assert_eq!(
+        decide(
+            NeighbourEvidenceSwitch::On,
             &[[0.0; 5], [0.9; 5]].concat(),
             diploid()
         )
-        .ran
+        .why,
+        "switched on; 10 samples, median inbreeding 0.45"
     );
 }
 
 /// **The header line names the decision, and its parameters only when the pass ran** (§4.1).
 #[test]
 fn the_header_line_states_the_decision() {
-    let decision = decide(NeighbourEvidenceSwitch::Auto, &[0.98; 57], diploid());
+    let decision = decide(NeighbourEvidenceSwitch::On, &[0.98; 57], diploid());
     assert_eq!(
         decision.as_header_value(),
-        "<ran=yes,why=\"57 samples, median inbreeding 0.98\",templates=32,mismatch=0.01,\
+        "<ran=yes,why=\"switched on; 57 samples, median inbreeding 0.98\",templates=32,mismatch=0.01,\
          core=2000000,margin=1000000,margin_floor=500000,window_bytes=32000000000,rounds=9,burn_in_rounds=5,haplotype_templates=32,hidden_per_window=50,\
          hidden_share=0.05,extra_paths=8,lean_min=0.5,path_agreement=0.8,join_records=3,\
          alignment_costs=1/2,read_link_min=5.29,read_break_min=2.20,read_error_floor=0.01,\
          read_gq_min=30,read_reach=1000,read_cap=32>"
     );
-    let decision = decide(NeighbourEvidenceSwitch::Auto, &[0.0; 2], diploid());
-    assert_eq!(
-        decision.as_header_value(),
-        "<ran=no,why=\"2 samples, median inbreeding 0.00; fewer than 10 samples\">"
-    );
+    let decision = decide(NeighbourEvidenceSwitch::Off, &[0.0; 2], diploid());
+    assert_eq!(decision.as_header_value(), "<ran=no,why=\"switched off\">");
 }
 
 fn place(contig: u32, position: u64) -> RecordPlace {

@@ -828,8 +828,7 @@ cohort of 40 samples from the same kind of simulation, all at 2×, it got more g
 (29,381 to 31,378) but fewer heterozygotes (7,521 to 7,042). On cohorts built from 64 founder
 haplotypes at 3×, it removed 18% of the wrong genotypes at 50 samples and 4% at 10 samples; an
 older version had 4.7% of its phase links wrong at 50 samples.
-[Genotypes from neighbouring sites](neighbour_evidence.md#when-it-runs) gives the details. This
-is why `--refine-genotypes auto` runs it only on inbred cohorts.
+[Genotypes from neighbouring sites](neighbour_evidence.md#when-it-runs) gives the details.
 
 ## 12. Phase
 

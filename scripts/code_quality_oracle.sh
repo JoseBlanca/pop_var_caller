@@ -22,7 +22,7 @@
 #   tomato16-*                           16 tomato accessions over one 100 kb region: generate-psps,
 #                                        estimate-parameters, then call-from-psps and
 #                                        call-from-alignments with the fitted file, and
-#                                        call-from-psps again with --refine-genotypes on
+#                                        call-from-psps again with --refine-genotypes
 #   tomato63-call-from-alignments        all 63 accessions over two regions, --defaults
 #   tomato1-call-from-alignments         one accession over all 80 regions (8 Mb), --defaults
 #   hg002-*                              GIAB HG002 at about 290 reads a position over the first 50
@@ -36,7 +36,7 @@
 #                                        call-from-psps, call-from-alignments from each
 #   tomato315-*                          315 samples at about 3 reads a position over 30 kb:
 #                                        generate-psps, call-from-psps and call-from-alignments
-#                                        with --defaults, call-from-psps with --refine-genotypes on
+#                                        with --defaults, call-from-psps with --refine-genotypes
 #
 # Every tomato case reads benchmarks/tomato1/crams: 63 accessions, one run and one sample each,
 # without the BAQ rewrite of their base qualities (pvc does not support BAQ'd input; the BAQ'd
@@ -402,7 +402,7 @@ one_pass() {
     --output tomato16/from_alignments.vcf --force --quiet \
     --log logs/tomato16-call-from-alignments.pvc.log
   step tomato16-call-refined pvc call-from-psps $tomato_ref $psps \
-    --parameters tomato16/parameters.toml --refine-genotypes on --threads $threads \
+    --parameters tomato16/parameters.toml --refine-genotypes --threads $threads \
     --output tomato16/refined.vcf --force --quiet --log logs/tomato16-call-refined.pvc.log
 
   NG_WINDOW_COVERAGE_FILE=tomato63/from_alignments.windows \
@@ -473,7 +473,7 @@ one_pass() {
     --output tomato315/from_alignments.vcf --force --quiet \
     --log logs/tomato315-call-from-alignments.pvc.log
   step tomato315-call-refined pvc call-from-psps $tomato_ref $psps --defaults \
-    --refine-genotypes on --threads $threads --output tomato315/refined.vcf --force --quiet \
+    --refine-genotypes --threads $threads --output tomato315/refined.vcf --force --quiet \
     --log logs/tomato315-call-refined.pvc.log
   cd "$root"
 }

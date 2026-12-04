@@ -415,20 +415,13 @@ pub struct AdvancedCallingFlags {
     )]
     pub hidden_dup_window: u64,
 
-    /// Whether to re-call each sample's genotypes with the evidence of the samples it shares
-    /// stretches of chromosome with, and of its own neighbouring sites. Off by default; `auto`
-    /// runs it on a diploid cohort of at least 10 samples whose median inbreeding is at least
-    /// 0.5, and `on` on any diploid cohort of two or more. The VCF header says whether it ran
-    /// and why. Where it does not run, on a diploid cohort, phase is
-    /// written from reads alone (`GT` `a|b` with a `PS`); the header's `##readBackedPhase=` line
-    /// states its thresholds.
-    #[arg(
-        long,
-        value_enum,
-        default_value_t = RefineGenotypesArg::Off,
-        help_heading = "Advanced"
-    )]
-    pub refine_genotypes: RefineGenotypesArg,
+    /// Re-call each sample's genotypes with the evidence of the samples it shares stretches of
+    /// chromosome with, and of its own neighbouring sites. Off unless given; given, it runs on
+    /// any diploid cohort of two or more samples. The VCF header says whether it ran and why.
+    /// Where it does not run, on a diploid cohort, phase is written from reads alone (`GT` `a|b`
+    /// with a `PS`); the header's `##readBackedPhase=` line states its thresholds.
+    #[arg(long, help_heading = "Advanced")]
+    pub refine_genotypes: bool,
 
     /// The share of the neighbour-evidence pass's drawn paths that must agree on how two
     /// neighbouring heterozygous sites are phased for the VCF to phase them together. 1, all of
@@ -531,7 +524,7 @@ impl CallingFlags {
 #[cfg(test)]
 impl AdvancedCallingFlags {
     /// The advanced flags as the tests hand them to a command: the hidden-duplication filter off,
-    /// refinement on `auto`, every drawn path required to agree before phasing, and the window
+    /// refinement off, every drawn path required to agree before phasing, and the window
     /// settings at their defaults.
     pub(crate) fn for_tests() -> Self {
         Self {
@@ -541,7 +534,7 @@ impl AdvancedCallingFlags {
             hidden_dup_fdr: 0.0,
             hidden_dup_tag: false,
             hidden_dup_window: 0,
-            refine_genotypes: RefineGenotypesArg::Auto,
+            refine_genotypes: false,
             phase_min_path_agreement: crate::neighbour_evidence::phase::PathAgreement::ALL,
             refine_window_bytes: crate::neighbour_evidence::windows::DEFAULT_WINDOW_BYTES,
             refine_window_floor: crate::neighbour_evidence::windows::DEFAULT_MARGIN_FLOOR_BASES,
@@ -994,8 +987,8 @@ fn warn_of_poor_fills(
             "the neighbour-evidence pass's fills look poor: where the samples' reads settle their \
              genotype, the neighbours alone predicted it wrong at {:.1}% of {} sites, above {:.0}%. \
              The pass is built for cohorts of inbred lines; in an outbred cohort, or one whose \
-             samples share few haplotypes, its fills are less reliable. Consider \
-             --refine-genotypes off{table_note}",
+             samples share few haplotypes, its fills are less reliable. Consider a run without \
+             --refine-genotypes{table_note}",
             100.0 * pooled,
             run_output::with_thousands(checked),
             100.0 * POOR_FILL_SHARE,
@@ -1055,17 +1048,6 @@ fn write_fill_check_table(
         )?;
     }
     out.flush()
-}
-
-/// **`--refine-genotypes`'s three values** (`neighbour_evidence_pass.md` §5, ruled §9 Q3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub enum RefineGenotypesArg {
-    /// Run where the cohort is at least 10 samples with median inbreeding at least 0.5.
-    Auto,
-    /// Run wherever it can: two or more samples, diploid.
-    On,
-    /// Do not run. The default, by the owner's decision (2026-11-23).
-    Off,
 }
 
 /// **Warn when reads phase records with the hidden-duplication filter off** (read phase spec
@@ -1131,22 +1113,23 @@ pub struct RefineWindowArgs {
     pub core_max: Option<u64>,
 }
 
-/// **Whether this run uses the neighbour-evidence pass, and why**, from the option, each sample's
+/// **Whether this run uses the neighbour-evidence pass, and why**, from `--refine-genotypes`
+/// (`asked`; off unless given, by the owner's decisions of 2026-11-23 and 2026-12-04), each sample's
 /// inbreeding coefficient in the run's sample order, and the ploidy — taken once, before the
 /// header is written, and stated in it either way. `path_agreement` is
 /// `--phase-min-path-agreement`, `windows` the window options.
 #[must_use]
 pub fn neighbour_evidence_decision(
-    asked: RefineGenotypesArg,
+    asked: bool,
     inbreeding_by_sample: &[InbreedingF],
     ploidy: Ploidy,
     path_agreement: PathAgreement,
     windows: RefineWindowArgs,
 ) -> NeighbourEvidenceDecision {
-    let switch = match asked {
-        RefineGenotypesArg::Auto => NeighbourEvidenceSwitch::Auto,
-        RefineGenotypesArg::On => NeighbourEvidenceSwitch::On,
-        RefineGenotypesArg::Off => NeighbourEvidenceSwitch::Off,
+    let switch = if asked {
+        NeighbourEvidenceSwitch::On
+    } else {
+        NeighbourEvidenceSwitch::Off
     };
     let inbreeding: Vec<f64> = inbreeding_by_sample.iter().map(|f| f.get()).collect();
     let decision = decide(switch, &inbreeding, ploidy)

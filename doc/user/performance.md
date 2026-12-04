@@ -110,7 +110,7 @@ With 100 samples GATK uses about 6 to 12 times as much CPU time as pvc.
 
 pvc called the whole tomato collection, 2,176 genomes of 783 Mb each at about 3 reads a
 position, in psp mode on one server (Intel Xeon 6527P, 96 cores), with imputation off
-(`--refine-genotypes off`, the default):
+(no `--refine-genotypes`, the default):
 
 | step | wall time | run as |
 |---|---|---|

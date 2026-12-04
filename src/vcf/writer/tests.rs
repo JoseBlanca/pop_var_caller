@@ -686,7 +686,7 @@ fn the_writer_reads_fragments_exactly_where_it_builds_a_stage_that_phases() {
 
     let directory = scratch("the_writer_reads_fragments_exactly_where_it_builds_a_stage");
     let output = directory.join("cohort.vcf");
-    // Ten samples, every one fully inbred: enough for `auto` to run refinement at ploidy two.
+    // Ten samples, every one fully inbred: refinement, switched on, runs at ploidy two.
     let names: Vec<String> = (0..10).map(|sample| format!("s{sample}")).collect();
     let inbreeding = vec![1.0; names.len()];
     let with_samples = || {
@@ -704,7 +704,6 @@ fn the_writer_reads_fragments_exactly_where_it_builds_a_stage_that_phases() {
         let ploidy = Ploidy::try_new(copies).expect("a ploidy");
         for switch in [
             None,
-            Some(NeighbourEvidenceSwitch::Auto),
             Some(NeighbourEvidenceSwitch::On),
             Some(NeighbourEvidenceSwitch::Off),
         ] {

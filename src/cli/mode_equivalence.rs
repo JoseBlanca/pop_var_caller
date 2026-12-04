@@ -425,7 +425,7 @@ mod tests {
         args.calling.tmp_dir = Some(tmp_dir.clone());
         args.calling.keep_tmp_on_error = keep_tmp_on_error;
         args.advanced.hidden_dup_fdr = A_TARGET_NO_RECORD_REACHES;
-        args.advanced.refine_genotypes = crate::cli::calling_run::RefineGenotypesArg::On;
+        args.advanced.refine_genotypes = true;
         args.advanced.refine_window_bytes = 1;
         (cohort, args, tmp_dir)
     }

@@ -17,22 +17,21 @@ calls and each sample's inbreeding coefficient from the parameters file.
 
 `--refine-genotypes` on `pvc call-from-psps` and `pvc call-from-alignments`:
 
-| value | what it does |
+| option | what it does |
 |---|---|
-| `off` (default) | does not run |
-| `auto` | runs on a diploid cohort of at least 10 samples whose median inbreeding coefficient is at least 0.5 |
-| `on` | runs on any diploid cohort of two or more samples |
+| not given (default) | does not run |
+| `--refine-genotypes` | runs on any diploid cohort of two or more samples |
 
 The VCF header states whether it ran and why, in a `##neighbourEvidence=` line. **Where it does
 not run, on a diploid cohort, the phase is written from the reads alone**: `GT` becomes `a|b` and a
 `PS` field is added wherever two good fragments link two heterozygotes of a sample, and the header
 gains a `##readBackedPhase=` line stating the thresholds (see [the VCF page](vcf.md#phase-from-reads)).
-`off`, the default, therefore turns refinement off, not phase.
+Leaving the option out, the default, therefore turns refinement off, not phase.
 
 The refinement runs only inside a calling run. To compare the same cohort with and without it,
-call it twice, with `--refine-genotypes on` and `off`.
+call it twice, with and without `--refine-genotypes`.
 
-**Forcing it on outside what `auto` accepts is at your own risk.** The refinement was built for
+**Turning it on for a cohort that is not inbred is at your own risk.** The refinement was built for
 inbred lines. In an outbred sample — heterozygous over most of its genome — few other samples
 carry the same pair of haplotypes over a long stretch, and the samples it copies from give it a
 weaker guide. In outbred cohorts it has been measured only on simulated data, and the results
@@ -129,7 +128,7 @@ the wrong links inside phase sets from 5.2% to 3.6%, and the links they made the
 were mostly wrong ones in outbred cohorts: 5 of 7 at 50 samples from 64 lineages, where the wrong
 links inside phase sets fell from 56 to 52 of about 1,300. Reads link records only next to ones
 the estimates do orient, so in a cohort where the estimates orient nothing — a few outbred samples
-switched on with `on` — the reads phase nothing either, while the same run with the refinement
+switched on with `--refine-genotypes` — the reads phase nothing either, while the same run with the refinement
 off phases from reads alone.
 
 The log reports a **read check**: of the links the estimates made that reads reach with confidence,
@@ -215,4 +214,4 @@ At the end of a run pvc warns:
 
 A warning does not stop the run. Look at the named samples — a mislabelled sample, a contaminated
 library, or a sample from a population the rest of the cohort does not represent can each cause
-it — and consider `--refine-genotypes off`, or a calling run without the samples in question.
+it — and consider a calling run without `--refine-genotypes`, or without the samples in question.

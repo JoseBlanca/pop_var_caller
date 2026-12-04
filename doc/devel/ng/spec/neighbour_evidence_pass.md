@@ -517,6 +517,11 @@ log says so.
 
 ## 5. When it runs
 
+*Superseded (owner, 2026-12-04): `auto` and its two conditions below are removed.
+`--refine-genotypes` is now a flag with no value: given, the pass runs on any diploid cohort of two
+or more samples; left out, the default since 2026-11-23, it does not run. The text below is the
+original design.*
+
 **On by default when the cohort can supply templates and is inbred enough for genotypes to stand in
 for haplotypes; off otherwise, saying so in the header and the run report.** A run-level decision,
 taken once, before the first record is written:

@@ -53,7 +53,7 @@ freebayes's calls are kept at QUAL ≥ 20.
 | HG002 whole genome, GIAB trio | psp mode, parameters estimated from the run's own samples; imputation off; `--call-satellites` (off by default) | pvc_eval 0.1.0 compares each sample's genotype at each locus with GIAB's truth, in its confident regions; only `PASS` calls count. RTG vcfeval 3.13 as a check. Mendelian errors are counted from the calls alone. |
 | GIAB tandem repeats | the same | the project's own scorer: both of the sample's sequences over each repeat, compared as repeat lengths |
 | simulated STRs | psp mode, parameters estimated, stutter included; imputation off | the project's own scorer: both sequences over the STR and 30 bases either side |
-| imputation | psp mode, parameters estimated; imputation forced on (`--refine-genotypes on`), and off for comparison | pvc_eval, each sample's genotype split by whether it had reads |
+| imputation | psp mode, parameters estimated; imputation on (`--refine-genotypes`), and off for comparison | pvc_eval, each sample's genotype split by whether it had reads |
 | simulated inbreeding | psp mode with F estimated; psp mode with F = 0.9 stated; direct mode with `--defaults` (F = 0); imputation off; `--call-satellites` | each sample's genotype at every planted SNP |
 
 `--call-satellites` makes pvc call the SNPs and short indels inside repeats longer than 100
@@ -296,7 +296,7 @@ Three cohorts are simulated over one 4 Mb genome, with reads mapped by minimap2:
 
 The tools compared:
 
-- **pvc** b25f1b87, with refinement forced on (`--refine-genotypes on`);
+- **pvc** b25f1b87, with refinement on (`--refine-genotypes`);
 - **GATK + Beagle**: Beagle 4.1 (27Jan18.7e1) run on GATK's 4.6.0.0 calls, first to call genotypes from
   GATK's genotype likelihoods, then to phase them;
 - **STITCH** 1.8.5, which calls genotypes from the reads at GATK's SNP sites.

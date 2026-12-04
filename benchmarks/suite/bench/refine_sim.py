@@ -30,8 +30,8 @@ user's guess. STITCH calls SNPs only, so only its SNP rows are kept.
 **With or without reads** is read from the alignments (the coverage step: any mapped read over any
 base of the locus), the same for every caller, since Beagle and STITCH write no DP.
 
-Refinement is forced on (`--refine-genotypes on`) rather than left to `auto`: an F2's inbreeding
-against its own allele frequencies is about 0, below auto's floor, so auto would not run it there.
+Refinement is switched on with `--refine-genotypes`; it runs whatever the cohort's inbreeding (an
+F2's, against its own allele frequencies, is about 0).
 
 msprime runs inside the dev container through `uv`, pinned, its interpreter and package cached
 under `inputs/uv`; the first run needs the network.
@@ -224,7 +224,7 @@ def _configuration(ctx, cfg, settings, inbreeding, groups):
         for arm, label in ARMS.items():
             _, command = callers.pvc_call_from_psps(
                 ctx, reference, catalog, psps, calls[arm], os.path.join(d, f"call_{arm}.log"),
-                parameters=params, extra=f"--refine-genotypes {arm}")
+                parameters=params, extra="--refine-genotypes" if arm == "on" else "")
             m_call = run_commands([(f"call_from_psps_refine_{arm}", command)], logs)
             rows += time_rows(dict(base, caller=label, caller_version=ctx.version("pvc")), m_call,
                               "call-from-psps")

@@ -583,7 +583,14 @@ mod tests {
     /// **Re-recorded 2026-12-03 on macOS (arm64) only** when the census took back the flank bases
     /// beside each repeat (`fit_pass_count_regression_2026-12-03.md` §7): the fit reads more
     /// ordinary positions, so its numbers, and the calls made with them, move. Check on Linux.
-    const CALLS_MD5: &str = "796d1e2e6ea60e7262f292ee817daca1";
+    ///
+    /// **Re-recorded 2026-12-04 in the Linux container (arm64)** when `--refine-genotypes` lost
+    /// `auto` and became a flag (owner, 2026-12-04): the tests' runs leave refinement off, so the
+    /// `##neighbourEvidence=` line's reason reads `switched off`
+    /// where it read `2 samples, median inbreeding 0.00; fewer than 10 samples`,
+    /// and nothing else moves — putting the old reason back reproduces the previous checksum,
+    /// `796d1e2e6ea60e7262f292ee817daca1`, exactly.
+    const CALLS_MD5: &str = "1e53b93a76646802605073109bd76c7d";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -986,7 +993,14 @@ mod tests {
     /// **Re-recorded 2026-12-03 on macOS (arm64) only** when the census took back the flank bases
     /// beside each repeat (`fit_pass_count_regression_2026-12-03.md` §7): the fit reads more
     /// ordinary positions, so its numbers, and the calls made with them, move. Check on Linux.
-    const WITH_ERRORS_CALLS_MD5: &str = "2f9ada11f2b3b55d4d81984058504c15";
+    ///
+    /// **Re-recorded 2026-12-04 in the Linux container (arm64)** when `--refine-genotypes` lost
+    /// `auto` and became a flag (owner, 2026-12-04): the tests' runs leave refinement off, so the
+    /// `##neighbourEvidence=` line's reason reads `switched off`
+    /// where it read `2 samples, median inbreeding 0.00; fewer than 10 samples`,
+    /// and nothing else moves — putting the old reason back reproduces the previous checksum,
+    /// `2f9ada11f2b3b55d4d81984058504c15`, exactly.
+    const WITH_ERRORS_CALLS_MD5: &str = "914ad367befe9e15c93030ae54d05d58";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1415,7 +1429,14 @@ mod tests {
     /// **Re-recorded 2026-12-03 on macOS (arm64) only** when the census took back the flank bases
     /// beside each repeat (`fit_pass_count_regression_2026-12-03.md` §7): the fit reads more
     /// ordinary positions, so its numbers, and the calls made with them, move. Check on Linux.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "5379ddbcbea1862af368f25ac5ccfc4c";
+    ///
+    /// **Re-recorded 2026-12-04 in the Linux container (arm64)** when `--refine-genotypes` lost
+    /// `auto` and became a flag (owner, 2026-12-04): the tests' runs leave refinement off, so the
+    /// `##neighbourEvidence=` line's reason reads `switched off`
+    /// where it read `21 samples, median inbreeding 0.00; median inbreeding below 0.5`,
+    /// and nothing else moves — putting the old reason back reproduces the previous checksum,
+    /// `5379ddbcbea1862af368f25ac5ccfc4c`, exactly.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "1a540b1d56a3337a9e000ea8fcb30d66";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

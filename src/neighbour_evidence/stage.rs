@@ -13,8 +13,8 @@
 //! Whether letting calling run ahead would pay is a measurement (§8.6).
 //!
 //! **Whether it runs at all is decided once, before the header is written** ([`decide`]), from
-//! `--refine-genotypes`. It is off by default. `auto` runs it on a diploid cohort of at least ten
-//! samples whose median inbreeding is at least 0.5, and `on` on any diploid cohort of two or more.
+//! `--refine-genotypes`. It is off unless that flag is given; given, it runs on any diploid cohort
+//! of two or more samples.
 //! The decision, with its reason, goes into the header either way.
 
 use rayon::prelude::*;
@@ -42,17 +42,10 @@ use crate::read_phase::fragments::{FragmentAllele, PackedRecordFragments, Record
 use crate::types::{ContigId, Ploidy};
 use crate::vcf::RecordPlace;
 
-/// The fewest samples the pass runs on by default (`N_min`, §5) — a starting value for §8.
-pub const MIN_SAMPLES: usize = 10;
-
-/// The lowest median inbreeding the pass runs on by default (`F_min`, §5) — a starting value.
-pub const MIN_MEDIAN_INBREEDING: f64 = 0.5;
-
-/// **`--refine-genotypes`**: whether the run decides, or the operator did (§5, ruled §9 Q3).
+/// **`--refine-genotypes`**: given or not. The rule that once let the run decide (`auto`: ten
+/// samples, median inbreeding 0.5, §5) was removed by the owner on 2026-12-04.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NeighbourEvidenceSwitch {
-    /// Run where the cohort is large and inbred enough.
-    Auto,
     /// Run wherever the pass can: two or more samples, diploid.
     On,
     /// Never run.
@@ -64,7 +57,7 @@ pub enum NeighbourEvidenceSwitch {
 pub struct NeighbourEvidenceDecision {
     /// Whether it runs.
     pub ran: bool,
-    /// Why, in words: the switch, the sample count, the median inbreeding, the ploidy.
+    /// Why, in words: the switch; when on, the sample count and median inbreeding, or the ploidy.
     pub why: String,
     /// Each sample's inbreeding coefficient from the parameters, in the run's sample order — each
     /// walk's starting `F` (§3.5).
@@ -249,7 +242,7 @@ pub fn decide(
     };
     let cohort = format!("{samples} samples, median inbreeding {median:.2}");
     let (ran, why) = if switch == NeighbourEvidenceSwitch::Off {
-        (false, format!("switched off; {cohort}"))
+        (false, "switched off".to_string())
     } else if ploidy.get() != 2 {
         (
             false,
@@ -260,17 +253,8 @@ pub fn decide(
             false,
             "one sample: no other sample to copy from".to_string(),
         )
-    } else if switch == NeighbourEvidenceSwitch::On {
-        (true, format!("switched on; {cohort}"))
-    } else if samples < MIN_SAMPLES {
-        (false, format!("{cohort}; fewer than {MIN_SAMPLES} samples"))
-    } else if median < MIN_MEDIAN_INBREEDING {
-        (
-            false,
-            format!("{cohort}; median inbreeding below {MIN_MEDIAN_INBREEDING}"),
-        )
     } else {
-        (true, cohort)
+        (true, format!("switched on; {cohort}"))
     };
     NeighbourEvidenceDecision {
         ran,

@@ -24,16 +24,8 @@ q = shlex.quote
 
 # ---- pvc --------------------------------------------------------------------------------------
 
-# Genotype refinement is off by default in pvc; it is measured by refine_sim alone, which sets it
-# itself. Every other calling run states `off` anyway, so a run stays comparable with results made
-# when the default was `auto`.
-REFINE_OFF = "--refine-genotypes off "
-
-
-def _refine(extra):
-    """`extra` with refinement off added, unless `extra` sets it."""
-    extra = f"{extra} " if extra else ""
-    return extra if "--refine-genotypes" in extra else REFINE_OFF + extra
+# Genotype refinement is off in pvc unless `--refine-genotypes` is given; it is measured by
+# refine_sim alone, which gives the flag itself.
 
 
 def pvc_catalog(ctx, reference, out, log):
@@ -52,7 +44,7 @@ def pvc_call_from_alignments(ctx, reference, catalog, alignments, regions, out, 
     return (label,
             f"{q(ctx.pvc_bin)} call-from-alignments --reference {q(reference)} "
             f"--catalog {q(catalog)} {alignment_args} {regions_arg} {source} {satellites}"
-            f"{REFINE_OFF}--threads {threads or ctx.threads} --output {q(out)} "
+            f"--threads {threads or ctx.threads} --output {q(out)} "
             f"--log {q(log)} --force")
 
 
@@ -94,12 +86,13 @@ def pvc_estimate_parameters(ctx, reference, catalog, psps, out, log, inbreeding=
 
 
 def pvc_call_from_psps(ctx, reference, catalog, psps, out, log, parameters=None, extra=""):
-    """`extra`: further options, as text (e.g. `--refine-genotypes on`)."""
+    """`extra`: further options, as text (e.g. `--refine-genotypes`)."""
     psp_args = " ".join(f"--psp {q(p)}" for p in psps)
     source = f"--parameters {q(parameters)}" if parameters else "--defaults"
+    extra = f"{extra} " if extra else ""
     return ("call_from_psps",
             f"{q(ctx.pvc_bin)} call-from-psps --reference {q(reference)} --catalog {q(catalog)} "
-            f"{psp_args} {source} {_refine(extra)}--threads {ctx.threads} --output {q(out)} "
+            f"{psp_args} {source} {extra}--threads {ctx.threads} --output {q(out)} "
             f"--log {q(log)} --force")
 
 

@@ -12,7 +12,7 @@ mkdir -p "$out"
 if [[ ! -s $out/calls.vcf.gz ]]; then
   "$bin" call-from-alignments --reference "$G" --catalog $DATA/tracts/reference/GRCh38.fna.repeats.parquet \
     --alignment $DATA/bam/HG002.$depth.seed42.bam --regions $DATA/regions/regions.bed \
-    --defaults ${SAT---call-satellites} --refine-genotypes off --threads 4 "$@" \
+    --defaults ${SAT---call-satellites} --threads 4 "$@" \
     --output $out/calls.vcf.gz --log $out/pvc.log --force > $out/pvc.stdout 2> $out/pvc.stderr
 fi
 s=$out/score
