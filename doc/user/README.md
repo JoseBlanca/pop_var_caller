@@ -1,12 +1,5 @@
 # pvc user guide
 
-For what pvc is and how to install it, see the [project README](../../README.md). For the
-statistical models behind the calls, see [Methods](methods.md).
-
-If you are deciding whether pvc suits your data, the project README says where it is not the
-right tool, and [Accuracy](accuracy.md) and [Performance](performance.md) each open with a
-summary of the results.
-
 ## Contents
 
 - [Recipes](recipes.md): a recommended command for each kind of study, from one sample to a large
