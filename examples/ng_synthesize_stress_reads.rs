@@ -41,8 +41,6 @@ use noodles_sam::alignment::record_buf::{QualityScores, Sequence};
 use sam::header::record::value::Map;
 use sam::header::record::value::map::{ReadGroup, ReferenceSequence};
 
-use pop_var_caller::bam::index_preflight::preflight_alignment_indexes;
-
 const CONTIG: &str = "stress";
 /// Non-repetitive flanks that anchor the read; neither touches an `A` at the repeat boundary, so it
 /// cannot extend the homopolymer and change the shift distance.
@@ -236,8 +234,10 @@ fn write_indexed_bam(path: &Path, contig_length: usize, reads: &[PlannedRead]) {
     }
     writer.try_finish().expect("finish bam");
 
-    preflight_alignment_indexes(std::slice::from_ref(&path.to_path_buf()), true)
-        .expect("build index");
+    // pvc never builds an index, so the file is written with its `.bai`, as `samtools index`
+    // would write it.
+    let index = bam::fs::index(path).expect("build index");
+    bam::bai::fs::write(format!("{}.bai", path.display()), &index).expect("write index");
 }
 
 #[cfg(test)]

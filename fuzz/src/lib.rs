@@ -54,6 +54,62 @@ pub fn remove_scratch(name: &str) {
     let _ = std::fs::remove_file(scratch().join(name));
 }
 
+/// Build the index beside the scratch BAM or CRAM at `path`, as a user runs `samtools index`
+/// before pvc: pvc refuses a file without one and never builds it. `false` when these bytes cannot
+/// be indexed, which a user would hear from samtools, not pvc, so the target has nothing to run.
+///
+/// **A panic here is noodles', not pvc's.** `noodles_cram::fs::index` panics on a CRAM whose
+/// slices span contigs (a `// TODO` in noodles 0.93); before 2026-12-04 pvc reached the same call
+/// through `--build-index-if-missing`, so the campaign sees what it saw then.
+pub fn index_scratch(path: &str) -> bool {
+    if path.ends_with(".cram") {
+        noodles_cram::fs::index(path)
+            .and_then(|index| noodles_cram::crai::fs::write(format!("{path}.crai"), &index))
+            .is_ok()
+    } else {
+        build_csi(path).is_ok()
+    }
+}
+
+/// A `.csi` beside the BAM at `path`, one chunk per record.
+fn build_csi(path: &str) -> std::io::Result<()> {
+    use noodles_csi::binning_index::Indexer;
+    use noodles_csi::binning_index::index::reference_sequence::bin::Chunk;
+    use noodles_csi::binning_index::index::reference_sequence::index::BinnedIndex;
+    use noodles_sam::alignment::Record as _;
+
+    let mut reader = noodles_bam::io::reader::Builder.build_from_path(path)?;
+    let header = reader.read_header()?;
+    let reference_sequence_count = header.reference_sequences().len();
+    let mut indexer: Indexer<BinnedIndex> = Indexer::new(14, 6);
+    let mut chunk_start = reader.get_ref().virtual_position();
+    let mut record = noodles_bam::Record::default();
+    while reader.read_record(&mut record)? != 0 {
+        let chunk_end = reader.get_ref().virtual_position();
+        let context = match (
+            record.reference_sequence_id().transpose()?,
+            record.alignment_start().transpose()?,
+            record.alignment_end().transpose()?,
+        ) {
+            // The indexer keeps one entry per sequence up to the highest it is handed, so an id
+            // past the header's count would have it ask for gigabytes.
+            (Some(id), ..) if id >= reference_sequence_count => {
+                return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
+            }
+            (Some(id), Some(start), Some(end)) => {
+                Some((id, start, end, !record.flags().is_unmapped()))
+            }
+            _ => None,
+        };
+        indexer.add_record(context, Chunk::new(chunk_start, chunk_end))?;
+        chunk_start = chunk_end;
+    }
+    noodles_csi::fs::write(
+        format!("{path}.csi"),
+        &indexer.build(reference_sequence_count),
+    )
+}
+
 /// Run `pvc <arguments>` in-process and discard its result. The arguments are the command line
 /// without the program name; one that clap refuses is a harness mistake, so it panics.
 pub fn pvc(arguments: &[&str]) {

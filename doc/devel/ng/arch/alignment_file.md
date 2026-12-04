@@ -164,7 +164,6 @@ impl AlignmentFile {
         path: &Path,
         reference: &ReferenceInfo,
         filter_config: ReadFilterConfig,
-        build_index_if_missing: bool,
     ) -> Result<Self, AlignmentFileError>;
 
     pub fn sample_name(&self) -> &str;
@@ -300,7 +299,7 @@ Every row read at the cited line.
 | `GenomePosition` | does not exist yet | **new, in `ng::types`** — introduced by [`sample_reads.md`](sample_reads.md) §1.1; used here by the order guard |
 | `MappedRead` (item) | production's `bam/alignment_input.rs` at design time; replaced by ng's `AlignedRead` ([`read/aligned_read.rs`](../../../../src/read/aligned_read.rs)) and deleted on 2026-11-27 | reuse as-is (at design time) |
 | index load | `load_alignment_index` [`bam/index_preflight.rs`](../../../../src/bam/index_preflight.rs) → `AlignmentIndex` (`Crai`/`BamCsi`/`BamBai`, each `Arc`-wrapped) | call as-is; store the result on `AlignmentFile` |
-| index policy | `preflight_alignment_indexes` [`bam/index_preflight.rs`](../../../../src/bam/index_preflight.rs) (takes `build_if_missing`) | call as-is. (It also rejected mixed BAM+CRAM lists; ng passes one file at a time, so that check could not fire and was removed on 2026-11-26.) |
+| index policy | `preflight_alignment_indexes` [`bam/index_preflight.rs`](../../../../src/bam/index_preflight.rs) (takes `build_if_missing`) | call as-is. (It also rejected mixed BAM+CRAM lists; ng passes one file at a time, so that check could not fire and was removed on 2026-11-26.) *2026-12-04: removed with `--build-index-if-missing`; `open` calls `load_alignment_index` alone, which refuses a missing index.* |
 | `@SQ` comparison | `ContigList::first_disagreement` [`fasta/mod.rs`](../../../../src/fasta/mod.rs) — `pub(crate)`, returns `Result<(), String>` | call as-is; the `String` becomes `ContigReconcile.detail` |
 | MD5 wildcard rule | `ContigEntry`'s `PartialEq` [`fasta/mod.rs`](../../../../src/fasta/mod.rs) — absent MD5 matches anything | rely on it; no extra branch |
 | canonical contig table | `ReferenceInfo::contig_list()` [`reference_info.rs`](../../../../src/reference_info.rs) | call per open |

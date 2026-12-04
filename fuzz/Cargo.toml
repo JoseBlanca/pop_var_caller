@@ -11,7 +11,11 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 clap = { version = "4", features = ["derive"] }
+noodles-bam = "0.89.0"
 noodles-bgzf = "0.47.0"
+noodles-cram = "0.93.0"
+noodles-csi = "0.56.0"
+noodles-sam = "0.85.0"
 pop_var_caller = { path = ".." }
 
 # Kept out of the main workspace, which builds with the pinned stable compiler; this one needs

@@ -158,7 +158,7 @@ by the same sentence everywhere. These are the shared ones.
 | `--force` | `generate-psps`, `estimate-parameters`, `repeat-catalog` | off | Overwrite an existing output | change (§6) |
 | `--ploidy` | calling commands, `estimate-parameters` | 2 | Copies of each chromosome | keep |
 | `--parameters` / `--defaults` | calling commands | one required | Where the model's numbers come from | §5.1 |
-| `--build-index-if-missing` | direct mode, `generate-psps` | off | Writes a `.bai`/`.crai` if absent | advanced |
+| ~~`--build-index-if-missing`~~ | — | — | Removed 2026-12-04: a missing index is refused, naming `samtools index` | — |
 
 ### 4.3 Calling options (`call-from-alignments`, `call-from-psps`)
 
@@ -341,7 +341,8 @@ fitted ones.
 
 `call-from-alignments` and `call-from-psps` could become one `pvc call` that takes either
 `--alignment` or `--psp`. The calling options are the same in both. The ones that differ are
-`--build-index-if-missing` and the repeat settings (alignments only) and
+the repeat settings (alignments only; `--build-index-if-missing` too, until its removal on
+2026-12-04) and
 `--psp-prefetch-bytes` (psps only). `--regions` is on both, with one difference: over psps it may
 only name whole regions as the psps were written over (2026-11-27; whole regions only, 2026-11-30).
 

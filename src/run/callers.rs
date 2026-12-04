@@ -129,10 +129,6 @@ pub struct AlignmentInputs<'a> {
     /// **Checked at [`AlignedFilesVariantCaller::open`]**, with the rest of the refusals,
     /// rather than at the first locus a generator is built for.
     pub locus_generator_settings: PileupGeneratorConfig,
-    /// Build a missing alignment index, **writing it beside the alignment file**, rather than
-    /// refusing the file. Fails when that directory is not writable, which is the ordinary
-    /// case for a read-only archive mount.
-    pub build_index_if_missing: bool,
     /// The reference **once its per-contig checksums are known** — what each sample's own
     /// contig checksums are compared against.
     ///
@@ -346,7 +342,6 @@ impl AlignedFilesVariantCaller {
                 alignments.read_groups,
                 alignments.reference,
                 alignments.read_filters,
-                alignments.build_index_if_missing,
             )
             .map_err(|source| RunError::OpeningSample {
                 sample: sample.sample.to_string(),
@@ -2576,8 +2571,7 @@ mod tests {
         (dir, path)
     }
 
-    /// The same file with no index beside it — what a run refuses when it was not asked to
-    /// build one.
+    /// The same file with no index beside it — what a run refuses.
     pub(super) fn unindexed_bam_for(sample: &str, file_name: &str) -> (TempDir, PathBuf) {
         let stem = file_name.split('.').next().unwrap_or(file_name);
         let records = vec![read_named_with_length(&format!("{stem}-r0"), 0, 1, 30)];
@@ -2720,7 +2714,6 @@ mod tests {
                 read_groups: &read_groups,
                 reference,
                 read_filters: unusual_read_filters(),
-                build_index_if_missing: false,
                 locus_generator_settings: unusual_locus_generator_settings(),
                 reference_with_checksums: reference.info(),
             },
@@ -2887,7 +2880,6 @@ mod tests {
                 read_groups: &read_groups,
                 reference: &reference,
                 read_filters: unusual_read_filters(),
-                build_index_if_missing: false,
                 locus_generator_settings: PileupGeneratorConfig {
                     // One past what a witness run can describe, which is the one knob whose
                     // ceiling this caller sets rather than inherits from production.
@@ -3011,7 +3003,6 @@ mod construction_checks {
                 read_groups: &read_groups,
                 reference,
                 read_filters: unusual_read_filters(),
-                build_index_if_missing: false,
                 locus_generator_settings: unusual_locus_generator_settings(),
                 reference_with_checksums: verified,
             },
@@ -3272,8 +3263,7 @@ mod construction_checks {
             &[(read_group.as_str(), Some(sample))],
         );
         let (dir, path) = named_bam(&header, &records, file_name);
-        crate::bam::index_preflight::preflight_alignment_indexes(std::slice::from_ref(&path), true)
-            .expect("build index");
+        crate::bam::test_index::build_index(&path).expect("build index");
         (dir, path)
     }
 
@@ -3537,7 +3527,6 @@ mod checks_that_needed_their_own_fixtures {
                 read_groups,
                 reference: opened_against,
                 read_filters: unusual_read_filters(),
-                build_index_if_missing: false,
                 locus_generator_settings: unusual_locus_generator_settings(),
                 reference_with_checksums: with_checksums,
             },
@@ -3563,8 +3552,7 @@ mod checks_that_needed_their_own_fixtures {
             &[("rg1", Some(sample)), ("rg2", Some(sample))],
         );
         let (dir, path) = named_bam(&header, &records, file_name);
-        crate::bam::index_preflight::preflight_alignment_indexes(std::slice::from_ref(&path), true)
-            .expect("build index");
+        crate::bam::test_index::build_index(&path).expect("build index");
         (dir, path)
     }
 
@@ -3836,7 +3824,6 @@ mod checks_that_needed_their_own_fixtures {
                 read_groups: &read_groups,
                 reference: &opened_against,
                 read_filters: unusual_read_filters(),
-                build_index_if_missing: false,
                 locus_generator_settings: unusual_locus_generator_settings(),
                 reference_with_checksums: verified.info(),
             },
@@ -3880,7 +3867,6 @@ mod checks_that_needed_their_own_fixtures {
                 read_groups: &read_groups,
                 reference: &reference,
                 read_filters: unusual_read_filters(),
-                build_index_if_missing: false,
                 locus_generator_settings: unusual_locus_generator_settings(),
                 reference_with_checksums: reference.info(),
             },
@@ -3908,7 +3894,6 @@ mod checks_that_needed_their_own_fixtures {
                 read_groups: &read_groups,
                 reference: &opened_against,
                 read_filters: unusual_read_filters(),
-                build_index_if_missing: false,
                 locus_generator_settings: unusual_locus_generator_settings(),
                 reference_with_checksums: another_genome.info(),
             },
@@ -4158,7 +4143,6 @@ mod the_merge_over_walkers {
                 read_groups: &read_groups,
                 reference,
                 read_filters: ReadFilterConfig::default(),
-                build_index_if_missing: false,
                 locus_generator_settings,
                 reference_with_checksums: reference.info(),
             },
@@ -4438,7 +4422,6 @@ mod the_merge_over_walkers {
                 read_groups: &read_groups,
                 reference: &geometry_only,
                 read_filters: ReadFilterConfig::default(),
-                build_index_if_missing: false,
                 locus_generator_settings: PileupGeneratorConfig::default(),
                 reference_with_checksums: geometry_only.info(),
             },
@@ -4511,14 +4494,9 @@ mod cohort_loci_from_reads_match_cohort_loci_from_records {
             .read_groups_per_sample()
             .iter()
             .map(|sample| {
-                let reads = SampleReads::open(
-                    sample,
-                    &read_groups,
-                    reference,
-                    ReadFilterConfig::default(),
-                    false,
-                )
-                .expect("the fixture sample opens");
+                let reads =
+                    SampleReads::open(sample, &read_groups, reference, ReadFilterConfig::default())
+                        .expect("the fixture sample opens");
                 let default_criteria_segmentation = super::tests::segmentation();
                 let generators = run_generators(
                     &walk_reference,
@@ -4828,7 +4806,6 @@ mod what_the_fixtures_above_could_not_distinguish {
                 read_groups: &read_groups,
                 reference: &reference,
                 read_filters: ReadFilterConfig::default(),
-                build_index_if_missing: false,
                 locus_generator_settings: PileupGeneratorConfig::default(),
                 reference_with_checksums: reference.info(),
             },
@@ -4875,7 +4852,6 @@ mod what_the_fixtures_above_could_not_distinguish {
                 read_groups: &read_groups,
                 reference: &geometry_only,
                 read_filters: ReadFilterConfig::default(),
-                build_index_if_missing: false,
                 locus_generator_settings: PileupGeneratorConfig::default(),
                 reference_with_checksums: geometry_only.info(),
             },
@@ -4916,7 +4892,6 @@ mod what_the_fixtures_above_could_not_distinguish {
             &read_groups,
             &reference,
             ReadFilterConfig::default(),
-            false,
         )
         .expect("opens");
 
@@ -6590,7 +6565,6 @@ mod records_handed_over_as_the_run_finishes_them {
                 read_groups: &read_groups,
                 reference: &reference,
                 read_filters: ReadFilterConfig::default(),
-                build_index_if_missing: false,
                 locus_generator_settings: PileupGeneratorConfig::default(),
                 reference_with_checksums: reference.info(),
             },
@@ -6911,7 +6885,6 @@ mod records_handed_over_as_the_run_finishes_them {
                 read_groups: &read_groups,
                 reference,
                 read_filters: ReadFilterConfig::default(),
-                build_index_if_missing: false,
                 locus_generator_settings: PileupGeneratorConfig::default(),
                 reference_with_checksums: reference.info(),
             },

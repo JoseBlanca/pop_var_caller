@@ -23,7 +23,7 @@ use sam::header::record::value::map::{ReadGroup, ReferenceSequence};
 use tempfile::TempDir;
 
 use crate::bam::cram_files::{ContigSpec, build_fasta};
-use crate::bam::index_preflight::preflight_alignment_indexes;
+use crate::bam::test_index::build_index;
 use crate::read::filtering::ReadFilterCounts;
 use crate::read::input::read_groups::ReadGroupResolution;
 use crate::read::input::reference::OpenReference;
@@ -420,7 +420,7 @@ pub(crate) fn indexed_named_bam(
     file_name: &str,
 ) -> (TempDir, PathBuf) {
     let (dir, path) = named_bam(header, records, file_name);
-    preflight_alignment_indexes(std::slice::from_ref(&path), true).expect("build index");
+    build_index(&path).expect("build index");
     (dir, path)
 }
 

@@ -7,8 +7,8 @@
 //!   (used crate-wide), the SAM `FLAG_*` bits, the read filters' `DEFAULT_*` thresholds,
 //!   and the per-read helpers the filters and the decoder share.
 //! - [`errors`] — [`errors::AlignmentIndexError`], raised by the index check.
-//! - [`index_preflight`] — `.crai` / `.bai` / `.csi` detection and opt-in building, for the
-//!   commands that need per-contig random access.
+//! - [`index_preflight`] — `.crai` / `.bai` / `.csi` detection and loading, for the commands
+//!   that need per-contig random access. pvc never builds an index.
 //!
 //! A decoded read becomes an [`AlignedRead`](crate::read::AlignedRead) and then ng's
 //! [`PreparedRead`](crate::read::PreparedRead) in read preparation.
@@ -22,3 +22,6 @@ pub mod alignment_input;
 pub(crate) mod cram_files;
 pub mod errors;
 pub mod index_preflight;
+// Test fixture: builds the index beside a BAM or CRAM a test wrote.
+#[cfg(test)]
+pub(crate) mod test_index;

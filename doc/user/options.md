@@ -101,8 +101,6 @@ are off by default, and they cannot be given together. A psp records the choice,
 
 ## Options you should not need
 
-- `--build-index-if-missing`: builds missing indexes. Build them with `samtools index` instead
-  (see [Preparing the inputs](inputs.md#the-alignments)).
 - The options under *Developer* in `--help`. Most help investigate a call, or trade memory for
   speed without changing any call; `--max-reads-per-position` does change calls.
   `--explain-loci regions.bed out.tsv` is the useful one: for

@@ -1,10 +1,10 @@
-//! Errors raised while finding or building an alignment file's index.
+//! Errors raised while finding or loading an alignment file's index.
 
 use std::path::PathBuf;
 
 use thiserror::Error;
 
-/// Errors raised by [`crate::bam::index_preflight::preflight_alignment_indexes`].
+/// Errors raised by [`crate::bam::index_preflight::load_alignment_index`].
 ///
 /// The variants here are deliberately CLI-vocabulary-free (no `--flag`
 /// names). The CLI layer wraps them into user-facing error variants
@@ -13,24 +13,10 @@ use thiserror::Error;
 #[derive(Error, Debug)]
 #[non_exhaustive]
 pub enum AlignmentIndexError {
-    /// An input alignment file has no index next to it.
-    #[error(
-        "input alignment file '{path}' has no index \
-         (looked for '{expected_index_path}')"
-    )]
-    MissingAlignmentIndex {
-        path: PathBuf,
-        expected_index_path: PathBuf,
-    },
-
-    /// Index construction or write failed (commonly a read-only
-    /// directory next to the source file).
-    #[error("failed to build alignment index for '{path}': {source}")]
-    BuildFailed {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
+    /// An input alignment file has no index next to it. pvc never builds one (it writes nothing
+    /// beside its inputs), so the message names the command that does.
+    #[error("input alignment file '{path}' has no index; build one with `samtools index {path}`")]
+    MissingAlignmentIndex { path: PathBuf },
 
     /// Loading a previously-built alignment index from disk
     /// failed (corrupted index, permission denied, …). Surfaced

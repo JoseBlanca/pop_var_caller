@@ -287,7 +287,6 @@ fn main() {
         &read_groups,
         &reference,
         ReadFilterConfig::default(),
-        true,
     )
     .expect("the alignment file opens against this reference");
     let preparer = LeftAlignPreparer::new(WindowedRefSeq::with_shared_index(

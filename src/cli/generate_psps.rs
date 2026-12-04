@@ -157,10 +157,6 @@ pub struct GeneratePspsArgs {
     )]
     pub max_depth: u32,
 
-    /// Build a `.csi` (BAM) or `.crai` (CRAM) index beside any alignment file that has none.
-    #[arg(long, help_heading = "Advanced")]
-    pub build_index_if_missing: bool,
-
     /// Call satellites with the SNP/indel model instead of leaving them uncalled. A satellite is
     /// a repeat longer than --max-str-len, or a cluster of repeats longer than
     /// --max-str-bundle-len.
@@ -791,7 +787,6 @@ fn walk_every_sample(args: &GeneratePspsArgs) -> Result<WalkReport, GeneratePsps
                     locus_generator_settings: PileupGeneratorConfig::with_max_reads_per_position(
                         args.max_depth,
                     ),
-                    build_index_if_missing: args.build_index_if_missing,
                 },
                 Arc::clone(&segmentation),
                 provenance.clone(),

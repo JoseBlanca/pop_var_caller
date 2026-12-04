@@ -253,7 +253,6 @@ impl AlignmentFile {
         path: &Path,
         reference: &ReferenceInfo,
         filter_config: ReadFilterConfig,
-        build_index_if_missing: bool,
         resolution: ReadGroupResolution,
     ) -> Result<Self, AlignmentFileError>;
 
@@ -271,7 +270,6 @@ impl SampleReads {
         read_groups: &ReadGroups,
         reference: &ReferenceInfo,
         filter_config: ReadFilterConfig,
-        build_index_if_missing: bool,
     ) -> Result<Self, IngestError>;
 }
 ```

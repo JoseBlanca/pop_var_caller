@@ -80,8 +80,6 @@ pub struct SampleWalkInputs<'a> {
     /// one** — it is a setting, known before the first record (spec §6.1;
     /// `psp_file_format.md` §3.1).
     pub locus_generator_settings: PileupGeneratorConfig,
-    /// Whether a missing alignment index is built or refused.
-    pub build_index_if_missing: bool,
 }
 
 /// One sample's observations in genome order, ready to become a psp (arch §3.3).
@@ -479,7 +477,6 @@ impl SampleObservationGatherer {
             &read_groups,
             inputs.reference,
             inputs.read_filters,
-            inputs.build_index_if_missing,
         )
         .map_err(|source| RunError::OpeningSample {
             sample: only_sample.sample.to_string(),
@@ -534,7 +531,6 @@ impl SampleObservationGatherer {
                     &read_groups,
                     inputs.reference,
                     inputs.read_filters,
-                    inputs.build_index_if_missing,
                 )
                 .map_err(|source| RunError::OpeningSample {
                     sample: only_sample.sample.to_string(),
@@ -1152,7 +1148,6 @@ mod tests {
                 reference,
                 read_filters: unusual_read_filters(),
                 locus_generator_settings: unusual_locus_generator_settings(),
-                build_index_if_missing: false,
             },
             segmentation,
             provenance(),
@@ -1177,8 +1172,8 @@ mod tests {
         read_filters: ReadFilterConfig,
         settings: PileupGeneratorConfig,
     ) -> Vec<SampleLocusObservations> {
-        let reads = SampleReads::open_only_sample(paths, reference, read_filters, false)
-            .expect("the direct open");
+        let reads =
+            SampleReads::open_only_sample(paths, reference, read_filters).expect("the direct open");
         let generators = run_generators(
             &WalkReference::of(reference).expect("bases"),
             settings,

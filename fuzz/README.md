@@ -7,8 +7,8 @@ abort or an allocation over the limit is a finding, and libFuzzer saves the inpu
 
 | target | the input it replaces | subcommands run |
 |---|---|---|
-| `bam` | the first sample's BAM, given as the *decompressed* stream; the target compresses it, so mutations land on records and not on deflate bytes | `call-from-alignments --build-index-if-missing` |
-| `cram` | the first sample's CRAM, raw | `call-from-alignments --build-index-if-missing` |
+| `bam` | the first sample's BAM, given as the *decompressed* stream; the target compresses it, so mutations land on records and not on deflate bytes | index it (as `samtools index` would), then `call-from-alignments` |
+| `cram` | the first sample's CRAM, raw | index it, then `call-from-alignments` |
 | `fasta` | the reference FASTA and its `.fai`, joined by a line holding only `@@FAI` | `repeat-catalog`, then `call-from-alignments` with that catalog |
 | `bed` | `--regions` | `call-from-alignments` |
 | `parameters` | `--parameters` | `call-from-alignments` |

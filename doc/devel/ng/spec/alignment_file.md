@@ -637,6 +637,8 @@ reference indexed by `reference_info`.
   (`fetch_reads.rs:176-185`). Just another region source; build it only if measurement asks for it.
 - **Build-if-missing index policy** → a caller flag threaded into `open` (`preflight_alignment_indexes`
   already takes `build_if_missing`); ng's default (error vs build) is a CLI decision, not this module's.
+  *(2026-12-04: built as `--build-index-if-missing`, then removed with `preflight_alignment_indexes`.
+  A missing index is refused, and the message names `samtools index`.)*
 - **Whole-genome linear scan** (the un-indexed alternative the owner set aside) → a second
   `reads_in_region`-free entry point if a use case wants it; the existing whole-file
   `Bam/CramRecordSource` already implement the linear source.

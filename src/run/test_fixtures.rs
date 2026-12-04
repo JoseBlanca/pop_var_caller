@@ -79,10 +79,9 @@ pub(crate) fn build_segmentation_under(
     )
 }
 
-/// Build a `.bai`/`.crai` beside `path`, as a run that was asked to would.
-pub(crate) fn index(path: &PathBuf) {
-    crate::bam::index_preflight::preflight_alignment_indexes(std::slice::from_ref(path), true)
-        .expect("build index");
+/// Build a `.csi`/`.crai` beside `path`, as `samtools index` would (pvc never builds one).
+pub(crate) fn index(path: &Path) {
+    crate::bam::test_index::build_index(path).expect("build index");
 }
 
 /// Read filters that are **not** the shipped default, so a run that dropped what it was
@@ -221,7 +220,6 @@ pub(crate) fn gatherer_over(
             reference: &open_reference,
             read_filters: ReadFilterConfig::default(),
             locus_generator_settings: PileupGeneratorConfig::default(),
-            build_index_if_missing: false,
         },
         Arc::clone(segmentation),
         walk_provenance(),

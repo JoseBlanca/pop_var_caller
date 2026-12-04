@@ -448,8 +448,7 @@ where
     // One reference for every file this run opens, and so one copy of the bases — the shape
     // `main` moved to while this branch was in flight (the CRAM repository-sharing work).
     let reference = OpenReference::new(info);
-    let sample =
-        SampleReads::open_only_sample(bams, &reference, ReadFilterConfig::default(), true)?;
+    let sample = SampleReads::open_only_sample(bams, &reference, ReadFilterConfig::default())?;
 
     // **An `Arc` around a type that is neither `Send` nor `Sync`, and clippy is right to
     // notice.** `WindowedRefSeq` holds an open reader behind a `RefCell`, so it is `!Sync`,

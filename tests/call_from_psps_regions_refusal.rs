@@ -44,7 +44,8 @@ fn a_reference(directory: &Path) -> PathBuf {
     path
 }
 
-/// A BAM of one sample over that reference, holding no reads: enough for a walk to write a psp.
+/// A BAM of one sample over that reference, holding no reads, with its `.csi` beside it: enough
+/// for a walk to write a psp. pvc refuses an unindexed file and never builds an index itself.
 fn an_empty_alignment_file(directory: &Path) -> PathBuf {
     let header: sam::Header = "@HD\tVN:1.6\tSO:coordinate\n\
                                @SQ\tSN:chr1\tLN:300\n\
@@ -56,6 +57,12 @@ fn an_empty_alignment_file(directory: &Path) -> PathBuf {
     let mut writer = bam::io::Writer::new(File::create(&path).expect("the BAM is created"));
     writer.write_header(&header).expect("the header is written");
     writer.try_finish().expect("the BAM is finished");
+    // No reads, so the index is the empty one over the header's two contigs.
+    let index = noodles_csi::binning_index::Indexer::<
+        noodles_csi::binning_index::index::reference_sequence::index::BinnedIndex,
+    >::default()
+    .build(2);
+    noodles_csi::fs::write(directory.join("one.bam.csi"), &index).expect("the index is written");
     path
 }
 
@@ -89,7 +96,6 @@ fn pvc_refuses_regions_outside_the_psps_or_part_of_a_psp_region_with_a_failing_e
             reference,
             "--alignment",
             alignments,
-            "--build-index-if-missing",
             "--regions",
             "walked.bed",
             "--output-dir",

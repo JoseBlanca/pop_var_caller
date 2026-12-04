@@ -99,7 +99,6 @@ fn walked_into(
         output_dir: psps.clone(),
         regions,
         force: false,
-        build_index_if_missing: false,
         min_copies,
         min_period: DEFAULT_MIN_PERIOD,
         max_period: DEFAULT_MAX_PERIOD,

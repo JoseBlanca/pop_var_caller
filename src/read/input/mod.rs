@@ -516,7 +516,6 @@ impl SampleReads {
         read_groups: &ReadGroups,
         reference: &OpenReference,
         filter_config: ReadFilterConfig,
-        build_index_if_missing: bool,
     ) -> Result<Self, IngestError> {
         if sample.read_groups.is_empty() {
             return Err(IngestError::NoFiles);
@@ -540,16 +539,11 @@ impl SampleReads {
             .enumerate()
             .map(|(source_file_index, path)| {
                 let resolution = resolution_for(path, sample, read_groups)?;
-                AlignmentFile::open(
-                    path,
-                    reference,
-                    filter_config,
-                    build_index_if_missing,
-                    resolution,
-                )
-                .map_err(|source| IngestError::File {
-                    source_file_index,
-                    source,
+                AlignmentFile::open(path, reference, filter_config, resolution).map_err(|source| {
+                    IngestError::File {
+                        source_file_index,
+                        source,
+                    }
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -576,19 +570,12 @@ impl SampleReads {
         paths: &[PathBuf],
         reference: &OpenReference,
         filter_config: ReadFilterConfig,
-        build_index_if_missing: bool,
     ) -> Result<Self, IngestError> {
         let read_groups = build_read_groups(paths).map_err(IngestError::ReadGroups)?;
         // The classification — one sample, none, or a mismatch listed per read
         // group — lives on the table itself, shared with psp mode's walk.
         let only = read_groups.only_sample()?;
-        Self::open(
-            only,
-            &read_groups,
-            reference,
-            filter_config,
-            build_index_if_missing,
-        )
+        Self::open(only, &read_groups, reference, filter_config)
     }
 
     /// The one sample all this sample's files name.
@@ -883,7 +870,7 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use crate::bam::index_preflight::preflight_alignment_indexes;
+    use crate::bam::test_index::build_index;
     use crate::read::input::test_fixtures::{
         fixture_reference, header, indexed_bam, indexed_named_bam, matching_contigs, named_bam,
         one_read, only_tally, read_named_with_length,
@@ -920,7 +907,7 @@ mod tests {
             &[(read_group.as_str(), Some(sample))],
         );
         let (dir, path) = named_bam(&header, &records, file_name);
-        preflight_alignment_indexes(std::slice::from_ref(&path), true).expect("build index");
+        build_index(&path).expect("build index");
         (dir, path)
     }
 
@@ -942,7 +929,6 @@ mod tests {
             &[first.clone(), second.clone()],
             &reference,
             ReadFilterConfig::default(),
-            false,
         )
         .expect_err("two samples is not one sample");
 
@@ -971,7 +957,6 @@ mod tests {
             &[first, second],
             &reference,
             ReadFilterConfig::default(),
-            false,
         )
         .expect("both name the same sample");
 
@@ -995,13 +980,9 @@ mod tests {
             &[read_named_with_length("r", 0, 1, 30)],
         );
 
-        let error = SampleReads::open_only_sample(
-            &[good, bad],
-            &reference,
-            ReadFilterConfig::default(),
-            false,
-        )
-        .expect_err("the second file is not coordinate-sorted");
+        let error =
+            SampleReads::open_only_sample(&[good, bad], &reference, ReadFilterConfig::default())
+                .expect_err("the second file is not coordinate-sorted");
 
         match error {
             IngestError::File {
@@ -1033,7 +1014,6 @@ mod tests {
             &[first, second],
             &reference,
             ReadFilterConfig::default(),
-            false,
         )
         .expect("opens");
 
@@ -1097,7 +1077,6 @@ mod tests {
             &[a.clone(), stray.clone(), b.clone()],
             &reference,
             ReadFilterConfig::default(),
-            false,
         )
         .expect_err("one stray is enough");
 
@@ -1126,7 +1105,7 @@ mod tests {
         let (_dir, only) = bam_naming("NA12878", "only.bam");
 
         let sample =
-            SampleReads::open_only_sample(&[only], &reference, ReadFilterConfig::default(), false)
+            SampleReads::open_only_sample(&[only], &reference, ReadFilterConfig::default())
                 .expect("one file is a sample");
         assert_eq!(sample.file_count(), 1);
         assert_eq!(sample.sample_name(), "NA12878");
@@ -1139,9 +1118,8 @@ mod tests {
     fn a_sample_with_no_files_is_rejected_as_such() {
         let (_reference_dir, reference) = fixture_reference(false);
 
-        let error =
-            SampleReads::open_only_sample(&[], &reference, ReadFilterConfig::default(), false)
-                .expect_err("no files is not a sample");
+        let error = SampleReads::open_only_sample(&[], &reference, ReadFilterConfig::default())
+            .expect_err("no files is not a sample");
         assert!(matches!(error, IngestError::NoFiles));
         assert!(error.to_string().contains("at least one"), "{error}");
     }
@@ -1169,9 +1147,8 @@ mod tests {
 
     fn sample_over(paths: &[PathBuf]) -> (TempDir, SampleReads) {
         let (reference_dir, reference) = fixture_reference(false);
-        let sample =
-            SampleReads::open_only_sample(paths, &reference, ReadFilterConfig::default(), false)
-                .expect("opens");
+        let sample = SampleReads::open_only_sample(paths, &reference, ReadFilterConfig::default())
+            .expect("opens");
         (reference_dir, sample)
     }
 
@@ -1522,7 +1499,6 @@ mod tests {
             &read_groups,
             &reference,
             ReadFilterConfig::default(),
-            false,
         )
         .expect("a file with two read groups of one sample opens");
 
@@ -1579,7 +1555,6 @@ mod tests {
             &read_groups,
             &reference,
             ReadFilterConfig::default(),
-            false,
         )
         .expect("opens");
 
@@ -1662,7 +1637,6 @@ mod tests {
             &read_groups,
             &reference,
             ReadFilterConfig::default(),
-            false,
         )
         .expect("opens");
 
@@ -1867,7 +1841,6 @@ mod tests {
                 &read_groups,
                 &reference,
                 ReadFilterConfig::default(),
-                false,
             )
             .expect("a shared file opens for each of its samples");
 
@@ -1944,7 +1917,6 @@ mod tests {
             &read_groups,
             &reference,
             ReadFilterConfig::default(),
-            false,
         )
         .expect("a shared CRAM opens for one of its samples");
 
@@ -2059,7 +2031,6 @@ mod tests {
                 &read_groups,
                 &reference,
                 ReadFilterConfig::default(),
-                false,
             )
             .expect("opens");
 
@@ -2112,7 +2083,6 @@ mod tests {
                 &read_groups,
                 &reference,
                 ReadFilterConfig::default(),
-                false,
             )
             .expect("opens");
             let mut cursor = cursor_over_first_contig(&reads);
@@ -2189,7 +2159,7 @@ mod tests {
             &[read_named_with_length("r", 0, 1, 30)],
         );
         let sample =
-            SampleReads::open_only_sample(&[path], &reference, ReadFilterConfig::default(), false)
+            SampleReads::open_only_sample(&[path], &reference, ReadFilterConfig::default())
                 .expect("opens");
 
         // A chromosome the file does not have.
@@ -2430,7 +2400,6 @@ mod tests {
             &[path_a, path_b],
             &reference,
             ReadFilterConfig::default(),
-            true,
         )
         .expect("two files naming one sample open together");
         assert_eq!(sample.file_count(), 2);

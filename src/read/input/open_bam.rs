@@ -28,9 +28,7 @@ use noodles_bam as bam;
 use noodles_cram as cram;
 use noodles_sam as sam;
 
-use crate::bam::index_preflight::{
-    AlignmentFileKind, AlignmentIndex, load_alignment_index, preflight_alignment_indexes,
-};
+use crate::bam::index_preflight::{AlignmentFileKind, AlignmentIndex, load_alignment_index};
 use crate::fasta::{ContigEntry, ContigList};
 use crate::read::filtering::ReadFilterConfig;
 use crate::read::input::aligned_reads_reader::{
@@ -189,8 +187,8 @@ impl AlignmentFile {
     /// replaces: a file whose contig list is a re-ordering of the reference's
     /// resolves every index and then fetches the wrong contig for every read.
     ///
-    /// With `build_index_if_missing`, an absent index is built next to the file
-    /// rather than rejected; that is a caller policy, not this module's.
+    /// An absent index is rejected, never built: pvc writes nothing beside its
+    /// inputs, and the message names `samtools index`.
     ///
     /// **Hands back an `Arc`, because that is the only shape the type is
     /// useful in.** Minting a cursor takes `self: &Arc<Self>`
@@ -203,7 +201,6 @@ impl AlignmentFile {
         path: &Path,
         reference: &OpenReference,
         filter_config: ReadFilterConfig,
-        build_index_if_missing: bool,
         resolution: ReadGroupResolution,
     ) -> Result<Arc<Self>, AlignmentFileError> {
         let header = read_header(path)?;
@@ -242,22 +239,10 @@ impl AlignmentFile {
             })?;
 
         // 3. The index — parsed here, once, and held for the life of the run.
-        //
-        // Building a missing index reaches `noodles_cram::fs::index`, which
-        // decodes *multi-reference* slices against an empty
-        // `fasta::Repository` (marked `// TODO` in noodles 0.93) and therefore
-        // **panics** on a CRAM whose reads are stored as differences from the
-        // reference and whose slices span contigs — plausible on a fragmented
-        // assembly. Building the index outside ng avoids it. Noted here
-        // because this is the only ng call that can reach that path.
-        if build_index_if_missing {
-            preflight_alignment_indexes(&[path.to_path_buf()], true).map_err(|source| {
-                AlignmentFileError::Index {
-                    path: path.to_path_buf(),
-                    source,
-                }
-            })?;
-        }
+        //    A missing one is refused, never built (removed 2026-12-04): building
+        //    a `.crai` through `noodles_cram::fs::index` decodes multi-reference
+        //    slices against an empty `fasta::Repository` (a `// TODO` in noodles
+        //    0.93) and panics on a CRAM whose slices span contigs.
         let index = load_alignment_index(path).map_err(|source| AlignmentFileError::Index {
             path: path.to_path_buf(),
             source,
@@ -1251,7 +1236,6 @@ mod tests {
             &path,
             &reference,
             ReadFilterConfig::default(),
-            false,
             fixture_read_group(),
         )
         .expect("the fixture opens");
@@ -1385,7 +1369,6 @@ mod tests {
             &path,
             &reference,
             ReadFilterConfig::default(),
-            false,
             fixture_read_group(),
         )
         .expect("the fixture opens");
@@ -1490,7 +1473,6 @@ mod tests {
             &path,
             &reference,
             ReadFilterConfig::default(),
-            false,
             fixture_read_group(),
         )
         .expect("the fixture opens");
@@ -1548,7 +1530,6 @@ mod tests {
             &path,
             &reference,
             ReadFilterConfig::default(),
-            false,
             fixture_read_group(),
         )
         .expect("the fixture opens");
@@ -1616,7 +1597,6 @@ mod tests {
                 &path,
                 &reference,
                 ReadFilterConfig::default(),
-                false,
                 fixture_read_group(),
             )
             .expect("the fixture opens");
@@ -1676,7 +1656,6 @@ mod tests {
             &path,
             &reference,
             ReadFilterConfig::default(),
-            false,
             fixture_read_group(),
         )
         .expect("the fixture opens");
@@ -1771,14 +1750,8 @@ mod tests {
             ]
             .into(),
         );
-        let file = AlignmentFile::open(
-            &path,
-            &reference,
-            ReadFilterConfig::default(),
-            false,
-            resolution,
-        )
-        .expect("the fixture opens");
+        let file = AlignmentFile::open(&path, &reference, ReadFilterConfig::default(), resolution)
+            .expect("the fixture opens");
 
         let mut cursor = file
             .cursor(ContigId(0), || cram_cursor_reference_bases(&fasta))
@@ -1883,7 +1856,6 @@ mod tests {
             &path,
             &reference,
             ReadFilterConfig::default(),
-            false,
             fixture_read_group(),
         )
         .expect("the fixture opens");
@@ -1967,7 +1939,6 @@ mod tests {
             &path,
             &reference,
             ReadFilterConfig::default(),
-            false,
             fixture_read_group(),
         )
         .expect("the fixture matches");
@@ -2116,7 +2087,6 @@ mod tests {
             &path,
             &reference,
             ReadFilterConfig::default(),
-            false,
             fixture_read_group(),
         )
         .expect("opens");
@@ -2538,7 +2508,6 @@ mod tests {
             &cram_path,
             &reference,
             ReadFilterConfig::default(),
-            false,
             fixture_read_group(),
         )
         .expect("the CRAM opens");
@@ -2628,7 +2597,6 @@ mod tests {
             &cram_path,
             &reference,
             ReadFilterConfig::default(),
-            false,
             fixture_read_group(),
         )
         .expect("the CRAM opens");
@@ -2743,7 +2711,6 @@ mod tests {
                 max_read_mismatch_fraction: None,
                 ..ReadFilterConfig::default()
             },
-            false,
             fixture_read_group(),
         )
         .expect("the fixture CRAM opens");
@@ -2814,7 +2781,6 @@ mod tests {
             &cram_path,
             &reference,
             ReadFilterConfig::default(),
-            false,
             fixture_read_group(),
         )
         .expect("the CRAM opens: the `.fai` is still there");
@@ -2922,7 +2888,6 @@ mod tests {
             &cram_path,
             &reference,
             no_mismatch_filter,
-            false,
             fixture_read_group(),
         )
         .expect("the CRAM opens");
@@ -2932,7 +2897,6 @@ mod tests {
             &bam_path,
             &reference,
             no_mismatch_filter,
-            false,
             fixture_read_group(),
         )
         .expect("the BAM opens");
@@ -3075,7 +3039,6 @@ mod tests {
                 max_read_mismatch_fraction: None,
                 ..ReadFilterConfig::default()
             },
-            false,
             fixture_read_group(),
         )
         .expect("the fixture CRAM opens");
@@ -3193,7 +3156,6 @@ mod tests {
                 max_read_mismatch_fraction: None,
                 ..ReadFilterConfig::default()
             },
-            false,
             fixture_read_group(),
         )
         .expect("the CRAM opens");
@@ -3254,7 +3216,6 @@ mod tests {
             &bam_path,
             &bam_reference,
             ReadFilterConfig::default(),
-            false,
             fixture_read_group(),
         )
         .expect("the BAM opens");
@@ -3271,7 +3232,6 @@ mod tests {
             &cram_path,
             &cram_reference,
             ReadFilterConfig::default(),
-            false,
             fixture_read_group(),
         )
         .expect("the CRAM opens");
@@ -3329,7 +3289,6 @@ mod tests {
             &cram_path,
             &fai_only,
             ReadFilterConfig::default(),
-            false,
             fixture_read_group(),
         )
         .expect_err("a CRAM needs the bases");
@@ -3372,7 +3331,6 @@ mod tests {
             &cram_path,
             &reference,
             ReadFilterConfig::default(),
-            false,
             fixture_read_group(),
         )
         .expect_err("a CRAM cannot be decoded through a FASTA with no index");
@@ -3458,7 +3416,6 @@ mod tests {
             &path,
             &reference,
             ReadFilterConfig::default(),
-            false,
             fixture_read_group(),
         )
         .expect("a wrong M5 is a wildcard against a .fai-only reference");
@@ -3679,7 +3636,6 @@ mod tests {
                 &path,
                 &reference,
                 ReadFilterConfig::default(),
-                false,
                 fixture_read_group(),
             ),
             _reference_dir: reference_dir,
@@ -3932,7 +3888,6 @@ mod tests {
             &path,
             &reference,
             ReadFilterConfig::default(),
-            false,
             fixture_read_group(),
         );
         ((reference_dir, dir), opened)
@@ -3947,33 +3902,22 @@ mod tests {
     // sample is a property of the open, enforced by `SampleReads`. The
     // replacements live in `read_groups.rs`.
 
-    /// A missing index is an error, not a silent whole-file scan — and with the
-    /// build flag it is repaired instead.
+    /// A missing index is an error, not a silent whole-file scan, and the
+    /// message names the command that builds one.
     #[test]
-    fn a_missing_index_is_rejected_unless_the_caller_asks_for_one() {
+    fn a_missing_index_is_rejected_naming_samtools_index() {
         let header = bam_header(&matching_contigs());
-        let (dirs, opened) = open_unindexed_with_header(&header);
+        let (_dirs, opened) = open_unindexed_with_header(&header);
 
+        let Err(error) = opened else {
+            panic!("an unindexed file is an error, never a silent whole-file scan");
+        };
         assert!(
-            matches!(opened, Err(AlignmentFileError::Index { .. })),
-            "an unindexed file is an error, never a silent whole-file scan"
+            matches!(error, AlignmentFileError::Index { .. }),
+            "{error:?}"
         );
-
-        // The same file in the same place — only the caller's policy differs.
-        let (_reference_dir, bam_dir) = &dirs;
-        let (_fresh_reference_dir, reference) = fixture_reference(false);
-        let path = bam_dir.path().join("sample.bam");
-        assert!(
-            AlignmentFile::open(
-                &path,
-                &reference,
-                ReadFilterConfig::default(),
-                true,
-                fixture_read_group(),
-            )
-            .is_ok(),
-            "with build_index_if_missing the index is created next to the file"
-        );
+        let chain = crate::error_render::format_error_chain(&error);
+        assert!(chain.contains("build one with `samtools index "), "{chain}");
     }
 
     #[test]

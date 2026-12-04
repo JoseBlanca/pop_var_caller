@@ -719,17 +719,13 @@ fn walk_one_sample(
         .map(|id| read_groups.get(*id).file.to_path_buf())
         .unwrap_or_default();
     let reference = OpenReference::new(Arc::clone(&prepared.info));
-    let sample_reads = SampleReads::open(
-        sample,
-        read_groups,
-        &reference,
-        ReadFilterConfig::default(),
-        true,
-    )
-    .map_err(|source| EstimateContaminationCliError::OpenAlignment {
-        path: alignment.clone(),
-        source,
-    })?;
+    let sample_reads =
+        SampleReads::open(sample, read_groups, &reference, ReadFilterConfig::default()).map_err(
+            |source| EstimateContaminationCliError::OpenAlignment {
+                path: alignment.clone(),
+                source,
+            },
+        )?;
 
     // Owned captures: the generator outlives these borrows and keeps the maker so it can mint a
     // fresh view of the reference whenever it evicts one.

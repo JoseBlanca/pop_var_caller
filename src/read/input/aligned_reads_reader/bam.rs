@@ -396,7 +396,7 @@ mod tests {
     /// every read after the cut was missing from the sample with no message.
     #[test]
     fn a_bam_cut_at_a_block_boundary_fails_rather_than_reading_short() {
-        use crate::bam::index_preflight::preflight_alignment_indexes;
+        use crate::bam::test_index::build_index;
         use noodles_sam::alignment::io::Write as _;
         use std::io::Write as _;
 
@@ -427,7 +427,7 @@ mod tests {
             }
         }
         writer.try_finish().expect("finish");
-        preflight_alignment_indexes(std::slice::from_ref(&path), true).expect("build index");
+        build_index(&path).expect("build index");
 
         // Cut where the third block of records starts, leaving 1,000 whole records before it.
         // The index stays as it was: built from the complete file, as it would be on disk.

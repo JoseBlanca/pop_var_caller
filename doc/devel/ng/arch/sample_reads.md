@@ -130,7 +130,6 @@ impl SampleReads {
         paths: &[PathBuf],
         reference: &ReferenceInfo,
         filter_config: ReadFilterConfig,
-        build_index_if_missing: bool,
     ) -> Result<Self, IngestError>;
 
     /// Every read of the sample overlapping `region`, coordinate-ordered across all files.

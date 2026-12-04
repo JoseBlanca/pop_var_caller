@@ -399,13 +399,9 @@ mod tests {
             ),
             &records,
         );
-        let reads = SampleReads::open_only_sample(
-            &[bam_path],
-            &reference,
-            ReadFilterConfig::default(),
-            false,
-        )
-        .expect("the fixture sample opens");
+        let reads =
+            SampleReads::open_only_sample(&[bam_path], &reference, ReadFilterConfig::default())
+                .expect("the fixture sample opens");
         (reference_dir, bam_dir, reads)
     }
 
@@ -1223,9 +1219,8 @@ mod walking_the_real_generator {
             ),
             &the_fixture_reads(),
         );
-        let reads =
-            SampleReads::open_only_sample(&[bam], &reference, ReadFilterConfig::default(), false)
-                .expect("the fixture sample opens");
+        let reads = SampleReads::open_only_sample(&[bam], &reference, ReadFilterConfig::default())
+            .expect("the fixture sample opens");
 
         let preparer = LeftAlignPreparer::new(fixture_reference_bases());
         // An ordinary `Arc`: `InMemoryRefSeq` is `Send + Sync`, as `WindowedRefSeq` also is

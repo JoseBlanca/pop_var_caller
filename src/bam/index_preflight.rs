@@ -1,23 +1,17 @@
-//! Alignment-index pre-flight: find the index next to each input
-//! BAM or CRAM, optionally build it in place if it is missing, and
-//! load it.
+//! Alignment-index lookup: find the index next to each input BAM or CRAM and load it.
 //!
 //! The reader (`crate::read::input`) needs an index next to every
 //! alignment file, because it jumps to each region it reads rather
-//! than streaming the file from the start. This module is the gate
-//! that enforces the requirement: callers either pass
-//! `build_if_missing = false` (hard-error on the first input without
-//! an index, the default, so a run never silently creates files next
-//! to user inputs), or `build_if_missing = true`
-//! (`--build-index-if-missing`: build missing indexes in place, one
-//! per missing input, logging one progress line per build).
+//! than streaming the file from the start. A file without one is
+//! refused, and the message names the command that builds it
+//! (`samtools index`). **pvc never builds an index itself**: it writes
+//! nothing beside its inputs. (`--build-index-if-missing` did, until it
+//! was removed on 2026-12-04: it saved one command, and building a
+//! CRAM index through `noodles_cram::fs::index` panics on a CRAM whose
+//! slices span contigs.)
 //!
 //! Both CRAM (`.cram` + `.crai`) and BAM (`.bam` + `.csi`/`.bai`)
 //! inputs are accepted.
-//!
-//! `noodles_cram::fs::index` stream-walks the source file once to
-//! collect container offsets, so an index build costs roughly one
-//! extra pass over the CRAM's bytes.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,32 +29,8 @@ use crate::bam::errors::AlignmentIndexError;
 /// per-contig length cap (some plant references exceed this);
 /// `.bai` is accepted on read as a fallback for compatibility
 /// with existing data sets. See
-/// [`existing_index_for`] for the consuming policy and the
-/// `BAM_INDEX_BUILD_FORMAT` constant below for the build-side
-/// pin.
+/// [`existing_index_for`] for the consuming policy.
 pub const BAM_INDEX_READ_PREFERENCE: &[&str] = &["csi", "bai"];
-
-/// On-disk format produced by [`preflight_alignment_indexes`]
-/// when `--build-index-if-missing` is set on a BAM input. Always
-/// `.csi`: at `CSI_DEPTH = 6` it addresses contigs up to ~2^32
-/// bp (~4.3 Gbp), well past the `.bai` 2^29 (~537 Mbp) cap that
-/// `.bai`'s 16 kbp bin grid imposes.
-pub const BAM_INDEX_BUILD_FORMAT: &str = "csi";
-
-/// `.csi` min-shift exponent. `14` → 16 kbp leaf bins (matches
-/// `.bai` resolution). Bumping widens leaf bins (smaller index,
-/// coarser queries); lowering narrows them. Default 14 is the
-/// noodles / htslib convention.
-pub const CSI_MIN_SHIFT: u8 = 14;
-
-/// `.csi` binning depth. Addressable contig length is
-/// approximately `2^(min_shift + 3 * depth)`. At our
-/// (`min_shift = 14`, `depth = 6`) the addressable length is
-/// ~2^32 ≈ 4.3 Gbp — well past the `.bai` cap, safe for
-/// large plant references the project may target in future
-/// (wheat ~700 Mbp, lily ~3 Gbp). Increase only if a use case
-/// surfaces with contigs > 4 Gbp.
-pub const CSI_DEPTH: u8 = 6;
 
 // ---------------------------------------------------------------------
 // Pre-loaded alignment index (shared across rayon workers)
@@ -110,7 +80,6 @@ pub fn load_alignment_index(input: &Path) -> Result<AlignmentIndex, AlignmentInd
     let index_path = existing_index_for(input, kind).ok_or_else(|| {
         AlignmentIndexError::MissingAlignmentIndex {
             path: input.to_path_buf(),
-            expected_index_path: target_index_path(input, kind),
         }
     })?;
     match kind {
@@ -150,76 +119,6 @@ pub fn load_alignment_index(input: &Path) -> Result<AlignmentIndex, AlignmentInd
             }
         }
     }
-}
-
-// ---------------------------------------------------------------------
-// Public entry point
-// ---------------------------------------------------------------------
-
-/// Confirm every input in `inputs` has an alignment index next to it,
-/// optionally building any missing index when `build_if_missing` is
-/// true.
-///
-/// Returns `Ok(())` once every input is index-backed.
-///
-/// # Errors
-///
-/// - [`AlignmentIndexError::MissingAlignmentIndex`] — `build_if_missing`
-///   was false and at least one input has no index. The variant
-///   carries the source path and the index path we looked for.
-/// - [`AlignmentIndexError::BuildFailed`] — `build_if_missing` was
-///   true and an index build (or write) failed.
-/// - [`AlignmentIndexError::UnsupportedExtension`] — an input's
-///   extension is neither `.cram` nor `.bam`; we do not guess the
-///   file format here.
-pub fn preflight_alignment_indexes(
-    inputs: &[PathBuf],
-    build_if_missing: bool,
-) -> Result<(), AlignmentIndexError> {
-    // First pass: classify + find missing inputs. Done before any
-    // build so a `--build-index-if-missing` run with one unbuildable
-    // input does not partially build the others before failing.
-    let mut missing: Vec<(usize, AlignmentFileKind)> = Vec::new();
-    for (idx, input) in inputs.iter().enumerate() {
-        let kind = AlignmentFileKind::from_path(input).ok_or_else(|| {
-            AlignmentIndexError::UnsupportedExtension {
-                path: input.clone(),
-            }
-        })?;
-        if existing_index_for(input, kind).is_none() {
-            missing.push((idx, kind));
-        }
-    }
-
-    if missing.is_empty() {
-        return Ok(());
-    }
-
-    if !build_if_missing {
-        let (idx, kind) = missing[0];
-        let input = &inputs[idx];
-        return Err(AlignmentIndexError::MissingAlignmentIndex {
-            path: input.clone(),
-            expected_index_path: target_index_path(input, kind),
-        });
-    }
-
-    let total = missing.len();
-    for (sequence, (idx, kind)) in missing.into_iter().enumerate() {
-        let input = &inputs[idx];
-        tracing::info!(
-            "building index for {} ({} of {})...",
-            input.display(),
-            sequence + 1,
-            total,
-        );
-        build_index(input, kind).map_err(|source| AlignmentIndexError::BuildFailed {
-            path: input.clone(),
-            source,
-        })?;
-    }
-
-    Ok(())
 }
 
 // ---------------------------------------------------------------------
@@ -263,7 +162,7 @@ fn existing_index_for(input: &Path, kind: AlignmentFileKind) -> Option<PathBuf> 
         AlignmentFileKind::Bam => BAM_INDEX_READ_PREFERENCE,
     };
     // **The newest wins; the order above breaks a tie.** An index older than another beside
-    // the same file was most likely built before the data was rewritten — pvc built a `.csi`,
+    // the same file was most likely built before the data was rewritten — a `.csi` was built,
     // the BAM was regenerated, `samtools index` wrote a `.bai` — and reading through stale
     // offsets can drop the reads at a contig's tail without a message.
     let mut newest: Option<(PathBuf, Option<std::time::SystemTime>)> = None;
@@ -286,28 +185,6 @@ fn existing_index_for(input: &Path, kind: AlignmentFileKind) -> Option<PathBuf> 
     newest.map(|(path, _)| path)
 }
 
-/// The index path we would *build* for `input` if asked. For BAM
-/// this is always `<input>.<BAM_INDEX_BUILD_FORMAT>` (`.csi`) —
-/// see the constant's doc for rationale.
-fn target_index_path(input: &Path, kind: AlignmentFileKind) -> PathBuf {
-    match kind {
-        AlignmentFileKind::Cram => crai_path_for(input),
-        AlignmentFileKind::Bam => bam_index_path_for(input, BAM_INDEX_BUILD_FORMAT),
-    }
-}
-
-fn crai_path_for(cram: &Path) -> PathBuf {
-    append_extension(cram, "crai")
-}
-
-/// `<bam>.<ext>` for any BAM-side index extension (`csi`, `bai`).
-/// Used by both the read-side preference walk and the build-side
-/// canonical-path helper so the path-construction rule lives in
-/// one place.
-fn bam_index_path_for(bam: &Path, ext: &str) -> PathBuf {
-    append_extension(bam, ext)
-}
-
 /// Append `.<ext>` to a path. Unlike [`Path::with_extension`], this
 /// keeps the existing extension intact — `sample.cram` becomes
 /// `sample.cram.crai`, not `sample.crai`.
@@ -318,233 +195,25 @@ fn append_extension(base: &Path, ext: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
-fn build_index(input: &Path, kind: AlignmentFileKind) -> std::io::Result<()> {
-    match kind {
-        AlignmentFileKind::Cram => {
-            let index = noodles_cram::fs::index(input)?;
-            write_then_rename(&crai_path_for(input), |partial| {
-                noodles_cram::crai::fs::write(partial, &index)
-            })
-        }
-        AlignmentFileKind::Bam => build_csi_for_bam(input),
-    }
-}
-
-/// Write a file through `write` under a temporary name beside `path`, then rename it to `path`.
-///
-/// **An index cut short must never sit at the name the next run reads.** Written in place, a
-/// build interrupted part-way — a full disk, a killed run — left a truncated index there, which
-/// every later run loaded and failed on until someone deleted it by hand. A rename within one
-/// directory replaces the name in one step, so `path` holds the whole new index or nothing new.
-/// A failed write removes its temporary file; a killed run can leave one, under a name no run
-/// reads.
-fn write_then_rename(
-    path: &Path,
-    write: impl FnOnce(&Path) -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    let partial = append_extension(path, "partial");
-    let written = write(&partial).and_then(|()| std::fs::rename(&partial, path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&partial);
-    }
-    written
-}
-
-/// Build a `.csi` next to `bam_path` by scanning the BAM once and
-/// feeding the chunks into a [`noodles_csi::binning_index::Indexer`]
-/// parameterised by [`CSI_MIN_SHIFT`] / [`CSI_DEPTH`].
-fn build_csi_for_bam(bam_path: &Path) -> std::io::Result<()> {
-    use noodles_csi::binning_index::Indexer;
-    // BinnedIndex is the CSI on-disk shape; LinearIndex would emit
-    // the .bai shape. We only build .csi here — see
-    // BAM_INDEX_BUILD_FORMAT / CSI_DEPTH constants.
-    use noodles_csi::binning_index::index::reference_sequence::index::BinnedIndex;
-
-    let mut reader = noodles_bam::io::reader::Builder.build_from_path(bam_path)?;
-    let header = reader.read_header()?;
-
-    // Bypass `Indexer::default()` (which picks min_shift=14 /
-    // depth=5, capping addressable contig length at ~537 Mbp).
-    // We use the named constants explicitly so the bump to
-    // depth=6 (~4.3 Gbp cap) is visible at the build site
-    // rather than hidden behind a no-argument default.
-    let mut indexer: Indexer<BinnedIndex> = Indexer::new(CSI_MIN_SHIFT, CSI_DEPTH);
-    let reference_sequence_count = header.reference_sequences().len();
-    populate_binning_index(&mut reader, &mut indexer, reference_sequence_count)?;
-
-    let index = indexer.build(reference_sequence_count);
-    write_then_rename(
-        &bam_index_path_for(bam_path, BAM_INDEX_BUILD_FORMAT),
-        |partial| noodles_csi::fs::write(partial, &index),
-    )
-}
-
-/// Walk `reader` once and add a chunk per record to `indexer`: the body
-/// of [`build_csi_for_bam`], generic over the indexer so a `.bai`
-/// (linear-index) build could reuse it.
-///
-/// Integration-test fixtures in `tests/common/mod.rs` carry their
-/// own copy because the test crate cannot reach `pub(crate)` items.
-///
-/// # Errors
-///
-/// What reading the BAM refuses, and **a record naming a reference sequence the header does not
-/// list** (`reference_sequence_count` is the header's). The indexer keeps one entry per
-/// reference sequence up to the highest it is handed, so a record naming sequence 2.6 billion
-/// in a file listing two made it ask for 316 GB and aborted the run (found by fuzzing,
-/// 2026-10-31). The id is a field of the record, never checked against the header before this.
-pub(crate) fn populate_binning_index<I>(
-    reader: &mut noodles_bam::io::Reader<noodles_bgzf::io::Reader<std::fs::File>>,
-    indexer: &mut noodles_csi::binning_index::Indexer<I>,
-    reference_sequence_count: usize,
-) -> std::io::Result<()>
-where
-    I: noodles_csi::binning_index::index::reference_sequence::Index + Default,
-{
-    use noodles_csi::binning_index::index::reference_sequence::bin::Chunk;
-    use noodles_sam::alignment::Record as _;
-
-    let mut chunk_start = reader.get_ref().virtual_position();
-    let mut record = noodles_bam::Record::default();
-
-    while reader.read_record(&mut record)? != 0 {
-        let chunk_end = reader.get_ref().virtual_position();
-        let alignment_context = match (
-            record.reference_sequence_id().transpose()?,
-            record.alignment_start().transpose()?,
-            record.alignment_end().transpose()?,
-        ) {
-            (Some(id), Some(start), Some(end)) => {
-                if id >= reference_sequence_count {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!(
-                            "a record names reference sequence {id}, and the header lists \
-                             {reference_sequence_count}"
-                        ),
-                    ));
-                }
-                let is_mapped = !record.flags().is_unmapped();
-                Some((id, start, end, is_mapped))
-            }
-            _ => None,
-        };
-        let chunk = Chunk::new(chunk_start, chunk_end);
-        indexer.add_record(alignment_context, chunk)?;
-        chunk_start = chunk_end;
-    }
-    Ok(())
-}
-
 // ---------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
-    use std::fs::{self, File};
+    use std::fs::File;
     use std::io::Write;
 
     use tempfile::TempDir;
 
     use super::*;
 
-    /// Write a one-byte placeholder file. Pre-flight only checks
-    /// path existence on the no-build path; the file's content does
-    /// not need to be a valid CRAM for these tests.
+    /// Write a one-byte placeholder file. Finding an index only checks
+    /// path existence; the file's content does not need to be a valid
+    /// CRAM or BAM for these tests.
     fn touch(path: &Path) {
         let mut f = File::create(path).expect("create placeholder");
         f.write_all(b"x").expect("write placeholder");
-    }
-
-    #[test]
-    fn preflight_accepts_existing_crai() {
-        let dir = TempDir::new().expect("tempdir");
-        let cram = dir.path().join("sample.cram");
-        let crai = dir.path().join("sample.cram.crai");
-        touch(&cram);
-        touch(&crai);
-
-        preflight_alignment_indexes(&[cram], false).expect("preflight ok");
-    }
-
-    #[test]
-    fn preflight_errors_when_missing_and_flag_unset() {
-        let dir = TempDir::new().expect("tempdir");
-        let cram = dir.path().join("sample.cram");
-        touch(&cram);
-
-        let err = preflight_alignment_indexes(std::slice::from_ref(&cram), false)
-            .expect_err("preflight should fail without index");
-
-        match err {
-            AlignmentIndexError::MissingAlignmentIndex {
-                path,
-                expected_index_path,
-            } => {
-                assert_eq!(path, cram);
-                assert_eq!(expected_index_path, dir.path().join("sample.cram.crai"));
-            }
-            other => panic!("unexpected error variant: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn preflight_errors_on_unsupported_extension() {
-        let dir = TempDir::new().expect("tempdir");
-        let input = dir.path().join("sample.sam");
-        touch(&input);
-
-        let err = preflight_alignment_indexes(std::slice::from_ref(&input), false)
-            .expect_err("preflight should reject .sam");
-        assert!(matches!(
-            err,
-            AlignmentIndexError::UnsupportedExtension { path } if path == input
-        ));
-    }
-
-    #[test]
-    fn preflight_idempotent_when_index_exists_and_flag_set() {
-        let dir = TempDir::new().expect("tempdir");
-        let cram = dir.path().join("sample.cram");
-        let crai = dir.path().join("sample.cram.crai");
-        touch(&cram);
-        touch(&crai);
-
-        let before = fs::metadata(&crai).expect("crai metadata").modified().ok();
-
-        preflight_alignment_indexes(&[cram], true).expect("preflight ok");
-
-        let after = fs::metadata(&crai).expect("crai metadata").modified().ok();
-        assert_eq!(before, after, "existing index must not be rebuilt");
-    }
-
-    #[test]
-    fn preflight_reports_first_missing_input() {
-        let dir = TempDir::new().expect("tempdir");
-        let cram_a = dir.path().join("a.cram");
-        let cram_b = dir.path().join("b.cram");
-        let crai_a = dir.path().join("a.cram.crai");
-        touch(&cram_a);
-        touch(&crai_a);
-        touch(&cram_b);
-        // b has no .crai.
-
-        let err = preflight_alignment_indexes(&[cram_a, cram_b.clone()], false)
-            .expect_err("preflight should fail on missing b");
-        match err {
-            AlignmentIndexError::MissingAlignmentIndex { path, .. } => {
-                assert_eq!(path, cram_b, "first missing input must be reported");
-            }
-            other => panic!("unexpected error variant: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn target_index_path_appends_to_existing_extension() {
-        let cram = Path::new("/tmp/sample.cram");
-        let crai = target_index_path(cram, AlignmentFileKind::Cram);
-        assert_eq!(crai, PathBuf::from("/tmp/sample.cram.crai"));
     }
 
     // --- BAM-side tests ----------------------------------------------
@@ -554,101 +223,9 @@ mod tests {
     /// sequence up to the highest it sees: a record naming sequence 2.6 billion made it ask for
     /// 316 GB (found by fuzzing, 2026-10-31). The BAM is written byte by byte, because no writer
     /// will produce one.
-    #[test]
-    fn building_an_index_refuses_a_record_naming_a_sequence_the_header_lacks() {
-        let le = |n: i32| n.to_le_bytes();
-        let mut stream = b"BAM\x01".to_vec();
-        stream.extend(le(0)); // no header text
-        stream.extend(le(1)); // one reference sequence
-        stream.extend(le(5));
-        stream.extend(b"chr1\0");
-        stream.extend(le(1_000));
-        let mut record = Vec::new();
-        record.extend(le(7)); // reference sequence 7, of one
-        record.extend(le(0)); // position
-        record.extend([2, 60]); // read-name length, mapping quality
-        record.extend(4_680_u16.to_le_bytes()); // bin
-        record.extend(1_u16.to_le_bytes()); // one CIGAR op
-        record.extend(0_u16.to_le_bytes()); // flags
-        record.extend(le(1)); // one base
-        record.extend(le(-1));
-        record.extend(le(-1));
-        record.extend(le(0));
-        record.extend(b"r\0");
-        record.extend((1_u32 << 4).to_le_bytes()); // 1M: a length of one, operation 0
-        record.extend([0x10, 30]); // the base A, and its quality
-        stream.extend(le(record.len() as i32));
-        stream.extend(record);
-
-        let dir = TempDir::new().expect("tempdir");
-        let bam = dir.path().join("sample.bam");
-        let mut writer = noodles_bgzf::io::Writer::new(File::create(&bam).expect("create"));
-        writer.write_all(&stream).expect("write");
-        writer.finish().expect("finish");
-
-        let error = preflight_alignment_indexes(std::slice::from_ref(&bam), true)
-            .expect_err("sequence 7 is not in a header of one");
-        let chain = format!("{error:?}");
-        assert!(
-            chain.contains("names reference sequence 7, and the header lists 1"),
-            "{chain}"
-        );
-    }
-
     /// **A build that fails while writing leaves no file at the index's name**, so the next run
     /// finds the index missing (and builds it again) rather than loading half of one. Checked on
     /// the write itself, because a real build cannot be made to fail half-way on demand.
-    #[test]
-    fn an_index_write_that_fails_part_way_leaves_nothing_at_the_index_path() {
-        let dir = TempDir::new().expect("tempdir");
-        let index = dir.path().join("sample.bam.csi");
-        let files_in_dir = || fs::read_dir(dir.path()).expect("list").count();
-
-        let error = write_then_rename(&index, |partial| {
-            fs::write(partial, b"the first half of an ind")?;
-            Err(std::io::Error::other("no space left on device"))
-        })
-        .expect_err("the write failed");
-        assert_eq!(error.to_string(), "no space left on device");
-        assert!(!index.exists(), "a partial index sits at the index path");
-        assert_eq!(files_in_dir(), 0, "the partial file was left behind");
-
-        write_then_rename(&index, |partial| fs::write(partial, b"a whole index")).expect("written");
-        assert_eq!(fs::read(&index).expect("read"), b"a whole index");
-        assert_eq!(files_in_dir(), 1, "only the index itself remains");
-    }
-
-    #[test]
-    fn target_index_path_for_bam_picks_csi_not_bai() {
-        // Build-side: always emits .csi (the format with no
-        // contig-length cap).
-        let bam = Path::new("/tmp/sample.bam");
-        let csi = target_index_path(bam, AlignmentFileKind::Bam);
-        assert_eq!(csi, PathBuf::from("/tmp/sample.bam.csi"));
-    }
-
-    #[test]
-    fn preflight_accepts_existing_csi() {
-        let dir = TempDir::new().expect("tempdir");
-        let bam = dir.path().join("sample.bam");
-        let csi = dir.path().join("sample.bam.csi");
-        touch(&bam);
-        touch(&csi);
-
-        preflight_alignment_indexes(&[bam], false).expect("preflight ok with .csi");
-    }
-
-    #[test]
-    fn preflight_accepts_existing_bai_as_fallback() {
-        let dir = TempDir::new().expect("tempdir");
-        let bam = dir.path().join("sample.bam");
-        let bai = dir.path().join("sample.bam.bai");
-        touch(&bam);
-        touch(&bai);
-
-        preflight_alignment_indexes(&[bam], false).expect("preflight ok with .bai");
-    }
-
     /// Set `path`'s modification time to `seconds` after an arbitrary fixed moment.
     fn modified_at(path: &Path, seconds: u64) {
         let moment =
@@ -679,8 +256,8 @@ mod tests {
         assert_eq!(picked, csi, ".csi must win over .bai when both exist");
     }
 
-    /// **The newer of two indexes is read**, whichever its format. The case this guards: pvc
-    /// once built `sample.bam.csi`, the BAM was then regenerated and `samtools index` wrote
+    /// **The newer of two indexes is read**, whichever its format. The case this guards: a
+    /// `sample.bam.csi` was built, the BAM was then regenerated and `samtools index` wrote
     /// `sample.bam.bai` — and the stale `.csi`, preferred by format alone, was read, its offsets
     /// pointing into a file that had changed under them.
     #[test]
@@ -707,8 +284,7 @@ mod tests {
 
     /// **An index named by replacing the data file's extension is found**, as htslib finds it:
     /// Picard and GATK write `sample.bai` beside `sample.bam`. Not finding it, a run refused the
-    /// file as unindexed, or with `--build-index-if-missing` spent a pass over it building a second
-    /// index next to the first.
+    /// file as unindexed.
     #[test]
     fn an_index_named_by_replacing_the_extension_is_found() {
         for (data, index) in [
@@ -729,30 +305,6 @@ mod tests {
                 index.display(),
                 data.display(),
             );
-        }
-    }
-
-    #[test]
-    fn preflight_errors_when_bam_missing_index_and_flag_unset() {
-        let dir = TempDir::new().expect("tempdir");
-        let bam = dir.path().join("sample.bam");
-        touch(&bam);
-
-        let err = preflight_alignment_indexes(std::slice::from_ref(&bam), false)
-            .expect_err("preflight should fail without index");
-        match err {
-            AlignmentIndexError::MissingAlignmentIndex {
-                path,
-                expected_index_path,
-            } => {
-                assert_eq!(path, bam);
-                // Build path is .csi-canonical (see
-                // target_index_path); the missing-index error
-                // points the user at the file the build would
-                // create.
-                assert_eq!(expected_index_path, dir.path().join("sample.bam.csi"));
-            }
-            other => panic!("unexpected error variant: {other:?}"),
         }
     }
 
@@ -823,21 +375,17 @@ mod tests {
         let bam = dir.path().join("sample.bam");
         touch(&bam);
         // No .csi, no .bai. Loader must surface a typed
-        // MissingAlignmentIndex naming the .csi-canonical path
-        // (the policy build path).
+        // MissingAlignmentIndex whose message names the fix.
         let err = load_alignment_index(&bam).expect_err("must fail on missing index");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "input alignment file '{0}' has no index; build one with `samtools index {0}`",
+                bam.display()
+            ),
+        );
         match err {
-            AlignmentIndexError::MissingAlignmentIndex {
-                path,
-                expected_index_path,
-            } => {
-                assert_eq!(path, bam);
-                assert_eq!(
-                    expected_index_path,
-                    dir.path().join("sample.bam.csi"),
-                    "expected_index_path must be the .csi-canonical build target"
-                );
-            }
+            AlignmentIndexError::MissingAlignmentIndex { path } => assert_eq!(path, bam),
             other => panic!("unexpected error variant: {other:?}"),
         }
     }

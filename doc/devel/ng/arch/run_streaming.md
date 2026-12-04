@@ -497,7 +497,6 @@ pub struct AlignmentInputs<'a> {
     /// refusals, so `RunError::LocusGeneratorSettings` fires before a file is opened rather
     /// than at the first locus.
     pub locus_generator_settings: PileupGeneratorConfig,
-    pub build_index_if_missing: bool,
     /// The reference **once its per-contig checksums are known** — what each sample's own
     /// contig checksums are compared against (§5's `SampleAlignedToAnotherReference`). **Not
     /// read at a sample's open**: the checksums to compare are captured as each file opens, so

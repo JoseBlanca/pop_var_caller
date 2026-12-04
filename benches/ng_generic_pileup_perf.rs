@@ -124,7 +124,6 @@ fn driver(fixture: &SyntheticSample) -> Driver {
         std::slice::from_ref(&fixture.bam),
         &reference,
         ReadFilterConfig::default(),
-        true,
     )
     .unwrap();
 

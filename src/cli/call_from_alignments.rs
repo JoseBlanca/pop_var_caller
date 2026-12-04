@@ -160,10 +160,6 @@ pub struct CallFromAlignmentsArgs {
     #[command(flatten)]
     pub advanced: AdvancedCallingFlags,
 
-    /// Build a `.csi` (BAM) or `.crai` (CRAM) index beside any alignment file that has none.
-    #[arg(long, help_heading = "Advanced")]
-    pub build_index_if_missing: bool,
-
     /// Call satellites with the SNP/indel model instead of leaving them uncalled. A satellite is
     /// a repeat longer than --max-str-len, or a cluster of repeats longer than
     /// --max-str-bundle-len.
@@ -634,7 +630,6 @@ pub fn run_call_from_alignments(
             read_groups: &read_groups,
             reference: &reference,
             read_filters: ReadFilterConfig::default(),
-            build_index_if_missing: args.build_index_if_missing,
             locus_generator_settings: PileupGeneratorConfig::with_max_reads_per_position(
                 args.read_cap(),
             ),

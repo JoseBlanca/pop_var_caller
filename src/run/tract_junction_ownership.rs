@@ -246,7 +246,6 @@ fn called_over(bam: &PathBuf, reference: &OpenReference) -> Vec<LocusInference> 
             read_groups: &read_groups,
             reference,
             read_filters: ReadFilterConfig::default(),
-            build_index_if_missing: false,
             locus_generator_settings: PileupGeneratorConfig::default(),
             reference_with_checksums: reference.info(),
         },

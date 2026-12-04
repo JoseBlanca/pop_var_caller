@@ -242,7 +242,7 @@ fn write_fasta(path: &Path, bases: &[u8]) {
     writeln!(file).expect("terminating the FASTA");
 }
 
-/// Write a coordinate-sorted single-contig, single-read-group BAM.
+/// Write a coordinate-sorted single-contig, single-read-group BAM, and its `.bai` beside it.
 fn write_bam(path: &Path, contig_len: usize, reads: &[noodles_sam::alignment::RecordBuf]) {
     use bstr::BString;
     use noodles_bam as bam;
@@ -280,4 +280,7 @@ fn write_bam(path: &Path, contig_len: usize, reads: &[noodles_sam::alignment::Re
             .expect("writing a fixture read");
     }
     writer.try_finish().expect("finishing the BAM");
+    // pvc refuses an unindexed file and never builds an index, so the fixture carries its `.bai`.
+    let index = bam::fs::index(path).expect("indexing the BAM");
+    bam::bai::fs::write(format!("{}.bai", path.display()), &index).expect("writing the index");
 }

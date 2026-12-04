@@ -288,8 +288,7 @@ fn a_walk_that_stops_names_its_sample_and_leaves_the_earlier_samples_psps_writte
     use crate::read::input::test_fixtures::{header, matching_contigs, named_bam};
 
     let (_reference_dir, _zeta_dir, _alpha_dir, mut args) = a_cohort_on_disk();
-    // beta's file carries no index and the run was not told to build one, so its walk stops
-    // at the open. zeta and alpha are named before it.
+    // beta's file carries no index, so its walk stops at the open. zeta and alpha are named before it.
     let (_beta_dir, beta) = named_bam(
         &header(
             Some("coordinate"),
@@ -431,29 +430,6 @@ fn the_min_purity_flag_reaches_the_criteria_the_catalog_is_asked_with() {
     );
 }
 
-/// **`--build-index-if-missing` reaches the open that would use it.** Without the flag this
-/// sample's walk stops at the open, which is what the stopped-walk test above relies on.
-#[test]
-fn the_build_index_flag_reaches_the_open_that_would_use_it() {
-    use crate::read::input::test_fixtures::{header, matching_contigs, named_bam};
-
-    let (_reference_dir, _zeta_dir, _alpha_dir, mut args) = a_cohort_on_disk();
-    let (_beta_dir, beta) = named_bam(
-        &header(
-            Some("coordinate"),
-            &matching_contigs(),
-            &[("rg9", Some("beta"))],
-        ),
-        &[],
-        "beta.bam",
-    );
-    args.alignments.push(beta);
-    args.build_index_if_missing = true;
-
-    run_generate_psps(&args).expect("beta's index is built rather than demanded");
-    assert!(psp_path_for(&args.output_dir, "beta").is_file());
-}
-
 /// **The names on disk, read from the directory rather than recomputed by the code under
 /// test.** Every other test locates a psp by calling `psp_path_for` again, so none of them
 /// can see the name change.
@@ -525,7 +501,6 @@ fn a_cohort_on_disk() -> (
         output_dir: cohort.directory.path().join("psps"),
         regions: None,
         force: false,
-        build_index_if_missing: false,
         min_copies: MinCopies::default(),
         min_period: DEFAULT_MIN_PERIOD,
         max_period: DEFAULT_MAX_PERIOD,
