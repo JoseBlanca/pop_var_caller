@@ -839,7 +839,7 @@ pub fn select_kept_loci(
         (Some(catalog), Some(criteria)) => {
             let mut generic_spans = Vec::new();
             for segment in catalog
-                .genome_segments(criteria, ReadScope::Regions(masked.spans()))
+                .genome_segments_unwidened(criteria, ReadScope::Regions(masked.spans()))
                 .map_err(SelectionError::Catalog)?
             {
                 let segment = segment.map_err(SelectionError::Catalog)?;

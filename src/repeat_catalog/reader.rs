@@ -172,6 +172,36 @@ impl RepeatCatalog {
         criteria: &StrRepeatCriteria,
         scope: ReadScope<'_>,
     ) -> Result<GenomeSegments<'_>, RepeatCatalogError> {
+        self.genome_segments_widened_by(criteria, scope, crate::region_typing::STR_WINDOW_FLANK_BP)
+    }
+
+    /// **The genome's segments as they were before STR loci were widened over their flanks**: each
+    /// STR segment and bundle over its repeat alone, the flank bases left in the generic stretches
+    /// beside it.
+    ///
+    /// **For the census's choice of ordinary positions only.** Calling reads an STR through its flank
+    /// window ([`genome_segments`](Self::genome_segments)), but the SNP/indel fit wants the bases
+    /// beside a repeat among its ordinary positions: they are where reads misaligned at a repeat's
+    /// edge disagree with the reference in every library, and without them the fit's mismapped
+    /// class is left almost unidentified (`fit_pass_count_regression_2026-12-03.md`).
+    ///
+    /// # Errors
+    ///
+    /// As [`genome_segments`](Self::genome_segments).
+    pub fn genome_segments_unwidened(
+        &self,
+        criteria: &StrRepeatCriteria,
+        scope: ReadScope<'_>,
+    ) -> Result<GenomeSegments<'_>, RepeatCatalogError> {
+        self.genome_segments_widened_by(criteria, scope, 0)
+    }
+
+    fn genome_segments_widened_by(
+        &self,
+        criteria: &StrRepeatCriteria,
+        scope: ReadScope<'_>,
+        flank_window: u64,
+    ) -> Result<GenomeSegments<'_>, RepeatCatalogError> {
         self.check_serves(criteria)?;
         self.check_scope(scope)?;
         Ok(GenomeSegments {
@@ -181,6 +211,7 @@ impl RepeatCatalog {
             contigs: self.contig_walk(scope).into_iter(),
             buffered: Vec::new().into_iter(),
             counts: CatalogRegionCounts::default(),
+            flank_window,
         })
     }
 
@@ -366,6 +397,8 @@ pub struct GenomeSegments<'a> {
     contigs: std::vec::IntoIter<(ContigId, String, Bp)>,
     buffered: std::vec::IntoIter<TypedRegion>,
     counts: CatalogRegionCounts,
+    /// How far each STR segment and bundle is widened over its flanks (`segments_of_contig`).
+    flank_window: u64,
 }
 
 impl GenomeSegments<'_> {
@@ -451,11 +484,26 @@ impl Iterator for GenomeSegments<'_> {
                     if length.get() > 0 {
                         self.counts.spans += 1;
                     }
-                    segments_of_contig(&name, contig, length, &rows, &self.criteria)
+                    segments_of_contig(
+                        &name,
+                        contig,
+                        length,
+                        &rows,
+                        &self.criteria,
+                        self.flank_window,
+                    )
                 }
                 Some(spans) => {
                     self.counts.spans += spans.len() as u64;
-                    segments_of_contig_in(&name, contig, length, &rows, &self.criteria, spans)
+                    segments_of_contig_in(
+                        &name,
+                        contig,
+                        length,
+                        &rows,
+                        &self.criteria,
+                        spans,
+                        self.flank_window,
+                    )
                 }
             };
             self.counts.add_contig(&tally);

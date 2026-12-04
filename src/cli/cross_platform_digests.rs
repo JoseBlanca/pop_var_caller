@@ -332,11 +332,12 @@ mod tests {
     /// fixture's tract record, the census of its tract and the fit read from it all change. Linux
     /// (glibc) is not yet compared.
     ///
-    /// **Re-recorded 2026-12-03 on macOS (arm64) only**, for the repeat-shift check (branch
-    /// `dvgap-snp`, `read::shift_check`): bases a read shows because it is placed a repeat copy
-    /// off have their qualities capped, which reaches the fixture's shortened tract. Not yet
-    /// measured with `scripts/promote_ng_oracle.sh`.
-    const FITTED_PARAMETERS_MD5: &str = "2599028f7d4f4b1c87dd3ac5908267d7";
+    /// **Re-recorded 2026-12-03 on macOS (arm64) only** when the census took back the flank bases
+    /// beside each repeat (`fit_pass_count_regression_2026-12-03.md` §7): the fit reads more
+    /// ordinary positions, so its numbers, and the calls made with them, move. Re-recorded again
+    /// the same day for the repeat-shift check (`read::shift_check`), which caps the quality of
+    /// bases a read shows because it sits a repeat copy off. Check on Linux.
+    const FITTED_PARAMETERS_MD5: &str = "cb3bdcf2e39c7f530012f8da6e2a7921";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -581,11 +582,12 @@ mod tests {
     /// header declares those two keys. No genotype or fitted number moves. It was
     /// `d6c870e6f91ebb2199b65f7bab7e183c`. Linux (glibc) is not yet compared.
     ///
-    /// **Re-recorded 2026-12-03 on macOS (arm64) only**, for the repeat-shift check (branch
-    /// `dvgap-snp`, `read::shift_check`): bases a read shows because it is placed a repeat copy
-    /// off have their qualities capped, which reaches the fixture's shortened tract. Not yet
-    /// measured with `scripts/promote_ng_oracle.sh`.
-    const CALLS_MD5: &str = "732e6603c77cd52c88cc3a1e9395bf14";
+    /// **Re-recorded 2026-12-03 on macOS (arm64) only** when the census took back the flank bases
+    /// beside each repeat (`fit_pass_count_regression_2026-12-03.md` §7): the fit reads more
+    /// ordinary positions, so its numbers, and the calls made with them, move. Re-recorded again
+    /// the same day for the repeat-shift check (`read::shift_check`), which caps the quality of
+    /// bases a read shows because it sits a repeat copy off. Check on Linux.
+    const CALLS_MD5: &str = "66932afeb65e29bac95b13e74286113a";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -761,11 +763,12 @@ mod tests {
     /// fixture's tract record, the census of its tract and the fit read from it all change. Linux
     /// (glibc) is not yet compared.
     ///
-    /// **Re-recorded 2026-12-03 on macOS (arm64) only**, for the repeat-shift check (branch
-    /// `dvgap-snp`, `read::shift_check`): bases a read shows because it is placed a repeat copy
-    /// off have their qualities capped, which reaches the fixture's shortened tract. Not yet
-    /// measured with `scripts/promote_ng_oracle.sh`.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "0b727f3cea6cdc6ec227513ba3dcd39b";
+    /// **Re-recorded 2026-12-03 on macOS (arm64) only** when the census took back the flank bases
+    /// beside each repeat (`fit_pass_count_regression_2026-12-03.md` §7): the fit reads more
+    /// ordinary positions, so its numbers, and the calls made with them, move. Re-recorded again
+    /// the same day for the repeat-shift check (`read::shift_check`), which caps the quality of
+    /// bases a read shows because it sits a repeat copy off. Check on Linux.
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "2548770452332af277683ae7494ae910";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -986,11 +989,12 @@ mod tests {
     /// header declares those two keys. No genotype or fitted number moves. It was
     /// `6fb20cd3af9b2de2b78097f251d81c2d`. Linux (glibc) is not yet compared.
     ///
-    /// **Re-recorded 2026-12-03 on macOS (arm64) only**, for the repeat-shift check (branch
-    /// `dvgap-snp`, `read::shift_check`): bases a read shows because it is placed a repeat copy
-    /// off have their qualities capped, which reaches the fixture's shortened tract. Not yet
-    /// measured with `scripts/promote_ng_oracle.sh`.
-    const WITH_ERRORS_CALLS_MD5: &str = "031a5032cc57e823a49baef96c3fa3fd";
+    /// **Re-recorded 2026-12-03 on macOS (arm64) only** when the census took back the flank bases
+    /// beside each repeat (`fit_pass_count_regression_2026-12-03.md` §7): the fit reads more
+    /// ordinary positions, so its numbers, and the calls made with them, move. Re-recorded again
+    /// the same day for the repeat-shift check (`read::shift_check`), which caps the quality of
+    /// bases a read shows because it sits a repeat copy off. Check on Linux.
+    const WITH_ERRORS_CALLS_MD5: &str = "7fcabe1d2462a803198257b1408a86f6";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1174,11 +1178,12 @@ mod tests {
     /// fixture's tract record, the census of its tract and the fit read from it all change. Linux
     /// (glibc) is not yet compared.
     ///
-    /// **Re-recorded 2026-12-03 on macOS (arm64) only**, for the repeat-shift check (branch
-    /// `dvgap-snp`, `read::shift_check`): bases a read shows because it is placed a repeat copy
-    /// off have their qualities capped, which reaches the fixture's shortened tract. Not yet
-    /// measured with `scripts/promote_ng_oracle.sh`.
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "8dcdc3e24e81b25463c852e98e4ce5fc";
+    /// **Re-recorded 2026-12-03 on macOS (arm64) only** when the census took back the flank bases
+    /// beside each repeat (`fit_pass_count_regression_2026-12-03.md` §7): the fit reads more
+    /// ordinary positions, so its numbers, and the calls made with them, move. Re-recorded again
+    /// the same day for the repeat-shift check (`read::shift_check`), which caps the quality of
+    /// bases a read shows because it sits a repeat copy off. Check on Linux.
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "dcaa0e605e11692b5577cae6c18fb762";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1417,11 +1422,12 @@ mod tests {
     /// header declares those two keys. No genotype or fitted number moves. It was
     /// `3d719b485daca5f474f735a79ea61535`. Linux (glibc) is not yet compared.
     ///
-    /// **Re-recorded 2026-12-03 on macOS (arm64) only**, for the repeat-shift check (branch
-    /// `dvgap-snp`, `read::shift_check`): bases a read shows because it is placed a repeat copy
-    /// off have their qualities capped, which reaches the fixture's shortened tract. Not yet
-    /// measured with `scripts/promote_ng_oracle.sh`.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "a5d0232f3d47734e556f9a2f1227288a";
+    /// **Re-recorded 2026-12-03 on macOS (arm64) only** when the census took back the flank bases
+    /// beside each repeat (`fit_pass_count_regression_2026-12-03.md` §7): the fit reads more
+    /// ordinary positions, so its numbers, and the calls made with them, move. Re-recorded again
+    /// the same day for the repeat-shift check (`read::shift_check`), which caps the quality of
+    /// bases a read shows because it sits a repeat copy off. Check on Linux.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "3bc9d8192d1002070f804cff83b854c2";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).
