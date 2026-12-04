@@ -8,14 +8,11 @@ pvc usually splits calling into two phases:
 Alternatively, it can call directly from the alignment files (BAM or CRAM). This mode does less,
 because the parameters used as priors can only be estimated from psp files.
 
-For the commands to run in common cases — one sample, a trio, an inbred or an outbred cohort, a
-cluster, a laptop — see [Recipes](recipes.md).
-
 | | Direct mode | psp mode |
 |---|---|---|
 | commands | `call-from-alignments` | `generate-psps`, then `estimate-parameters`, then `call-from-psps` |
 | parameters | built-in values, or from a previous run | estimated from the psp files |
-| reads each alignment | once per call | once per sample, ever |
+| reads each alignment | once per calling run | once per sample, ever |
 | adding a sample later | call the whole cohort again from the alignments | write one psp file, then fit and call again |
 
 Given the same samples and the same parameters, the two modes write the same calls.
@@ -25,11 +22,10 @@ Given the same samples and the same parameters, the two modes write the same cal
 ```
 pvc call-from-alignments --reference genome.fa \
     --alignment s1.bam --alignment s2.bam --alignment s3.bam \
-    --defaults --output calls.vcf.gz
+    --output calls.vcf.gz
 ```
 
-- `--defaults` uses the built-in parameter values. The alternative, `--parameters`, takes a
-  parameters file.
+- `--parameters` uses a parameters file instead of the built-in values.
 - The VCF's sample columns follow the order of the `--alignment` options.
 - `--regions regions.bed` calls only those regions (the BED format is in
   [Preparing the inputs](inputs.md#regions)).
@@ -59,8 +55,6 @@ If a psp for a sample is already in the directory, the command refuses before re
 and takes its final name only once it is complete. A run that fails deletes its partial file; a
 run that is killed leaves it behind for you to delete.
 
-psps written by an earlier version of pvc are refused: write them again from their alignments.
-
 ### 2. Estimate the parameters
 
 ```
@@ -88,20 +82,13 @@ pvc call-from-psps --reference genome.fa --psp psps/ \
     --parameters cohort.parameters.toml --output calls.vcf.gz
 ```
 
-What counts as a repeat comes from the psp files, and so do the regions called, unless
-`--regions` names some of their regions, whole: for example one chromosome, to call each
-chromosome as its own job ([Splitting a run by region](#splitting-a-run-by-region)).
-The psps store their regions with overlapping or touching lines merged, so a BED line that is only
-part of a merged region is refused; the message names the line to write instead.
-
-`--defaults` in place of `--parameters` calls the psps with the built-in values, as in direct
-mode. It is the way to call psps at a ploidy other than 2, which `estimate-parameters` does not
-fit.
+`call-from-psps` needs either `--parameters` or `--defaults`; `--defaults` calls with the built-in
+values, as direct mode does.
 
 ## Adding samples to a cohort
 
 Write a psp for each new sample, with the same `--regions`, repeat catalogue and repeat settings
-as the others; psps that differ in any of these are refused together. Then run
+as the others; pvc refuses to combine psps that differ in any of these. Then run
 `estimate-parameters` and `call-from-psps` again over the whole directory. The existing samples'
 alignments are not read again.
 
@@ -113,12 +100,12 @@ pvc estimate-parameters --reference genome.fa --psp psps/ \
     --start-from cohort.parameters.toml --output cohort2.parameters.toml
 ```
 
-The fit then starts from the earlier numbers, and reaches the same answer as a fit from scratch.
-On 400 tomato accessions, adding 20 took 43 minutes instead of 1 h 20 min (see
+The fit then starts from the earlier numbers, and reaches the same result as a fit from scratch,
+to within about a tenth of a standard error. On 400 tomato accessions, adding 20 samples took 43 minutes instead of 1 h 20 min (see
 [Options](options.md#estimating-the-parameters-estimate-parameters)).
 
-A psp written by a pvc whose psp format differs from this one is refused, and the message says
-so. Write it again from its alignments.
+A psp written by a pvc version with a different psp format is refused, and the message says so.
+Write it again from its alignments.
 
 ## Large cohorts
 
@@ -144,9 +131,9 @@ Each command holds its own memory, so the three together used 23 GB against 10 G
 
 ```
 pvc call-from-alignments --reference genome.fa --alignment s1.bam --alignment s2.bam \
-    --defaults --regions chr01.bed --output chr01.vcf.gz --log chr01.log --threads 10
+    --regions chr01.bed --output chr01.vcf.gz --log chr01.log --threads 10
 pvc call-from-alignments --reference genome.fa --alignment s1.bam --alignment s2.bam \
-    --defaults --regions chr02.bed --output chr02.vcf.gz --log chr02.log --threads 10
+    --regions chr02.bed --output chr02.vcf.gz --log chr02.log --threads 10
 
 bcftools concat -O z -o calls.vcf.gz chr01.vcf.gz chr02.vcf.gz
 bcftools index calls.vcf.gz
@@ -178,8 +165,8 @@ regions:
 - imputation, when it is on, reads up to a few megabases on each side of a site, and stops at the
   edges of the run's regions.
 
-And when the psps were written over several regions of one chromosome, a phase set, or a repeat
-call stretched over its flank, that links two neighbouring regions is split between the commands
+Also, when the psps were written over several regions of one chromosome, a phase set or a repeat
+call extended over its flanks that links two neighbouring regions is split between the commands
 that call them.
 
 How many calls this changes has not been measured.
@@ -208,7 +195,7 @@ How many calls this changes has not been measured.
 - **A run that stops after calling can be finished without calling again.** With
   `--keep-tmp-on-error`, a run that stops on an error keeps its scratch directory, and its log
   names it. A run stopped because an imputation window did not fit `--refine-window-bytes` keeps
-  it even without the flag. A run killed outside pvc's control, for example for memory, leaves it
+  it even without the flag. A run killed outside pvc's control, for example for running out of memory, leaves it
   behind too. Once calling has ended, that directory holds everything the hidden-duplication check
   and the writing need, and
 

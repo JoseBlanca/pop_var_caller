@@ -22,7 +22,7 @@ says otherwise.
 | `--low-base-quality-weight` | 1 | you want the low-base-quality penalty (`BQPEN`) off: `0`. A larger value removes more sites whose variant reads are mostly poor bases, and more true variants with them; at 2, HG002 at 30× lost 29 true calls on chromosome 20 where 1 lost 6. |
 | `--hidden-dup-fdr` | 0.01 | you want no hidden-duplication filtering: `0`. The value is the share of removed calls you accept as true variants removed by mistake. |
 | `--hidden-dup-tag` | off | you want to see what the hidden-duplication filter removes: the calls are kept and marked `hiddenDup` in FILTER. |
-| `--hidden-dup-window` | 50000 | Hidden duplications cluster in some parts of the genome, so one genome-wide rate overstates them in easy ground and removes true variants there. With a width in bases, the filter estimates the rate from the calls within half the window on either side of each call, pulled toward the genome-wide rate where few calls are near. `0` uses the one genome-wide rate. |
+| `--hidden-dup-window` | 50000 | you want one genome-wide rate: `0`. Hidden duplications cluster in some parts of the genome, so one genome-wide rate overstates them in easy ground and removes true variants there. With a width in bases, the filter estimates the rate from the calls within half the window on either side of each call, pulled toward the genome-wide rate where few calls are near. |
 
 ## Depth and locus size
 
@@ -46,8 +46,9 @@ They are set on `call-from-alignments` and `generate-psps`. A psp records them, 
 | `--max-str-bundle-len` | 100 bases | a longer STR bundle is a satellite and is not called. `0` calls no bundle: every STR bundle is treated as a satellite and skipped. |
 | `--min-purity` | 0.8 | how much of a repeat must match a perfect run of its unit, from 0 to 1. |
 
-They can only ask for less than the repeat catalogue holds. For example, `--min-copies` cannot go
-below the catalogue's own minimum of `5,5,4,4,4,3`. A request outside it is refused. To go lower,
+These options can only select fewer repeats than the repeat catalogue holds. For example,
+`--min-copies` cannot go below the catalogue's own minimum of `5,5,4,4,4,3`; a lower value is
+refused. To go lower,
 build the catalogue again with a lower `repeat-catalog --min-copies` (next section).
 
 ### Satellites, and calling without a catalogue
@@ -66,11 +67,11 @@ are off by default, and they cannot be given together. A psp records the choice,
 | Option | Default | Change it when |
 |---|---|---|
 | `--threads` | 1 | you have memory to spare: each thread holds a whole chromosome. See [Preparing the inputs](inputs.md#the-repeat-catalogue) for the memory measured. |
-| `--output` | `<reference>.repeats.parquet` | the reference's directory is read-only. Then pass `--catalog` to every later command. |
+| `--output` | `<reference>.repeats.parquet` | the reference's directory is read-only. Then give its path with `--catalog` to every later command. |
 | `--log` | `<catalogue>.log` | you want the log elsewhere. |
 | `--min-copies` | `5,5,4,4,4,3` | you want the calling commands to be able to ask for fewer copies than this. |
 | `--min-period`, `--max-period` | 1, 6 | you want fewer unit lengths scanned. 6 is the most. |
-| `--min-flank-bp` | 15 bases | rarely. A repeat with less sequence than this between it and the chromosome's end is not written down, because no read can anchor it. |
+| `--min-flank-bp` | 15 bases | rarely. A repeat with less sequence than this between it and the chromosome's end is not recorded, because no read can anchor it. |
 | `--match-reward`, `--mismatch-penalty` | 2, 7 | rarely. They are the scan's score for two bases one unit apart that agree, and its penalty for two that disagree. |
 
 ## Estimating the parameters (`estimate-parameters`)
