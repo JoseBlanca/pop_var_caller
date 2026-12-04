@@ -1,13 +1,13 @@
 # pvc
 
-pvc is a variant caller for SNPs, indels and STRs, designed and optimized for cohorts up to thousands of samples. By default it calls indels up to
-100 bp, and STRs with repeat units of 1 to 6 bases spanning up to 100 bp.
+pvc is a variant caller for SNPs, indels and STRs, designed and optimized for cohorts of up to
+thousands of samples. By default it calls indels up to 100 bp, and STRs with repeat units of 1
+to 6 bases spanning up to 100 bp.
 
 - **Speed.** On 50 tomato accessions, over 91 Mb of chromosome 1, pvc
   took 40 minutes to 1 h 25 min, depending on how it was run, against 5 hours for GATK and nearly
-  10 for freebayes. It called 2,176 whole tomato genomes in 9 days on one
-  server, using at most 33 GB of memory, with imputation off
-  ([performance](doc/user/performance.md)).
+  10 for freebayes. With imputation off, it called 2,176 whole tomato genomes in 9 days on one
+  server, using at most 33 GB of memory ([performance](doc/user/performance.md)).
 - **pvc lets you add samples to a cohort later** without re-reading the alignments of the samples you
   already have. To do that, it generates intermediate pileup files, which are then reused for
   the cohort calling.
@@ -18,8 +18,8 @@ pvc is a variant caller for SNPs, indels and STRs, designed and optimized for co
   fewer than freebayes; DeepVariant makes about a third fewer than pvc. On GIAB's tandem-repeat
   benchmark pvc and DeepVariant get about the same share of STR genotypes right, 88% and 87% at
   30×, against 82% for GATK ([accuracy](doc/user/accuracy.md)).
-- **Imputation**, optional (`--refine-genotypes`, off by default), fills and corrects genotypes from the haplotypes the samples share
-  (the technical pages call it refinement). In a simulated F2 of 100 plants at 1×, it cut the wrong
+- **Imputation**, optional (`--refine-genotypes`, off by default), fills and corrects genotypes
+  from the haplotypes the samples share (the technical pages call it refinement). In a simulated F2 of 100 plants at 1×, it cut the wrong
   SNP genotypes about tenfold, from 15,260 to 1,508
   ([imputation](doc/user/neighbour_evidence.md)).
 
@@ -30,7 +30,7 @@ pvc is a variant caller for SNPs, indels and STRs, designed and optimized for co
 > reports: please open an [issue](https://github.com/JoseBlanca/pop_var_caller/issues) with what
 > you ran and what you saw.
 
-Supported on Linux and macOS. Licence: MIT.
+Supported on Linux and macOS. License: MIT.
 
 ## Other features
 
@@ -92,15 +92,14 @@ pvc call-from-psps --reference genome.fa --psp psps/ \
 Given the same samples and the same parameters, the two modes write the same calls.
 
 `pvc <command> --help` describes every option. The [user guide](doc/user/calling.md) compares
-the two modes, and [Recipes](doc/user/recipes.md) gives a recommended command for each kind of
-study: one sample, a trio, an inbred cohort at low depth, an outbred cohort, a large cohort on a
-cluster, a laptop.
+the two modes, and [Recipes](doc/user/recipes.md) gives the recommended commands for some common
+cases.
 
 ## Documentation
 
 - **[contents page](doc/user/README.md)** — how to do each task and which options to change.
-- **Methods** — the statistical models and how they compare with other callers':
-  [doc/user/methods.md](doc/user/methods.md).
+- **[Methods](doc/user/methods.md)** — the statistical models and how they compare with other
+  callers'.
 - **Bug reports and questions** — please open an
   [issue](https://github.com/JoseBlanca/pop_var_caller/issues).
 
