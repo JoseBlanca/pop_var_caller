@@ -45,10 +45,12 @@
 //! are complete by then. **Only this sample's reads are seen** — psps are built per sample, so a
 //! variant another sample carries does not explain a mismatch here.
 //!
-//! An experiment, switched on by `PVC_MISPLACE` and off by default (see [`model_from_env`]).
+//! On by default ([`DEFAULT_MODEL`]); `PVC_MISPLACE=off` switches it off (see
+//! [`model_from_env`]).
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::bam::alignment_input::CigarOp;
+use crate::float;
 use crate::read::PreparedRead;
 use crate::ref_seq::{RawRefSeq, RefSeqError};
 use crate::types::ContigId;
@@ -57,9 +59,11 @@ use crate::types::ContigId;
 /// poor is charged as near-noise downstream already. The same 20 the report counted with.
 pub const MIN_COUNTED_QUALITY: u8 = 20;
 
-/// The per-base error of a correctly placed read at base quality 20 or more: pvc's own default
-/// error rate ([`DEFAULT_ERROR_RATE`](crate::parameter_estimation::DEFAULT_ERROR_RATE)).
-pub const PLACED_ERROR: f64 = crate::parameter_estimation::DEFAULT_ERROR_RATE;
+/// The per-base error of a correctly placed read at base quality 20 or more: 1 in 1,000, pvc's
+/// own default error rate (`parameter_estimation::DEFAULT_ERROR_RATE`). Written out rather than
+/// imported, because the read module may not depend on parameter estimation (the module graph
+/// would gain a cycle); keep the two equal.
+pub const PLACED_ERROR: f64 = 0.001;
 
 /// The heterozygosity the column test's prior uses: pvc's own species fallback, 1 in 1,000
 /// ([`Diversity::SPECIES_FALLBACK`](crate::types::Diversity::SPECIES_FALLBACK)); a homozygous
@@ -129,43 +133,74 @@ impl MisplacementModel {
     #[must_use]
     pub fn ln_misplaced(&self, mapq: u8, k: f64, counted: f64) -> f64 {
         let odds = self.odds(mapq, k, counted);
-        (odds / (1.0 + odds)).ln()
+        float::ln(odds / (1.0 + odds))
     }
 
     fn odds(&self, mapq: u8, k: f64, counted: f64) -> f64 {
         let e = PLACED_ERROR;
         let x = self.divergence;
-        let prior = 10f64.powf(-f64::from(mapq) / 10.0) + self.unseen_copy_prior;
+        let prior = float::powf(10.0, -f64::from(mapq) / 10.0) + self.unseen_copy_prior;
         let ln_lr = match self.form {
-            Form::PerMismatch => k * (x / e).ln(),
+            Form::PerMismatch => k * float::ln(x / e),
             Form::Binomial => {
-                k * ((x + e) / e).ln() + (counted - k).max(0.0) * ((1.0 - x - e) / (1.0 - e)).ln()
+                k * float::ln((x + e) / e)
+                    + (counted - k).max(0.0) * float::ln((1.0 - x - e) / (1.0 - e))
             }
         };
-        prior * ln_lr.exp()
+        prior * float::exp(ln_lr)
     }
 }
 
-/// The model `PVC_MISPLACE` names, or `None` (the default): `off`, unset, or
-/// `<form>:<X>:<π>:<rule>` with form `toy` or `bin` and rule `second`, `column`, `weighted`,
-/// `confirmable` or `none` — e.g. `bin:0.03:1e-4:weighted`. **An experiment's switch, not an interface.**
+/// The model in force: [`DEFAULT_MODEL`] unless `PVC_MISPLACE` says otherwise — `off` for none,
+/// or `<form>:<X>:<π>:<rule>[:subs]` with form `toy` or `bin` and rule `second`, `column`,
+/// `weighted`, `confirmable`, `balanced` or `none` — e.g. `bin:0.03:1e-4:confirmable:subs`, which
+/// is the default. **An experiment's switch, not an interface**: it exists to measure the model
+/// against the same build without it, and goes when the model is adopted or dropped.
 ///
 /// # Panics
 ///
-/// On a value it cannot parse: a typo must not silently run the baseline.
+/// On a value it cannot parse: a typo must not silently run something else.
 #[must_use]
 pub fn model_from_env() -> Option<MisplacementModel> {
     static MODEL: std::sync::OnceLock<Option<MisplacementModel>> = std::sync::OnceLock::new();
     *MODEL.get_or_init(|| {
-        let value = std::env::var("PVC_MISPLACE").ok()?;
-        if value == "off" || value.is_empty() {
+        let Ok(value) = std::env::var("PVC_MISPLACE") else {
+            return Some(DEFAULT_MODEL);
+        };
+        if value == "off" {
             return None;
         }
+        if value.is_empty() {
+            return Some(DEFAULT_MODEL);
+        }
         Some(parse_model(&value).unwrap_or_else(|| {
-            panic!("PVC_MISPLACE={value}: expected <toy|bin>:<X>:<pi>:<second|column|weighted|confirmable|none>")
+            panic!(
+                "PVC_MISPLACE={value}: expected off or \
+                 <toy|bin>:<X>:<pi>:<second|column|weighted|confirmable|balanced|none>[:subs]"
+            )
         }))
     })
 }
+
+/// **The model a run uses by default**: the binomial likelihood ratio, a copy 3 in 100 divergent
+/// (`X`), a prior of 1 in 10,000 that a read came from a copy the aligner could not see (`π`),
+/// substitutions only, each counted by the chance its column could have confirmed it.
+///
+/// - `X = 0.03`: segmental duplications are copies at least 90 in 100 identical, and the ones
+///   that lend reads at a mapping quality of 20 or more are the close ones, 95 to 99 in 100; 3 in
+///   100 is the middle. Measured at 1 and 5 in 100 as well
+///   (`doc/devel/reports/reviews/dv_gap_dvgap-misplace_2026-12-04.md`).
+/// - `π = 1e-4`: the report's toy value, at the low end of what GIAB's own strata allow — the
+///   collapsed-duplication and population-CNV regions GRCh38 holds once and genomes hold more
+///   than once are 19 Mb, 6 in 1,000 of the genome, so at most about 3 reads in 1,000 come
+///   from a copy the reference lacks. Measured at 1e-5, 1e-3 and 3e-3 as well.
+pub const DEFAULT_MODEL: MisplacementModel = MisplacementModel {
+    form: Form::Binomial,
+    divergence: 0.03,
+    unseen_copy_prior: 1e-4,
+    rule: ExplainedRule::ConfirmableColumnCall,
+    count_indels: false,
+};
 
 fn parse_model(value: &str) -> Option<MisplacementModel> {
     let parts: Vec<&str> = value.split(':').collect();
@@ -218,14 +253,15 @@ fn base_index(base: u8) -> Option<u32> {
     }
 }
 
+/// A released read's two buffers, emptied: its differences and its compared positions.
+type SpareBuffers = (Vec<(u32, u32)>, Vec<u32>);
+
 struct HeldRead {
     read: PreparedRead,
     /// `(1-based position, difference code)` of each counted difference.
     differences: Vec<(u32, u32)>,
     /// The positions of the bases at quality 20 or more the read lines up against the reference.
     covered: Vec<u32>,
-    /// `1 − m₀`: the read's weight in the columns, `m₀` with every difference counted.
-    weight: f64,
 }
 
 /// One column's tallies: reads (and weighted reads) covering it at quality 20 or more.
@@ -251,7 +287,7 @@ pub struct MisplacementLookahead {
     differences: BTreeMap<(u32, u32), Depth>,
     reference: Vec<u8>,
     /// Emptied buffers of released reads, reused so a read costs no allocation.
-    spare: Vec<(Vec<(u32, u32)>, Vec<u32>)>,
+    spare: Vec<SpareBuffers>,
 }
 
 impl MisplacementLookahead {
@@ -359,10 +395,11 @@ impl MisplacementLookahead {
             }
         }
         let weight = 1.0
-            - self
-                .model
-                .ln_misplaced(read.mapq, differences.len() as f64, covered.len() as f64)
-                .exp();
+            - float::exp(self.model.ln_misplaced(
+                read.mapq,
+                differences.len() as f64,
+                covered.len() as f64,
+            ));
         if self.depth.is_empty() {
             self.depth_origin = start;
         }
@@ -388,7 +425,6 @@ impl MisplacementLookahead {
             read,
             differences,
             covered,
-            weight,
         });
         Ok(())
     }
@@ -474,7 +510,11 @@ impl MisplacementLookahead {
     }
 
     fn explained(&self, difference: (u32, u32)) -> bool {
-        let shown = self.differences.get(&difference).copied().unwrap_or_default();
+        let shown = self
+            .differences
+            .get(&difference)
+            .copied()
+            .unwrap_or_default();
         let depth = self.depth_at(difference.0);
         match self.model.rule {
             ExplainedRule::Nothing => false,
@@ -504,9 +544,10 @@ pub fn column_calls_variant(shown: f64, depth: f64) -> bool {
     let other = depth - shown;
     let e = PLACED_ERROR;
     let theta = COLUMN_HETEROZYGOSITY;
-    let hom_ref = (1.0 - 1.5 * theta).ln() + shown * (e / 3.0).ln() + other * (1.0 - e).ln();
-    let het = theta.ln() + depth * 0.5f64.ln();
-    let hom_alt = (theta / 2.0).ln() + shown * (1.0 - e).ln() + other * (e / 3.0).ln();
+    let hom_ref =
+        float::ln(1.0 - 1.5 * theta) + shown * float::ln(e / 3.0) + other * float::ln(1.0 - e);
+    let het = float::ln(theta) + depth * float::ln(0.5);
+    let hom_alt = float::ln(theta / 2.0) + shown * float::ln(1.0 - e) + other * float::ln(e / 3.0);
     het.max(hom_alt) > hom_ref
 }
 
@@ -542,10 +583,10 @@ fn chance_from(
                 let mut tail = 0.0;
                 for n in 0..=d {
                     if n > 0 {
-                        ln_choose += f64::from(d - n + 1).ln() - f64::from(n).ln();
+                        ln_choose += float::ln(f64::from(d - n + 1)) - float::ln(f64::from(n));
                     }
                     if n >= least {
-                        tail += (ln_choose - depth * std::f64::consts::LN_2).exp();
+                        tail += float::exp(ln_choose - depth * std::f64::consts::LN_2);
                     }
                 }
                 tail
@@ -579,10 +620,10 @@ pub fn confirmation_chance(depth: f64) -> f64 {
                 let mut tail = 0.0;
                 for n in 0..=d {
                     if n > 0 {
-                        ln_choose += f64::from(d - n + 1).ln() - f64::from(n).ln();
+                        ln_choose += float::ln(f64::from(d - n + 1)) - float::ln(f64::from(n));
                     }
                     if n >= least {
-                        tail += (ln_choose - depth * std::f64::consts::LN_2).exp();
+                        tail += float::exp(ln_choose - depth * std::f64::consts::LN_2);
                     }
                 }
                 tail
@@ -614,7 +655,7 @@ mod tests {
     #[test]
     fn the_toys_odds_are_reproduced() {
         // MAPQ 60, three unexplained mismatches: (1e-6 + 1e-4) · 30³.
-        let m = model(ExplainedRule::Nothing).ln_misplaced(60, 3.0, 148.0).exp();
+        let m = float::exp(model(ExplainedRule::Nothing).ln_misplaced(60, 3.0, 148.0));
         let odds = (1e-6 + 1e-4) * 27_000.0;
         assert!((m - odds / (1.0 + odds)).abs() < 1e-9, "{m}");
     }
@@ -625,7 +666,7 @@ mod tests {
             form: Form::Binomial,
             ..model(ExplainedRule::Nothing)
         };
-        assert!(bin.ln_misplaced(60, 0.0, 148.0) < (1e-4f64).ln());
+        assert!(bin.ln_misplaced(60, 0.0, 148.0) < float::ln(1e-4));
         assert!(bin.ln_misplaced(60, 4.0, 148.0) > bin.ln_misplaced(60, 3.0, 148.0));
     }
 

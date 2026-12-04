@@ -3785,10 +3785,19 @@ mod tests {
             .preparer
             .prepared
             .get();
+        // The misplacement look-ahead holds each read until the stream has passed its last
+        // base, so releasing the peeked read costs one pull more: still a read length ahead of
+        // the walk, never the region (`crate::read::misplacement`).
+        let allowed = if crate::read::misplacement::model_from_env().is_some() {
+            3
+        } else {
+            2
+        };
         assert!(
-            after_first <= 2,
-            "the first locus needs the read under the walker and the one peeked ahead, \
-             not the region's whole read set; {after_first} of 5 were pulled"
+            after_first <= allowed,
+            "the first locus needs the read under the walker and the one peeked ahead (and, \
+             with the misplacement look-ahead, the read past the peeked one's end), not the \
+             region's whole read set; {after_first} of 5 were pulled"
         );
 
         while generator

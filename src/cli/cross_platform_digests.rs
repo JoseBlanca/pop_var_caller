@@ -768,7 +768,11 @@ mod tests {
     /// ordinary positions, so its numbers, and the calls made with them, move. Re-recorded again
     /// the same day for the repeat-shift check (`read::shift_check`), which caps the quality of
     /// bases a read shows because it sits a repeat copy off. Check on Linux.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "2548770452332af277683ae7494ae910";
+    ///
+    /// **Re-recorded 2026-12-04 on macOS (arm64) only** on branch `dvgap-misplace`, for the read
+    /// misplacement term (`read::misplacement`), which raises the minted error of reads carrying
+    /// differences their own sample's columns do not call. Check on Linux.
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "aca9c7f44f7e2ee91387dfa5c48a5b2a";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -994,7 +998,7 @@ mod tests {
     /// ordinary positions, so its numbers, and the calls made with them, move. Re-recorded again
     /// the same day for the repeat-shift check (`read::shift_check`), which caps the quality of
     /// bases a read shows because it sits a repeat copy off. Check on Linux.
-    const WITH_ERRORS_CALLS_MD5: &str = "7fcabe1d2462a803198257b1408a86f6";
+    const WITH_ERRORS_CALLS_MD5: &str = "dfee4b2ac2ef830344acb1c0a578c388";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1183,7 +1187,9 @@ mod tests {
     /// ordinary positions, so its numbers, and the calls made with them, move. Re-recorded again
     /// the same day for the repeat-shift check (`read::shift_check`), which caps the quality of
     /// bases a read shows because it sits a repeat copy off. Check on Linux.
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "dcaa0e605e11692b5577cae6c18fb762";
+    /// **Re-recorded 2026-12-04 on macOS (arm64) only** on branch `dvgap-misplace`, for the read
+    /// misplacement term (`read::misplacement`). Check on Linux.
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "dc8cf0dcc015b039e8e9f4b4699a5f7f";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1427,7 +1433,7 @@ mod tests {
     /// ordinary positions, so its numbers, and the calls made with them, move. Re-recorded again
     /// the same day for the repeat-shift check (`read::shift_check`), which caps the quality of
     /// bases a read shows because it sits a repeat copy off. Check on Linux.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "3bc9d8192d1002070f804cff83b854c2";
+    const OF_21_SAMPLES_CALLS_MD5: &str = "475ce32b78b546142ecdaef4b9e9dc63";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).
