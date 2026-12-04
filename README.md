@@ -97,7 +97,7 @@ cases.
 
 ## Documentation
 
-- **[contents page](doc/user/README.md)** — how to do each task and which options to change.
+- **[Contents page](doc/user/README.md)** — how to do each task and which options to change.
 - **[Methods](doc/user/methods.md)** — the statistical models and how they compare with other
   callers'.
 - **Bug reports and questions** — please open an

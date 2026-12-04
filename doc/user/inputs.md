@@ -20,10 +20,10 @@ pvc repeat-catalog --reference genome.fa
 
 This writes `genome.fa.repeats.parquet` beside the reference, and every later command looks for
 it there. If the reference's directory is read-only, you can write it elsewhere with `--output`
-and pass `--catalog` to every later command.
+and then give its path with `--catalog` to every later command.
 
 `repeat-catalog` uses one thread by default, because each thread holds a whole chromosome in
-memory. `--threads` sets more; the catalogue is the same at any thread count. Measured:
+memory. `--threads` sets more; the final catalogue is the same at any thread count. Measured:
 
 | genome | threads | time | peak memory |
 |---|---|---|---|
@@ -36,17 +36,16 @@ memory. `--threads` sets more; the catalogue is the same at any thread count. Me
 BAM or CRAM files, with these properties:
 
 - **Coordinate-sorted**, as declared in the header (`@HD SO:coordinate`).
-- **Indexed**: `.csi` or `.bai` for BAM, `.crai` for CRAM. A `.bai` cannot index chromosomes
-  longer than about 537 Mb; use `.csi` for those genomes. `--build-index-if-missing` builds a
-  missing index, but it can crash on a CRAM whose slices span chromosomes, so build CRAM indexes
-  with `samtools index` instead.
+- **Indexed**: `.csi` or `.bai` for BAM, `.crai` for CRAM; `samtools index` builds them. A
+  `.bai` cannot index chromosomes longer than about 537 Mb; use `.csi` for those genomes
+  (`samtools index -c`).
 - **Aligned to the same reference**: the `@SQ` lines must match the FASTA in chromosome names,
   lengths and order, and in MD5 checksum where both carry one.
 - **Read groups with sample names**: every file needs at least one `@RG` line with an `SM` tag.
-  `samtools addreplacerg` adds one. The `SM` value is the sample's name in the VCF.
-- **Read-group IDs unique across the run**: two files whose read groups share an `ID` are refused
-  together. This catches cohorts where one pipeline gave every file the same ID, such as `ID:1`.
-  Rename them with `samtools addreplacerg`.
+  `samtools addreplacerg` adds one. The `SM` value will be the sample's name in the VCF.
+- **Read-group IDs unique across the run**: if two files have read groups with the same `ID`,
+  pvc refuses to run. This catches cohorts where one pipeline gave every file the same ID, such
+  as `ID:1`. Rename the IDs with `samtools addreplacerg`.
 
 Two files with the same `SM` are taken as the same sample, and their reads are pooled. One file
 may hold several samples. If a read group has no `LB` (library) tag, pvc names its library from
@@ -79,10 +78,10 @@ pvc ignores these reads:
 
 ## Open-file limit
 
-A one-step (direct mode) run keeps every alignment open for the whole run: 4 open files per BAM,
-11 per CRAM, 4 more per sample, plus 32, whatever the number of threads. The default limit is 256
-open files on macOS and 1,024 on most Linux systems. With one BAM per sample, that is reached at 28
-samples on macOS and 124 on Linux; with one CRAM per sample, at 14 and 66.
+A direct-mode run keeps every alignment file open for the whole run: 4 open files per BAM, 11
+per CRAM, 4 more per sample, plus 32, whatever the number of threads. The default limit is 256
+open files on macOS and 1,024 on most Linux systems. With one BAM per sample, the limit is
+reached at 28 samples on macOS and 124 on Linux; with one CRAM per sample, at 14 and 66.
 
 pvc checks this before starting, and if the limit is too low it says which value to set:
 
