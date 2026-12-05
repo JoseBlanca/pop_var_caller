@@ -670,12 +670,16 @@ mod tests {
         // 602 to 605 sequences, the tracts that differ from production's still 184. **And again
         // the same day** when a length some sample's reads earned keeps its best spelling although
         // errors split its reads (`admit_promoted_sequences`): 605 to 612 sequences, at three more
-        // tracts that now differ from production's, 184 to 187.
+        // tracts that now differ from production's, 184 to 187. **Re-pinned 2026-12-05** when a
+        // sample that resolved a non-reference length and not the reference started putting
+        // forward the lengths its reads reached below the bar (`put_forward_lengths_below_the_bar`):
+        // 612 to 658 sequences, one more tract differing from production's, 187 to 188 — still
+        // fewer sequences than production's 668.
         assert_eq!(
             (moved, ours_total, theirs_total),
-            (187, 612, 668),
-            "the shipped rules narrow 187 of the fixture's 269 tracts differently from \
-             production's, to 612 candidate sequences against production's 668 — spec §4.1 and \
+            (188, 658, 668),
+            "the shipped rules narrow 188 of the fixture's 269 tracts differently from \
+             production's, to 658 candidate sequences against production's 668 — spec §4.1 and \
              §5 measure the replacement as *cheaper* in candidates as well as better in recall, \
              and on this panel it stays so",
         );
