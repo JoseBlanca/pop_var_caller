@@ -761,6 +761,132 @@ pub(super) fn rescue_occupied_neighbours_by(
     promoted.dedup();
 }
 
+/// **When a sample's reads resolved a non-reference length and not the reference, and fewer
+/// lengths than it has copies, it also puts forward the lengths its reads reached too seldom to
+/// clear the bar — the best-read first, until it has `ploidy` lengths.** The likelihood then
+/// decides whether such a length is a copy or stutter.
+///
+/// `promoted` is the sample's own rungs from [`promote_rungs_for_sample`], ascending; it comes
+/// back ascending, with at most `ploidy` entries. The caller runs this **before** it marks the
+/// sample's rungs as earned by reads, so admission keeps the best spelling of a length put
+/// forward here exactly as it does for a length that cleared the bar (spec §5, "a length the
+/// reads earned keeps one spelling"). That is what makes the rule reach the table: a length seen
+/// by one read never has a spelling that clears the bar on its own.
+///
+/// # Why a length below the bar is put forward at all
+///
+/// The bar — two reads and 10 in 100 of the sample's spanning reads — keeps sequencing and stutter
+/// noise out of the candidates. But a diploid sample whose reads resolved one non-reference length
+/// has a second copy it must have shown somewhere, and at 5× or 10× a heterozygous copy is seen by
+/// one complete read, or none, often enough to matter. The reads below the bar are the only
+/// evidence for that copy. The `±1` rescue ([`rescue_occupied_neighbours_by`]) was meant for this
+/// case, but a length it rescues is not one the reads earned, so admission keeps only the
+/// spellings on it that cleared the bar by themselves — at one sample, never a spelling seen by a
+/// single read. And it reaches only one repeat away, where the copy need not be.
+///
+/// # The two conditions, and why each is there
+///
+/// - **The sample resolved some length of its own.** A missing copy is inferred only when another
+///   copy was seen. A sample that resolved nothing has no copy accounted for, and its odd reads
+///   carry no claim to be a second allele. Measured on the GIAB HG002 tandem-repeat benchmark
+///   (one sample, 10×, `doc/devel/reports/reviews/dv_gap_dvgap-evidence_2026-12-03.md` §6.1),
+///   60 of the 103 new false `1/2` calls that could be traced to the rule without this condition
+///   came from such samples, at a median of three complete reads.
+/// - **The reference length was not among those resolved.** A sample whose reads look
+///   homozygous for the reference is far more often showing stutter in its one odd read than
+///   hiding a second copy: with neither condition, on the same benchmark at 10×, 134 of 289 new
+///   false indel calls were heterozygous calls where the truth has nothing, at samples that
+///   showed the reference and one stutter read.
+///
+/// # Across the range of inputs
+///
+/// - **One sample** is the case it is for. Measured on that benchmark against the rule absent
+///   (`doc/devel/reports/implementations/x1c_v2_2026-12-05.md`): 281 fewer missed indels at 5×
+///   and 147 fewer at 10×, with false indels slightly fewer (1,688 against 1,736, and 1,691
+///   against 1,708), and 94 and 43 more tracts genotyped right. The remaining risk is a genotype
+///   with the wrong second copy where the true one is the reference and no reference read spans
+///   the locus: false `1/2` calls rose from 74 to 298 at 5× — they replace homozygous calls that
+///   were also wrong, at the same loci, rather than adding records.
+/// - **A cohort** gains little: a length a sample saw once is usually one another sample's reads
+///   already put forward, and the cohort's union ([`promote_rungs_for_cohort`]) adds nothing for
+///   it. What it can add is a candidate no other sample showed, counted against the shared cap of
+///   six sequences. On a 50-sample simulated cohort at 5× and 15× the cap never bound, and the
+///   rule added 4 candidates in 100 at 5×; on the 269 tomato tracts of the 51-accession, 3×
+///   fixture in `ssr_production_differential.rs` it adds 46 sequences to 612 (production's rules
+///   offer 668).
+/// - **At 3×** the bar is two reads, so a sample usually has one length or none resolved; the
+///   rule fires only where two reads agreed on a non-reference length and a third read showed
+///   another. Measured neutral on 100 tomato accessions at 3×.
+/// - **At hundreds of reads** the bar is 10 in 100 of them, so "below the bar" is no longer one
+///   read: at 300 spanning reads a length with up to 29 reads is put forward. The sample has then
+///   resolved a non-reference length on hundreds of reads, and the length put forward is its
+///   strongest stutter peak, which the likelihood refuses on that depth. The cost is one more
+///   candidate at a homozygous non-reference locus. Not measured above 30×; at 30× it is neutral
+///   on the same benchmark, and on the whole of chromosome 20 it makes 266 indel errors against
+///   268.
+/// - **Ploidy one** never fires: a haploid sample that resolved any length resolved all its
+///   copies. **Ploidy above two** fills up to `ploidy` lengths, so a tetraploid sample that
+///   resolved one length may put forward three; unmeasured.
+///
+/// # Interaction with the `±1` rescue
+///
+/// The rescue runs after this and fires only on a sample still under-resolved. So where a
+/// diploid sample put a length forward here, its occupied neighbours are not added: the length a
+/// read showed takes the place of the neighbour the rescue would have guessed. Where the sample
+/// has no read below the bar, nothing changes and the rescue fires as before.
+///
+/// # Order, and the reference rung
+///
+/// The lengths are taken by most reads, ties to the shorter repeat count — the order
+/// [`promote_rungs_for_sample`] cuts in — so the choice never depends on the order the rungs
+/// were walked and the output is the same at any worker count. The reference length can be one of
+/// them when a read reached it; the reference sequence is a candidate regardless, so that slot
+/// adds no candidate — but it does fill a copy, and so stops the rescue for that sample.
+///
+/// # Panics
+///
+/// On a `sample_reads_per_rung` that is not one entry per rung of `ladder`.
+pub(super) fn put_forward_lengths_below_the_bar(
+    sample_reads_per_rung: &[u32],
+    ladder: &RepeatLadder,
+    ploidy: Ploidy,
+    promoted: &mut Vec<u32>,
+) {
+    assert_eq!(
+        sample_reads_per_rung.len(),
+        ladder.rung_count(),
+        "the histogram runs parallel to the ladder's rungs, one entry each"
+    );
+    let copies = usize::from(ploidy.get());
+    if promoted.is_empty() || promoted.len() >= copies {
+        return;
+    }
+    let reference_rung = u32::try_from(ladder.rung_of_table_index(0))
+        .expect("a tract with fewer than four billion rungs");
+    if promoted.contains(&reference_rung) {
+        return;
+    }
+    let resolved = promoted.len();
+    // At most `ploidy - 1` picks over a ladder of a few rungs: a scan per pick, and no buffer.
+    while promoted.len() < copies {
+        let best = (0..sample_reads_per_rung.len())
+            .filter(|&rung| sample_reads_per_rung[rung] > 0)
+            .map(|rung| u32::try_from(rung).expect("a tract with fewer than four billion rungs"))
+            .filter(|rung| !promoted[..].contains(rung))
+            .max_by_key(|&rung| {
+                (
+                    sample_reads_per_rung[rung as usize],
+                    std::cmp::Reverse(rung),
+                )
+            });
+        let Some(rung) = best else { break };
+        promoted.push(rung);
+    }
+    if promoted.len() > resolved {
+        promoted.sort_unstable();
+    }
+}
+
 /// **The repeat counts the whole cohort puts forward: the union of what each sample does**
 /// (spec §4; arch §3.1).
 ///
@@ -821,9 +947,15 @@ pub(super) fn promote_rungs_for_cohort_by(
             ladder,
             promoted_rungs,
         );
+        put_forward_lengths_below_the_bar(
+            sample_reads_per_rung,
+            ladder,
+            config.ploidy,
+            promoted_rungs,
+        );
         // Before the rescue widens the list: these are the lengths this sample's own reads put
-        // forward, which admission may keep a spelling of even when no single spelling cleared
-        // the bar.
+        // forward — including the ones put forward from below the bar just above — which
+        // admission may keep a spelling of even when no single spelling cleared the bar.
         for &rung in promoted_rungs.iter() {
             rung_earned_by_reads[rung as usize] = true;
         }
@@ -2803,6 +2935,210 @@ mod tests {
             vec![true],
             "one rung, and none of the first locus's three left behind"
         );
+    }
+
+    // ---- lengths put forward from below the bar ----
+
+    /// The cohort's union of promoted rungs, as repeat counts, under the bar `floor` reads and
+    /// `share` of the sample's spanning reads.
+    fn cohort_promoted_counts_under(
+        observation: &CohortObservation,
+        ploidy: u8,
+        floor: u32,
+        share: f64,
+    ) -> Vec<u32> {
+        let copies = Ploidy::try_new(ploidy).expect("at least one copy");
+        let rule = support_rule_of(floor, share);
+        let mut scratch = SelectionScratch::new();
+        summarise_alleles(observation, rule, &mut scratch);
+        build_ladder(observation, &dinucleotide(), &mut scratch);
+        let config = SsrSelectionConfig {
+            shared: CandidateSelectionConfig {
+                min_allele_support: rule,
+                ..SsrSelectionConfig::at_ploidy(copies).shared
+            },
+            ..SsrSelectionConfig::at_ploidy(copies)
+        };
+        promote_rungs_for_cohort(observation, &config, &mut scratch);
+        (0..scratch.ladder.rung_count())
+            .filter(|&rung| scratch.rung_is_promoted[rung])
+            .map(|rung| scratch.ladder.repeat_count_at(rung))
+            .collect()
+    }
+
+    /// Three repeats (the reference), four, and seven: seven is no neighbour of four, so the
+    /// `±1` rescue cannot reach it whatever the reads.
+    const REFERENCE_FOUR_SEVEN: [&[u8]; 3] = [b"ATATAT", b"ATATATAT", b"ATATATATATATAT"];
+
+    /// **A sample that resolved one non-reference length and not the reference puts forward the
+    /// length one read showed.**
+    ///
+    /// Five reads at four repeats clear the two-read bar; one read at seven does not. Without
+    /// the rule the sample promotes four alone, and the rescue adds nothing: three repeats holds
+    /// only the reference and no reads, and five is not in the table. With it, seven comes too,
+    /// for the likelihood to judge.
+    #[test]
+    fn a_resolved_non_reference_sample_puts_forward_its_one_read_length() {
+        let observation = locus_of(
+            &REFERENCE_FOUR_SEVEN,
+            vec![sample_showing(0, vec![row(1, 5, -5.0), row(2, 1, -1.0)])],
+        );
+        assert_eq!(cohort_promoted_counts(&observation, 2), vec![4, 7]);
+    }
+
+    /// **The length put forward reaches the candidate table**, through the earned-length rule:
+    /// its one spelling clears no bar on its own, so the rung's promotion alone would admit
+    /// nothing. The rule runs before the sample's rungs are marked as earned, and that is what
+    /// keeps the spelling.
+    #[test]
+    fn a_length_put_forward_from_below_the_bar_is_admitted() {
+        let observation = locus_of(
+            &REFERENCE_FOUR_SEVEN,
+            vec![sample_showing(0, vec![row(1, 5, -5.0), row(2, 1, -1.0)])],
+        );
+        let selection = admitted_over(&observation, 2, 2, 0.0, 6);
+        assert!(
+            admitted_bases(&selection).contains(&REFERENCE_FOUR_SEVEN[2].to_vec()),
+            "seven repeats is a candidate: {:?}",
+            admitted_bases(&selection)
+        );
+    }
+
+    /// **A sample whose reads resolved the reference length puts nothing forward from below the
+    /// bar**, even with a copy unresolved: its odd read is far more often stutter than a
+    /// second copy.
+    #[test]
+    fn a_sample_that_resolved_the_reference_puts_nothing_forward() {
+        let observation = locus_of(
+            &[b"ATATAT", b"ATATATATATATAT"],
+            vec![sample_showing(0, vec![row(0, 5, -5.0), row(1, 1, -1.0)])],
+        );
+        assert_eq!(cohort_promoted_counts(&observation, 2), vec![3]);
+    }
+
+    /// **A sample whose reads resolved no length puts nothing forward**: no copy is accounted
+    /// for, so its single reads carry no claim to be the one still missing.
+    #[test]
+    fn a_sample_that_resolved_nothing_puts_nothing_forward() {
+        let observation = locus_of(
+            &REFERENCE_FOUR_SEVEN,
+            vec![sample_showing(0, vec![row(1, 1, -1.0), row(2, 1, -1.0)])],
+        );
+        assert_eq!(cohort_promoted_counts(&observation, 2), Vec::<u32>::new());
+    }
+
+    /// Four lengths seen once each beside one resolved length, ties to the shorter.
+    fn one_resolved_and_three_single_reads() -> CohortObservation {
+        locus_of(
+            &[
+                b"ATATAT",
+                b"ATATATAT",
+                b"ATATATATATATAT",
+                b"ATATATATATATATATAT",
+                b"ATATATATATATATATATATAT",
+            ],
+            vec![sample_showing(
+                0,
+                vec![
+                    row(1, 5, -5.0),
+                    row(2, 1, -1.0),
+                    row(3, 1, -1.0),
+                    row(4, 1, -1.0),
+                ],
+            )],
+        )
+    }
+
+    /// **Up to `ploidy` lengths in all, never more**: a diploid that resolved one length takes
+    /// one more, a tetraploid three, and a haploid — whose one copy is resolved — none.
+    #[test]
+    fn lengths_put_forward_stop_at_the_ploidy() {
+        let observation = one_resolved_and_three_single_reads();
+        assert_eq!(cohort_promoted_counts(&observation, 1), vec![4]);
+        assert_eq!(cohort_promoted_counts(&observation, 2), vec![4, 7]);
+        assert_eq!(cohort_promoted_counts(&observation, 3), vec![4, 7, 9]);
+        assert_eq!(cohort_promoted_counts(&observation, 4), vec![4, 7, 9, 11]);
+        assert_eq!(
+            cohort_promoted_counts(&observation, 6),
+            vec![4, 7, 9, 11],
+            "only lengths a read reached: three repeats holds the reference and no read"
+        );
+    }
+
+    /// **The most reads first, ties to the shorter length — whatever the merge table's order.**
+    ///
+    /// Under a bar of half the sample's reads, ten reads at four repeats resolve it, and three
+    /// at nine, one at seven and one at eleven all fall below. A diploid takes nine (most reads)
+    /// over seven (shorter); a triploid then takes seven over eleven (equal reads, shorter). The
+    /// same reads with the table's alternatives listed in another order give the same answer.
+    #[test]
+    fn lengths_put_forward_are_ranked_by_reads_then_by_shorter_length() {
+        let in_length_order = locus_of(
+            &[
+                b"ATATAT",
+                b"ATATATAT",
+                b"ATATATATATATAT",
+                b"ATATATATATATATATAT",
+                b"ATATATATATATATATATATAT",
+            ],
+            vec![sample_showing(
+                0,
+                vec![
+                    row(1, 10, -10.0),
+                    row(2, 1, -1.0),
+                    row(3, 3, -3.0),
+                    row(4, 1, -1.0),
+                ],
+            )],
+        );
+        let shuffled = locus_of(
+            &[
+                b"ATATAT",
+                b"ATATATATATATATATATATAT",
+                b"ATATATATATATATATAT",
+                b"ATATATATATATAT",
+                b"ATATATAT",
+            ],
+            vec![sample_showing(
+                0,
+                vec![
+                    row(1, 1, -1.0),
+                    row(2, 3, -3.0),
+                    row(3, 1, -1.0),
+                    row(4, 10, -10.0),
+                ],
+            )],
+        );
+        for observation in [&in_length_order, &shuffled] {
+            assert_eq!(
+                cohort_promoted_counts_under(observation, 2, 2, 0.5),
+                vec![4, 9]
+            );
+            assert_eq!(
+                cohort_promoted_counts_under(observation, 3, 2, 0.5),
+                vec![4, 7, 9]
+            );
+        }
+    }
+
+    /// **A length put forward takes the place of the `±1` rescue's guess.** Sample 0 resolved
+    /// four repeats; its neighbours three and five are both occupied by sample 1's reads, so the
+    /// rescue alone would add both for it. Its one read at seven fills the second copy first,
+    /// and the rescue — which fires only on a sample still under-resolved — does not run for it.
+    ///
+    /// Sample 1 resolved the reference (three), so it puts nothing forward from below the bar,
+    /// and its rescue reaches four, which sample 0's reads occupy. Five — one read of sample 1 —
+    /// is then promoted by nobody.
+    #[test]
+    fn a_length_put_forward_stops_the_rescue_for_that_sample() {
+        let observation = locus_of(
+            &[b"ATATAT", b"ATATATAT", b"ATATATATAT", b"ATATATATATATAT"],
+            vec![
+                sample_showing(0, vec![row(1, 5, -5.0), row(3, 1, -1.0)]),
+                sample_showing(1, vec![row(0, 5, -5.0), row(2, 1, -1.0)]),
+            ],
+        );
+        assert_eq!(cohort_promoted_counts(&observation, 2), vec![3, 4, 7]);
     }
 
     // ---- which sequences on a promoted rung are admitted ----

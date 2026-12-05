@@ -123,15 +123,18 @@ criticism of a caller that works.
 ## 4. Which rungs a sample nominates
 
 **Decision: a sample nominates every repeat count whose spanning reads clear the inherited support
-rule, and the two best-supported of those are promoted — with the `±1` neighbours added when it
-resolved fewer than its ploidy.**
+rule, and the two best-supported of those are promoted — with, when it resolved fewer than its
+ploidy, its own lengths below the bar (only if it resolved a non-reference length and not the
+reference) and then the `±1` neighbours.**
 
 ```text
 a sample s nominates repeat count L  ⟺
         spanning_reads_s(L) ≥ max( 2,  ceil( 0.05 × spanning_reads_s ) )
 
-promote the top `ploidy` by support; if fewer than `ploidy` cleared it,
-also promote each nominated L's occupied ±1 neighbours
+promote the top `ploidy` by support;
+if fewer than `ploidy` cleared it, some did, and the reference length did not:
+    also promote s's best-read lengths below the bar, up to `ploidy` in all
+if still fewer than `ploidy`: also promote each nominated L's occupied ±1 neighbours
 ```
 
 The `±1` rescue is production's and is kept for its reason: a sample whose two copies the reads
@@ -140,6 +143,20 @@ and "occupied" keeps it honest — a neighbour is added only where some sample's
 reached that length
 (`d9e7b076:src/ssr/cohort/candidate_set.rs:221`). **Nothing here invents a
 length.**
+
+**Lengths below the bar, where a copy is plainly missing** (2026-12-05). Before the rescue, a
+sample whose reads resolved a non-reference length and not the reference, and fewer lengths than
+its ploidy, also promotes the lengths its own reads reached too seldom to clear the bar — most
+reads first, ties to the shorter — until it has `ploidy` of them. These count as lengths the
+sample's reads earned (§5), so each keeps its best spelling, and the likelihood decides whether it
+is a copy or stutter. A sample that resolved the reference, or nothing, promotes nothing this way:
+in the first its odd read is far more often stutter, and in the second no copy is accounted for.
+Where the sample filled its ploidy this way the rescue does not run for it. It is a single-sample,
+low-depth gain: on GIAB HG002's tandem-repeat benchmark it finds a few hundred more indels at 5×
+and 10× without more false calls, and is neutral at 30× and in cohorts
+(`put_forward_lengths_below_the_bar` in `src/calling/allele_candidates/ssr.rs` has the numbers
+and what it does across the input range;
+`doc/devel/reports/implementations/x1c_v2_2026-12-05.md` the measurement).
 
 ### 4.1 What is replaced, and what it costs — measured
 
