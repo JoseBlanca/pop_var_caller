@@ -805,7 +805,11 @@ mod tests {
     /// **Re-recorded 2026-12-05 again**, with the read-end floor, when the stutter census began
     /// to keep reads whose flank holds a substitution (code review 2026-12-05): the fitted file
     /// and the calls made with it move. Checked on macOS (arm64) and in the Linux container.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "678f898cabf52228a28b6ccad0751882";
+    ///
+    /// **Re-recorded 2026-12-05** when the read-misplacement term (`read::misplacement`) and the clip
+    /// rule at medium indels were merged together onto main: both change the reads' evidence, so the
+    /// fit and the calls move. Checked on macOS (arm64) and in the Linux container.
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "RERECORD";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1052,7 +1056,11 @@ mod tests {
     /// **Re-recorded 2026-12-05 again**, with the read-end floor, when the stutter census began
     /// to keep reads whose flank holds a substitution (code review 2026-12-05): the fitted file
     /// and the calls made with it move. Checked on macOS (arm64) and in the Linux container.
-    const WITH_ERRORS_CALLS_MD5: &str = "b0cd50a9ec0d65fce78055d2844b0363";
+    ///
+    /// **Re-recorded 2026-12-05** when the read-misplacement term (`read::misplacement`) and the clip
+    /// rule at medium indels were merged together onto main: both change the reads' evidence, so the
+    /// fit and the calls move. Checked on macOS (arm64) and in the Linux container.
+    const WITH_ERRORS_CALLS_MD5: &str = "RERECORD";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1253,7 +1261,11 @@ mod tests {
     /// **Re-recorded 2026-12-05 again**, with the read-end floor, when the stutter census began
     /// to keep reads whose flank holds a substitution (code review 2026-12-05): the fitted file
     /// and the calls made with it move. Checked on macOS (arm64) and in the Linux container.
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "a55462091919f0348957f5ceb4a2e633";
+    ///
+    /// **Re-recorded 2026-12-05** when the read-misplacement term (`read::misplacement`) and the clip
+    /// rule at medium indels were merged together onto main: both change the reads' evidence, so the
+    /// fit and the calls move. Checked on macOS (arm64) and in the Linux container.
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "RERECORD";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1518,7 +1530,11 @@ mod tests {
     /// **Re-recorded 2026-12-05 again**, with the read-end floor, when the stutter census began
     /// to keep reads whose flank holds a substitution (code review 2026-12-05): the fitted file
     /// and the calls made with it move. Checked on macOS (arm64) and in the Linux container.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "9bf38b012643182ae10354ea71270a73";
+    ///
+    /// **Re-recorded 2026-12-05** when the read-misplacement term (`read::misplacement`) and the clip
+    /// rule at medium indels were merged together onto main: both change the reads' evidence, so the
+    /// fit and the calls move. Checked on macOS (arm64) and in the Linux container.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "RERECORD";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

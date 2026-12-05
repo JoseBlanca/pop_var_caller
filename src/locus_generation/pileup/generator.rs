@@ -21,8 +21,10 @@ use crate::read::filtering::ReadFilterCounts;
 use crate::read::input::SampleReads;
 #[cfg(test)]
 use crate::read::input::cursor::CursorCounts;
+use crate::read::input::region_raw_aligned_reads::read_end;
 use crate::read::input::sample_cursor::SampleCursor;
-use crate::read::{PreparedRead, ReadPrepError, ReadPreparer};
+use crate::read::misplacement::{DEFAULT_MODEL, MisplacementLookahead};
+use crate::read::{AlignedRead, PreparedRead, ReadPrepError, ReadPreparer};
 use crate::ref_seq::{ContigTable, EvictableRefSeq, RawRefSeq};
 use crate::types::{ContigId, GenomeRegion, Position, ReadGroupId};
 
@@ -582,66 +584,283 @@ struct PreparedSampleReads<R: RawRefSeq, P: ReadPreparer> {
     /// [`move_to_region`](RegionReadSource::move_to_region) — a shed error has by then
     /// been taken by `end_walk`, which is what stops it outliving its region.
     done: bool,
+    /// **The read-misplacement look-ahead** ([`crate::read::misplacement`]): every read is held
+    /// until the stream has passed its last base, so that its misplacement is judged on whole
+    /// columns, and released with its mapping error raised where that is the larger.
+    misplacement: MisplacementLookahead,
+    /// Whether the prepared stream underneath the look-ahead has ended for the region.
+    prepared_ended: bool,
+    /// The walk's own reference handle, which the look-ahead compares each read against.
+    reference: Arc<R>,
+    /// The reads to the left of the segment, which the look-ahead needs and the walk does not
+    /// — see [`LeftContext`].
+    left: LeftContext,
+}
+
+/// **The reads ending before the segment begins, which only the look-ahead sees.**
+///
+/// A read that starts before the segment and reaches into it (a *straddling* read) is judged
+/// on its whole span, and its columns left of the segment are filled by reads that end before
+/// the segment — reads the walk never asks for. Without them the read is charged from columns
+/// missing most of their reads, so its charge would depend on where the segment fell (review
+/// 2026-12-05, Major). So the cursor is pointed `halo` further left as well
+/// ([`query`](PreparedSampleReads::query)), and the reads that end before the segment are
+/// given to the look-ahead as context ([`MisplacementLookahead::add_context`]) and never to the
+/// walk: **the walk sees exactly the reads it saw before.**
+///
+/// Only the context reads that reach a straddling read are prepared and tallied. The cursor
+/// hands reads over in start order, so the first straddling read fixes the leftmost column
+/// anything will ask about; context reads before it are kept raw, and those ending before the
+/// read just arrived are dropped unprepared, since no later read can reach them. The buffer is
+/// therefore bounded by the depth at one position, not by the halo.
+///
+/// **Exact for every straddling read starting within `halo` of the segment** —
+/// `max_record_span`, 5,000 bases by default, which every short read and most long reads are.
+/// A read starting further left than that has its columns before `segment.start − halo` filled
+/// only by the reads that reach that point.
+struct LeftContext {
+    /// The segment's first base: a read ending before it is context.
+    segment_start: u64,
+    /// Set from `move_to_region` until the first read starting at or after `segment_start`
+    /// (or the stream's end): the reads still to come may include context.
+    active: bool,
+    /// The first straddling read's start, once one has arrived: context ending before it
+    /// covers no column a straddling read has.
+    first_straddler: Option<u64>,
+    /// Context reads before the first straddling read, unprepared.
+    buffered: Vec<AlignedRead>,
+    /// The buffer length at which it is next pruned — doubling, so a prune costs a constant
+    /// a read.
+    prune_at: usize,
+}
+
+/// How many raw context reads the buffer takes before it is first pruned, and how many slots
+/// it keeps across segments.
+const LEFT_CONTEXT_PRUNE_FLOOR: usize = 64;
+
+impl LeftContext {
+    fn new() -> Self {
+        Self {
+            segment_start: 1,
+            active: false,
+            first_straddler: None,
+            buffered: Vec::new(),
+            prune_at: LEFT_CONTEXT_PRUNE_FLOOR,
+        }
+    }
+
+    fn begin(&mut self, segment_start: u64) {
+        self.segment_start = segment_start;
+        self.active = true;
+        self.end();
+    }
+
+    /// No more context can come: forget what is buffered.
+    fn end(&mut self) {
+        self.first_straddler = None;
+        self.buffered.clear();
+        self.buffered.shrink_to(LEFT_CONTEXT_PRUNE_FLOOR);
+        self.prune_at = LEFT_CONTEXT_PRUNE_FLOOR;
+    }
+
+    /// Buffer a context read arriving before any straddling read, dropping what can no longer
+    /// reach one.
+    fn buffer(&mut self, read: AlignedRead) {
+        if self.buffered.len() >= self.prune_at {
+            let start = read.pos;
+            self.buffered.retain(|kept| read_end(kept) >= start);
+            self.prune_at = (2 * self.buffered.len()).max(LEFT_CONTEXT_PRUNE_FLOOR);
+        }
+        self.buffered.push(read);
+    }
+}
+
+/// What the stream does with a read the cursor handed over.
+enum ReadRole {
+    /// It reaches the segment: prepared, held, and emitted.
+    Walked(AlignedRead),
+    /// It ends before the segment and reaches a straddling read: prepared and tallied only.
+    Context(AlignedRead),
+    /// Nothing to do now: buffered, or dropped as reaching no straddling read.
+    Deferred,
 }
 
 impl<R: RawRefSeq, P: ReadPreparer> Iterator for PreparedSampleReads<R, P> {
     type Item = PreparedRead;
 
     fn next(&mut self) -> Option<PreparedRead> {
-        while !self.done {
-            let read = match self.reads.next_read() {
-                None => {
-                    self.done = true;
-                    return None;
-                }
-                Some(Ok(read)) => read,
-                Some(Err(source)) => {
-                    let region = self.region;
-                    return self.shed(LocusGenerationError::Reads {
-                        region,
-                        source: source.into(),
-                    });
-                }
+        loop {
+            if self.misplacement.oldest_is_ready(self.prepared_ended) {
+                return self.misplacement.release();
+            }
+            if self.prepared_ended {
+                return None;
+            }
+            let Some(raw) = self.next_raw() else {
+                self.prepared_ended = true;
+                self.left.end();
+                continue;
             };
-            let mut preparation = lock_preparation(&self.preparation);
-            // Split the borrow: `prepare_read` takes `&self` and `&mut
-            // Self::Scratch`, which are two fields of the same cell.
-            let ReadPreparation {
-                preparer,
-                scratch,
-                declined,
-                ..
-            } = &mut *preparation;
-            match preparer.prepare_read(read, scratch) {
-                Ok(Some(prepared)) => return Some(prepared),
-                // "No usable observation" — the preparer declined this read and the run
-                // continues. **No v1 preparer returns it** (the only step that could
-                // decline was BAQ, deferred), so this counter reads zero on every real
-                // run today; it is counted anyway, because a read that never reached the
-                // walk is missing from `reads_admitted` and the accounting has to say
-                // where it went (D2).
-                Ok(None) => {
-                    *declined += 1;
-                    continue;
-                }
-                Err(source) => {
-                    drop(preparation);
-                    // Matched exhaustively rather than through a catch-all:
-                    // `ReadPrepError` is `#[non_exhaustive]`, which binds other
-                    // crates but not this one, so a preparation failure ng
-                    // cannot yet describe is a compile error here instead of a
-                    // reference error it is not.
-                    let region = self.region;
-                    let error = match source {
-                        ReadPrepError::Reference(source) => {
-                            LocusGenerationError::Reference { region, source }
-                        }
+            match self.role_of(raw) {
+                ReadRole::Walked(raw) => {
+                    // A failed preparation was shed: the stream ends here, and the held reads
+                    // drain first, as they would have reached the walk without the look-ahead.
+                    let Some(prepared) = self.prepare(raw, true) else {
+                        self.prepared_ended = true;
+                        continue;
                     };
-                    return self.shed(error);
+                    let Some(read) = prepared else {
+                        continue;
+                    };
+                    let reference = Arc::clone(&self.reference);
+                    if let Err(source) = self.misplacement.hold(read, &*reference) {
+                        let region = self.region;
+                        self.misplacement.reset();
+                        return self.shed(LocusGenerationError::Reference { region, source });
+                    }
+                }
+                ReadRole::Context(raw) => {
+                    if self.add_context(raw).is_none() {
+                        self.prepared_ended = true;
+                    }
+                }
+                ReadRole::Deferred => {
+                    if self.done {
+                        // The buffered context's preparation failed and was shed.
+                        self.prepared_ended = true;
+                    }
                 }
             }
         }
-        None
+    }
+}
+
+impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
+    /// Sort a read the cursor handed over into walked or context — **by the cursor's own
+    /// overlap rule** ([`read_end`]), so that the walked reads are exactly those a query
+    /// starting at the segment would have returned.
+    ///
+    /// When the first straddling read arrives, the buffered context reads that reach it are
+    /// tallied first, which keeps the look-ahead fed in stream order.
+    fn role_of(&mut self, raw: AlignedRead) -> ReadRole {
+        if !self.left.active {
+            return ReadRole::Walked(raw);
+        }
+        let segment_start = self.left.segment_start;
+        if raw.pos >= segment_start {
+            self.left.active = false;
+            self.left.end();
+            return ReadRole::Walked(raw);
+        }
+        let end = read_end(&raw);
+        if end < segment_start {
+            return match self.left.first_straddler {
+                Some(first) if end >= first => ReadRole::Context(raw),
+                Some(_) => ReadRole::Deferred,
+                None => {
+                    self.left.buffer(raw);
+                    ReadRole::Deferred
+                }
+            };
+        }
+        if self.left.first_straddler.is_none() {
+            let first = raw.pos;
+            self.left.first_straddler = Some(first);
+            let buffered = std::mem::take(&mut self.left.buffered);
+            for context in buffered {
+                if read_end(&context) >= first && self.add_context(context).is_none() {
+                    // Shed: the stream is over, and `next` finds it so.
+                    return ReadRole::Deferred;
+                }
+            }
+        }
+        ReadRole::Walked(raw)
+    }
+
+    /// Prepare a context read and add it to the look-ahead's columns. `None` when that failed
+    /// and the error was shed.
+    fn add_context(&mut self, raw: AlignedRead) -> Option<()> {
+        if self.done {
+            return None;
+        }
+        let Some(read) = self.prepare(raw, false)? else {
+            return Some(());
+        };
+        let reference = Arc::clone(&self.reference);
+        if let Err(source) = self.misplacement.add_context(&read, &*reference) {
+            let region = self.region;
+            self.shed(LocusGenerationError::Reference { region, source });
+            return None;
+        }
+        Some(())
+    }
+
+    /// The next read straight from the cursor, filtered but not prepared.
+    fn next_raw(&mut self) -> Option<AlignedRead> {
+        if self.done {
+            return None;
+        }
+        match self.reads.next_read() {
+            None => {
+                self.done = true;
+                None
+            }
+            Some(Ok(read)) => Some(read),
+            Some(Err(source)) => {
+                let region = self.region;
+                self.shed(LocusGenerationError::Reads {
+                    region,
+                    source: source.into(),
+                });
+                None
+            }
+        }
+    }
+
+    /// Prepare one read. `Some(None)` when the preparer declined it — counted only for a read
+    /// the walk would have been given (`walked`), since a context read was never owed to it;
+    /// `None` when preparation failed and the error was shed.
+    fn prepare(&mut self, read: AlignedRead, walked: bool) -> Option<Option<PreparedRead>> {
+        let mut preparation = lock_preparation(&self.preparation);
+        // Split the borrow: `prepare_read` takes `&self` and `&mut
+        // Self::Scratch`, which are two fields of the same cell.
+        let ReadPreparation {
+            preparer,
+            scratch,
+            declined,
+            ..
+        } = &mut *preparation;
+        match preparer.prepare_read(read, scratch) {
+            Ok(Some(prepared)) => Some(Some(prepared)),
+            // "No usable observation" — the preparer declined this read and the run
+            // continues. **No v1 preparer returns it** (the only step that could
+            // decline was BAQ, deferred), so this counter reads zero on every real
+            // run today; it is counted anyway, because a read that never reached the
+            // walk is missing from `reads_admitted` and the accounting has to say
+            // where it went (D2).
+            Ok(None) => {
+                if walked {
+                    *declined += 1;
+                }
+                Some(None)
+            }
+            Err(source) => {
+                drop(preparation);
+                // Matched exhaustively rather than through a catch-all:
+                // `ReadPrepError` is `#[non_exhaustive]`, which binds other
+                // crates but not this one, so a preparation failure ng
+                // cannot yet describe is a compile error here instead of a
+                // reference error it is not.
+                let region = self.region;
+                let error = match source {
+                    ReadPrepError::Reference(source) => {
+                        LocusGenerationError::Reference { region, source }
+                    }
+                };
+                self.shed(error);
+                None
+            }
+        }
     }
 }
 
@@ -672,12 +891,16 @@ impl<R: RawRefSeq, P: ReadPreparer> RegionReadSource for PreparedSampleReads<R, 
             })?;
         self.region = segment;
         self.done = false;
+        self.prepared_ended = false;
+        self.misplacement.reset();
+        self.left.begin(segment.start.get());
         Ok(())
     }
 }
 
 impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
-    /// The span the cursor is pointed at for `segment`: **the segment plus the halo.**
+    /// The span the cursor is pointed at for `segment`: **the segment plus the halo on the
+    /// right, and the halo again on the left for the look-ahead.**
     ///
     /// A record anchored inside the segment can have a footprint reaching
     /// `max_record_span` past its end — a long deletion does exactly that — and reads
@@ -687,25 +910,37 @@ impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
     /// the record itself is not lost (spec §2). The extra reads are walked and their
     /// records clamped away unless anchored in the segment.
     ///
+    /// **The left widening is the look-ahead's alone** ([`LeftContext`]): reads ending before
+    /// the segment are tallied as columns and never reach the walk. Both sides are widened by
+    /// the same `halo`, so consecutive queries are still nested forward whenever the segments'
+    /// starts are, and the cursor's forget rule still reuses what it holds (spec §13).
+    ///
     /// **The widening lives here rather than at the call site now, and that is D2's one
     /// re-layering.** It moved with the query: `move_to_region` above is the seam the
     /// walker forwards through, and it takes the segment, because the segment is what a
     /// failure is attributed to. Deciding *which* span to ask for is still the caller's
     /// business and the caller is still this generator — the read layer is not consulted
     /// (spec §2).
-    ///
-    /// Widened only on the right, which is what makes consecutive queries nested forward
-    /// and the cursor's forget rule as cheap at the call site as inside it (spec §13).
     fn query(&self, segment: GenomeRegion) -> GenomeRegion {
         GenomeRegion {
             contig: segment.contig,
-            start: segment.start,
+            start: Position(
+                segment
+                    .start
+                    .get()
+                    .saturating_sub(u64::from(self.halo))
+                    .max(1),
+            ),
             end: Position(segment.end.get().saturating_add(u64::from(self.halo))),
         }
     }
 
     /// Latch a fatal error and report end-of-stream. The **first** error wins:
     /// a later one describes a walk that was already over.
+    ///
+    /// The reads the look-ahead still holds are released before the stream reports its end, as
+    /// the walk would have had them without the look-ahead: the error is still reported, and
+    /// terminal (`an_abandoned_regions_shed_error_is_not_charged_to_the_next_region`).
     fn shed(&mut self, error: LocusGenerationError) -> Option<PreparedRead> {
         self.done = true;
         let mut preparation = lock_preparation(&self.preparation);
@@ -1369,6 +1604,10 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             // clears this; without it the walker's construction peek would ask a cursor
             // that has no region and read the answer as end of input.
             done: true,
+            misplacement: MisplacementLookahead::new(DEFAULT_MODEL),
+            prepared_ended: true,
+            reference: Arc::clone(&self.reference),
+            left: LeftContext::new(),
         };
         // Taken **after** the cursor, which is the only fallible step: taken before, an
         // unopenable chromosome would carry the run's chain-id sequence off with the error.
@@ -2035,6 +2274,89 @@ mod tests {
             split.counts().records_outside_region > 0,
             "and the split run really does exercise the clamp — asserting only the \
              whole-region zero would pass with the clamp deleted"
+        );
+    }
+
+    /// A 100-base read (or `len`) on `chr2` at `start`, all `A` like the reference except a `C`
+    /// at each of `changes`, base quality 30, mapping quality `mapq`.
+    fn read_with_changes(
+        qname: &str,
+        start: usize,
+        len: usize,
+        changes: &[usize],
+        mapq: u8,
+    ) -> RecordBuf {
+        use noodles_core::Position as RecordPosition;
+        use noodles_sam::alignment::record::Flags;
+        use noodles_sam::alignment::record::MappingQuality;
+        use noodles_sam::alignment::record::cigar::op::{Kind, Op};
+        use noodles_sam::alignment::record_buf::{QualityScores, Sequence};
+
+        let mut bases = vec![b'A'; len];
+        for &at in changes {
+            bases[at - start] = b'C';
+        }
+        RecordBuf::builder()
+            .set_name(qname.as_bytes())
+            .set_reference_sequence_id(1)
+            .set_flags(Flags::empty())
+            .set_mapping_quality(MappingQuality::new(mapq).expect("mapq in range"))
+            .set_alignment_start(RecordPosition::try_from(start).expect("start is 1-based"))
+            .set_cigar([Op::new(Kind::Match, len)].into_iter().collect())
+            .set_sequence(Sequence::from(bases))
+            .set_quality_scores(QualityScores::from(vec![30u8; len]))
+            .build()
+    }
+
+    /// **A read straddling a segment's start is charged the same whichever segment streams
+    /// it** — the misplacement look-ahead's columns left of the segment are filled by the reads
+    /// ending before it (review 2026-12-05, Major).
+    ///
+    /// Four reads at 1..=100, two carrying a `C` at 60; `s` at 51..=150 carries it too, at
+    /// MAPQ 30, and `s2` beside it does not. Over the whole contig the column at 60 is 3 of 6
+    /// and calls the variant, so `s`'s difference is explained and it is charged its MAPQ. A
+    /// segment starting at 101 never walks the reads ending at 100; before the fix it did not
+    /// fetch them either, the column was 1 of 2, and `s` was charged 1.22 in 1,000 instead of
+    /// 1 in 1,000 at every locus from 101 to 150. Checked three ways a segment can start: a
+    /// `--regions` start (a fresh walk), and a segment after a gap on the same walk, which is
+    /// what every generic segment after a repeat segment is.
+    #[test]
+    fn a_read_straddling_a_segment_start_is_charged_as_in_the_whole_walk() {
+        let (_reference_dir, _bam_dir, reads) = sample_reads_with(&[
+            read_with_changes("a", 1, 100, &[60], 60),
+            read_with_changes("b", 1, 100, &[60], 60),
+            read_with_changes("c", 1, 100, &[], 60),
+            read_with_changes("d", 1, 100, &[], 60),
+            read_with_changes("s", 51, 100, &[60], 30),
+            read_with_changes("s2", 51, 100, &[], 30),
+            read_with_changes("after", 151, 50, &[], 60),
+        ]);
+
+        let mut whole = a_generator(PileupGeneratorConfig::default()).expect("config");
+        let expected: Vec<SampleLocusObservations> = loci_of(&mut whole, region(1, 1, 200), &reads)
+            .into_iter()
+            .filter(|locus| locus.region.start.get() > 100)
+            .collect();
+        assert!(
+            !expected.is_empty(),
+            "the fixture must produce loci past 100"
+        );
+
+        let mut fresh = a_generator(PileupGeneratorConfig::default()).expect("config");
+        let from_101 = loci_of(&mut fresh, region(1, 101, 200), &reads);
+        super::super::assert_same_evidence_up_to_chain_renaming(
+            &from_101,
+            &expected,
+            "a walk starting at 101 must charge s as the whole walk does",
+        );
+
+        let mut after_gap = a_generator(PileupGeneratorConfig::default()).expect("config");
+        let _ = loci_of(&mut after_gap, region(1, 1, 30), &reads);
+        let after_a_gap = loci_of(&mut after_gap, region(1, 101, 200), &reads);
+        super::super::assert_same_evidence_up_to_chain_renaming(
+            &after_a_gap,
+            &expected,
+            "a segment at 101 after one at 1..=30 must charge s as the whole walk does",
         );
     }
 
@@ -3736,10 +4058,14 @@ mod tests {
             .preparer
             .prepared
             .get();
+        // The misplacement look-ahead holds each read until the stream has passed its last
+        // base, so releasing the peeked read costs one pull more: still a read length ahead of
+        // the walk, never the region (`crate::read::misplacement`).
         assert!(
-            after_first <= 2,
-            "the first locus needs the read under the walker and the one peeked ahead, \
-             not the region's whole read set; {after_first} of 5 were pulled"
+            after_first <= 3,
+            "the first locus needs the read under the walker, the one peeked ahead and the \
+             read past the peeked one's end (the misplacement look-ahead), not the region's \
+             whole read set; {after_first} of 5 were pulled"
         );
 
         while generator
