@@ -344,6 +344,7 @@ pub(super) fn build_ladder_keyed(
         promoted_rungs: _,
         rung_is_promoted: _,
         rung_earned_by_reads: _,
+        rung_is_scorable: _,
         cap_cut_table_indices: _,
         discovery_nominated: _,
     } = scratch;
@@ -803,15 +804,20 @@ pub(super) fn rescue_occupied_neighbours_by(
 /// - **One sample** is the case it is for. Measured on that benchmark against the rule absent
 ///   (`doc/devel/reports/implementations/x1c_v2_2026-12-05.md`): 281 fewer missed indels at 5×
 ///   and 147 fewer at 10×, with false indels slightly fewer (1,688 against 1,736, and 1,691
-///   against 1,708), and 94 and 43 more tracts genotyped right. The remaining risk is a genotype
-///   with the wrong second copy where the true one is the reference and no reference read spans
-///   the locus: false `1/2` calls rose from 74 to 298 at 5× — they replace homozygous calls that
-///   were also wrong, at the same loci, rather than adding records.
+///   against 1,708), and 94 and 43 more tracts genotyped right, net. **The cost is new wrong
+///   genotypes, not new records.** False `1/2` calls rose from 74 to 298 at 5×, and tracts
+///   called heterozygous where the truth is homozygous from 85 to 163. Tract by tract, 73 of
+///   those 78 extra at 5× (50 of 55 at 10×) were right under main: a truly homozygous sample
+///   meets "fewer lengths resolved than copies" too, and with about four reads one stutter read
+///   makes the heterozygote the likelier genotype. Against them, 183 tracts (102 at 10×) whose
+///   true length was never a candidate are now right.
 /// - **A cohort** gains little: a length a sample saw once is usually one another sample's reads
 ///   already put forward, and the cohort's union ([`promote_rungs_for_cohort`]) adds nothing for
-///   it. What it can add is a candidate no other sample showed, counted against the shared cap of
-///   six sequences. On a 50-sample simulated cohort at 5× and 15× the cap never bound, and the
-///   rule added 4 candidates in 100 at 5×; on the 269 tomato tracts of the 51-accession, 3×
+///   it. What it can add is a candidate no other sample showed. Such a candidate ranks below
+///   every sequence some sample's reads carried over the bar, so the repeat path's cap
+///   ([`DEFAULT_MAX_CANDIDATE_ALLELES_SSR`], 32) cuts it first; the cost that remains is width,
+///   every candidate a column in every sample's genotype table. On a 50-sample simulated cohort
+///   at 5× the rule added 4 candidates in 100; on the 269 tomato tracts of the 51-accession, 3×
 ///   fixture in `ssr_production_differential.rs` it adds 46 sequences to 612 (production's rules
 ///   offer 668).
 /// - **At 3×** the bar is two reads, so a sample usually has one length or none resolved; the
@@ -835,19 +841,36 @@ pub(super) fn rescue_occupied_neighbours_by(
 /// read showed takes the place of the neighbour the rescue would have guessed. Where the sample
 /// has no read below the bar, nothing changes and the rescue fires as before.
 ///
+/// # Only lengths a candidate can come from
+///
+/// A length is put forward only if the merge's table holds a spelling of it the read model can
+/// score (`rung_is_scorable`, from `SelectionGround::can_score`): on a segment, a spelling with a
+/// whole copy of the motif and no unknown base. Without that test a read that spelled the segment
+/// with no whole repeat — soft-clipped reads do — sits at zero repeats, wins every tie as the
+/// shortest, and takes the free copy for a length admission then refuses, losing the real one
+/// and stopping the rescue.
+///
+/// # STR bundles
+///
+/// The same rule runs on STR bundles ([`select_ssr_bundle`]), where a rung is a vector of run
+/// counts, numbered in lexicographic order. There "ties to the shorter" means ties to the
+/// lexicographically smaller vector. Not measured separately, but measured with: on the HG002
+/// benchmark at 5×, 115 of the 479 repeat records the rule changed are bundles.
+///
 /// # Order, and the reference rung
 ///
-/// The lengths are taken by most reads, ties to the shorter repeat count — the order
-/// [`promote_rungs_for_sample`] cuts in — so the choice never depends on the order the rungs
-/// were walked and the output is the same at any worker count. The reference length can be one of
+/// The lengths are taken by most reads, ties to the shorter repeat count (the smaller rung) — the
+/// order [`promote_rungs_for_sample`] cuts in — so the choice never depends on the order the
+/// rungs were walked and the output is the same at any worker count. The reference length can be one of
 /// them when a read reached it; the reference sequence is a candidate regardless, so that slot
 /// adds no candidate — but it does fill a copy, and so stops the rescue for that sample.
 ///
 /// # Panics
 ///
-/// On a `sample_reads_per_rung` that is not one entry per rung of `ladder`.
+/// On a `sample_reads_per_rung` or `rung_is_scorable` that is not one entry per rung of `ladder`.
 pub(super) fn put_forward_lengths_below_the_bar(
     sample_reads_per_rung: &[u32],
+    rung_is_scorable: &[bool],
     ladder: &RepeatLadder,
     ploidy: Ploidy,
     promoted: &mut Vec<u32>,
@@ -856,6 +879,11 @@ pub(super) fn put_forward_lengths_below_the_bar(
         sample_reads_per_rung.len(),
         ladder.rung_count(),
         "the histogram runs parallel to the ladder's rungs, one entry each"
+    );
+    assert_eq!(
+        rung_is_scorable.len(),
+        ladder.rung_count(),
+        "the scorable flags run parallel to the ladder's rungs, one entry each"
     );
     let copies = usize::from(ploidy.get());
     if promoted.is_empty() || promoted.len() >= copies {
@@ -870,7 +898,7 @@ pub(super) fn put_forward_lengths_below_the_bar(
     // At most `ploidy - 1` picks over a ladder of a few rungs: a scan per pick, and no buffer.
     while promoted.len() < copies {
         let best = (0..sample_reads_per_rung.len())
-            .filter(|&rung| sample_reads_per_rung[rung] > 0)
+            .filter(|&rung| sample_reads_per_rung[rung] > 0 && rung_is_scorable[rung])
             .map(|rung| u32::try_from(rung).expect("a tract with fewer than four billion rungs"))
             .filter(|rung| !promoted[..].contains(rung))
             .max_by_key(|&rung| {
@@ -907,20 +935,24 @@ pub(super) fn put_forward_lengths_below_the_bar(
 /// sample's support rows out of ascending allele order.
 pub(super) fn promote_rungs_for_cohort(
     observation: &CohortObservation,
+    detail: &SsrDetail,
     config: &SsrSelectionConfig,
     scratch: &mut SelectionScratch,
 ) {
     promote_rungs_for_cohort_by(
         observation,
+        &SelectionGround::Segment(detail),
         config,
         scratch,
         &RungNeighbours::OneRepeatEitherSide,
     );
 }
 
-/// [`promote_rungs_for_cohort`], with the rescue's neighbours given by `neighbours`.
+/// [`promote_rungs_for_cohort`] over `ground`, with the rescue's neighbours given by
+/// `neighbours`.
 pub(super) fn promote_rungs_for_cohort_by(
     observation: &CohortObservation,
+    ground: &SelectionGround<'_>,
     config: &SsrSelectionConfig,
     scratch: &mut SelectionScratch,
     neighbours: &RungNeighbours<'_>,
@@ -931,12 +963,21 @@ pub(super) fn promote_rungs_for_cohort_by(
         promoted_rungs,
         rung_is_promoted,
         rung_earned_by_reads,
+        rung_is_scorable,
         ..
     } = scratch;
     rung_is_promoted.clear();
     rung_is_promoted.resize(ladder.rung_count(), false);
     rung_earned_by_reads.clear();
     rung_earned_by_reads.resize(ladder.rung_count(), false);
+    // Once per tract, over the merge's table: which rungs hold a spelling admission could keep.
+    rung_is_scorable.clear();
+    rung_is_scorable.resize(ladder.rung_count(), false);
+    for table_index in 0..observation.alleles.len() {
+        if ground.can_score(observation, table_index) {
+            rung_is_scorable[ladder.rung_of_table_index(table_index)] = true;
+        }
+    }
 
     for sample in &observation.per_sample {
         fill_sample_reads_per_rung(sample, observation.region, ladder, sample_reads_per_rung);
@@ -949,6 +990,7 @@ pub(super) fn promote_rungs_for_cohort_by(
         );
         put_forward_lengths_below_the_bar(
             sample_reads_per_rung,
+            rung_is_scorable,
             ladder,
             config.ploidy,
             promoted_rungs,
@@ -1564,7 +1606,7 @@ pub fn select_ssr(
 
     summarise_alleles(observation, config.shared.min_allele_support, scratch);
     build_ladder(observation, &detail.motif, scratch);
-    promote_rungs_for_cohort(observation, config, scratch);
+    promote_rungs_for_cohort(observation, detail, config, scratch);
     if let Some(bar) = config.discovery {
         nominate_discovered_sequences(
             observation,
@@ -1608,6 +1650,9 @@ pub struct SsrBundleSelection {
 ///   in the fixed sequence as often as anything (owner, 2026-10-12), so nothing is refused for it;
 /// - **the `±1` rescue** offers one copy more and one fewer in each run separately
 ///   ([`RungNeighbours::OneCopyEitherSideInEachRun`]);
+/// - **lengths below the bar** ([`put_forward_lengths_below_the_bar`]) are put forward as on a
+///   segment, a "length" being a vector of run counts and ties going to the lexicographically
+///   smaller vector;
 /// - **the tie-break toward the purest spelling** counts the parse's edited bases.
 ///
 /// **The discovery pre-pass is not run on bundles**, though every run uses it on segments; its
@@ -1690,23 +1735,19 @@ pub fn select_ssr_bundle(
         |table_index| rung_keys[table_index as usize],
         scratch,
     );
+    let ground = SelectionGround::Bundle {
+        detail,
+        parses: &parses,
+        combined: &combined,
+    };
     promote_rungs_for_cohort_by(
         observation,
+        &ground,
         config,
         scratch,
         &RungNeighbours::OneCopyEitherSideInEachRun(&run_count_vectors),
     );
-    let selection = admit_promoted_sequences_on(
-        observation,
-        merge_rows,
-        &SelectionGround::Bundle {
-            detail,
-            parses: &parses,
-            combined: &combined,
-        },
-        config,
-        scratch,
-    );
+    let selection = admit_promoted_sequences_on(observation, merge_rows, &ground, config, scratch);
     let parses = selection
         .alleles()
         .iter()
@@ -2759,7 +2800,7 @@ mod tests {
             },
             ..SsrSelectionConfig::at_ploidy(copies)
         };
-        promote_rungs_for_cohort(observation, &config, &mut scratch);
+        promote_rungs_for_cohort(observation, &detail_of(b"AT"), &config, &mut scratch);
         (0..scratch.ladder.rung_count())
             .filter(|&rung| scratch.rung_is_promoted[rung])
             .map(|rung| scratch.ladder.repeat_count_at(rung))
@@ -2920,7 +2961,7 @@ mod tests {
         let mut scratch = SelectionScratch::new();
         summarise_alleles(&first, support_rule_of(2, 0.0), &mut scratch);
         build_ladder(&first, &dinucleotide(), &mut scratch);
-        promote_rungs_for_cohort(&first, &config, &mut scratch);
+        promote_rungs_for_cohort(&first, &detail_of(b"AT"), &config, &mut scratch);
         assert_eq!(scratch.rung_is_promoted.len(), 3);
 
         let second = locus_of(
@@ -2929,7 +2970,7 @@ mod tests {
         );
         summarise_alleles(&second, support_rule_of(2, 0.0), &mut scratch);
         build_ladder(&second, &dinucleotide(), &mut scratch);
-        promote_rungs_for_cohort(&second, &config, &mut scratch);
+        promote_rungs_for_cohort(&second, &detail_of(b"AT"), &config, &mut scratch);
         assert_eq!(
             scratch.rung_is_promoted,
             vec![true],
@@ -2959,7 +3000,7 @@ mod tests {
             },
             ..SsrSelectionConfig::at_ploidy(copies)
         };
-        promote_rungs_for_cohort(observation, &config, &mut scratch);
+        promote_rungs_for_cohort(observation, &detail_of(b"AT"), &config, &mut scratch);
         (0..scratch.ladder.rung_count())
             .filter(|&rung| scratch.rung_is_promoted[rung])
             .map(|rung| scratch.ladder.repeat_count_at(rung))
@@ -3141,6 +3182,53 @@ mod tests {
         assert_eq!(cohort_promoted_counts(&observation, 2), vec![3, 4, 7]);
     }
 
+    /// **A length none of whose spellings the read model can score never takes the free copy.**
+    /// One read spelled the segment as `A`, no whole repeat: it sits on the rung of zero repeats,
+    /// the shortest, so it would win the tie with the one read at seven. Admission could keep no
+    /// spelling of it, so seven would be lost, and with the sample counted as filled the `±1`
+    /// rescue would not run either. Found by the independent review of 2026-12-05
+    /// (`doc/devel/reports/reviews/code_review_x1c_2026-12-05.md`).
+    #[test]
+    fn a_length_with_no_scorable_spelling_does_not_take_the_free_copy() {
+        let alleles: [&[u8]; 4] = [b"ATATAT", b"ATATATAT", b"A", b"ATATATATATATAT"];
+        let observation = locus_of(
+            &alleles,
+            vec![sample_showing(
+                0,
+                vec![row(1, 5, -5.0), row(2, 1, -1.0), row(3, 1, -1.0)],
+            )],
+        );
+        assert_eq!(cohort_promoted_counts(&observation, 2), vec![4, 7]);
+        let selection = admitted_over(&observation, 2, 2, 0.0, 6);
+        assert!(
+            admitted_bases(&selection).contains(&alleles[3].to_vec()),
+            "seven repeats is a candidate: {:?}",
+            admitted_bases(&selection)
+        );
+    }
+
+    /// **At hundreds of reads "below the bar" is not one read.** 271 reads at four repeats and
+    /// 29 at five, under the default share of 10 in 100: five falls one read short of the bar
+    /// of 30, and is put forward and admitted, as the doc comment says. The likelihood, not
+    /// this rule, is what refuses a stutter peak at that depth.
+    #[test]
+    fn at_three_hundred_reads_a_peak_just_below_the_bar_is_put_forward() {
+        let alleles: [&[u8]; 3] = [b"ATATAT", b"ATATATAT", b"ATATATATAT"];
+        let observation = locus_of(
+            &alleles,
+            vec![sample_showing(
+                0,
+                vec![row(1, 271, -271.0), row(2, 29, -29.0)],
+            )],
+        );
+        assert_eq!(
+            cohort_promoted_counts_under(&observation, 2, 2, 0.1),
+            vec![4, 5]
+        );
+        let selection = admitted_over(&observation, 2, 2, 0.1, 6);
+        assert!(admitted_bases(&selection).contains(&alleles[2].to_vec()));
+    }
+
     // ---- which sequences on a promoted rung are admitted ----
 
     /// A tract detail with `motif` and short flanks — everything `LocusKind::Ssr` needs.
@@ -3172,7 +3260,7 @@ mod tests {
         let mut scratch = SelectionScratch::new();
         summarise_alleles(observation, rule, &mut scratch);
         build_ladder(observation, &dinucleotide(), &mut scratch);
-        promote_rungs_for_cohort(observation, &config, &mut scratch);
+        promote_rungs_for_cohort(observation, &detail_of(b"AT"), &config, &mut scratch);
         admit_promoted_sequences(
             observation,
             &observation.per_sample,

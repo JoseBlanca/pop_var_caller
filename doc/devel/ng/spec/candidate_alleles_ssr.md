@@ -144,16 +144,21 @@ reached that length
 (`d9e7b076:src/ssr/cohort/candidate_set.rs:221`). **Nothing here invents a
 length.**
 
-**Lengths below the bar, where a copy is plainly missing** (2026-12-05). Before the rescue, a
-sample whose reads resolved a non-reference length and not the reference, and fewer lengths than
-its ploidy, also promotes the lengths its own reads reached too seldom to clear the bar — most
-reads first, ties to the shorter — until it has `ploidy` of them. These count as lengths the
-sample's reads earned (§5), so each keeps its best spelling, and the likelihood decides whether it
-is a copy or stutter. A sample that resolved the reference, or nothing, promotes nothing this way:
-in the first its odd read is far more often stutter, and in the second no copy is accounted for.
-Where the sample filled its ploidy this way the rescue does not run for it. It is a single-sample,
-low-depth gain: on GIAB HG002's tandem-repeat benchmark it finds a few hundred more indels at 5×
-and 10× without more false calls, and is neutral at 30× and in cohorts
+**Lengths below the bar, when fewer lengths are resolved than copies** (2026-12-05). Before the
+rescue, a sample whose reads resolved a non-reference length and not the reference, and fewer
+lengths than its ploidy, also promotes the lengths its own reads reached too seldom to clear the
+bar — most reads first, ties to the shorter (on an STR bundle, the lexicographically smaller vector
+of run counts) — until it has `ploidy` of them. Only a length with a spelling the read model can
+score is promoted. These count as lengths the sample's reads earned (§5), so each keeps its best
+spelling, and the likelihood decides whether it is a copy or stutter. A sample that resolved the
+reference, or nothing, promotes nothing this way: in the first its odd read is far more often
+stutter, and in the second no copy is accounted for. Where the sample filled its ploidy this way
+the rescue does not run for it. It is a single-sample, low-depth gain: on GIAB HG002's
+tandem-repeat benchmark it finds a few hundred more indels at 5× and 10× with slightly fewer false
+indel records, and is neutral at 30× and in cohorts. **Its cost is wrong genotypes at truly
+homozygous samples**, which meet "fewer lengths resolved than copies" too: at 5×, 73 tracts right
+before are now called heterozygous where the truth is homozygous (50 at 10×), against 183 tracts
+newly right (102 at 10×)
 (`put_forward_lengths_below_the_bar` in `src/calling/allele_candidates/ssr.rs` has the numbers
 and what it does across the input range;
 `doc/devel/reports/implementations/x1c_v2_2026-12-05.md` the measurement).

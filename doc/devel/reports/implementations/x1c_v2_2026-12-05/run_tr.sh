@@ -27,7 +27,7 @@ t=$out/tracts; mkdir -p $t
 uv run --no-project --with pysam --with numpy python $W/benchmarks/lib/tract_qual_experiment.py --reference $REF --truth $DATA/truth/hg002_tr/truth.vcf.gz \
   --query $out/calls.vcf.gz --confident-bed $DATA/regions/regions.bed --tract-bed /Users/jose/devel/pop_var_caller/tmp/dv_gap/dvgap-evidence/tracts.bed \
   --arm pvc_defaults --ground hg002_tr --depth $depth --sample HG002 --calibration-out $t/calibration.tsv --sweep-out $t/sweep.tsv \
-  --genotype-out $t/genotype.tsv --genotype-sample HG002 --truth-errors $W/benchmarks/suite/data/hg002_tr/truth_errors.tsv --tract-readout covering > $t/log.txt 2>&1
+  --genotype-out $t/genotype.tsv --verdicts-out $t/verdicts.tsv --genotype-sample HG002 --truth-errors $W/benchmarks/suite/data/hg002_tr/truth_errors.tsv --tract-readout covering > $t/log.txt 2>&1
 f12=$(uv run --no-project python /Users/jose/devel/pop_var_caller/tmp/dv_gap/dvgap-evidence/scripts/fp_gt_kinds.py $out | awk '$2=="called" && $3=="1/2"{s+=$NF} END{print s+0}')
 tr=$(awk -F'\t' 'NR>1 && $5!="flagged_truth_error"{r+=$8; h+=$19} END{print "tracts_right="r" het_for_hom="h}' $t/genotype.tsv)
 echo "$arm $depth | $(cat $out/score.txt) | false_1/2=$f12 | $tr" | tee $out/summary.txt
