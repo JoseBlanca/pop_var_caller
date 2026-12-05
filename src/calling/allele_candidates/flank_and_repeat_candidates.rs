@@ -59,8 +59,13 @@
 //! the denominators only; a partial read the calling run re-read after the merge counts nowhere; a
 //! bundle with no run, or with no window bases on either side, offers nothing.
 //!
-//! **Deterministic**: the sequences are returned sorted and deduplicated, and nothing depends on
-//! the order samples or rows were visited in, so the answer is the same at any thread count.
+//! **In order of support**: the sequences are returned deduplicated, the one offered by the most
+//! samples first, ties in byte order. Selection admits them in that order into whatever room the
+//! cap leaves, so where the offer outgrows the room — more likely the more samples a cohort has,
+//! since each sample offers its own pairings — the room goes to what most samples' reads support
+//! rather than to whichever sequence's bases sort first (byte order until 2026-12-05). Nothing
+//! depends on the order samples or rows were visited in, so the answer is the same at any thread
+//! count.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -71,8 +76,9 @@ use crate::locus_generation::{
 use crate::region_typing::reference_runs::ReferenceRun;
 use crate::region_typing::run_parse::parse_into_runs;
 
-/// **Every window sequence the rule offers at one bundle**, sorted by bases and deduplicated, over
-/// every covering sample. Empty where no sample agrees on a flank other than the reference's.
+/// **Every window sequence the rule offers at one bundle**, deduplicated over every covering
+/// sample, the sequence offered by the most samples first and ties by bases. Empty where no
+/// sample agrees on a flank other than the reference's.
 ///
 /// `bar` is the candidate bar ([`CandidateSelectionConfig::min_allele_support`]): its floor and
 /// share decide whether a flank is agreed, and its share alone whether a repeat part is kept.
@@ -88,8 +94,10 @@ pub(super) fn flank_and_repeat_candidates(
     };
     let locus_len = LocusLen::of_region(observation.region);
     let standing = repeats_of_standing_sequences(observation, &parts, bar);
+    let mut samples_offering: BTreeMap<Vec<u8>, u32> = BTreeMap::new();
     let mut offered = BTreeSet::new();
     for sample in &observation.per_sample {
+        offered.clear();
         offer_for_sample(
             observation,
             sample,
@@ -99,8 +107,17 @@ pub(super) fn flank_and_repeat_candidates(
             bar,
             &mut offered,
         );
+        for sequence in std::mem::take(&mut offered) {
+            *samples_offering.entry(sequence).or_default() += 1;
+        }
     }
-    offered.into_iter().collect()
+    let mut by_support: Vec<(Vec<u8>, u32)> = samples_offering.into_iter().collect();
+    // Stable, over a list already in byte order: equal counts keep it.
+    by_support.sort_by_key(|&(_, samples)| std::cmp::Reverse(samples));
+    by_support
+        .into_iter()
+        .map(|(sequence, _)| sequence)
+        .collect()
 }
 
 /// **Where the window's flanks end**: how many bases before the first reference run and after the
@@ -548,7 +565,8 @@ mod tests {
         }
     }
 
-    /// The offer comes back sorted by bases; the expectations are written in reading order.
+    /// With one sample offering, every count is one and the offer comes back sorted by bases;
+    /// the expectations are written in reading order.
     fn sorted(mut sequences: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
         sequences.sort();
         sequences
@@ -794,6 +812,68 @@ mod tests {
         let backward = bundle(&[&reference], vec![right_carrier, left_carrier]);
         assert_eq!(offered(&forward), offered(&backward));
         assert_eq!(offered(&forward).len(), 2);
+    }
+
+    /// **The offer is ordered by how many samples make it**, bases breaking ties: the right-flank
+    /// SNP, offered by two samples, goes before the left-flank one offered by one, although its
+    /// bases (`CGT…`) sort after the left's (`CGG…`). Until 2026-12-05 the order was the bases'
+    /// alone, so the last room under the cap went to whichever spelling sorted first.
+    #[test]
+    fn the_offer_is_ordered_by_the_samples_that_make_it() {
+        let reference = window(LEFT, 10, RIGHT);
+        let carrier = |sample, bases: Vec<u8>, held| {
+            let mut support = sample_showing(sample, vec![row(0, 1, -1.0)]);
+            support.partials = vec![partial(&bases, held, 2)];
+            support
+        };
+        let left = |sample| carrier(sample, [LEFT_SNP, &b"AA"[..]].concat(), HeldFlank::Left);
+        let right = |sample| carrier(sample, [&b"AA"[..], RIGHT_SNP].concat(), HeldFlank::Right);
+        let observation = bundle(&[&reference], vec![left(0), right(1), right(2)]);
+        assert_eq!(
+            offered(&observation),
+            vec![window(LEFT, 10, RIGHT_SNP), window(LEFT_SNP, 10, RIGHT)]
+        );
+        // With room for one offered sequence, the better-supported one is admitted.
+        use crate::calling::allele_candidates::SelectionScratch;
+        use crate::calling::allele_candidates::ssr::select_ssr_bundle;
+        let selected =
+            select_ssr_bundle(&observation, &ssr_config(2), &mut SelectionScratch::new());
+        let admitted: Vec<Vec<u8>> = selected
+            .selection
+            .alleles()
+            .iter()
+            .map(<[u8]>::to_vec)
+            .collect();
+        assert_eq!(admitted, vec![reference, window(LEFT, 10, RIGHT_SNP)]);
+    }
+
+    /// **An offered sequence holding an unknown base is not admitted**, as no other candidate
+    /// holding one is (`SelectionGround::can_score`): two crossing reads show the left-flank SNP
+    /// with the same sequencer `N` inside the repeat, so that repeat part stands and the pairing
+    /// is offered, but it is a read's spelling, not a haplotype's.
+    #[test]
+    fn an_offered_sequence_with_an_unknown_base_is_not_admitted() {
+        use crate::calling::allele_candidates::SelectionScratch;
+        use crate::calling::allele_candidates::ssr::select_ssr_bundle;
+        let reference = window(LEFT, 10, RIGHT);
+        let with_n = [LEFT_SNP, &b"AAAANAAAAA"[..], RIGHT].concat();
+        let sample = sample_showing(0, vec![row(0, 1, -1.0), row(1, 2, -2.0)]);
+        let observation = bundle(&[&reference, &with_n], vec![sample]);
+        assert!(
+            offered(&observation).contains(&with_n),
+            "the premise: the N spelling is offered"
+        );
+        let selected =
+            select_ssr_bundle(&observation, &ssr_config(32), &mut SelectionScratch::new());
+        assert!(
+            selected
+                .selection
+                .alleles()
+                .iter()
+                .all(|allele| !allele.contains(&b'N')),
+            "admitted {:?}",
+            selected.selection.alleles()
+        );
     }
 
     fn ssr_config(max_alleles: u16) -> crate::calling::allele_candidates::ssr::SsrSelectionConfig {

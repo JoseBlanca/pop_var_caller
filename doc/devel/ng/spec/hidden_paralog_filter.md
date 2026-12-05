@@ -599,9 +599,18 @@ likelihood and `GP` the summed posterior of the window genotypes that become eac
 `GQ` and `QUAL` come from those posteriors (`QUAL` no higher than the window record's); `FILTER` is
 the window record's.
 
-**Left out.** An allele whose runs the run parse does not place exactly between the two cuts (an
-indel in a flank: its first bases are not its flank), whose carriers are then not called in the
-flank record; a window record widened over generic records (`str_edge_deletion_alleles.md` §5.8); and
+**An allele with no flank** — one whose runs the run parse does not place exactly between the two
+cuts (an indel in a flank: its first bases are not its flank) — becomes no flank allele. Its
+carriers are not called in the flank record. For `QUAL` it counts as carrying no change on this
+side: the chance that no sample carries one sums, per sample, the window posteriors of genotypes
+whose every allele has the reference flank or no flank, so such an allele lowers `QUAL` and never
+raises it. A window genotype holding it goes to no flank genotype: its posterior is left out of
+`GP` and of the called genotype's `GQ` rather than shared out, and a sample with more than 0.0005 of
+its posterior there — enough to move `GP` at the three places it is written — has no `GP` or `PL`.
+(Until 2026-12-05 one such allele anywhere in the window dropped every sample's rows and set
+`QUAL` to 0; review `code_review_str_flanks_2026-12-05.md`.)
+
+**Left out.** A window record widened over generic records (`str_edge_deletion_alleles.md` §5.8); and
 a right-flank change on the window's last base, whose record would share a position with a deletion
 starting just past the window, which the writer refuses.
 

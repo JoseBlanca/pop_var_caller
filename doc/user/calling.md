@@ -146,8 +146,8 @@ bcftools index calls.vcf.gz
 - **Give every command the `--alignment` options in the same order**, so that the VCFs have
   the same sample columns, and give the VCFs to `bcftools concat` in the reference's order.
 - **Cut between chromosomes where you can.** A cut inside a chromosome is an edge for both
-  commands: a repeat that crosses it is called by both, so it is written twice, and an indel that
-  crosses it in non-repeat sequence is called by neither.
+  commands: a repeat that crosses it, or lies within six bases of it, is called by both, so it is
+  written twice, and an indel that crosses it in non-repeat sequence is called by neither.
 - **In psp mode**, `call-from-psps --regions` calls whole regions of what the psps cover, so one
   psp per sample, written over the whole genome, serves every command.
   [Recipes](recipes.md#a-large-cohort-on-a-cluster) shows how. Each line of the BED must be one

@@ -32,9 +32,14 @@
 //! - **genotype**: each window allele the sample carries, replaced by its flank;
 //! - **genotype likelihoods and posteriors** (`PL`, `GP`): each flank genotype takes the best
 //!   likelihood and the summed posterior of the window genotypes that become it; the genotype
-//!   quality is the called flank genotype's posterior on the Phred scale, capped at 99;
-//! - **site quality**: the chance, from those posteriors, that no sample carries a non-reference
-//!   flank, as a Phred score — no higher than the window record's own;
+//!   quality is the called flank genotype's posterior on the Phred scale, capped at 99. A window
+//!   genotype holding an allele with no flank (below) becomes no flank genotype: its posterior is
+//!   left out, not shared out, so it never raises a quality, and a sample with more than 0.0005
+//!   of its posterior there is written without `GP` and `PL`;
+//! - **site quality**: the chance, from the window posteriors, that no sample carries a
+//!   non-reference flank, as a Phred score — no higher than the window record's own. An allele
+//!   with no flank counts as carrying none, so one such allele lowers the quality rather than
+//!   zeroing it (before 2026-12-05 it set it to 0);
 //! - **`FILTER`**: the window record's.
 //!
 //! **Left out**, so the flank record never says more than the window record does:
@@ -318,12 +323,12 @@ fn flank_column(
         }
     };
 
-    let rows = column
+    let fold = column
         .genotype_rows
         .as_ref()
-        .and_then(|rows| flank_rows(rows, flank_of_allele, allele_count));
-    let log_probability_reference = rows.as_ref().map_or(0.0, |rows| {
-        crate::float::ln(rows.posteriors[0].max(f64::MIN_POSITIVE))
+        .and_then(|rows| fold_onto_flanks(rows, flank_of_allele, allele_count));
+    let log_probability_reference = fold.as_ref().map_or(0.0, |fold| {
+        crate::float::ln(fold.no_carrier.max(f64::MIN_POSITIVE))
     });
 
     let call = match &column.call {
@@ -343,9 +348,9 @@ fn flank_column(
             match flank_genotype {
                 Some(alleles) => {
                     let genotype = Genotype::new(alleles);
-                    let genotype_quality = rows
+                    let genotype_quality = fold
                         .as_ref()
-                        .and_then(|rows| quality_of(rows, &genotype, allele_count))
+                        .and_then(|fold| quality_of(&fold.rows, &genotype, allele_count))
                         .unwrap_or(*genotype_quality);
                     SampleCall::Called {
                         genotype,
@@ -362,24 +367,44 @@ fn flank_column(
         SampleColumn {
             call,
             read_counts: SampleReadCounts::new(allele_reads, unexplained),
-            genotype_rows: rows,
+            genotype_rows: fold
+                .filter(|fold| fold.unclean_posterior <= UNCLEAN_POSTERIOR_GP_HIDES)
+                .map(|fold| fold.rows),
         },
         log_probability_reference,
     )
 }
 
-/// **The window genotype rows folded onto the flank alleles**: each flank genotype takes the best
-/// log-likelihood and the summed posterior of the window genotypes that become it. `None` where
-/// some window allele has no flank (its genotypes have no flank genotype to go to), or the rows do
-/// not match the window's genotype table.
-fn flank_rows(
+/// **Below this much posterior on genotypes holding an allele with no flank, a sample's `GP` and
+/// `PL` are written**; above it they are left out. Such genotypes have no flank genotype to go
+/// to — the allele's flank bases are unknown — so their share of each flank genotype's posterior
+/// is unknown too. Below half of `GP`'s last written decimal (three places) no placement of that
+/// share could change a written value by more than its rounding.
+const UNCLEAN_POSTERIOR_GP_HIDES: f64 = 0.0005;
+
+/// One sample's window genotype rows, folded onto the flank alleles.
+struct FlankFold {
+    /// Each flank genotype's best log-likelihood and summed posterior over the window genotypes
+    /// that become it, counting only genotypes whose every allele has a flank. The posteriors sum
+    /// to `1 − unclean_posterior`: they are not renormalised, so a called flank genotype's quality
+    /// never counts the unknown share in its favour.
+    rows: GenotypeRows,
+    /// The posterior on window genotypes holding at least one allele with no flank.
+    unclean_posterior: f64,
+    /// **The chance this sample carries no non-reference flank**: the posterior on window
+    /// genotypes whose every allele has the reference flank or no flank. An allele with no flank
+    /// (an indel in a flank) is counted as not carrying this side's change, which is the cautious
+    /// reading for `QUAL`: it can only lower the site quality.
+    no_carrier: f64,
+}
+
+/// **The window genotype rows folded onto the flank alleles** (see [`FlankFold`]). `None` where
+/// the rows do not match the window's genotype table.
+fn fold_onto_flanks(
     rows: &GenotypeRows,
     flank_of_allele: &[Option<usize>],
     allele_count: usize,
-) -> Option<GenotypeRows> {
-    if flank_of_allele.iter().any(Option::is_none) {
-        return None;
-    }
+) -> Option<FlankFold> {
     let window_table = GenotypeTable::build(rows.ploidy, flank_of_allele.len());
     let window = window_table.view();
     if rows.log_likelihoods.len() != window.genotype_count()
@@ -398,25 +423,47 @@ fn flank_rows(
 
     let mut log_likelihoods = vec![f64::NEG_INFINITY; flank.genotype_count()];
     let mut posteriors = vec![0.0; flank.genotype_count()];
+    let mut unclean_posterior = 0.0;
+    let mut no_carrier = 0.0;
     let mut counts = vec![0_u32; allele_count];
     for (genotype, window_counts) in window
         .genotype_allele_counts()
         .chunks_exact(flank_of_allele.len())
         .enumerate()
     {
+        let posterior = rows.posteriors[genotype];
+        let carried = || {
+            window_counts
+                .iter()
+                .zip(flank_of_allele)
+                .filter(|&(&copies, _)| copies > 0)
+                .map(|(_, flank)| *flank)
+        };
+        if carried().all(|flank| matches!(flank, None | Some(0))) {
+            no_carrier += posterior;
+        }
+        if carried().any(|flank| flank.is_none()) {
+            unclean_posterior += posterior;
+            continue;
+        }
         counts.iter_mut().for_each(|count| *count = 0);
         for (window_allele, &copies) in window_counts.iter().enumerate() {
-            // PANIC-FREE: every entry was checked to be `Some` above.
-            counts[flank_of_allele[window_allele].expect("checked")] += copies;
+            if let Some(flank) = flank_of_allele[window_allele] {
+                counts[flank] += copies;
+            }
         }
         let target = *flank_index.get(counts.as_slice())?;
         log_likelihoods[target] = log_likelihoods[target].max(rows.log_likelihoods[genotype]);
-        posteriors[target] += rows.posteriors[genotype];
+        posteriors[target] += posterior;
     }
-    Some(GenotypeRows {
-        ploidy: rows.ploidy,
-        log_likelihoods: log_likelihoods.into_boxed_slice(),
-        posteriors: posteriors.into_boxed_slice(),
+    Some(FlankFold {
+        rows: GenotypeRows {
+            ploidy: rows.ploidy,
+            log_likelihoods: log_likelihoods.into_boxed_slice(),
+            posteriors: posteriors.into_boxed_slice(),
+        },
+        unclean_posterior,
+        no_carrier,
     })
 }
 

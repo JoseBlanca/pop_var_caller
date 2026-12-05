@@ -1222,14 +1222,18 @@ pub(super) fn admit_promoted_sequences_on(
 
     // **A bundle's window sequences built from a flank and a repeat seen apart** go in last, and
     // only into the room the cap leaves: they never displace a sequence that cleared the bar, and
-    // never turn a locus `tooManyAlleles` (`flank_and_repeat_candidates`).
+    // never turn a locus `tooManyAlleles` (`flank_and_repeat_candidates`). They come best
+    // supported first, so the room goes to what most samples offered. One holding an unknown
+    // base is refused, as on every other way in.
     if let SelectionGround::Bundle { combined, .. } = ground {
         let room = usize::from(config.shared.max_candidate_alleles.alternatives());
         for &index in combined.iter() {
             if ranked_table_indices.len() >= room {
                 break;
             }
-            if !ranked_table_indices.contains(&index) {
+            if !ranked_table_indices.contains(&index)
+                && ground.can_score(observation, index as usize)
+            {
                 ranked_table_indices.push(index);
             }
         }
@@ -1579,8 +1583,8 @@ pub fn select_ssr_bundle(
     SsrBundleSelection { selection, parses }
 }
 
-/// **The offered window sequences as indices of the merge's table**, in the offer's order (by
-/// bases), and a copy of the locus whose table has the ones it lacked appended — `None` where it
+/// **The offered window sequences as indices of the merge's table**, in the offer's order (best
+/// supported first), and a copy of the locus whose table has the ones it lacked appended — `None` where it
 /// lacked none, so the usual locus costs no copy.
 ///
 /// An appended sequence has no reads in any sample and no flank deletion. **The remapping

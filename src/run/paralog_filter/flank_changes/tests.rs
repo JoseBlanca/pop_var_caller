@@ -400,3 +400,75 @@ fn the_flank_record_counts_the_reads_that_hold_the_flank() {
         "the window alleles' mean, 60"
     );
 }
+
+/// **One allele that does not cut cleanly does not zero the flank record's `QUAL`** (review
+/// 2026-12-05): a sample homozygous for a clean flank SNP at posterior 0.999 was written with
+/// `QUAL` 0 because the window also held an allele with a flank deletion. The window genotypes
+/// carry no unclean allele here, so the rows fold whole and `GP` is written.
+#[test]
+fn an_unclean_allele_does_not_zero_the_flank_record_quality() {
+    // Window alleles: 0 reference, 1 the left-flank SNP, 2 a flank deletion (no flank).
+    // Diploid genotypes in table order: 0/0, 0/1, 1/1, 0/2, 1/2, 2/2.
+    let mut column = called(&[1, 1], vec![0, 8, 0]);
+    column.genotype_rows = Some(GenotypeRows {
+        ploidy: diploid(),
+        log_likelihoods: vec![-30.0, -12.0, -1.0, -30.0, -20.0, -30.0].into_boxed_slice(),
+        posteriors: vec![0.0, 0.001, 0.999, 0.0, 0.0, 0.0].into_boxed_slice(),
+    });
+    let record = window_record(
+        &[b"CTGAAAAAAAATCG", b"CAAAAAAAAATCG"],
+        vec![column],
+        Some(vec![true, true, false]),
+    );
+    let flank_records = flank_change_records(&record);
+    let left = &flank_records[0];
+    assert_eq!(genotype_of(&left.sample_columns()[0]), vec![1, 1]);
+    assert!(
+        left.site_quality.get() > 20.0,
+        "a sample homozygous for the flank SNP at posterior 0.999, yet QUAL {}",
+        left.site_quality.get()
+    );
+    let rows = left.sample_columns()[0]
+        .genotype_rows
+        .as_ref()
+        .expect("no posterior on the unclean allele, so the rows are written");
+    assert_eq!(&*rows.posteriors, &[0.0, 0.001, 0.999]);
+}
+
+/// **Posterior on a genotype holding an allele with no flank counts as carrying no flank change**
+/// for `QUAL`, is left out of the called genotype's quality, and above 0.0005 leaves `GP` and `PL`
+/// unwritten: where that allele's flank bases are unknown, so is that posterior's flank genotype.
+#[test]
+fn posterior_on_an_unclean_allele_lowers_qual_and_hides_gp() {
+    // Genotypes 0/0, 0/1, 1/1, 0/2, 1/2, 2/2; allele 2 has no flank. No carrier: 0/0, 0/2, 2/2.
+    let mut column = called(&[1, 1], vec![0, 8, 2]);
+    column.genotype_rows = Some(GenotypeRows {
+        ploidy: diploid(),
+        log_likelihoods: vec![-30.0, -12.0, -1.0, -30.0, -2.0, -30.0].into_boxed_slice(),
+        posteriors: vec![0.0, 0.0, 0.7, 0.01, 0.29, 0.0].into_boxed_slice(),
+    });
+    let record = window_record(
+        &[b"CTGAAAAAAAATCG", b"CAAAAAAAAATCG"],
+        vec![column],
+        Some(vec![true, true, false]),
+    );
+    let left = &flank_change_records(&record)[0];
+    assert!(
+        (left.site_quality.get() - 20.0).abs() < 0.01,
+        "QUAL is −10·log₁₀(0.01), the posterior on 0/2: {}",
+        left.site_quality.get()
+    );
+    let quality = left.sample_columns()[0]
+        .call
+        .genotype_quality()
+        .expect("called")
+        .get();
+    assert!(
+        (quality - 5.229).abs() < 0.01,
+        "GQ is −10·log₁₀(1 − 0.7): the 0.29 on 1/2 is not counted for 1/1: {quality}"
+    );
+    assert!(
+        left.sample_columns()[0].genotype_rows.is_none(),
+        "0.30 of the posterior has no flank genotype, so GP and PL are not written"
+    );
+}

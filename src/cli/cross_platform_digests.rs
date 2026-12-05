@@ -801,7 +801,11 @@ mod tests {
     /// writes its shortened tract with the gap, so none of its reads is placed a copy off. Those
     /// caps were chance explanations of mismatches near read ends, the defect the floor removes.
     /// It was `2548770452332af277683ae7494ae910`.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "983f48625a502b580b8c048239401325";
+    ///
+    /// **Re-recorded 2026-12-05 again**, with the read-end floor, when the stutter census began
+    /// to keep reads whose flank holds a substitution (code review 2026-12-05): the fitted file
+    /// and the calls made with it move. Checked on macOS (arm64) and in the Linux container.
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "678f898cabf52228a28b6ccad0751882";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1044,7 +1048,11 @@ mod tests {
     /// writes its shortened tract with the gap, so none of its reads is placed a copy off. Those
     /// caps were chance explanations of mismatches near read ends, the defect the floor removes.
     /// It was `6e35bf86a68628b417ec9cf2453d9877`.
-    const WITH_ERRORS_CALLS_MD5: &str = "914ad367befe9e15c93030ae54d05d58";
+    ///
+    /// **Re-recorded 2026-12-05 again**, with the read-end floor, when the stutter census began
+    /// to keep reads whose flank holds a substitution (code review 2026-12-05): the fitted file
+    /// and the calls made with it move. Checked on macOS (arm64) and in the Linux container.
+    const WITH_ERRORS_CALLS_MD5: &str = "b0cd50a9ec0d65fce78055d2844b0363";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1241,7 +1249,11 @@ mod tests {
     /// writes its shortened tract with the gap, so none of its reads is placed a copy off. Those
     /// caps were chance explanations of mismatches near read ends, the defect the floor removes.
     /// It was `dcaa0e605e11692b5577cae6c18fb762`.
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "bd130982c1ae6d921c26698dd3a6a5b9";
+    ///
+    /// **Re-recorded 2026-12-05 again**, with the read-end floor, when the stutter census began
+    /// to keep reads whose flank holds a substitution (code review 2026-12-05): the fitted file
+    /// and the calls made with it move. Checked on macOS (arm64) and in the Linux container.
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "a55462091919f0348957f5ceb4a2e633";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1502,7 +1514,11 @@ mod tests {
     /// writes its shortened tract with the gap, so none of its reads is placed a copy off. Those
     /// caps were chance explanations of mismatches near read ends, the defect the floor removes.
     /// It was `142c19a4176275316c0eb76b70efdbe0`.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "1a540b1d56a3337a9e000ea8fcb30d66";
+    ///
+    /// **Re-recorded 2026-12-05 again**, with the read-end floor, when the stutter census began
+    /// to keep reads whose flank holds a substitution (code review 2026-12-05): the fitted file
+    /// and the calls made with it move. Checked on macOS (arm64) and in the Linux container.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "9bf38b012643182ae10354ea71270a73";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

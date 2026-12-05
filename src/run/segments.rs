@@ -20,7 +20,7 @@ use crate::repeat_catalog::RepeatCatalogHeader;
 use crate::repeat_catalog::StrRepeatCriteria;
 #[cfg(test)]
 use crate::run::RunError;
-use crate::types::{GenomeRegion, Position};
+use crate::types::GenomeRegion;
 #[cfg(test)]
 use std::path::PathBuf;
 
@@ -182,9 +182,8 @@ impl Segmentation {
 }
 
 /// **The analysed regions adjusted so that each STR region is called whole**: a region that
-/// overlaps the repeat itself grows over the whole STR region, and one that overlaps only its
-/// flank window gives up the part it covered. Regions that then touch are
-/// merged; one left empty is dropped.
+/// overlaps an STR region anywhere — its repeat or only its flank window — grows over the whole
+/// STR region. Regions that then touch are merged.
 ///
 /// A cohort locus is built by the analysed region that holds its first base, and typing emits an
 /// STR region whole across a requested edge. Since STR regions cover their flank window
@@ -194,82 +193,55 @@ impl Segmentation {
 /// decision reads only the STR region and the analysed region, so runs over pieces of one panel
 /// split away from repeats agree on who calls each repeat without knowing of each other.
 ///
-/// **Overlapping the repeat, not holding one of its bases.** GIAB HG002's benchmark regions both
-/// start a few bases into a repeat (chr10:125,517,735, three bases into its `CCCCTC` tract) and
-/// end a few bases into one (chr10:45,557,127, ten bases into a `T27`), so a rule on the
-/// repeat's first base loses the first kind and one on its middle base the second: at 30×, 31
-/// and 60 tracts. Two regions of one run that both overlap a repeat both grow over it and are
-/// merged. **Two runs whose regions split one repeat would both call it**, where the rule on the
-/// first base had each repeat called once; a panel split across a repeat is the case to avoid.
-/// Growing adds no generic ground — the STR region is the whole of what is added.
+/// **Overlapping the STR region, not holding one of the repeat's bases.** GIAB HG002's benchmark
+/// regions both start a few bases into a repeat (chr10:125,517,735, three bases into its
+/// `CCCCTC` tract) and end a few bases into one (chr10:45,557,127, ten bases into a `T27`), so a
+/// rule on the repeat's first base loses the first kind and one on its middle base the second:
+/// at 30×, 31 and 60 tracts. **A region that reaches only the flank window grows too** (since
+/// 2026-12-05): until then it gave the window bases up, and as the STR locus started outside the
+/// request nobody called them — a SNP requested one base from the edge went uncalled
+/// (`code_review_reads_regions_cli_2026-12-05.md`, finding 2). Two regions of one run that both
+/// overlap an STR region both grow over it and are merged. **Two runs whose regions meet inside
+/// one STR region both call it**; a panel split there is the case to avoid. Growing adds no
+/// generic ground — the STR region is the whole of what is added.
 fn grown_over_str_ground(
     analysed: Vec<GenomeRegion>,
     segments: &[TypedRegion],
 ) -> Vec<GenomeRegion> {
-    // Each STR region with its repeat's own span: a segment's tract, or its bundle members'.
-    let str_ground: Vec<(GenomeRegion, (u64, u64))> = segments
+    let str_ground: Vec<GenomeRegion> = segments
         .iter()
-        .filter_map(|segment| {
-            let (first, last) = match &segment.kind {
-                RegionKind::SsrSegment(tract) => (tract.start(), tract.end()),
-                RegionKind::SsrBundle { members } => (
-                    members
-                        .iter()
-                        .map(|member| member.start())
-                        .min()
-                        .unwrap_or(segment.region.start.get()),
-                    members
-                        .iter()
-                        .map(|member| member.end())
-                        .max()
-                        .unwrap_or(segment.region.end.get()),
-                ),
-                RegionKind::Generic | RegionKind::Satellite => return None,
-            };
-            Some((segment.region, (first, last)))
+        .filter(|segment| {
+            matches!(
+                segment.kind,
+                RegionKind::SsrSegment(_) | RegionKind::SsrBundle { .. }
+            )
         })
+        .map(|segment| segment.region)
         .collect();
     if str_ground.is_empty() {
         return analysed;
     }
     // Both lists are in genome order and STR regions never overlap one another, so the ones
-    // overlapping a region start at the first whose end reaches it.
+    // overlapping a region start at the first whose end reaches it. Growing over one cannot reach
+    // the next, which starts past its end.
     let key = |region: &GenomeRegion| (region.contig.get(), region.end.get());
-    let mut adjusted: Vec<GenomeRegion> = Vec::with_capacity(analysed.len());
+    let mut merged: Vec<GenomeRegion> = Vec::with_capacity(analysed.len());
     for mut region in analysed {
         let (contig, first, last) = (region.contig, region.start.get(), region.end.get());
-        let from = str_ground.partition_point(|(ground, _)| key(ground) < (contig.get(), first));
-        let mut empty = false;
-        for (ground, (repeat_first, repeat_last)) in str_ground[from..]
+        let from = str_ground.partition_point(|ground| key(ground) < (contig.get(), first));
+        for ground in str_ground[from..]
             .iter()
-            .take_while(|(ground, _)| ground.contig == contig && ground.start.get() <= last)
+            .take_while(|ground| ground.contig == contig && ground.start.get() <= last)
         {
-            if *repeat_first <= last && first <= *repeat_last {
-                region.start = region.start.min(ground.start);
-                region.end = region.end.max(ground.end);
-            } else if ground.start.get() <= region.start.get() {
-                // The STR region runs over this region's start from before it.
-                match ground.end.get().checked_add(1) {
-                    Some(after) if after <= region.end.get() => region.start = Position(after),
-                    _ => empty = true,
-                }
-            } else {
-                // It starts inside this region and its repeat lies past the region's end.
-                region.end = Position(ground.start.get() - 1);
-            }
+            region.start = region.start.min(ground.start);
+            region.end = region.end.max(ground.end);
         }
-        if !empty && region.start <= region.end {
-            adjusted.push(region);
-        }
-    }
-    let mut merged: Vec<GenomeRegion> = Vec::with_capacity(adjusted.len());
-    for region in adjusted {
         match merged.last_mut() {
-            Some(last)
-                if last.contig == region.contig
-                    && region.start.get() <= last.end.get().saturating_add(1) =>
+            Some(previous)
+                if previous.contig == region.contig
+                    && region.start.get() <= previous.end.get().saturating_add(1) =>
             {
-                last.end = last.end.max(region.end);
+                previous.end = previous.end.max(region.end);
             }
             _ => merged.push(region),
         }
@@ -305,10 +277,10 @@ mod tests {
         }
     }
 
-    /// **A region overlapping a repeat grows over its whole STR region**, so the locus that
-    /// starts in the flank window before a requested edge is still called; a region that
-    /// overlaps only the flank window gives that part up; regions that then touch become one;
-    /// and generic ground beside a region is never added.
+    /// **A region overlapping an STR region grows over all of it**, so the locus that starts in
+    /// the flank window before a requested edge is still called; a region that overlaps only the
+    /// flank window grows too, so its window bases are called; regions that then touch become
+    /// one; and generic ground beside a region is never added.
     #[test]
     fn the_analysed_ground_grows_over_str_regions_that_cross_its_edges() {
         let segments = vec![
@@ -339,10 +311,19 @@ mod tests {
             &segments,
         );
         assert_eq!(grown, vec![span(0, 86, 140), span(0, 500, 600)]);
-        // A region over the window alone, without the repeat, gives up what it overlapped.
+        // A region over the window alone, without the repeat, grows over the STR region too
+        // (until 2026-12-05 it gave the window up: 60..=85 and 136..=200).
+        assert_eq!(
+            grown_over_str_ground(vec![span(0, 60, 95)], &segments),
+            vec![span(0, 60, 135)]
+        );
+        assert_eq!(
+            grown_over_str_ground(vec![span(0, 125, 200)], &segments),
+            vec![span(0, 86, 200)]
+        );
         assert_eq!(
             grown_over_str_ground(vec![span(0, 60, 95), span(0, 125, 200)], &segments),
-            vec![span(0, 60, 85), span(0, 136, 200)]
+            vec![span(0, 60, 200)]
         );
         // A region that starts inside the repeat, or ends inside it, still holds it.
         assert_eq!(
@@ -353,10 +334,15 @@ mod tests {
             grown_over_str_ground(vec![span(0, 20, 105)], &segments),
             vec![span(0, 20, 135)]
         );
-        // And one lying wholly inside the window is dropped.
+        // And one lying wholly inside the window calls the STR region.
         assert_eq!(
             grown_over_str_ground(vec![span(0, 88, 95)], &segments),
-            vec![]
+            vec![span(0, 86, 135)]
+        );
+        // A region ending just before the STR region does not touch it.
+        assert_eq!(
+            grown_over_str_ground(vec![span(0, 20, 85)], &segments),
+            vec![span(0, 20, 85)]
         );
     }
 

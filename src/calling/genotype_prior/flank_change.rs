@@ -21,9 +21,15 @@
 //!   one and alternative weight `θ` gives a biallelic SNP after seeing the other samples.
 //!
 //! **Once per change, not once per copy**: a homozygous carrier pays what a heterozygous one does,
-//! as on the SNP/indel path, where both genotypes cost about one alternative concentration. A
-//! change counts one per substituted base where the flank keeps the reference's length, and one
-//! for a flank of another length (an indel).
+//! as on the SNP/indel path, where both genotypes cost about one alternative concentration.
+//!
+//! **A change is one substituted base** — its side, its column and its letter — where the flank
+//! keeps the reference's length, and the whole flank where it has another length (an indel). So
+//! two alleles that share a flank SNP share its charge and its carriers even where one of them
+//! carries a second SNP beside it: a genotype holding both pays two charges, one a base, and the
+//! shared SNP's `c` counts the copies of both alleles. Until 2026-12-05 a change was a whole flank
+//! spelling, and that genotype paid three, the shared base twice (review 2026-12-05,
+//! `code_review_str_flanks_2026-12-05.md`).
 
 use crate::float;
 use crate::region_typing::run_parse::RunParse;
@@ -33,7 +39,7 @@ use crate::types::LogProb;
 /// [`Self::add_to_prior_row`] does nothing.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FlankChangePrior {
-    /// Each distinct change: the alleles carrying it, and how many changed bases it counts.
+    /// Each distinct change and the alleles carrying it.
     changes: Vec<FlankChange>,
     /// `θ` (module documentation).
     theta: f64,
@@ -42,7 +48,16 @@ pub struct FlankChangePrior {
 #[derive(Debug, Clone, PartialEq)]
 struct FlankChange {
     carriers: Vec<usize>,
-    counted: u32,
+}
+
+/// What one flank change is, for telling a change two alleles share from two changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChangeKey<'a> {
+    /// One base substituted, in a flank of the reference's length: its column, counted from the
+    /// flank's first base, and the base shown there.
+    Substitution { side: Side, column: usize, base: u8 },
+    /// A flank of another length than the reference's, by its bases.
+    OtherLength { side: Side, bases: &'a [u8] },
 }
 
 /// Which side of the repeat a flank change is on, so the same bases on the two sides are two
@@ -85,7 +100,7 @@ impl FlankChangePrior {
         let Some((reference_left, reference_right)) = flanks(reference, reference_parse) else {
             return;
         };
-        let mut seen: Vec<(Side, &[u8])> = Vec::new();
+        let mut seen: Vec<ChangeKey<'_>> = Vec::new();
         for (allele, (bases, parse)) in alleles.zip(&parses[1..]).enumerate() {
             let allele = allele + 1;
             let Some((left, right)) = flanks(bases, parse) else {
@@ -95,17 +110,15 @@ impl FlankChangePrior {
                 (Side::Left, left, reference_left),
                 (Side::Right, right, reference_right),
             ] {
-                if shown == expected {
-                    continue;
-                }
-                match seen.iter().position(|&key| key == (side, shown)) {
-                    Some(index) => self.changes[index].carriers.push(allele),
-                    None => {
-                        seen.push((side, shown));
-                        self.changes.push(FlankChange {
-                            carriers: vec![allele],
-                            counted: changed_bases(shown, expected),
-                        });
+                for key in changes_of(side, shown, expected) {
+                    match seen.iter().position(|&known| known == key) {
+                        Some(index) => self.changes[index].carriers.push(allele),
+                        None => {
+                            seen.push(key);
+                            self.changes.push(FlankChange {
+                                carriers: vec![allele],
+                            });
+                        }
                     }
                 }
             }
@@ -143,7 +156,7 @@ impl FlankChangePrior {
                         (cohort_expected_copies[allele] - sample_expected_copies[allele]).max(0.0)
                     })
                     .sum();
-                f64::from(change.counted) * float::ln((self.theta + others) / (1.0 + others))
+                float::ln((self.theta + others) / (1.0 + others))
             })
             .collect();
         for (slot, copies) in prior_row
@@ -172,14 +185,22 @@ fn flanks<'a>(bases: &'a [u8], parse: &RunParse) -> Option<(&'a [u8], &'a [u8])>
     (start <= end && end <= bases.len()).then(|| (&bases[..start], &bases[end..]))
 }
 
-/// How many changes a flank shows against the reference's: one per substituted base at the same
-/// length, one (an indel) at another length.
-fn changed_bases(shown: &[u8], expected: &[u8]) -> u32 {
-    if shown.len() == expected.len() {
-        shown.iter().zip(expected).filter(|(a, b)| a != b).count() as u32
-    } else {
-        1
-    }
+/// The changes a flank shows against the reference's: one per substituted base at the same
+/// length, one (an indel) at another length; none where it is the reference's.
+fn changes_of<'a>(
+    side: Side,
+    shown: &'a [u8],
+    expected: &[u8],
+) -> impl Iterator<Item = ChangeKey<'a>> {
+    let same_length = shown.len() == expected.len();
+    let substitutions = shown
+        .iter()
+        .zip(expected)
+        .enumerate()
+        .filter(move |&(_, (a, b))| same_length && a != b)
+        .map(move |(column, (&base, _))| ChangeKey::Substitution { side, column, base });
+    let other_length = (!same_length).then_some(ChangeKey::OtherLength { side, bases: shown });
+    substitutions.chain(other_length)
 }
 
 #[cfg(test)]
@@ -311,6 +332,33 @@ mod tests {
             (row[7] - 2.0 * ln).abs() < 1e-12,
             "1/3: the junction once, the SNP once"
         );
+    }
+
+    /// **A flank SNP two alleles share is one change, though one of them carries a second SNP
+    /// beside it**: allele 1 carries `T>G` at the left flank's first base, allele 2 that and
+    /// `A>G` at its fourth. Genotype 1/2 pays two charges, one a distinct base, and the shared
+    /// SNP's cohort copies count allele 2's carriers too. Keyed by whole flank spelling, 1/2 paid
+    /// three and the shared SNP ignored allele 2's copies.
+    #[test]
+    fn a_base_two_flank_spellings_share_is_charged_once() {
+        let one = b"GCTAACAAAAAAAAAAGACAGA";
+        let two = b"GCTGACAAAAAAAAAAGACAGA";
+        let prior = prior(&[HULL, one, two]);
+        let ln = float::ln(theta());
+        let row = charged(&prior, 3, &[1.0; 3], &[1.0; 3]);
+        // Genotype order: 0/0, 0/1, 1/1, 0/2, 1/2, 2/2.
+        assert!((row[1] - ln).abs() < 1e-12, "0/1 carries one: {}", row[1]);
+        assert!(
+            (row[4] - 2.0 * ln).abs() < 1e-12,
+            "1/2 carries two distinct bases: {} against {}",
+            row[4],
+            2.0 * ln
+        );
+        // Ten copies of allele 2 in the other samples: the shared SNP is common, so 0/1 pays
+        // almost nothing.
+        let common = charged(&prior, 3, &[1.0, 1.0, 11.0], &[1.0, 1.0, 1.0]);
+        let expected = float::ln((theta() + 10.0) / 11.0);
+        assert!((common[1] - expected).abs() < 1e-12, "0/1: {}", common[1]);
     }
 
     /// A right flank SNP is charged like a left one.

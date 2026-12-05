@@ -666,7 +666,7 @@ pub(super) fn fit_contamination_over(
                     &markers,
                     &lines,
                     &coordinates[sample],
-                    |m| batches.frequency(m, batch),
+                    |m| batches.frequency(m, batch, markers[m].dosage[sample]),
                     hom_excess[sample],
                     error_rate.get(&units.group[unit]).copied().unwrap_or(0.0),
                     unit,
@@ -1190,20 +1190,38 @@ fn frequency_at(line: &[f64], coordinates: &[f64]) -> f64 {
 /// frequency is read.
 ///
 /// The contaminant is somebody the sample was sequenced beside, so its genotype is drawn at the
-/// frequency of the sample's batch: the batch's mean dosage over two copies. With every sample in
-/// one batch this is the panel frequency the estimator always used, read from the genotypes
-/// rather than from the pooled reads.
+/// frequency of the sample's batch: the mean dosage of the batch's other samples, over two
+/// copies. With every sample in one batch this is the panel frequency less the sample's own
+/// share, read from the genotypes rather than from the pooled reads.
 ///
-/// **The sample itself is kept in**, although its own reads cannot have contaminated it. Taking
-/// it out was measured and costs most of the signal at a few reads a position (2026-11-30): a
-/// plant spiked at 5% in a panel of 40 at 2× came back at 0 with the sample taken out and at
-/// 0.077 with it kept in (0.076 from the pooled reads), and a 3% sample in a panel of four
-/// diverged groups at 0.011 against 0.014. The reason is the rare markers, which carry most of
-/// the information: at a pooled frequency of 3% the forty samples hold about 2.4 alternative
-/// copies between them, and a sample whose stray reads give it a dosage near one removes almost
-/// half of them — at exactly the markers where its contaminant showed. Kept in, a small batch
-/// draws its contaminant partly towards the sample itself, which biases the fraction low rather
-/// than inventing one.
+/// **The sample itself is left out**: its contaminant frequency is the mean dosage of the
+/// *other* samples of its batch, `(batch sum − own dosage) / 2(k − 1)`. Its own reads cannot have
+/// contaminated it, and calling draws the contaminant the same way
+/// (`fill_own_batch_contaminant_row` in `summarise_condition.rs`), so the fraction is fitted
+/// against the frequency it is later applied against. A batch of one has nobody left and is
+/// refused before this is read ([`NotIdentifiedReason::AloneInItsBatch`]).
+///
+/// **It was kept in until 2026-12-05, and that cost is known.** Taking it out was measured on
+/// 2026-11-30 and lost most of the signal at a few reads a position: a plant spiked at 5% in a
+/// panel of 40 at 2× came back at 0 with the sample taken out and at 0.077 with it kept in
+/// (0.076 from the pooled reads), and a 3% sample in a panel of four diverged groups at 0.011
+/// against 0.014. The reason is the rare markers, which carry most of the information: at a
+/// pooled frequency of 3% the forty samples hold about 2.4 alternative copies between them, and
+/// a sample whose stray reads give it a dosage near one removes almost half of them — at exactly
+/// the markers where its contaminant showed.
+///
+/// **Kept in, a small batch invents contamination**, which is worse than missing it (review
+/// 2026-12-05, `code_review_fits_2026-12-05.md`). In a batch of `k` the sample supplies `1/k` of
+/// its own contaminant frequency, read from the same reads the fraction is fitted from, and
+/// "some of my reads are drawn at a frequency half made of my own dosage" fits read noise better
+/// than no contamination. On 40 clean samples at 2 to 3 reads a position every one in a batch of
+/// two to four came back at the 0.5 ceiling, and at 3× a batch of ten still put two clean
+/// samples in three above 1%. Left out, every clean sample of that panel is at 0 in batches of 2
+/// to 40 at 2, 3, 8 and 15 reads a position, and the spiked sample (5% foreign) is found at 0.04
+/// to 0.05 from 3× up. **What it costs**: at 2× that sample is lost in every batch but a pair, and
+/// at 3× a 3% sample in four diverged groups and a 5% one in a mostly invariant panel, both found
+/// while the sample was kept in, are lost too (the two tests below that pin them say where they
+/// are found now; the implementation report `review_decisions_2026-12-05.md` has the tables).
 ///
 /// One number a marker a batch: 8 bytes × markers × batches, which at 10,000 markers and 100
 /// batches is 8 MB.
@@ -1238,12 +1256,15 @@ impl BatchDosage {
         Self { sum, size, batches }
     }
 
-    /// The contaminant's allele frequency at marker `m` for a sample of `batch`: the batch's
-    /// mean dosage over two copies.
-    fn frequency(&self, m: usize, batch: u32) -> f64 {
+    /// The contaminant's allele frequency at marker `m` for a sample of `batch` whose own dosage
+    /// there is `own_dosage`: the mean dosage of the batch's *other* samples, over two copies.
+    /// The batch must hold at least two samples; the caller refuses a batch of one first.
+    fn frequency(&self, m: usize, batch: u32, own_dosage: f64) -> f64 {
         let batch = batch as usize;
-        let copies = self.sum[m * self.batches + batch];
-        (copies / (2.0 * self.size[batch] as f64)).clamp(1e-3, 1.0 - 1e-3)
+        let others = self.size[batch] - 1;
+        debug_assert!(others > 0, "a batch of one has no contaminant frequency");
+        let copies = (self.sum[m * self.batches + batch] - own_dosage).max(0.0);
+        (copies / (2.0 * others as f64)).clamp(1e-3, 1.0 - 1e-3)
     }
 }
 
@@ -2609,6 +2630,117 @@ mod tests {
         assert_eq!(worst_clean, 0.0, "a clean plant came back contaminated");
     }
 
+    /// The panel the 2026-12-05 review measured small batches on: 40 samples of one population
+    /// (20 drawn groups of two at `F_st` 0, so every position segregates), 12,000 markers, and
+    /// sample 0 given 10% of reads drawn from its group of two — half its own, so 5% foreign.
+    fn small_batch_panel(depth: f64) -> Vec<SampleCensusEvidence> {
+        structured_panel_with_a_second_allele(
+            40,
+            12_000,
+            depth,
+            20,
+            0.0,
+            &[DrawnLibrary {
+                depth_share: 1.0,
+                spiked: Some((0, 0.10)),
+            }],
+            0xBA7C_0101,
+            &|_, _| false,
+            1,
+            true,
+        )
+    }
+
+    /// Every sample's fraction on `panel`, with batches of `k` consecutive samples.
+    fn fitted_in_batches_of(panel: &[SampleCensusEvidence], k: usize) -> Vec<f64> {
+        let samples = panel.len();
+        let by: Vec<Option<u32>> = (0..samples).map(|s| Some((s / k) as u32)).collect();
+        alphas(
+            &fit_contamination_in_batches(
+                &mut as_cohort(panel),
+                &DepthBinEdges::for_census(),
+                &error_rates(samples, 1, 0.002),
+                &vec![0.0; samples],
+                &[],
+                &by,
+                &ContaminationConfig::default(),
+            )
+            .expect("a resident census has no file to fail on"),
+        )
+    }
+
+    /// **A small batch does not make its clean samples contaminated.** While the sample was kept
+    /// in its own batch's contaminant frequency, every clean sample of this panel in a batch of
+    /// two at 3 reads a position came back at the 0.5 ceiling, and in batches of five at 0.067
+    /// (median) — all 38 above 1% (review 2026-12-05). Left out, they stay near 0.
+    #[test]
+    fn clean_samples_in_batches_of_two_and_five_stay_near_zero_at_three_reads() {
+        let panel = small_batch_panel(3.0);
+        for k in [2_usize, 5] {
+            let alpha = fitted_in_batches_of(&panel, k);
+            // Samples 0 and 1 are the spiked one and the one whose group it was spiked from.
+            let worst_clean = alpha[2..]
+                .iter()
+                .copied()
+                .filter(|a| !a.is_nan())
+                .fold(0.0_f64, f64::max);
+            assert!(
+                worst_clean < 0.01,
+                "batches of {k}: a clean sample came back at {worst_clean}"
+            );
+        }
+    }
+
+    /// The review's table, rerun: the spiked sample's fraction and the clean samples' median and
+    /// largest, for batches of 2, 3, 5, 10 and everyone, at 2, 3, 8 and 15 reads a position.
+    /// Prints only; takes about a minute. `cargo test --lib small_batch_table -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn small_batch_table() {
+        for depth in [2.0, 3.0, 8.0, 15.0] {
+            let panel = small_batch_panel(depth);
+            for k in [2_usize, 3, 5, 10, 40] {
+                let alpha = fitted_in_batches_of(&panel, k);
+                let mut clean: Vec<f64> =
+                    alpha[2..].iter().copied().filter(|a| !a.is_nan()).collect();
+                clean.sort_by(f64::total_cmp);
+                let above = clean.iter().filter(|&&a| a > 0.01).count();
+                eprintln!(
+                    "| {depth} | {k} | {:.4} | {:.4} / {:.4} | {above} of {} |",
+                    alpha[0],
+                    clean[clean.len() / 2],
+                    clean[clean.len() - 1],
+                    clean.len()
+                );
+            }
+        }
+    }
+
+    /// **A batch of one has no contaminant frequency once the sample leaves itself out**, so it
+    /// is refused before the frequency is read (`AloneInItsBatch`, tested below); in a batch of
+    /// two the frequency is the other sample's dosage alone.
+    #[test]
+    fn the_batch_frequency_leaves_the_sample_out() {
+        let marker = Marker {
+            alternative: Vec::new(),
+            depth: Vec::new(),
+            depth_low: Vec::new(),
+            depth_high: Vec::new(),
+            pooled: 0.5,
+            dosage: vec![2.0, 0.0, 1.0],
+            cleanliness: 1.0,
+        };
+        let batches = BatchDosage::of(std::slice::from_ref(&marker), &[Some(0), Some(0), Some(1)]);
+        // Sample 0 (dosage 2) in a batch of two with sample 1 (dosage 0): only sample 1 counts.
+        assert_eq!(batches.frequency(0, 0, 2.0), 1e-3, "clamped from 0");
+        assert_eq!(batches.frequency(0, 0, 0.0), 1.0 - 1e-3, "clamped from 1");
+        assert_eq!(
+            batches.size[1], 1,
+            "sample 2 is alone, and refused upstream"
+        );
+    }
+
     /// **A sample in no batch is not fitted, and a batch of one sample has nobody to have
     /// contaminated it** — both come back unidentified, with their reason, even where the
     /// sample was in fact contaminated; the other samples are fitted as usual.
@@ -2657,10 +2789,15 @@ mod tests {
     /// returns zero for everybody — so the test that catches a broken frequency is a spiked
     /// panel whose contaminated sample must be found, not a clean one whose samples must all
     /// read zero (`joint_contamination_2026-08-12.md` §3).
+    ///
+    /// **At 5 reads a position, not 3**, since the sample left itself out of its batch's
+    /// contaminant frequency (2026-12-05). Measured then on this panel, the 3% sample came back
+    /// at 0 at 3×, 0.0195 at 5×, 0.0264 at 8×, 0.0293 at 15× and 0.0278 at 30×, with every clean
+    /// sample at 0. Kept in, it came back at 0.0166 at 3×.
     #[test]
     fn a_contaminated_sample_in_a_diverged_panel_is_found_and_stands_clear() {
         let samples = 40;
-        let panel = structured_panel(samples, 12_000, 3.0, 4, 0.20, Some((0, 0.03)), 0x51ED2709);
+        let panel = structured_panel(samples, 12_000, 5.0, 4, 0.20, Some((0, 0.03)), 0x51ED2709);
         let estimates = fit_contamination(
             &mut as_cohort(&panel),
             &DepthBinEdges::for_census(),
@@ -2674,11 +2811,11 @@ mod tests {
         let spiked = alpha[0];
         let worst_clean = alpha[1..].iter().copied().fold(0.0_f64, f64::max);
         eprintln!("spiked at 0.030 came back {spiked:.4}; worst of the 39 clean {worst_clean:.4}");
-        // **Detection, not magnitude** — see the module doc's note on attenuation. Measured
-        // here: 0.0166 for a truth of 0.030, against a worst clean sample of 0.0032, and the
-        // estimate does not move with more markers (0.0163 at 60,000) while the floor does
-        // (0.0004). So what this asserts is that the contaminated sample is found and stands
-        // clear, which is what a threshold has to do.
+        // **Detection, not magnitude** — see the module doc's note on attenuation. Measured at
+        // 3× with the sample kept in: 0.0166 for a truth of 0.030, against a worst clean sample
+        // of 0.0032, and the estimate did not move with more markers (0.0163 at 60,000) while the
+        // floor did (0.0004). So what this asserts is that the contaminated sample is found and
+        // stands clear, which is what a threshold has to do.
         assert!(
             spiked > 0.012,
             "the 3% sample came back at {spiked}, which no sensible threshold would catch"
@@ -2814,11 +2951,12 @@ mod tests {
         }
     }
 
-    /// **…and a plant contaminated at 5% is still found, at 2×, 3× and 30×**, with every clean
-    /// plant beside it at zero. Measured (2026-11-30): 0.0759 at 2×, 0.0446 at 3× and 0.0476 at
-    /// 30×. At 2× it is near the edge — its likelihood ratio was 14.0 against the 10.83 needed —
-    /// and with one position in 100 segregating it is not found at 2×: the reads there cannot
-    /// tell it from a clean plant, whose ratios reached 6.5.
+    /// **…and a plant contaminated at 5% is found at 30×, but not at 2× or 3×**, with every clean
+    /// plant beside it at zero. Measured (2026-12-05, the sample left out of its own batch's
+    /// contaminant frequency): 0 at 2× and 3×, 0.0467 at 30×. With the sample kept in
+    /// (2026-11-30) it came back at 0.0759 at 2×, 0.0446 at 3× and 0.0476 at 30×, but kept in, a
+    /// small batch invented contamination in every clean sample (see [`BatchDosage`]). At 2× and
+    /// 3× this asserts the clean side only.
     #[test]
     fn a_contaminated_plant_in_a_shallow_panel_with_invariant_positions_is_found() {
         for (depth, seed) in [(2.0, 0x5B1C_0002), (3.0, 0x5B1C_0003), (30.0, 0x5B1C_0030)] {
@@ -2832,11 +2970,13 @@ mod tests {
                 "spiked at 0.05, {depth}x: came back {:.4}; worst clean {worst_clean:.4}",
                 alpha[0]
             );
-            assert!(
-                alpha[0] > 0.03,
-                "the 5% plant came back at {} at {depth}x",
-                alpha[0]
-            );
+            if depth >= 30.0 {
+                assert!(
+                    alpha[0] > 0.03,
+                    "the 5% plant came back at {} at {depth}x",
+                    alpha[0]
+                );
+            }
             assert_eq!(
                 worst_clean, 0.0,
                 "a clean plant came back at {worst_clean} at {depth}x"
