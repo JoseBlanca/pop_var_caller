@@ -46,10 +46,40 @@ pub enum ChromRefFetchError {
 /// any non-`ACGT` byte to `N` *after* uppercasing: `a`/`c`/`g`/`t` (soft-masked) map to
 /// `A`/`C`/`G`/`T`, and everything else (`R`, `n`, `N`, `U`, `-`, `.`, stray whitespace bytes)
 /// maps to `N`.
+///
+/// Read from a 256-entry table: every read the walk prepares has a reference window
+/// canonicalised for the repeat-shift check, so this runs for every base of every read.
 #[inline]
 pub(crate) fn canonicalise(b: u8) -> u8 {
-    match b.to_ascii_uppercase() {
-        b'A' | b'C' | b'G' | b'T' => b.to_ascii_uppercase(),
-        _ => b'N',
+    CANONICAL[usize::from(b)]
+}
+
+/// [`canonicalise`] of every byte, built from the rule it states.
+const CANONICAL: [u8; 256] = {
+    let mut table = [b'N'; 256];
+    let mut i = 0;
+    while i < 4 {
+        table[b"ACGT"[i] as usize] = b"ACGT"[i];
+        table[b"acgt"[i] as usize] = b"ACGT"[i];
+        i += 1;
+    }
+    table
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The table gives the rule's answer for every byte: uppercase `ACGT` for either case of
+    /// `ACGT`, `N` for anything else.
+    #[test]
+    fn every_byte_canonicalises_by_the_rule() {
+        for b in 0..=255u8 {
+            let by_rule = match b.to_ascii_uppercase() {
+                upper @ (b'A' | b'C' | b'G' | b'T') => upper,
+                _ => b'N',
+            };
+            assert_eq!(canonicalise(b), by_rule, "byte {b}");
+        }
     }
 }
