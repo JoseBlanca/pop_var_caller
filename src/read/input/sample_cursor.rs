@@ -151,6 +151,41 @@ impl<R: RawRefSeq> SampleCursor<R> {
         }
     }
 
+    /// **Serve the region just moved to from the first read, starting before `segment_start`,
+    /// that `wanted` picks — and from `segment_start` when no read does.** The reads ending
+    /// before that are never copied out of the cursors.
+    ///
+    /// Across every file: the earliest such read of any file sets the start for all of them, so
+    /// the sample's stream is the stream it was, less the reads ending before that point. Call
+    /// it straight after [`move_to_region`](Self::move_to_region), before any read is taken.
+    pub fn narrow_to_first_wanted(
+        &mut self,
+        segment_start: u64,
+        mut wanted: impl FnMut(&AlignedRead) -> bool,
+    ) {
+        match self {
+            Self::Single(cursor) => {
+                let start = cursor
+                    .first_position_before(segment_start, &mut wanted)
+                    .unwrap_or(segment_start);
+                cursor.narrow_start(start);
+            }
+            Self::Merged(merged) => {
+                debug_assert!(!merged.filled, "narrowed after a read was taken");
+                let start = merged
+                    .cursors
+                    .iter_mut()
+                    .filter_map(|cursor| cursor.first_position_before(segment_start, &mut wanted))
+                    .min()
+                    .unwrap_or(segment_start);
+                merged
+                    .cursors
+                    .iter_mut()
+                    .for_each(|cursor| cursor.narrow_start(start));
+            }
+        }
+    }
+
     /// The next read of the current region, in position order across every file.
     pub fn next_read(&mut self) -> Option<Result<AlignedRead, CursorError>> {
         match self {

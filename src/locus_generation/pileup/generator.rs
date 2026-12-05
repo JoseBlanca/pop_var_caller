@@ -830,10 +830,7 @@ impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
     /// with the read and fragment ids they would have had in a walk begun earlier. Never with
     /// the rule off (`lead_in` 0).
     fn kept_for_its_clip(&self, raw: &AlignedRead, end: u64) -> bool {
-        let segment_start = self.left.segment_start;
-        self.lead_in > 0
-            && end >= segment_start.saturating_sub(u64::from(self.lead_in)).max(1)
-            && reaches_the_segment(raw, segment_start)
+        kept_for_its_clip(raw, end, self.left.segment_start, self.lead_in)
     }
 
     /// Prepare a context read and add it to the look-ahead's columns. `None` when that failed
@@ -948,6 +945,18 @@ impl<R: RawRefSeq, P: ReadPreparer> RegionReadSource for PreparedSampleReads<R, 
                 region: segment,
                 source: source.into(),
             })?;
+        // **Only the left reads that can reach a walked read are served.** The look-ahead needs
+        // the reads ending before the segment only from the first walked read's start on
+        // ([`LeftContext`]); the cursor finds that read without copying anything out and skips
+        // the reads ending before it — at 30× about a thousand a segment, which the stream
+        // otherwise copied out only to drop. The reads served are those `role_of` would have
+        // kept, in the same order.
+        let segment_start = segment.start.get();
+        let lead_in = self.lead_in;
+        self.reads.narrow_to_first_wanted(segment_start, |raw| {
+            let end = read_end(raw);
+            end >= segment_start || kept_for_its_clip(raw, end, segment_start, lead_in)
+        });
         self.region = segment;
         self.done = false;
         self.prepared_ended = false;
@@ -983,6 +992,14 @@ fn reaches_the_segment(read: &AlignedRead, segment_start: u64) -> bool {
         _ => 0,
     };
     end + right_clip >= segment_start
+}
+
+/// [`PreparedSampleReads::kept_for_its_clip`], for a segment starting at `segment_start` under a
+/// clip-rule lead-in of `lead_in` bases (0 with the rule off).
+fn kept_for_its_clip(raw: &AlignedRead, end: u64, segment_start: u64, lead_in: u32) -> bool {
+    lead_in > 0
+        && end >= segment_start.saturating_sub(u64::from(lead_in)).max(1)
+        && reaches_the_segment(raw, segment_start)
 }
 
 /// The span a segment's reads are asked for: `lead_in` bases before it (never before base 1)
