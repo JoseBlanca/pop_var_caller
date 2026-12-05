@@ -109,6 +109,7 @@ pub struct BestShift {
 /// reference from 1-based `window_start`; it must cover the read's aligned span widened by
 /// [`MAX_SHIFT`] on each side where the contig allows. Returns the best shift when one was
 /// applied.
+#[allow(clippy::too_many_arguments)] // the read, the reference window it is checked against, the prior, scratch
 pub fn cap_shift_explained_bases(
     cigar: &[CigarOp],
     read_pos: u64,
