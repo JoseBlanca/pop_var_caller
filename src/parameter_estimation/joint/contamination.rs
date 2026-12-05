@@ -1334,6 +1334,8 @@ fn fit_alpha(
             (h, at_h)
         }
     };
+    // The null maximises the sample's own heterozygosity on its own, at no fraction, so the
+    // alternative is not tied to the null's heterozygosity: each side gets its best.
     let (_, null) = best_own(0.0);
     // Alternate the two from the first test's answer, so the alternative never scores below it.
     let (mut free_alpha, mut own) = (alpha, best_own(alpha).0);

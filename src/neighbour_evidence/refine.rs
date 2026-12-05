@@ -10,7 +10,8 @@
 //! **With phasing the window is solved in rounds** (`neighbour_evidence_phasing.md` §2):
 //! round 1 is the solve above; in each later round every sample copies other samples' haplotypes
 //! from the round before, draws a path and re-estimates its own two haplotypes along it, and the
-//! written result is the mean of rounds 2 to [`PHASING_ROUNDS`] ([`refine_window_in_rounds`]).
+//! written result is the mean of the rounds after the first [`BURN_IN_ROUNDS`]: rounds 6 to
+//! [`PHASING_ROUNDS`], 9 ([`refine_window_in_rounds`]).
 //!
 //! **A sample whose reads said nothing at a record is called there only with evidence nearby**
 //! (§4.2): an informative record of its own within one segment length `S` on each side, or on one
@@ -401,14 +402,15 @@ impl Phasing {
         Self::with_burn_in(PHASING_ROUNDS, BURN_IN_ROUNDS, window_key)
     }
 
-    /// `rounds` rounds keyed by `window_key`, each averaged round drawing
-    /// [`EXTRA_PATHS_PER_ROUND`] extra paths, a link kept where all paths agree; one round is
-    /// [`Phasing::none`].
+    /// `rounds` rounds keyed by `window_key`, **only the first not averaged** (the burn-in of
+    /// [`Self::with_burn_in`] at 1, not the phased pass's [`BURN_IN_ROUNDS`]), each averaged round
+    /// drawing [`EXTRA_PATHS_PER_ROUND`] extra paths, a link kept where all paths agree; one round
+    /// is [`Phasing::none`].
     ///
     /// # Panics
     ///
     /// If `rounds` is 0, or its averaged rounds would draw more paths than the link test holds
-    /// ([`MAX_PATHS`]: 8 rounds at most with 8 extra paths a round).
+    /// ([`MAX_PATHS`]: 8 rounds at most with one round of burn-in and 8 extra paths a round).
     #[must_use]
     pub fn new(rounds: usize, window_key: u64) -> Self {
         Self::with_burn_in(rounds, 1, window_key)
