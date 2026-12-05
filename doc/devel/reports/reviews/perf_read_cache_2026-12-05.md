@@ -4,9 +4,10 @@
 **Branch:** `read-cache`, from `perf-psp` at f87cf6cd
 **Scope:** the generic walk's prepared read stream (`PreparedSampleReads` in
 `src/locus_generation/pileup/generator.rs`), under `generate-psps` and `call-from-alignments`
-**Verdict:** works and changes no output, but saves under 2% of the instructions once the census
-flank walk is fed from the main walk. Below the 3% bar set for it: **not recommended for merging**
-unless the owner wants the small gain for its small memory cost.
+**Verdict:** works and changes no output. **Adopted by the owner together with flank-from-main**
+(section 5): with the census flanks walked on the main stream, the cache reaches them too, and the
+two together save 7.1% (BAM) and 5.7% (CRAM) of `generate-psps`' instructions. The "not
+recommended" of section 4 was measured before that change and no longer holds.
 
 ---
 
@@ -152,7 +153,7 @@ reads up to 300 bases longer), in a type of about the same size. So at the worst
 pile-up the cache at most doubles the decoded reads in memory, and away from pile-ups it adds a
 fraction of them.
 
-## 4. Recommendation
+## 4. Recommendation (before the flank change; superseded by section 5)
 
 **Do not merge, unless a 1.5–2% saving is worth its cost to the owner.** The saving that remains
 once the census flank walk is fed from the main walk is 1.5% (CRAM) to 1.8% (BAM) of
@@ -170,12 +171,48 @@ at 290× (the oracle's HG002 regions) 0.3%.
 If it is merged, it should be measured again after the flank change lands: with the flank walk
 gone, `generate-psps`' own gain should fall to about the main walk's 43 G.
 
+## 5. Combined with flank-from-main (branch `perf-combined`)
+
+flank-from-main (de12b0a7) walks the census's flank regions on the main read stream instead of a
+second walk. Merged with this branch (merge 13f4642d, no conflict), the cache serves those
+regions as it serves any segment: they are started the same way, on the same stream. So the
+reads a flank region shares with the segments around it are prepared once. Section 4's
+estimate assumed the opposite: that removing the flank walk would remove the flank part of the
+gain. Instead the flank regions' re-preparations remain, on the main stream, and the cache now
+takes them.
+
+HG002 chromosome 20 at 30 reads a position, and tomato315; instructions retired, peak footprint in
+brackets; 4 threads; one run each, tomato315 two. Every output is identical across the four
+builds (the oracle's 66 checksums on the combination; chromosome 20 psp and VCF bodies and
+tomato315 VCFs on all four).
+
+| run | perf-psp (f87cf6cd) | cache | flank | both | both against flank |
+|---|---|---|---|---|---|
+| generate-psps, BAM | 3,334.5 G (293 MB) | 3,218.6 G, −3.5% (293) | 3,273.5 G, −1.8% (296) | **3,099.3 G, −7.1%** (285) | −5.3% |
+| generate-psps, CRAM | 3,820.5 G (384 MB) | 3,700.1 G, −3.2% (363) | 3,777.2 G, −1.1% (359) | **3,601.7 G, −5.7%** (356) | −4.6% |
+| call-from-alignments, BAM | 2,370.8 G (139 MB) | 2,327.6 G, −1.8% (139) | 2,373.7 G, +0.1% (139) | 2,331.0 G, −1.7% (139) | −1.8% |
+| tomato315 call-from-alignments (315 samples at 3×) | 92.7–92.8 G (502–504 MB) | 90.6 G, −2.3% (510–511) | 93.1–93.2 G, +0.4% (504–506) | 91.0–91.1 G, −1.8% (510) | −2.3% |
+
+- **In `generate-psps` the two add up.** Flank alone saves 61 G on BAM; the cache on top of it
+  saves 174 G more, against 116 G for the cache alone.
+- **In `call-from-alignments`**, which has no flank walk, flank changes nothing and the cache
+  saves about 1.8%, as in section 2.
+- **Memory** moves only as section 3 predicts: +6 MB on tomato315; on chromosome 20 the
+  combination's peak is equal or lower (285 against 293 MB on BAM, 356 against 384 MB on CRAM).
+- **Code:** the combination adds 713 lines to `src/` and removes 144, exactly the sum of the two
+  branches (cache 340 and 28, flank 373 and 116); about 155 of the cache's lines are tests.
+
+**Recommendation: take both** — adopted by the owner. Section 4's "do not merge" held only for
+the cache measured before the flank change.
+
 ## Commits
 
 | commit | change |
 |---|---|
 | 6e5e2a18 | the cache: read serials in the cursors, `RecentlyPreparedReads` in the stream, four tests |
-| (this) | this report |
+| 2bdc6599 | this report |
+| 13f4642d | merge of flank-from-main (branch `perf-combined`) |
+| (this) | section 5: the four-way measurement and the corrected recommendation |
 
 `cargo test --lib --tests` passed (5,447 library tests), `cargo clippy --lib --tests` adds no
 warning, and the oracle's `--identity` shows all 66 checksums matching. The experiment build
