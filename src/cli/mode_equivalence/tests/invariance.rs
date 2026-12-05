@@ -367,11 +367,19 @@ fn called_alone(cohort: &AVaryingCohort, alignment: PathBuf, output: &Path) -> V
 /// **Reads that start at one position give the same calls in either order**, at twenty reads a
 /// position and at fifty, where the phase cap of 32 read alleles a sample a record binds and keeps
 /// reads by their rank within the walked region (read phase spec §2.4).
+///
+/// **This guards the calls, not the phase the cap picks.** Every read in these fixtures agrees
+/// with its haplotype, so whichever 32 reads the cap keeps give the same phase: the test passed
+/// before the walker sorted reads that start together (70a20d5e) as well as after
+/// (`doc/devel/reports/reviews/invariance_checks_2026-11-30.md`, pair 4). The defect in the phase
+/// is caught by the walker's own test,
+/// `locus_generation::pileup::tests::reads_that_start_together_get_the_same_chain_ids_in_either_order`.
+/// The deep fixture is checked to write a phased genotype, so the phase is at least compared.
 #[test]
 fn reads_that_start_together_give_the_same_calls_in_either_order() {
-    for cohort in [
-        a_varying_cohort_on_disk(),
-        a_deep_varying_cohort_with_phased_pairs_on_disk(),
+    for (cohort, phased) in [
+        (a_varying_cohort_on_disk(), false),
+        (a_deep_varying_cohort_with_phased_pairs_on_disk(), true),
     ] {
         let output = cohort.directory.path().join("calls.vcf");
         let (_keep_one, one_first) = mixed_into_one_sample(&cohort, "one");
@@ -380,6 +388,13 @@ fn reads_that_start_together_give_the_same_calls_in_either_order() {
         let the_other_way = called_alone(&cohort, two_first, &output);
         // The two substitutions; the tract, shortened in one read in four of the mix, is not called.
         assert!(records(&one_way) >= 2, "{}", one_way.join("\n"));
+        if phased {
+            let writes_a_phased_genotype = one_way
+                .iter()
+                .filter(|line| !line.starts_with('#'))
+                .any(|line| line.split('\t').skip(9).any(|sample| sample.contains('|')));
+            assert!(writes_a_phased_genotype, "{}", one_way.join("\n"));
+        }
         assert!(
             one_way == the_other_way,
             "the order of reads that start together must not change the calls:\n{}",
