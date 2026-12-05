@@ -24,6 +24,11 @@ agrees with the fitted run, later runs can skip the fit.
 - `shorter_share` is the library level's; `fall_off`, the share of stutter that moves more than
   one unit, is 1 − 0.85 = 0.15 at every row. The simulator caps a move at four units, which the
   caller's geometric step does not; at 0.15 the mass beyond four units is 5 in 10,000.
+- **A stutter multiplier of one for every read group at every motif length**, warrant
+  `supplied`. The library's multiplier is already inside its slippage group's rates above, so
+  the caller must not scale them again. A parameters file of format 9 or later must hold a
+  multiplier row for every read group at every motif length with slip rates, and refuses the
+  file without them.
 
 The origins record nothing fitted (`expected_slipped_reads = 0.0`), so the run's report does not
 present these numbers as measured.
@@ -84,6 +89,10 @@ def main():
                     f"shorter_share_and_fall_off_origin = {{ expected_slipped_reads = 0.0, "
                     f'shorter_share_smoothing = "this_stratum", fall_off_smoothing = "this_stratum" }} }},\n')
     table = "slippage_by_stratum_and_group = [\n" + "".join(rows) + "]"
+    multipliers = "stutter_multiplier_by_read_group = [\n" + "".join(
+        f"    {{ read_group = {group}, period = {period}, "
+        f'stutter_multiplier = {{ value = 1.0, warrant = "supplied" }} }},\n'
+        for group, _ in read_groups for period in range(1, 7)) + "]"
 
     out, replaced = re.subn(r"slippage_group_by_read_group = \[\n(?:    .*\n)*\]", groups, template)
     if replaced != 1:
@@ -91,9 +100,18 @@ def main():
     out, replaced = re.subn(r"slippage_by_stratum_and_group = \[\]", table, out)
     if replaced != 1:
         sys.exit("the defaults file's slippage_by_stratum_and_group is not the empty table")
+    # The defaults file has no multiplier table (its slippage table is empty), so it goes in at the
+    # end of [repeat_tracts], just before the next section.
+    if "stutter_multiplier_by_read_group" in out:
+        sys.exit("the defaults file already holds a stutter_multiplier_by_read_group table")
+    out, replaced = re.subn(r"^\[stated_constants\]$", lambda _: multipliers + "\n\n[stated_constants]",
+                            out, flags=re.M)
+    if replaced != 1:
+        sys.exit("no [stated_constants] section after [repeat_tracts] in the defaults file")
     with open(os.path.join(run, "true_stutter.parameters.toml"), "w") as handle:
         handle.write(out)
-    print(f"{len(rows)} stutter rows over {len(read_groups)} read groups")
+    print(f"{len(rows)} stutter rows and {6 * len(read_groups)} multiplier rows over "
+          f"{len(read_groups)} read groups")
 
 
 if __name__ == "__main__":

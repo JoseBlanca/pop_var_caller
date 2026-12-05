@@ -16,6 +16,7 @@ of links holding the simulator's truth files and the callers' calls under the na
 """
 
 import os
+import re
 import shlex
 import shutil
 
@@ -79,6 +80,17 @@ def _example(ctx, name):
     return os.path.join(ctx.project_dir, "target-container", "release", "examples", name)
 
 
+def _str_window_flank_bp(ctx):
+    """The caller's `STR_WINDOW_FLANK_BP`: how many flank bases a typed STR region adds to each side
+    of its repeat. Read from the source the suite builds, so the check follows the constant."""
+    source = os.path.join(ctx.project_dir, "src", "region_typing", "mod.rs")
+    with open(source) as fh:
+        found = re.search(r"^pub const STR_WINDOW_FLANK_BP: u64 = (\d+);", fh.read(), re.M)
+    if not found:
+        raise RuntimeError(f"no STR_WINDOW_FLANK_BP constant in {source}")
+    return int(found.group(1))
+
+
 def _configuration(ctx, design, n_samples, depth):
     cfg = f"{design}_{n_samples}s_{depth}x"
     name = f"stutter_sim/{cfg}"
@@ -101,17 +113,23 @@ def _configuration(ctx, design, n_samples, depth):
                                        f"&& samtools faidx {q(reference)} "
                                        f"&& samtools dict {q(reference)} -o {q(d)}/reference.dict")],
                          logs)
-        # The typed STR segments must be the planted ones; the driver's check, unchanged. Needs a
-        # catalogue, built here only for this check. (The check that each planted bundle was typed
-        # as one bundle went with its example, ng_str_bundle_runs, removed from the crate in
-        # 0f9281c5.)
+        # The typed STR segments must be the planted ones; the driver's check. Needs a catalogue,
+        # built here only for this check. (The check that each planted bundle was typed as one
+        # bundle went with its example, ng_str_bundle_runs, removed from the crate in 0f9281c5.)
+        #
+        # **A typed STR region is the repeat widened by the flank window on each side** (536381df,
+        # `STR_WINDOW_FLANK_BP`), so the dump's span is taken back by that many bases before it is
+        # compared with the planted repeat. The planted segments lie about 1,000 bases apart, so
+        # the widening is never cut short by a neighbour here.
+        window = _str_window_flank_bp(ctx)
         catalog = os.path.join(d, "check_catalog.parquet")
         check = (
             f"{q(ctx.pvc_bin)} repeat-catalog --reference {q(reference)} --output {q(catalog)} --force "
             f"&& ln -sf {q(catalog)} {q(reference)}.repeats.parquet "
             f"&& NG_REFERENCE_CHECK=skip {q(_example(ctx, 'ng_typed_region_dump'))} {q(reference)} "
             f"{q(confident)} calling > {q(d)}/typing_check.tsv "
-            f"&& diff <(awk -F'\\t' '$4==\"ssr_locus\" {{print $1\"\\t\"($2-1)\"\\t\"$3\"\\t\"$6}}' "
+            f"&& diff <(awk -F'\\t' -v w={window} "
+            f"'$4==\"ssr_locus\" {{print $1\"\\t\"($2-1+w)\"\\t\"($3-w)\"\\t\"$6}}' "
             f"{q(d)}/typing_check.tsv | sort) <(sort {q(d)}/segments.bed) "
             f"&& rm -f {q(reference)}.repeats.parquet {q(catalog)}")
         run_commands([("check_typing", check)], logs)
