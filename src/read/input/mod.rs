@@ -432,10 +432,9 @@ pub fn check_assembly(
 /// reader logic**: opening, validating, seeking and filtering are
 /// [`AlignmentFile`]'s.
 ///
-/// Not `Clone` — cloning it would hand out two views onto one set of reader
-/// pools and one set of tallies. The files themselves are shared by `Arc`, so
-/// the `Vec` no longer refuses a `Clone` derive on its own: the rule is a
-/// decision now, not a compile error.
+/// Not `Clone`, so that a second view onto the same files is asked for by name
+/// ([`another_walk`](Self::another_walk)) rather than made by accident. The files
+/// are shared by `Arc`; what a walk tallies lives in its cursors, not here.
 #[derive(Debug)]
 pub struct SampleReads {
     /// `Arc` because a reader **owns** the file it reads through, and outlives the
@@ -576,6 +575,23 @@ impl SampleReads {
         // group — lives on the table itself, shared with psp mode's walk.
         let only = read_groups.only_sample()?;
         Self::open(only, &read_groups, reference, filter_config)
+    }
+
+    /// **The same files, for a second walk beside the first** — the census's walk over the STR
+    /// flanks in `generate-psps`.
+    ///
+    /// The files are shared, not reopened, so the second walk's cursors draw on the same
+    /// decoded BGZF blocks (BAM) or containers and prefetch thread (CRAM) as the first: the two
+    /// walks move through the genome together, and each block is inflated once rather than once
+    /// a walk. Reopening the files instead cost a second decode of nearly the whole file and,
+    /// on a CRAM, a second container cache and prefetch thread (`perf_psp_2026-12-05.md`).
+    /// Each walk's cursors keep their own position and their own tallies.
+    #[must_use]
+    pub fn another_walk(&self) -> Self {
+        Self {
+            files: self.files.clone(),
+            sample_name: self.sample_name.clone(),
+        }
     }
 
     /// The one sample all this sample's files name.

@@ -523,19 +523,11 @@ impl SampleObservationGatherer {
         });
         // **The census's walk over the STR flanks**: a second read of the same files over the
         // flank bases alone, typed as ordinary ground, so the census sees there what a generic walk
-        // would — and the psp gets no record from it.
+        // would — and the psp gets no record from it. The files are shared with the main walk
+        // (`SampleReads::another_walk`), so what the two walks decode is decoded once.
         let flank_walk = match census_plan {
             Some(plan) if census.is_some() && !plan.str_flanks.is_empty() => {
-                let flank_reads = SampleReads::open(
-                    only_sample,
-                    &read_groups,
-                    inputs.reference,
-                    inputs.read_filters,
-                )
-                .map_err(|source| RunError::OpeningSample {
-                    sample: only_sample.sample.to_string(),
-                    source: Box::new(source),
-                })?;
+                let flank_reads = reads.another_walk();
                 let flank_generators = run_generators(
                     &walk_reference,
                     inputs.locus_generator_settings,
