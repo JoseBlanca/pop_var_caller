@@ -562,6 +562,20 @@ pub(super) fn fit_contamination_over(
     if count < 2 {
         return refused(NotIdentifiedReason::NoPanel);
     }
+    // **Each posterior list is empty or holds one value a position.** `marker_weight` reads a
+    // missing entry as "never asked", so a list cut short by an indexing slip would mix the
+    // two marker rules across the genome without anything failing.
+    let positions = positions_in(samples);
+    for (name, posterior) in [
+        ("noisy", noisy_posterior),
+        ("segregating", segregating_posterior),
+    ] {
+        assert!(
+            posterior.is_empty() || posterior.len() == positions,
+            "the {name} posterior holds {} values for {positions} positions",
+            posterior.len()
+        );
+    }
     // **The rate used to choose the markers is one number for the whole panel**, because a
     // marker is a property of the cohort and not of any one library. It is the mean over the
     // read groups the panel holds; the per-library rate enters where it belongs, in the search
