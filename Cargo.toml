@@ -48,6 +48,11 @@ fn_params_excessive_bools = "warn"
 # inner field, a heap allocation per error; the cost lives only on error paths
 # and the diagnostic value is the whole point.
 result_large_err = "allow"
+# **A banned float method is an error, not a warning.** `clippy.toml` refuses std's transcendental
+# methods so no platform-dependent rounding reaches the output (see its header). As a warning, a
+# std `powf` and `log10` in the repeat-shift quality cap passed every gate among the other
+# warnings (code review 2026-12-05). The examples and `src/float.rs`'s tests allow it by name.
+disallowed_methods = "deny"
 
 [profile.release]
 lto = "fat"

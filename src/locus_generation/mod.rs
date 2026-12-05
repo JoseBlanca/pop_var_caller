@@ -1635,15 +1635,6 @@ pub struct SampleLocusObservationsIterator<T> {
     // rather than an omission** — see the `Drop` impl for what it would take.
     generators: GeneratorSet,
     reads: SampleReads,
-    /// The region after the one being drained, read one ahead. `None` before the first region
-    /// and once the stream is exhausted. (It once let a generic region be told the STR segment
-    /// that follows it; nothing reads that now, and the read-ahead could go.)
-    lookahead: Option<TypedRegion>,
-    /// A failure the stream gave while being read ahead, reported where the region it stood in
-    /// for would have been begun.
-    lookahead_failure: Option<LocusGenerationError>,
-    /// Whether the stream has been read from at all — the first region has no lookahead.
-    started: bool,
     /// Latched on clean exhaustion or a fatal error — the fused contract.
     done: bool,
 }
@@ -1657,9 +1648,6 @@ impl<T> SampleLocusObservationsIterator<T> {
             regions,
             reads,
             generators,
-            lookahead: None,
-            lookahead_failure: None,
-            started: false,
             done: false,
         }
     }
@@ -1701,39 +1689,18 @@ where
                     self.done = true;
                     return Some(Err(error));
                 }
-                Ok(None) => {
-                    if !self.started {
-                        self.started = true;
-                        self.read_ahead();
-                    }
-                    if let Some(error) = self.lookahead_failure.take() {
+                Ok(None) => match self.regions.next() {
+                    Some(Ok(region)) => self.generators.begin_region(region),
+                    Some(Err(error)) => {
                         self.done = true;
-                        return Some(Err(error));
+                        return Some(Err(error.into()));
                     }
-                    let Some(region) = self.lookahead.take() else {
+                    None => {
                         self.done = true;
                         return None;
-                    };
-                    self.read_ahead();
-                    self.generators.begin_region(region);
-                }
+                    }
+                },
             }
-        }
-    }
-}
-
-impl<T, E> SampleLocusObservationsIterator<T>
-where
-    T: Iterator<Item = Result<TypedRegion, E>>,
-    E: Into<LocusGenerationError>,
-{
-    /// Read the next region of the stream into the lookahead, or its failure into
-    /// `lookahead_failure`. The stream is not read past a failure.
-    fn read_ahead(&mut self) {
-        match self.regions.next() {
-            None => {}
-            Some(Ok(region)) => self.lookahead = Some(region),
-            Some(Err(error)) => self.lookahead_failure = Some(error.into()),
         }
     }
 }

@@ -109,6 +109,7 @@ pub struct BestShift {
 /// reference from 1-based `window_start`; it must cover the read's aligned span widened by
 /// [`MAX_SHIFT`] on each side where the contig allows. Returns the best shift when one was
 /// applied.
+#[allow(clippy::too_many_arguments)] // the read, the reference window it is checked against, the prior, scratch
 pub fn cap_shift_explained_bases(
     cigar: &[CigarOp],
     read_pos: u64,
@@ -243,7 +244,7 @@ pub fn cap_shift_explained_bases(
     let best = best.filter(|b| b.gain_phred > 0.0)?;
     // p = LR·π / (1 + LR·π); the cap is −10 log10 p.
     let x = (best.gain_phred - prior_phred) / 10.0; // log10(LR·π)
-    let cap_phred = 10.0 * (1.0 + 10f64.powf(-x)).log10();
+    let cap_phred = 10.0 * crate::float::log10(1.0 + crate::float::powf(10.0, -x));
     let cap = cap_phred.round().clamp(0.0, 93.0) as u8;
     let mut changed = false;
     for &(qi, ri) in &pairs[best.from..best.to] {

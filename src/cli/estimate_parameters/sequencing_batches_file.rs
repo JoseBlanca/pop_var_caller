@@ -1,7 +1,7 @@
 //! **The `--sequencing-batches` file: which samples were sequenced together.**
 //!
 //! Two tab-separated columns, a sample name and a batch name, one sample a line. Empty lines and
-//! lines starting with `#` are skipped; there is no header. A batch is whatever set of samples
+//! lines whose first character other than a space or tab is `#` are skipped; there is no header. A batch is whatever set of samples
 //! could have contaminated one another — one experiment, plate or submission.
 //!
 //! **The file is what turns contamination on.** Each sample it lists gets a contamination
@@ -49,7 +49,7 @@ impl DeclaredSampleBatches {
         for (at, line) in text.lines().enumerate() {
             let number = at + 1;
             let line = line.strip_suffix('\r').unwrap_or(line);
-            if line.trim().is_empty() || line.starts_with('#') {
+            if line.trim().is_empty() || line.trim_start().starts_with('#') {
                 continue;
             }
             let fields: Vec<&str> = line.split('\t').map(str::trim).collect();
@@ -156,6 +156,15 @@ mod tests {
         assert_eq!(declared.batch_of["c"], 0);
         assert_eq!(declared.batch_of["d"], 1);
         assert!(!declared.batch_of.contains_key("e"), "e is not listed");
+    }
+
+    /// An indented comment is a comment, not a line of one field refused for its missing tab.
+    #[test]
+    fn an_indented_comment_line_is_skipped() {
+        let text = "a\tplate1\n  # the second plate\n\t# and a tabbed note\nb\tplate1\n";
+        let declared = DeclaredSampleBatches::parse(text, &SAMPLES).expect("a good file");
+        assert_eq!(declared.names, vec!["plate1"]);
+        assert_eq!(declared.batch_of.len(), 2);
     }
 
     #[test]

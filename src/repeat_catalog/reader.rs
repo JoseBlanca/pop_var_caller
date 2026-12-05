@@ -445,9 +445,10 @@ impl GenomeSegments<'_> {
                 debug_assert!(inside <= bp, "a clipped locus cannot grow");
                 self.counts.repeat_bp_with_no_locus -= inside;
             }
-            RegionKind::SsrBundle { .. } => {
+            RegionKind::SsrBundle { members } => {
                 self.counts.ssr_bundles += 1;
-                self.counts.ssr_bundle_bp += bp;
+                // The members' hull, not the widened region: the walk's rule.
+                self.counts.ssr_bundle_bp += crate::region_typing::bundle_hull_len(members);
             }
             RegionKind::Generic => self.counts.generic += 1,
             RegionKind::Satellite => {
