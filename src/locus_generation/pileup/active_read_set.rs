@@ -27,6 +27,37 @@ use super::chain_id_allocator::ChainIdAllocator;
 use super::cigar_cursor::CigarCursor;
 use super::errors::WalkerError;
 
+/// **A read kept after it left the active set**, for the clip rule
+/// ([`partial_rescore`](super::partial_rescore)): a locus that closes after a read left can still
+/// use the bases its soft clip shows. Only the three facts the rule reads, not the cursor.
+#[derive(Debug, Clone)]
+pub struct RetainedRead {
+    pub read_id: u32,
+    pub chain_id: ChainId,
+    pub read: PreparedRead,
+    /// The last position a locus still to be judged may start at for this read to be of use
+    /// to it: the end of its clipped reach, and less than
+    /// [`CLIP_REACH_LIMIT`](super::partial_rescore::CLIP_REACH_LIMIT) past its alignment.
+    /// Computed once, so pruning compares a number instead of reading the CIGAR at every step.
+    pub useful_until: u32,
+}
+
+impl RetainedRead {
+    pub fn new(read_id: u32, chain_id: ChainId, read: PreparedRead) -> Self {
+        let reach_end = super::partial_rescore::clipped_reach(&read).1;
+        let useful_until = reach_end.min(
+            read.alignment_end
+                .saturating_add(super::partial_rescore::CLIP_REACH_LIMIT - 1),
+        );
+        Self {
+            read_id,
+            chain_id,
+            read,
+            useful_until,
+        }
+    }
+}
+
 /// One read currently in the walker's active set. The `read` field
 /// is the owned `PreparedRead`; `cursor` carries the per-op offset
 /// table the walker queries on demand for events at the current
@@ -351,6 +382,23 @@ impl ActiveReads {
     /// allocate a phase-chain id via `chain_ids`, and (if this is
     /// the second mate of a pair) cross-link `mate_read_id` with
     /// the first mate.
+    /// Take the next read id without admitting a read: for a read the walk keeps only for its
+    /// soft clip, which must sort among the admitted reads as it would have had it been
+    /// admitted ([`partial_rescore`](super::partial_rescore), region edges).
+    pub fn reserve_read_id(&mut self, read: &PreparedRead) -> Result<u32, WalkerError> {
+        let read_id = self.next_read_id;
+        self.next_read_id =
+            self.next_read_id
+                .checked_add(1)
+                .ok_or_else(|| WalkerError::Internal {
+                    detail: format!("active-set next_read_id overflowed u32 at {read_id}"),
+                    qname: read.qname.to_string(),
+                    chrom_id: read.chrom_id,
+                    pos: read.alignment_start,
+                })?;
+        Ok(read_id)
+    }
+
     pub fn admit(
         &mut self,
         read: PreparedRead,
@@ -450,7 +498,7 @@ impl ActiveReads {
         &mut self,
         walker_pos: u32,
         chain_ids: &mut ChainIdAllocator,
-        mut expired: Option<&mut VecDeque<ActiveRead>>,
+        mut retained: Option<&mut VecDeque<RetainedRead>>,
     ) -> Result<(), WalkerError> {
         // Front to back, removing in place, so the survivors keep their relative order and
         // the queue is still ascending by `read_id` afterwards. `VecDeque::remove` shifts
@@ -489,10 +537,16 @@ impl ActiveReads {
             if !leaving.ever_contributed.get() {
                 self.silent_exits += 1;
             }
-            // The `PVC_EXP_PARTIAL` experiment keeps a read that left, for records that
-            // close after it did.
-            if let Some(expired) = expired.as_deref_mut() {
-                expired.push_back(leaving);
+            // The clip rule keeps a read that left, for loci that close after it did — and
+            // only a read with a soft clip, the only kind it can use.
+            if let Some(retained) = retained.as_deref_mut()
+                && super::partial_rescore::has_soft_clip(&leaving.read)
+            {
+                retained.push_back(RetainedRead::new(
+                    leaving.read_id,
+                    leaving.chain_id,
+                    leaving.read,
+                ));
             }
         }
         self.min_alignment_end = next_min;

@@ -463,6 +463,28 @@ pub const LOW_BASE_QUALITY_BELOW: u8 = 20;
 /// Whether a read whose lowest base quality inside a locus is `base_quality` counts towards
 /// [`SequenceObservation::num_low_quality`].
 ///
+/// Whether a carrier of `allele` shows `bases` from the locus's left border onwards: the allele,
+/// then `after`. Here rather than in calling, whose partial-read rule is its main user, because
+/// the walk's clip rule asks the same question and the walk cannot depend on calling.
+pub fn carrier_sequence_starts_with(allele: &[u8], after: &[u8], bases: &[u8]) -> bool {
+    match bases.split_at_checked(allele.len()) {
+        Some((within_allele, beyond)) => within_allele == allele && after.starts_with(beyond),
+        None => allele.starts_with(bases),
+    }
+}
+
+/// Whether a carrier of `allele` shows `bases` ending at the locus's right border: `before`, then
+/// the allele.
+pub fn carrier_sequence_ends_with(before: &[u8], allele: &[u8], bases: &[u8]) -> bool {
+    match bases.len().checked_sub(allele.len()) {
+        Some(beyond_len) => {
+            let (beyond, within_allele) = bases.split_at(beyond_len);
+            within_allele == allele && before.ends_with(beyond)
+        }
+        None => allele.ends_with(bases),
+    }
+}
+
 /// **Phred 0 does not count.** It is what the read walk writes on the losing mate of an
 /// overlapping pair, so it says the pair was counted once rather than that a base was poor; a
 /// real overlap would otherwise mark a share of every allele's reads low quality.
