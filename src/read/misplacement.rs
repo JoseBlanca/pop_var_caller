@@ -178,14 +178,25 @@ pub const DEFAULT_MODEL: MisplacementModel = MisplacementModel {
     unseen_copy_prior: 1e-4,
 };
 
-fn base_index(base: u8) -> Option<u32> {
-    match base.to_ascii_uppercase() {
-        b'A' => Some(0),
-        b'C' => Some(1),
-        b'G' => Some(2),
-        b'T' => Some(3),
-        _ => None,
+/// Each byte's base index — 0 to 3 for `A`, `C`, `G`, `T` in either case — and 4 for anything
+/// else, which is never compared. A table because [`compare`](MisplacementLookahead::compare)
+/// looks up two bytes for every base of every read.
+const BASE_INDEX: [u8; 256] = {
+    let mut table = [4u8; 256];
+    let mut i = 0;
+    while i < 4 {
+        table[b"ACGT"[i] as usize] = i as u8;
+        table[b"acgt"[i] as usize] = i as u8;
+        i += 1;
     }
+    table
+};
+
+/// Up to `len` bytes of `bytes` from `from` on: fewer where `bytes` ends first, none past its end.
+fn stretch(bytes: &[u8], from: usize, len: usize) -> &[u8] {
+    bytes
+        .get(from..)
+        .map_or(&[], |rest| &rest[..rest.len().min(len)])
 }
 
 /// A released read's two buffers, emptied: its differences and its compared positions.
@@ -354,29 +365,34 @@ impl MisplacementLookahead {
             &mut self.reference,
         )?;
         let (mut differences, mut covered) = self.spare.pop().unwrap_or_default();
+        covered.reserve(read.seq.len());
         let mut ref_pos = start;
         let mut read_pos = 0usize;
         for op in &read.cigar {
             match *op {
                 CigarOp::Match(len) | CigarOp::SeqMatch(len) | CigarOp::SeqMismatch(len) => {
-                    for _ in 0..len {
-                        let offset = (ref_pos - start) as usize;
-                        if let (Some(&base), Some(&quality), Some(&ref_base)) = (
-                            read.seq.get(read_pos),
-                            read.bq_baq.get(read_pos),
-                            self.reference.get(offset),
-                        ) && quality >= MIN_COUNTED_QUALITY
-                            && let (Some(read_index), Some(ref_index)) =
-                                (base_index(base), base_index(ref_base))
-                        {
-                            covered.push(ref_pos);
+                    // The aligned stretch as three slices, read in step; a base missing from
+                    // any of them (past the read's or the window's end) is not compared.
+                    let offset = (ref_pos - start) as usize;
+                    let len_bases = len as usize;
+                    let bases = stretch(&read.seq, read_pos, len_bases);
+                    let qualities = stretch(&read.bq_baq, read_pos, len_bases);
+                    let ref_bases = stretch(&self.reference, offset, len_bases);
+                    for (at, ((&base, &quality), &ref_base)) in
+                        bases.iter().zip(qualities).zip(ref_bases).enumerate()
+                    {
+                        let read_index = BASE_INDEX[usize::from(base)];
+                        let ref_index = BASE_INDEX[usize::from(ref_base)];
+                        if quality >= MIN_COUNTED_QUALITY && read_index < 4 && ref_index < 4 {
+                            let position = ref_pos + at as u32;
+                            covered.push(position);
                             if read_index != ref_index {
-                                differences.push((ref_pos, read_index));
+                                differences.push((position, u32::from(read_index)));
                             }
                         }
-                        ref_pos += 1;
-                        read_pos += 1;
                     }
+                    ref_pos += len;
+                    read_pos += len_bases;
                 }
                 // An indel inside a tandem repeat is a common sequencing error (stutter) of a
                 // correctly placed read, so it says little about where the read came from;
@@ -401,17 +417,22 @@ impl MisplacementLookahead {
         if self.depth.is_empty() {
             self.depth_origin = start;
         }
+        // The positions ascend, so the last one says how far the columns must reach.
+        if let Some(&last) = covered.last()
+            && last >= self.depth_origin
+        {
+            let reach = (last - self.depth_origin) as usize + 1;
+            if reach > self.depth.len() {
+                self.depth.resize(reach, 0);
+            }
+        }
         for &position in covered {
             if position < self.depth_origin {
                 // A read starting before what the window keeps — only after a release forced by
                 // the hold limit. Its columns are already gone; it adds nothing to them.
                 continue;
             }
-            let at = (position - self.depth_origin) as usize;
-            if at >= self.depth.len() {
-                self.depth.resize(at + 1, 0);
-            }
-            self.depth[at] += 1;
+            self.depth[(position - self.depth_origin) as usize] += 1;
         }
         for &difference in differences {
             *self.differences.entry(difference).or_default() += 1;
@@ -426,14 +447,15 @@ impl MisplacementLookahead {
             mut differences,
             mut covered,
         } = self.held.pop_front()?;
+        let table = confirmation_table();
         let unexplained: f64 = differences
             .iter()
             .filter(|&&difference| !self.explained(difference))
-            .map(|&(position, _)| confirmation_chance(self.depth_at(position)))
+            .map(|&(position, _)| confirmation_at(table, self.reads_at(position)))
             .sum();
         let counted: f64 = covered
             .iter()
-            .map(|&position| confirmation_chance(self.depth_at(position)))
+            .map(|&position| confirmation_at(table, self.reads_at(position)))
             .sum();
         let ln_misplaced = self.model.ln_misplaced(read.mapq, unexplained, counted);
         read.mq_log_err = charged_ln_error(read.mq_log_err, ln_misplaced);
@@ -464,10 +486,9 @@ impl MisplacementLookahead {
     }
 
     fn forget_before(&mut self, position: u32) {
-        while self.depth_origin < position && !self.depth.is_empty() {
-            self.depth.pop_front();
-            self.depth_origin += 1;
-        }
+        let passed = (position.saturating_sub(self.depth_origin) as usize).min(self.depth.len());
+        self.depth.drain(..passed);
+        self.depth_origin += passed as u32;
         if self.depth.is_empty() {
             self.depth_origin = position;
         }
@@ -481,12 +502,17 @@ impl MisplacementLookahead {
         }
     }
 
-    /// Reads at quality 20 or more covering `position`, as a count for the column test.
-    fn depth_at(&self, position: u32) -> f64 {
+    /// Reads at quality 20 or more covering `position`.
+    fn reads_at(&self, position: u32) -> u32 {
         position
             .checked_sub(self.depth_origin)
             .and_then(|at| self.depth.get(at as usize).copied())
-            .map_or(0.0, f64::from)
+            .unwrap_or(0)
+    }
+
+    /// [`reads_at`](Self::reads_at) as a count for the column test.
+    fn depth_at(&self, position: u32) -> f64 {
+        f64::from(self.reads_at(position))
     }
 
     /// Whether the column calls this substitution: the read's own copy counts among the reads
@@ -533,8 +559,25 @@ pub fn column_calls_variant(shown: f64, depth: f64) -> bool {
 /// is one to within a part in a million.
 #[must_use]
 pub fn confirmation_chance(depth: f64) -> f64 {
+    let table = confirmation_table();
+    let at = depth.round();
+    if at >= table.len() as f64 {
+        1.0
+    } else {
+        table[at.max(0.0) as usize]
+    }
+}
+
+/// [`confirmation_chance`] of a whole number of reads, from a table fetched once by the caller:
+/// a release asks it for every base a read compared, so the table lookup is the whole cost.
+fn confirmation_at(table: &[f64], reads: u32) -> f64 {
+    table.get(reads as usize).copied().unwrap_or(1.0)
+}
+
+/// [`confirmation_chance`] at 0 to 63 reads; one from 64 on.
+fn confirmation_table() -> &'static [f64] {
     static TABLE: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
-    let table = TABLE.get_or_init(|| {
+    TABLE.get_or_init(|| {
         (0..64u32)
             .map(|d| {
                 let depth = f64::from(d);
@@ -556,13 +599,7 @@ pub fn confirmation_chance(depth: f64) -> f64 {
                 tail
             })
             .collect()
-    });
-    let at = depth.round();
-    if at >= table.len() as f64 {
-        1.0
-    } else {
-        table[at.max(0.0) as usize]
-    }
+    })
 }
 
 #[cfg(test)]
@@ -729,6 +766,20 @@ mod tests {
         assert!(confirmation_chance(30.0) > 0.999);
         assert_eq!(confirmation_chance(0.0), 0.0);
         assert_eq!(confirmation_chance(500.0), 1.0);
+    }
+
+    /// The release's whole-number lookup gives [`confirmation_chance`]'s values, bit for bit,
+    /// below the table's end, at it, and past it.
+    #[test]
+    fn the_whole_number_lookup_is_the_confirmation_chance() {
+        let table = confirmation_table();
+        for reads in 0..200u32 {
+            assert_eq!(
+                confirmation_at(table, reads).to_bits(),
+                confirmation_chance(f64::from(reads)).to_bits(),
+                "{reads} reads"
+            );
+        }
     }
 
     /// **Reads come out in the order they went in**, each once.
