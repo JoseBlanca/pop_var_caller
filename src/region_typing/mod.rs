@@ -400,6 +400,19 @@ pub enum RegionKind {
     Satellite,
 }
 
+/// How many bases a bundle's members span, first base of any to last base of any: the
+/// repeat ground the bundle stands for, without the flank window its region is widened over
+/// (`widen_str_ground`). The members are not in end order and can nest, so this takes the
+/// smallest start and the largest end rather than the first and last member.
+pub(crate) fn bundle_hull_len(members: &[BundleMember]) -> u64 {
+    let start = members.iter().map(BundleMember::start).min();
+    let end = members.iter().map(BundleMember::end).max();
+    match (start, end) {
+        (Some(start), Some(end)) => end - start + 1,
+        _ => 0,
+    }
+}
+
 /// One repeat of an STR bundle: where it lies and what its repeat unit is
 /// (`str_bundle_loci.md` §5.1).
 ///
@@ -878,11 +891,12 @@ fn charge_region(counts: &mut TypedRegionCounts, region: &TypedRegion, requested
             );
             counts.repeat_bp_with_no_locus -= inside;
         }
-        RegionKind::SsrBundle { .. } => {
+        RegionKind::SsrBundle { members } => {
             counts.ssr_bundles += 1;
             // **The number spec §10's bundle question needs and has never had** —
-            // production drops these uncounted.
-            counts.ssr_bundle_bp += bp;
+            // production drops these uncounted. The members' own hull, not the region
+            // widened over the flank window, as a segment charges its tract only.
+            counts.ssr_bundle_bp += bundle_hull_len(members);
         }
         RegionKind::Generic => counts.generic += 1,
         RegionKind::Satellite => {
@@ -3195,7 +3209,7 @@ mod tests {
                     "cap {cap}: it is counted as a satellite, with its bases"
                 );
             } else {
-                assert_eq!((counts.ssr_bundles, counts.ssr_bundle_bp), (1, widened_len));
+                assert_eq!((counts.ssr_bundles, counts.ssr_bundle_bp), (1, hull_len));
                 assert_eq!((counts.satellites, counts.satellite_bp), (0, 0));
             }
         }
@@ -3989,10 +4003,15 @@ mod tests {
             counts.satellite_bp,
             bp_of(|k| matches!(k, RegionKind::Satellite))
         );
-        assert_eq!(
-            counts.ssr_bundle_bp,
-            bp_of(|k| matches!(k, RegionKind::SsrBundle { .. }))
-        );
+        // A bundle charges its members' hull, not its widened region.
+        let bundle_bp: u64 = yielded
+            .iter()
+            .filter_map(|r| match &r.kind {
+                RegionKind::SsrBundle { members } => Some(bundle_hull_len(members)),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(counts.ssr_bundle_bp, bundle_bp);
 
         // **The gap `repeat_bp_with_no_locus` measures**, pinned exactly rather than
         // bounded: it is the contig's cleaned repeat coverage minus the bases that came
