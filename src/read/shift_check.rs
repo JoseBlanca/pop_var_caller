@@ -24,7 +24,9 @@
 //!
 //! For a read with at least one mismatch it asks: is there a shift `d` (1 to [`MAX_SHIFT`] bases
 //! either way) and a split point such that the part of the read on one side of the split, moved
-//! `d` bases along the reference, matches better? "Better" is a log-likelihood ratio in Phred: each
+//! `d` bases along the reference, matches better? The moved part must span at least
+//! [`MIN_SHIFTED_SPAN`] aligned bases, so that a chance match of a base or two near a read's end
+//! does not pass for a shift. "Better" is a log-likelihood ratio in Phred: each
 //! mismatch the shift removes adds its base quality plus `10 log10 3` (it no longer needs one
 //! particular misread), each mismatch it creates subtracts the same. The shifted alignment then
 //! needs one insertion or deletion of `d` bases at the split, or none when the whole read moves,
@@ -82,6 +84,24 @@ pub fn shift_prior_phred() -> Option<f64> {
     })
 }
 
+/// **Eight bases**: the fewest aligned bases the moved part of a read may have.
+///
+/// Without a floor the check could move a read's last (or first) base alone. Any base matches the
+/// reference at a given shift one time in four, so among the 120 shifts within [`MAX_SHIFT`] one
+/// nearly always explains a mismatch there, and in sequence with no repeat at all a true SNP on a
+/// read's end base was capped to quality 20 in 457 reads of 4,000. A part of `n` bases matches
+/// one shifted copy by chance with probability `4^-n`, so some shift within reach explains it
+/// with probability about `2 · MAX_SHIFT · 4^-n`: 3 in 100 at six bases, 2 in 1,000 at eight, 1
+/// in 10,000 at ten. Inside a tandem array the floor costs little, because the moved part can run
+/// back through the array, which fits the shifted reference, however few bases the read reaches
+/// past the copy that differs; it costs only where the differing copy is within a few bases of
+/// the array's start. Eight is where the two sides meet: in simulation, true SNPs on a read's end
+/// base are capped 6 times in 4,000 (none at ten), and reads ending a copy off in an array are
+/// still caught 94 times in 100 as often as with no floor (88 at ten). On HG002, at 10x and 30x,
+/// six, eight and ten gave the same SNP and indel errors within two calls.
+/// `doc/devel/reports/implementations/shiftcheck_ends_2026-12-05.md` has the tables.
+pub const MIN_SHIFTED_SPAN: usize = 8;
+
 /// Reused buffers, one set per worker.
 #[derive(Debug, Default)]
 pub struct ShiftScratch {
@@ -117,6 +137,7 @@ pub fn cap_shift_explained_bases(
     window: &[u8],
     window_start: u64,
     prior_phred: f64,
+    min_span: usize,
     scratch: &mut ShiftScratch,
 ) -> Option<BestShift> {
     let pairs = &mut scratch.pairs;
@@ -213,11 +234,11 @@ pub fn cap_shift_explained_bases(
         if !any_saved {
             continue;
         }
-        // Prefix shifted: bases 0..=k.
+        // Prefix shifted: bases 0..=k, at least `min_span` of them.
         let mut cum = 0.0;
         for (k, w) in dw.iter().enumerate() {
             cum += w;
-            if best.is_none_or(|b| cum > b.gain_phred) {
+            if k + 1 >= min_span && best.is_none_or(|b| cum > b.gain_phred) {
                 best = Some(BestShift {
                     gain_phred: cum,
                     shift: d,
@@ -226,11 +247,11 @@ pub fn cap_shift_explained_bases(
                 });
             }
         }
-        // Suffix shifted: bases k..n.
+        // Suffix shifted: bases k..n, at least `min_span` of them.
         let mut cum = 0.0;
         for k in (0..n).rev() {
             cum += dw[k];
-            if best.is_none_or(|b| cum > b.gain_phred) {
+            if n - k >= min_span && best.is_none_or(|b| cum > b.gain_phred) {
                 best = Some(BestShift {
                     gain_phred: cum,
                     shift: d,
@@ -293,6 +314,7 @@ mod tests {
             reference,
             1,
             prior,
+            MIN_SHIFTED_SPAN,
             &mut scratch,
         );
         (qual, best)
@@ -357,5 +379,201 @@ mod tests {
         let min_low = *low.iter().min().unwrap();
         let min_high = *high.iter().min().unwrap();
         assert!(min_low < min_high, "{min_low} vs {min_high}");
+    }
+
+    /// A xorshift generator, so the random sequences are the same on every run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 >> 33
+        }
+
+        fn base(&mut self) -> u8 {
+            b"ACGT"[(self.next() & 3) as usize]
+        }
+    }
+
+    fn other(b: u8) -> u8 {
+        match b {
+            b'A' => b'C',
+            b'C' => b'G',
+            b'G' => b'T',
+            _ => b'A',
+        }
+    }
+
+    /// Run the check on a read aligned without gaps from 0-based `start` of `reference`, with
+    /// `min_span`; how many of the bases `at` were capped.
+    fn capped_among(
+        reference: &[u8],
+        start: usize,
+        read: &[u8],
+        min_span: usize,
+        at: &[usize],
+    ) -> usize {
+        let mut qual = vec![35u8; read.len()];
+        let mut scratch = ShiftScratch::default();
+        let wstart = start.saturating_sub(MAX_SHIFT as usize);
+        let wend = (start + read.len() + MAX_SHIFT as usize).min(reference.len());
+        cap_shift_explained_bases(
+            &[CigarOp::Match(read.len() as u32)],
+            (start + 1) as u64,
+            read,
+            &mut qual,
+            &reference[wstart..wend],
+            (wstart + 1) as u64,
+            SHIFT_PRIOR_PHRED,
+            min_span,
+            &mut scratch,
+        );
+        at.iter().filter(|&&i| qual[i] < 35).count()
+    }
+
+    /// 4,000 reads of 150 bases from random sequence, each with a true SNP `offset` bases from
+    /// one of its ends (alternately the first and the last): how many SNP bases are capped.
+    fn true_snps_capped_in_random_sequence(offset: usize, min_span: usize) -> usize {
+        let mut rng = Rng(0x1234_5678_9abc_def1);
+        let reference: Vec<u8> = (0..400_000).map(|_| rng.base()).collect();
+        let len = 150;
+        (0..4000usize)
+            .map(|t| {
+                let start = 100 + t * 97;
+                let mut read = reference[start..start + len].to_vec();
+                let at = if t % 2 == 0 { offset } else { len - 1 - offset };
+                read[at] = other(read[at]);
+                capped_among(&reference, start, &read, min_span, &[at])
+            })
+            .sum()
+    }
+
+    #[test]
+    fn a_true_snp_on_a_read_end_in_sequence_without_repeats_is_almost_never_capped() {
+        // With a shifted part of one base allowed, the SNP base alone is a part that some shift
+        // explains (one shift in four puts the same base there) and, its neighbours fitting the
+        // pre-test, it was capped in 457 of 4,000 reads; on the second base 134.
+        assert!(true_snps_capped_in_random_sequence(0, 1) > 300);
+        // A part of MIN_SHIFTED_SPAN bases matches a copy within reach by chance with
+        // probability about 2·MAX_SHIFT·4^-span.
+        for offset in [0, 1, 2, 3] {
+            let capped = true_snps_capped_in_random_sequence(offset, MIN_SHIFTED_SPAN);
+            assert!(capped <= 12, "offset {offset}: {capped} of 4000 capped");
+        }
+        assert_eq!(true_snps_capped_in_random_sequence(75, MIN_SHIFTED_SPAN), 0);
+    }
+
+    /// An array of `copies` copies of a random `period`-base unit, one copy (not the first)
+    /// differing at one base, between random flanks of 200; the haplotype lacks the first copy.
+    /// Returns the reference, the haplotype and the odd base's index in the haplotype.
+    fn array_missing_a_copy(
+        rng: &mut Rng,
+        period: usize,
+        copies: usize,
+    ) -> (Vec<u8>, Vec<u8>, usize) {
+        let unit: Vec<u8> = (0..period).map(|_| rng.base()).collect();
+        let odd_copy = 1 + (rng.next() as usize % (copies - 1));
+        let odd_at = rng.next() as usize % period;
+        let left: Vec<u8> = (0..200).map(|_| rng.base()).collect();
+        let mut reference = left.clone();
+        for k in 0..copies {
+            let mut u = unit.clone();
+            if k == odd_copy {
+                u[odd_at] = other(u[odd_at]);
+            }
+            reference.extend(u);
+        }
+        reference.extend((0..200).map(|_| rng.base()));
+        let mut hap = left;
+        hap.extend_from_slice(&reference[200 + period..]);
+        (reference, hap, 200 + (odd_copy - 1) * period + odd_at)
+    }
+
+    #[test]
+    fn a_read_ending_on_the_other_copys_base_is_still_capped() {
+        // The read ends exactly on the base where the copy it reads differs from the copy it is
+        // written against; the shifted part runs back through the array, which fits the shifted
+        // reference everywhere, so it spans many bases though the read reaches only one base past
+        // the difference.
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let (reference, hap, odd) = array_missing_a_copy(&mut rng, 10, 6);
+        assert!(
+            odd - 200 >= MIN_SHIFTED_SPAN,
+            "the odd base lies past the array's first bases"
+        );
+        let start = odd + 1 - 120;
+        let read = &hap[start..=odd];
+        let all: Vec<usize> = (0..read.len()).collect();
+        assert!(capped_among(&reference, start, read, MIN_SHIFTED_SPAN, &all) > 0);
+        assert_eq!(
+            capped_among(&reference, start, read, MIN_SHIFTED_SPAN, &[read.len() - 1]),
+            1
+        );
+    }
+
+    /// Reads of 150 bases from `array_missing_a_copy` (period 2 to 30, 3 to 8 copies), written
+    /// without the gap, each ending `over` bases past the odd base: how many of `trials` have
+    /// a base capped.
+    fn shifted_read_ends_capped(over: usize, min_span: usize, trials: usize) -> (usize, usize) {
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let (mut capped, mut n) = (0, 0);
+        for _ in 0..trials {
+            let period = 2 + (rng.next() % 29) as usize;
+            let copies = 3 + (rng.next() % 6) as usize;
+            let (reference, hap, odd) = array_missing_a_copy(&mut rng, period, copies);
+            let end = odd + 1 + over;
+            if end > hap.len() || end < 150 {
+                continue;
+            }
+            let start = end - 150;
+            let all: Vec<usize> = (0..150).collect();
+            n += 1;
+            if capped_among(&reference, start, &hap[start..end], min_span, &all) > 0 {
+                capped += 1;
+            }
+        }
+        (capped, n)
+    }
+
+    #[test]
+    fn read_ends_a_copy_off_in_arrays_are_capped_nearly_as_often_as_with_any_span() {
+        for over in [0, 1, 2, 4] {
+            let (any_span, n) = shifted_read_ends_capped(over, 1, 500);
+            let (spanned, _) = shifted_read_ends_capped(over, MIN_SHIFTED_SPAN, 500);
+            assert!(any_span > n * 8 / 10, "over {over}: {any_span} of {n}");
+            assert!(
+                spanned * 100 >= any_span * 90,
+                "over {over}: {spanned} against {any_span} of {n}"
+            );
+        }
+    }
+
+    /// The tables in `doc/devel/reports/implementations/shiftcheck_ends_2026-12-05.md`, §2:
+    /// `cargo test --lib read::shift_check::tests::span_tables -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "prints a measurement table"]
+    fn span_tables() {
+        let spans = [1usize, 2, 3, 4, 5, 6, 7, 8, 10, 12];
+        println!("true SNP capped, of 4000 reads in random sequence, by offset from the read end");
+        for offset in [0usize, 1, 2, 3, 5, 8, 75] {
+            let row: Vec<String> = spans
+                .iter()
+                .map(|&s| format!("s{s}={}", true_snps_capped_in_random_sequence(offset, s)))
+                .collect();
+            println!("offset {offset:2}: {}", row.join(" "));
+        }
+        println!("read end a copy off in an array, reads with a base capped");
+        for over in [0usize, 1, 2, 4, 8, 16] {
+            let row: Vec<String> = spans
+                .iter()
+                .map(|&s| {
+                    let (c, n) = shifted_read_ends_capped(over, s, 2000);
+                    format!("s{s}={c}/{n}")
+                })
+                .collect();
+            println!("over {over:2}: {}", row.join(" "));
+        }
     }
 }

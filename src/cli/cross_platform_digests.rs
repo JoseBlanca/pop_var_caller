@@ -337,7 +337,15 @@ mod tests {
     /// ordinary positions, so its numbers, and the calls made with them, move. Re-recorded again
     /// the same day for the repeat-shift check (`read::shift_check`), which caps the quality of
     /// bases a read shows because it sits a repeat copy off. Check on Linux.
-    const FITTED_PARAMETERS_MD5: &str = "cb3bdcf2e39c7f530012f8da6e2a7921";
+    ///
+    /// **Re-recorded 2026-12-05 on macOS (arm64) only**, back to the value it had before the
+    /// repeat-shift check, when the check began to require a moved part of at least
+    /// `read::shift_check::MIN_SHIFTED_SPAN` (8) bases (branch `shiftcheck-ends`). So every cap
+    /// the check made here came from a moved part of fewer than eight bases; and the fixture
+    /// writes its shortened tract with the gap, so none of its reads is placed a copy off. Those
+    /// caps were chance explanations of mismatches near read ends, the defect the floor removes.
+    /// It was `cb3bdcf2e39c7f530012f8da6e2a7921`.
+    const FITTED_PARAMETERS_MD5: &str = "642e72a3bc3aeb828934025a2972408b";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -596,7 +604,15 @@ mod tests {
     /// **Re-recorded 2026-12-05** when the repeat-shift check (`read::shift_check`) was merged:
     /// it caps the quality of bases a read shows because it sits a repeat copy off, so the calls
     /// move. Checked in the Linux container and on macOS (arm64).
-    const CALLS_MD5: &str = "18855bf51eb58b5766c16e627ebe86b7";
+    ///
+    /// **Re-recorded 2026-12-05 on macOS (arm64) only**, back to the value it had before the
+    /// repeat-shift check, when the check began to require a moved part of at least
+    /// `read::shift_check::MIN_SHIFTED_SPAN` (8) bases (branch `shiftcheck-ends`). So every cap
+    /// the check made here came from a moved part of fewer than eight bases; and the fixture
+    /// writes its shortened tract with the gap, so none of its reads is placed a copy off. Those
+    /// caps were chance explanations of mismatches near read ends, the defect the floor removes.
+    /// It was `18855bf51eb58b5766c16e627ebe86b7`.
+    const CALLS_MD5: &str = "1e53b93a76646802605073109bd76c7d";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -777,7 +793,15 @@ mod tests {
     /// ordinary positions, so its numbers, and the calls made with them, move. Re-recorded again
     /// the same day for the repeat-shift check (`read::shift_check`), which caps the quality of
     /// bases a read shows because it sits a repeat copy off. Check on Linux.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "2548770452332af277683ae7494ae910";
+    ///
+    /// **Re-recorded 2026-12-05 on macOS (arm64) only**, back to the value it had before the
+    /// repeat-shift check, when the check began to require a moved part of at least
+    /// `read::shift_check::MIN_SHIFTED_SPAN` (8) bases (branch `shiftcheck-ends`). So every cap
+    /// the check made here came from a moved part of fewer than eight bases; and the fixture
+    /// writes its shortened tract with the gap, so none of its reads is placed a copy off. Those
+    /// caps were chance explanations of mismatches near read ends, the defect the floor removes.
+    /// It was `2548770452332af277683ae7494ae910`.
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "983f48625a502b580b8c048239401325";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1012,7 +1036,15 @@ mod tests {
     /// **Re-recorded 2026-12-05** when the repeat-shift check (`read::shift_check`) was merged:
     /// it caps the quality of bases a read shows because it sits a repeat copy off, so the calls
     /// move. Checked in the Linux container and on macOS (arm64).
-    const WITH_ERRORS_CALLS_MD5: &str = "6e35bf86a68628b417ec9cf2453d9877";
+    ///
+    /// **Re-recorded 2026-12-05 on macOS (arm64) only**, back to the value it had before the
+    /// repeat-shift check, when the check began to require a moved part of at least
+    /// `read::shift_check::MIN_SHIFTED_SPAN` (8) bases (branch `shiftcheck-ends`). So every cap
+    /// the check made here came from a moved part of fewer than eight bases; and the fixture
+    /// writes its shortened tract with the gap, so none of its reads is placed a copy off. Those
+    /// caps were chance explanations of mismatches near read ends, the defect the floor removes.
+    /// It was `6e35bf86a68628b417ec9cf2453d9877`.
+    const WITH_ERRORS_CALLS_MD5: &str = "914ad367befe9e15c93030ae54d05d58";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1201,7 +1233,15 @@ mod tests {
     /// ordinary positions, so its numbers, and the calls made with them, move. Re-recorded again
     /// the same day for the repeat-shift check (`read::shift_check`), which caps the quality of
     /// bases a read shows because it sits a repeat copy off. Check on Linux.
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "dcaa0e605e11692b5577cae6c18fb762";
+    ///
+    /// **Re-recorded 2026-12-05 on macOS (arm64) only**, back to the value it had before the
+    /// repeat-shift check, when the check began to require a moved part of at least
+    /// `read::shift_check::MIN_SHIFTED_SPAN` (8) bases (branch `shiftcheck-ends`). So every cap
+    /// the check made here came from a moved part of fewer than eight bases; and the fixture
+    /// writes its shortened tract with the gap, so none of its reads is placed a copy off. Those
+    /// caps were chance explanations of mismatches near read ends, the defect the floor removes.
+    /// It was `dcaa0e605e11692b5577cae6c18fb762`.
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "bd130982c1ae6d921c26698dd3a6a5b9";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1454,7 +1494,15 @@ mod tests {
     /// **Re-recorded 2026-12-05** when the repeat-shift check (`read::shift_check`) was merged:
     /// it caps the quality of bases a read shows because it sits a repeat copy off, so the calls
     /// move. Checked in the Linux container and on macOS (arm64).
-    const OF_21_SAMPLES_CALLS_MD5: &str = "142c19a4176275316c0eb76b70efdbe0";
+    ///
+    /// **Re-recorded 2026-12-05 on macOS (arm64) only**, back to the value it had before the
+    /// repeat-shift check, when the check began to require a moved part of at least
+    /// `read::shift_check::MIN_SHIFTED_SPAN` (8) bases (branch `shiftcheck-ends`). So every cap
+    /// the check made here came from a moved part of fewer than eight bases; and the fixture
+    /// writes its shortened tract with the gap, so none of its reads is placed a copy off. Those
+    /// caps were chance explanations of mismatches near read ends, the defect the floor removes.
+    /// It was `142c19a4176275316c0eb76b70efdbe0`.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "1a540b1d56a3337a9e000ea8fcb30d66";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

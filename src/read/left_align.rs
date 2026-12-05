@@ -210,6 +210,7 @@ impl<R: RefSeq> LeftAlignPreparer<R> {
             &scratch.shift_window,
             start,
             prior,
+            crate::read::shift_check::MIN_SHIFTED_SPAN,
             &mut scratch.shift,
         );
         Ok(())
