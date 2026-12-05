@@ -202,13 +202,15 @@ pub fn cap_shift_explained_bases(
             }
             let lo = j.saturating_sub(LOCAL_REACH);
             let hi = (j + LOCAL_REACH + 1).min(n);
+            // At most `LOCAL_MISFITS` misfits: no misfit past that many. Counting stops at the
+            // first one past it, which in sequence that does not fit comes within a few bases.
             (lo..hi)
                 .filter(|&k| {
                     let (qk, rk) = pairs[k];
                     counted(qk) && mismatch(qk, (rk as i64 + d) as usize)
                 })
-                .count()
-                <= LOCAL_MISFITS
+                .nth(LOCAL_MISFITS)
+                .is_none()
         });
         if !fits_somewhere {
             continue;
