@@ -1189,7 +1189,11 @@ mod tests {
     /// bases a read shows because it sits a repeat copy off. Check on Linux.
     /// **Re-recorded 2026-12-04 on macOS (arm64) only** on branch `dvgap-misplace`, for the read
     /// misplacement term (`read::misplacement`). Check on Linux.
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "dc8cf0dcc015b039e8e9f4b4699a5f7f";
+    ///
+    /// **Re-recorded 2026-12-05 on macOS (arm64) only** on branch `dvgap-misplace-v2`: the term
+    /// is computed in log space, and a read straddling a segment's start is judged with the reads
+    /// to its left. It was `dc8cf0dcc015b039e8e9f4b4699a5f7f`. Check on Linux.
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "3ca20a9cc325bea2189e4091e292dea3";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1433,7 +1437,7 @@ mod tests {
     /// ordinary positions, so its numbers, and the calls made with them, move. Re-recorded again
     /// the same day for the repeat-shift check (`read::shift_check`), which caps the quality of
     /// bases a read shows because it sits a repeat copy off. Check on Linux.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "475ce32b78b546142ecdaef4b9e9dc63";
+    const OF_21_SAMPLES_CALLS_MD5: &str = "dbf6abaafb14d3bde75d4ded25683308";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

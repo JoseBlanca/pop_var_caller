@@ -21,32 +21,69 @@
 //!
 //! - `10^(−MAPQ/10)` is what the aligner says about the copies it saw;
 //! - `π` is the prior that the read came from a copy it could not see;
-//! - `k` is the number of the read's mismatches (base quality 20 or more) and indels that **no
-//!   variant of this sample explains** — the rule [`ExplainedRule`] decides that;
+//! - `k` is the number of the read's substitutions (base quality 20 or more) that **no variant
+//!   of this sample explains**, each weighted by the chance its column could have confirmed a
+//!   heterozygote (below);
 //! - `LR(k)` is how much likelier those `k` differences are if the read came from a copy `X`
 //!   divergent than if it was placed right with a per-base error `e`:
-//!   `((X + e)/e)^k · ((1 − X − e)/(1 − e))^(L − k)` over the read's `L` counted bases
-//!   ([`Form::Binomial`]), or `(X/e)^k` without the length term ([`Form::PerMismatch`], the
-//!   report's toy).
+//!   `((X + e)/e)^k · ((1 − X − e)/(1 − e))^(L − k)` over the read's `L` compared bases, each
+//!   weighted the same way.
 //!
 //! The read's misplacement probability `m = odds / (1 + odds)` then replaces the mapping-quality
-//! error in the mint's `max(base error, mapping error)`, so it reaches every observation the read
-//! makes on the generic path through the one number the psp already carries per read (`q_sum`):
-//! **no format change**. At `m` near one half the read's error is capped at one half by the
-//! likelihood ([`MAX_CHARGED_ERROR`](crate::calling::likelihood)), where it no longer favours the
-//! allele it shows over one other copy by more than the three-way spread.
+//! error in the mint's `max(base error, mapping error)` where it is the larger, so it reaches
+//! every observation the read makes on the generic path through the one number the psp already
+//! carries per read (`q_sum`): **no format change**. A read is never charged *less* than its
+//! mapping quality says. At `m` near one half the read's error is capped at one half by the
+//! likelihood ([`MAX_CHARGED_ERROR`](crate::calling::likelihood::generic::MAX_CHARGED_ERROR)),
+//! where it no longer favours the allele it shows over one other copy by more than the three-way
+//! spread. Everything is computed in log space, so a read with thousands of unexplained
+//! differences (a long read from a divergent copy) is charged one half, not overflowed.
 //!
-//! # Which mismatches are explained, and why that needs to look ahead
+//! # Assumptions the model makes
 //!
-//! A mismatch is explained when the sample's own reads say it carries a variant there. That is a
+//! - **The mapping quality is treated as a prior, and the mismatches update it.** An aligner's
+//!   MAPQ is already a posterior given the read's bases — the mismatches are part of why the
+//!   alternative placement scored lower — so multiplying `10^(−MAPQ/10)` by `LR(k)` counts them a
+//!   second time. It is done on purpose: in segmental duplications MAPQ is far too confident (the
+//!   median of 32 above, for reads that make false heterozygotes), and the genome-wide
+//!   measurement (`doc/devel/reports/reviews/dv_gap_dvgap-misplace_2026-12-04.md`) is of this
+//!   form. The alternative, `10^(−MAPQ/10) + π · LR(k)`, has not been measured.
+//! - **The column test is diploid with a heterozygosity of 1 in 1,000**
+//!   ([`COLUMN_HETEROZYGOSITY`]), whatever ploidy and diversity the run declares. In a
+//!   tetraploid a simplex variant shows in fewer of a column's reads than a diploid
+//!   heterozygote does, so at low depth it is explained less often than it should be and its
+//!   reads are charged a little more; in a species ten times as diverse a column calls slightly
+//!   fewer variants than it should. Both move the charge of correctly placed reads, at low
+//!   depth, by amounts of the size worked out in the review
+//!   (`doc/devel/reports/reviews/code_review_fix1_misplace_2026-12-05.md`, question 4).
+//! - **Only this sample's reads are seen** — psps are built per sample, so a variant another
+//!   sample carries does not explain a difference here.
+//!
+//! # Which differences are explained, and why that needs to look ahead
+//!
+//! A difference is explained when the sample's own reads say it carries a variant there: a
+//! one-column genotyper ([`column_calls_variant`]) calls the column non-reference. That is a
 //! question about the *column*, and the walk sees a column whole only once every read covering
 //! it has arrived. So the read stream is held back by one read length: a read is released when
 //! the stream has moved past its last base ([`MisplacementLookahead`]), and the columns it covers
-//! are complete by then. **Only this sample's reads are seen** — psps are built per sample, so a
-//! variant another sample carries does not explain a mismatch here.
+//! are complete by then.
 //!
-//! On by default ([`DEFAULT_MODEL`]); `PVC_MISPLACE=off` switches it off (see
-//! [`model_from_env`]).
+//! A difference the column does not call counts by **the chance its column could have
+//! confirmed a heterozygous variant at all** ([`confirmation_chance`]), and so does each
+//! compared base: a read is not charged for what its sample's depth could not have explained.
+//! That chance is not monotone in depth — 1 in 2 at one read (the read's own difference is a
+//! call), 1 in 4 at two, 1 in 2 at three, 11 in 16 at four, one from about 30 on — so a column
+//! covered once explains every difference in it and, at about 1x, the term is inert. That is the
+//! intended degradation for the thinnest samples.
+//!
+//! # Reads to the left of a segment
+//!
+//! A read that starts before the segment being walked needs the columns to its left, which the
+//! reads ending before the segment fill. The stream feeding the look-ahead
+//! (`locus_generation::pileup::generator`) asks for those reads too and hands them in through
+//! [`MisplacementLookahead::add_context`]: they count in the columns and are never released.
+//! So a read is charged the same whichever segment streams it, and wherever a `--regions` run
+//! starts.
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::bam::alignment_input::CigarOp;
@@ -62,129 +99,71 @@ pub const MIN_COUNTED_QUALITY: u8 = 20;
 /// The per-base error of a correctly placed read at base quality 20 or more: 1 in 1,000, pvc's
 /// own default error rate (`parameter_estimation::DEFAULT_ERROR_RATE`). Written out rather than
 /// imported, because the read module may not depend on parameter estimation (the module graph
-/// would gain a cycle); keep the two equal.
+/// would gain a cycle); a test in `parameter_estimation` keeps the two equal.
 pub const PLACED_ERROR: f64 = 0.001;
 
 /// The heterozygosity the column test's prior uses: pvc's own species fallback, 1 in 1,000
-/// ([`Diversity::SPECIES_FALLBACK`](crate::types::Diversity::SPECIES_FALLBACK)); a homozygous
-/// variant is given half of it, as the report's toy did.
+/// ([`ExpectedHeterozygosity::SPECIES_FALLBACK`](crate::types::ExpectedHeterozygosity::SPECIES_FALLBACK));
+/// a homozygous variant is given half of it, as the report's toy did.
 pub const COLUMN_HETEROZYGOSITY: f64 = 1e-3;
 
 /// More reads held back than this and the oldest is released whatever the stream holds: a
-/// pileup of tens of thousands of reads (a centromeric satellite) must not hold the walk.
-const MAX_HELD_READS: usize = 20_000;
+/// pileup of tens of thousands of reads (a centromeric satellite) must not hold the walk, nor
+/// the memory that goes with it.
+///
+/// **Sized by memory, and it costs no answer.** The look-ahead holds about 1.1 KB a 148-base read
+/// beside the read itself (the review's measurement, `review_bytes_held_per_read_at_the_cap`:
+/// 544 bytes a 100-base read), so 20,000 reads is about 22 MB a sample. Every held read starts
+/// within one read length of the oldest, so 20,000 held reads is a pileup about 20,000 deep:
+/// when the cap forces a release, each column the released read covers already holds thousands
+/// of reads, far past the 64 at which [`confirmation_chance`] is one, and a call there does not
+/// turn on the reads still to come. It sits below the walker's own ceiling,
+/// `DEFAULT_MAX_ACTIVE_READS` (32,768), so the look-ahead never holds more than the walk itself
+/// is prepared to.
+pub const MAX_HELD_READS: usize = 20_000;
 
-/// How `LR(k)` is formed — see the module documentation.
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub enum Form {
-    /// `(X/e)^k`: the report's toy, which charges nothing for the bases that agree.
-    PerMismatch,
-    /// `((X+e)/e)^k · ((1−X−e)/(1−e))^(L−k)`: the binomial likelihood ratio over the read.
-    Binomial,
-}
-
-/// Which of a read's differences count in `k`.
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub enum ExplainedRule {
-    /// A difference shown by at least `max(2, 0.02 × depth)` of the column's reads (pvc's own
-    /// locus-building rule): "a second read supports it".
-    SecondRead,
-    /// A difference a one-column genotyper calls non-reference over the column's reads.
-    ColumnCall,
-    /// The same genotyper, each read weighted by `1 − m₀`, `m₀` being its misplacement with every
-    /// difference counted: one round of a first pass, so that reads from another copy do not
-    /// explain each other's differences.
-    WeightedColumnCall,
-    /// [`ColumnCall`](Self::ColumnCall), with each difference — and each compared base — counted
-    /// by **the chance its column could have confirmed a heterozygous variant at all**: at a
-    /// column of 3 reads a real heterozygote is called one time in two, so a difference there
-    /// that the column does not call counts one half, and at 30 reads it counts whole. A read
-    /// is not charged for what its sample's depth could not have explained.
-    ConfirmableColumnCall,
-    /// [`ConfirmableColumnCall`](Self::ConfirmableColumnCall), and the column's share of reads
-    /// showing the difference must also favour a heterozygote (one half) over **one extra copy
-    /// placed here** (one third) — above `ln(4/3)/ln 2`, 0.415. Paralogous differences carried by
-    /// misplaced reads sit at a third or less; with the two given equal priors (a heterozygous
-    /// site is 1 in 1,000 bases, a column carrying a 3% divergent extra copy about
-    /// 5 in 100 × 3 in 100 = 1.5 in 1,000) this is where the two cross.
-    BalancedColumnCall,
-    /// Every difference counts.
-    Nothing,
-}
+/// How many emptied buffer pairs are kept beyond the reads held, and how many queue slots a
+/// [`reset`](MisplacementLookahead::reset) keeps: enough for ordinary depth without a fresh
+/// allocation per read, few enough that a deep pileup's high-water mark is given back.
+const SPARE_KEPT: usize = 256;
 
 /// The model's constants.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct MisplacementModel {
-    pub form: Form,
     /// `X`, the divergence of the copy a misplaced read came from.
     pub divergence: f64,
     /// `π`, the prior that a read came from a copy the aligner could not see.
     pub unseen_copy_prior: f64,
-    pub rule: ExplainedRule,
-    /// Whether a read's insertions and deletions count as differences. An indel inside a
-    /// tandem repeat is a common sequencing error (stutter) of a correctly placed read, so it says
-    /// little about where the read came from; substitutions carry the other copy's signal.
-    pub count_indels: bool,
 }
 
 impl MisplacementModel {
     /// `ln P(misplaced)` for a read of mapping quality `mapq` with `k` unexplained differences
-    /// over `counted` compared bases.
+    /// over `counted` compared bases. Never NaN for finite, non-negative `k` and `counted`, and
+    /// never above zero.
     #[must_use]
     pub fn ln_misplaced(&self, mapq: u8, k: f64, counted: f64) -> f64 {
-        let odds = self.odds(mapq, k, counted);
-        float::ln(odds / (1.0 + odds))
+        let ln_odds = self.ln_odds(mapq, k, counted);
+        // ln(o / (1 + o)), arranged so neither exponential can overflow.
+        if ln_odds > 0.0 {
+            -float::ln_1p(float::exp(-ln_odds))
+        } else {
+            ln_odds - float::ln_1p(float::exp(ln_odds))
+        }
     }
 
-    fn odds(&self, mapq: u8, k: f64, counted: f64) -> f64 {
+    fn ln_odds(&self, mapq: u8, k: f64, counted: f64) -> f64 {
         let e = PLACED_ERROR;
         let x = self.divergence;
-        let prior = float::powf(10.0, -f64::from(mapq) / 10.0) + self.unseen_copy_prior;
-        let ln_lr = match self.form {
-            Form::PerMismatch => k * float::ln(x / e),
-            Form::Binomial => {
-                k * float::ln((x + e) / e)
-                    + (counted - k).max(0.0) * float::ln((1.0 - x - e) / (1.0 - e))
-            }
-        };
-        prior * float::exp(ln_lr)
+        let ln_prior =
+            float::ln(float::powf(10.0, -f64::from(mapq) / 10.0) + self.unseen_copy_prior);
+        let ln_lr = k * float::ln((x + e) / e)
+            + (counted - k).max(0.0) * float::ln((1.0 - x - e) / (1.0 - e));
+        ln_prior + ln_lr
     }
 }
 
-/// The model in force: [`DEFAULT_MODEL`] unless `PVC_MISPLACE` says otherwise — `off` for none,
-/// or `<form>:<X>:<π>:<rule>[:subs]` with form `toy` or `bin` and rule `second`, `column`,
-/// `weighted`, `confirmable`, `balanced` or `none` — e.g. `bin:0.03:1e-4:confirmable:subs`, which
-/// is the default. **An experiment's switch, not an interface**: it exists to measure the model
-/// against the same build without it, and goes when the model is adopted or dropped.
-///
-/// # Panics
-///
-/// On a value it cannot parse: a typo must not silently run something else.
-#[must_use]
-pub fn model_from_env() -> Option<MisplacementModel> {
-    static MODEL: std::sync::OnceLock<Option<MisplacementModel>> = std::sync::OnceLock::new();
-    *MODEL.get_or_init(|| {
-        let Ok(value) = std::env::var("PVC_MISPLACE") else {
-            return Some(DEFAULT_MODEL);
-        };
-        if value == "off" {
-            return None;
-        }
-        if value.is_empty() {
-            return Some(DEFAULT_MODEL);
-        }
-        Some(parse_model(&value).unwrap_or_else(|| {
-            panic!(
-                "PVC_MISPLACE={value}: expected off or \
-                 <toy|bin>:<X>:<pi>:<second|column|weighted|confirmable|balanced|none>[:subs]"
-            )
-        }))
-    })
-}
-
-/// **The model a run uses by default**: the binomial likelihood ratio, a copy 3 in 100 divergent
-/// (`X`), a prior of 1 in 10,000 that a read came from a copy the aligner could not see (`π`),
-/// substitutions only, each counted by the chance its column could have confirmed it.
+/// **The model a run uses**: a copy 3 in 100 divergent (`X`), and a prior of 1 in 10,000 that a
+/// read came from a copy the aligner could not see (`π`).
 ///
 /// - `X = 0.03`: segmental duplications are copies at least 90 in 100 identical, and the ones
 ///   that lend reads at a mapping quality of 20 or more are the close ones, 95 to 99 in 100; 3 in
@@ -195,53 +174,9 @@ pub fn model_from_env() -> Option<MisplacementModel> {
 ///   than once are 19 Mb, 6 in 1,000 of the genome, so at most about 3 reads in 1,000 come
 ///   from a copy the reference lacks. Measured at 1e-5, 1e-3 and 3e-3 as well.
 pub const DEFAULT_MODEL: MisplacementModel = MisplacementModel {
-    form: Form::Binomial,
     divergence: 0.03,
     unseen_copy_prior: 1e-4,
-    rule: ExplainedRule::ConfirmableColumnCall,
-    count_indels: false,
 };
-
-fn parse_model(value: &str) -> Option<MisplacementModel> {
-    let parts: Vec<&str> = value.split(':').collect();
-    let (form, x, pi, rule, count_indels) = match parts.as_slice() {
-        [form, x, pi, rule] => (form, x, pi, rule, true),
-        [form, x, pi, rule, "subs"] => (form, x, pi, rule, false),
-        _ => return None,
-    };
-    let form = match *form {
-        "toy" => Form::PerMismatch,
-        "bin" => Form::Binomial,
-        _ => return None,
-    };
-    let rule = match *rule {
-        "second" => ExplainedRule::SecondRead,
-        "column" => ExplainedRule::ColumnCall,
-        "weighted" => ExplainedRule::WeightedColumnCall,
-        "confirmable" => ExplainedRule::ConfirmableColumnCall,
-        "balanced" => ExplainedRule::BalancedColumnCall,
-        "none" => ExplainedRule::Nothing,
-        _ => return None,
-    };
-    let divergence: f64 = x.parse().ok().filter(|v: &f64| *v > 0.0 && *v < 0.5)?;
-    let unseen_copy_prior: f64 = pi.parse().ok().filter(|v: &f64| *v >= 0.0 && *v < 1.0)?;
-    Some(MisplacementModel {
-        form,
-        divergence,
-        unseen_copy_prior,
-        rule,
-        count_indels,
-    })
-}
-
-/// A difference's identity inside a column: a base (0–3), or an insertion or deletion and its
-/// length.
-fn difference_code(kind: u32, len_or_base: u32) -> u32 {
-    (len_or_base << 2) | kind
-}
-const SUBSTITUTION: u32 = 0;
-const INSERTION: u32 = 1;
-const DELETION: u32 = 2;
 
 fn base_index(base: u8) -> Option<u32> {
     match base.to_ascii_uppercase() {
@@ -258,17 +193,10 @@ type SpareBuffers = (Vec<(u32, u32)>, Vec<u32>);
 
 struct HeldRead {
     read: PreparedRead,
-    /// `(1-based position, difference code)` of each counted difference.
+    /// `(1-based position, base index)` of each counted substitution.
     differences: Vec<(u32, u32)>,
     /// The positions of the bases at quality 20 or more the read lines up against the reference.
     covered: Vec<u32>,
-}
-
-/// One column's tallies: reads (and weighted reads) covering it at quality 20 or more.
-#[derive(Copy, Clone, Default)]
-struct Depth {
-    reads: f64,
-    weighted: f64,
 }
 
 /// **The read stream held back by one read length**, so that every column a read covers is
@@ -276,18 +204,29 @@ struct Depth {
 ///
 /// Reads go in in stream order ([`hold`](Self::hold)) and come out in the same order
 /// ([`release`](Self::release)), each with its `mq_log_err` replaced by `ln P(misplaced)` when that
-/// is the larger. Nothing else about a read changes.
+/// is the larger. Nothing else about a read changes. Reads that only fill columns go in through
+/// [`add_context`](Self::add_context) and never come out.
 pub struct MisplacementLookahead {
     model: MisplacementModel,
     held: VecDeque<HeldRead>,
-    /// Depth per position from `depth_origin` (1-based) on.
-    depth: VecDeque<Depth>,
+    /// Reads at quality 20 or more covering each position from `depth_origin` (1-based) on.
+    depth: VecDeque<u32>,
     depth_origin: u32,
-    /// `(position, difference code)` → (reads, weighted reads) showing it.
-    differences: BTreeMap<(u32, u32), Depth>,
+    /// `(position, base index)` → reads showing that substitution.
+    differences: BTreeMap<(u32, u32), u32>,
     reference: Vec<u8>,
-    /// Emptied buffers of released reads, reused so a read costs no allocation.
+    /// Emptied buffers of released reads, reused so a read costs no allocation; never more than
+    /// [`SPARE_KEPT`] beyond the reads held.
     spare: Vec<SpareBuffers>,
+    /// **A read handed in that starts past the oldest held read's end**, compared against the
+    /// reference but not yet in the columns. It goes in once every held read ending before it
+    /// has been released, so the columns never span the stretch between them. Before
+    /// 2026-12-05 such a read was tallied at once, and the column vector was resized across
+    /// the whole stretch since the last read — for a read after an assembly gap or a long
+    /// read-free stretch, tens of millions of entries, kept until the chromosome ended.
+    /// Holding it back changes no charge: it covers none of the columns of the reads released
+    /// before it goes in.
+    incoming: Option<HeldRead>,
 }
 
 impl MisplacementLookahead {
@@ -301,20 +240,27 @@ impl MisplacementLookahead {
             differences: BTreeMap::new(),
             reference: Vec::new(),
             spare: Vec::new(),
+            incoming: None,
         }
     }
 
-    /// Forget every column and held read: a new region's stream starts afresh.
+    /// Forget every column and held read: a new region's stream starts afresh. Gives back what a
+    /// deep pileup grew beyond [`SPARE_KEPT`] reads.
     pub fn reset(&mut self) {
         self.held.clear();
+        self.held.shrink_to(SPARE_KEPT);
+        self.incoming = None;
         self.depth.clear();
+        self.depth.shrink_to(SPARE_KEPT * 4);
         self.differences.clear();
         self.depth_origin = 0;
+        self.spare.truncate(SPARE_KEPT);
+        self.spare.shrink_to(SPARE_KEPT);
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.held.is_empty()
+        self.held.is_empty() && self.incoming.is_none()
     }
 
     /// Whether the oldest held read can go: the newest read starts past its last base (so no
@@ -324,7 +270,9 @@ impl MisplacementLookahead {
         let Some(oldest) = self.held.front() else {
             return false;
         };
-        stream_ended
+        // An incoming read waits only behind a held read that ends before it.
+        self.incoming.is_some()
+            || stream_ended
             || self.held.len() > MAX_HELD_READS
             || self
                 .held
@@ -333,7 +281,7 @@ impl MisplacementLookahead {
     }
 
     /// Take a read into the window: find its differences against the reference and add it to
-    /// the columns.
+    /// the columns. It comes out again through [`release`](Self::release).
     ///
     /// # Errors
     ///
@@ -343,6 +291,60 @@ impl MisplacementLookahead {
         read: PreparedRead,
         reference: &R,
     ) -> Result<(), RefSeqError> {
+        debug_assert!(
+            self.incoming.is_none(),
+            "a read is held only while the oldest is not ready, and an incoming read makes it so"
+        );
+        let (differences, covered) = self.compare(&read, reference)?;
+        let held = HeldRead {
+            read,
+            differences,
+            covered,
+        };
+        let waits = self
+            .held
+            .front()
+            .is_some_and(|oldest| held.read.alignment_start > oldest.read.alignment_end);
+        if waits {
+            self.incoming = Some(held);
+        } else {
+            self.admit(held);
+        }
+        Ok(())
+    }
+
+    /// Add a read to the columns **without holding it**: a read the stream will not emit — one
+    /// ending before the segment begins — whose bases the reads it overlaps must still be judged
+    /// against. Given in stream order with the held reads.
+    ///
+    /// # Errors
+    ///
+    /// When the reference cannot serve the read's span.
+    pub fn add_context<R: RawRefSeq + ?Sized>(
+        &mut self,
+        read: &PreparedRead,
+        reference: &R,
+    ) -> Result<(), RefSeqError> {
+        let (mut differences, mut covered) = self.compare(read, reference)?;
+        self.add_columns(read.alignment_start, &differences, &covered);
+        differences.clear();
+        covered.clear();
+        self.spare.push((differences, covered));
+        Ok(())
+    }
+
+    /// Put a read into the columns and the queue.
+    fn admit(&mut self, held: HeldRead) {
+        self.add_columns(held.read.alignment_start, &held.differences, &held.covered);
+        self.held.push_back(held);
+    }
+
+    /// Find a read's differences and compared bases against the reference.
+    fn compare<R: RawRefSeq + ?Sized>(
+        &mut self,
+        read: &PreparedRead,
+        reference: &R,
+    ) -> Result<SpareBuffers, RefSeqError> {
         let start = read.alignment_start;
         let end = read.alignment_end.max(start);
         reference.fetch_raw_into(
@@ -369,41 +371,37 @@ impl MisplacementLookahead {
                         {
                             covered.push(ref_pos);
                             if read_index != ref_index {
-                                differences
-                                    .push((ref_pos, difference_code(SUBSTITUTION, read_index)));
+                                differences.push((ref_pos, read_index));
                             }
                         }
                         ref_pos += 1;
                         read_pos += 1;
                     }
                 }
-                CigarOp::Insertion(len) => {
-                    if self.model.count_indels {
-                        differences.push((ref_pos, difference_code(INSERTION, len)));
-                    }
-                    read_pos += len as usize;
-                }
-                CigarOp::Deletion(len) => {
-                    if self.model.count_indels {
-                        differences.push((ref_pos, difference_code(DELETION, len)));
-                    }
-                    ref_pos += len;
-                }
-                CigarOp::Skip(len) => ref_pos += len,
-                CigarOp::SoftClip(len) => read_pos += len as usize,
+                // An indel inside a tandem repeat is a common sequencing error (stutter) of a
+                // correctly placed read, so it says little about where the read came from;
+                // substitutions carry the other copy's signal. Measured both ways on the genome.
+                CigarOp::Insertion(len) | CigarOp::SoftClip(len) => read_pos += len as usize,
+                CigarOp::Deletion(len) | CigarOp::Skip(len) => ref_pos += len,
                 CigarOp::HardClip(_) | CigarOp::Padding(_) => {}
             }
         }
-        let weight = 1.0
-            - float::exp(self.model.ln_misplaced(
-                read.mapq,
-                differences.len() as f64,
-                covered.len() as f64,
-            ));
+        Ok((differences, covered))
+    }
+
+    /// Add a read's compared bases and differences to the columns.
+    ///
+    /// With nothing held, the columns before `start` are no read's concern any more — reads
+    /// arrive in start order — so they are dropped first, and the column vector never spans a
+    /// stretch between reads.
+    fn add_columns(&mut self, start: u32, differences: &[(u32, u32)], covered: &[u32]) {
+        if self.held.is_empty() {
+            self.forget_before(start);
+        }
         if self.depth.is_empty() {
             self.depth_origin = start;
         }
-        for &position in &covered {
+        for &position in covered {
             if position < self.depth_origin {
                 // A read starting before what the window keeps — only after a release forced by
                 // the hold limit. Its columns are already gone; it adds nothing to them.
@@ -411,68 +409,40 @@ impl MisplacementLookahead {
             }
             let at = (position - self.depth_origin) as usize;
             if at >= self.depth.len() {
-                self.depth.resize(at + 1, Depth::default());
+                self.depth.resize(at + 1, 0);
             }
-            self.depth[at].reads += 1.0;
-            self.depth[at].weighted += weight;
+            self.depth[at] += 1;
         }
-        for &difference in &differences {
-            let tally = self.differences.entry(difference).or_default();
-            tally.reads += 1.0;
-            tally.weighted += weight;
+        for &difference in differences {
+            *self.differences.entry(difference).or_default() += 1;
         }
-        self.held.push_back(HeldRead {
-            read,
-            differences,
-            covered,
-        });
-        Ok(())
     }
 
     /// Release the oldest held read, its mapping error replaced by its misplacement where that
     /// is the larger.
     pub fn release(&mut self) -> Option<PreparedRead> {
-        let held = self.held.pop_front()?;
-        let balanced = self.model.rule == ExplainedRule::BalancedColumnCall;
-        let confirmable = balanced || self.model.rule == ExplainedRule::ConfirmableColumnCall;
-        let chance = |depth: f64| {
-            if balanced {
-                balanced_confirmation_chance(depth)
-            } else {
-                confirmation_chance(depth)
-            }
-        };
-        let unexplained: f64 = held
-            .differences
-            .iter()
-            .filter(|&&difference| !self.explained(difference))
-            .map(|&(position, _)| {
-                if confirmable {
-                    chance(self.depth_at(position).reads)
-                } else {
-                    1.0
-                }
-            })
-            .sum();
-        let counted: f64 = if confirmable {
-            held.covered
-                .iter()
-                .map(|&position| chance(self.depth_at(position).reads))
-                .sum()
-        } else {
-            held.covered.len() as f64
-        };
         let HeldRead {
             mut read,
             mut differences,
             mut covered,
-            ..
-        } = held;
+        } = self.held.pop_front()?;
+        let unexplained: f64 = differences
+            .iter()
+            .filter(|&&difference| !self.explained(difference))
+            .map(|&(position, _)| confirmation_chance(self.depth_at(position)))
+            .sum();
+        let counted: f64 = covered
+            .iter()
+            .map(|&position| confirmation_chance(self.depth_at(position)))
+            .sum();
         let ln_misplaced = self.model.ln_misplaced(read.mapq, unexplained, counted);
-        read.mq_log_err = read.mq_log_err.max(ln_misplaced);
-        differences.clear();
-        covered.clear();
-        self.spare.push((differences, covered));
+        read.mq_log_err = charged_ln_error(read.mq_log_err, ln_misplaced);
+        self.spare.truncate(self.held.len() + SPARE_KEPT);
+        if self.spare.len() < self.held.len() + SPARE_KEPT {
+            differences.clear();
+            covered.clear();
+            self.spare.push((differences, covered));
+        }
         // Columns before the next read's first base are never asked about again: reads come out
         // in the order they went in, which is the stream's start order.
         if let Some(next) = self.held.front() {
@@ -480,6 +450,15 @@ impl MisplacementLookahead {
             self.forget_before(keep_from);
         } else {
             self.forget_before(read.alignment_end.saturating_add(1));
+        }
+        // The incoming read goes in once no held read ends before it.
+        let admits = self.incoming.as_ref().is_some_and(|incoming| {
+            self.held
+                .front()
+                .is_none_or(|oldest| incoming.read.alignment_start <= oldest.read.alignment_end)
+        });
+        if admits && let Some(incoming) = self.incoming.take() {
+            self.admit(incoming);
         }
         Some(read)
     }
@@ -502,42 +481,40 @@ impl MisplacementLookahead {
         }
     }
 
-    fn depth_at(&self, position: u32) -> Depth {
+    /// Reads at quality 20 or more covering `position`, as a count for the column test.
+    fn depth_at(&self, position: u32) -> f64 {
         position
             .checked_sub(self.depth_origin)
             .and_then(|at| self.depth.get(at as usize).copied())
-            .unwrap_or_default()
+            .map_or(0.0, f64::from)
     }
 
+    /// Whether the column calls this substitution: the read's own copy counts among the reads
+    /// showing it.
     fn explained(&self, difference: (u32, u32)) -> bool {
-        let shown = self
-            .differences
-            .get(&difference)
-            .copied()
-            .unwrap_or_default();
-        let depth = self.depth_at(difference.0);
-        match self.model.rule {
-            ExplainedRule::Nothing => false,
-            ExplainedRule::SecondRead => {
-                let depth = depth.reads.max(shown.reads);
-                shown.reads >= 2.0_f64.max(0.02 * depth)
-            }
-            ExplainedRule::ColumnCall | ExplainedRule::ConfirmableColumnCall => {
-                column_calls_variant(shown.reads, depth.reads)
-            }
-            ExplainedRule::BalancedColumnCall => {
-                column_calls_balanced_variant(shown.reads, depth.reads)
-            }
-            ExplainedRule::WeightedColumnCall => {
-                column_calls_variant(shown.weighted, depth.weighted)
-            }
-        }
+        let shown = self.differences.get(&difference).copied().unwrap_or(0);
+        column_calls_variant(f64::from(shown), self.depth_at(difference.0))
+    }
+}
+
+/// The error a read is charged: its mapping error, or its misplacement where that is the larger.
+/// **A NaN misplacement is charged as certain** (ln 1 = 0, which the likelihood caps at one half)
+/// rather than dropped by `f64::max`, which returns the other operand: a read the arithmetic
+/// failed on is not one to trust. [`MisplacementModel::ln_misplaced`] cannot return NaN for the
+/// counts [`MisplacementLookahead`] gives it; this is the second line.
+fn charged_ln_error(mq_log_err: f64, ln_misplaced: f64) -> f64 {
+    debug_assert!(!ln_misplaced.is_nan(), "a NaN misplacement");
+    if ln_misplaced.is_nan() {
+        0.0
+    } else {
+        mq_log_err.max(ln_misplaced)
     }
 }
 
 /// Does a one-column genotyper call this difference — `shown` of `depth` reads — non-reference?
 /// Hom-ref, het and hom-alt with priors `1 − 1.5θ`, `θ` and `θ/2`, a wrong read at
-/// [`PLACED_ERROR`] spread over three bases: the report's toy column test.
+/// [`PLACED_ERROR`] spread over three bases: the report's toy column test. Diploid, with θ =
+/// [`COLUMN_HETEROZYGOSITY`] — see the module documentation's assumptions.
 #[must_use]
 pub fn column_calls_variant(shown: f64, depth: f64) -> bool {
     let depth = depth.max(shown);
@@ -549,56 +526,6 @@ pub fn column_calls_variant(shown: f64, depth: f64) -> bool {
     let het = float::ln(theta) + depth * float::ln(0.5);
     let hom_alt = float::ln(theta / 2.0) + shown * float::ln(1.0 - e) + other * float::ln(e / 3.0);
     het.max(hom_alt) > hom_ref
-}
-
-/// The share above which a heterozygote (1/2) beats one extra copy (1/3): `ln(4/3) / ln 2`.
-const BALANCED_SHARE: f64 = 0.415_037_499_278_843_8;
-
-/// [`column_calls_variant`], and the share favours a heterozygote over an extra copy.
-#[must_use]
-pub fn column_calls_balanced_variant(shown: f64, depth: f64) -> bool {
-    column_calls_variant(shown, depth) && shown > BALANCED_SHARE * depth.max(shown)
-}
-
-/// [`confirmation_chance`] for [`column_calls_balanced_variant`].
-#[must_use]
-pub fn balanced_confirmation_chance(depth: f64) -> f64 {
-    static TABLE: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
-    chance_from(&TABLE, depth, column_calls_balanced_variant)
-}
-
-fn chance_from(
-    table: &std::sync::OnceLock<Vec<f64>>,
-    depth: f64,
-    calls: fn(f64, f64) -> bool,
-) -> f64 {
-    let table = table.get_or_init(|| {
-        (0..512u32)
-            .map(|d| {
-                let depth = f64::from(d);
-                let Some(least) = (0..=d).find(|&n| calls(f64::from(n), depth)) else {
-                    return 0.0;
-                };
-                let mut ln_choose = 0.0f64;
-                let mut tail = 0.0;
-                for n in 0..=d {
-                    if n > 0 {
-                        ln_choose += float::ln(f64::from(d - n + 1)) - float::ln(f64::from(n));
-                    }
-                    if n >= least {
-                        tail += float::exp(ln_choose - depth * std::f64::consts::LN_2);
-                    }
-                }
-                tail
-            })
-            .collect()
-    });
-    let at = depth.round();
-    if at >= table.len() as f64 {
-        1.0
-    } else {
-        table[at.max(0.0) as usize]
-    }
 }
 
 /// The chance [`column_calls_variant`] calls a heterozygous variant in a column of `depth`
@@ -641,33 +568,150 @@ pub fn confirmation_chance(depth: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::read::prepared_read::phred_to_ln_perr;
+    use crate::read::{MateRole, PLACEHOLDER_READ_GROUP};
+    use crate::ref_seq::InMemoryRefSeq;
+    use std::sync::Arc;
 
-    fn model(rule: ExplainedRule) -> MisplacementModel {
-        MisplacementModel {
-            form: Form::PerMismatch,
-            divergence: 0.03,
-            unseen_copy_prior: 1e-4,
-            rule,
-            count_indels: true,
+    fn reference() -> InMemoryRefSeq {
+        let bases: Vec<u8> = (0..2_000usize)
+            .map(|i| b"ACGT"[(i * 7 + i / 3) % 4])
+            .collect();
+        InMemoryRefSeq::from_contigs(vec![bases])
+    }
+
+    /// A read of `len` bases at `start`, matching the reference except a substitution at each
+    /// of `changes` (1-based), base quality 30, mapping quality `mapq`.
+    fn read_of(
+        reference: &InMemoryRefSeq,
+        name: &str,
+        start: u32,
+        len: u32,
+        changes: &[u32],
+        mapq: u8,
+    ) -> PreparedRead {
+        let mut seq = Vec::new();
+        reference
+            .fetch_raw_into(ContigId(0), u64::from(start), u64::from(len), &mut seq)
+            .expect("in range");
+        for &at in changes {
+            let i = (at - start) as usize;
+            seq[i] = if seq[i] == b'A' { b'C' } else { b'A' };
+        }
+        PreparedRead {
+            chrom_id: 0,
+            alignment_start: start,
+            alignment_end: start + len - 1,
+            cigar: vec![CigarOp::Match(len)],
+            seq,
+            bq_baq: vec![30; len as usize],
+            mq_log_err: phred_to_ln_perr(mapq),
+            mapq,
+            is_reverse_strand: false,
+            qname: Arc::from(name),
+            mate_role: MateRole::Solo,
+            adaptor_boundary: None,
+            read_group: PLACEHOLDER_READ_GROUP,
         }
     }
 
-    #[test]
-    fn the_toys_odds_are_reproduced() {
-        // MAPQ 60, three unexplained mismatches: (1e-6 + 1e-4) · 30³.
-        let m = float::exp(model(ExplainedRule::Nothing).ln_misplaced(60, 3.0, 148.0));
-        let odds = (1e-6 + 1e-4) * 27_000.0;
-        assert!((m - odds / (1.0 + odds)).abs() < 1e-9, "{m}");
+    /// A 100-base read.
+    fn read(
+        reference: &InMemoryRefSeq,
+        name: &str,
+        start: u32,
+        changes: &[u32],
+        mapq: u8,
+    ) -> PreparedRead {
+        read_of(reference, name, start, 100, changes, mapq)
+    }
+
+    /// Drive a look-ahead the way the stream does: `context` reads first in, then `reads`,
+    /// releasing whatever is ready after each hold. The released reads' names and charges, in
+    /// release order.
+    fn charges_with_context(
+        context: Vec<PreparedRead>,
+        reads: Vec<PreparedRead>,
+        reference: &InMemoryRefSeq,
+    ) -> Vec<(String, f64)> {
+        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL);
+        for r in &context {
+            lookahead.add_context(r, reference).expect("in range");
+        }
+        let mut out = Vec::new();
+        for r in reads {
+            lookahead.hold(r, reference).expect("in range");
+            while lookahead.oldest_is_ready(false) {
+                let r = lookahead.release().expect("ready");
+                out.push((r.qname.to_string(), r.mq_log_err));
+            }
+        }
+        while lookahead.oldest_is_ready(true) {
+            let r = lookahead.release().expect("held");
+            out.push((r.qname.to_string(), r.mq_log_err));
+        }
+        out
+    }
+
+    fn charges(reads: Vec<PreparedRead>, reference: &InMemoryRefSeq) -> Vec<(String, f64)> {
+        charges_with_context(Vec::new(), reads, reference)
+    }
+
+    /// What a read of `len` clean bases at MAPQ 60 is charged with every column deep: its
+    /// misplacement, which the unseen-copy prior `π` puts above the aligner's 1 in a million
+    /// for a read this short (4.8 in a million at 100 bases).
+    fn clean_charge(len: u32) -> f64 {
+        phred_to_ln_perr(60).max(DEFAULT_MODEL.ln_misplaced(60, 0.0, f64::from(len)))
+    }
+
+    fn of(charges: &[(String, f64)], name: &str) -> f64 {
+        charges.iter().find(|(n, _)| n == name).expect("released").1
     }
 
     #[test]
-    fn the_binomial_form_charges_the_bases_that_agree() {
-        let bin = MisplacementModel {
-            form: Form::Binomial,
-            ..model(ExplainedRule::Nothing)
-        };
-        assert!(bin.ln_misplaced(60, 0.0, 148.0) < float::ln(1e-4));
-        assert!(bin.ln_misplaced(60, 4.0, 148.0) > bin.ln_misplaced(60, 3.0, 148.0));
+    fn the_odds_are_the_binomial_ratio_times_the_prior() {
+        // MAPQ 60, three unexplained differences over 148 compared bases.
+        let m = float::exp(DEFAULT_MODEL.ln_misplaced(60, 3.0, 148.0));
+        let lr = float::powi(0.031 / 0.001, 3) * float::powi(0.969 / 0.999, 145);
+        let odds = (1e-6 + 1e-4) * lr;
+        assert!((m - odds / (1.0 + odds)).abs() < 1e-12, "{m}");
+    }
+
+    #[test]
+    fn the_bases_that_agree_lower_the_odds_and_differences_raise_them() {
+        assert!(DEFAULT_MODEL.ln_misplaced(60, 0.0, 148.0) < float::ln(1e-4));
+        assert!(
+            DEFAULT_MODEL.ln_misplaced(60, 4.0, 148.0) > DEFAULT_MODEL.ln_misplaced(60, 3.0, 148.0)
+        );
+    }
+
+    /// **A read with many unexplained differences is charged at least as much as one with
+    /// fewer** (review 2026-12-05, Major). 450 unexplained substitutions over 15,000 compared
+    /// bases — a 3%-divergent copy seen by a long read — overflowed `exp` and gave NaN, which
+    /// `f64::max` then dropped, so the read most certainly misplaced was charged nothing.
+    #[test]
+    fn a_long_misplaced_read_is_charged_not_forgiven() {
+        let few = DEFAULT_MODEL.ln_misplaced(60, 20.0, 15_000.0);
+        let many = DEFAULT_MODEL.ln_misplaced(60, 450.0, 15_000.0);
+        assert!(
+            many >= few,
+            "20 differences: {few}; 450 differences: {many}"
+        );
+        assert!(!many.is_nan() && many <= 0.0 && many > -1e-12, "{many}");
+        // And the far side: a read whose odds underflow is charged a finite, tiny error.
+        let clean = DEFAULT_MODEL.ln_misplaced(60, 0.0, 1_000_000.0);
+        assert!(clean.is_finite() || clean == f64::NEG_INFINITY, "{clean}");
+        assert!(!clean.is_nan());
+    }
+
+    #[test]
+    fn a_nan_misplacement_is_charged_as_certain_not_dropped() {
+        // The release-build arm: the debug assertion stops a debug run first.
+        if !cfg!(debug_assertions) {
+            assert_eq!(charged_ln_error(-6.9, f64::NAN), 0.0);
+        }
+        assert_eq!(charged_ln_error(-6.9, -9.0), -6.9);
+        assert_eq!(charged_ln_error(-6.9, -2.0), -2.0);
     }
 
     #[test]
@@ -680,24 +724,280 @@ mod tests {
     #[test]
     fn a_column_of_three_confirms_a_heterozygote_one_time_in_two() {
         assert!((confirmation_chance(3.0) - 0.5).abs() < 1e-12);
+        assert!((confirmation_chance(1.0) - 0.5).abs() < 1e-12);
+        assert!((confirmation_chance(2.0) - 0.25).abs() < 1e-12);
         assert!(confirmation_chance(30.0) > 0.999);
         assert_eq!(confirmation_chance(0.0), 0.0);
         assert_eq!(confirmation_chance(500.0), 1.0);
     }
 
+    /// **Reads come out in the order they went in**, each once.
     #[test]
-    fn the_switch_parses_and_refuses() {
-        assert_eq!(
-            parse_model("bin:0.03:1e-4:weighted"),
-            Some(MisplacementModel {
-                form: Form::Binomial,
-                divergence: 0.03,
-                unseen_copy_prior: 1e-4,
-                rule: ExplainedRule::WeightedColumnCall,
-                count_indels: true,
-            })
+    fn reads_come_out_in_the_order_they_went_in() {
+        let reference = reference();
+        let names: Vec<String> = (0..40).map(|i| format!("r{i}")).collect();
+        let reads = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| read(&reference, name, 1 + 17 * i as u32, &[], 60))
+            .collect();
+        let out: Vec<String> = charges(reads, &reference)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(out, names);
+    }
+
+    /// **A read is held until a read starts past its last base**, and not a read longer.
+    #[test]
+    fn a_read_is_held_until_a_read_starts_past_its_end() {
+        let reference = reference();
+        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL);
+        lookahead
+            .hold(read(&reference, "a", 1, &[], 60), &reference)
+            .expect("in range");
+        assert!(!lookahead.oldest_is_ready(false), "nothing after it yet");
+        lookahead
+            .hold(read(&reference, "b", 100, &[], 60), &reference)
+            .expect("in range");
+        assert!(
+            !lookahead.oldest_is_ready(false),
+            "b starts on a's last base, so it covers a column of a's"
         );
-        assert_eq!(parse_model("bin:0.03:1e-4"), None);
-        assert_eq!(parse_model("nope:0.03:1e-4:none"), None);
+        lookahead
+            .hold(read(&reference, "c", 101, &[], 60), &reference)
+            .expect("in range");
+        assert!(lookahead.oldest_is_ready(false), "c starts past a's end");
+        assert_eq!(&*lookahead.release().expect("a").qname, "a");
+        assert!(!lookahead.oldest_is_ready(false), "c covers b's last base");
+        assert!(
+            lookahead.oldest_is_ready(true),
+            "the stream's end releases b"
+        );
+    }
+
+    /// **A release forgets only the columns no held read needs**: after `a` goes, `b`'s
+    /// column at 120 still holds the two reads that showed the variant there, `a` among them.
+    #[test]
+    fn a_release_keeps_the_columns_the_next_read_needs() {
+        let reference = reference();
+        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL);
+        for (name, start) in [("a", 30), ("b", 50), ("c", 60)] {
+            lookahead
+                .hold(read(&reference, name, start, &[120], 60), &reference)
+                .expect("in range");
+        }
+        lookahead
+            .hold(read(&reference, "d", 130, &[], 60), &reference)
+            .expect("in range");
+        assert_eq!(&*lookahead.release().expect("a").qname, "a");
+        assert_eq!(
+            lookahead.depth_origin, 50,
+            "columns from b's first base on stay"
+        );
+        assert_eq!(lookahead.depth_at(120), 3.0, "a, b and c cover 120");
+        assert_eq!(lookahead.depth_at(49), 0.0, "a's columns before b are gone");
+        let shown = lookahead
+            .differences
+            .iter()
+            .find(|((at, _), _)| *at == 120)
+            .map(|(_, n)| *n);
+        assert_eq!(shown, Some(3), "the variant a showed still counts for b");
+    }
+
+    /// **At the hold cap the oldest goes**, charged from what the columns hold then.
+    #[test]
+    fn past_the_hold_cap_the_oldest_is_released() {
+        let reference = reference();
+        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL);
+        for i in 0..MAX_HELD_READS {
+            lookahead
+                .hold(read(&reference, &format!("r{i}"), 1, &[], 60), &reference)
+                .expect("in range");
+        }
+        assert!(!lookahead.oldest_is_ready(false), "at the cap, not past it");
+        lookahead
+            .hold(read(&reference, "past", 1, &[], 60), &reference)
+            .expect("in range");
+        assert!(lookahead.oldest_is_ready(false), "one past the cap");
+        let released = lookahead.release().expect("the oldest");
+        assert_eq!(&*released.qname, "r0");
+        assert_eq!(
+            released.mq_log_err,
+            clean_charge(100),
+            "a clean read is charged as a clean read, its columns 20,001 deep"
+        );
+        assert!(!lookahead.oldest_is_ready(false), "back at the cap");
+    }
+
+    /// **A difference 4 of 30 reads show is explained; one only its own read shows is not.**
+    /// The read's own copy counts among those showing it. Three of 30 is not a call: the
+    /// heterozygote's `0.5^30` loses to three errors at 1 in 3,000 each by about 3.7 in natural log.
+    /// (The review suggested 3 of 30; the column test says 4.)
+    #[test]
+    fn a_difference_four_reads_in_thirty_show_is_explained_and_one_is_not() {
+        let reference = reference();
+        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL);
+        for i in 0..30 {
+            let changes: &[u32] = match i {
+                0..4 => &[50],
+                4 => &[70],
+                _ => &[],
+            };
+            lookahead
+                .hold(
+                    read(&reference, &format!("r{i}"), 1, changes, 60),
+                    &reference,
+                )
+                .expect("in range");
+        }
+        let at = |position| {
+            *lookahead
+                .differences
+                .keys()
+                .find(|(p, _)| *p == position)
+                .expect("tallied")
+        };
+        assert!(lookahead.explained(at(50)), "4 of 30 is a call");
+        assert!(!lookahead.explained(at(70)), "1 of 30 is not");
+        // And the charges say so: r4 carries the unexplained one, r0 the explained one.
+        lookahead
+            .hold(read(&reference, "next", 200, &[], 60), &reference)
+            .expect("in range");
+        let mut charged = Vec::new();
+        while lookahead.oldest_is_ready(false) {
+            let r = lookahead.release().expect("ready");
+            charged.push((r.qname.to_string(), r.mq_log_err));
+        }
+        // Within a part in ten thousand: at 30 reads a column confirms a heterozygote with a
+        // chance just short of one, so r0's compared bases count a hair under 100.
+        assert!(
+            (of(&charged, "r0") - clean_charge(100)).abs() < 1e-4,
+            "{charged:?}"
+        );
+        assert!(of(&charged, "r4") > clean_charge(100), "{charged:?}");
+    }
+
+    /// **A straddling read is charged the same whichever segment streams it**, once the reads
+    /// to its left are given as context (review 2026-12-05, Major). Four reads at 1..=100, two
+    /// carrying a variant at 60; `s` at 51..=150 carries it too, `s2` beside it does not. In
+    /// one stream the column at 60 is 3 of 6 and calls the variant; without the reads ending at
+    /// 100 it is 1 of 2 and does not, and `s` was charged 1.22 in 1,000 instead of 1 in 1,000.
+    #[test]
+    fn a_straddling_read_is_charged_the_same_whichever_segment_streams_it() {
+        let reference = reference();
+        let before = |name: &str, change: &[u32]| read(&reference, name, 1, change, 30);
+        let s = || read(&reference, "s", 51, &[60], 30);
+        let s2 = || read(&reference, "s2", 51, &[], 30);
+        let after = || read(&reference, "after", 151, &[], 30);
+        let whole = charges(
+            vec![
+                before("a", &[60]),
+                before("b", &[60]),
+                before("c", &[]),
+                before("d", &[]),
+                s(),
+                s2(),
+                after(),
+            ],
+            &reference,
+        );
+        let cut = charges_with_context(
+            vec![
+                before("a", &[60]),
+                before("b", &[60]),
+                before("c", &[]),
+                before("d", &[]),
+            ],
+            vec![s(), s2(), after()],
+            &reference,
+        );
+        for name in ["s", "s2", "after"] {
+            assert_eq!(
+                of(&whole, name).to_bits(),
+                of(&cut, name).to_bits(),
+                "{name}'s ln error: {} in one stream, {} when its segment starts at 101",
+                of(&whole, name),
+                of(&cut, name),
+            );
+        }
+        // Without the context the column is short, which is what the stream must not do.
+        let bare = charges(vec![s(), s2(), after()], &reference);
+        assert!(of(&bare, "s") > of(&whole, "s"));
+    }
+
+    /// **The columns never span the stretch between two reads** (the extra memory measured on
+    /// human chromosome 1, 2026-12-05). A read two million bases after the last one used to be
+    /// tallied before the last one was released, and the column vector was resized across the
+    /// whole stretch: two million entries, never given back. Now it waits, and the vector holds
+    /// one read's columns at a time.
+    #[test]
+    fn a_read_after_a_long_stretch_without_reads_does_not_stretch_the_columns() {
+        let bases: Vec<u8> = (0..2_200_000usize)
+            .map(|i| b"ACGT"[(i * 7 + i / 3) % 4])
+            .collect();
+        let reference = InMemoryRefSeq::from_contigs(vec![bases]);
+        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL);
+        let mut released = Vec::new();
+        for (name, start) in [
+            ("a", 1),
+            ("b", 50),
+            ("far", 2_000_001),
+            ("farther", 2_000_060),
+        ] {
+            lookahead
+                .hold(read(&reference, name, start, &[], 60), &reference)
+                .expect("in range");
+            assert!(
+                lookahead.depth.len() < 1_000,
+                "after holding {name} the columns span {} positions",
+                lookahead.depth.len()
+            );
+            while lookahead.oldest_is_ready(false) {
+                released.push(lookahead.release().expect("ready").qname.to_string());
+                assert!(lookahead.depth.len() < 1_000, "{}", lookahead.depth.len());
+            }
+        }
+        while lookahead.oldest_is_ready(true) {
+            released.push(lookahead.release().expect("held").qname.to_string());
+        }
+        assert_eq!(released, ["a", "b", "far", "farther"]);
+        assert!(
+            lookahead.depth.capacity() < 1_000,
+            "{}",
+            lookahead.depth.capacity()
+        );
+    }
+
+    /// **A deep pileup's buffers are given back** (review 2026-12-05, Minor): after 20,001
+    /// reads are released and the look-ahead reset, the spare buffers and the queue's slots are
+    /// back to [`SPARE_KEPT`].
+    #[test]
+    fn a_reset_gives_back_what_a_deep_pileup_grew() {
+        let reference = reference();
+        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL);
+        for i in 0..=MAX_HELD_READS {
+            lookahead
+                .hold(
+                    read(&reference, &format!("r{i}"), 1, &[10, 50, 95], 60),
+                    &reference,
+                )
+                .expect("in range");
+        }
+        while lookahead.oldest_is_ready(true) {
+            lookahead.release();
+            assert!(lookahead.spare.len() <= lookahead.held.len() + SPARE_KEPT);
+        }
+        lookahead.reset();
+        assert!(
+            lookahead.spare.len() <= SPARE_KEPT,
+            "{}",
+            lookahead.spare.len()
+        );
+        assert!(
+            lookahead.held.capacity() < 2 * SPARE_KEPT,
+            "{}",
+            lookahead.held.capacity()
+        );
     }
 }
