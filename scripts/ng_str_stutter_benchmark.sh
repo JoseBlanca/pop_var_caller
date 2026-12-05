@@ -117,8 +117,14 @@ simulate() {
 check_typing() {
     NG_REFERENCE_CHECK=skip "$typing_dump" "$reference" "$out/confident.bed" calling \
         > "$out/typing_check.tsv"
-    local typed planted
-    typed=$(awk -F'\t' '$4 == "ssr_locus" { print $1 "\t" ($2 - 1) "\t" $3 "\t" $6 }' \
+    # A typed STR region is the repeat widened by STR_WINDOW_FLANK_BP flank bases each side
+    # (536381df); take that back off before comparing with the planted repeat.
+    local typed planted window
+    window=$(sed -n 's/^pub const STR_WINDOW_FLANK_BP: u64 = \([0-9]*\);$/\1/p' \
+        "$root/src/region_typing/mod.rs")
+    [[ -n "$window" ]] || { echo "no STR_WINDOW_FLANK_BP in src/region_typing/mod.rs" >&2; exit 1; }
+    typed=$(awk -F'\t' -v w="$window" \
+        '$4 == "ssr_locus" { print $1 "\t" ($2 - 1 + w) "\t" ($3 - w) "\t" $6 }' \
         "$out/typing_check.tsv" | sort)
     planted=$(sort "$out/segments.bed")
     if [[ "$typed" != "$planted" ]]; then
