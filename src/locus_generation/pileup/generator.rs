@@ -29,7 +29,7 @@ use crate::read::{AlignedRead, PreparedRead, ReadPrepError, ReadPreparer};
 use crate::ref_seq::{ContigTable, EvictableRefSeq, RawRefSeq};
 use crate::types::{ContigId, GenomeRegion, Position, ReadGroupId};
 
-use super::chain_id_allocator::{ChainIdAllocator, ChainIdAllocatorCounters};
+use super::chain_id_allocator::{ChainIdAllocator, ChainIdAllocatorCounters, KeptAcrossRegions};
 use super::genome_walk::{PileupWalker, RegionReadSource, RunSummary};
 use super::{
     DEFAULT_MATE_LOOKUP_WINDOW, DEFAULT_MAX_ACTIVE_READS, DEFAULT_MAX_READS_PER_POSITION,
@@ -1114,6 +1114,10 @@ struct RegionWalk {
     /// again once the locus it yields is [`REFERENCE_RELEASE_STRIDE_BP`] past the one it last
     /// released behind.
     reference_kept_from: u64,
+    /// **`Some` for a census-only region** ([`PileupGenerator::begin_census_only_segment`]):
+    /// the chain-id allocator as it stood before the region opened, put back when it ends, so
+    /// the region leaves no trace in the ids or counters of the regions walked after it.
+    census_only: Option<KeptAcrossRegions>,
 }
 
 /// How far the walk advances inside one region between releases of the reference behind it.
@@ -1223,6 +1227,9 @@ pub struct PileupGenerator<
     /// [`WalkerState`](super::genome_walk)'s junction claim on an insertion anchored one
     /// base before the region.
     region_adjoins_repeat_ground: bool,
+    /// Whether `current_region` is walked for the census alone
+    /// ([`begin_census_only_segment`](Self::begin_census_only_segment)). Cleared by `end_walk`.
+    current_region_census_only: bool,
     /// How far the walk advances inside one region between releases of the reference:
     /// [`REFERENCE_RELEASE_STRIDE_BP`], except in tests, whose fixture contigs are a few hundred
     /// bases long.
@@ -1300,6 +1307,7 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             counts: PileupGeneratorCounts::default(),
             current_region: None,
             region_adjoins_repeat_ground: false,
+            current_region_census_only: false,
             reference_release_stride_bp: REFERENCE_RELEASE_STRIDE_BP,
             chromosome: None,
             walk: None,
@@ -1385,6 +1393,26 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
         self.region_adjoins_repeat_ground = false;
     }
 
+    /// **Start a region whose loci are for the census alone** — the bases beside a repeat that
+    /// calling reads as part of the repeat and the census still counts as ordinary ground
+    /// (`CensusPlan::str_flanks`).
+    ///
+    /// The region is walked exactly as [`begin_segment`](Self::begin_segment) would walk it,
+    /// over the same cursor and read stream as the generator's other regions, so the reads the
+    /// two kinds of region share are decoded once. What differs is what it leaves behind:
+    /// **nothing**. The chain-id allocator is put back as it was when the region opened, and
+    /// none of the region's work is folded into [`counts`](Self::counts), so every region walked
+    /// after it yields the records, chain ids and counts it would have yielded had the region
+    /// never been walked. The junction claim is never armed, as for a plain `begin_segment`.
+    ///
+    /// The one trace left is in the reader's tallies ([`read_filter_counts`](Self::read_filter_counts)):
+    /// a read the census region's query reaches and no other region's does is decoded and
+    /// counted there. A region's errors are reported, and are terminal, like any other region's.
+    pub fn begin_census_only_segment(&mut self, region: GenomeRegion) {
+        self.begin_segment(region);
+        self.current_region_census_only = true;
+    }
+
     /// End the region walk in flight, if any: fold its counters into the run's totals and
     /// take its shed error out of the shared preparation cell.
     ///
@@ -1419,23 +1447,31 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
         // admitted a second time and its fragment handed a second chain id
         // (review).
         self.current_region = None;
+        self.current_region_census_only = false;
         let Some(walk) = self.walk.take() else {
             return;
         };
         // PANIC-FREE: a region walk is only ever opened through `open_walk`, which puts a
         // chromosome walk in place first and never clears one while `walk` is `Some`.
-        let summary = self
+        let walker = &mut self
             .chromosome
-            .as_ref()
+            .as_mut()
             .expect("a region walk is open, so its chromosome's walker is here")
-            .walker
-            .summary();
-        self.counts
-            .fold_region_walk(&summary, walk.chain_ids_at_open);
+            .walker;
+        let declined = std::mem::take(&mut lock_preparation(&self.preparation).declined);
+        if let Some(kept) = walk.census_only {
+            // A census-only region leaves nothing: the ids it issued are issued again, and its
+            // summary and declined reads are dropped rather than folded.
+            walker.restore_chain_ids_kept_across_regions(kept);
+        } else {
+            let summary = walker.summary();
+            self.counts
+                .fold_region_walk(&summary, walk.chain_ids_at_open);
+            // Taken, not read: the cell outlives every walk, so a tally left in it would be
+            // folded again at the next region's end — the same shape as the shed error below.
+            self.counts.reads_declined_by_preparer += declined;
+        }
         let mut preparation = lock_preparation(&self.preparation);
-        // Taken, not read: the cell outlives every walk, so a tally left in it would be
-        // folded again at the next region's end — the same shape as the shed error below.
-        self.counts.reads_declined_by_preparer += std::mem::take(&mut preparation.declined);
         if let Some(error) = preparation.latched_error.take() {
             self.failed = true;
             // First error wins: a later one describes a run that is already over.
@@ -1492,6 +1528,7 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             // the walk returns rather than looping.
             let opened = self.walk.as_ref().expect("the walk was just opened");
             let (clamp, chain_id_base) = (opened.region, opened.chain_id_base);
+            let counted = opened.census_only.is_none();
             let walker = &mut self
                 .chromosome
                 .as_mut()
@@ -1504,7 +1541,9 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
                         locus.chain_id_base = chain_id_base;
                         return Ok(Some(locus));
                     }
-                    self.counts.records_outside_region += 1;
+                    if counted {
+                        self.counts.records_outside_region += 1;
+                    }
                 }
                 Some(Err(source)) => {
                     // Fatal and terminal: the walker yields nothing after an
@@ -1593,11 +1632,15 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
         // half-open walk behind for `end_walk` to fold.
         let chain_ids_at_open = walker.chain_id_counters();
         let chain_id_base = walker.next_chain_id();
+        let census_only = self
+            .current_region_census_only
+            .then(|| walker.chain_ids_kept_across_regions());
         self.walk = Some(RegionWalk {
             region,
             chain_ids_at_open,
             chain_id_base,
             reference_kept_from,
+            census_only,
         });
         Ok(())
     }
@@ -1783,6 +1826,11 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
     ) {
         PileupGenerator::begin_segment(self, region);
         self.region_adjoins_repeat_ground = adjoins_repeat_ground;
+    }
+
+    fn begin_census_only_segment(&mut self, region: GenomeRegion) -> bool {
+        PileupGenerator::begin_census_only_segment(self, region);
+        true
     }
 
     fn next_locus(
@@ -3230,6 +3278,63 @@ mod tests {
     /// Asserted on the ids themselves rather than on the allocation *count*,
     /// which is blind to the failure: a fresh allocator per region mints one id
     /// per read either way, and both reads would come back as `ChainId(0)`.
+    #[test]
+    fn a_census_only_region_leaves_no_trace_in_the_regions_after_it() {
+        // Mismatching reads in all three regions, so every region issues chain ids: a census-only
+        // region that kept its ids would shift the third region's.
+        let (_reference_dir, _bam_dir, reads) = sample_reads_with(&[
+            read_with_one_mismatch("first", 1, 5, 10),
+            read_with_one_mismatch("flank", 1, 85, 3),
+            read_with_one_mismatch("second", 1, 150, 10),
+        ]);
+        let config = PileupGeneratorConfig {
+            max_record_span: 5,
+            ..PileupGeneratorConfig::default()
+        };
+        let census_region = region(1, 86, 91);
+
+        let mut plain = a_generator(config).expect("config");
+        let plain_first = loci_of(&mut plain, region(1, 1, 80), &reads);
+        let plain_second = loci_of(&mut plain, region(1, 140, 220), &reads);
+
+        let mut with_census = a_generator(config).expect("config");
+        let first = loci_of(&mut with_census, region(1, 1, 80), &reads);
+        with_census.begin_census_only_segment(census_region);
+        let mut census_loci = Vec::new();
+        while let Some(locus) = with_census.next_locus(&reads).expect("the walk succeeds") {
+            census_loci.push(locus);
+        }
+        let second = loci_of(&mut with_census, region(1, 140, 220), &reads);
+
+        assert_eq!(first, plain_first);
+        assert_eq!(
+            second, plain_second,
+            "the region after a census-only one yields the loci and chain ids it would without it"
+        );
+        assert_eq!(
+            with_census.counts(),
+            plain.counts(),
+            "a census-only region is folded into no count"
+        );
+
+        // And the census-only region yields what a generator of its own would, ids aside: the
+        // ids are only compared for equality within a region, and nothing keeps them.
+        let mut alone = a_generator(config).expect("config");
+        let mut alone_loci = loci_of(&mut alone, census_region, &reads);
+        assert!(!census_loci.is_empty(), "the flank read covers the census-only region");
+        let forget_ids = |loci: &mut Vec<SampleLocusObservations>| {
+            for locus in loci.iter_mut() {
+                locus.chain_id_base = 0;
+                for observation in &mut locus.observations {
+                    observation.chain_ids.clear();
+                }
+            }
+        };
+        forget_ids(&mut census_loci);
+        forget_ids(&mut alone_loci);
+        assert_eq!(census_loci, alone_loci);
+    }
+
     #[test]
     fn a_second_region_does_not_reissue_the_first_regions_chain_ids() {
         let (_reference_dir, _bam_dir, reads) = sample_reads_with(&[

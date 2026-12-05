@@ -37,7 +37,7 @@ use crate::locus_generation::SampleLocusObservations;
 use crate::types::GenomeRegion;
 
 use super::active_read_set::{ActiveReads, RetainedRead};
-use super::chain_id_allocator::{ChainIdAllocator, ChainIdAllocatorCounters};
+use super::chain_id_allocator::{ChainIdAllocator, ChainIdAllocatorCounters, KeptAcrossRegions};
 use super::decompose::ReadEvent;
 use super::errors::WalkerError;
 use super::fast_column::FastColumnScratch;
@@ -324,6 +324,18 @@ where
     /// id (read phase spec §2.4).
     pub fn next_chain_id(&self) -> u64 {
         self.state.chain_ids.next_chain_id()
+    }
+
+    /// What the allocator keeps from one region to the next
+    /// ([`ChainIdAllocator::kept_across_regions`]).
+    pub fn chain_ids_kept_across_regions(&self) -> KeptAcrossRegions {
+        self.state.chain_ids.kept_across_regions()
+    }
+
+    /// Undo the allocator's progress since `kept` was taken
+    /// ([`ChainIdAllocator::restore_kept_across_regions`]).
+    pub fn restore_chain_ids_kept_across_regions(&mut self, kept: KeptAcrossRegions) {
+        self.state.chain_ids.restore_kept_across_regions(kept);
     }
 
     /// The read source, for a caller that needs to ask it something — **ng's, D1.**

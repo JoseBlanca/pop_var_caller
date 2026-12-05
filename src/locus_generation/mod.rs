@@ -35,7 +35,8 @@ use crate::region_typing::segment_criteria::{Motif, SsrSegment};
 use crate::region_typing::{BundleMember, RegionKind, TypedRegion};
 use crate::types::ChainId;
 use crate::types::{ContigId, GenomePosition, GenomeRegion, Position, ReadGroupId, SummedLogError};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 /// One sample's locus: the stretch of genome it covers, and what that sample's reads
 /// showed there.
@@ -949,6 +950,18 @@ pub trait LocusGenerator<S: ?Sized> {
         self.begin_segment(region);
     }
 
+    /// **Start a segment whose loci go to the census and nowhere else**, walked so that it
+    /// leaves no trace in the loci, ids or counts of the segments walked after it — or answer
+    /// `false` and begin nothing, for a generator that cannot.
+    ///
+    /// Only the generic pileup generator can (`PileupGenerator::begin_census_only_segment`):
+    /// the census walks the bases beside each repeat as ordinary ground through it
+    /// ([`SampleLocusObservationsIterator::with_census_only_regions`]).
+    fn begin_census_only_segment(&mut self, region: GenomeRegion) -> bool {
+        let _ = region;
+        false
+    }
+
     /// The next locus of the segment begun, or `None` once it has no more.
     ///
     /// Called repeatedly with the same `segment` until it returns `None`; returning `None`
@@ -1247,6 +1260,12 @@ pub enum LocusGenerationError {
         #[source]
         source: pileup::WalkerError,
     },
+    /// **The census asked for ground beside a repeat to be walked for it alone, and the run's
+    /// generic slot holds no generator that can** ([`LocusGenerator::begin_census_only_segment`]).
+    /// A defect in how the run was put together, not in its inputs: every run that asks builds
+    /// its generic slot with the pileup generator, which can.
+    #[error("the census asked for {region} to be walked for it alone, and this run's generic generator cannot")]
+    CensusOnlyUnsupported { region: GenomeRegion },
 }
 
 /// **A region stream that cannot fail is still a fallible stream to this iterator**, and this
@@ -1284,7 +1303,8 @@ impl LocusGenerationError {
             | LocusGenerationError::ForeignSample { region }
             | LocusGenerationError::Reads { region, .. }
             | LocusGenerationError::Reference { region, .. }
-            | LocusGenerationError::Walker { region, .. } => Some(*region),
+            | LocusGenerationError::Walker { region, .. }
+            | LocusGenerationError::CensusOnlyUnsupported { region } => Some(*region),
         }
     }
 }
@@ -1517,6 +1537,38 @@ impl GeneratorSet {
         total.into_iter().collect()
     }
 
+    /// **Walk `region` as ordinary ground for the census alone, appending its loci to `into`.**
+    ///
+    /// Driven to exhaustion here, between two regions of the stream: the previous region must
+    /// be drained, and the next not yet begun. Nothing of the set's own state moves — not the
+    /// tally, not which region is current, not the repeat-ground neighbour the next region is
+    /// told about — and the generic generator promises the same of its own
+    /// ([`LocusGenerator::begin_census_only_segment`]), so the stream's loci are what they would
+    /// be without this call.
+    ///
+    /// # Errors
+    ///
+    /// The generic generator's own failures, and
+    /// [`CensusOnlyUnsupported`](LocusGenerationError::CensusOnlyUnsupported) when the generic
+    /// slot is unfilled or holds a generator that cannot walk a region for the census alone.
+    pub fn census_only_loci(
+        &mut self,
+        region: GenomeRegion,
+        reads: &SampleReads,
+        into: &mut VecDeque<SampleLocusObservations>,
+    ) -> Result<(), LocusGenerationError> {
+        let GeneratorSlot::Generator(generic) = &mut self.generic else {
+            return Err(LocusGenerationError::CensusOnlyUnsupported { region });
+        };
+        if !generic.begin_census_only_segment(region) {
+            return Err(LocusGenerationError::CensusOnlyUnsupported { region });
+        }
+        while let Some(locus) = generic.next_locus(&(), reads)? {
+            into.push_back(locus);
+        }
+        Ok(())
+    }
+
     /// Begin a region: count it, and ready its generator if one is filled. Every region is
     /// counted in `regions_in`; a handled kind also in `regions_handled`, an unfilled kind in
     /// its unhandled counter. Infallible — resetting a generator cannot fail (spec §4).
@@ -1659,6 +1711,21 @@ pub struct SampleLocusObservationsIterator<T> {
     reads: SampleReads,
     /// Latched on clean exhaustion or a fatal error — the fused contract.
     done: bool,
+    /// The regions walked for the census alone, and the loci they gave that the census has not
+    /// taken yet — `None` unless [`with_census_only_regions`](Self::with_census_only_regions).
+    census_only: Option<CensusOnlyRegions>,
+}
+
+/// **Ground walked for the census and for nothing else**, through the stream's own generic
+/// generator ([`SampleLocusObservationsIterator::with_census_only_regions`]).
+struct CensusOnlyRegions {
+    /// Sorted by contig and start, not overlapping.
+    regions: Arc<Vec<GenomeRegion>>,
+    /// The first of `regions` not walked yet.
+    next: usize,
+    /// Loci walked and not yet taken. A census-only region is a few bases beside a repeat, so
+    /// this holds a handful of loci at a time.
+    loci: VecDeque<SampleLocusObservations>,
 }
 
 impl<T> SampleLocusObservationsIterator<T> {
@@ -1671,7 +1738,74 @@ impl<T> SampleLocusObservationsIterator<T> {
             reads,
             generators,
             done: false,
+            census_only: None,
         }
+    }
+
+    /// **Also walk `regions` — ordinary ground — for the census alone**, through this stream's
+    /// own generic generator, and keep their loci for
+    /// [`next_census_only_locus_before`](Self::next_census_only_locus_before) rather than
+    /// yielding them.
+    ///
+    /// What it is for: the bases beside each repeat, which calling reads as part of the repeat
+    /// and the census still counts as ordinary ground (`CensusPlan::str_flanks`). Walked here,
+    /// they share the stream's cursor instead of needing a second walk over the same files.
+    ///
+    /// **When each is walked.** Every census-only region starting at or before a region's last
+    /// base is walked before that region begins, and the rest once the stream is spent. So a
+    /// census-only locus is always waiting before any stream locus starting after it is
+    /// yielded, which is what lets a consumer interleave the two in start order; and the
+    /// regions the generic generator is pointed at stay in start order, which is what lets its
+    /// cursor reuse the reads it holds. The stream's own loci, ids and tally are what they
+    /// would be without this ([`GeneratorSet::census_only_loci`]).
+    ///
+    /// `regions` must be sorted by contig and start and not overlap.
+    #[must_use]
+    pub fn with_census_only_regions(mut self, regions: Arc<Vec<GenomeRegion>>) -> Self {
+        self.census_only = Some(CensusOnlyRegions {
+            regions,
+            next: 0,
+            loci: VecDeque::new(),
+        });
+        self
+    }
+
+    /// **The first census-only locus not yet taken, if it starts before `until`** (whatever its
+    /// start when `until` is `None`) — see
+    /// [`with_census_only_regions`](Self::with_census_only_regions).
+    pub fn next_census_only_locus_before(
+        &mut self,
+        until: Option<(ContigId, Position)>,
+    ) -> Option<SampleLocusObservations> {
+        let census_only = self.census_only.as_mut()?;
+        let due = census_only.loci.front().is_some_and(|locus| {
+            until.is_none_or(|at| (locus.region.contig, locus.region.start) < at)
+        });
+        if due {
+            census_only.loci.pop_front()
+        } else {
+            None
+        }
+    }
+
+    /// Walk every census-only region starting at or before `through` (all of them when
+    /// `None`) that has not been walked yet.
+    fn walk_census_only_through(
+        &mut self,
+        through: Option<(ContigId, Position)>,
+    ) -> Result<(), LocusGenerationError> {
+        let Some(census_only) = self.census_only.as_mut() else {
+            return Ok(());
+        };
+        while let Some(region) = census_only.regions.get(census_only.next).copied() {
+            if through.is_some_and(|at| (region.contig, region.start) > at) {
+                break;
+            }
+            census_only.next += 1;
+            self.generators
+                .census_only_loci(region, &self.reads, &mut census_only.loci)?;
+        }
+        Ok(())
     }
 
     /// The running tally — current at any point, final once the stream is exhausted.
@@ -1712,13 +1846,23 @@ where
                     return Some(Err(error));
                 }
                 Ok(None) => match self.regions.next() {
-                    Some(Ok(region)) => self.generators.begin_region(region),
+                    Some(Ok(region)) => {
+                        let last_base = (region.region.contig, region.region.end);
+                        if let Err(error) = self.walk_census_only_through(Some(last_base)) {
+                            self.done = true;
+                            return Some(Err(error));
+                        }
+                        self.generators.begin_region(region);
+                    }
                     Some(Err(error)) => {
                         self.done = true;
                         return Some(Err(error.into()));
                     }
                     None => {
                         self.done = true;
+                        if let Err(error) = self.walk_census_only_through(None) {
+                            return Some(Err(error));
+                        }
                         return None;
                     }
                 },

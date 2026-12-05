@@ -185,6 +185,16 @@ pub struct ChainIdAllocator {
     pending_mates_cap: usize,
 }
 
+/// The fields of a [`ChainIdAllocator`] that [`reset`](ChainIdAllocator::reset) preserves —
+/// see [`ChainIdAllocator::kept_across_regions`].
+#[derive(Debug, Clone, Copy)]
+pub struct KeptAcrossRegions {
+    next_id: u64,
+    next_pending_serial: u64,
+    counters: ChainIdAllocatorCounters,
+    high_water_warned: bool,
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ChainIdAllocatorCounters {
     /// Number of fresh chain ids minted (i.e., `next_id`
@@ -272,6 +282,40 @@ impl ChainIdAllocator {
         // counters, high_water_warned, max_active_reads,
         // mate_lookup_window, and crucially next_id are preserved
         // across chromosome resets — they are file-scoped.
+    }
+
+    /// **Everything [`reset`](Self::reset) keeps** — the part of the allocator that outlives a
+    /// region, taken so that a walk whose records nobody keeps can be undone
+    /// ([`restore_kept_across_regions`](Self::restore_kept_across_regions)).
+    ///
+    /// What it is for: the census walks the bases beside each repeat through the main walk's
+    /// generator, for the census alone (`PileupGenerator::begin_census_only_segment`). Those
+    /// regions must leave no trace in what the main walk writes, and the chain ids are the one
+    /// thing a region's walk carries into the next one: without the restore, every record after
+    /// the first census-only region would carry different ids.
+    pub fn kept_across_regions(&self) -> KeptAcrossRegions {
+        KeptAcrossRegions {
+            next_id: self.next_id,
+            next_pending_serial: self.next_pending_serial,
+            counters: self.counters,
+            high_water_warned: self.high_water_warned,
+        }
+    }
+
+    /// Put back what [`kept_across_regions`](Self::kept_across_regions) took, as if the walks
+    /// since had not happened. The per-region state — active count, pending mates — is left for
+    /// the next region's [`reset`](Self::reset), which every region's start runs.
+    pub fn restore_kept_across_regions(&mut self, kept: KeptAcrossRegions) {
+        let KeptAcrossRegions {
+            next_id,
+            next_pending_serial,
+            counters,
+            high_water_warned,
+        } = kept;
+        self.next_id = next_id;
+        self.next_pending_serial = next_pending_serial;
+        self.counters = counters;
+        self.high_water_warned = high_water_warned;
     }
 
     /// Allocate a chain id for an entering read.
