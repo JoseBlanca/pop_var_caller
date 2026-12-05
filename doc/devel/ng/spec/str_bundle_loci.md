@@ -452,8 +452,11 @@ the reference runs into a left flank, a repeat part and a right flank:
 
 An offered sequence already in the table is admitted whatever its own reads; one that is not is
 appended to the table with no reads. Both go in only into the room the cap leaves, so they never
-displace a sequence that cleared the bar nor make a locus `tooManyAlleles`. The read model then
-prices them as any candidate. Measured in
+displace a sequence that cleared the bar nor make a locus `tooManyAlleles`. They go in the order of
+how many samples offered each, bases breaking ties (byte order alone until 2026-12-05), so where the
+room runs out — at large cohorts — it goes to the best-supported. One holding an unknown base is
+refused, as every candidate holding one is. The read model then prices them as any candidate.
+Measured in
 `reports/reviews/two_alignments_fix_a_flank_candidates_2026-12-01.md`.
 
 ### 7.3 Read likelihood: stutter in every run
@@ -561,7 +564,7 @@ a small indel beside the repeat, inside the flank window two-alignments fix A ad
 length's full weight, where the SNP/indel path would have charged the same change a SNP's prior.
 
 The charge is on the genotype, not the allele. For each distinct flank change any of a genotype's
-alleles carries, the genotype's log-prior gains `ln((θ + c) / (1 + c))` per changed base:
+alleles carries, the genotype's log-prior gains `ln((θ + c) / (1 + c))`:
 
 - **θ** is the square root of the SNP/indel path's alternative-to-reference concentration ratio
   (`SpectrumSeed`), about 1 in 32 at that path's default of 1 in 1,000;
@@ -571,8 +574,12 @@ alleles carries, the genotype's log-prior gains `ln((θ + c) / (1 + c))` per cha
   θ would give a biallelic SNP after seeing the other samples;
 - a change counts **once per genotype**, however many of its copies carry it, so a homozygous
   carrier pays what a heterozygous one does, as on the SNP/indel path;
-- a flank of the reference's length counts one change per substituted base; a flank of another
-  length counts one (an indel). A change of run length alone is no flank change.
+- **a change is one substituted base** — its side, column and letter — in a flank of the
+  reference's length, and the whole flank in a flank of another length (an indel). Two alleles
+  sharing a flank SNP share that change, its charge and its `c`, even where one also carries a
+  second SNP: their heterozygote pays two charges, not three (changed 2026-12-05; a change was a
+  whole flank spelling until then, review `code_review_str_flanks_2026-12-05.md`). A change of run
+  length alone is no flank change.
 
 It is charged on every seeded pass and not on the first, flat one, and only at bundles.
 
