@@ -31,6 +31,7 @@ pub mod left_align;
 #[cfg(test)]
 mod left_align_parity;
 pub mod prepared_read;
+pub mod shift_check;
 /// Spec §5's capability, tested at the layer its callers would live at. A sibling of
 /// `filtering` rather than a module inside it, because half of what it pins is that the first
 /// filter and the tally are reachable from `crate::read` at all.
