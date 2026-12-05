@@ -20,7 +20,7 @@ use crate::repeat_catalog::RepeatCatalogHeader;
 use crate::repeat_catalog::StrRepeatCriteria;
 #[cfg(test)]
 use crate::run::RunError;
-use crate::types::{GenomeRegion, Position};
+use crate::types::GenomeRegion;
 #[cfg(test)]
 use std::path::PathBuf;
 
