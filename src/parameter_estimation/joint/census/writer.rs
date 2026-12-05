@@ -15,6 +15,8 @@ use crate::parameter_estimation::depth_bins::DepthBinEdges;
 use crate::parameter_estimation::joint::loci::{CensusLoci, CensusLociDigester, SelectionTerms};
 use crate::parameter_estimation::misread_after_runs::MisreadCounter;
 use crate::ref_seq::RefSeq;
+use crate::region_typing::reference_runs::ReferenceRun;
+use crate::region_typing::run_parse::parse_into_runs;
 use crate::repeat_catalog::StratumCounts;
 use crate::types::{ContigId, GenomePosition, GenomeRegion, Position, ReadGroupId};
 
@@ -442,7 +444,7 @@ impl CensusWriter {
             return;
         };
         let period = detail.motif.period().max(1);
-        self.add_tract(locus, index, period, (0, 0));
+        self.add_tract(locus, index, period, (0, 0), &[]);
     }
 
     /// **An STR segment measured over its flanks as a one-member bundle**
@@ -450,9 +452,10 @@ impl CensusWriter {
     /// inside the bundle's region. A bundle holding no selected segment — a real bundle — stays
     /// out of the census, as before.
     ///
-    /// Each read's tract is its bases with the flank bases cut off, and only where those flank
-    /// bases are the reference's: a read that differs from the reference in a flank carries
-    /// another sequence, which is not the polymerase's slip, as a flank deletion is not.
+    /// Each read's tract is its bases with the flank bases cut off by position. That cut is right
+    /// only where the read's flanks have the reference's length, which a read showing the
+    /// reference's flank bases does, and one with an indel in a flank does not; the bundle's
+    /// reference runs tell the two apart where the flank bases differ (`add_tract`).
     fn add_widened_segment(&mut self, locus: &SampleLocusObservations) {
         let region = locus.region;
         let at = self.ssr_loci.partition_point(|kept| {
@@ -469,17 +472,23 @@ impl CensusWriter {
             (tract.start.get() - region.start.get()) as usize,
             (region.end.get() - tract.end.get()) as usize,
         );
-        self.add_tract(locus, at, period.max(1), flanks);
+        let runs: &[ReferenceRun] = match &locus.kind {
+            LocusKind::SsrBundle(detail) => &detail.runs,
+            _ => &[],
+        };
+        self.add_tract(locus, at, period.max(1), flanks, runs);
     }
 
     /// The census of one tract, `index` in the selection, whose reads' bases carry `flanks`
-    /// reference bases before and after it (none at an unwidened segment).
+    /// reference bases before and after it (none at an unwidened segment); `runs` the locus's
+    /// reference runs, empty where it carries none.
     fn add_tract(
         &mut self,
         locus: &SampleLocusObservations,
         index: usize,
         period: usize,
         (before, after): (usize, usize),
+        runs: &[ReferenceRun],
     ) {
         let period = period as i64;
         let reference_bases = &locus.reference_bases[before..locus.reference_bases.len() - after];
@@ -525,14 +534,24 @@ impl CensusWriter {
             if !observation.flank_deletion.is_none() {
                 continue;
             }
-            // The window flanks must be the reference's; an unknown base there (a flank base read
-            // below Phred 20) agrees with any.
+            // **The window flanks must have the reference's length**, so that cutting them off by
+            // position leaves the read's tract. A read showing the reference's flank bases has it
+            // (an unknown base there, a flank base read below Phred 20, agrees with any). One
+            // whose flank bases differ is kept where the run parse places its runs with flanks of
+            // the reference's length either side — a substitution in a flank, which a sample
+            // carrying a flank SNP shows on every read of that haplotype, and whose repeat slips
+            // as often as any other's. Where they are another length, an indel in a flank, the
+            // read is left out: its positional cut would charge that indel to the repeat. Until
+            // 2026-12-05 every read whose flank bases differed was left out, so a sample
+            // homozygous for a flank SNP left the census at that tract (review 2026-12-05,
+            // `code_review_str_flanks_2026-12-05.md`).
             let full = &observation.bases;
             if full.len() < before + after
-                || !agrees_where_known(&full[..before], &locus.reference_bases[..before])
-                || !agrees_where_known(
-                    &full[full.len() - after..],
-                    &locus.reference_bases[locus.reference_bases.len() - after..],
+                || !flanks_have_the_reference_length(
+                    full,
+                    &locus.reference_bases,
+                    (before, after),
+                    runs,
                 )
             {
                 continue;
@@ -548,6 +567,11 @@ impl CensusWriter {
                     reads,
                 });
             }
+            // A read kept with a flank substitution enters the per-base counts below like any
+            // other: its tract bases are the ones between the cuts, compared with the reference
+            // tract's base for base, and its flank bases — the substitution included — are never
+            // compared, so the change is charged to neither count.
+            //
             // **The difference list, and the one case it can be built from.** A read whose
             // tract is the reference's length lines up with it base for base, so a mismatch is
             // read off directly. A read that slipped does not: which of its bases sits over
@@ -727,5 +751,41 @@ impl CensusWriter {
                 .map(MisreadCounter::finish)
                 .unwrap_or_default(),
         )
+    }
+}
+
+/// **Whether a read's window flanks have the reference's length**, so that cutting `before` and
+/// `after` bases off by position leaves its tract: yes where its flank bases are the reference's
+/// wherever known; otherwise yes only where the run parse against the locus's reference `runs`
+/// puts flanks of the reference's length either side, and the reference runs span exactly the
+/// tract. No where the locus carries no runs.
+fn flanks_have_the_reference_length(
+    bases: &[u8],
+    reference: &[u8],
+    (before, after): (usize, usize),
+    runs: &[ReferenceRun],
+) -> bool {
+    if agrees_where_known(&bases[..before], &reference[..before])
+        && agrees_where_known(
+            &bases[bases.len() - after..],
+            &reference[reference.len() - after..],
+        )
+    {
+        return true;
+    }
+    let (Some(first), Some(last)) = (runs.first(), runs.last()) else {
+        return false;
+    };
+    // PANIC-FREE: a locus's runs lie inside its hull, in order (`find_reference_runs`), and the
+    // reference is that hull.
+    if first.offset() as usize != before || reference.len() as u64 != last.end() + after as u64 {
+        return false;
+    }
+    let parse = parse_into_runs(bases, reference, runs);
+    match (parse.runs().first(), parse.runs().last()) {
+        (Some(first), Some(last)) => {
+            first.start as usize == before && bases.len() == last.end as usize + after
+        }
+        _ => false,
     }
 }

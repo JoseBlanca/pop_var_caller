@@ -3880,6 +3880,65 @@ mod tests {
         assert_eq!(ssr.bases_compared(), 2 * 12);
     }
 
+    /// **A read carrying a flank substitution stays in the census**, its length in the offsets and
+    /// its tract in the per-base counts, where the locus's reference runs show its flanks have the
+    /// reference's length; a read with an insertion in a flank is still left out, since cutting
+    /// its flanks off by position would charge the insertion to the repeat. Until 2026-12-05 every
+    /// read whose flank bases differed was left out, so a sample homozygous for a flank SNP left
+    /// the census at that tract.
+    #[test]
+    fn a_read_with_a_flank_substitution_counts_in_the_census() {
+        let mut writer = ssr_writer();
+        let tract = b"ATATATATATAT";
+        let runs = vec![
+            crate::region_typing::reference_runs::ReferenceRun::new(
+                3,
+                12,
+                crate::types::Motif::new(b"AT").unwrap(),
+            )
+            .unwrap(),
+        ];
+        let widened = SampleLocusObservations {
+            region: GenomeRegion {
+                contig: ContigId(0),
+                start: Position(97),
+                end: Position(114),
+            },
+            reference_bases: [&b"GCA"[..], tract, b"TCG"].concat().into_boxed_slice(),
+            kind: LocusKind::SsrBundle(crate::locus_generation::SsrBundleDetail {
+                runs: runs.into_boxed_slice(),
+                ..crate::locus_generation::SsrBundleDetail::default()
+            }),
+            ..ssr_locus(vec![
+                // Two reads with the left flank's `C>T`, at the reference length.
+                observation(&[&b"GTA"[..], tract, b"TCG"].concat(), 0, 2),
+                // One with the right flank's `C>A`, one unit short.
+                observation(&[&b"GCA"[..], &tract[2..], b"TAG"].concat(), 0, 1),
+                // One with a `C` inserted in the left flank: left out.
+                observation(&[&b"GCCA"[..], tract, b"TCG"].concat(), 0, 1),
+            ])
+        };
+        writer.add_locus(&widened);
+        let records = writer.finish();
+        let ssr = ssr_of(&records, 0, AT_SIX_REPEATS);
+        assert_eq!(ssr.offsets(0).at(0), 2, "the two left-flank SNP reads");
+        assert_eq!(
+            ssr.offsets(0).at(-1),
+            1,
+            "the right-flank SNP read, one unit short"
+        );
+        assert_eq!(ssr.offsets(0).at(1), 0, "the flank insertion is not a slip");
+        assert_eq!(
+            ssr.bases_compared(),
+            2 * 12,
+            "the two reference-length reads; the slipped read is never compared"
+        );
+        assert!(
+            ssr.differences().is_empty(),
+            "the flank substitutions are outside the tract and are charged to no count"
+        );
+    }
+
     /// A read whose tract slipped a whole unit has no base-for-base correspondence with the
     /// reference, so it contributes its offset and **nothing to the denominator**. If it did,
     /// the STR error rate would be a ratio of two quantities counted over different reads.
