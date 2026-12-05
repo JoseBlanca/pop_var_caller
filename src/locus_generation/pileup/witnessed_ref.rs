@@ -58,15 +58,10 @@ impl WitnessedRefPositions {
     ///
     /// The fold does not use this — it owns a buffer and goes through
     /// [`take_from`](Self::take_from) / [`refill_from`](Self::refill_from) so a re-fold
-    /// costs a swap rather than an allocation. This is the shape a *test* wants, where the
-    /// runs are written out literally, and `#[cfg(test)]` is what makes a caller who reaches
-    /// for it on the hot path notice.
-    ///
-    /// *`cfg` rather than `expect(dead_code)`* (Milestone C review, F9): the `expect` fired
-    /// only in the clippy step — under `cargo test --lib` the attribute is `cfg`-ed away
-    /// entirely — where this errors with `no method named from_half_open_runs` in every
-    /// profile.
-    #[cfg(test)]
+    /// costs a swap rather than an allocation. This is the shape a test wants, where the
+    /// runs are written out literally, and the shape the clip rule
+    /// ([`partial_rescore`](super::partial_rescore)) wants for the one-position witness of a
+    /// read it adds, which happens a few thousand times a genome rather than once a base.
     pub(super) fn from_half_open_runs(runs: impl IntoIterator<Item = (u32, u32)>) -> Option<Self> {
         canonicalise_runs(runs.into_iter().collect()).map(Self)
     }

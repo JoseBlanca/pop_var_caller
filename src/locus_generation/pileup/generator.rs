@@ -14,6 +14,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::bam::alignment_input::CigarOp;
 use crate::locus_generation::{
     CursorLedger, GeneratorCounts, LocusGenerationError, LocusGenerator, SampleLocusObservations,
 };
@@ -136,6 +137,15 @@ pub struct PileupGeneratorConfig {
     /// gather 8,000 contributors, so the read cap could never fire; at 32,768 it can, and
     /// on the deepest real position it does.
     pub max_active_reads: u32,
+    /// **The clip rule** (module `pileup::partial_rescore`): a locus with an allele
+    /// this many bases longer or shorter than the reference has the soft-clipped bases of the
+    /// reads that stop inside it counted; `None` turns the rule off.
+    ///
+    /// **On by default on this branch, and the environment can turn it off**:
+    /// `PVC_EXP_PARTIAL=0` makes the default `None`, so the measurement's off arm needs no
+    /// other build. Any other value, or none, leaves it at 10 bases, the rule's
+    /// `DEFAULT_MIN_INDEL_LEN`.
+    pub clipped_partials_min_indel_len: Option<u32>,
 }
 
 impl Default for PileupGeneratorConfig {
@@ -150,8 +160,18 @@ impl Default for PileupGeneratorConfig {
             // to production's — the one `DEFAULT_*` the verbatim copy forked, because
             // it is declared inside `chain_id_allocator.rs`.
             max_active_reads: DEFAULT_MAX_ACTIVE_READS,
+            clipped_partials_min_indel_len: clipped_partials_default(),
         }
     }
+}
+
+/// The clip rule's default: on at
+/// [`DEFAULT_MIN_INDEL_LEN`](super::partial_rescore::DEFAULT_MIN_INDEL_LEN), off when
+/// `PVC_EXP_PARTIAL` is `0`. Read on every call, so a test that never sets the variable sees
+/// the rule on.
+fn clipped_partials_default() -> Option<u32> {
+    let off = std::env::var_os("PVC_EXP_PARTIAL").is_some_and(|value| value == "0");
+    (!off).then_some(super::partial_rescore::DEFAULT_MIN_INDEL_LEN)
 }
 
 impl PileupGeneratorConfig {
@@ -194,6 +214,10 @@ impl PileupGeneratorConfig {
             ("max_record_span", self.max_record_span),
             ("mate_lookup_window", self.mate_lookup_window),
             ("max_active_reads", self.max_active_reads),
+            (
+                "clipped_partials_min_indel_len",
+                self.clipped_partials_min_indel_len.unwrap_or(1),
+            ),
         ] {
             if value == 0 {
                 return Err(PileupGeneratorConfigError::KnobIsZero { knob });
@@ -218,6 +242,7 @@ impl PileupGeneratorConfig {
             max_record_span: self.max_record_span,
             mate_lookup_window: self.mate_lookup_window,
             max_active_reads: self.max_active_reads,
+            clipped_partials_min_indel_len: self.clipped_partials_min_indel_len,
         }
     }
 }
@@ -577,6 +602,12 @@ struct PreparedSampleReads<R: RawRefSeq, P: ReadPreparer> {
     /// generator's own knob, carried here because this is where the widening now happens
     /// — see [`query`](Self::query).
     halo: u32,
+    /// How far before the segment's start the clip rule needs reads: under the rule
+    /// [`CLIP_REACH_LIMIT`](super::partial_rescore::CLIP_REACH_LIMIT), so a locus at the
+    /// segment's start sees the reads ending before it whose soft clip reaches into it; 0
+    /// with the rule off. The cursor is pointed `max(halo, lead_in)` before the segment, which
+    /// covers it ([`query`](Self::query)).
+    lead_in: u32,
     preparation: Arc<Mutex<ReadPreparation<P>>>,
     /// Set once the region is exhausted or an error was latched. Both are
     /// terminal **for the region**: a stream that shed an error must not resume, or the
@@ -606,7 +637,11 @@ struct PreparedSampleReads<R: RawRefSeq, P: ReadPreparer> {
 /// 2026-12-05, Major). So the cursor is pointed `halo` further left as well
 /// ([`query`](PreparedSampleReads::query)), and the reads that end before the segment are
 /// given to the look-ahead as context ([`MisplacementLookahead::add_context`]) and never to the
-/// walk: **the walk sees exactly the reads it saw before.**
+/// walk: **the walk sees exactly the reads it saw before** — the segment's, plus, under the
+/// clip rule, the reads ending before it kept for their right soft clip
+/// ([`kept_for_its_clip`](PreparedSampleReads::kept_for_its_clip)). Those are walked, so the
+/// look-ahead holds them and they count here as straddling reads do: their columns are filled
+/// by the context reads too, and they are charged like any walked read.
 ///
 /// Only the context reads that reach a straddling read are prepared and tallied. The cursor
 /// hands reads over in start order, so the first straddling read fixes the leftmost column
@@ -624,8 +659,9 @@ struct LeftContext {
     /// Set from `move_to_region` until the first read starting at or after `segment_start`
     /// (or the stream's end): the reads still to come may include context.
     active: bool,
-    /// The first straddling read's start, once one has arrived: context ending before it
-    /// covers no column a straddling read has.
+    /// The first straddling read's start, once one has arrived — or of the first read the clip
+    /// rule keeps, which is walked too: context ending before it covers no column a walked
+    /// read has.
     first_straddler: Option<u64>,
     /// Context reads before the first straddling read, unprepared.
     buffered: Vec<AlignedRead>,
@@ -743,17 +779,25 @@ impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
     /// When the first straddling read arrives, the buffered context reads that reach it are
     /// tallied first, which keeps the look-ahead fed in stream order.
     fn role_of(&mut self, raw: AlignedRead) -> ReadRole {
+        let segment_start = self.left.segment_start;
+        // The clip rule's own filter, applied as on its branch to every read it was served:
+        // with the rule on, a read reaching the segment neither by alignment nor by right
+        // soft clip is not walked. Only a read consuming no reference anchored at the
+        // segment's first base can fail it here, as on that branch.
+        if self.lead_in > 0 && raw.pos >= segment_start && !reaches_the_segment(&raw, segment_start)
+        {
+            return ReadRole::Deferred;
+        }
         if !self.left.active {
             return ReadRole::Walked(raw);
         }
-        let segment_start = self.left.segment_start;
         if raw.pos >= segment_start {
             self.left.active = false;
             self.left.end();
             return ReadRole::Walked(raw);
         }
         let end = read_end(&raw);
-        if end < segment_start {
+        if end < segment_start && !self.kept_for_its_clip(&raw, end) {
             return match self.left.first_straddler {
                 Some(first) if end >= first => ReadRole::Context(raw),
                 Some(_) => ReadRole::Deferred,
@@ -763,6 +807,8 @@ impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
                 }
             };
         }
+        // A straddling read, or one the clip rule keeps: walked, and so held by the
+        // look-ahead, whose columns it joins as a context read's would.
         if self.left.first_straddler.is_none() {
             let first = raw.pos;
             self.left.first_straddler = Some(first);
@@ -775,6 +821,19 @@ impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
             }
         }
         ReadRole::Walked(raw)
+    }
+
+    /// **Whether a read ending before the segment (at `end`) goes to the walk for the clip
+    /// rule** — exactly the reads its branch served: those the cursor returns for a query
+    /// starting `lead_in` bases before the segment, of which those whose right soft clip
+    /// reaches the segment ([`reaches_the_segment`]). The walk keeps them for their clip only,
+    /// with the read and fragment ids they would have had in a walk begun earlier. Never with
+    /// the rule off (`lead_in` 0).
+    fn kept_for_its_clip(&self, raw: &AlignedRead, end: u64) -> bool {
+        let segment_start = self.left.segment_start;
+        self.lead_in > 0
+            && end >= segment_start.saturating_sub(u64::from(self.lead_in)).max(1)
+            && reaches_the_segment(raw, segment_start)
     }
 
     /// Prepare a context read and add it to the look-ahead's columns. `None` when that failed
@@ -898,6 +957,50 @@ impl<R: RawRefSeq, P: ReadPreparer> RegionReadSource for PreparedSampleReads<R, 
     }
 }
 
+/// **Whether a read the clip rule's lead-in served can be of any use to the segment**: its
+/// alignment reaches the segment's first base, or a soft clip at its right end does. The walk
+/// keeps nothing else of the reads ending before the segment, so the rest are dropped here,
+/// before they are prepared — at 30× about 60 reads a segment, prepared again for every
+/// segment otherwise. Read from the raw alignment, which is what selected the reads a segment
+/// is served with the rule off, so those are exactly the reads that pass.
+fn reaches_the_segment(read: &AlignedRead, segment_start: u64) -> bool {
+    let Ok(start) = u32::try_from(read.pos) else {
+        return true;
+    };
+    let end = u64::from(crate::read::prepared_read::alignment_end_of(
+        start,
+        &read.cigar,
+    ));
+    if end >= segment_start {
+        return true;
+    }
+    let mut ops = read
+        .cigar
+        .iter()
+        .filter(|op| !matches!(op, CigarOp::HardClip(_)));
+    let right_clip = match (ops.next_back(), ops.next()) {
+        (Some(CigarOp::SoftClip(n)), Some(_)) => u64::from(*n),
+        _ => 0,
+    };
+    end + right_clip >= segment_start
+}
+
+/// The span a segment's reads are asked for: `lead_in` bases before it (never before base 1)
+/// and `halo` bases after it.
+fn query_span(segment: GenomeRegion, lead_in: u32, halo: u32) -> GenomeRegion {
+    GenomeRegion {
+        contig: segment.contig,
+        start: Position(
+            segment
+                .start
+                .get()
+                .saturating_sub(u64::from(lead_in))
+                .max(1),
+        ),
+        end: Position(segment.end.get().saturating_add(u64::from(halo))),
+    }
+}
+
 impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
     /// The span the cursor is pointed at for `segment`: **the segment plus the halo on the
     /// right, and the halo again on the left for the look-ahead.**
@@ -910,9 +1013,9 @@ impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
     /// the record itself is not lost (spec §2). The extra reads are walked and their
     /// records clamped away unless anchored in the segment.
     ///
-    /// **The left widening is the look-ahead's alone** ([`LeftContext`]): reads ending before
-    /// the segment are tallied as columns and never reach the walk. Both sides are widened by
-    /// the same `halo`, so consecutive queries are still nested forward whenever the segments'
+    /// **The left widening is chiefly the look-ahead's** ([`LeftContext`]): reads ending before
+    /// the segment are tallied as columns and never reach the walk, except those the clip rule
+    /// keeps. Both sides are widened by the same `halo`, so consecutive queries are still nested forward whenever the segments'
     /// starts are, and the cursor's forget rule still reuses what it holds (spec §13).
     ///
     /// **The widening lives here rather than at the call site now, and that is D2's one
@@ -921,18 +1024,20 @@ impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
     /// failure is attributed to. Deciding *which* span to ask for is still the caller's
     /// business and the caller is still this generator — the read layer is not consulted
     /// (spec §2).
+    ///
+    /// Widened on the right by the halo, and on the left by the clip rule's lead-in (0 with
+    /// the rule off). Both widenings are constant along a chromosome, which is what keeps
+    /// consecutive queries nested forward and the cursor's forget rule as cheap at the call
+    /// site as inside it (spec §13).
+    ///
+    /// **One left widening serves both, the larger of the two** (`halo` by default, 5,000
+    /// bases against the clip rule's 300). The reads it brings that end before the segment are
+    /// sorted by [`role_of`](Self::role_of): those within the clip rule's `lead_in` whose
+    /// right clip reaches the segment go to the walk (and so to the look-ahead's columns), the
+    /// others reaching a walked read go to the look-ahead's columns only, and the rest are
+    /// dropped unprepared.
     fn query(&self, segment: GenomeRegion) -> GenomeRegion {
-        GenomeRegion {
-            contig: segment.contig,
-            start: Position(
-                segment
-                    .start
-                    .get()
-                    .saturating_sub(u64::from(self.halo))
-                    .max(1),
-            ),
-            end: Position(segment.end.get().saturating_add(u64::from(self.halo))),
-        }
+        query_span(segment, self.halo.max(self.lead_in), self.halo)
     }
 
     /// Latch a fatal error and report end-of-stream. The **first** error wins:
@@ -1599,6 +1704,11 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             reads: cursor,
             region,
             halo: self.config.max_record_span,
+            lead_in: if self.config.clipped_partials_min_indel_len.is_some() {
+                super::partial_rescore::CLIP_REACH_LIMIT
+            } else {
+                0
+            },
             preparation: Arc::clone(&self.preparation),
             // Not pointed at a region yet, so there is nothing to read. `move_to_region`
             // clears this; without it the walker's construction peek would ask a cursor
@@ -1684,6 +1794,66 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Of the reads the lead-in serves, only those whose alignment or right soft clip reaches
+    /// the segment are prepared; a hard clip outside the soft clip is looked through.
+    #[test]
+    fn only_a_lead_in_read_reaching_the_segment_is_prepared() {
+        let read = |pos: u64, cigar: Vec<CigarOp>| AlignedRead {
+            qname: b"r".to_vec(),
+            flag: 0,
+            ref_id: 0,
+            pos,
+            mapq: 60,
+            cigar,
+            seq: Vec::new(),
+            qual: Vec::new(),
+            mate_ref_id: None,
+            mate_pos: None,
+            adaptor_boundary: None,
+            read_group: ReadGroupId(0),
+        };
+        // Aligned 901..=1000.
+        let plain = read(901, vec![CigarOp::Match(100)]);
+        assert!(reaches_the_segment(&plain, 1_000));
+        assert!(!reaches_the_segment(&plain, 1_001));
+        let clipped = read(901, vec![CigarOp::Match(100), CigarOp::SoftClip(5)]);
+        assert!(reaches_the_segment(&clipped, 1_005));
+        assert!(!reaches_the_segment(&clipped, 1_006));
+        let behind_hard = read(
+            901,
+            vec![
+                CigarOp::Match(100),
+                CigarOp::SoftClip(5),
+                CigarOp::HardClip(9),
+            ],
+        );
+        assert!(reaches_the_segment(&behind_hard, 1_005));
+        let left_clip_only = read(901, vec![CigarOp::SoftClip(5), CigarOp::Match(100)]);
+        assert!(!reaches_the_segment(&left_clip_only, 1_001));
+    }
+
+    /// **Under the clip rule a segment's reads are asked for from `CLIP_REACH_LIMIT` bases
+    /// before it** (review finding 4), so a locus at its start sees the reads ending before
+    /// it whose clip reaches in; with the rule off the query is main's. Never before base 1.
+    #[test]
+    fn the_query_reaches_back_by_the_clip_limit_only_under_the_clip_rule() {
+        let segment = GenomeRegion {
+            contig: ContigId(0),
+            start: Position(1_000),
+            end: Position(2_000),
+        };
+        let limit = super::super::partial_rescore::CLIP_REACH_LIMIT;
+        let on = query_span(segment, limit, 5_000);
+        assert_eq!(on.start.get(), 1_000 - u64::from(limit));
+        assert_eq!(on.end.get(), 7_000);
+        assert_eq!(query_span(segment, 0, 5_000).start.get(), 1_000);
+        let at_the_start = GenomeRegion {
+            start: Position(10),
+            ..segment
+        };
+        assert_eq!(query_span(at_the_start, limit, 5_000).start.get(), 1);
+    }
 
     use noodles_sam::alignment::RecordBuf;
 
@@ -2163,12 +2333,14 @@ mod tests {
             max_record_span: 33,
             mate_lookup_window: 44,
             max_active_reads: 55,
+            clipped_partials_min_indel_len: Some(66),
         };
         let walker_config = config.to_walker_config();
         assert_eq!(walker_config.max_reads_per_position, 11);
         assert_eq!(walker_config.max_record_span, 33);
         assert_eq!(walker_config.mate_lookup_window, 44);
         assert_eq!(walker_config.max_active_reads, 55);
+        assert_eq!(walker_config.clipped_partials_min_indel_len, Some(66));
     }
 
     /// A fresh generator has counted nothing — the baseline every later delta is
@@ -2358,6 +2530,112 @@ mod tests {
             &expected,
             "a segment at 101 after one at 1..=30 must charge s as the whole walk does",
         );
+    }
+
+    /// A passthrough preparer that records the name of every read pulled through it.
+    #[derive(Default)]
+    struct NamingPreparer {
+        names: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl ReadPreparer for NamingPreparer {
+        type Scratch = ();
+        fn prepare_read(
+            &self,
+            read: AlignedRead,
+            scratch: &mut Self::Scratch,
+        ) -> Result<Option<PreparedRead>, ReadPrepError> {
+            self.names
+                .borrow_mut()
+                .push(String::from_utf8_lossy(&read.qname).into_owned());
+            PassthroughPreparer.prepare_read(read, scratch)
+        }
+    }
+
+    /// An all-`A` read on `chr2` at `start`: `aligned` matching bases then `clip` soft-clipped
+    /// ones, base quality 30, MAPQ 60.
+    fn right_clipped_read(qname: &str, start: usize, aligned: usize, clip: usize) -> RecordBuf {
+        use noodles_core::Position as RecordPosition;
+        use noodles_sam::alignment::record::Flags;
+        use noodles_sam::alignment::record::MappingQuality;
+        use noodles_sam::alignment::record::cigar::op::{Kind, Op};
+        use noodles_sam::alignment::record_buf::{QualityScores, Sequence};
+
+        let mut ops = vec![Op::new(Kind::Match, aligned)];
+        if clip > 0 {
+            ops.push(Op::new(Kind::SoftClip, clip));
+        }
+        RecordBuf::builder()
+            .set_name(qname.as_bytes())
+            .set_reference_sequence_id(1)
+            .set_flags(Flags::empty())
+            .set_mapping_quality(MappingQuality::new(60).expect("mapq in range"))
+            .set_alignment_start(RecordPosition::try_from(start).expect("start is 1-based"))
+            .set_cigar(ops.into_iter().collect())
+            .set_sequence(Sequence::from(vec![b'A'; aligned + clip]))
+            .set_quality_scores(QualityScores::from(vec![30u8; aligned + clip]))
+            .build()
+    }
+
+    /// **The one left widening routes each read before the segment to what needs it** — the
+    /// clip rule, the misplacement look-ahead's columns, both, or neither — and prepares none
+    /// that nobody uses (the merge of `dvgap-misplace-v2` and `dvgap-partial-v2`).
+    ///
+    /// Segment 101..=300. `clip` (41..=95, its 10-base right clip reaching 105) is the read the
+    /// clip rule keeps; `s` (91..=190) straddles the segment's start; `ctx` (51..=95) and
+    /// `short` (60..=89) end before the segment with no clip; `early` (1..=30) ends before every
+    /// read the walk is given.
+    ///
+    /// - Rule on: `clip` is walked, so it fixes the leftmost column the look-ahead is asked
+    ///   about, and `ctx` and `short`, which reach it, are its context. `early` is never
+    ///   prepared.
+    /// - Rule off: the stream is the look-ahead's alone. `s` fixes the leftmost column, so
+    ///   `clip` and `ctx` (ending at 95) are context and `short` (ending at 89) is dropped
+    ///   unprepared.
+    ///
+    /// In both, only `s` is admitted to the walk: `clip` is kept for its clip, not admitted.
+    #[test]
+    fn the_left_widening_routes_each_read_to_the_clip_rule_the_look_ahead_or_neither() {
+        let (_reference_dir, _bam_dir, reads) = sample_reads_with(&[
+            right_clipped_read("early", 1, 30, 0),
+            right_clipped_read("clip", 41, 55, 10),
+            right_clipped_read("ctx", 51, 45, 0),
+            right_clipped_read("short", 60, 30, 0),
+            right_clipped_read("s", 91, 100, 0),
+        ]);
+        for (rule, prepared) in [
+            (
+                Some(super::super::partial_rescore::DEFAULT_MIN_INDEL_LEN),
+                vec!["clip", "ctx", "short", "s"],
+            ),
+            (None, vec!["clip", "ctx", "s"]),
+        ] {
+            let config = PileupGeneratorConfig {
+                clipped_partials_min_indel_len: rule,
+                ..PileupGeneratorConfig::default()
+            };
+            let mut generator =
+                a_generator_with(config, NamingPreparer::default()).expect("config");
+            let loci = loci_of(&mut generator, region(1, 101, 300), &reads);
+            assert!(!loci.is_empty(), "s gives the segment loci");
+            let mut names = lock_preparation(&generator.preparation)
+                .preparer
+                .names
+                .borrow()
+                .clone();
+            names.sort();
+            let mut expected: Vec<String> = prepared.iter().map(|n| (*n).to_string()).collect();
+            expected.sort();
+            assert_eq!(
+                names, expected,
+                "reads prepared with the clip rule {rule:?}"
+            );
+            assert_eq!(
+                generator.counts().reads_admitted,
+                1,
+                "only s is admitted, with the clip rule {rule:?}"
+            );
+        }
     }
 
     /// **A record stops at the last base of the region it was walked for**, however far the

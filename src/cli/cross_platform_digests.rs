@@ -807,9 +807,10 @@ mod tests {
     /// and the calls made with it move. Checked on macOS (arm64) and in the Linux container.
     ///
     /// **Re-recorded 2026-12-05** when the read-misplacement term (`read::misplacement`) and the clip
-    /// rule at medium indels were merged together onto main: both change the reads' evidence, so the
-    /// fit and the calls move. Checked on macOS (arm64) and in the Linux container.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "RERECORD";
+    /// rule at medium indels were merged together (branch `dvgap-combined`): both change the reads'
+    /// evidence, so the fit and the calls move. Checked on macOS (arm64) only; Linux not yet
+    /// checked. It was `678f898cabf52228a28b6ccad0751882`.
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "42bea155a69a62f55fd5fb99240fcfca";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1058,9 +1059,10 @@ mod tests {
     /// and the calls made with it move. Checked on macOS (arm64) and in the Linux container.
     ///
     /// **Re-recorded 2026-12-05** when the read-misplacement term (`read::misplacement`) and the clip
-    /// rule at medium indels were merged together onto main: both change the reads' evidence, so the
-    /// fit and the calls move. Checked on macOS (arm64) and in the Linux container.
-    const WITH_ERRORS_CALLS_MD5: &str = "RERECORD";
+    /// rule at medium indels were merged together (branch `dvgap-combined`): both change the reads'
+    /// evidence, so the fit and the calls move. Checked on macOS (arm64) only; Linux not yet
+    /// checked. It was `b0cd50a9ec0d65fce78055d2844b0363`.
+    const WITH_ERRORS_CALLS_MD5: &str = "d181fd48e94df0f8f047f29b0faccb0c";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1263,9 +1265,10 @@ mod tests {
     /// and the calls made with it move. Checked on macOS (arm64) and in the Linux container.
     ///
     /// **Re-recorded 2026-12-05** when the read-misplacement term (`read::misplacement`) and the clip
-    /// rule at medium indels were merged together onto main: both change the reads' evidence, so the
-    /// fit and the calls move. Checked on macOS (arm64) and in the Linux container.
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "RERECORD";
+    /// rule at medium indels were merged together (branch `dvgap-combined`): both change the reads'
+    /// evidence, so the fit and the calls move. Checked on macOS (arm64) only; Linux not yet
+    /// checked. It was `a55462091919f0348957f5ceb4a2e633`.
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "26f92f9901bcbf9233daf76e41cae7a2";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1532,9 +1535,10 @@ mod tests {
     /// and the calls made with it move. Checked on macOS (arm64) and in the Linux container.
     ///
     /// **Re-recorded 2026-12-05** when the read-misplacement term (`read::misplacement`) and the clip
-    /// rule at medium indels were merged together onto main: both change the reads' evidence, so the
-    /// fit and the calls move. Checked on macOS (arm64) and in the Linux container.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "RERECORD";
+    /// rule at medium indels were merged together (branch `dvgap-combined`): both change the reads'
+    /// evidence, so the fit and the calls move. Checked on macOS (arm64) only; Linux not yet
+    /// checked. It was `9bf38b012643182ae10354ea71270a73`.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "63dc44b875157bd90909a29b3029463a";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

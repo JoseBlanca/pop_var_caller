@@ -27,6 +27,37 @@ use super::chain_id_allocator::ChainIdAllocator;
 use super::cigar_cursor::CigarCursor;
 use super::errors::WalkerError;
 
+/// **A read kept after it left the active set**, for the clip rule
+/// ([`partial_rescore`](super::partial_rescore)): a locus that closes after a read left can still
+/// use the bases its soft clip shows. Only the three facts the rule reads, not the cursor.
+#[derive(Debug, Clone)]
+pub struct RetainedRead {
+    pub read_id: u32,
+    pub chain_id: ChainId,
+    pub read: PreparedRead,
+    /// The last position a locus still to be judged may start at for this read to be of use
+    /// to it: the end of its clipped reach, and less than
+    /// [`CLIP_REACH_LIMIT`](super::partial_rescore::CLIP_REACH_LIMIT) past its alignment.
+    /// Computed once, so pruning compares a number instead of reading the CIGAR at every step.
+    pub useful_until: u32,
+}
+
+impl RetainedRead {
+    pub fn new(read_id: u32, chain_id: ChainId, read: PreparedRead) -> Self {
+        let reach_end = super::partial_rescore::clipped_reach(&read).1;
+        let useful_until = reach_end.min(
+            read.alignment_end
+                .saturating_add(super::partial_rescore::CLIP_REACH_LIMIT - 1),
+        );
+        Self {
+            read_id,
+            chain_id,
+            read,
+            useful_until,
+        }
+    }
+}
+
 /// One read currently in the walker's active set. The `read` field
 /// is the owned `PreparedRead`; `cursor` carries the per-op offset
 /// table the walker queries on demand for events at the current
@@ -351,6 +382,23 @@ impl ActiveReads {
     /// allocate a phase-chain id via `chain_ids`, and (if this is
     /// the second mate of a pair) cross-link `mate_read_id` with
     /// the first mate.
+    /// Take the next read id without admitting a read: for a read the walk keeps only for its
+    /// soft clip, which must sort among the admitted reads as it would have had it been
+    /// admitted ([`partial_rescore`](super::partial_rescore), region edges).
+    pub fn reserve_read_id(&mut self, read: &PreparedRead) -> Result<u32, WalkerError> {
+        let read_id = self.next_read_id;
+        self.next_read_id =
+            self.next_read_id
+                .checked_add(1)
+                .ok_or_else(|| WalkerError::Internal {
+                    detail: format!("active-set next_read_id overflowed u32 at {read_id}"),
+                    qname: read.qname.to_string(),
+                    chrom_id: read.chrom_id,
+                    pos: read.alignment_start,
+                })?;
+        Ok(read_id)
+    }
+
     pub fn admit(
         &mut self,
         read: PreparedRead,
@@ -450,6 +498,7 @@ impl ActiveReads {
         &mut self,
         walker_pos: u32,
         chain_ids: &mut ChainIdAllocator,
+        mut retained: Option<&mut VecDeque<RetainedRead>>,
     ) -> Result<(), WalkerError> {
         // Front to back, removing in place, so the survivors keep their relative order and
         // the queue is still ascending by `read_id` afterwards. `VecDeque::remove` shifts
@@ -487,6 +536,17 @@ impl ActiveReads {
             chain_ids.note_read_exit(leaving.read.chrom_id, walker_pos)?;
             if !leaving.ever_contributed.get() {
                 self.silent_exits += 1;
+            }
+            // The clip rule keeps a read that left, for loci that close after it did — and
+            // only a read with a soft clip, the only kind it can use.
+            if let Some(retained) = retained.as_deref_mut()
+                && super::partial_rescore::has_soft_clip(&leaving.read)
+            {
+                retained.push_back(RetainedRead::new(
+                    leaving.read_id,
+                    leaving.chain_id,
+                    leaving.read,
+                ));
             }
         }
         self.min_alignment_end = next_min;
@@ -719,7 +779,7 @@ mod tests {
         );
 
         // The two solo reads end at 159 and 169; the pair's mates end at 149 and 179.
-        set.expire_passed(165, &mut chain_ids).unwrap();
+        set.expire_passed(165, &mut chain_ids, None).unwrap();
         let order = set.chain_order();
         assert_eq!(order.len(), set.len(), "one entry per surviving read");
         assert!(
@@ -742,7 +802,7 @@ mod tests {
         let _r0 = s.admit(solo_read("short", 0, 100, 10), &mut a).unwrap(); // ends 109
         let r1 = s.admit(solo_read("long", 0, 100, 200), &mut a).unwrap(); // ends 299
         // Move walker to 150 — short is past, long still active.
-        s.expire_passed(150, &mut a).unwrap();
+        s.expire_passed(150, &mut a, None).unwrap();
         assert_eq!(s.len(), 1);
         assert!(s.get_by_read_id(r1).is_some());
     }
@@ -758,7 +818,7 @@ mod tests {
         let _r1 = s.admit(solo_read("b", 0, 100, 50), &mut a).unwrap(); // ends 149
         let r2 = s.admit(solo_read("c", 0, 100, 1000), &mut a).unwrap(); // ends 1099
 
-        s.expire_passed(200, &mut a).unwrap();
+        s.expire_passed(200, &mut a, None).unwrap();
         assert_eq!(s.len(), 2, "middle read expired");
         assert_eq!(
             s.get_by_read_id(r0).map(|r| r.read.qname.as_ref()),
