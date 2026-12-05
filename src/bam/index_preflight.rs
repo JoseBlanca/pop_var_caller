@@ -218,14 +218,6 @@ mod tests {
 
     // --- BAM-side tests ----------------------------------------------
 
-    /// **Building an index refuses a record naming a reference sequence the header does not
-    /// list**, rather than handing the number to the indexer, which keeps one entry per
-    /// sequence up to the highest it sees: a record naming sequence 2.6 billion made it ask for
-    /// 316 GB (found by fuzzing, 2026-10-31). The BAM is written byte by byte, because no writer
-    /// will produce one.
-    /// **A build that fails while writing leaves no file at the index's name**, so the next run
-    /// finds the index missing (and builds it again) rather than loading half of one. Checked on
-    /// the write itself, because a real build cannot be made to fail half-way on demand.
     /// Set `path`'s modification time to `seconds` after an arbitrary fixed moment.
     fn modified_at(path: &Path, seconds: u64) {
         let moment =
@@ -239,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn preflight_prefers_csi_over_bai_when_both_present() {
+    fn existing_index_for_prefers_csi_over_bai_when_both_present() {
         let dir = TempDir::new().expect("tempdir");
         let bam = dir.path().join("sample.bam");
         let csi = dir.path().join("sample.bam.csi");
@@ -380,7 +372,7 @@ mod tests {
         assert_eq!(
             err.to_string(),
             format!(
-                "input alignment file '{0}' has no index; build one with `samtools index {0}`",
+                "input alignment file '{0}' has no index; build one with `samtools index -c {0}`",
                 bam.display()
             ),
         );
@@ -388,6 +380,23 @@ mod tests {
             AlignmentIndexError::MissingAlignmentIndex { path } => assert_eq!(path, bam),
             other => panic!("unexpected error variant: {other:?}"),
         }
+    }
+
+    /// A CRAM's refusal names plain `samtools index`, which writes a `.crai`; the `-c` a BAM's
+    /// names is for the `.bai` length limit, which a `.crai` does not have.
+    #[test]
+    fn load_alignment_index_errors_with_missing_alignment_index_when_no_cram_index() {
+        let dir = TempDir::new().expect("tempdir");
+        let cram = dir.path().join("sample.cram");
+        touch(&cram);
+        let err = load_alignment_index(&cram).expect_err("must fail on missing index");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "input alignment file '{0}' has no index; build one with `samtools index {0}`",
+                cram.display()
+            ),
+        );
     }
 
     #[test]
