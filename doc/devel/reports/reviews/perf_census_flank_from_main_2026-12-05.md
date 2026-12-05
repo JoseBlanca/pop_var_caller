@@ -175,7 +175,7 @@ reaches most of the same cost without an output change.
 | commit | change |
 |---|---|
 | 6f239f64 | census flanks walked by the main walk; `SampleReads::another_walk` removed |
-| (next) | the census-only test moved off the per-locus path; one lock in `end_walk`; this report |
+| 9b09a373 | the census-only test moved off the per-locus path; one lock in `end_walk`; this report |
 
 The figures in the summary's tables and in section 3 are from the first commit unless they say
 otherwise; the second changes nothing generate-psps does per locus.
