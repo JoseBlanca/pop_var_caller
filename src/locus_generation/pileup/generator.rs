@@ -1458,7 +1458,15 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             .as_mut()
             .expect("a region walk is open, so its chromosome's walker is here")
             .walker;
-        let declined = std::mem::take(&mut lock_preparation(&self.preparation).declined);
+        // Both taken, not read: the cell outlives every walk, so a tally or an error left in it
+        // would be charged again at the next region's end.
+        let (declined, latched_error) = {
+            let mut preparation = lock_preparation(&self.preparation);
+            (
+                std::mem::take(&mut preparation.declined),
+                preparation.latched_error.take(),
+            )
+        };
         if let Some(kept) = walk.census_only {
             // A census-only region leaves nothing: the ids it issued are issued again, and its
             // summary and declined reads are dropped rather than folded.
@@ -1467,12 +1475,9 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             let summary = walker.summary();
             self.counts
                 .fold_region_walk(&summary, walk.chain_ids_at_open);
-            // Taken, not read: the cell outlives every walk, so a tally left in it would be
-            // folded again at the next region's end — the same shape as the shed error below.
             self.counts.reads_declined_by_preparer += declined;
         }
-        let mut preparation = lock_preparation(&self.preparation);
-        if let Some(error) = preparation.latched_error.take() {
+        if let Some(error) = latched_error {
             self.failed = true;
             // First error wins: a later one describes a run that is already over.
             self.pending_failure.get_or_insert(error);
@@ -1528,7 +1533,6 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             // the walk returns rather than looping.
             let opened = self.walk.as_ref().expect("the walk was just opened");
             let (clamp, chain_id_base) = (opened.region, opened.chain_id_base);
-            let counted = opened.census_only.is_none();
             let walker = &mut self
                 .chromosome
                 .as_mut()
@@ -1541,7 +1545,12 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
                         locus.chain_id_base = chain_id_base;
                         return Ok(Some(locus));
                     }
-                    if counted {
+                    // A census-only region counts nothing (`begin_census_only_segment`).
+                    if self
+                        .walk
+                        .as_ref()
+                        .is_some_and(|walk| walk.census_only.is_none())
+                    {
                         self.counts.records_outside_region += 1;
                     }
                 }
@@ -3321,7 +3330,10 @@ mod tests {
         // ids are only compared for equality within a region, and nothing keeps them.
         let mut alone = a_generator(config).expect("config");
         let mut alone_loci = loci_of(&mut alone, census_region, &reads);
-        assert!(!census_loci.is_empty(), "the flank read covers the census-only region");
+        assert!(
+            !census_loci.is_empty(),
+            "the flank read covers the census-only region"
+        );
         let forget_ids = |loci: &mut Vec<SampleLocusObservations>| {
             for locus in loci.iter_mut() {
                 locus.chain_id_base = 0;

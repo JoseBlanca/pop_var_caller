@@ -1264,7 +1264,9 @@ pub enum LocusGenerationError {
     /// generic slot holds no generator that can** ([`LocusGenerator::begin_census_only_segment`]).
     /// A defect in how the run was put together, not in its inputs: every run that asks builds
     /// its generic slot with the pileup generator, which can.
-    #[error("the census asked for {region} to be walked for it alone, and this run's generic generator cannot")]
+    #[error(
+        "the census asked for {region} to be walked for it alone, and this run's generic generator cannot"
+    )]
     CensusOnlyUnsupported { region: GenomeRegion },
 }
 
