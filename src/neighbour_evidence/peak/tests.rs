@@ -181,8 +181,8 @@ fn fewer_threads_are_suggested_where_they_would_fit() {
          peak, 142% of the 37.3 GiB this run may use (the memory.max of the control group pvc \
          runs in), above the 85% at which pvc warns; the run goes on. The estimate is 9.3 GiB for \
          a window as --refine-window-bytes counts it (18.6 GiB allowed), 36.2 GiB for 96 threads' \
-         working arrays (300,000 walked records at 1,350 bytes each a thread), and 16% on top for \
-         the memory allocator. Within 85% would be --refine-window-bytes 11811160064 (11.0 GiB) \
+         working arrays (300,000 walked records at 1,350 bytes each a thread, as measured on 2,176 tomato samples; \
+         records with more alleles hold more), and 16% on top for the memory allocator. Within 85% would be --refine-window-bytes 11811160064 (11.0 GiB) \
          or less, or 47 threads or fewer (--threads). If the system kills the run for memory \
          after calling has ended, its scratch directory keeps the calls, and `pvc resume-calling \
          --scratch-dir /scratch/pvc_tmp_ab12 --refine-window-bytes 11811160064` finishes it. \
@@ -212,8 +212,8 @@ fn the_warning_before_calling_names_the_numbers_and_what_to_change() {
          yet, so each is taken to be as large as --refine-window-bytes and the longest contig \
          allow; each window is estimated again once it is planned. The estimate is 93.1 GiB for a \
          window as --refine-window-bytes counts it (93.1 GiB allowed), 16.3 GiB for 48 threads' \
-         working arrays (270,328 walked records at 1,350 bytes each a thread), and 16% on top for \
-         the memory allocator. Within 85% would be --refine-window-bytes 73014444032 (68.0 GiB) \
+         working arrays (270,328 walked records at 1,350 bytes each a thread, as measured on 2,176 tomato samples; \
+         records with more alleles hold more), and 16% on top for the memory allocator. Within 85% would be --refine-window-bytes 73014444032 (68.0 GiB) \
          or less. If the system kills the run for memory after calling has ended, its scratch \
          directory keeps the calls, and `pvc resume-calling --scratch-dir /scratch/pvc_tmp_ab12 \
          --refine-window-bytes 73014444032` finishes it."

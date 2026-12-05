@@ -54,6 +54,13 @@ use crate::progress_text::with_thousands;
 /// (`refine_memory_overhead_2026-11-25.md` §3), so a cohort with more alleles a record holds more.
 /// It grows with the alleles a record carries, about 264 bytes an allele (the shares of 32 templates
 /// and the background, `f64`).
+///
+/// **One number, not scaled by the alleles of the window's records**, because the estimate has
+/// only one calibration point it can trust: tomato25's records, whose mean allele count was not
+/// measured, so neither a fixed part nor a part an allele can be fitted from them. On the drawn
+/// cohort the walk term is therefore about 17% low (1.63 kB against 1,350), and on a cohort
+/// with more alleles a record lower still; the warning text says what the figure was measured on.
+/// The estimate only decides whether a run is warned, never a budget or anything written.
 pub const WALK_BYTES_A_RECORD_A_THREAD: u64 = 1_350;
 
 /// **What the budget counts, bytes a sample a walked record**, at a window filled to the budget
@@ -185,8 +192,9 @@ impl PeakEstimate {
     pub fn parts_in_words(&self) -> String {
         format!(
             "{} for a window as --refine-window-bytes counts it ({} allowed), {} for {} \
-             thread{}' working arrays ({} walked records at {} bytes each a thread), and {:.0}% on \
-             top for the memory allocator",
+             thread{}' working arrays ({} walked records at {} bytes each a thread, as measured \
+             on 2,176 tomato samples; records with more alleles hold more), and {:.0}% on top for \
+             the memory allocator",
             gb(self.counted_bytes),
             gb(self.budget_bytes),
             gb(self.walk_bytes()),
