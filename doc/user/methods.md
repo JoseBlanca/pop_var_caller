@@ -453,7 +453,7 @@ different allele frequencies, following verifyBamID2 (Zhang et al. 2020):
   sample's batch: the mean of the genotypes of the batch's other samples. A contaminating
   library is whichever other sample was handled beside it, not one of similar ancestry. On a
   simulated cohort of two diverged groups at 3×, each group sequenced as one batch, a sample
-  contaminated at 5% by its own group was estimated at 6.0% against its batch and at 2.3%
+  contaminated at 5% by its own group was estimated at 4.1% against its batch and at 1.8%
   against the whole cohort.
 
 The fit keeps the *c*, between 0 and 0.5, that makes the reads most probable, and reports 0
