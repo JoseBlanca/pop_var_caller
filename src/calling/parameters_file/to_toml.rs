@@ -1834,11 +1834,23 @@ fn the_word_for_start_outcome(ended: StartOutcome) -> &'static str {
 fn an_autozygosity_row(row: &super::AutozygosityRow) -> String {
     an_inline_table(&[
         ("sample", a_toml_string(&row.sample)),
-        ("autozygous_segment_bp", format!("{:.0}", row.autozygous_segment_bp)),
-        ("non_autozygous_segment_bp", format!("{:.0}", row.non_autozygous_segment_bp)),
+        (
+            "autozygous_segment_bp",
+            format!("{:.0}", row.autozygous_segment_bp),
+        ),
+        (
+            "non_autozygous_segment_bp",
+            format!("{:.0}", row.non_autozygous_segment_bp),
+        ),
         ("autozygous_share", format!("{:.6}", row.autozygous_share)),
-        ("non_autozygous_coefficient", format!("{:.6}", row.non_autozygous_coefficient)),
-        ("genotype_frequencies", a_toml_string(&row.genotype_frequencies)),
+        (
+            "non_autozygous_coefficient",
+            format!("{:.6}", row.non_autozygous_coefficient),
+        ),
+        (
+            "genotype_frequencies",
+            a_toml_string(&row.genotype_frequencies),
+        ),
         ("sites", a_toml_integer(row.sites)),
         ("segments", a_toml_integer(row.segments)),
     ])

@@ -438,11 +438,21 @@ impl From<calling_run::RunTailError> for CallFromPspsCliError {
 /// width and the locus-span bound; then the cohort's checks of §6.2 across its files, as it is
 /// opened; then `--regions` against the ground the psps were written over; then the reference;
 /// then the rest of §6.2, every file against this run.
+#[allow(
+    clippy::print_stderr,
+    reason = "the autozygosity step, built and not adopted, reports on the terminal; adoption moves it into the run's log"
+)]
 pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCliError> {
     // **The autozygosity step, built and not adopted, runs only when its variable is set**
     // (`doc/devel/ng/spec/local_autozygosity.md`); unset, this is the command as it always was.
     let Some(mode) = autozygosity::mode_from_environment()? else {
-        return run_one_pass(args, Pass::Calling { with_segments: false }).map(|_| ());
+        return run_one_pass(
+            args,
+            Pass::Calling {
+                with_segments: false,
+            },
+        )
+        .map(|_| ());
     };
     let parameters = args
         .parameters
@@ -450,8 +460,13 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         .ok_or(AutozygosityStepError::NeedsParametersFile)?;
     if mode.estimates() {
         let emission = autozygosity::emission_path_beside(&parameters);
-        let first = run_one_pass(args, Pass::First { emission: &emission })?
-            .expect("the first pass returns its outcome");
+        let first = run_one_pass(
+            args,
+            Pass::First {
+                emission: &emission,
+            },
+        )?
+        .expect("the first pass returns its outcome");
         let fingerprint = autozygosity::fingerprint_of(&parameters, &first.psps)?;
         let summary = autozygosity::fit_and_write(
             &emission,
@@ -476,7 +491,13 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         );
     }
     if mode.calls() {
-        let result = run_one_pass(args, Pass::Calling { with_segments: true }).map(|_| ());
+        let result = run_one_pass(
+            args,
+            Pass::Calling {
+                with_segments: true,
+            },
+        )
+        .map(|_| ());
         crate::calling::local_inbreeding::install(None);
         result?;
     }
@@ -503,6 +524,10 @@ struct FirstPassOutcome {
     seconds: f64,
 }
 
+#[allow(
+    clippy::print_stderr,
+    reason = "the autozygosity step, built and not adopted, reports on the terminal; adoption moves it into the run's log"
+)]
 fn run_one_pass(
     args: &CallFromPspsArgs,
     pass: Pass<'_>,
@@ -537,7 +562,11 @@ fn run_one_pass(
     calling_run::refuse_an_output_that_cannot_be_written(&args.output)?;
     calling_run::refuse_a_tmp_dir_that_is_not_a_directory(args.calling.tmp_dir.as_deref())?;
     let first_pass = matches!(pass, Pass::First { .. });
-    if !first_pass && !is_standard_output(&args.output) && args.output.exists() && !args.calling.force {
+    if !first_pass
+        && !is_standard_output(&args.output)
+        && args.output.exists()
+        && !args.calling.force
+    {
         return Err(CallFromPspsCliError::OutputAlreadyThere {
             path: args.output.clone(),
         });
@@ -720,7 +749,11 @@ fn run_one_pass(
         args.calling.low_base_quality_weight,
     ));
     let sample_names: Vec<String> = caller.sample_names().map(str::to_owned).collect();
-    let contig_names: Vec<String> = contigs.entries.iter().map(|entry| entry.name.clone()).collect();
+    let contig_names: Vec<String> = contigs
+        .entries
+        .iter()
+        .map(|entry| entry.name.clone())
+        .collect();
     match pass {
         Pass::First { emission } => {
             return first_pass_over(caller, emission, sample_names, contig_names, ploidy, paths)
@@ -741,7 +774,10 @@ fn run_one_pass(
                 .ok_or(AutozygosityStepError::NeedsParametersFile)?;
             let segments =
                 autozygosity::install_segments(parameters, &paths, &sample_names, &contig_names)?;
-            eprintln!("autozygosity: calling with {segments} segments over {} samples", sample_names.len());
+            eprintln!(
+                "autozygosity: calling with {segments} segments over {} samples",
+                sample_names.len()
+            );
         }
         Pass::Calling {
             with_segments: false,

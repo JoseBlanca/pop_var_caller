@@ -22,8 +22,8 @@ use crate::calling::local_inbreeding::model::{
     frequency_without_sample,
 };
 use crate::calling::local_inbreeding::segments::{
-    SampleSegments, SegmentsFileError, SegmentsFingerprint, read_segments_file,
-    segments_file_text, segments_path_beside,
+    SampleSegments, SegmentsFileError, SegmentsFingerprint, read_segments_file, segments_file_text,
+    segments_path_beside,
 };
 use crate::calling::local_inbreeding::{LocalInbreeding, install};
 use crate::calling::parameters_file::{Autozygosity, AutozygosityRow, ParametersFile};
@@ -220,7 +220,10 @@ pub(super) fn fit_and_write(
                     if bytes == [0, 0, 0] {
                         continue;
                     }
-                    if chromosomes.last().is_none_or(|last| last.contig != header.contig) {
+                    if chromosomes
+                        .last()
+                        .is_none_or(|last| last.contig != header.contig)
+                    {
                         chromosomes.push(ChromosomeSites {
                             contig: header.contig,
                             ..ChromosomeSites::default()
@@ -332,6 +335,8 @@ pub(super) fn install_segments(
         &index,
     )?;
     let total = segments.iter().map(SampleSegments::segment_count).sum();
-    install(Some(LocalInbreeding::Segments(std::sync::Arc::new(segments))));
+    install(Some(LocalInbreeding::Segments(std::sync::Arc::new(
+        segments,
+    ))));
     Ok(total)
 }

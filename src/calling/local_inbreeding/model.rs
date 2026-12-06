@@ -212,8 +212,9 @@ impl ModelParameters {
 
     /// `T[from][to]` across a gap of `distance` bases.
     fn transitions(&self, distance: f64) -> [[f64; 2]; 2] {
-        let leave_autozygous = -(-distance / self.segment_bp[AUTOZYGOUS]).exp_m1();
-        let leave_non_autozygous = -(-distance / self.segment_bp[NON_AUTOZYGOUS]).exp_m1();
+        let leave_autozygous = -crate::float::exp_m1(-distance / self.segment_bp[AUTOZYGOUS]);
+        let leave_non_autozygous =
+            -crate::float::exp_m1(-distance / self.segment_bp[NON_AUTOZYGOUS]);
         [
             [1.0 - leave_autozygous, leave_autozygous],
             [leave_non_autozygous, 1.0 - leave_non_autozygous],
@@ -249,6 +250,10 @@ struct ExpectedCounts {
     non_autozygous_genotypes: [f64; 3],
 }
 
+#[allow(
+    clippy::needless_range_loop,
+    reason = "each site reads several parallel arrays and its neighbour, which an index says plainly"
+)]
 fn forward_backward(
     parameters: &ModelParameters,
     sites: &ChromosomeSites,
@@ -278,7 +283,7 @@ fn forward_backward(
         let joint = [predicted[0] * emission[0], predicted[1] * emission[1]];
         let scale = (joint[0] + joint[1]).max(f64::MIN_POSITIVE);
         let filtered = [joint[0] / scale, joint[1] / scale];
-        log_likelihood += scale.ln();
+        log_likelihood += crate::float::ln(scale);
         scratch.predicted.push(predicted);
         scratch.filtered.push(filtered);
         scratch.emissions.push(emission);
@@ -299,6 +304,10 @@ fn forward_backward(
     log_likelihood
 }
 
+#[allow(
+    clippy::needless_range_loop,
+    reason = "each site reads several parallel arrays and its neighbour, which an index says plainly"
+)]
 fn accumulate_expected_counts(
     parameters: &ModelParameters,
     sites: &ChromosomeSites,
@@ -318,11 +327,9 @@ fn accumulate_expected_counts(
         } else {
             0.5
         };
-        counts.non_autozygous_sites.push((
-            site_terms[i].base,
-            site_terms[i].slope,
-            non_autozygous,
-        ));
+        counts
+            .non_autozygous_sites
+            .push((site_terms[i].base, site_terms[i].slope, non_autozygous));
         if parameters.source == GenotypeFrequencySource::OwnGenotypeFrequencies {
             let pi = parameters.own_genotype_frequencies;
             let l = sites.likelihoods[i];
@@ -366,26 +373,29 @@ fn best_segment_length(stay_distance: f64, leaves: &[(f64, f64)]) -> f64 {
         for &(gap, leave) in leaves {
             let x = gap / length;
             // d/d(ln ℓ) ln(1 − e^{−x}) = −x e^{−x} / (1 − e^{−x}) = −x / (e^{x} − 1)
-            value -= leave * x / x.exp_m1().max(f64::MIN_POSITIVE);
+            value -= leave * x / crate::float::exp_m1(x).max(f64::MIN_POSITIVE);
         }
         value
     };
-    let (mut low, mut high) = (SHORTEST_SEGMENT_BP.ln(), LONGEST_SEGMENT_BP.ln());
-    if derivative_at(low.exp()) <= 0.0 {
+    let (mut low, mut high) = (
+        crate::float::ln(SHORTEST_SEGMENT_BP),
+        crate::float::ln(LONGEST_SEGMENT_BP),
+    );
+    if derivative_at(crate::float::exp(low)) <= 0.0 {
         return SHORTEST_SEGMENT_BP;
     }
-    if derivative_at(high.exp()) >= 0.0 {
+    if derivative_at(crate::float::exp(high)) >= 0.0 {
         return LONGEST_SEGMENT_BP;
     }
     for _ in 0..50 {
         let middle = 0.5 * (low + high);
-        if derivative_at(middle.exp()) > 0.0 {
+        if derivative_at(crate::float::exp(middle)) > 0.0 {
             low = middle;
         } else {
             high = middle;
         }
     }
-    (0.5 * (low + high)).exp()
+    crate::float::exp(0.5 * (low + high))
 }
 
 /// **The non-autozygous coefficient that maximises `Σ w · ln(base + F · slope)`** over
@@ -603,11 +613,7 @@ fn fit_from(
 /// (spec §3.2): `(2N·p − E) / (2N − 2)`, where `E` is the sample's expected count of the
 /// alternative allele under `p` and random mating, clamped to `[1/(4N), 1 − 1/(4N)]`.
 #[must_use]
-pub fn frequency_without_sample(
-    frequency: f64,
-    samples_scored: f64,
-    likelihoods: [f64; 3],
-) -> f64 {
+pub fn frequency_without_sample(frequency: f64, samples_scored: f64, likelihoods: [f64; 3]) -> f64 {
     let n = samples_scored.max(1.0);
     let p = frequency.clamp(0.0, 1.0);
     let q = 1.0 - p;
@@ -678,12 +684,15 @@ mod tests {
             }
             let ref_reads = depth - alt_reads;
             let log_l = [0.01_f64, 0.5, 0.99].map(|share| {
-                f64::from(alt_reads) * share.ln() + f64::from(ref_reads) * (1.0 - share).ln()
+                f64::from(alt_reads) * crate::float::ln(share)
+                    + f64::from(ref_reads) * crate::float::ln(1.0 - share)
             });
             let best = log_l.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             chromosome.positions.push(position);
             chromosome.frequencies.push(p);
-            chromosome.likelihoods.push(log_l.map(|l| (l - best).exp()));
+            chromosome
+                .likelihoods
+                .push(log_l.map(|l| crate::float::exp(l - best)));
             truth.push(autozygous);
         }
         (chromosome, truth)

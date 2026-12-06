@@ -2564,17 +2564,6 @@ pub(crate) mod tests {
         assert_eq!(read, written);
     }
 
-    /// **Every key and every spelling of the emitted file, pinned against a checked-in copy.**
-    ///
-    /// This is the test that makes the file's names a compatibility surface rather than an
-    /// intention: a renamed field, a dropped `rename_all`, a field added or removed, or a
-    /// changed nesting all fail here and nowhere else.
-    ///
-    /// **The golden file is `serde`'s output and not the artefact a run will write** — the
-    /// hand-written writer emits one-row-a-line inline tables and carries comments, and its
-    /// golden file is `testdata/every_shape_as_written.toml`. What this one holds is the
-    /// *names*, which are the same under either writer.
-
     /// **`[autozygosity]` survives the text**: written by `to_toml` and read back by
     /// `from_toml` to the same rows. Kept out of [`a_file_using_every_shape`], whose text is the
     /// checked-in golden file and whose run-parameters round trip has no field for it (calling
@@ -2598,6 +2587,17 @@ pub(crate) mod tests {
         assert!(text.contains("[autozygosity]"));
         assert_eq!(ParametersFile::from_toml(&text).expect("reads back"), file);
     }
+
+    /// **Every key and every spelling of the emitted file, pinned against a checked-in copy.**
+    ///
+    /// This is the test that makes the file's names a compatibility surface rather than an
+    /// intention: a renamed field, a dropped `rename_all`, a field added or removed, or a
+    /// changed nesting all fail here and nowhere else.
+    ///
+    /// **The golden file is `serde`'s output and not the artefact a run will write** — the
+    /// hand-written writer emits one-row-a-line inline tables and carries comments, and its
+    /// golden file is `testdata/every_shape_as_written.toml`. What this one holds is the
+    /// *names*, which are the same under either writer.
 
     #[test]
     fn the_whole_shape_emits_the_documented_toml() {

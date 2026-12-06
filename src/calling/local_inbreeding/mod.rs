@@ -31,8 +31,8 @@ impl LocalInbreeding {
         match self {
             Self::Constant(coefficient) => *coefficient,
             Self::Segments(samples) => {
-                let value = samples[run_sample]
-                    .coefficient_at(region.contig.get(), region.start.get());
+                let value =
+                    samples[run_sample].coefficient_at(region.contig.get(), region.start.get());
                 InbreedingF::try_new(value).expect("a segment's coefficient is checked in [0, 1)")
             }
         }
@@ -45,7 +45,9 @@ static ACTIVE: RwLock<Option<Arc<LocalInbreeding>>> = RwLock::new(None);
 /// **Set, or clear with `None`, what calling uses in place of the genome-wide coefficients.**
 /// A process calls one pass at a time, so a global is enough; it is read once a locus.
 pub fn install(source: Option<LocalInbreeding>) {
-    *ACTIVE.write().expect("the local-inbreeding lock is never poisoned") = source.map(Arc::new);
+    *ACTIVE
+        .write()
+        .expect("the local-inbreeding lock is never poisoned") = source.map(Arc::new);
 }
 
 /// The source in force, read once a locus by the calling functions.

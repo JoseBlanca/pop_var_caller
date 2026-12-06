@@ -112,7 +112,7 @@ pub fn site_row_of(record: &VcfRecord) -> Option<SiteRow> {
 /// The linear likelihoods of three Phred bytes, the best 1.
 #[must_use]
 pub fn likelihoods_of(phred: [u8; 3]) -> [f64; 3] {
-    phred.map(|value| 10f64.powf(-f64::from(value) / 10.0))
+    phred.map(|value| crate::float::powf(10.0, -f64::from(value) / 10.0))
 }
 
 /// What a finished write produced.
@@ -223,12 +223,13 @@ impl EmissionFileWriter {
                 raw.extend_from_slice(&row.likelihood_phred[sample]);
             }
         }
-        let compressed =
-            zstd::bulk::compress(&raw, COMPRESSION_LEVEL).map_err(|source| EmissionFileError::Io {
+        let compressed = zstd::bulk::compress(&raw, COMPRESSION_LEVEL).map_err(|source| {
+            EmissionFileError::Io {
                 action: "compressing a chunk of",
                 path: self.path.clone(),
                 source,
-            })?;
+            }
+        })?;
         let io = |source| EmissionFileError::Io {
             action: "writing",
             path: self.path.clone(),
@@ -237,11 +238,13 @@ impl EmissionFileWriter {
         self.out
             .write_all(&(compressed.len() as u64).to_le_bytes())
             .map_err(io)?;
-        self.out.write_all(&compressed).map_err(|source| EmissionFileError::Io {
-            action: "writing",
-            path: self.path.clone(),
-            source,
-        })?;
+        self.out
+            .write_all(&compressed)
+            .map_err(|source| EmissionFileError::Io {
+                action: "writing",
+                path: self.path.clone(),
+                source,
+            })?;
         self.stats.sites += n as u64;
         self.stats.bytes += 8 + compressed.len() as u64;
         self.pending.clear();
@@ -264,6 +267,9 @@ impl EmissionFileWriter {
     }
 }
 
+/// The sites of an emission file, and one vector of likelihood bytes for each sample asked for.
+pub type SitesAndLikelihoods = (Vec<SiteHeader>, Vec<Vec<[u8; 3]>>);
+
 /// **The sites, and the likelihoods of the samples asked for**, read from the whole file.
 ///
 /// `samples` are indices into the run's sample order; the result holds one vector per index, in
@@ -276,7 +282,7 @@ pub fn read_samples(
     path: &Path,
     run_samples: usize,
     samples: &[usize],
-) -> Result<(Vec<SiteHeader>, Vec<Vec<[u8; 3]>>), EmissionFileError> {
+) -> Result<SitesAndLikelihoods, EmissionFileError> {
     let io = |source| EmissionFileError::Io {
         action: "reading",
         path: path.to_path_buf(),
@@ -317,8 +323,12 @@ pub fn read_samples(
         compressed.resize(length, 0);
         input.read_exact(&mut compressed).map_err(io)?;
         let raw = zstd::stream::decode_all(compressed.as_slice()).map_err(io)?;
-        let n = u32::from_le_bytes(raw.get(0..4).ok_or_else(malformed)?.try_into().unwrap_or_default())
-            as usize;
+        let n = u32::from_le_bytes(
+            raw.get(0..4)
+                .ok_or_else(malformed)?
+                .try_into()
+                .unwrap_or_default(),
+        ) as usize;
         let header_bytes = 4 + n * 20;
         if raw.len() != header_bytes + n * run_samples * 3 {
             return Err(malformed());
@@ -379,7 +389,10 @@ mod tests {
         assert_eq!(headers.len(), sites);
         assert_eq!(headers[sites - 1].position, 1 + (sites as u64 - 1) * 10);
         assert_eq!(likelihoods[0][5], [2, 5, 255]);
-        assert_eq!(likelihoods[1][SITES_PER_CHUNK + 3], [0, ((SITES_PER_CHUNK + 3) % 200) as u8, 255]);
+        assert_eq!(
+            likelihoods[1][SITES_PER_CHUNK + 3],
+            [0, ((SITES_PER_CHUNK + 3) % 200) as u8, 255]
+        );
         assert!(matches!(
             read_samples(&path, 4, &[0]),
             Err(EmissionFileError::SampleCount { .. })

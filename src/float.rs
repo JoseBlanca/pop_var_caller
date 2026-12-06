@@ -155,7 +155,6 @@ pub fn log_sum_exp_2(a: f64, b: f64) -> f64 {
     larger + ln(exp(a - larger) + exp(b - larger))
 }
 
-#[cfg(test)]
 /// `eˣ − 1`, accurate when `x` is near zero.
 #[inline]
 pub fn exp_m1(x: f64) -> f64 {

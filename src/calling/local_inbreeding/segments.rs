@@ -39,14 +39,14 @@ const LARGEST_LOG_ODDS: f64 = 12.0;
 #[must_use]
 pub fn level_of(probability: f64) -> i32 {
     let p = probability.clamp(1e-300, 1.0 - 1e-16);
-    let log_odds = (p / (1.0 - p)).ln().clamp(-LARGEST_LOG_ODDS, LARGEST_LOG_ODDS);
+    let log_odds = crate::float::ln(p / (1.0 - p)).clamp(-LARGEST_LOG_ODDS, LARGEST_LOG_ODDS);
     (log_odds / LOG_ODDS_STEP).round() as i32
 }
 
 /// The probability a level stands for.
 #[must_use]
 pub fn probability_of(level: i32) -> f64 {
-    1.0 / (1.0 + (-f64::from(level) * LOG_ODDS_STEP).exp())
+    1.0 / (1.0 + crate::float::exp(-f64::from(level) * LOG_ODDS_STEP))
 }
 
 /// **One sample's segments.**
@@ -240,10 +240,17 @@ pub fn read_segments_file(
     };
     let format = header("##pvc-autozygosity-segments=")?;
     if format != "1" {
-        return Err(malformed(1, &format!("format {format}, and this build reads 1")));
+        return Err(malformed(
+            1,
+            &format!("format {format}, and this build reads 1"),
+        ));
     }
     for (key, what, expected_digest) in [
-        (PARAMETERS_DIGEST_KEY, "a parameters file", expected.parameters),
+        (
+            PARAMETERS_DIGEST_KEY,
+            "a parameters file",
+            expected.parameters,
+        ),
         (PSP_SET_DIGEST_KEY, "a psp set", expected.psp_set),
     ] {
         let value = header(key)?;
@@ -265,7 +272,10 @@ pub fn read_segments_file(
         if fields.first() == Some(&"sample") {
             if let Some((done, remaining)) = current.take() {
                 if remaining != 0 {
-                    return Err(malformed(number + 1, "a block ends before its segment count"));
+                    return Err(malformed(
+                        number + 1,
+                        "a block ends before its segment count",
+                    ));
                 }
                 by_name.insert(done.sample.clone(), done);
             }
@@ -383,7 +393,8 @@ mod tests {
             leave_one_out_autozygous_probability: vec![vec![0.999_999, 0.999_999, 0.001, 0.001]],
             realised_autozygous_share: 0.5,
         };
-        let segments = SampleSegments::from_fit("plant", std::slice::from_ref(&chromosome), &result);
+        let segments =
+            SampleSegments::from_fit("plant", std::slice::from_ref(&chromosome), &result);
         assert_eq!(segments.segment_count(), 2);
         assert_eq!(segments.by_contig[&1][1].0, 250);
         assert!(segments.coefficient_at(1, 249) > 0.98);
@@ -412,7 +423,10 @@ mod tests {
         };
         assert!(matches!(
             read_segments_file(&path, other, &["plant".to_owned()], &index),
-            Err(SegmentsFileError::Mismatch { what: "a parameters file", .. })
+            Err(SegmentsFileError::Mismatch {
+                what: "a parameters file",
+                ..
+            })
         ));
         assert!(matches!(
             read_segments_file(&path, fingerprint, &["other".to_owned()], &index),
