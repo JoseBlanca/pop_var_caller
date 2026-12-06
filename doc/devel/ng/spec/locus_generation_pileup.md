@@ -548,6 +548,63 @@ instead of softening it. Fed the witnessed bases, `AAA` from a 6-base locus is a
 `AAAAAA` and a deletion's `AAAA`, so `k = 2` and the read splits its weight, which is the whole
 point of adopting the scheme.
 
+### 4.1 A substitution in a soft clip — built, not adopted (2026-12-06)
+
+**Status.** Built on branch `softclip` behind the environment switch `PVC_SOFTCLIP` (on by
+default there, `PVC_SOFTCLIP=off` restores the walk without it), measured in
+`doc/devel/reports/softclip_rescue_2026-12-06.md`, and not merged: adoption is the owner's
+decision. Code: `src/locus_generation/pileup/clipped_snp_evidence.rs`.
+
+**The problem.** A candidate allele needs two reads of one sample (`MinAltReads`, cohort merge
+spec §4.3). When a read carries a substitution within a few bases of its end, the mapper often
+stops the alignment before the mismatch and soft-clips the rest, so the read shows nothing at the
+substitution's position. At 10x on HG002, about 7,100 true heterozygotes had one aligned variant
+read, and in 14 of 16 sampled ones the second variant read had the base in its soft clip
+(`doc/devel/reports/dv_gap_snp_breakdown_10x_2026-12-06.md` §4.3).
+
+**The rule.** At a one-base locus where an aligned read of the sample shows a substitution at base
+quality 20 or more, the walk holds the locus until every read whose soft clip could reach it has
+arrived, as the medium-indel clip rule does. A read whose clip covers the locus then counts as one
+more read showing the substitution when:
+
+- the clipped base is read where the clip's **ungapped continuation** of the alignment puts it.
+  Nothing is moved and no placement is searched, so the generic path still does no realignment;
+- every other clipped base **matches the reference**, and there is at least one such base (bases
+  past the adaptor boundary are not compared);
+- the clipped base has base quality 20 or more;
+- **an aligned read of the same sample shows the same base**, so a clipped read never creates
+  evidence alone;
+- at most as many clipped reads are counted as there are aligned reads showing the base;
+- **an aligned read of the same sample shows the reference base too**, so clipped reads complete
+  heterozygotes rather than make homozygous calls of their own;
+- the read's mate is not already in the locus, and the read cap set no read aside there.
+
+The read joins the locus as a complete observation of the substitution, at the clipped base's
+quality, so candidate selection, the likelihoods and the artifact tests treat it as an aligned
+read. The psp format does not change.
+
+**Why a floor of one matching base, not five.** The mapper clips when the mismatch is within a
+few bases of the read's end, so the clips that carry real substitutions are short: at 10x on
+chr20:10–20 Mb, 1 of 79 true sites had a clip with five or more bases besides the variant. A floor
+of five would make the rule do nothing. A floor of one refuses the clips that are the variant base
+alone, where nothing is compared.
+
+**Why the reference-read condition.** The cap alone does not stop clipped reads making
+homozygous calls: one aligned and one clipped variant read with no reference read is a homozygous
+call on two reads. On HG002 chr20 at 3x with the built-in parameters, the capped rule without the
+condition added 457 right homozygous calls, 161 at true heterozygotes and 3 at no variant. Those
+are as often right as pvc's existing homozygous calls on two aligned reads (71 in 100 against 74),
+but each wrong one is a wrong call where there was none, so the condition is on by default and
+`PVC_SOFTCLIP=capped` drops it.
+
+**Aligner dependence.** The rule only finds clips that hold one mismatch. BWA-MEM, which aligned
+the HG002 reads, clips a single mismatch near a read's end; minimap2 `-x sr`, which aligned the
+tomato reads, extends through it and clips only at two or more mismatches. On the tomato data the
+rule changes no stored locus.
+
+**At high depth** the rule mostly adds clipped reads to loci already built, capped by the aligned
+count; at 30x on HG002 chr20 it added about 30 true calls for 9 false ones (the report's §4).
+
 ---
 
 ## 5. Mate-overlap reconciliation — ported whole, and the half that gets lost

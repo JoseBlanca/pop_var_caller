@@ -38,6 +38,9 @@ use crate::types::GenomeRegion;
 
 use super::active_read_set::{ActiveReads, RetainedRead};
 use super::chain_id_allocator::{ChainIdAllocator, ChainIdAllocatorCounters, KeptAcrossRegions};
+use super::clipped_snp_evidence::{
+    ClippedSnpRule, ClippedSnpScratch, add_clipped_snp_evidence, wants_clipped_snp_evidence,
+};
 use super::decompose::ReadEvent;
 use super::errors::WalkerError;
 use super::fast_column::FastColumnScratch;
@@ -912,10 +915,11 @@ struct WalkerState {
     /// starts *after* any column the fast lane builds there, so the held locus still goes out
     /// first.
     sealed: Option<SampleLocusObservations>,
-    /// **The clip rule's hold** — `None` when the rule is off
-    /// ([`partial_rescore`](super::partial_rescore)). Loci it looks at again wait here until
-    /// every read whose soft clip could reach them has been admitted, and every locus closed
-    /// after them waits behind them, so the output stays in coordinate order.
+    /// **The clip rules' hold** — `None` when both are off: the medium-indel rule
+    /// ([`partial_rescore`](super::partial_rescore)) and the clipped-substitution rule
+    /// ([`clipped_snp_evidence`](super::clipped_snp_evidence)). Loci they look at again wait
+    /// here until every read whose soft clip could reach them has been admitted, and every
+    /// locus closed after them waits behind them, so the output stays in coordinate order.
     clip_hold: Option<Box<ClipHold>>,
     /// The first base of the region being walked, `None` for a walk never pointed at one.
     /// Under the clip rule the source is asked for reads from
@@ -928,11 +932,16 @@ struct WalkerState {
     shared_differences: SharedDifferenceStore,
 }
 
-/// What the clip rule keeps across walker steps.
+/// What the clip rules keep across walker steps.
 #[derive(Default)]
 struct ClipHold {
-    /// The rule's threshold: see [`WalkerConfig::clipped_partials_min_indel_len`].
-    min_indel_len: u32,
+    /// The medium-indel rule's threshold, `None` with that rule off: see
+    /// [`WalkerConfig::clipped_partials_min_indel_len`].
+    min_indel_len: Option<u32>,
+    /// The clipped-substitution rule, `None` with it off: see
+    /// [`WalkerConfig::clipped_snp_rule`].
+    snp_rule: Option<ClippedSnpRule>,
+    snp_scratch: ClippedSnpScratch,
     /// Loci closed and waiting, in coordinate order.
     held: VecDeque<HeldLocus>,
     /// Reads with a soft clip that left the active set, or that ended before the region and
@@ -956,6 +965,35 @@ enum HeldLocus {
         record: OpenPileupRecord,
         release_at: u32,
     },
+    /// A finished one-base locus whose substitution clipped reads may show
+    /// ([`clipped_snp_evidence`](super::clipped_snp_evidence)), looked at again once the walker
+    /// reaches `release_at`.
+    WaitingForClippedReads {
+        locus: SampleLocusObservations,
+        release_at: u32,
+    },
+}
+
+impl HeldLocus {
+    /// The first base of the held locus.
+    fn start(&self) -> u32 {
+        match self {
+            Self::Ready(locus) | Self::WaitingForClippedReads { locus, .. } => {
+                u32::try_from(locus.region.start.get()).unwrap_or(u32::MAX)
+            }
+            Self::Waiting { record, .. } => record.pos,
+        }
+    }
+
+    /// When the walker may look at it again: `None` for a locus that is finished.
+    fn release_at(&self) -> Option<u32> {
+        match self {
+            Self::Ready(_) => None,
+            Self::Waiting { release_at, .. } | Self::WaitingForClippedReads { release_at, .. } => {
+                Some(*release_at)
+            }
+        }
+    }
 }
 
 impl WalkerState {
@@ -996,9 +1034,12 @@ impl WalkerState {
             fast_column_enabled: std::env::var_os("PVC_FAST_COLUMN")
                 .is_none_or(|value| value != "0"),
             sealed: None,
-            clip_hold: config.clipped_partials_min_indel_len.map(|min_indel_len| {
+            clip_hold: (config.clipped_partials_min_indel_len.is_some()
+                || config.clipped_snp_rule.is_some())
+            .then(|| {
                 Box::new(ClipHold {
-                    min_indel_len,
+                    min_indel_len: config.clipped_partials_min_indel_len,
+                    snp_rule: config.clipped_snp_rule,
                     ..ClipHold::default()
                 })
             }),
@@ -1159,16 +1200,9 @@ impl WalkerState {
         if let Some(locus) = &self.sealed {
             from = from.min(u32::try_from(locus.region.start.get()).unwrap_or(u32::MAX));
         }
-        if let Some(hold) = self.clip_hold.as_deref() {
-            for held in &hold.held {
-                let start = match held {
-                    HeldLocus::Ready(locus) => {
-                        u32::try_from(locus.region.start.get()).unwrap_or(u32::MAX)
-                    }
-                    HeldLocus::Waiting { record, .. } => record.pos,
-                };
-                from = from.min(start);
-            }
+        // The held loci are in coordinate order, so the first starts earliest.
+        if let Some(held) = self.clip_hold.as_deref().and_then(|hold| hold.held.front()) {
+            from = from.min(held.start());
         }
         from
     }
@@ -1691,45 +1725,28 @@ impl WalkerState {
         self.release_held(reference, out, false)
     }
 
-    /// Finalise a closed record and hand it over — or, under the clip rule, put it in the hold
-    /// when it is to be looked at again or something before it is still held.
+    /// Finalise a closed record and hand it over — or, under the medium-indel clip rule, put it
+    /// in the hold to be looked at again.
     fn route_closed_record(
         &mut self,
         open: OpenPileupRecord,
         out: &mut VecDeque<SampleLocusObservations>,
     ) {
-        if let Some(hold) = self.clip_hold.as_deref_mut() {
-            let wanted = open.wants_clip_evidence(hold.min_indel_len);
-            if !wanted && hold.held.is_empty() {
-                return self.emit_closed_record(open, out);
-            }
-            if wanted {
-                // Every read whose clip can reach back into the record starts before this.
-                let release_at = open
-                    .footprint_end_exclusive()
-                    .saturating_add(super::partial_rescore::CLIP_REACH_LIMIT);
-                hold.held.push_back(HeldLocus::Waiting {
-                    record: open,
-                    release_at,
-                });
-                return;
-            }
-            let (record, witness, storage) = open.finalise_recycling();
-            self.open_records.recycle(storage);
-            self.summary.reads_with_holed_witness += u64::from(witness.reads_with_holed_witness);
-            self.summary.hole_positions += u64::from(witness.hole_positions);
-            hold.held.push_back(HeldLocus::Ready(record));
+        if let Some(hold) = self.clip_hold.as_deref_mut()
+            && hold
+                .min_indel_len
+                .is_some_and(|min_indel_len| open.wants_clip_evidence(min_indel_len))
+        {
+            // Every read whose clip can reach back into the record starts before this.
+            let release_at = open
+                .footprint_end_exclusive()
+                .saturating_add(super::partial_rescore::CLIP_REACH_LIMIT);
+            hold.held.push_back(HeldLocus::Waiting {
+                record: open,
+                release_at,
+            });
             return;
         }
-        self.emit_closed_record(open, out);
-    }
-
-    /// Finalise a closed record and hand it straight over.
-    fn emit_closed_record(
-        &mut self,
-        open: OpenPileupRecord,
-        out: &mut VecDeque<SampleLocusObservations>,
-    ) {
         // The witness tally is resolved at `finalise`. **Resolved there** because a
         // witness is a read's extent measured against the record's *final* footprint,
         // which only `finalise` knows and no later caller can reconstruct — the reads may
@@ -1741,21 +1758,32 @@ impl WalkerState {
         self.open_records.recycle(storage);
         self.summary.reads_with_holed_witness += u64::from(witness.reads_with_holed_witness);
         self.summary.hole_positions += u64::from(witness.hole_positions);
-        out.push_back(record);
-        self.summary.records_emitted += 1;
+        self.route_finished(record, out);
     }
 
-    /// Hand over a finished locus, behind whatever the clip rule's hold still holds.
+    /// Hand over a finished locus — behind whatever the clip rules' hold still holds, or into
+    /// the hold itself when the clipped-substitution rule is to look at it again.
     fn route_finished(
         &mut self,
         locus: SampleLocusObservations,
         out: &mut VecDeque<SampleLocusObservations>,
     ) {
-        if let Some(hold) = self.clip_hold.as_deref_mut()
-            && !hold.held.is_empty()
-        {
-            hold.held.push_back(HeldLocus::Ready(locus));
-            return;
+        if let Some(hold) = self.clip_hold.as_deref_mut() {
+            if let Some(rule) = hold.snp_rule
+                && wants_clipped_snp_evidence(&locus, rule, &mut hold.snp_scratch)
+            {
+                // Every read whose left clip can reach back to the locus starts before this.
+                let release_at = u32::try_from(locus.region.end.get())
+                    .unwrap_or(u32::MAX)
+                    .saturating_add(1 + super::partial_rescore::CLIP_REACH_LIMIT);
+                hold.held
+                    .push_back(HeldLocus::WaitingForClippedReads { locus, release_at });
+                return;
+            }
+            if !hold.held.is_empty() {
+                hold.held.push_back(HeldLocus::Ready(locus));
+                return;
+            }
         }
         out.push_back(locus);
         self.summary.records_emitted += 1;
@@ -1774,9 +1802,9 @@ impl WalkerState {
             return Ok(());
         };
         while let Some(front) = hold.held.front() {
-            if let HeldLocus::Waiting { release_at, .. } = front
+            if let Some(release_at) = front.release_at()
                 && !force
-                && self.walker_pos < *release_at
+                && self.walker_pos < release_at
             {
                 break;
             }
@@ -1800,7 +1828,9 @@ impl WalkerState {
                     record
                         .add_clip_evidence(
                             active.chain(retained),
-                            hold.min_indel_len,
+                            // A record waits only under the rule that put it here.
+                            hold.min_indel_len
+                                .unwrap_or(super::partial_rescore::DEFAULT_MIN_INDEL_LEN),
                             reference,
                             &mut hold.scratch,
                         )
@@ -1818,6 +1848,38 @@ impl WalkerState {
                     out.push_back(locus);
                     self.summary.records_emitted += 1;
                 }
+                HeldLocus::WaitingForClippedReads { mut locus, .. } => {
+                    // PANIC-FREE: a locus waits for clipped reads only under the rule that put
+                    // it here, which is set once when the walker is built.
+                    let rule = hold.snp_rule.expect("the rule that held the locus is on");
+                    let active = self.active_reads.iter().map(|a| ClipRead {
+                        read_id: a.read_id,
+                        chain_id: a.chain_id,
+                        read: &a.read,
+                    });
+                    let retained = hold.retained.iter().map(|r| ClipRead {
+                        read_id: r.read_id,
+                        chain_id: r.chain_id,
+                        read: &r.read,
+                    });
+                    add_clipped_snp_evidence(
+                        &mut locus,
+                        active.chain(retained),
+                        rule,
+                        reference,
+                        &mut hold.snp_scratch,
+                    )
+                    .map_err(|source| WalkerError::Fasta {
+                        chrom_id: locus.region.contig.get(),
+                        start: u32::try_from(locus.region.start.get()).unwrap_or(u32::MAX),
+                        start_plus_len: u32::try_from(locus.region.end.get())
+                            .unwrap_or(u32::MAX)
+                            .saturating_add(1),
+                        source,
+                    })?;
+                    out.push_back(locus);
+                    self.summary.records_emitted += 1;
+                }
             }
         }
         // **The first position a locus still to be judged can start at** (review finding 8):
@@ -1830,10 +1892,12 @@ impl WalkerState {
         if let Some(anchor) = self.open_records.first_open_anchor() {
             needed_from = needed_from.min(anchor);
         }
-        for held in &hold.held {
-            if let HeldLocus::Waiting { record, .. } = held {
-                needed_from = needed_from.min(record.pos);
-            }
+        // The held loci are in coordinate order and the loop above released every finished one
+        // at the front, so the front, when there is one, is the earliest locus still waiting.
+        // Read once a step instead of scanning the queue, which holds a few hundred loci at a
+        // time at 30x under the clipped-substitution rule.
+        if let Some(held) = hold.held.front() {
+            needed_from = needed_from.min(held.start());
         }
         // Scanned only when some kept read has become useless: at every walker step otherwise
         // this would read the whole queue.
@@ -1863,12 +1927,14 @@ impl WalkerState {
     /// finding 4), or the locus is judged without the reads that start after the region.
     fn holds_a_locus_of_the_region(&self, stop: u32) -> bool {
         self.clip_hold.as_deref().is_some_and(|hold| {
-            hold.held.iter().any(|held| match held {
-                HeldLocus::Waiting { record, release_at } => {
-                    record.pos <= stop && self.walker_pos < *release_at
-                }
-                HeldLocus::Ready(_) => false,
-            })
+            // In coordinate order, so only the loci up to `stop` are read.
+            hold.held
+                .iter()
+                .take_while(|held| held.start() <= stop)
+                .any(|held| {
+                    held.release_at()
+                        .is_some_and(|release_at| self.walker_pos < release_at)
+                })
         })
     }
 
@@ -3420,3 +3486,7 @@ mod tests {
 #[cfg(test)]
 #[path = "clip_evidence_tests.rs"]
 mod clip_evidence_tests;
+
+#[cfg(test)]
+#[path = "clipped_snp_evidence_tests.rs"]
+mod clipped_snp_evidence_tests;
