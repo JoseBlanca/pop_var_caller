@@ -143,6 +143,32 @@ few reads therefore has nearly equal likelihoods and pulls the state probabiliti
 how the model avoids reading missed heterozygotes as autozygosity: a hard call of `0/0` at a site
 read once would count as strong evidence of autozygosity, and a likelihood does not.
 
+**Stray reads are allowed at the homozygotes** (added 2026-12-07). Calling's likelihoods charge a
+read showing the other allele of a homozygote only as a sequencing error, so one reference read
+among six variant reads makes a heterozygote about 30 times likelier than the homozygote. Inside
+homozygous genome such reads are far more common than base qualities predict. Fitted to the
+minority allele's reads at every sample and site with 8 reads or more inside the owner's
+homozygous tomato1 blocks (63 runs at full depth), they come in two kinds: every read shows the
+other allele 18 times in 10,000, and 1.2 sites in 100 carry reads from another copy of the sequence
+— a collapsed paralog, misplaced reads — at 13 in 100 of their reads.
+
+Before the likelihoods go into the emission file, each homozygote's likelihood is raised, where
+that is larger, to what its reads would have if every read showing the other allele were a stray
+read of either kind (`emission_file::with_stray_reads`, `STRAY_READS`). Against the heterozygote,
+`r` minority and `a` majority reads at a homozygote then have
+
+```text
+(1 − π) · (2e)^r · (2(1 − e))^a  +  π · (2f)^r · (2(1 − f))^a
+```
+
+times its likelihood (`e` = 0.0018, `π` = 0.012, `f` = 0.13). A heterozygote's reads split about
+half and half, so a balanced site keeps its weight (three reads of each allele: the heterozygote
+900 to 1), while one minority read against six favours the heterozygote only 3 to 1 and against
+eight or more favours the homozygote. At three reads a site little changes (one against two: the
+heterozygote 42 to 1). Calling's own likelihoods are not changed. The constants are tomato1's;
+estimating them per sample would need the read counts in the emission file. The measurements are
+in `windowed_inbreeding_2026-12-06.md` §11.
+
 **The allele frequency, and why it is not calling's.** Calling's frequency fit uses the inbreeding
 prior. A model whose input came from that fit would be fed the coefficient it is meant to estimate.
 The first pass runs calling's frequency loop with every coefficient set to 0, so `p_i` is the

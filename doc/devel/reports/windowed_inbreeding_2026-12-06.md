@@ -73,7 +73,11 @@ whole sample, and sites per megabase. All 189 simulated sample fits were scored 
     of 127 changes, the model in 46.
   - **Under the rule.** HG002 falls back and is called exactly as today, so it is no worse.
 - **On top of error-model**, at full depth, the model does not remove the 4,210 heterozygous calls
-  that the corrected multiplier adds inside homozygous blocks. It adds 1,025 more.
+  that the corrected multiplier adds inside homozygous blocks. It adds 1,025 more. **§11
+  (2026-12-07):** three in four of those calls sit where the model already gives the 0.99 prior and
+  stand on reads; the rest came from skewed reads feeding the model, mostly in one sample. With
+  stray reads allowed in the model's input it adds 165 instead of 1,321, and finds 716 more true
+  heterozygotes at 3x.
 - **Cost.**
   - **Today's cohorts.** The first pass costs about one calling pass and the fit 95 to 350 s on
     4 threads. A run takes 3 to 5 times as long as calling alone.
@@ -706,6 +710,8 @@ The thinned fit is built, and not exercised by any input here (§9).
    ones) against tomato2's heterozygous blocks. A cluster and a short heterozygous stretch look the
    same in genotype likelihoods. What tells them apart — depth, allele balance, mapping quality —
    is not in the emission file. Adding the pass's allele balance per site is the obvious next try.
+   **Tried 2026-12-07 (§11.4):** stray reads in the emissions move SRS1839250's loss by 10 calls;
+   1,053 of its 1,204 lost calls have no read of the second allele, so allele balance cannot help.
 4. **Raising a coefficient costs some true heterozygotes.** At about 3x on tomato1 the model loses
    1,070 true heterozygotes where it raises a sample's coefficient above its genome-wide value; the
    research's lowered-only rule loses none (§4.1). A rule that never raises (`min(per-site,
@@ -776,3 +782,251 @@ The tomato scoring reuses the research branch's `score_all.py`, `compare_arms.py
 `tmp/t63x3f_v5`, `tmp/t63f_v5` and `tmp/t2_v5` for the per-site arms of tomato1 and tomato2;
 `tmp/t63x3f/base`, `tmp/t63f/base` and `tmp/t2b/base` for their genome-wide arms; `tmp/hg002/`.
 The error-model base's outputs are under `pop_var_caller-windowed-f-em/tmp/`.
+
+## 11. Why the per-site prior does not remove error-model's new heterozygotes, and stray reads in the emissions (2026-12-07)
+
+*Branches `windowed-f-on-error-model` (commits `5d957c4c`, `832d6f6d`) and `windowed-f` (the
+same, cherry-picked: `356fae09`, `2e782290`). The change touches only the first pass's likelihoods,
+so it does not depend on error-model.*
+
+### 11.1 Answer
+
+**The circularity exists, but it explains only a fifth of the new heterozygous calls.** On the
+error-model base, tomato1 at full depth (63 runs), 4,285 genotypes inside the owner's homozygous
+blocks are heterozygous that candidate-main did not call heterozygous. The per-site model of §7
+puts them in three places:
+
+| where the model puts the sample at that site | new heterozygous calls | still heterozygous under the per-site prior |
+|---|---|---|
+| autozygous (coefficient 0.98 or more) | 3,169 | 1,689 |
+| uncertain (0.9 to 0.98) | 235 | 190 |
+| non-autozygous (under 0.9) | 881 | 835 |
+
+- **Three in four sit where the model already gives the strongest prior it has**, 0.99, a 20-Phred
+  charge on the heterozygote. Half of them stand on reads that outweigh it. Setting every sample's
+  coefficient to 0.99 does no better: the model audit's run of that leaves 1,443 of the same
+  3,169 heterozygous. That run brings the count in homozygous blocks back to candidate-main's
+  because it also removes 1,668 of the 14,103 heterozygous calls candidate-main already made
+  there, not because it removes these. No prior up to the cap removes them; only a change to the
+  calling likelihoods could.
+- **One in five sit where the model reads non-autozygous genome**, where every inbred line's
+  non-autozygous coefficient is 0. That is where the circularity acts.
+- **The circularity is concentrated in one sample.** SRS3394709's reads show the other allele at
+  homozygous sites 6 times as often as the cohort's median sample (66 against 11 reads in 10,000).
+  On the error-model base its sites where one minority read stands against five or more reads
+  of the other allele, and the likelihoods favour a heterozygote by 10 Phred or more, rise from
+  340 to 1,298. Its segments switch 38.6 times a megabase at full depth and 42.2 at about 3x,
+  against 2.4 on candidate-main; under the reliability rule (§3.4) it falls back to its
+  genome-wide coefficient. In §7's run, before the rule, it held 6,403 of the 35,372 calls in
+  homozygous blocks at a coefficient under 0.5.
+- **The 450 to 1,500 segments a sample are not the same symptom.** With the circularity removed
+  (§11.3) the median sample has 447 segments on the error-model base and 440 on candidate-main,
+  against 462 and 453 before. They come from the rule that cuts a segment at every 0.05 move of
+  the coefficient (§8.1).
+
+**The fix: let a homozygote's reads include stray reads.** Before the first pass's likelihoods
+go into the emission file, each homozygote's likelihood allows reads that show the other allele
+at the rate measured inside the owner's homozygous blocks: 18 reads in 10,000 everywhere, and 1.2
+sites in 100 where 13 in 100 of the reads come from another copy of the sequence. A balanced site
+keeps its weight; one minority read against eight or more reads stops favouring the heterozygote.
+Calling's likelihoods are unchanged.
+
+**What it does, against the same build without it** (heterozygous calls; tomato1 runs are scored
+by the owner's blocks, 3x against full depth):
+
+| input | measure | without | with |
+|---|---|---|---|
+| tomato1, error-model, full depth, 63 runs | heterozygous calls in homozygous blocks (genome-wide coefficient: 18,388) | 19,709 | **18,553** |
+| | in heterozygous blocks (genome-wide: 27,296) | 28,045 | 28,038 |
+| | samples falling back | 2 (SRS3394697, SRS3394709) | 1 (SRS3394697) |
+| tomato1, candidate-main, full depth | in homozygous blocks (genome-wide: 14,178) | 14,500 | **14,352** |
+| | in heterozygous blocks (genome-wide: 26,851) | 27,659 | 27,664 |
+| tomato1, error-model, about 3x, scored against full depth | true heterozygotes found, of 70,141 (genome-wide: 40,815) | 43,290 | **44,006** |
+| | true homozygous-alternative called heterozygous (genome-wide: 796) | 1,129 | **1,034** |
+| | true 0/0 called heterozygous (genome-wide: 749) | 749 | 639 |
+| tomato1, candidate-main, about 3x | true heterozygotes found (genome-wide: 37,747) | 41,058 | 41,131 |
+| | true homozygous-alternative called heterozygous (genome-wide: 423) | 647 | 641 |
+| tomato2, candidate-main, about 5x, 59 samples | SRS1839250, heterozygous calls in its heterozygous blocks (genome-wide: 16,485) | 15,285 | 15,275 |
+| | collapsed hybrids' homozygous blocks, SRS1839220 + SRS1839258 (genome-wide: 2,102) | 37 | 37 |
+| | all 59, heterozygous blocks (genome-wide: 67,940) | 67,380 | 67,359 |
+| | all 59, homozygous blocks (genome-wide: 8,457) | 5,450 | 5,397 |
+| simulation, 50 samples, 3x | inbred lines' blocks: true heterozygotes found, of 77,952 | 37,311 | 37,281 |
+| | non-autozygous genome: true heterozygotes found, of 93,039 / false heterozygotes | 54,175 / 10,381 | 53,804 / 10,024 |
+| simulation at 10x and 30x, and every one-sample run | any count | — | within 15 of without |
+| HG002 chr20, 10x and 30x, both bases | genotypes changed against today's caller | 0 (falls back) | 0 (falls back) |
+
+*Without* is this build with the stray reads switched off (`PVC_AUTOZYGOSITY_STRAY_READS=off`),
+which is §7's model plus the reliability rule. It differs from §4.2 and §7 (14,355 and 19,413
+there) because the rule now sends SRS3394697, and on error-model also SRS3394709, to the fallback.
+
+- **On error-model, the per-site prior no longer adds heterozygous calls inside homozygous
+  blocks** (+165 against the genome-wide coefficient, where it added 1,321), and at 3x it finds
+  716 more true heterozygotes for 95 fewer false ones. It does not take the count back to
+  candidate-main's 14,178: 1,730 new calls stay heterozygous where the model puts the sample in
+  autozygous genome. Those need a change to calling's likelihoods, outside this model.
+- **On candidate-main it changes little**: 148 fewer heterozygous calls inside homozygous blocks at
+  full depth, and at 3x 73 more true heterozygotes for 6 fewer false ones.
+- **It does not fix SRS1839250** (§5, open problem 3). That sample's loss is not an allele-balance
+  problem (§11.4).
+- **The simulation, which has no stray reads, barely moves.** At 3x in non-autozygous genome it
+  gives up 371 of 54,175 true heterozygotes found and 357 of 10,381 false ones, and finds 130 more
+  true homozygous-alternative genotypes. Nothing else, at any depth or cohort size, moves by more
+  than 30.
+
+### 11.2 How the diagnosis was made
+
+`tmp/ab/diag.py` (error-model worktree) lists every call inside a homozygous block in three call
+sets — candidate-main's genome-wide arm, error-model's genome-wide arm, error-model's per-site arm
+— with the coefficient each sample's segments give at that position, the reads (`AD`), and the
+heterozygous calls within 5 kb and 50 kb. `tmp/ab/vs099.py` adds the model audit's every-sample-0.99
+run (`pop_var_caller-model-audit/tmp/runs/t63f/f099`). A *new* heterozygous call is one that is
+heterozygous on error-model's genome-wide arm and not on candidate-main's.
+
+**Which reads remain under the autozygous prior.** Of the 1,730 new calls that stay heterozygous
+where the model says autozygous (coefficient at least 0.98, with the fix of §11.3 in), 1,124 have
+balanced reads, 331 have the minority allele under 20 in 100 of the reads, and 275 have one
+minority read against five or more. Their median genotype quality on error-model's genome-wide arm
+is 9. These are mostly sites whose reads look heterozygous — the model audit traced 32 of a
+random 80 new calls to reference reads from another haplotype — and a prior capped at 0.99 is
+not meant to overrule reads that look like that.
+
+**Where the circularity is.** At biallelic SNP sites inside homozygous blocks, error-model's
+genome-wide arm, counting sites whose likelihoods favour the heterozygote by 10 Phred or more:
+
+| sites where the model puts the sample | sample-sites | strong heterozygote evidence, balanced reads | strong, one minority read against 5 or more | strong, minority under 20 in 100 |
+|---|---|---|---|---|
+| autozygous on both bases | 1,588,436 | 7,785 | 1,890 | 1,139 |
+| non-autozygous on both bases | 25,579 | 2,002 | 72 | 111 |
+| non-autozygous only on error-model, autozygous on candidate-main | 4,228 | 376 | 83 | 49 |
+| uncertain only on error-model, autozygous on candidate-main | 17,401 | 595 | 300 | 247 |
+
+Where both bases read non-autozygous genome inside a homozygous block, the strong evidence is
+balanced (2,002 of 2,185): those stretches look heterozygous on every model, and the owner's
+100 kb blocks, which allow a few heterozygous sites in a hundred, can hide them. Where only
+error-model reads non-autozygous or uncertain genome, skewed evidence is 679 of 1,650 strong
+sites, 41 in 100 against 28 in 100 in autozygous genome. That excess is the circularity, and
+SRS3394709 carries most of it (§11.1).
+
+### 11.3 The change
+
+**What is measured.** Inside the owner's homozygous blocks a sample is expected homozygous, so the
+reads of the minority allele there say how often a homozygote's reads show the other allele. A
+mixture fitted to that count at every sample and site with 8 reads or more (tomato1 at full depth,
+63 runs, 1.05 million sample-sites; `tmp/ab/strayfit.py`) has three parts:
+
+| part | share of sample-sites | minority reads |
+|---|---|---|
+| clean homozygote | 98.3 in 100 | 18 in 10,000 reads |
+| a site carrying reads from another copy | 1.2 in 100 | 13 in 100 of its reads |
+| heterozygous-looking | 0.5 in 100 | half |
+
+The fit gives the same numbers on candidate-main's psps, and at 15 reads or more. tomato2 (59
+samples, about 5x, 57,000 sample-sites) gives the same per-read rate, 18 in 10,000, and 3.1 sites
+in 100 at 6.5 in 100 of their reads. The per-read rate is about 20 times what the base qualities
+predict for a misread to that particular base. A model-free count gives the same spread between
+samples: the median sample shows the minority allele on 11 reads in 10,000 at sites where one allele
+has 10 reads or more and the other at most a fifth, SRS3394709 on 66.
+
+**What changes.** Before the first pass writes a sample's likelihoods, each homozygote's likelihood
+is raised, where that is larger, to the likelihood its reads would have if every read showing the
+other allele were a stray read under that mixture (`emission_file::with_stray_reads`; spec §3.2).
+Written against the heterozygote, whose reads show each allele half the time, `r` minority reads
+and `a` majority reads at a homozygote have
+
+```text
+(1 − π) · (2e)^r · (2(1 − e))^a  +  π · (2f)^r · (2(1 − f))^a
+```
+
+times the heterozygote's likelihood, with `e` = 0.0018 the per-read rate, `π` = 0.012 the share of
+sites carrying stray reads and `f` = 0.13 their share of reads. What that does to the evidence:
+
+| reads (minority / majority) | a misread 1 time in 4,000 (Phred 36), no stray reads | with stray reads |
+|---|---|---|
+| 1 / 2 | heterozygote 500 to 1 | heterozygote 42 to 1 |
+| 1 / 4 | heterozygote 125 to 1 | heterozygote 12 to 1 |
+| 1 / 6 | heterozygote 31 to 1 | heterozygote 3 to 1 |
+| 1 / 8 | heterozygote 8 to 1 | homozygote 1.2 to 1 |
+| 1 / 10 | heterozygote 2 to 1 | homozygote 4 to 1 |
+| 2 / 6 | heterozygote 60,000 to 1 | heterozygote 43 to 1 |
+| 3 / 3 | heterozygote 10⁹ to 1 | heterozygote 900 to 1 |
+
+**Why this and not dropping skewed sites.** Dropping a site whose minority fraction falls under a
+threshold throws away the reads, and at 3x every site with reads of both alleles is skewed or
+balanced by chance: one read against two is 33 in 100. The stray-read term keeps every site and
+weighs it by how well each genotype explains its reads, so the same rule works at 3 reads and at
+300.
+
+**Why measured, and not a round number.** The first version allowed a stray read 2 times in 100
+on every read. It took error-model's homozygous blocks further down (18,303) but cost real
+heterozygotes at low depth: in the simulation, which has no stray reads, the outbred samples at 3x
+(50 samples) lost 1,190 true heterozygotes; tomato2's heterozygous blocks lost 297 calls more than
+without it; and one tomato1 sample at 3x (SRS3394663) fitted its non-autozygous coefficient to the
+cap, which made the two states identical and sent it to the fallback. The measured mixture
+charges a single minority read at 3x far less (42 to 1 for the heterozygote at one read against
+two, against 6.5 to 1) and keeps most of the full-depth effect.
+
+Error-model, tomato1 at full depth, by stray-read setting:
+
+| setting | heterozygous calls in homozygous blocks | in heterozygous blocks | samples falling back |
+|---|---|---|---|
+| off | 19,709 | 28,045 | 2 |
+| measured mixture (shipped) | 18,553 | 28,038 | 1 |
+| 0.01 a read | 18,610 | 28,044 | 1 |
+| 0.02 a read | 18,303 | 28,036 | 1 |
+| 0.05 a read | 17,624 | 28,026 | 1 at full depth, 4 at about 3x |
+
+**The measured rates are tomato1's.** They are constants, stated in `STRAY_READS`; another cohort's
+paralogs and library may differ. Estimating them per sample from the first pass (SRS3394709 has
+6 times the median's minority reads) would need the read counts in the emission file, two bytes a
+site a sample more; not done (§11.5).
+
+### 11.4 SRS1839250 is not an allele-balance problem
+
+§5 lists SRS1839250 (tomato2, about 5x) losing 1,204 of its 16,485 heterozygous calls inside its
+own heterozygous blocks, and §9 proposed allele balance as the way to tell a heterozygous stretch
+from a cluster. The stray reads move that count by 10 (15,285 to 15,275), and a flat 0.02 a read
+made it 104 worse. The lost calls show why (without stray reads, `tmp/t2b/base` against
+`tmp/ab/t2/s0`):
+
+| | heterozygous calls lost inside its heterozygous blocks |
+|---|---|
+| all | 1,204 |
+| where the model puts it autozygous (coefficient 0.9 or more) | 951 |
+| with no read of the second allele | 1,053 |
+| with one read of the second allele | 117 |
+| with two or more | 34 |
+
+Their median depth is 2 reads. The genome-wide arm called 1,053 of them heterozygous although
+no read showed the second allele, and there is no allele balance to read at a site with one
+allele's reads only. The model puts 2,723
+of the 28,107 records in this sample's heterozygous blocks in autozygous genome; whether those
+stretches are autozygous or the blocks are coarser than the sample is what the owner's blocks
+cannot settle at 5x.
+
+Across tomato2 the stray reads change little: the collapsed hybrids' homozygous blocks stay at 37
+heterozygous calls (2,102 at the genome-wide coefficient), all 59 samples' heterozygous blocks lose
+21 more calls (67,380 to 67,359), their homozygous blocks 53 fewer (5,450 to 5,397), and outside
+the blocks 662 fewer (175,333 to 174,671), spread over the hybrids. The same two samples fall back
+(SRS1839242, SRS1839272).
+
+### 11.5 What this leaves open
+
+- **The heterozygous calls error-model adds where the model is sure the sample is autozygous**
+  (1,730 at full depth) stand on reads that a 0.99 prior does not outweigh. Two in three have
+  balanced reads. Whether they are right is a question for calling's likelihoods and the paralog filters,
+  not for this model.
+- **Per-sample stray-read rates.** The constants are tomato1's; a per-sample rate needs the read
+  counts in the emission file.
+- **Open problem 3 (§9) stays open**: SRS1839250's loss inside its heterozygous blocks is mostly
+  calls with no read of the second allele (§11.4), which neither allele balance nor the cluster
+  state can tell apart.
+
+### 11.6 Files
+
+- Code: `src/calling/local_inbreeding/emission_file.rs` (`StrayReads`, `STRAY_READS`,
+  `with_stray_reads` and its test), `src/cli/call_from_psps/autozygosity.rs` (`site_row_of`;
+  `PVC_AUTOZYGOSITY_STRAY_READS` for measurement: `off`, or three numbers).
+- Spec: `doc/devel/ng/spec/local_autozygosity.md` §3.2.
+- Scripts and outputs, not committed: `tmp/ab/` in both worktrees — `diag.py`, `summ.py`,
+  `skew.py`, `plskew.py`, `vs099.py`, `strayfit.py`, `strayrate.py`, the queues and scoring
+  drivers, and every run (`tmp/ab/<case>/s<setting>/`, `sm` the shipped mixture, `s0` off).
