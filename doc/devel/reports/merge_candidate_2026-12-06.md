@@ -6,6 +6,14 @@ recommends (`tmp/cross_review/SYNTHESIS.md` §1 in the main checkout). Not merge
 HG002 figures are one human sample. Tomato figures have no truth. All runs on the laptop, 4 threads
 a pvc run.*
 
+> **Later the same day: the owner chose version 2 of the shared-difference rule.** On reading §4
+> (85 of the 312 tomato records version 1 alone removes at ~3x have five or more homozygous
+> carriers, against version 1's gain of 12–16 false calls on HG002), the owner chose version 2: a
+> record the hidden-duplication filter flags counts as a call. A later commit makes version 2 the
+> built-in behaviour, still without the `PVC_FOREIGN_FLAGGED_CALLED` switch. The version 1 figures
+> below are kept as the measurement behind that choice; the candidate's outputs for tomato1 and
+> tomato315 return to `combined-next`'s, and only the inbreeding cap's tomato16 changes remain.
+
 ## Answer
 
 - **Built and tested.** Four commits on `combined-next`; 5,475 library tests and every integration

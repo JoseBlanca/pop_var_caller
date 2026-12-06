@@ -10,22 +10,21 @@
 //!
 //! # "Where the run calls no variant", decided once
 //!
-//! **A position is called when a record the run writes covers it**, `POS` to the end of `REF`:
-//! a record that passed the site-quality floor **and that the hidden-duplication filter does not
-//! flag** (a window record's flank changes count where they are written, which is where their
-//! window record is flagged). The filter's verdicts are all known before this rule runs, and the
-//! rule never reads its own: every record is judged against the same set, so the order records are
-//! decided in cannot matter.
+//! **A position is called when a record the run parked covers it**, `POS` to the end of `REF`:
+//! every record that passed the site-quality floor, **whether or not the hidden-duplication filter
+//! flags it** (a window record's flank changes count where they are written, which is where their
+//! window record is flagged). The rule never reads its own verdicts: every record is judged against
+//! the same set, so the order records are decided in cannot matter.
 //!
-//! **Why a flagged record is no call** (version 1 of the rule). The version that counted flagged records as calls (version 2) was chosen on 22 tomato records with
-//! five or more homozygous carriers that this definition removes and that might be real; nothing
-//! there can tell. Every measure with an answer favours this one or is level: on HG002 chromosomes
-//! 19–22 at 10x it removes 127 false heterozygous SNP calls against 21 true, version 2 112 against
-//! 21; in the simulation of duplications present only in the sample, one sample at 30x keeps 83
-//! false calls at the copy's differences against 186 under version 2, with 0 or 1 true
-//! introgression variants removed under either (`doc/devel/reports/foreign_diff_2026-12-06.md`
-//! §3.2; `sim_dup_introgression_2026-12-06.md` on branch `sim-dup-introg`;
-//! `doc/devel/reports/merge_candidate_2026-12-06.md`).
+//! **Why a flagged record still counts as a call** (version 2 of the rule, chosen by the owner on
+//! 2026-12-06). Where the filter flags most records of a stretch, the few it keeps sit among
+//! positions that would read as uncalled, and counting flagged records as no call (version 1) would
+//! remove them for the filter's verdicts on their neighbours rather than for their own reads. That
+//! cost shows in inbred cohorts, where a real variant is mostly homozygous: on 63 tomato accessions
+//! thinned to about 3x, 85 of the 312 records version 1 removes and version 2 keeps have five or more
+//! homozygous carriers. Version 1's gain is small: on HG002 chromosomes 19–22 it removes 12 more false
+//! heterozygous SNP calls at 30x (and 9 more true ones) and 16 more false at ~10x
+//! (`doc/devel/reports/merge_candidate_2026-12-06.md`; `doc/devel/reports/foreign_diff_2026-12-06.md`).
 //!
 //! # The gate
 //!
@@ -115,17 +114,17 @@ impl RecordPlaces {
             .map(|at| self.flank_records[at].1)
     }
 
-    /// **Whether the run writes the record at `index` before this rule**, given whether the
+    /// **Whether the record at `index` counts as a call for this rule**, given whether the
     /// hidden-duplication filter flags each record: a flank record where its window record is
-    /// flagged, any other record where it is not.
-    fn written(&self, index: usize, flagged: &impl Fn(usize) -> bool) -> bool {
+    /// flagged (that is where it is written), any other record whether flagged or not.
+    fn counts_as_call(&self, index: usize, flagged: &impl Fn(usize) -> bool) -> bool {
         match self.window_record_of(index) {
             Some(window) => flagged(window),
-            None => !flagged(index),
+            None => true,
         }
     }
 
-    /// **Whether a record the run writes covers `position` on `contig`.**
+    /// **Whether a record that counts as a call covers `position` on `contig`.**
     fn is_called(&self, contig: u32, position: u64, flagged: &impl Fn(usize) -> bool) -> bool {
         let first_after = {
             // The first record past `(contig, position)`, by binary search on the pair.
@@ -148,7 +147,7 @@ impl RecordPlaces {
             })
             .any(|index| {
                 self.positions[index] + u64::from(self.ref_lens[index].max(1)) > position
-                    && self.written(index, flagged)
+                    && self.counts_as_call(index, flagged)
             })
     }
 }
@@ -219,9 +218,9 @@ mod tests {
     }
 
     #[test]
-    fn a_neighbour_the_hidden_duplication_filter_flags_is_no_call() {
+    fn a_neighbour_the_hidden_duplication_filter_flags_still_counts_as_a_call() {
         let places = places(&[(1_000, 1), (1_050, 1)]);
-        assert!(removes(
+        assert!(!removes(
             &het(1, &[(0, &[1_050])]),
             0,
             &places,
