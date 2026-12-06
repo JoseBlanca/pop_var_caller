@@ -42,6 +42,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use clap::Args;
+
+mod autozygosity;
+pub use autozygosity::AutozygosityStepError;
 use thiserror::Error;
 
 use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
@@ -351,6 +354,9 @@ pub enum CallFromPspsCliError {
     #[error(transparent)]
     Log(#[from] LogFileError),
 
+    /// The autozygosity step (`PVC_AUTOZYGOSITY`) was refused, or failed.
+    #[error(transparent)]
+    Autozygosity(#[from] AutozygosityStepError),
     /// The run itself was refused, or stopped.
     #[error("the run stopped")]
     Run {
@@ -433,6 +439,74 @@ impl From<calling_run::RunTailError> for CallFromPspsCliError {
 /// opened; then `--regions` against the ground the psps were written over; then the reference;
 /// then the rest of §6.2, every file against this run.
 pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCliError> {
+    // **The autozygosity step, built and not adopted, runs only when its variable is set**
+    // (`doc/devel/ng/spec/local_autozygosity.md`); unset, this is the command as it always was.
+    let Some(mode) = autozygosity::mode_from_environment()? else {
+        return run_one_pass(args, Pass::Calling { with_segments: false }).map(|_| ());
+    };
+    let parameters = args
+        .parameters
+        .clone()
+        .ok_or(AutozygosityStepError::NeedsParametersFile)?;
+    if mode.estimates() {
+        let emission = autozygosity::emission_path_beside(&parameters);
+        let first = run_one_pass(args, Pass::First { emission: &emission })?
+            .expect("the first pass returns its outcome");
+        let fingerprint = autozygosity::fingerprint_of(&parameters, &first.psps)?;
+        let summary = autozygosity::fit_and_write(
+            &emission,
+            first.emission,
+            &first.sample_names,
+            &first.contig_names,
+            &parameters,
+            fingerprint,
+        )?;
+        let _ = std::fs::remove_file(&emission);
+        eprintln!(
+            "autozygosity: first pass {:.1} s, {} sites, emission file {} bytes; fit {:.1} s in {} \
+             batch(es); {} segments, segments file {} ({} bytes)",
+            first.seconds,
+            summary.emission.sites,
+            summary.emission.bytes,
+            summary.fit_seconds,
+            summary.batches,
+            summary.segments,
+            summary.segments_path.display(),
+            summary.segments_bytes,
+        );
+    }
+    if mode.calls() {
+        let result = run_one_pass(args, Pass::Calling { with_segments: true }).map(|_| ());
+        crate::calling::local_inbreeding::install(None);
+        result?;
+    }
+    Ok(())
+}
+
+/// **Which pass a run of the command makes.**
+#[derive(Clone, Copy)]
+enum Pass<'a> {
+    /// The calls, with each sample's genome-wide coefficient, or its segments where
+    /// `with_segments` (the segments file beside `--parameters`).
+    Calling { with_segments: bool },
+    /// The autozygosity step's first pass: every coefficient 0, no VCF, the biallelic SNP sites'
+    /// likelihoods written to `emission`.
+    First { emission: &'a Path },
+}
+
+/// What the first pass hands the fit.
+struct FirstPassOutcome {
+    emission: crate::calling::local_inbreeding::emission_file::EmissionFileStats,
+    sample_names: Vec<String>,
+    contig_names: Vec<String>,
+    psps: Vec<PathBuf>,
+    seconds: f64,
+}
+
+fn run_one_pass(
+    args: &CallFromPspsArgs,
+    pass: Pass<'_>,
+) -> Result<Option<FirstPassOutcome>, CallFromPspsCliError> {
     // **A run that names no source for its numbers is refused before anything else**, and told
     // how to get either (`doc/devel/ng/spec/command_line.md` §5.1).
     if args.parameters.is_none() && !args.defaults {
@@ -462,7 +536,8 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         calling_run::candidate_selection_for(args.advanced.max_generic_alleles)?;
     calling_run::refuse_an_output_that_cannot_be_written(&args.output)?;
     calling_run::refuse_a_tmp_dir_that_is_not_a_directory(args.calling.tmp_dir.as_deref())?;
-    if !is_standard_output(&args.output) && args.output.exists() && !args.calling.force {
+    let first_pass = matches!(pass, Pass::First { .. });
+    if !first_pass && !is_standard_output(&args.output) && args.output.exists() && !args.calling.force {
         return Err(CallFromPspsCliError::OutputAlreadyThere {
             path: args.output.clone(),
         });
@@ -480,12 +555,19 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
     // **The log opens once the command line has been judged**, so a typing mistake leaves no log
     // behind, and before the reference is read, so everything that takes time is in it.
     let started = Instant::now();
-    let log = args
-        .calling
-        .log
-        .clone()
-        .unwrap_or_else(|| run_output::beside(&args.output, "pvc_calls.log"));
-    let run_log = run_output::open_log(&log, args.calling.force)?;
+    let log = match pass {
+        Pass::First { emission } => {
+            let mut name = emission.as_os_str().to_os_string();
+            name.push(".log");
+            PathBuf::from(name)
+        }
+        Pass::Calling { .. } => args
+            .calling
+            .log
+            .clone()
+            .unwrap_or_else(|| run_output::beside(&args.output, "pvc_calls.log")),
+    };
+    let run_log = run_output::open_log(&log, args.calling.force || first_pass)?;
 
     // **The cohort is opened first, because the cohort is what says what ground there is** (spec
     // §5.3): the analysed regions come from the headers, and the files have already been forced to
@@ -638,6 +720,33 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         args.calling.low_base_quality_weight,
     ));
     let sample_names: Vec<String> = caller.sample_names().map(str::to_owned).collect();
+    let contig_names: Vec<String> = contigs.entries.iter().map(|entry| entry.name.clone()).collect();
+    match pass {
+        Pass::First { emission } => {
+            return first_pass_over(caller, emission, sample_names, contig_names, ploidy, paths)
+                .map(Some);
+        }
+        Pass::Calling {
+            with_segments: true,
+        } => {
+            if ploidy.get() != 2 {
+                return Err(AutozygosityStepError::NotDiploid {
+                    ploidy: ploidy.get(),
+                }
+                .into());
+            }
+            let parameters = args
+                .parameters
+                .as_deref()
+                .ok_or(AutozygosityStepError::NeedsParametersFile)?;
+            let segments =
+                autozygosity::install_segments(parameters, &paths, &sample_names, &contig_names)?;
+            eprintln!("autozygosity: calling with {segments} segments over {} samples", sample_names.len());
+        }
+        Pass::Calling {
+            with_segments: false,
+        } => {}
+    }
 
     let read_groups = caller.read_groups().clone();
     let metadata = calling_run::header_for(
@@ -758,6 +867,54 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
             log: &log,
         },
     )
+    .map(|()| None)
+}
+
+/// **The autozygosity step's first pass** (`local_autozygosity.md` §2): calling's own walk over
+/// the psps with every sample's coefficient set to 0, writing each biallelic SNP site's
+/// likelihoods to `emission` instead of a VCF.
+fn first_pass_over(
+    caller: PspVariantCaller,
+    emission: &Path,
+    sample_names: Vec<String>,
+    contig_names: Vec<String>,
+    ploidy: crate::types::Ploidy,
+    psps: Vec<PathBuf>,
+) -> Result<FirstPassOutcome, CallFromPspsCliError> {
+    use crate::calling::local_inbreeding::emission_file::{EmissionFileWriter, site_row_of};
+    use crate::calling::local_inbreeding::{LocalInbreeding, install};
+    if ploidy.get() != 2 {
+        return Err(AutozygosityStepError::NotDiploid {
+            ploidy: ploidy.get(),
+        }
+        .into());
+    }
+    let started = Instant::now();
+    let mut writer = EmissionFileWriter::create(emission, sample_names.len())
+        .map_err(AutozygosityStepError::from)?;
+    install(Some(LocalInbreeding::Constant(
+        InbreedingF::try_new(0.0).expect("zero is a coefficient"),
+    )));
+    let walked = caller.call_cohort_preparing_each_record(
+        &SummariseConditionLoop::new(StutterSubstitutionEmission, MarginalizedDirichletPrior),
+        &|record, _, _| Ok::<_, AutozygosityStepError>(site_row_of(&record)),
+        &mut |row, _| {
+            if let Some(row) = row {
+                writer.push(row).map_err(AutozygosityStepError::from)?;
+            }
+            Ok(())
+        },
+    );
+    install(None);
+    walked.map_err(|source| CallFromPspsCliError::Run { source })?;
+    let stats = writer.finish().map_err(AutozygosityStepError::from)?;
+    Ok(FirstPassOutcome {
+        emission: stats,
+        sample_names,
+        contig_names,
+        psps,
+        seconds: started.elapsed().as_secs_f64(),
+    })
 }
 
 /// **The run's first words**: on the terminal, what it is doing and on how much; in the log, the
