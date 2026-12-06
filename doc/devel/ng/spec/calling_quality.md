@@ -515,6 +515,18 @@ charges it 7.5 to 16.5 Phred for a split that 1 true heterozygote in 11 shows by
 ([`dv_gap_snp_breakdown_10x_2026-12-06.md`](../../reports/dv_gap_snp_breakdown_10x_2026-12-06.md)
 §4.3).
 
+> **Interim (2026-12-06).** The step compensates mostly for the inflated base-quality error
+> multiplier, not for a fault in the test. The fitted multiplier is about 6 on HG002 where the
+> reads' own error, averaged arithmetically, gives about 0.5; it holds a 2-variant-read
+> heterozygote at a site quality of 3 to 18, and the allele-balance test finishes it. On chr20:10–20
+> Mb at 10x, of the 99 calls the test removes as built, 90 sit at a GIAB variant; with the
+> multiplier corrected and the fit's two classes of site in calling, it removes 43 at a GIAB variant
+> and 39 elsewhere ([`model_layer1_2026-12-06.md`](../../reports/model_layer1_2026-12-06.md) §3, §7,
+> branch `model-layer1`). **Re-measure the step once the model is corrected, and keep it only if it
+> gives more than 2 true calls for every false one at 10x and costs nothing at 30x** (on HG002
+> chromosome 20, at equal false calls). On the uncorrected prototype it gives 221 fewer missed SNPs
+> for 93 more false at 10x (2.4 to 1) and 39 fewer for 24 more at 30x (report §8).
+
 Five choices, each measured in the report:
 
 - **A step, not the strand test's ramp to 7.** At 30× the ramp adds at most 61 true calls against
@@ -737,7 +749,8 @@ alive — but the cost is real and unmeasured above 200 samples (§13's Q3).
 
 **At three reads a position** both artifact tests are near-silent by construction: the strand test
 is ramped to nothing below four variant reads, the allele-balance test charges nothing at two or
-three variant fragments across the cohort (§6.2, on branch `ab-step`), and a binomial on two reads
+three variant fragments across the cohort (§6.2; an interim step, to be re-measured once the
+base-quality multiplier is corrected), and a binomial on two reads
 out of five cannot distinguish much from anything. That is the intended behaviour — a test with no power should
 charge nothing — and it means a thin cohort's quality is essentially the model's own, corrected
 only where the reads can support a correction.
