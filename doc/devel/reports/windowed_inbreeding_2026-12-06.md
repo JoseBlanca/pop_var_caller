@@ -13,63 +13,85 @@ cohort's biallelic SNP sites, read from the psps between `estimate-parameters` a
 three states: autozygous (F = 0.99), non-autozygous (F fitted), and short heterozygous clusters
 inside autozygous genome, called as autozygous. Calling gets each sample's coefficient at every
 site, from every other site's genotype likelihoods. **That coefficient replaces the genome-wide one
-and is never applied on top of it.** It runs when `PVC_AUTOZYGOSITY` is set; unset, pvc is today's
-caller. Segments go to a cohort-level file beside the parameters file, carrying fingerprints that
-calling checks, and the fitted values go into a new `[autozygosity]` section. The psp format does
-not change, so only the error-model branch's bump to 1.4 remains, and the merge with that branch is
-clean. All 5,563 tests pass in the dev container.
+and is never applied on top of it.**
 
-**What it does, by input:**
+A sample whose segments are not reliable falls back to today's coefficient: declared, else fitted,
+else 0. It runs when `PVC_AUTOZYGOSITY` is set; unset, pvc is today's caller. Segments go to a
+cohort-level file beside the parameters file, carrying fingerprints that calling checks. Each
+sample's fitted values, reliability measures and prior go into a new `[autozygosity]` section. The
+psp format does not change, so only the error-model branch's bump to 1.4 remains, and the merge
+with that branch is clean.
+
+**When the segments are good enough (§3.4).** Four measures come from each sample's own fit:
+decided share, expected switches per megabase, likelihood gain per site over one value for the
+whole sample, and sites per megabase. All 189 simulated sample fits were scored against the truth.
+
+- **The decided share predicts how accurate the states are.** Under 0.85 decided, 83 sites in 100
+  are right; over 0.99, 1,000 in 1,000.
+- **The probability is calibrated only at its ends.** Of the sites put at 0.9 or more, 97 in 100
+  are autozygous. Of those put at 0.5 to 0.9, only 5 to 13 in 100 are, and they are 2.5 % of sites.
+- **No measure predicted harm to genotypes in the simulation**, because the segments never did
+  harm there; even 80 %-right states gained genotypes against the fallback.
+- **Expected switches separate the one real sample where they did harm.** HG002 sits at 12.4 to
+  12.8 a megabase, against at most 3.1 in the simulation.
+- **The rule: segments at 5 switches a megabase or fewer, otherwise the fallback.** It is
+  provisional, since one failing sample set it.
+
+| input | pass |
+|---|---|
+| simulated fits | 189 of 189 |
+| tomato1, about 3x | 63 of 63 |
+| tomato1, full depth | 62 of 63 |
+| tomato2 | 57 of 59 |
+| HG002 | 0 of 1 at each depth |
+
+**What the segments do, by input** (every sample on its segments unless said):
 
 - **Simulation** (12 Mb of tomato sequence; inbred lines with introgressed blocks, hybrids, outbred
-  and mixed samples; 1, 10 and 50 samples; 3x, 10x and 30x). It places the segments.
-  - **Placement.** In the 10-sample cohort, 99.8 in 100 of the inbred lines' autozygous positions
-    and all of their block positions fall on the right side of 0.5, at every depth.
-  - **Genotypes at 3x, 10 samples.** Inside the inbred lines' blocks it finds 7,354 true
-    heterozygotes against 5,163 today. The true coefficient finds 7,382. False heterozygotes in
-    autozygous genome fall from 111 to 7.
-  - **Depth.** The gain shrinks at 10x (13,325 to 13,994 in the blocks) and is gone at 30x, where
-    reads decide.
-  - **Where it is wrong.** An outbred sample loses 176 of 4,971 true heterozygotes at 3x, because
-    other samples' introgressions read as autozygosity in it.
-  C50_ANSWER
-- **tomato1, 63 runs, about 3x, scored against full depth.** It finds 3,311 more true
-  heterozygotes (37,747 to 41,058 of 70,141), for 224 more false ones. The research's offline
-  100 kb windows found 4,348 more, for 272 more false ones, by only ever lowering a coefficient.
-  The model also raises coefficients, which costs it 1,070 true heterozygotes and removes 92 of the
-  119 false ones in homozygous blocks.
+  and mixed samples; 1, 10 and 50 samples; 3x, 10x and 30x).
+  - **Genotypes at 3x, 50 samples.** Inside the inbred lines' blocks the model finds 37,311 true
+    heterozygotes against 21,544 today; the true coefficient finds 37,424. False heterozygotes in
+    autozygous genome fall from 546 to 38.
+  - **Genotypes at 3x, 10 samples.** In the blocks it finds 7,354 against 5,163 (true coefficient
+    7,382).
+  - **Depth.** The gain shrinks at 10x and is gone at 30x, where reads decide.
+  - **Where it is wrong.** Outbred samples lose 176 (10 samples) and 847 (50 samples) true
+    heterozygotes at 3x, because other samples' introgressions read as autozygosity in them.
+  - **One sample.** The segments are placed right, and genotypes barely change.
+- **tomato1, 63 runs, about 3x, scored against full depth.** The model finds 3,311 more true
+  heterozygotes (37,747 to 41,058 of 70,141), for 224 more false ones. The research's offline 100 kb
+  windows found 4,348 more for 272 more false ones, by only ever lowering a coefficient.
 - **tomato1 at full depth.** Heterozygous calls rise by 871 inside heterozygous blocks and by 177
-  inside homozygous ones. The research's rule added 926 inside homozygous blocks, and the model's
-  own two-state version 3,319.
+  inside homozygous ones. The research's rule added 926 inside homozygous blocks.
 - **tomato2, 59 samples, about 5x.** In the collapsed hybrids' homozygous blocks, 2,102
-  heterozygous calls drop to 37, as the research's windows did (39). But one hybrid, SRS1839250,
-  loses 1,204 of the 16,485 heterozygous calls inside its own heterozygous blocks.
-- **HG002 chr20, one sample.** **It does not come out non-autozygous.** The model puts 24 % of the
-  chromosome in the autozygous state, because one sample has no per-site frequencies to tell
-  autozygosity from low local diversity.
-  - **10x, candidate-main.** Of 127 changed genotypes today's caller is right in 78 and the model
-    in 46.
-  - **30x, candidate-main.** The model is right in 10 against 1.
-  - **Error-model base.** The model is right in 144 against 24 at 10x, and 13 against 3 at 30x.
-- **On top of error-model**, at full depth, it does not remove the 4,210 heterozygous calls that the
-  corrected multiplier adds inside homozygous blocks. It adds 1,025 more.
+  heterozygous calls drop to 37, as the research's windows did (39). One hybrid, SRS1839250, loses
+  1,204 of the 16,485 heterozygous calls inside its own heterozygous blocks, and the reliability rule
+  does not catch it.
+- **HG002 chr20, one sample.** The segments put 24 % of the chromosome autozygous; one sample has no
+  per-site frequencies to tell autozygosity from low local diversity.
+  - **Before the rule.** At 10x they cost genotypes on candidate-main: today's caller is right in 78
+    of 127 changes, the model in 46.
+  - **Under the rule.** HG002 falls back and is called exactly as today, so it is no worse.
+- **On top of error-model**, at full depth, the model does not remove the 4,210 heterozygous calls
+  that the corrected multiplier adds inside homozygous blocks. It adds 1,025 more.
 - **Cost.**
   - **Today's cohorts.** The first pass costs about one calling pass and the fit 95 to 350 s on
-    4 threads. A run with the step takes 3 to 5 times as long as calling alone.
-  - **5,000 samples on a tomato genome, extrapolated.** About 100 GB of temporary disk and about
-    47 CPU hours of fitting. 2.9 GB of segments are held during calling, which is not yet capped.
+    4 threads. A run takes 3 to 5 times as long as calling alone.
+  - **5,000 samples on a tomato genome, extrapolated.** About 100 GB of temporary disk and
+    47 CPU hours of fitting. 2.9 GB of segments are held during calling, not yet capped.
 
 **Recommendation.**
 
-- **Not as a default yet.** It earns its cost in cohorts at about 3 to 5x: the simulation's blocks,
-  tomato1's heterozygous blocks, tomato2's collapsed hybrids. It does little at 30x.
-- **Two failures should be fixed first.** One sample of an outbred species (HG002) comes out a
-  quarter autozygous. Heterozygous stretches inside a hybrid (SRS1839250) are partly called
-  autozygous.
+- **Not as a default yet.** It earns its cost in cohorts at about 3 to 5x, and does little at 30x.
+- **Before adopting it:**
+  - test the switches rule on more real samples, since one sample set it;
+  - fix heterozygous stretches that a hybrid's segments call autozygous (SRS1839250), which the
+    rule does not catch;
+  - cap the segments held at 5,000 samples.
 - **The next steps**, in §9:
-  - per-site frequencies from a reference panel for small cohorts;
-  - allele balance in the emissions, to tell clusters from heterozygous stretches;
-  - a coarser segment cut, for the memory at 5,000 samples.
+  - allele balance in the emissions;
+  - a coarser segment cut;
+  - simulating shorter and less divergent blocks.
 
 ## 2. What was built
 
@@ -101,6 +123,13 @@ from `fitted_inbreeding_of` is not read on this path. A test pins this:
 **One sample** has no cohort frequency. Below 5 samples, the non-autozygous state takes the sample's
 own genotype frequencies at its candidate sites, and `F_naz` offered to calling is 0, which is what
 one sample gets today.
+
+**When a sample's segments are not reliable** it falls back to today's coefficient, the parameters
+file's `[inbreeding]` value: declared if the user declared one, otherwise fitted, otherwise 0.
+Reliability is judged from the sample's own fit: its expected switches between autozygous and
+non-autozygous genome must be at most 5 a megabase (§3.4). Each sample's segments-file block and
+`[autozygosity]` row say which prior it got, `segments` or `fallback`, beside its four reliability
+measures. pvc does not try to estimate a coefficient for a single sample.
 
 **About 3 reads a position.** The model reads genotype likelihoods, never calls. A site seen on one
 read has nearly flat likelihoods and moves the state probabilities little. Where sites are thin the
@@ -209,7 +238,17 @@ Under (a) the coefficient is the sample's genome-wide value everywhere.
 | mixed | naz | 1288 | 0.119 / 0.486 | 0.975 / 0.593 | 0.137 / 0.480 | 0.974 / 0.593 | 0.135 / 0.484 | 0.974 / 0.593 |
 | outbred | naz | 2400 | 0.164 / 0.063 | 0.978 / 1.000 | 0.178 / 0.030 | 0.947 / 1.000 | 0.174 / 0.024 | 0.947 / 1.000 |
 
-C50_WINDOWS
+**50 samples.** Mean absolute error, (b) per-site / (a) genome-wide; then the share on the right side of 0.5, (b) / (a).
+
+| group | class | positions | 3x error | 3x right side | 10x error | 10x right side | 30x error | 30x right side |
+|---|---|---|---|---|---|---|---|---|
+| inbred | az | 22924 | 0.003 / 0.036 | 0.998 / 1.000 | 0.002 / 0.037 | 0.998 / 1.000 | 0.002 / 0.037 | 0.998 / 1.000 |
+| inbred | block | 1076 | 0.016 / 0.947 | 1.000 / 0.000 | 0.013 / 0.947 | 1.000 / 0.000 | 0.013 / 0.946 | 1.000 / 0.000 |
+| hybrid | az | 4526 | 0.006 / 0.524 | 0.999 / 0.460 | 0.004 / 0.536 | 1.000 / 0.343 | 0.004 / 0.536 | 1.000 / 0.343 |
+| hybrid | naz | 7474 | 0.111 / 0.342 | 0.989 / 0.797 | 0.095 / 0.331 | 0.985 / 0.887 | 0.088 / 0.331 | 0.987 / 0.887 |
+| mixed | az | 6012 | 0.007 / 0.425 | 0.995 / 0.539 | 0.005 / 0.426 | 0.998 / 0.539 | 0.005 / 0.425 | 0.998 / 0.539 |
+| mixed | naz | 5988 | 0.124 / 0.463 | 0.979 / 0.740 | 0.109 / 0.461 | 0.985 / 0.740 | 0.099 / 0.461 | 0.986 / 0.740 |
+| outbred | naz | 12000 | 0.105 / 0.014 | 0.979 / 1.000 | 0.098 / 0.009 | 0.987 / 1.000 | 0.092 / 0.007 | 0.987 / 1.000 |
 
 **At one sample** the segments are placed as well. Over the three single samples, at 3x, 10x and
 30x, 0.959 to 1.000 of positions fall on the right side (the hybrid's autozygous genome at 3x is the
@@ -259,12 +298,173 @@ group's samples. Each cell is (a) / (b) / (c).
 | outbred | naz | 10x | 8745 | 7397 / 7377 / 7399 | 976 / 965 / 979 | 7709 | 6744 / 6748 / 6744 |
 | outbred | naz | 30x | 8745 | 7525 / 7525 / 7525 | 1062 / 1061 / 1063 | 7709 | 6679 / 6679 / 6678 |
 
-C50_GENOTYPES
+**50 samples.** Each cell (a) genome-wide / (b) per-site / (c) true per-site.
+
+| group | class | depth | true hets | found | false hets | true hom-alt | found |
+|---|---|---|---|---|---|---|---|
+| inbred | az | 3x | 0 | 0 / 0 / 0 | 48 / 27 / 17 | 116937 | 96099 / 96106 / 96114 |
+| inbred | az | 10x | 0 | 0 / 0 / 0 | 9 / 0 / 0 | 116937 | 100004 / 100008 / 100008 |
+| inbred | az | 30x | 0 | 0 / 0 / 0 | 1 / 0 / 0 | 116937 | 98353 / 98354 / 98354 |
+| inbred | block | 3x | 77952 | 21544 / 37311 / 37424 | 2166 / 4267 / 4303 | 0 | 0 / 0 / 0 |
+| inbred | block | 10x | 77952 | 42234 / 44297 / 44336 | 4920 / 5300 / 5304 | 0 | 0 / 0 / 0 |
+| inbred | block | 30x | 77952 | 67396 / 67422 / 67422 | 9161 / 9171 / 9171 | 0 | 0 / 0 / 0 |
+| hybrid | az | 3x | 0 | 0 / 0 / 0 | 340 / 2 / 2 | 22795 | 18563 / 18701 / 18701 |
+| hybrid | az | 10x | 0 | 0 / 0 / 0 | 18 / 0 / 0 | 22795 | 19473 / 19481 / 19481 |
+| hybrid | az | 30x | 0 | 0 / 0 / 0 | 0 / 0 / 0 | 22795 | 19179 / 19179 / 19179 |
+| hybrid | naz | 3x | 27366 | 14724 / 15996 / 16727 | 2094 / 3017 / 3801 | 23918 | 19467 / 19142 / 18810 |
+| hybrid | naz | 10x | 27366 | 22961 / 23021 / 23057 | 3238 / 3266 / 3277 | 23918 | 20420 / 20411 / 20409 |
+| hybrid | naz | 30x | 27366 | 23147 / 23148 / 23148 | 3728 / 3730 / 3730 | 23918 | 20104 / 20104 / 20104 |
+| mixed | az | 3x | 0 | 0 / 0 / 0 | 158 / 9 / 5 | 30130 | 24786 / 24850 / 24851 |
+| mixed | az | 10x | 0 | 0 / 0 / 0 | 18 / 1 / 1 | 30130 | 25876 / 25883 / 25883 |
+| mixed | az | 30x | 0 | 0 / 0 / 0 | 0 / 0 / 0 | 30130 | 25464 / 25464 / 25464 |
+| mixed | naz | 3x | 21870 | 11195 / 12613 / 13219 | 1367 / 2333 / 2975 | 19294 | 15891 / 15561 / 15326 |
+| mixed | naz | 10x | 21870 | 18254 / 18350 / 18373 | 2583 / 2610 / 2626 | 19294 | 16499 / 16495 / 16488 |
+| mixed | naz | 30x | 21870 | 18456 / 18464 / 18465 | 2993 / 2996 / 2997 | 19294 | 16243 / 16243 / 16242 |
+| outbred | naz | 3x | 43803 | 26413 / 25566 / 26559 | 6000 / 5031 / 6206 | 38542 | 30536 / 30916 / 30453 |
+| outbred | naz | 10x | 43803 | 36875 / 36829 / 36877 | 5306 / 5277 / 5308 | 38542 | 32934 / 32941 / 32935 |
+| outbred | naz | 30x | 43803 | 37023 / 37022 / 37023 | 5996 / 5995 / 5995 | 38542 | 32418 / 32419 / 32419 |
+
+**With 50 samples at 3x** the gains are larger, because the inbred lines' genome-wide coefficient
+(about 0.95) suppresses their blocks' heterozygotes more. True heterozygotes found in the blocks go
+from 21,544 to 37,311 (the true coefficient finds 37,424), for 2,101 more false ones (the true
+coefficient adds 2,137). False heterozygotes in autozygous genome fall from 546 to 38. The outbred
+samples lose 847 of 26,413 found heterozygotes and 969 false ones, and gain 380 homozygous-
+alternative calls. At 30x the three arms differ by at most 26 genotypes in any row.
 
 **At one sample** genotypes barely move: one sample is called at F = 0 today, and in its
 autozygous genome the calls are homozygous already. Summed over the three single samples and three
 depths, (b) removes 10 false heterozygotes in autozygous genome (10 to 0) and adds 9
 homozygous-alternative calls found. No heterozygote is lost. (c) is identical to (b).
+
+### 3.4 When the segments are good enough
+
+**The question** is whether a sample's own fit, with no truth, can say when its segments are good
+enough to call with. Four measures are recorded for every sample (spec §3.6):
+
+| measure | what it is |
+|---|---|
+| decided share | the share of sites whose leave-one-out probability of autozygous genome is at most 0.1 or at least 0.9 |
+| expected switches per Mb | expected moves between autozygous and non-autozygous genome per megabase, from the posteriors, across gaps of at most 100 kb |
+| likelihood gain per site | the segment model's log-likelihood minus that of the same emissions without transitions (one autozygous probability for the whole sample), per site |
+| sites per Mb | the sites the model read per megabase of the stretch they span |
+
+They are scored against the truth in every simulated fit: 189 sample fits, over 1 sample (3 of
+them), 10 and 50 samples, at 3x, 10x and 30x (`scripts/windowed_f/reliability_sim.py`;
+`tmp/sim/reliability.samples.tsv`).
+
+**Calibration.** Here are all 189 fits' sites pooled, by their leave-one-out probability of
+autozygous genome, against the truth:
+
+| leave-one-out probability of autozygous genome | sites | truly autozygous |
+|---|---|---|
+| 0.0-0.1 | 1,633,758 | 0.0001 |
+| 0.1-0.2 | 35,190 | 0.0075 |
+| 0.2-0.3 | 18,566 | 0.0130 |
+| 0.3-0.4 | 13,558 | 0.0241 |
+| 0.4-0.5 | 10,586 | 0.0361 |
+| 0.5-0.6 | 10,660 | 0.0471 |
+| 0.6-0.7 | 9,776 | 0.0789 |
+| 0.7-0.8 | 11,219 | 0.1034 |
+| 0.8-0.9 | 15,921 | 0.1327 |
+| 0.9-1.0 | 1,884,774 | 0.9731 |
+
+The two ends are right: 973 in 1,000 sites put at 0.9 or more are autozygous, and 1 in 10,000 put
+under 0.1. **The middle is not calibrated.** A site put at 0.5 to 0.9 is autozygous only 5 to 13
+times in 100, so the model overstates autozygosity wherever it is unsure. Those sites are mostly
+the outbred samples' excursions inside other samples' blocks (§3.2), and they are few: 2.5 % of
+sites lie between 0.1 and 0.9.
+
+**What each candidate rule would do.** *Net genotypes* is (true heterozygotes found + true
+homozygous-alternative found − false heterozygotes) with the segments, minus the same with the
+fallback, summed over the samples the rule would send to the fallback. A positive number is what
+falling back would give up.
+
+| rule | pass | fail | state accuracy, pass / fail (mean) | net genotypes of the failing samples' segments | failing samples by group |
+|---|---|---|---|---|---|
+| decided >= 0.90 | 170 | 19 | 0.982 / 0.895 | +600 | hybrid 2, outbred 17 |
+| decided >= 0.95 | 139 | 50 | 0.991 / 0.923 | +1015 | hybrid 12, mixed 5, outbred 33 |
+| gain >= 0.005 | 150 | 39 | 0.983 / 0.936 | +645 | outbred 39 |
+| gain >= 0.01 | 150 | 39 | 0.983 / 0.936 | +645 | outbred 39 |
+| decided >= 0.90 and gain >= 0.005 | 148 | 41 | 0.984 / 0.935 | +722 | hybrid 2, outbred 39 |
+| decided >= 0.95 or gain >= 0.01 | 156 | 33 | 0.984 / 0.925 | +596 | outbred 33 |
+| switches <= 3 per Mb | 188 | 1 | 0.974 / 0.942 | +0 | mixed 1 |
+| switches <= 5 per Mb | 189 | 0 | 0.973 / nan | +0 |  |
+| decided >= 0.90 and switches <= 5 | 170 | 19 | 0.982 / 0.895 | +600 | hybrid 2, outbred 17 |
+
+State accuracy by decided share:
+
+| decided share | samples | state accuracy, min / mean | net genotypes, sum |
+|---|---|---|---|
+| 0.00–0.85 | 5 | 0.784 / 0.831 | +60 |
+| 0.85–0.90 | 14 | 0.804 / 0.918 | +540 |
+| 0.90–0.95 | 31 | 0.814 / 0.941 | +415 |
+| 0.95–0.99 | 59 | 0.928 / 0.980 | +722 |
+| 0.99–1.00 | 80 | 0.998 / 1.000 | +17882 |
+
+**What this shows.**
+
+- **The decided share predicts how accurate the states are.** Below 0.85 decided, states are right
+  at 83 sites in 100 on average; above 0.99 decided, at 1,000 in 1,000. The likelihood gain says
+  whether there is structure at all: every sample with true autozygous structure gains at least
+  0.013 a site, and the outbred samples less than 0.005.
+- **Neither predicts harm to genotypes in the simulation.** The samples a decided-share or gain
+  rule would send back are almost all outbred. Their segments are wrong in places, yet they still
+  gained 600 to 1,000 net genotypes against the fallback at 3x. A rule on either measure would give
+  those up.
+- **Expected switches separate the one case where segments did harm genotypes.** In the
+  simulation they never exceed 3.1 a megabase. HG002, where the segments cost genotypes at 10x
+  (§6), sits at 12.4 (10x) and 12.8 (30x): its segments average about 80 kb, and they track local
+  diversity, not autozygosity.
+
+**The rule: segments where expected switches are at most 5 a megabase, the fallback above**
+(`MOST_SWITCHES_PER_MB`). Five a megabase is segments of 200 kb on average, against the hundreds of
+kilobases to megabases that autozygous segments last in the plants this is for. The threshold sits
+between the simulation's largest value, 3.1, and HG002's 12.4. **It rests on one failing real
+sample, and should be read as provisional.**
+
+**Who passes:**
+
+| input | samples | segments | fallback |
+|---|---|---|---|
+| simulation, 1 / 10 / 50 samples, 3x / 10x / 30x | 189 fits | 189 | 0 |
+| tomato1, about 3x | 63 | 63 | 0 |
+| tomato1, full depth | 63 | 62 | 1: SRS3394697, 27.4 switches/Mb (its genome-wide F is 0.338, heterozygous well beyond its marked blocks) |
+| tomato2, about 5x | 59 | 57 | 2: SRS1839242, 16.4 switches/Mb (2.2 Mb of mixed blocks); SRS1839272, 13.7 |
+| HG002 chr20, 10x and 30x | 1 | 0 | 1 at each depth: 12.4 and 12.8 switches/Mb |
+
+The tomato1 runs with heterozygous blocks (decided share, switches per Mb and likelihood gain per
+site, about 3x / full depth):
+
+| run | decided share | switches per Mb | gain per site | prior |
+|---|---|---|---|---|
+| SRS3394606 | 0.995 / 0.995 | 1.27 / 1.28 | 0.048 / 0.051 | segments / segments |
+| SRS3394707 | 0.959 / 0.988 | 0.52 / 0.67 | 0.044 / 0.054 | segments / segments |
+| SRS3394598 | 0.988 / 0.990 | 0.79 / 0.95 | 0.018 / 0.032 | segments / segments |
+| SRS3394701 | 0.996 / 0.987 | 1.09 / 2.81 | 0.036 / 0.047 | segments / segments |
+| SRS3394699 | 0.995 / 0.997 | 1.65 / 1.99 | 0.038 / 0.050 | segments / segments |
+| SRS3394698 | 0.997 / 0.997 | 0.88 / 1.78 | 0.052 / 0.078 | segments / segments |
+| SRS3394697 | 0.977 / 0.931 | 1.93 / 27.36 | 0.068 / 0.086 | segments / **fallback** |
+| SRS3394695 | 0.998 / 0.991 | 0.85 / 2.66 | 0.058 / 0.079 | segments / segments |
+| SRS3394641 | 0.997 / 0.996 | 1.50 / 1.68 | 0.059 / 0.067 | segments / segments |
+| SRS3394641_SRR7279529 | 0.993 / 0.995 | 0.23 / 2.09 | 0.016 / 0.042 | segments / segments |
+
+tomato2's seven samples with heterozygous blocks: SRS1839220 (0.980 decided, 0.32 switches/Mb,
+0.100 gain), SRS1839250 (0.923, 0.98, 0.025), SRS1839258 (0.941, 0.68, 0.037), SRS1839221 (0.994,
+0.31, 0.088), SRS1839242 (0.838, **16.37**, 0.035, falls back), SRS1839372 (0.974, 1.85, 0.022),
+SRS1839375 (0.952, 0.82, 0.033). Every sample's measures are in `tmp/rel_t63x3f`, `tmp/rel_t63f`,
+`tmp/t2_v5` and `tmp/rel_hg10`, `tmp/rel_hg30` (`reliability.samples.tsv`).
+
+**What the rule does not catch.** SRS1839250, the tomato2 hybrid that loses 1,204 heterozygous
+calls inside its heterozygous blocks (§5), passes: 0.98 switches a megabase. The outbred samples'
+partly wrong states inside other samples' blocks also pass, and in the simulation they still gain
+genotypes.
+
+**What was not varied.** The simulation has one block divergence (a donor variant every 147 bases)
+and block lengths of 150 to 400 kb; it does not vary divergence or block length beyond that, so
+how the measures behave on shorter or less divergent blocks is not measured. The genotype arms
+of §3.3 were run before the rule existed, with every sample on its segments; since the rule passes
+every simulated sample, they are exactly the rule's outcome. On tomato the three samples that fall
+back were not re-called under the rule.
 
 ## 4. tomato1 (63 runs, 80 regions of 100 kb)
 
@@ -388,7 +588,13 @@ true heterozygotes and removes 26 false ones. At 30x it is better, 10 against 1.
 base it is better at both depths, 144 against 24 at 10x. There it removes 110 of the 742 false
 heterozygotes that the corrected error multiplier allows.
 
-**A longer floor does not fix it.** Raising the one-sample autozygous floor to 1 Mb put 28 % of
+**Under the reliability rule HG002 falls back** (§3.4). Its expected switches are 12.4 a megabase
+at 10x and 12.8 at 30x, past the threshold of 5. It is called with its `[inbreeding]` coefficient,
+0, exactly as today, so the table's arm A is what it gets. On candidate-main that recovers the 32
+genotypes the segments lost at 10x. On the error-model base it gives up the segments' gain
+(144 against 24 at 10x).
+
+**A longer floor does not fix the segments.** Raising the one-sample autozygous floor to 1 Mb put 28 % of
 chr20 autozygous, and at 10x left today's caller right in 148 of 215 changed genotypes against 63.
 That change was reverted. Telling autozygosity from low local diversity in one human sample needs
 per-site frequencies: a cohort, or a reference panel's.
@@ -435,7 +641,19 @@ pass, fit, then calling.
 | HG002 chr20, 10x, 1 sample, 64 Mb | 14 / 21 / 191 | 29 / 39 / 264 | 9 | 1 | 89,657 | 0.6 | 7,039 | 0.17 |
 | HG002 chr20, 30x, 1 sample, 64 Mb | 17 / 28 / 203 | 31 / 48 / 289 | 10 | 1 | 94,719 | 0.4 | 7,118 | 0.17 |
 
-SIM_COSTS
+The simulation, 12 Mb, at each cohort size and depth:
+
+| run | calling, genome-wide F: wall s / CPU s / peak MB | with the step: wall s / CPU s / peak MB | first pass s | fit s | sites | emission MB | segments | segments file MB |
+|---|---|---|---|---|---|---|---|---|
+| simulation, 1 sample, 3x | 2 / 2 / 71 | 3 / 4 / 87 | 1 | 0 | 5,136 | 0.0 | 85 | 0.00 |
+| simulation, 1 sample, 10x | 2 / 3 / 68 | 4 / 5 / 83 | 2 | 0 | 7,508 | 0.1 | 19 | 0.00 |
+| simulation, 1 sample, 30x | 2 / 3 / 78 | 4 / 6 / 89 | 2 | 0 | 7,720 | 0.0 | 19 | 0.00 |
+| simulation, 10 samples, 3x | 7 / 20 / 143 | 17 / 49 / 226 | 6 | 3 | 13,853 | 0.3 | 2,381 | 0.08 |
+| simulation, 10 samples, 10x | 6 / 21 / 153 | 15 / 50 / 224 | 6 | 2 | 17,760 | 0.4 | 3,416 | 0.12 |
+| simulation, 10 samples, 30x | 148 / 44 / 200 | 293 / 95 / 275 | 149 | 6 | 18,155 | 0.3 | 3,529 | 0.13 |
+| simulation, 50 samples, 3x | 142 / 132 / 212 | 355 / 336 / 308 | 255 | 34 | 20,078 | 1.4 | 10,248 | 0.37 |
+| simulation, 50 samples, 10x | 32 / 116 / 251 | 107 / 296 / 294 | 32 | 12 | 21,487 | 1.7 | 10,523 | 0.38 |
+| simulation, 50 samples, 30x | 50 / 187 / 286 | 121 / 433 / 328 | 55 | 11 | 21,487 | 1.3 | 10,201 | 0.36 |
 
 - **The first pass costs about one calling pass.** It is calling with every coefficient at 0 and
   no VCF written (tomato2: 104 s against 108 s for calling).
@@ -474,11 +692,11 @@ The thinned fit is built, and not exercised by any input here (§9).
 
 ## 9. Open problems
 
-1. **One human sample.** Without per-site frequencies the model cannot tell autozygosity from low
-   local diversity: HG002 comes out a quarter autozygous (§6). Options: a reference panel's
-   frequencies in the first pass, or leaving a one-sample run at its genome-wide coefficient (0)
-   unless the fit separates the states clearly. Neither is built. The simulated single samples,
-   whose diversity is even along the genome, come out right.
+1. **The reliability rule rests on one failing real sample.** Expected switches above 5 a
+   megabase send HG002 back to today's prior; nothing else in the simulation came near. More real
+   cohorts, and a simulation with uneven diversity along the genome (the simulated outbred samples
+   have it even, and come out clean), are what would test it. pvc does not estimate a single
+   sample's coefficient (owner, 2026-12-06).
 2. **Population structure read as autozygosity.** An outbred sample inside a block that other
    samples carry is pulled towards the autozygous state (§3.2). The same structure lifts `F_naz` to
    0.09–0.13 in samples whose true coefficient is 0. The second is what the prior should get
@@ -499,12 +717,22 @@ The thinned fit is built, and not exercised by any input here (§9).
    the environment variable.
 7. **Thinning the fit above 300,000 sites a sample** (§8) is built and unmeasured: no input here
    reaches it.
+8. **The probability is not calibrated between 0.1 and 0.9** (§3.4): sites put at 0.5 to 0.9 are
+   autozygous 5 to 13 times in 100. The prior uses it as it is. A calibration map fitted from
+   simulation, or a coarser three-level use (autozygous / unsure / not), would remove the
+   overstatement; neither is built.
+9. **Not simulated**: block divergence other than one donor variant every 147 bases, blocks shorter
+   than 150 kb, and diversity that varies along the genome.
 
 ## 10. Files, builds and commits
 
-**Builds measured.** Every figure in §3 to §8 comes from `windowed-f` at `29a849ee`, and on the
-error-model base from `windowed-f-on-error-model`, which merges it into `error-model` at `04f682ab`.
-Commits after `29a849ee` change no behaviour. The baseline arm (a) is the same binary with
+**Builds measured.** Every genotype figure in §3 to §8 comes from `windowed-f` at `29a849ee`, and on
+the error-model base from `windowed-f-on-error-model` (`29a849ee` merged into `error-model` at
+`04f682ab`). The reliability measures (§3.4) come from `e69c27cf`, refitting each run's kept
+emission file with `examples/autozygosity_reliability.rs`; the model is the same, with the measures
+added. The rule's fallback (`e69c27cf`) was not exercised in any calling run here: every simulated
+sample passes it, HG002's fallback is today's call (arm A), and the three tomato samples that fall
+back were not re-called. The baseline arm (a) is the same binary with
 `PVC_AUTOZYGOSITY` unset; that path is today's caller (§2.2). Earlier versions measured along the
 way (two states; clusters with their own rate; clusters of 20 kb) are named where their numbers
 appear, in §2.3, §4.2 and §5.
@@ -525,6 +753,8 @@ appear, in §2.3, §4.2 and §5.
 - `src/calling/parameters_file/`: the `[autozygosity]` section.
 - `examples/autozygosity_probe.rs`: fits one sample of a kept emission file and prints each start's
   climb.
+- `examples/autozygosity_reliability.rs`: refits every sample of a kept emission file and writes its
+  reliability measures and each site's probability.
 
 **Spec:** `doc/devel/ng/spec/local_autozygosity.md`, with a pointer from `calling_priors.md` §7.
 
@@ -533,7 +763,8 @@ appear, in §2.3, §4.2 and §5.
 - `autozygosity_sim.py`, `sim_reads.sh`, `sim_pipeline.sh`, `queue_sim.sh`, `true_segments.py`,
   `score_sim.py`, `summarise_sim.py`: the simulation;
 - `run_case.sh`, `queue_tomato1.sh`, `queue_tomato1_em.sh`, `queue_hg002.sh`: the real-data runs;
-- `summarise_tomato1.py`, `transitions_tomato1.py`, `score_hg002.py`, `costs.py`: scoring.
+- `summarise_tomato1.py`, `transitions_tomato1.py`, `score_hg002.py`, `costs.py`: scoring;
+- `reliability_sim.py`, `reliability_rules.py`: the reliability measures against the truth.
 
 The tomato scoring reuses the research branch's `score_all.py`, `compare_arms.py` and
 `summarise_arms.py` (branch `local-inbreeding`).

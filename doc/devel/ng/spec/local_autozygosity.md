@@ -280,7 +280,7 @@ quantities; leaving out the emission at `i` is the only change from the usual po
 
 | | what the model does |
 |---|---|
-| one sample | the sample's own genotype frequencies replace the cohort's (§3.2); `F_naz` offered to calling is 0. **Measured weak on an outbred human**: HG002 alone comes out about a quarter autozygous, because without per-site frequencies a stretch of low local diversity looks autozygous (report §6) |
+| one sample | the sample's own genotype frequencies replace the cohort's (§3.2); `F_naz` offered to calling is 0. **Measured weak on an outbred human**: HG002 alone comes out about a quarter autozygous, because without per-site frequencies a stretch of low local diversity looks autozygous (report §6); its segments switch 12 times a megabase, so the reliability rule (§3.6) sends it back to today's coefficient, 0 |
 | thousands of samples | each sample's model is fitted alone; the first pass writes three bytes a sample a site, and the fit reads them in batches sized to a memory budget (§4) |
 | about 3 reads a position | likelihoods, not calls (§3.2); state probabilities stay uncertain where sites are thin, and the coefficient falls back towards the sample's mixture |
 | hundreds of reads | likelihoods are sharp; a misplaced read pile that looks heterozygous inside an autozygous segment is taken by the cluster state when it is short (§3.3), and costs the autozygous state a factor of about 100 per site otherwise |
