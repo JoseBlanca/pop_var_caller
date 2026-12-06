@@ -61,6 +61,15 @@ pub fn active() -> Option<Arc<LocalInbreeding>> {
 
 /// **The coefficient `run_sample` is called with at the locus starting `region`**: the active
 /// source's where one is installed, otherwise `genome_wide`, the parameters file's value.
+///
+/// **The per-site coefficient replaces the genome-wide one; it is never applied on top of it**
+/// (owner, 2026-12-06; `local_autozygosity.md` §1). The segment's value is already the mixture
+/// `P(autozygous | other sites) · 0.99 + P(non-autozygous | other sites) · F_naz`, and the genotype
+/// prior is linear in the coefficient, so the prior it gives is
+/// `Σ_s P(s | other sites) · P(genotype | s)`. Combining it with `genome_wide` — multiplying the
+/// heterozygote branch twice, or taking either the larger or the smaller — would count the
+/// sample's inbreeding twice. `genome_wide` (from `fitted_inbreeding_of`) is read only where no
+/// source is installed, which is the old estimator's path.
 #[inline]
 #[must_use]
 pub fn inbreeding_at(
@@ -70,4 +79,47 @@ pub fn inbreeding_at(
     genome_wide: InbreedingF,
 ) -> InbreedingF {
     active.map_or(genome_wide, |source| source.coefficient(run_sample, region))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::calling::local_inbreeding::segments::SampleSegments;
+    use crate::types::{ContigId, Position};
+    use std::collections::BTreeMap;
+
+    fn region(position: u64) -> GenomeRegion {
+        GenomeRegion {
+            contig: ContigId(0),
+            start: Position(position),
+            end: Position(position),
+        }
+    }
+
+    /// **The per-site coefficient replaces the genome-wide one and is never combined with it.**
+    /// With segments installed, the coefficient at a locus is the segment's whatever the
+    /// genome-wide value is: two very different genome-wide values give the same answer, and
+    /// that answer is neither their product with the segment's heterozygote share, nor either
+    /// one's maximum or minimum with it. Without segments, the genome-wide value is used as it is.
+    #[test]
+    fn the_per_site_coefficient_replaces_the_genome_wide_one_and_is_never_combined_with_it() {
+        let segment = 0.3;
+        let source = LocalInbreeding::Segments(Arc::new(vec![SampleSegments {
+            sample: "plant".to_owned(),
+            genome_wide_mixture: 0.5,
+            by_contig: BTreeMap::from([(0, vec![(1, segment)])]),
+        }]));
+        for genome_wide in [0.0, 0.95] {
+            let genome_wide_f = InbreedingF::try_new(genome_wide).expect("a coefficient");
+            let used = inbreeding_at(Some(&source), 0, region(1_000), genome_wide_f).get();
+            assert!((used - segment).abs() < 1e-12, "genome-wide {genome_wide}: {used}");
+            let both_applied = 1.0 - (1.0 - segment) * (1.0 - genome_wide);
+            if genome_wide > 0.0 {
+                assert!((used - both_applied).abs() > 1e-6);
+                assert!((used - genome_wide.max(segment)).abs() > 1e-6);
+            }
+            let without = inbreeding_at(None, 0, region(1_000), genome_wide_f).get();
+            assert_eq!(without, genome_wide);
+        }
+    }
 }

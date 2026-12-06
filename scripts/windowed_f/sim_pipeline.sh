@@ -13,8 +13,9 @@ mode=$1
 case $mode in
   psps)
     depth=$2; O=$D/psps/$depth; mkdir -p $O
-    ls $D/bam/*.$depth.bam | xargs -P 4 -I{} sh -c \
-      "/usr/bin/time -l $PVC generate-psps --reference $REF --catalog $CAT --alignment {} --output-dir $O --force --quiet 2> $O/\$(basename {} .bam).time"
+    export PVC REF CAT O
+    ls $D/bam/*.$depth.bam | xargs -P 4 -n 1 sh -c \
+      'RAYON_NUM_THREADS=1 /usr/bin/time -l $PVC generate-psps --reference $REF --catalog $CAT --alignment "$0" --output-dir $O --force --quiet 2> $O/$(basename "$0" .bam).time'
     ;;
   cohort)
     name=$2; depth=$3; members=$4

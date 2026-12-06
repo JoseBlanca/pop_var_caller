@@ -52,6 +52,13 @@ Where the data say little — low depth, few variable sites — the probabilitie
 sample's overall share of autozygous genome and the coefficient falls back towards the sample's
 genome-wide average.
 
+**It replaces the sample's genome-wide coefficient; it is never applied on top of it.** At each
+site the genotype prior is `Σ_s P(s | other sites) · P(genotype | s)`, the autozygous state with
+its own capped coefficient and the non-autozygous state with its own fitted one. The coefficient
+`estimate-parameters` fits per sample is not read anywhere on this path; it stays the prior when
+the step is not run (`PVC_AUTOZYGOSITY` unset), and is still used by the hidden-duplication filter
+and the refinement decision (§5).
+
 **"Data elsewhere" excludes the site's own reads.** The site's genotype likelihoods enter calling
 through the likelihood. If they also decided the prior, the same reads would count twice, and a
 heterozygote seen on two reads would be judged more probable for having been seen. So the
