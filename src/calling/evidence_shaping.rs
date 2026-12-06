@@ -669,6 +669,7 @@ mod tests {
                 mapq_sum_sq: u64::from(num_reads) * 3_600,
                 placed_left: f64::from(num_reads / 2),
                 num_low_quality: 0,
+                num_fragments: num_reads,
             },
         }
     }

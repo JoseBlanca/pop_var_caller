@@ -501,9 +501,48 @@ they are named `pub const`s with that provenance in the doc comment, not product
 `PVC_BIAS_RAMP` environment variable: this repository's convention is typed configuration, and an
 environment variable that silently changes a quality is the shape §3.5 exists to prevent.
 
-**The allele-balance test needs no such ramp**, and that is a measurement rather than a symmetry:
+**The allele-balance test has no ramp, but since 2026-12-06 it has a step: it charges nothing where
+the whole cohort shows the variant in two or three fragments and every carrier is called
+heterozygous** (`allele_balance_step_applies`, `ALLELE_BALANCE_NO_POWER_AT_OR_BELOW`,
+`ALLELE_BALANCE_STEP_FEWEST_FRAGMENTS`; branch `ab-step`, awaiting the owner's ruling,
+[`ab_step_2026-12-06.md`](../../reports/ab_step_2026-12-06.md)). It was ported without one because
 production's per-record decomposition found it at zero for true heterozygotes at every depth while
-growing with depth for false positives. It is the strand test that had the power problem.
+growing with depth for false positives. With ng's fitted base-quality multiplier at 10× that no
+longer holds. A heterozygote with 2 variant reads beside 7 to 11 reference reads reaches a site
+quality of only 3 to 18 before the penalties, and the test, a p-value against "a heterozygote",
+charges it 7.5 to 16.5 Phred for a split that 1 true heterozygote in 11 shows by chance. On HG002 at
+10× it removes about 24,500 true heterozygotes genome-wide
+([`dv_gap_snp_breakdown_10x_2026-12-06.md`](../../reports/dv_gap_snp_breakdown_10x_2026-12-06.md)
+§4.3).
+
+Five choices, each measured in the report:
+
+- **A step, not the strand test's ramp to 7.** At 30× the ramp adds at most 61 true calls against
+  354 false on chromosome 20, nearly all at 4–6 variant reads.
+- **Counted over the cohort**, on the same pooled counts the test already reads. An artifact at one or
+  two reads in each of many samples has a pooled count far above three and still faces the full
+  test; a singleton heterozygote at low depth is what the step reaches.
+- **Counted in fragments, not reads.** The two mates of an overlapping pair that both show the
+  variant are two reads but one piece of evidence: the read walk gives the second mate quality zero,
+  so the likelihood counts the pair once. Counted as reads (the step's first version), a sequencing
+  error inside one fragment looked like a 2-read heterozygote and was exempted; on HG002 chromosome
+  20 those were 150 of the 220 false SNPs it added at 10× with the built-in multiplier. The fragment
+  count is the observations' chain ids: the walk names both mates of a pair with one id and
+  deduplicates each observation's ids, and the psp already stores them for read-backed phase, so
+  **no psp field and no format change were needed**, and psps written before the step read
+  unchanged. The merge counts them per allele (`AlleleSupport::num_fragments`); where a sequence
+  names no reads, as on the STR path (which does not run this test), each read counts as a fragment.
+- **At least two fragments.** One fragment is one molecule; it was charged before the step and
+  still is.
+- **Heterozygous carriers only** (`ArtifactTestCounts::homozygous_carriers` is zero). Where
+  inbreeding is fitted high (tomato, a median of 0.98), a sample with a few variant reads beside
+  reference reads is called homozygous, its call expects all its reads to carry the variant, and the
+  test's charge for that deficit is the evidence against the call. Without this rule, on 63 tomato
+  accessions at about 3×, 7 of the 9 records the step added carried a homozygous call on 1 to 3
+  variant reads.
+
+The test therefore reads two counts beyond §6.3's nine: the alternative fragments and the number of
+carriers called homozygous for the primary alternative, both pooled over the called samples.
 
 ### 6.3 What the tests are given
 
@@ -697,8 +736,9 @@ answer degrades — the rescaling scheme in §5.3 is what keeps a 6,000-long dis
 alive — but the cost is real and unmeasured above 200 samples (§13's Q3).
 
 **At three reads a position** both artifact tests are near-silent by construction: the strand test
-is ramped to nothing below four variant reads, and a binomial on two reads out of five cannot
-distinguish much from anything. That is the intended behaviour — a test with no power should
+is ramped to nothing below four variant reads, the allele-balance test charges nothing at two or
+three variant fragments across the cohort (§6.2, on branch `ab-step`), and a binomial on two reads
+out of five cannot distinguish much from anything. That is the intended behaviour — a test with no power should
 charge nothing — and it means a thin cohort's quality is essentially the model's own, corrected
 only where the reads can support a correction.
 

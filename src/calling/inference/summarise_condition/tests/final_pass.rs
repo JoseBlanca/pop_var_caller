@@ -67,6 +67,9 @@ fn one_samples_call_and_its_confidence_match_the_arithmetic_done_by_hand() {
     assert_eq!(counts.alternative_placed_left_reads, 2.0);
     assert_eq!(counts.total_reads, 9.0);
     assert_eq!(counts.genotype_expected_alternative_reads, 9.0);
+    // The fixture's reads are each their own fragment, and the one sample is called 1/1.
+    assert_eq!(counts.alternative_fragments, 6.0);
+    assert_eq!(counts.homozygous_carriers, 1.0);
 }
 
 /// **The primary alternative is the allele the most reads reached, and the fixture makes
@@ -120,6 +123,11 @@ fn the_primary_alternative_is_the_allele_the_most_reads_reached_over_two_read_gr
     );
     // Allele 2's rows only: 3 + 2 in the first sample, 4 in the second.
     assert_eq!(counts.alternative_reads, 9.0);
+    assert_eq!(counts.alternative_fragments, 9.0);
+    assert_eq!(
+        counts.homozygous_carriers, 2.0,
+        "both samples are called 2/2"
+    );
     assert_eq!(counts.alternative_forward_reads, 6.0);
     assert_eq!(counts.alternative_placed_left_reads, 3.0);
     // The reference's two rows, which is the pooling across read groups.

@@ -696,6 +696,8 @@ mod tests {
             alternative_placed_left_reads: 0.0,
             reference_low_quality_reads: 0.0,
             alternative_low_quality_reads: 0.0,
+            alternative_fragments: 0.0,
+            homozygous_carriers: 0.0,
             total_reads: 0.0,
             genotype_expected_alternative_reads: 0.0,
         };
@@ -707,6 +709,8 @@ mod tests {
             counts.reference_forward_reads += f64::from(reference_forward);
             counts.reference_placed_left_reads += f64::from(reference_placed_left);
             counts.alternative_reads += f64::from(alternative_reads);
+            // Every fixture read is its own fragment: none names an overlapping pair.
+            counts.alternative_fragments += f64::from(alternative_reads);
             counts.alternative_forward_reads += f64::from(alternative_forward);
             counts.alternative_placed_left_reads += f64::from(alternative_placed_left);
             let depth = f64::from(reference_reads) + f64::from(alternative_reads);
@@ -716,6 +720,9 @@ mod tests {
                 .filter(|&&allele| allele == 1)
                 .count();
             counts.genotype_expected_alternative_reads += (alternative_copies as f64 / 2.0) * depth;
+            if alternative_copies == 2 {
+                counts.homozygous_carriers += 1.0;
+            }
         }
         counts
     }
@@ -790,17 +797,35 @@ mod tests {
         (f64::from(ng.get()), production)
     }
 
-    /// **Below the ramp the strand test charges nothing on either side**, so three alternative
-    /// reads on one strand are still parity: a ramp transcribed with its endpoints the other way
-    /// round would charge this locus in full.
+    /// **Below the ramp the strand test charges nothing on either side**: a ramp transcribed
+    /// with its endpoints the other way round would charge this locus in full.
+    ///
+    /// **Not parity since 2026-12-06**, because ng's allele-balance test charges nothing at three
+    /// alternative reads or fewer across the cohort
+    /// ([`ALLELE_BALANCE_NO_POWER_AT_OR_BELOW`]) and production's charges three reads of 63 in
+    /// full. So ng leaves the baseline whole, and production takes off exactly its
+    /// allele-balance tail and nothing for strand.
+    ///
+    /// [`ALLELE_BALANCE_NO_POWER_AT_OR_BELOW`]: crate::calling::quality::artifact_correction::ALLELE_BALANCE_NO_POWER_AT_OR_BELOW
     #[test]
-    fn three_alternative_reads_on_one_strand_are_corrected_the_same_by_both() {
+    fn three_alternative_reads_on_one_strand_are_charged_no_strand_penalty_by_either() {
+        use crate::calling::quality::artifact_correction::two_sided_binomial_tail_phred;
         let thin = vec![SampleReads {
             reference: (60, 30, 30),
             alternative: (3, 3, 2),
             genotype: 1,
         }];
-        assert_corrections_agree(&thin, 900.0, "three alternative reads on one strand");
+        let (ng, production) = both_corrections(&thin, 900.0);
+        assert!(
+            (ng - 900.0).abs() < CORRECTION_TOLERANCE,
+            "three alternative reads: ng charges nothing, and corrects to {ng}"
+        );
+        let production_allele_balance = two_sided_binomial_tail_phred(3.0, 63.0, 0.5);
+        assert!(
+            (900.0 - production - production_allele_balance).abs() < CORRECTION_TOLERANCE,
+            "production takes off its allele-balance tail ({production_allele_balance}) and no \
+             strand penalty: it corrects to {production}"
+        );
     }
 
     /// **Above the ramp the strand test is ng's own since 2026-10-07, and this is a differential,

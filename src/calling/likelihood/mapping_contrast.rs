@@ -231,6 +231,7 @@ mod tests {
             forward_reads: 0.0,
             placed_left_reads: 0.0,
             low_quality_reads: 0,
+            fragments: mapqs.len() as u32,
             mapq_sum: mapqs.iter().sum(),
             mapq_sum_sq: mapqs.iter().map(|q| u64::from(q * q)).sum(),
         }

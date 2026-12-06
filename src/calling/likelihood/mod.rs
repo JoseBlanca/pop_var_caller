@@ -1619,6 +1619,11 @@ pub struct GenericObservation {
     /// carried for the same reason as [`Self::forward_reads`]
     /// (`doc/devel/ng/spec/low_base_quality.md`).
     pub low_quality_reads: u32,
+    /// How many fragments those reads came from, an overlapping pair's two mates counted once
+    /// ([`AlleleSupport::num_fragments`](crate::cohort_observation::AlleleSupport::num_fragments)).
+    /// Carried for the allele-balance step (`doc/devel/ng/spec/calling_quality.md` §6.2); the
+    /// read model does not use it.
+    pub fragments: u32,
     /// Σ mapping quality over those reads, and Σ of its square — what
     /// [`mapping_contrast`] compares against the sample's other reads at the locus.
     pub mapq_sum: u32,
@@ -1648,6 +1653,7 @@ impl GenericObservation {
             forward_reads: row.support.num_fwd,
             placed_left_reads: row.support.placed_left,
             low_quality_reads: row.support.num_low_quality,
+            fragments: row.support.num_fragments,
             mapq_sum: row.support.mapq_sum,
             mapq_sum_sq: row.support.mapq_sum_sq,
         }
@@ -2564,6 +2570,7 @@ mod tests {
                 mapq_sum_sq: 37_442,
                 placed_left: 3.0,
                 num_low_quality: 0,
+                num_fragments: num_reads,
             },
         }
     }

@@ -452,6 +452,13 @@ pub struct AlleleSupport {
     /// How many had a low base quality inside the record they were seen at
     /// ([`SequenceObservation::num_low_quality`](crate::locus_generation::SequenceObservation::num_low_quality)) — the low-base-quality penalty's count.
     pub num_low_quality: u32,
+    /// How many **fragments** showed this allele: reads, with the two mates of an overlapping
+    /// pair counted once. The read walk names both mates with one chain id and gives the second
+    /// a base quality of zero, so the likelihood already counts such a pair once; this is the
+    /// same count for the allele-balance step, which `num_reads` would see as two
+    /// (`doc/devel/ng/spec/calling_quality.md` §6.2). At most `num_reads`. Equal to it on the STR
+    /// path, whose observations name no reads.
+    pub num_fragments: u32,
 }
 
 impl AlleleSupport {
@@ -470,6 +477,7 @@ impl AlleleSupport {
             mapq_sum_sq: self.mapq_sum_sq.saturating_add(other.mapq_sum_sq),
             placed_left: self.placed_left + other.placed_left,
             num_low_quality: self.num_low_quality.saturating_add(other.num_low_quality),
+            num_fragments: self.num_fragments.saturating_add(other.num_fragments),
         }
     }
 }

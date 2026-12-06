@@ -962,6 +962,8 @@ struct PooledArtifactCounts {
     alternative_placed_left_reads: f64,
     reference_low_quality_reads: u64,
     alternative_low_quality_reads: u64,
+    alternative_fragments: u64,
+    homozygous_carriers: u64,
     total_reads: u64,
     genotype_expected_alternative_reads: f64,
 }
@@ -1008,6 +1010,7 @@ impl PooledArtifactCounts {
                 self.alternative_forward_reads += observation.forward_reads;
                 self.alternative_placed_left_reads += observation.placed_left_reads;
                 self.alternative_low_quality_reads += u64::from(observation.low_quality_reads);
+                self.alternative_fragments += u64::from(observation.fragments);
             }
         }
         self.total_reads += depth;
@@ -1017,6 +1020,9 @@ impl PooledArtifactCounts {
         // fitted frequency, which adapts to an artifact and would excuse it (§6.2).
         self.genotype_expected_alternative_reads +=
             (f64::from(primary_alternative_copies) / f64::from(ploidy.get())) * depth as f64;
+        if primary_alternative_copies > 0 && primary_alternative_copies >= u32::from(ploidy.get()) {
+            self.homozygous_carriers += 1;
+        }
     }
 
     /// The pool as the two artifact tests read it.
@@ -1031,6 +1037,8 @@ impl PooledArtifactCounts {
             alternative_placed_left_reads: self.alternative_placed_left_reads,
             reference_low_quality_reads: self.reference_low_quality_reads as f64,
             alternative_low_quality_reads: self.alternative_low_quality_reads as f64,
+            alternative_fragments: self.alternative_fragments as f64,
+            homozygous_carriers: self.homozygous_carriers as f64,
             total_reads: self.total_reads as f64,
             genotype_expected_alternative_reads: self.genotype_expected_alternative_reads,
         }
