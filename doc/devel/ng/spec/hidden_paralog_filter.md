@@ -840,7 +840,8 @@ gate again was measured and declined (report §5.2).
 
 ## 12. The shared-difference rule — built 2026-12-06, not adopted
 
-*Branch `foreign-diff`. Adoption is the owner's decision. Evidence:
+*Built on branch `foreign-diff`; version 1 of "called" (below) made the built-in behaviour on
+`candidate-main`. Adoption is the owner's decision. Evidence:
 [`low_share_hets_linkage_2026-12-06.md`](../../reports/low_share_hets_linkage_2026-12-06.md) §1, §9
 (the analysis) and [`foreign_diff_2026-12-06.md`](../../reports/foreign_diff_2026-12-06.md) (the
 build and its measurements).*
@@ -873,20 +874,37 @@ duplicated, and the gate is what makes the rule pay.
    reference and one alternative shown by two or more reads, that alternative's list; on the spill,
    beside the samples (spill format 3).
 3. **Pass three decides** (`src/run/paralog_filter/shared_differences.rs`). A listed position
-   is **called** when a record the run parked covers it, `POS` to the end of `REF` — **whether or
-   not this filter flags that record** (a window record's flank changes count where they are
-   written). Pass two keeps every record's place for it: the contig and position the windowed rate
-   keeps already, and the `REF` length, 4 bytes a record more. **The rule reads no verdict of its
-   own**, so the order records are decided in cannot matter.
+   is **called** when a record the run writes covers it, `POS` to the end of `REF`: a record that
+   passed the site-quality floor **and that this filter does not flag** (a window record's flank
+   changes count where they are written, which is where their window record is flagged). Pass two
+   keeps every record's place for it: the contig and position the windowed rate keeps already, and
+   the `REF` length, 4 bytes a record more. This filter's verdicts are all known before the rule
+   runs, and **the rule reads no verdict of its own**, so the order records are decided in cannot
+   matter.
 
-   *Why a flagged record counts as a call.* Where this filter flags most records of a stretch, the
-   few it keeps sit among positions that would read as uncalled, and the rule would remove them for
-   the filter's verdicts rather than for anything their own reads show. On 63 tomato accessions over
-   80 regions, counting flagged records as no call removed 1,407 records, 22 of them with five or
-   more homozygous carriers (in inbred lines a real variant is mostly homozygous); counting them as
-   calls removes 924, 2 with five or more. On HG002 it removes fewer false calls at lower depth: at
-   10x, 112 false against 21 true instead of 127 against 21. `PVC_FOREIGN_FLAGGED_CALLED=0` restores
-   the analysis's definition, where a flagged record is no call.
+   *Why a flagged record is no call (version 1, the built-in behaviour on branch `candidate-main`
+   since 2026-12-06).* The build first shipped the other definition (version 2), where a flagged
+   record counts as a call, because on 63 tomato accessions over 80 regions version 1 removed 1,407
+   records, 22 of them with five or more homozygous carriers (in inbred lines a real variant is
+   mostly homozygous), against 924 and 2 for version 2. Those 22 have no truth. Every measure that has one favours version 1 or is level:
+
+   | | version 1 | version 2 |
+   |---|---|---|
+   | HG002 chr19–22, 30x: false / true heterozygous SNP calls removed | 213 / 17 | 205 / 8 |
+   | HG002 chr19–22, ~10x | 127 / 21 | 112 / 21 |
+   | HG002 chr19–22, ~3x | 19 / 7 | 14 / 6 |
+   | simulation, sample-only duplications: false calls left at copy differences, one sample at 10x / 30x, cohort of 30 at 3x | 851 / 83 / 153 | 927 / 186 / 242 |
+   | simulation: true introgression variants removed, any cell | 0 or 1 | 0 or 1 |
+
+   HG002 figures from [`foreign_diff_2026-12-06.md`](../../reports/foreign_diff_2026-12-06.md) §3.2;
+   simulation figures from `sim_dup_introgression_2026-12-06.md` (branch `sim-dup-introg`); the
+   rerun on the merge candidate is in
+   [`merge_candidate_2026-12-06.md`](../../reports/merge_candidate_2026-12-06.md). A copy present only
+   in the sample is where version 1 helps: when pvc calls some of the copy's differences and this
+   filter flags them, version 1 leaves them uncalled, so the reads that share them still count
+   against the copy's other calls. The cost is the case version 2 was built for: inside a stretch
+   this filter flags almost whole, the few records it keeps can be removed for its verdicts on their
+   neighbours rather than for their own reads.
 
 **One sample to thousands.** A read pair belongs to one sample, so lists are per sample. A record
 goes when the samples failing the test are at least a quarter of the samples the rule can judge
@@ -898,8 +916,8 @@ samples** — a paralog's differences sit at the same positions in every carrier
 sample, and is not built.
 
 **Three reads to hundreds.** At about 3x two variant read pairs over one position are rare, and the
-rule removes little: on HG002, 14 false and 6 true of 44,595 heterozygous SNP calls on chromosomes
-19–22. At 30x it removes 205 false and 8 true of 142,716. Nothing in it grows with depth but the list's
+rule removes little: on HG002, 19 false and 7 true of 44,595 heterozygous SNP calls on chromosomes
+19–22. At 30x it removes 213 false and 17 true of 142,716. Nothing in it grows with depth but the list's
 computation, which runs only on sequences two or more pairs show.
 
 **What it costs.** One empty `Vec` on every prepared read and one boxed slice on every sequence
@@ -911,5 +929,6 @@ there is one; pass two adds 4 bytes a record.
 `--hidden-dup-tag`. A record this filter flags is never also judged by the rule. The run report
 counts what the rule did on its own line.
 
-**Experiment switches, not an interface.** `PVC_FOREIGN_GATE` sets the gate, or `off` turns the
-rule off; `PVC_FOREIGN_FLAGGED_CALLED=0` makes a flagged record no call.
+**Experiment switch, not an interface.** `PVC_FOREIGN_GATE` sets the gate, or `off` turns the
+rule off. The switch between the two definitions of "called" (`PVC_FOREIGN_FLAGGED_CALLED`) was
+removed when version 1 became the built-in behaviour.

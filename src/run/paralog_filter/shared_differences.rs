@@ -10,21 +10,22 @@
 //!
 //! # "Where the run calls no variant", decided once
 //!
-//! **A position is called when a record the run parked covers it**, `POS` to the end of `REF`:
-//! every record that passed the site-quality floor, **whether or not the hidden-duplication filter
-//! flags it** (a window record's flank changes count where they are written, which is where their
-//! window record is flagged). Removing a call here changes nobody's input, because the rule never
-//! reads its own verdicts: every record is judged against the same set, so the order records are
+//! **A position is called when a record the run writes covers it**, `POS` to the end of `REF`:
+//! a record that passed the site-quality floor **and that the hidden-duplication filter does not
+//! flag** (a window record's flank changes count where they are written, which is where their
+//! window record is flagged). The filter's verdicts are all known before this rule runs, and the
+//! rule never reads its own: every record is judged against the same set, so the order records are
 //! decided in cannot matter.
 //!
-//! **Why the filter's flags do not count.** Where the filter flags most records of a stretch, the
-//! few it keeps sit among positions that would read as uncalled, and the rule would remove them
-//! for the filter's verdicts rather than for anything their own reads show. On 63 tomato accessions
-//! over 80 regions that removed 1,407 records, 22 of them with five or more homozygous carriers —
-//! inbred lines, where a real variant is mostly homozygous; counting flagged records as calls
-//! removes 924, 2 with five or more. On HG002 it costs some false calls removed: at 10x, 112 false
-//! against 21 true instead of 127 against 21 (`doc/devel/reports/foreign_diff_2026-12-06.md` §4).
-//! `PVC_FOREIGN_FLAGGED_CALLED=0` makes a flagged record no call, the analysis's definition.
+//! **Why a flagged record is no call** (version 1 of the rule). The version that counted flagged records as calls (version 2) was chosen on 22 tomato records with
+//! five or more homozygous carriers that this definition removes and that might be real; nothing
+//! there can tell. Every measure with an answer favours this one or is level: on HG002 chromosomes
+//! 19–22 at 10x it removes 127 false heterozygous SNP calls against 21 true, version 2 112 against
+//! 21; in the simulation of duplications present only in the sample, one sample at 30x keeps 83
+//! false calls at the copy's differences against 186 under version 2, with 0 or 1 true
+//! introgression variants removed under either (`doc/devel/reports/foreign_diff_2026-12-06.md`
+//! §3.2; `sim_dup_introgression_2026-12-06.md` on branch `sim-dup-introg`;
+//! `doc/devel/reports/merge_candidate_2026-12-06.md`).
 //!
 //! # The gate
 //!
@@ -103,19 +104,6 @@ pub struct RecordPlaces {
     pub ref_lens: Vec<u32>,
     /// Each flank record's index with its window record's, ascending by the first.
     pub flank_records: Vec<(usize, usize)>,
-    /// **Whether a record this filter flags still counts as a call** for the rule — yes unless
-    /// the experiment switch `PVC_FOREIGN_FLAGGED_CALLED=0` says otherwise
-    /// ([`flagged_records_count_as_calls`]).
-    pub flagged_records_count_as_calls: bool,
-}
-
-/// **Whether a record the hidden-duplication filter flags counts as a call** when the rule asks
-/// whether a position carries one: yes, so the rule never acts on the filter's own verdicts (the
-/// module notes say why). `PVC_FOREIGN_FLAGGED_CALLED=0` makes the rule's "called" the run's
-/// output instead — an experiment switch, not an interface.
-#[must_use]
-pub fn flagged_records_count_as_calls() -> bool {
-    std::env::var_os("PVC_FOREIGN_FLAGGED_CALLED").is_none_or(|value| value != "0")
 }
 
 impl RecordPlaces {
@@ -128,11 +116,12 @@ impl RecordPlaces {
     }
 
     /// **Whether the run writes the record at `index` before this rule**, given whether the
-    /// hidden-duplication filter flags each record.
+    /// hidden-duplication filter flags each record: a flank record where its window record is
+    /// flagged, any other record where it is not.
     fn written(&self, index: usize, flagged: &impl Fn(usize) -> bool) -> bool {
         match self.window_record_of(index) {
             Some(window) => flagged(window),
-            None => self.flagged_records_count_as_calls || !flagged(index),
+            None => !flagged(index),
         }
     }
 
@@ -198,7 +187,6 @@ mod tests {
             positions: records.iter().map(|&(p, _)| p).collect(),
             ref_lens: records.iter().map(|&(_, l)| l).collect(),
             flank_records: Vec::new(),
-            flagged_records_count_as_calls: false,
         }
     }
 
