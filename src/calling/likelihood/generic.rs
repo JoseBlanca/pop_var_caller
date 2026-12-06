@@ -11,6 +11,9 @@ use crate::calling::{CandidateAlleles, GenotypeTableView};
 use crate::cohort_observation::{LocusBorder, PartialObservation};
 use crate::float;
 use crate::locus_generation::{LocusKind, LocusLen, WitnessedLocusPositions};
+pub(crate) use crate::locus_generation::{
+    carrier_sequence_ends_with, carrier_sequence_starts_with,
+};
 use crate::types::{AlleleId, LogProb};
 
 /// How many bases a misread could have gone to — **three, and it is a physical fact rather
@@ -601,27 +604,6 @@ impl ReferenceBesideLocus<'_> {
         before: &[],
         after: &[],
     };
-}
-
-/// Whether a carrier of `allele` shows `bases` from the locus's left border onwards: the allele,
-/// then `after`.
-pub(crate) fn carrier_sequence_starts_with(allele: &[u8], after: &[u8], bases: &[u8]) -> bool {
-    match bases.split_at_checked(allele.len()) {
-        Some((within_allele, beyond)) => within_allele == allele && after.starts_with(beyond),
-        None => allele.starts_with(bases),
-    }
-}
-
-/// Whether a carrier of `allele` shows `bases` ending at the locus's right border: `before`, then
-/// the allele.
-pub(crate) fn carrier_sequence_ends_with(before: &[u8], allele: &[u8], bases: &[u8]) -> bool {
-    match bases.len().checked_sub(allele.len()) {
-        Some(beyond_len) => {
-            let (beyond, within_allele) = bases.split_at(beyond_len);
-            within_allele == allele && before.ends_with(beyond)
-        }
-        None => allele.ends_with(bases),
-    }
 }
 
 /// Whether `bases` can be cut in two so that the allele starts with the first part and ends

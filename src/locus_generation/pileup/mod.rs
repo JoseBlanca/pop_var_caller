@@ -67,6 +67,7 @@ mod fast_column;
 mod generator;
 mod genome_walk;
 mod open_record;
+mod partial_rescore;
 /// **ng's, not a copy** — the deterministic per-read number both depth caps select on,
 /// so which reads survive a cap is a fact about the reads and not about the container
 /// that happens to hold them.
@@ -344,6 +345,11 @@ pub(crate) struct WalkerConfig {
     /// How many reads may be open at once; exceeding it stops the walk rather than growing
     /// memory without limit. See [`DEFAULT_MAX_ACTIVE_READS`].
     pub max_active_reads: u32,
+    /// **The clip rule's threshold, or `None` for the rule off**: a locus with an allele this
+    /// many bases longer or shorter than the reference has the soft-clipped bases of the reads
+    /// that stop inside it counted ([`partial_rescore`]). See
+    /// [`DEFAULT_MIN_INDEL_LEN`](partial_rescore::DEFAULT_MIN_INDEL_LEN).
+    pub clipped_partials_min_indel_len: Option<u32>,
 }
 
 impl Default for WalkerConfig {
@@ -357,6 +363,7 @@ impl Default for WalkerConfig {
             max_record_span: DEFAULT_MAX_RECORD_SPAN,
             mate_lookup_window: DEFAULT_MATE_LOOKUP_WINDOW,
             max_active_reads: DEFAULT_MAX_ACTIVE_READS,
+            clipped_partials_min_indel_len: Some(partial_rescore::DEFAULT_MIN_INDEL_LEN),
         }
     }
 }

@@ -161,6 +161,17 @@ pub const DEFAULT_ERROR_RATE: f64 = 0.001;
 mod tests {
     use super::*;
 
+    /// **The read-misplacement term's placed-read error is this rate.** The read module keeps
+    /// its own copy because it may not import from here (the module graph would gain a cycle);
+    /// this is what keeps the two equal.
+    #[test]
+    fn the_misplacement_terms_placed_read_error_is_the_default_error_rate() {
+        assert_eq!(
+            crate::read::misplacement::PLACED_ERROR.to_bits(),
+            DEFAULT_ERROR_RATE.to_bits()
+        );
+    }
+
     /// The four provenances are distinct values. (They are also ranked, by
     /// [`Provenance::weaker_of`]; this test checks only that no two are equal.)
     #[test]

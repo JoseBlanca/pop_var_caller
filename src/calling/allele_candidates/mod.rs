@@ -664,6 +664,13 @@ pub struct SelectionScratch {
     /// across spellings ([`ssr::admit_promoted_sequences`]); a rescued neighbour, earned by no
     /// sample's reads, gets no such spelling.
     rung_earned_by_reads: Vec<bool>,
+    /// **One flag per rung: whether the rung holds a spelling the read model can score** — on a
+    /// segment one with a whole copy of the motif, on either ground one with no unknown base
+    /// (`SelectionGround::can_score` in [`ssr`]). Filled once per tract by
+    /// [`ssr::promote_rungs_for_cohort_by`], and read by
+    /// [`ssr::put_forward_lengths_below_the_bar`] so that a length no spelling of which could
+    /// become a candidate never takes a sample's free copy.
+    rung_is_scorable: Vec<bool>,
     /// **The merge-table indices the cap removed at this locus, ascending** — what
     /// [`leftover_of`] is asked, rather than inferring it from "this sample earned it and it is
     /// gone". Empty at every locus the cap did not bind at, which is almost all of them.
@@ -713,6 +720,7 @@ impl SelectionScratch {
             promoted_rungs,
             rung_is_promoted,
             rung_earned_by_reads,
+            rung_is_scorable,
             cap_cut_table_indices,
             discovery_nominated,
         } = self;
@@ -725,6 +733,7 @@ impl SelectionScratch {
         promoted_rungs.clear();
         rung_is_promoted.clear();
         rung_earned_by_reads.clear();
+        rung_is_scorable.clear();
         cap_cut_table_indices.clear();
         discovery_nominated.clear();
     }
