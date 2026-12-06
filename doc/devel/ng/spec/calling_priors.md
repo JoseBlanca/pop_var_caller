@@ -879,6 +879,15 @@ Production's `0.99` is 20 Phred, which evidence can overcome. So the type makes 
 unrepresentable and **every estimator still owes its own cap**; ng's fitted path clamps at `0.99`
 for exactly that reason ([`calling_prerequisites.md`](../impl_plan/calling_prerequisites.md) A2).
 
+*Where the clamp is (restored 2026-12-06).* When the runs-of-homozygosity estimator was removed (373bd37d),
+the clamp went with it, and the homozygote excess that replaced it reached calling uncapped: on 63
+tomato accessions over 80 regions it exceeded 0.99 in 8 at full depth and in 29 at about 3x, up to
+0.999995, which is 53 Phred against every heterozygote. The clamp is now in
+`parameter_estimation::joint::fit::inbreeding::fitted_inbreeding_of`, where the excess becomes the
+coefficient offered to calling (`FITTED_INBREEDING_CAP`). The parameters file carries both numbers:
+`[inbreeding]` the capped coefficient, which calling reads, and the fit's `homozygote_excess` rows
+the uncapped measurement.
+
 ---
 
 ## 8. Cross-cutting concerns

@@ -138,6 +138,9 @@ exactly `1.0` constructs at `0.99` and does not panic. **Own commit, do not bund
 clamp is a quietly different prior, not a crash; the oracle is A1's boundary tests plus the
 clamp test. *Depends:* A1. *Source:* calling_priors arch §2.1; spec §7.
 
+*2026-12-06:* the clamp was lost with the runs-of-homozygosity estimator and is restored in
+`fitted_inbreeding_of` (`src/parameter_estimation/joint/fit/inbreeding.rs`); spec §7 says where.
+
 > **Checkpoint A:** `InbreedingF` rejects `1.0`, every constructor site compiles, the fitted path
 > clamps, `cargo test` green. Pause for review.
 

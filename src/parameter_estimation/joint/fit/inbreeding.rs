@@ -10,7 +10,17 @@ use super::HomozygoteExcess;
 use crate::parameter_estimation::Estimate;
 use crate::types::InbreedingF;
 
-/// **The inbreeding coefficients this fit measured, by sample name** — the middle rung of
+/// **The largest coefficient a fitted sample is offered to calling with**: `0.99`, which charges
+/// every heterozygote 20 Phred, a gap read evidence can overcome. On 63 tomato accessions over 80
+/// regions the fit's homozygote excess exceeds 0.99 in 8 at full depth (up to 0.9933) and in 29
+/// thinned to about 3x (up to 0.999995); offered as it is, 0.999995 charges a heterozygote 53
+/// Phred, more than a heterozygote's few reads at 3x can pay back. A *supplied*
+/// coefficient is not capped here: it reaches calling as given
+/// (`spec/calling_priors.md` §7; `impl_plan/calling_prerequisites.md` A2).
+pub const FITTED_INBREEDING_CAP: f64 = 0.99;
+
+/// **The inbreeding coefficients this fit measured, by sample name, capped at
+/// [`FITTED_INBREEDING_CAP`]** — the middle rung of
 /// [`DeclaredInbreeding::of_each_sample_over`](crate::calling::parameters_file::DeclaredInbreeding::of_each_sample_over)'s
 /// ladder.
 ///
@@ -25,44 +35,39 @@ use crate::types::InbreedingF;
 /// It takes the fit's `hom_excess` map rather than the whole fit, because that map is all it
 /// reads — and a function that took the fit would need one built to be tested at all.
 ///
-/// # A sample is left out rather than coerced, in one case
+/// # The cap, and what the parameters file shows
 ///
-/// The excess is a fraction in `[0, 1]` and a coefficient is one in `[0, 1)`, so an excess of
-/// exactly one has no coefficient to become. Such a sample is **absent from this map** and falls to
-/// the rung below, which is the honest handling: a maximisation that returns its own bound has
-/// reported where it stopped looking rather than what it measured. *The shipped fit does not return
-/// exactly one, so this guards the type's contract rather than an expected case.* It moves an excess
-/// two ways, and neither lands on 1: a golden-section search, which reports the middle of a bracket
-/// strictly inside `[0, 1]`, and a Newton step, whose target stops half that search's stopping
-/// width short of 1 (`Coordinate::newton_range` in `joint::fit`). Before that target was kept inside, it was
-/// clamped onto 1 itself, and on 59 tomato samples two nearly fully inbred samples came out of here
-/// with no coefficient and were written `defaulted` at 0.
+/// An excess above the cap becomes a coefficient of exactly the cap, with the excess's warrant,
+/// evidence count and standard error. **The parameters file shows both numbers**: the capped
+/// coefficient in `[inbreeding]`, which is what calling reads, and the fit's own excess, uncapped,
+/// in the fit's `homozygote_excess` rows. An excess of exactly one, which the coefficient type
+/// cannot hold, is capped like any other; the shipped fit does not return it (a golden-section
+/// search reports the middle of a bracket strictly inside `[0, 1]`, and a Newton step's target
+/// stops half that search's stopping width short of 1, `Coordinate::newton_range` in `joint::fit`).
 #[must_use]
 pub fn fitted_inbreeding_of(
     hom_excess: &BTreeMap<String, Estimate<HomozygoteExcess>>,
 ) -> BTreeMap<Box<str>, Estimate<InbreedingF>> {
     hom_excess
         .iter()
-        .filter_map(|(sample, excess)| {
-            InbreedingF::try_new(excess.value.get())
-                .ok()
-                .map(|coefficient| {
-                    (
-                        sample.as_str().into(),
-                        Estimate {
-                            value: coefficient,
-                            // **The fit's own warrant travels with the number.** It is
-                            // `FittedHere` where the cohort could identify the excess and
-                            // `Defaulted` at a single sample, where it comes out zero whatever
-                            // the truth — and a reader of the file has to be able to tell those
-                            // apart.
-                            provenance: excess.provenance,
-                            observations: excess.observations,
-                            // The coefficient is the excess itself, so its error is the excess's.
-                            standard_error: excess.standard_error,
-                        },
-                    )
-                })
+        .map(|(sample, excess)| {
+            let coefficient = InbreedingF::try_new(excess.value.get().min(FITTED_INBREEDING_CAP))
+                .expect("an excess in [0, 1] capped below 1 is a coefficient");
+            (
+                sample.as_str().into(),
+                Estimate {
+                    value: coefficient,
+                    // **The fit's own warrant travels with the number.** It is `FittedHere`
+                    // where the cohort could identify the excess and `Defaulted` at a single
+                    // sample, where it comes out zero whatever the truth — and a reader of the
+                    // file has to be able to tell those apart.
+                    provenance: excess.provenance,
+                    observations: excess.observations,
+                    // The coefficient is the excess itself below the cap, so its error is the
+                    // excess's.
+                    standard_error: excess.standard_error,
+                },
+            )
         })
         .collect()
 }
@@ -119,20 +124,22 @@ mod tests {
         assert_eq!(coefficients["one_sample"].standard_error, None);
     }
 
-    /// **An excess of exactly one has no coefficient to become, so that sample is left out** and
-    /// falls to the rung below rather than being coerced to something just under one — which would
-    /// be the same number to every consumer while claiming to be a measurement.
-    ///
-    /// The excess is a fraction in `[0, 1]` and a coefficient one in `[0, 1)`: at `F = 1` every
-    /// genotype is homozygous by construction, which is why the coefficient type excludes it.
-    /// **Its neighbour keeps its own number**, which is the property that matters — one
-    /// unconvertible sample must not cost the cohort its other coefficients.
+    /// **The cap: an excess above 0.99 is offered to calling at 0.99, and one at or below it as
+    /// measured.** 0.99999 is what the fit gives the most inbred tomato lines; at 1, the type's
+    /// excluded end, the sample still gets a coefficient rather than none — before the cap it was
+    /// left out and fell to the default, 0, the opposite of what was measured. **Its neighbour keeps
+    /// its own number**, so one capped sample does not move the others.
     #[test]
-    fn a_sample_whose_excess_is_exactly_one_is_left_out_and_its_neighbour_is_not() {
+    fn an_excess_above_the_cap_becomes_the_cap_and_one_below_it_is_kept() {
         let hom_excess: BTreeMap<String, Estimate<HomozygoteExcess>> = [
+            ("at_one".to_string(), excess(1.0, Provenance::FittedHere)),
             (
-                "at_the_ceiling".to_string(),
-                excess(1.0, Provenance::FittedHere),
+                "inbred_line".to_string(),
+                excess(0.999_99, Provenance::FittedHere),
+            ),
+            (
+                "at_the_cap".to_string(),
+                excess(0.99, Provenance::FittedHere),
             ),
             ("ordinary".to_string(), excess(0.42, Provenance::FittedHere)),
         ]
@@ -141,24 +148,16 @@ mod tests {
 
         let coefficients = fitted_inbreeding_of(&hom_excess);
 
-        assert!(
-            !coefficients.contains_key("at_the_ceiling"),
-            "an excess of one is not a coefficient: {coefficients:?}"
-        );
+        assert_eq!(coefficients.len(), 4);
+        for capped in ["at_one", "inbred_line", "at_the_cap"] {
+            assert_eq!(
+                coefficients[capped].value.get(),
+                FITTED_INBREEDING_CAP,
+                "{capped}"
+            );
+            assert_eq!(coefficients[capped].provenance, Provenance::FittedHere);
+            assert_eq!(coefficients[capped].observations, 1_806);
+        }
         assert!((coefficients["ordinary"].value.get() - 0.42).abs() < 1e-15);
-    }
-
-    /// **Just below the ceiling still converts**, so the exclusion above is the type's boundary
-    /// and not a range this function narrowed on its own.
-    #[test]
-    fn an_excess_just_below_one_still_becomes_a_coefficient() {
-        let hom_excess: BTreeMap<String, Estimate<HomozygoteExcess>> = [(
-            "nearly".to_string(),
-            excess(1.0 - 1e-9, Provenance::FittedHere),
-        )]
-        .into_iter()
-        .collect();
-
-        assert_eq!(fitted_inbreeding_of(&hom_excess).len(), 1);
     }
 }
