@@ -1283,6 +1283,11 @@ pub struct AutozygosityRow {
     /// The non-autozygous state's coefficient: fitted from cohort frequencies, or 0 where the
     /// model read the sample's own genotype frequencies.
     pub non_autozygous_coefficient: f64,
+    /// The probability a site shows a heterozygote whatever the state.
+    pub false_heterozygote_rate: f64,
+    /// The share of the sample's sites in heterozygous clusters inside autozygous genome (part of
+    /// `autozygous_share`).
+    pub cluster_share: f64,
     /// `cohort_frequency` or `own_genotype_frequencies`.
     pub genotype_frequencies: String,
     /// The biallelic SNP sites the model read.
@@ -2578,6 +2583,8 @@ pub(crate) mod tests {
                 non_autozygous_segment_bp: 54_321.0,
                 autozygous_share: 0.875,
                 non_autozygous_coefficient: 0.012_345,
+                false_heterozygote_rate: 0.000_125,
+                cluster_share: 0.004_5,
                 genotype_frequencies: "cohort_frequency".to_owned(),
                 sites: 4_321,
                 segments: 17,

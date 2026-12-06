@@ -255,6 +255,8 @@ pub(super) fn fit_and_write(
                     non_autozygous_segment_bp: result.fit.non_autozygous_segment_bp,
                     autozygous_share: result.realised_autozygous_share,
                     non_autozygous_coefficient: result.fit.non_autozygous_coefficient,
+                    false_heterozygote_rate: result.fit.false_heterozygote_rate,
+                    cluster_share: result.realised_cluster_share,
                     genotype_frequencies: match source {
                         GenotypeFrequencySource::CohortFrequency => "cohort_frequency",
                         GenotypeFrequencySource::OwnGenotypeFrequencies => {

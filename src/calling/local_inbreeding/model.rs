@@ -1,12 +1,20 @@
-//! **The two-state model of autozygosity along one sample's chromosomes**
+//! **The model of autozygosity along one sample's chromosomes**
 //! (`doc/devel/ng/spec/local_autozygosity.md` §3).
 //!
-//! At every site the sample is either *autozygous* — its two copies are one ancestral copy, so its
-//! genotype prior uses the capped coefficient [`AUTOZYGOUS_COEFFICIENT`] — or *non-autozygous*,
-//! with a coefficient of its own fitted here. The state is hidden; a hidden Markov model along each
-//! chromosome infers, at every site, the probability of each state from every *other* site's
-//! genotype likelihoods. Everything here is arithmetic on numbers handed in: no file, no thread, no
-//! global.
+//! At every site the sample is in one of three states:
+//!
+//! - **autozygous** — its two copies are one ancestral copy, so its genotype prior uses the capped
+//!   coefficient [`AUTOZYGOUS_COEFFICIENT`];
+//! - **non-autozygous** — with a coefficient of its own, fitted here;
+//! - **a heterozygous cluster inside autozygous genome** — a short stretch, a few kilobases, where
+//!   sites show heterozygotes far more often than autozygosity allows: misplaced reads, a collapsed
+//!   paralog. Its prior is the autozygous one, because the genome around it is autozygous; it exists
+//!   so that such a cluster is not read as a non-autozygous stretch (measured on tomato1, spec
+//!   §3.3).
+//!
+//! The state is hidden; a hidden Markov model along each chromosome infers, at every site, the
+//! probability of each state from every *other* site's genotype likelihoods. Everything here is
+//! arithmetic on numbers handed in: no file, no thread, no global.
 
 use crate::parameter_estimation::joint::fit::FITTED_INBREEDING_CAP;
 
@@ -22,16 +30,23 @@ pub const AUTOZYGOUS_COEFFICIENT: f64 = FITTED_INBREEDING_CAP;
 /// model's power is the frequency's.
 pub const FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES: usize = 5;
 
-/// **The shortest expected segment length the fit may reach, in bases** (spec §3.4). Left free, an
-/// outbred sample's fit reached autozygous segments of 4.8 kb and called a chance run of ten
-/// homozygous sites autozygous at probability 0.92 (one simulated sample, a site a kb, 10 reads).
-/// Autozygosity that short is old enough that the population's allele frequencies already carry
-/// it; the segments this model is for — introgressed blocks and the stretches two parental lines
-/// share — are hundreds of kilobases long (median 400 kb among the owner's heterozygous tomato
-/// blocks, `tomato_introgression_patterns_2026-12-06.md`).
+/// **The shortest expected length of an autozygous or non-autozygous segment, and of the stretch
+/// between two clusters, in bases** (spec §3.3). Left free, an outbred sample's fit reached
+/// autozygous segments of 4.8 kb and called a chance run of ten homozygous sites autozygous at
+/// probability 0.92 (one simulated sample, a site a kb, 10 reads). Autozygosity that short is old
+/// enough that the population's allele frequencies already carry it; the segments this model is
+/// for — introgressed blocks and the stretches two parental lines share — are hundreds of
+/// kilobases long (median 400 kb among the owner's heterozygous tomato blocks,
+/// `tomato_introgression_patterns_2026-12-06.md`).
 const SHORTEST_SEGMENT_BP: f64 = 5e4;
 /// The longest, in bases: longer than any chromosome.
 const LONGEST_SEGMENT_BP: f64 = 1e9;
+
+/// **The expected length of a heterozygous cluster is held between 100 bases and 20 kb** (spec
+/// §3.3): a collapsed paralog or a pile of misplaced reads spans one to a few read lengths, and a
+/// stretch longer than 20 kb is the non-autozygous state's to explain.
+const SHORTEST_CLUSTER_BP: f64 = 100.0;
+const LONGEST_CLUSTER_BP: f64 = 2e4;
 
 /// **The fit stops when an iteration raises the log-likelihood by less than this**, in natural-log
 /// units, or after [`MOST_ITERATIONS`] (spec §3.4).
@@ -39,9 +54,12 @@ const CONVERGED_GAIN: f64 = 0.01;
 const MOST_ITERATIONS: usize = 60;
 
 /// **The starting points** (spec §3.4): the autozygous share of the genome, crossed with how long
-/// one autozygous segment plus one non-autozygous segment is, in bases.
+/// one autozygous segment plus one non-autozygous segment is, in bases. Every start puts clusters
+/// of 2 kb a megabase apart.
 const STARTING_AUTOZYGOUS_SHARES: [f64; 3] = [0.1, 0.5, 0.9];
 const STARTING_CYCLE_LENGTHS_BP: [f64; 2] = [3e5, 3e6];
+const STARTING_CLUSTER_BP: f64 = 2e3;
+const STARTING_CLUSTER_GAP_BP: f64 = 1e6;
 
 /// **The longest gap a site's weight in the realised share stands for**, in bases. Region-restricted
 /// runs leave megabases between sites at each region's edge, and an uncapped weight let those
@@ -49,9 +67,11 @@ const STARTING_CYCLE_LENGTHS_BP: [f64; 2] = [3e5, 3e6];
 /// 0.9). Ten times the typical gap between sites at one variant a kilobase.
 const LARGEST_WEIGHTED_GAP_BP: f64 = 10_000.0;
 
-/// The two states, as indices into every two-entry array here.
+/// The three states, as indices into every three-entry array here.
 const AUTOZYGOUS: usize = 0;
 const NON_AUTOZYGOUS: usize = 1;
+const CLUSTER: usize = 2;
+const STATES: usize = 3;
 
 /// **One chromosome's sites, as one sample's model reads them.**
 ///
@@ -104,13 +124,20 @@ pub struct AutozygosityFit {
     pub autozygous_segment_bp: f64,
     /// How long a non-autozygous segment lasts, in bases.
     pub non_autozygous_segment_bp: f64,
+    /// How long a heterozygous cluster lasts, in bases.
+    pub cluster_bp: f64,
+    /// How far apart clusters start inside autozygous genome, in bases.
+    pub cluster_gap_bp: f64,
     /// The non-autozygous state's inbreeding coefficient. Fitted under
     /// [`GenotypeFrequencySource::CohortFrequency`]; 0 otherwise, since without a cohort there is
     /// no expected heterozygosity to measure a deficit against.
     pub non_autozygous_coefficient: f64,
     /// **The probability that a site shows a heterozygote whatever the state** — misplaced reads,
-    /// collapsed paralogs, errors — fitted per sample (spec §3.2).
+    /// collapsed paralogs, errors — fitted per sample, in the autozygous and non-autozygous states
+    /// alike (spec §3.2).
     pub false_heterozygote_rate: f64,
+    /// The same probability inside a heterozygous cluster.
+    pub cluster_heterozygote_rate: f64,
     /// The non-autozygous state's genotype frequencies under
     /// [`GenotypeFrequencySource::OwnGenotypeFrequencies`]; unused otherwise.
     pub own_genotype_frequencies: [f64; 3],
@@ -126,15 +153,15 @@ pub struct AutozygosityFit {
 }
 
 impl AutozygosityFit {
-    /// **The chain's long-run autozygous share**: the fraction of an endless genome from this
-    /// chain that would lie in the autozygous state.
+    /// **The chain's long-run autozygous share**, clusters included: the fraction of an endless
+    /// genome from this chain that would lie in autozygous segments.
     #[must_use]
     pub fn long_run_autozygous_share(&self) -> f64 {
         self.autozygous_segment_bp / (self.autozygous_segment_bp + self.non_autozygous_segment_bp)
     }
 
-    /// The coefficient the genotype prior uses where the autozygous state has probability
-    /// `autozygous_probability`.
+    /// The coefficient the genotype prior uses where the autozygous genome — the autozygous state
+    /// and its clusters — has probability `autozygous_probability`.
     #[must_use]
     pub fn coefficient_at(&self, autozygous_probability: f64) -> f64 {
         autozygous_probability * AUTOZYGOUS_COEFFICIENT
@@ -142,22 +169,24 @@ impl AutozygosityFit {
     }
 }
 
-/// **The fit, and at every site the autozygous state's probability given every other site.**
+/// **The fit, and at every site the probability of autozygous genome given every other site.**
 #[derive(Debug, Clone, PartialEq)]
 pub struct SampleAutozygosity {
     /// The fitted model.
     pub fit: AutozygosityFit,
     /// Per chromosome, in the order the sites were handed in: each site's probability of the
-    /// autozygous state given every site but itself (spec §3.4).
+    /// autozygous state or a cluster inside it, given every site but itself (spec §3.4).
     pub leave_one_out_autozygous_probability: Vec<Vec<f64>>,
     /// **Each starting point's climb**: per start, per iteration, the log-likelihood and the
-    /// parameters it was computed at (autozygous segment, non-autozygous segment, coefficient).
-    /// For diagnosis only.
+    /// parameters it was computed at. For diagnosis only.
     pub start_traces: Vec<Vec<IterationTrace>>,
-    /// **The share of the sample's sites in the autozygous state**, each site weighted by the
-    /// distance to the next site on its chromosome (half the gap either side): the realised
-    /// autozygous fraction of the stretch the sites span.
+    /// **The share of the sample's sites in autozygous genome** (clusters included), each site
+    /// weighted by the gaps either side of it, each half-gap capped at
+    /// [`LARGEST_WEIGHTED_GAP_BP`]: the realised autozygous fraction of the stretch the sites
+    /// span.
     pub realised_autozygous_share: f64,
+    /// The share of the sample's sites in a heterozygous cluster, weighted the same way.
+    pub realised_cluster_share: f64,
 }
 
 /// One iteration of one start: the log-likelihood and the parameters it was computed at.
@@ -166,13 +195,16 @@ pub struct IterationTrace {
     pub log_likelihood: f64,
     pub autozygous_segment_bp: f64,
     pub non_autozygous_segment_bp: f64,
+    pub cluster_bp: f64,
+    pub cluster_gap_bp: f64,
     pub non_autozygous_coefficient: f64,
     pub false_heterozygote_rate: f64,
+    pub cluster_heterozygote_rate: f64,
 }
 
-/// What every site contributes to both states' emissions, precomputed once: the emission is
-/// `base + coefficient · slope` under the cohort-frequency source, because the genotype prior is
-/// linear in the coefficient.
+/// What every site contributes to the emissions, precomputed once: under the cohort-frequency
+/// source an emission before the false heterozygote is `base + coefficient · slope`, because the
+/// genotype prior is linear in the coefficient.
 struct SiteTerms {
     base: f64,
     slope: f64,
@@ -192,19 +224,26 @@ fn cohort_site_terms(frequency: f64, likelihoods: [f64; 3]) -> SiteTerms {
     SiteTerms { base, slope }
 }
 
-/// The two states' emissions at one site, the false heterozygote mixed in (spec §3.2).
+/// The states' emissions at one site (spec §3.2): each state's genotype prior, the false
+/// heterozygote mixed in at the state's own rate.
 fn emissions_at(
     parameters: &ModelParameters,
     site_terms: &SiteTerms,
     likelihoods: [f64; 3],
-) -> [f64; 2] {
-    let rate = parameters.false_heterozygote_rate;
-    state_emissions(parameters, site_terms, likelihoods)
-        .map(|emission| (1.0 - rate) * emission + rate * likelihoods[1])
+) -> [f64; STATES] {
+    let [autozygous, non_autozygous] =
+        genotype_prior_emissions(parameters, site_terms, likelihoods);
+    let mix = |emission: f64, rate: f64| (1.0 - rate) * emission + rate * likelihoods[1];
+    [
+        mix(autozygous, parameters.false_heterozygote_rate),
+        mix(non_autozygous, parameters.false_heterozygote_rate),
+        mix(autozygous, parameters.cluster_heterozygote_rate),
+    ]
 }
 
-/// The two states' emissions at one site before the false heterozygote is mixed in.
-fn state_emissions(
+/// The autozygous and non-autozygous genotype priors' emissions at one site, before any false
+/// heterozygote is mixed in.
+fn genotype_prior_emissions(
     parameters: &ModelParameters,
     site_terms: &SiteTerms,
     likelihoods: [f64; 3],
@@ -231,28 +270,52 @@ fn state_emissions(
 
 #[derive(Debug, Clone, Copy)]
 struct ModelParameters {
+    /// Autozygous and non-autozygous segment lengths.
     segment_bp: [f64; 2],
+    cluster_bp: f64,
+    cluster_gap_bp: f64,
     false_heterozygote_rate: f64,
+    cluster_heterozygote_rate: f64,
     non_autozygous_coefficient: f64,
     own_genotype_frequencies: [f64; 3],
     source: GenotypeFrequencySource,
 }
 
+/// `1 − exp(−distance/length)`: the chance a process with that expected length ends across the gap.
+fn ends_across(distance: f64, length: f64) -> f64 {
+    -crate::float::exp_m1(-distance / length)
+}
+
 impl ModelParameters {
-    fn long_run_share(&self) -> [f64; 2] {
+    /// Where a chromosome's chain starts: the long-run shares.
+    fn long_run_share(&self) -> [f64; STATES] {
         let autozygous =
             self.segment_bp[AUTOZYGOUS] / (self.segment_bp[AUTOZYGOUS] + self.segment_bp[1]);
-        [autozygous, 1.0 - autozygous]
+        let in_cluster = self.cluster_bp / (self.cluster_bp + self.cluster_gap_bp);
+        [
+            autozygous * (1.0 - in_cluster),
+            1.0 - autozygous,
+            autozygous * in_cluster,
+        ]
     }
 
-    /// `T[from][to]` across a gap of `distance` bases.
-    fn transitions(&self, distance: f64) -> [[f64; 2]; 2] {
-        let leave_autozygous = -crate::float::exp_m1(-distance / self.segment_bp[AUTOZYGOUS]);
-        let leave_non_autozygous =
-            -crate::float::exp_m1(-distance / self.segment_bp[NON_AUTOZYGOUS]);
+    /// `T[from][to]` across a gap of `distance` bases (spec §3.3). From the autozygous state the
+    /// chain first asks whether the segment ends, and if not whether a cluster starts; a cluster
+    /// returns to the autozygous state; nothing moves between a cluster and the non-autozygous
+    /// state directly.
+    fn transitions(&self, distance: f64) -> [[f64; STATES]; STATES] {
+        let leave_autozygous = ends_across(distance, self.segment_bp[AUTOZYGOUS]);
+        let leave_non_autozygous = ends_across(distance, self.segment_bp[NON_AUTOZYGOUS]);
+        let start_cluster = ends_across(distance, self.cluster_gap_bp);
+        let end_cluster = ends_across(distance, self.cluster_bp);
         [
-            [1.0 - leave_autozygous, leave_autozygous],
-            [leave_non_autozygous, 1.0 - leave_non_autozygous],
+            [
+                (1.0 - leave_autozygous) * (1.0 - start_cluster),
+                leave_autozygous,
+                (1.0 - leave_autozygous) * start_cluster,
+            ],
+            [leave_non_autozygous, 1.0 - leave_non_autozygous, 0.0],
+            [end_cluster, 0.0, 1.0 - end_cluster],
         ]
     }
 }
@@ -261,37 +324,47 @@ impl ModelParameters {
 #[derive(Default)]
 struct ForwardBackward {
     /// The state's probability at a site given the sites before it (before the site's emission).
-    predicted: Vec<[f64; 2]>,
+    predicted: Vec<[f64; STATES]>,
     /// Given the sites up to and including it.
-    filtered: Vec<[f64; 2]>,
+    filtered: Vec<[f64; STATES]>,
     /// The scaled probability of the sites after it, given the state at it.
-    backward: Vec<[f64; 2]>,
+    backward: Vec<[f64; STATES]>,
     /// Each site's emissions.
-    emissions: Vec<[f64; 2]>,
+    emissions: Vec<[f64; STATES]>,
     /// The forward pass's normaliser at each site.
     scale: Vec<f64>,
+}
+
+/// One way out of a state, as the M-step for its expected length reads it: Σ over gaps of
+/// P(stayed) · gap, and (gap, P(left)) for gaps where leaving has any weight.
+#[derive(Default)]
+struct ExitCounts {
+    stay_distance: f64,
+    leaves: Vec<(f64, f64)>,
 }
 
 /// The expected counts one iteration's M-step needs, summed over chromosomes.
 #[derive(Default)]
 struct ExpectedCounts {
-    /// Σ over gaps of P(stay in s) · gap, per state.
-    stay_distance: [f64; 2],
-    /// (gap, P(leave s across it)) for gaps where leaving has any weight, per state.
-    leaves: [Vec<(f64, f64)>; 2],
+    /// Autozygous → non-autozygous: the autozygous segment's length.
+    autozygous_ends: ExitCounts,
+    /// Non-autozygous → autozygous: the non-autozygous segment's length.
+    non_autozygous_ends: ExitCounts,
+    /// Autozygous → cluster: the gap between clusters.
+    cluster_starts: ExitCounts,
+    /// Cluster → autozygous: the cluster's length.
+    cluster_ends: ExitCounts,
     /// (base, slope, L(0/1), P(non-autozygous)) per site, for the coefficient's update.
     non_autozygous_sites: Vec<(f64, f64, f64, f64)>,
-    /// (autozygous emission, non-autozygous emission — both before the false heterozygote —,
-    /// L(0/1), P(autozygous)) per site, for the false-heterozygote rate's update.
-    false_heterozygote_sites: Vec<(f64, f64, f64, f64)>,
+    /// (emission before the false heterozygote, L(0/1), weight) per site and state, for the
+    /// false-heterozygote rate's update: the autozygous and non-autozygous states.
+    false_heterozygote_sites: Vec<(f64, f64, f64)>,
+    /// The same for the cluster state, for its own rate.
+    cluster_heterozygote_sites: Vec<(f64, f64, f64)>,
     /// Expected genotype counts in the non-autozygous state, for the own-frequency update.
     non_autozygous_genotypes: [f64; 3],
 }
 
-#[allow(
-    clippy::needless_range_loop,
-    reason = "each site reads several parallel arrays and its neighbour, which an index says plainly"
-)]
 fn forward_backward(
     parameters: &ModelParameters,
     sites: &ChromosomeSites,
@@ -304,23 +377,29 @@ fn forward_backward(
     scratch.emissions.clear();
     scratch.scale.clear();
     scratch.backward.clear();
-    scratch.backward.resize(n, [1.0, 1.0]);
+    scratch.backward.resize(n, [1.0; STATES]);
     let mut log_likelihood = 0.0;
-    let mut previous_filtered = [0.0; 2];
-    for i in 0..n {
+    let mut previous_filtered = [0.0; STATES];
+    for (i, (terms, &likelihoods)) in site_terms.iter().zip(&sites.likelihoods).enumerate() {
         let predicted = if i == 0 {
             parameters.long_run_share()
         } else {
             let t = parameters.transitions((sites.positions[i] - sites.positions[i - 1]) as f64);
-            [
-                previous_filtered[0] * t[0][0] + previous_filtered[1] * t[1][0],
-                previous_filtered[0] * t[0][1] + previous_filtered[1] * t[1][1],
-            ]
+            let mut predicted = [0.0; STATES];
+            for (from, &weight) in previous_filtered.iter().enumerate() {
+                for to in 0..STATES {
+                    predicted[to] += weight * t[from][to];
+                }
+            }
+            predicted
         };
-        let emission = emissions_at(parameters, &site_terms[i], sites.likelihoods[i]);
-        let joint = [predicted[0] * emission[0], predicted[1] * emission[1]];
-        let scale = (joint[0] + joint[1]).max(f64::MIN_POSITIVE);
-        let filtered = [joint[0] / scale, joint[1] / scale];
+        let emission = emissions_at(parameters, terms, likelihoods);
+        let mut joint = [0.0; STATES];
+        for state in 0..STATES {
+            joint[state] = predicted[state] * emission[state];
+        }
+        let scale = joint.iter().sum::<f64>().max(f64::MIN_POSITIVE);
+        let filtered = joint.map(|value| value / scale);
         log_likelihood += crate::float::ln(scale);
         scratch.predicted.push(predicted);
         scratch.filtered.push(filtered);
@@ -333,19 +412,32 @@ fn forward_backward(
         let next = scratch.backward[i + 1];
         let emission = scratch.emissions[i + 1];
         let scale = scratch.scale[i + 1];
-        let weighted = [emission[0] * next[0], emission[1] * next[1]];
-        scratch.backward[i] = [
-            (t[0][0] * weighted[0] + t[0][1] * weighted[1]) / scale,
-            (t[1][0] * weighted[0] + t[1][1] * weighted[1]) / scale,
-        ];
+        let mut backward = [0.0; STATES];
+        for (from, row) in t.iter().enumerate() {
+            for to in 0..STATES {
+                backward[from] += row[to] * emission[to] * next[to];
+            }
+            backward[from] /= scale;
+        }
+        scratch.backward[i] = backward;
     }
     log_likelihood
 }
 
-#[allow(
-    clippy::needless_range_loop,
-    reason = "each site reads several parallel arrays and its neighbour, which an index says plainly"
-)]
+/// The posterior at site `i`, normalised.
+fn posterior_at(scratch: &ForwardBackward, i: usize) -> [f64; STATES] {
+    let mut posterior = [0.0; STATES];
+    for state in 0..STATES {
+        posterior[state] = scratch.filtered[i][state] * scratch.backward[i][state];
+    }
+    let total: f64 = posterior.iter().sum();
+    if total > 0.0 {
+        posterior.map(|value| value / total)
+    } else {
+        [1.0 / STATES as f64; STATES]
+    }
+}
+
 fn accumulate_expected_counts(
     parameters: &ModelParameters,
     sites: &ChromosomeSites,
@@ -353,40 +445,37 @@ fn accumulate_expected_counts(
     scratch: &ForwardBackward,
     counts: &mut ExpectedCounts,
 ) {
-    let n = sites.len();
-    for i in 0..n {
-        let posterior = [
-            scratch.filtered[i][0] * scratch.backward[i][0],
-            scratch.filtered[i][1] * scratch.backward[i][1],
-        ];
-        let total = posterior[0] + posterior[1];
-        let non_autozygous = if total > 0.0 {
-            posterior[1] / total
-        } else {
-            0.5
-        };
+    for (i, (terms, &likelihoods)) in site_terms.iter().zip(&sites.likelihoods).enumerate() {
+        let posterior = posterior_at(scratch, i);
         counts.non_autozygous_sites.push((
-            site_terms[i].base,
-            site_terms[i].slope,
-            sites.likelihoods[i][1],
-            non_autozygous,
+            terms.base,
+            terms.slope,
+            likelihoods[1],
+            posterior[NON_AUTOZYGOUS],
         ));
-        let before_mixing = state_emissions(parameters, &site_terms[i], sites.likelihoods[i]);
+        let [autozygous, non_autozygous] = genotype_prior_emissions(parameters, terms, likelihoods);
+        counts
+            .false_heterozygote_sites
+            .push((autozygous, likelihoods[1], posterior[AUTOZYGOUS]));
         counts.false_heterozygote_sites.push((
-            before_mixing[0],
-            before_mixing[1],
-            sites.likelihoods[i][1],
-            1.0 - non_autozygous,
+            non_autozygous,
+            likelihoods[1],
+            posterior[NON_AUTOZYGOUS],
         ));
+        counts
+            .cluster_heterozygote_sites
+            .push((autozygous, likelihoods[1], posterior[CLUSTER]));
         if parameters.source == GenotypeFrequencySource::OwnGenotypeFrequencies {
             let pi = parameters.own_genotype_frequencies;
-            let l = sites.likelihoods[i];
-            let joint = [l[0] * pi[0], l[1] * pi[1], l[2] * pi[2]];
-            let sum = joint[0] + joint[1] + joint[2];
+            let joint = [
+                likelihoods[0] * pi[0],
+                likelihoods[1] * pi[1],
+                likelihoods[2] * pi[2],
+            ];
+            let sum: f64 = joint.iter().sum();
             if sum > 0.0 {
-                for genotype in 0..3 {
-                    counts.non_autozygous_genotypes[genotype] +=
-                        non_autozygous * joint[genotype] / sum;
+                for (count, share) in counts.non_autozygous_genotypes.iter_mut().zip(joint) {
+                    *count += posterior[NON_AUTOZYGOUS] * share / sum;
                 }
             }
         }
@@ -399,41 +488,55 @@ fn accumulate_expected_counts(
         let emission = scratch.emissions[i];
         let after = scratch.backward[i];
         let scale = scratch.scale[i];
-        for from in 0..2 {
-            let stay = before[from] * t[from][from] * emission[from] * after[from] / scale;
-            let to = 1 - from;
-            let leave = before[from] * t[from][to] * emission[to] * after[to] / scale;
-            counts.stay_distance[from] += stay * distance;
-            if leave > 1e-12 {
-                counts.leaves[from].push((distance, leave));
+        let moved =
+            |from: usize, to: usize| before[from] * t[from][to] * emission[to] * after[to] / scale;
+        let record = |exit: &mut ExitCounts, stayed: f64, left: f64| {
+            exit.stay_distance += stayed * distance;
+            if left > 1e-12 {
+                exit.leaves.push((distance, left));
             }
-        }
+        };
+        let (az_az, az_naz, az_c) = (
+            moved(AUTOZYGOUS, AUTOZYGOUS),
+            moved(AUTOZYGOUS, NON_AUTOZYGOUS),
+            moved(AUTOZYGOUS, CLUSTER),
+        );
+        // Not leaving the autozygous segment includes starting a cluster inside it.
+        record(&mut counts.autozygous_ends, az_az + az_c, az_naz);
+        record(&mut counts.cluster_starts, az_az, az_c);
+        record(
+            &mut counts.non_autozygous_ends,
+            moved(NON_AUTOZYGOUS, NON_AUTOZYGOUS),
+            moved(NON_AUTOZYGOUS, AUTOZYGOUS),
+        );
+        record(
+            &mut counts.cluster_ends,
+            moved(CLUSTER, CLUSTER),
+            moved(CLUSTER, AUTOZYGOUS),
+        );
     }
 }
 
-/// **The segment length that maximises the expected transition log-probability** for one state:
-/// `−stay_distance/ℓ + Σ leave · ln(1 − exp(−gap/ℓ))`, by bisection on its derivative in `ln ℓ`,
-/// which falls monotonically.
-fn best_segment_length(stay_distance: f64, leaves: &[(f64, f64)]) -> f64 {
+/// **The expected length that maximises the expected transition log-probability** for one way
+/// out of a state: `−stay_distance/ℓ + Σ leave · ln(1 − exp(−gap/ℓ))`, over `[shortest, longest]`,
+/// by bisection on its derivative in `ln ℓ`, which falls monotonically.
+fn best_length(exit: &ExitCounts, shortest: f64, longest: f64) -> f64 {
     let derivative_at = |length: f64| {
         // d/d(ln ℓ) of the objective.
-        let mut value = stay_distance / length;
-        for &(gap, leave) in leaves {
+        let mut value = exit.stay_distance / length;
+        for &(gap, leave) in &exit.leaves {
             let x = gap / length;
             // d/d(ln ℓ) ln(1 − e^{−x}) = −x e^{−x} / (1 − e^{−x}) = −x / (e^{x} − 1)
             value -= leave * x / crate::float::exp_m1(x).max(f64::MIN_POSITIVE);
         }
         value
     };
-    let (mut low, mut high) = (
-        crate::float::ln(SHORTEST_SEGMENT_BP),
-        crate::float::ln(LONGEST_SEGMENT_BP),
-    );
+    let (mut low, mut high) = (crate::float::ln(shortest), crate::float::ln(longest));
     if derivative_at(crate::float::exp(low)) <= 0.0 {
-        return SHORTEST_SEGMENT_BP;
+        return shortest;
     }
     if derivative_at(crate::float::exp(high)) >= 0.0 {
-        return LONGEST_SEGMENT_BP;
+        return longest;
     }
     for _ in 0..50 {
         let middle = 0.5 * (low + high);
@@ -460,16 +563,22 @@ fn best_non_autozygous_coefficient(sites: &[(f64, f64, f64, f64)], rate: f64) ->
             })
             .sum::<f64>()
     };
-    let (mut low, mut high) = (0.0, AUTOZYGOUS_COEFFICIENT);
-    if derivative_at(low) <= 0.0 {
-        return 0.0;
+    bisect_decreasing(derivative_at, 0.0, AUTOZYGOUS_COEFFICIENT)
+}
+
+/// The point in `[low, high]` where a decreasing `derivative` crosses zero, or the end it never
+/// crosses towards.
+fn bisect_decreasing(derivative: impl Fn(f64) -> f64, low: f64, high: f64) -> f64 {
+    let (mut low, mut high) = (low, high);
+    if derivative(low) <= 0.0 {
+        return low;
     }
-    if derivative_at(high) >= 0.0 {
-        return AUTOZYGOUS_COEFFICIENT;
+    if derivative(high) >= 0.0 {
+        return high;
     }
     for _ in 0..40 {
         let middle = 0.5 * (low + high);
-        if derivative_at(middle) > 0.0 {
+        if derivative(middle) > 0.0 {
             low = middle;
         } else {
             high = middle;
@@ -489,39 +598,26 @@ const LARGEST_FALSE_HETEROZYGOTE_RATE: f64 = 0.01;
 /// Where the false-heterozygote rate starts: one site in a thousand.
 const STARTING_FALSE_HETEROZYGOTE_RATE: f64 = 1e-3;
 
-/// **The false-heterozygote rate that maximises `Σ_s P(s) · ln((1 − r) E_s + r · L(0/1))`** over
-/// `[0, LARGEST_FALSE_HETEROZYGOTE_RATE]` — concave in `r`, so bisection on the derivative.
-fn best_false_heterozygote_rate(sites: &[(f64, f64, f64, f64)]) -> f64 {
+/// **The range of the heterozygote rate inside a cluster**: from the largest false-heterozygote
+/// rate, so a cluster is always more heterozygous than the genome around it, to every site.
+const CLUSTER_HETEROZYGOTE_RATES: (f64, f64) = (LARGEST_FALSE_HETEROZYGOTE_RATE, 1.0);
+
+/// Where the cluster's heterozygote rate starts: one site in three.
+const STARTING_CLUSTER_HETEROZYGOTE_RATE: f64 = 0.3;
+
+/// **The rate `r` that maximises `Σ w · ln((1 − r) E + r · L(0/1))`** over `[low, high]` —
+/// concave in `r`, so bisection on the derivative.
+fn best_heterozygote_rate(sites: &[(f64, f64, f64)], (low, high): (f64, f64)) -> f64 {
     let derivative_at = |rate: f64| {
         sites
             .iter()
-            .map(
-                |&(autozygous, non_autozygous, heterozygote, p_autozygous)| {
-                    let term = |emission: f64| {
-                        (heterozygote - emission)
-                            / ((1.0 - rate) * emission + rate * heterozygote).max(f64::MIN_POSITIVE)
-                    };
-                    p_autozygous * term(autozygous) + (1.0 - p_autozygous) * term(non_autozygous)
-                },
-            )
+            .map(|&(emission, heterozygote, weight)| {
+                weight * (heterozygote - emission)
+                    / ((1.0 - rate) * emission + rate * heterozygote).max(f64::MIN_POSITIVE)
+            })
             .sum::<f64>()
     };
-    let (mut low, mut high) = (0.0, LARGEST_FALSE_HETEROZYGOTE_RATE);
-    if derivative_at(low) <= 0.0 {
-        return 0.0;
-    }
-    if derivative_at(high) >= 0.0 {
-        return LARGEST_FALSE_HETEROZYGOTE_RATE;
-    }
-    for _ in 0..40 {
-        let middle = 0.5 * (low + high);
-        if derivative_at(middle) > 0.0 {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    0.5 * (low + high)
+    bisect_decreasing(derivative_at, low, high)
 }
 
 /// The smallest share any of the sample's own genotype frequencies may fall to, so that no
@@ -533,8 +629,8 @@ fn starting_own_genotype_frequencies(chromosomes: &[ChromosomeSites]) -> [f64; 3
     for chromosome in chromosomes {
         for l in &chromosome.likelihoods {
             let sum = l[0] + l[1] + l[2];
-            for genotype in 0..3 {
-                counts[genotype] += l[genotype] / sum;
+            for (count, &likelihood) in counts.iter_mut().zip(l) {
+                *count += likelihood / sum;
             }
         }
     }
@@ -580,7 +676,10 @@ pub fn fit_sample(
             let start = ModelParameters {
                 segment_bp: [share * cycle, (1.0 - share) * cycle]
                     .map(|length| length.clamp(SHORTEST_SEGMENT_BP, LONGEST_SEGMENT_BP)),
+                cluster_bp: STARTING_CLUSTER_BP,
+                cluster_gap_bp: STARTING_CLUSTER_GAP_BP,
                 false_heterozygote_rate: STARTING_FALSE_HETEROZYGOTE_RATE,
+                cluster_heterozygote_rate: STARTING_CLUSTER_HETEROZYGOTE_RATE,
                 non_autozygous_coefficient: 0.0,
                 own_genotype_frequencies: own_start,
                 source,
@@ -601,7 +700,7 @@ pub fn fit_sample(
     let second_best_log_likelihood = results.get(1).map_or(log_likelihood, |r| r.0);
 
     let mut leave_one_out = Vec::with_capacity(chromosomes.len());
-    let mut weighted_autozygous = 0.0;
+    let mut weighted = [0.0; STATES];
     let mut weight_total = 0.0;
     for (chromosome, terms) in chromosomes.iter().zip(&site_terms) {
         forward_backward(&parameters, chromosome, terms, &mut scratch);
@@ -610,18 +709,18 @@ pub fn fit_sample(
         for i in 0..n {
             let predicted = scratch.predicted[i];
             let after = scratch.backward[i];
-            let unnormalised = [predicted[0] * after[0], predicted[1] * after[1]];
-            let total = unnormalised[0] + unnormalised[1];
+            let mut unnormalised = [0.0; STATES];
+            for state in 0..STATES {
+                unnormalised[state] = predicted[state] * after[state];
+            }
+            let total: f64 = unnormalised.iter().sum();
             probabilities.push(if total > 0.0 {
-                unnormalised[0] / total
+                (unnormalised[AUTOZYGOUS] + unnormalised[CLUSTER]) / total
             } else {
-                parameters.long_run_share()[AUTOZYGOUS]
+                let share = parameters.long_run_share();
+                share[AUTOZYGOUS] + share[CLUSTER]
             });
-            let posterior = [
-                scratch.filtered[i][0] * after[0],
-                scratch.filtered[i][1] * after[1],
-            ];
-            let posterior_total = posterior[0] + posterior[1];
+            let posterior = posterior_at(&scratch, i);
             let gap_before = if i > 0 {
                 (chromosome.positions[i] - chromosome.positions[i - 1]) as f64
             } else {
@@ -635,23 +734,32 @@ pub fn fit_sample(
             let weight = 0.5
                 * (gap_before.min(LARGEST_WEIGHTED_GAP_BP)
                     + gap_after.min(LARGEST_WEIGHTED_GAP_BP));
-            if posterior_total > 0.0 && weight > 0.0 {
-                weighted_autozygous += weight * posterior[0] / posterior_total;
+            if weight > 0.0 {
+                for state in 0..STATES {
+                    weighted[state] += weight * posterior[state];
+                }
                 weight_total += weight;
             }
         }
         leave_one_out.push(probabilities);
     }
-    let realised_autozygous_share = if weight_total > 0.0 {
-        weighted_autozygous / weight_total
+    let (realised_autozygous_share, realised_cluster_share) = if weight_total > 0.0 {
+        (
+            (weighted[AUTOZYGOUS] + weighted[CLUSTER]) / weight_total,
+            weighted[CLUSTER] / weight_total,
+        )
     } else {
-        parameters.long_run_share()[AUTOZYGOUS]
+        let share = parameters.long_run_share();
+        (share[AUTOZYGOUS] + share[CLUSTER], share[CLUSTER])
     };
     SampleAutozygosity {
         fit: AutozygosityFit {
             autozygous_segment_bp: parameters.segment_bp[AUTOZYGOUS],
             non_autozygous_segment_bp: parameters.segment_bp[NON_AUTOZYGOUS],
+            cluster_bp: parameters.cluster_bp,
+            cluster_gap_bp: parameters.cluster_gap_bp,
             false_heterozygote_rate: parameters.false_heterozygote_rate,
+            cluster_heterozygote_rate: parameters.cluster_heterozygote_rate,
             non_autozygous_coefficient: match source {
                 GenotypeFrequencySource::CohortFrequency => parameters.non_autozygous_coefficient,
                 GenotypeFrequencySource::OwnGenotypeFrequencies => 0.0,
@@ -665,6 +773,7 @@ pub fn fit_sample(
         leave_one_out_autozygous_probability: leave_one_out,
         start_traces,
         realised_autozygous_share,
+        realised_cluster_share,
     }
 }
 
@@ -694,8 +803,11 @@ fn fit_from(
             log_likelihood,
             autozygous_segment_bp: parameters.segment_bp[AUTOZYGOUS],
             non_autozygous_segment_bp: parameters.segment_bp[NON_AUTOZYGOUS],
+            cluster_bp: parameters.cluster_bp,
+            cluster_gap_bp: parameters.cluster_gap_bp,
             non_autozygous_coefficient: parameters.non_autozygous_coefficient,
             false_heterozygote_rate: parameters.false_heterozygote_rate,
+            cluster_heterozygote_rate: parameters.cluster_heterozygote_rate,
         });
         if log_likelihood > best.0 {
             best = (log_likelihood, parameters, iteration);
@@ -704,12 +816,34 @@ fn fit_from(
             break;
         }
         previous = log_likelihood;
-        for state in 0..2 {
-            parameters.segment_bp[state] =
-                best_segment_length(counts.stay_distance[state], &counts.leaves[state]);
-        }
-        parameters.false_heterozygote_rate =
-            best_false_heterozygote_rate(&counts.false_heterozygote_sites);
+        parameters.segment_bp[AUTOZYGOUS] = best_length(
+            &counts.autozygous_ends,
+            SHORTEST_SEGMENT_BP,
+            LONGEST_SEGMENT_BP,
+        );
+        parameters.segment_bp[NON_AUTOZYGOUS] = best_length(
+            &counts.non_autozygous_ends,
+            SHORTEST_SEGMENT_BP,
+            LONGEST_SEGMENT_BP,
+        );
+        parameters.cluster_gap_bp = best_length(
+            &counts.cluster_starts,
+            SHORTEST_SEGMENT_BP,
+            LONGEST_SEGMENT_BP,
+        );
+        parameters.cluster_bp = best_length(
+            &counts.cluster_ends,
+            SHORTEST_CLUSTER_BP,
+            LONGEST_CLUSTER_BP,
+        );
+        parameters.false_heterozygote_rate = best_heterozygote_rate(
+            &counts.false_heterozygote_sites,
+            (0.0, LARGEST_FALSE_HETEROZYGOTE_RATE),
+        );
+        parameters.cluster_heterozygote_rate = best_heterozygote_rate(
+            &counts.cluster_heterozygote_sites,
+            CLUSTER_HETEROZYGOTE_RATES,
+        );
         match parameters.source {
             GenotypeFrequencySource::CohortFrequency => {
                 parameters.non_autozygous_coefficient = best_non_autozygous_coefficient(
@@ -901,6 +1035,31 @@ mod tests {
             GenotypeFrequencySource::CohortFrequency,
         );
         assert!(result.leave_one_out_autozygous_probability[0][middle] > 0.9);
+    }
+
+    /// **A short cluster of confident heterozygotes inside autozygous genome stays autozygous.**
+    /// Three clusters of six adjacent sites, each read as a heterozygote by 30 reads, in a
+    /// 4 Mb autozygous stretch: the cluster state takes them, and the probability of autozygous
+    /// genome — what calling reads — stays above 0.9 at every site, the clusters' included.
+    #[test]
+    fn a_short_heterozygous_cluster_inside_autozygous_genome_stays_autozygous() {
+        let (mut chromosome, _) = simulated(4_000, 1_000, (u64::MAX, u64::MAX), 10, 21);
+        for start in [800, 2_000, 3_200] {
+            for site in start..start + 6 {
+                chromosome.frequencies[site] = 0.3;
+                chromosome.likelihoods[site] = [1e-20, 1.0, 1e-20];
+            }
+        }
+        let result = fit_sample(
+            std::slice::from_ref(&chromosome),
+            GenotypeFrequencySource::CohortFrequency,
+        );
+        let lowest = result.leave_one_out_autozygous_probability[0]
+            .iter()
+            .copied()
+            .fold(1.0, f64::min);
+        assert!(lowest > 0.9, "{lowest} {:?}", result.fit);
+        assert!(result.realised_cluster_share > 0.0);
     }
 
     /// **Sites with no information leave the probability near the chain's long-run share**: equal

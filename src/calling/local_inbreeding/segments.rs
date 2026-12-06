@@ -371,6 +371,9 @@ mod tests {
         AutozygosityFit {
             autozygous_segment_bp: 1e6,
             non_autozygous_segment_bp: 1e5,
+            cluster_bp: 2e3,
+            cluster_gap_bp: 1e6,
+            cluster_heterozygote_rate: 0.3,
             non_autozygous_coefficient: 0.1,
             false_heterozygote_rate: 0.001,
             own_genotype_frequencies: [0.3, 0.4, 0.3],
@@ -406,6 +409,7 @@ mod tests {
             leave_one_out_autozygous_probability: vec![vec![0.999_999, 0.999_999, 0.001, 0.001]],
             start_traces: Vec::new(),
             realised_autozygous_share: 0.5,
+            realised_cluster_share: 0.0,
         };
         let segments =
             SampleSegments::from_fit("plant", std::slice::from_ref(&chromosome), &result);

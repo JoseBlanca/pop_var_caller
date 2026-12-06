@@ -112,7 +112,10 @@ mod tests {
         for genome_wide in [0.0, 0.95] {
             let genome_wide_f = InbreedingF::try_new(genome_wide).expect("a coefficient");
             let used = inbreeding_at(Some(&source), 0, region(1_000), genome_wide_f).get();
-            assert!((used - segment).abs() < 1e-12, "genome-wide {genome_wide}: {used}");
+            assert!(
+                (used - segment).abs() < 1e-12,
+                "genome-wide {genome_wide}: {used}"
+            );
             let both_applied = 1.0 - (1.0 - segment) * (1.0 - genome_wide);
             if genome_wide > 0.0 {
                 assert!((used - both_applied).abs() > 1e-6);
