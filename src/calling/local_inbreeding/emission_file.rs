@@ -69,6 +69,61 @@ pub fn likelihoods_of(phred: [u8; 3]) -> [f64; 3] {
     phred.map(|value| crate::float::powf(10.0, -f64::from(value) / 10.0))
 }
 
+/// **The chance that one read at a site comes from another copy of the sequence** — a collapsed
+/// paralog, a misplaced read — and so shows an allele the sample does not carry (spec §3.1).
+///
+/// The calling model charges a read showing the other allele of a homozygote only as a sequencing
+/// error: one Phred-36 read is a misread about 1 time in 4,000. Read that way, a sample with one
+/// reference read among six variant reads is a heterozygote by a factor of about 30, and a stretch
+/// of such sites reads as non-autozygous genome. The model of autozygosity should not lean on such a
+/// site: a heterozygote's reads split about half and half, and one read in seven is what a stray
+/// read gives. With a stray read 2 times in 100, one reference read among five variant reads
+/// weighs about evenly between the two genotypes (1.2 to 1 for the homozygote), and among six 2.3
+/// to 1; two among six still favour the heterozygote 11 times over, and three among six 2,000
+/// times. At three reads a site the split says little, and little changes: one reference read
+/// beside two variant reads keeps the heterozygote 6.5 times ahead.
+pub const STRAY_READ_RATE: f64 = 0.02;
+
+/// **A sample's three genotype log-likelihoods with stray reads allowed at the homozygotes**
+/// (spec §3.1).
+///
+/// Each homozygote's likelihood is raised to what the reads would have if every read showing the
+/// other allele were a stray read, at `stray_read_rate` a read, whenever that is the larger. The
+/// stray-read likelihood is written relative to the heterozygote's, whose reads are each allele's
+/// with probability one half: at the homozygote for the alternative allele, `r` reference reads and
+/// `a` alternative reads have `(2s)^r · (2(1 − s))^a` times the heterozygote's likelihood. A
+/// homozygote with no read showing the other allele has nothing to explain and is left as it is,
+/// and so are flat likelihoods (the reads say nothing).
+#[must_use]
+pub fn with_stray_reads(
+    log_likelihoods: [f64; 3],
+    reference_reads: u32,
+    alternative_reads: u32,
+    stray_read_rate: f64,
+) -> [f64; 3] {
+    let flat = log_likelihoods
+        .iter()
+        .all(|&value| value == log_likelihoods[0]);
+    if stray_read_rate <= 0.0 || flat {
+        return log_likelihoods;
+    }
+    let stray = crate::float::ln(2.0 * stray_read_rate);
+    let own = crate::float::ln(2.0 * (1.0 - stray_read_rate));
+    let heterozygote = log_likelihoods[1];
+    let with_strays = |other_reads: u32, own_reads: u32, calling_model: f64| {
+        if other_reads == 0 {
+            return calling_model;
+        }
+        calling_model
+            .max(heterozygote + f64::from(other_reads) * stray + f64::from(own_reads) * own)
+    };
+    [
+        with_strays(alternative_reads, reference_reads, log_likelihoods[0]),
+        heterozygote,
+        with_strays(reference_reads, alternative_reads, log_likelihoods[2]),
+    ]
+}
+
 /// What a finished write produced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EmissionFileStats {
@@ -341,6 +396,37 @@ pub fn read_samples(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **One stray read among many does not make a heterozygote; a balanced split still does.**
+    #[test]
+    fn one_stray_read_among_many_weighs_little_and_a_balanced_split_keeps_its_weight() {
+        // One reference read among six variant reads: the calling model's homozygote is 30 times
+        // less likely than the heterozygote.
+        let skewed = with_stray_reads([-30.0, 0.0, -crate::float::ln(30.0)], 1, 6, 0.02);
+        let ratio = crate::float::exp(skewed[2] - skewed[1]);
+        assert!((2.0..=2.5).contains(&ratio), "hom-alt / het = {ratio}");
+        // Three of six: the heterozygote stays 2,000 times ahead.
+        let balanced = with_stray_reads([-20.0, 0.0, -20.0], 3, 3, 0.02);
+        assert!(balanced[2] < -7.5 && balanced[0] < -7.5, "{balanced:?}");
+        // The heterozygote never moves, a homozygote only rises, and no reads change nothing.
+        assert_eq!(skewed[1], 0.0);
+        assert!(skewed[0] >= -30.0);
+        assert_eq!(
+            with_stray_reads([-5.0, 0.0, -7.0], 0, 0, 0.02),
+            [-5.0, 0.0, -7.0]
+        );
+        // A homozygote with no read showing the other allele is left alone, and so are flat
+        // likelihoods.
+        assert_eq!(with_stray_reads([-9.0, 0.0, -1.0], 0, 3, 0.02)[2], -1.0);
+        assert_eq!(
+            with_stray_reads([0.0, 0.0, 0.0], 4, 1, 0.02),
+            [0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            with_stray_reads([-5.0, 0.0, -7.0], 1, 6, 0.0),
+            [-5.0, 0.0, -7.0]
+        );
+    }
 
     /// **Rows survive the file, across a chunk boundary, for any subset of samples.**
     #[test]

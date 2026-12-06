@@ -15,8 +15,8 @@ use std::time::Instant;
 use rayon::prelude::*;
 
 use crate::calling::local_inbreeding::emission_file::{
-    EmissionFileError, EmissionFileStats, LARGEST_PHRED, SiteHeader, SiteRow, likelihoods_of,
-    read_samples,
+    EmissionFileError, EmissionFileStats, LARGEST_PHRED, STRAY_READ_RATE, SiteHeader, SiteRow,
+    likelihoods_of, read_samples, with_stray_reads,
 };
 use crate::calling::local_inbreeding::model::{
     ChromosomeSites, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES, GenotypeFrequencySource, fit_sample,
@@ -122,6 +122,23 @@ fn forced_prior_from_environment() -> Result<Option<bool>, AutozygosityStepError
             value: format!("{other} (in {FORCED_PRIOR_VARIABLE})"),
         }),
     }
+}
+
+/// **The variable that sets the stray-read rate of the first pass's likelihoods, for measurement
+/// only**: a number from 0 (the calling model's likelihoods unchanged) to 0.5; unset,
+/// [`STRAY_READ_RATE`].
+const STRAY_READ_RATE_VARIABLE: &str = "PVC_AUTOZYGOSITY_STRAY_READ_RATE";
+
+/// Read once a process: the first pass asks at every record.
+fn stray_read_rate_from_environment() -> f64 {
+    static RATE: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| {
+        std::env::var(STRAY_READ_RATE_VARIABLE)
+            .ok()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|rate| (0.0..=0.5).contains(rate))
+            .unwrap_or(STRAY_READ_RATE)
+    });
+    *RATE
 }
 
 /// Where the first pass writes its emissions: beside the parameters file, removed after the fit.
@@ -377,9 +394,15 @@ pub(super) fn install_segments(
 }
 
 /// **The row a called record contributes, or `None`**: only a `PASS` record with two alleles of
-/// one base each, at diploidy, enters the model (spec §3.1).
+/// one base each, at diploidy, enters the model (spec §3.1). Each sample's likelihoods allow a
+/// stray read at the homozygotes ([`with_stray_reads`]), so one read showing the other allele
+/// among many is weak evidence of a heterozygote.
 #[must_use]
 pub(super) fn site_row_of(record: &VcfRecord) -> Option<SiteRow> {
+    site_row_with_stray_reads(record, stray_read_rate_from_environment())
+}
+
+fn site_row_with_stray_reads(record: &VcfRecord, stray_read_rate: f64) -> Option<SiteRow> {
     if record.filter() != FilterVerdict::Pass {
         return None;
     }
@@ -397,13 +420,23 @@ pub(super) fn site_row_of(record: &VcfRecord) -> Option<SiteRow> {
     for column in record.sample_columns() {
         let phred = match &column.genotype_rows {
             Some(rows) if rows.log_likelihoods.len() == 3 => {
-                let best = rows
-                    .log_likelihoods
+                let reads = column.read_counts.allele_reads();
+                let log_likelihoods = with_stray_reads(
+                    [
+                        rows.log_likelihoods[0],
+                        rows.log_likelihoods[1],
+                        rows.log_likelihoods[2],
+                    ],
+                    reads.first().copied().unwrap_or(0),
+                    reads.get(1).copied().unwrap_or(0),
+                    stray_read_rate,
+                );
+                let best = log_likelihoods
                     .iter()
                     .copied()
                     .fold(f64::NEG_INFINITY, f64::max);
                 let mut out = [0u8; 3];
-                for (slot, &log_likelihood) in out.iter_mut().zip(rows.log_likelihoods.iter()) {
+                for (slot, &log_likelihood) in out.iter_mut().zip(log_likelihoods.iter()) {
                     let phred = -10.0 * (log_likelihood - best) / std::f64::consts::LN_10;
                     *slot = phred.round().clamp(0.0, LARGEST_PHRED) as u8;
                 }
