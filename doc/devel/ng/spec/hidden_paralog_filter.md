@@ -904,7 +904,10 @@ duplicated, and the gate is what makes the rule pay.
    filter flags them, version 1 leaves them uncalled, so the reads that share them still count
    against the copy's other calls. The cost is the case version 2 was built for: inside a stretch
    this filter flags almost whole, the few records it keeps can be removed for its verdicts on their
-   neighbours rather than for their own reads.
+   neighbours rather than for their own reads. That cost shows most in a thin inbred cohort: on the
+   63 tomato accessions thinned to about 3x, with parameters estimated, 85 of the 312 records
+   version 1 removes and version 2 keeps have five or more homozygous carriers (at full depth, 23 of
+   349); no truth says whether they are real (merge-candidate report §4).
 
 **One sample to thousands.** A read pair belongs to one sample, so lists are per sample. A record
 goes when the samples failing the test are at least a quarter of the samples the rule can judge
