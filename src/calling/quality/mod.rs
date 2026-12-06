@@ -3,7 +3,7 @@
 //! Two of the three numbers `doc/devel/ng/spec/calling_quality.md` defines are computed
 //! here, and they are here rather than downstream for the same reason: **their inputs stop
 //! existing when the locus is released**. The third, the artifact correction that adjusts
-//! the site quality for strand and allele-balance skew, is arithmetic on nine scalars and
+//! the site quality for strand and allele-balance skew, is arithmetic on a dozen scalars and
 //! belongs to the output stream (§3.4); this module builds the summary it will read and
 //! nothing more.
 //!
@@ -62,12 +62,12 @@ pub const MAX_GENOTYPE_QUALITY: f32 = 99.0;
 pub const MAX_SITE_QUALITY: f32 = 9999.0;
 
 /// The pooled read counts the two artifact tests read, and the one number the called
-/// genotypes contribute — **nine scalars, whatever the cohort size**.
+/// genotypes contribute — **a dozen scalars, whatever the cohort size**.
 ///
 /// The tests themselves are the output stream's (`doc/devel/ng/spec/calling_quality.md`
 /// §3.4). What has to happen in the worker is the *summing*: every quantity below is pooled
 /// across the samples the locus was called on, and the per-sample evidence it is pooled from
-/// is released with the locus. Nine numbers cross the boundary instead of a cohort-shaped
+/// is released with the locus. A dozen numbers cross the boundary instead of a cohort-shaped
 /// table, which is what makes the downstream stage affordable at three thousand samples
 /// (§3.3).
 ///
