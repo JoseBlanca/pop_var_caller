@@ -1,0 +1,245 @@
+# ng — a sample's inbreeding coefficient along its genome
+
+*Design spec, 2026-12-06. **Built, not adopted**: the code exists on branch `windowed-f`, runs only
+when the environment variable `PVC_AUTOZYGOSITY` is set, and is measured in
+`doc/devel/reports/windowed_inbreeding_2026-12-06.md`. Without the variable, calling uses one
+coefficient per sample, as [`calling_priors.md`](calling_priors.md) §7 describes. The owner set the
+shape on 2026-12-06: a hidden Markov model over sites rather than fixed windows, marginalised over
+the state path, run on the psps between `estimate-parameters` and calling.*
+
+*Reads on: [`calling_priors.md`](calling_priors.md) §3.2 (the inbreeding branch of the genotype
+prior) and §7 (where the coefficient comes from); [`parameter_prepass_generic.md`](parameter_prepass_generic.md)
+§6.1, the runs-of-homozygosity model this replaces at calling time;
+`doc/devel/reports/local_inbreeding_2026-12-06.md`, which measured what one coefficient per genome
+costs on tomato.*
+
+## 1. What this does
+
+A selfed tomato line is homozygous almost everywhere, but where it carries a stretch bred in from
+a wild relative on one chromosome copy it is heterozygous over that stretch. A hybrid between two
+lines is heterozygous where the parents differ and homozygous where they share a haplotype. One
+inbreeding coefficient per genome cannot describe either: on 63 tomato1 accessions the genome-wide
+value of a line with 600 kb of heterozygous block in 8 Mb was 0.815, while its blocks measured 0.005
+and the rest of its genome 0.988; four tomato2 hybrids were fitted at 0.00 to 0.11 although 38 to 62
+of their 160 windows measured 0.9 or more (the research report above, §3).
+
+This step gives each sample a coefficient at every position. It reads the sample's own genotype
+likelihoods along each chromosome and asks, at each site, how probable it is that the sample's two
+copies there descend from one ancestral copy. That probability decides the coefficient the genotype
+prior uses at that site.
+
+**The two states.** At any position a sample is in one of two states:
+
+- **autozygous** — its two copies are one ancestral copy (identical by descent). A heterozygote
+  arises only by mutation, error or a misplaced read. The prior uses the capped coefficient,
+  `F_az = 0.99` (`FITTED_INBREEDING_CAP`, [`calling_priors.md`](calling_priors.md) §7).
+- **non-autozygous** — its genotype is drawn from the population's allele frequency with the
+  sample's own coefficient `F_naz`, fitted here and normally near 0.
+
+A sample switches between them along the chromosome, at any point between two sites. The state is
+never observed; the model infers it from the data and, at each site, keeps the probability of each
+state instead of choosing one.
+
+**The coefficient at a site** is the mixture of the two, weighted by the state probabilities:
+
+```text
+F(i) = P(autozygous at i | data elsewhere) · F_az  +  P(non-autozygous at i | data elsewhere) · F_naz
+```
+
+The prior is linear in `F` (`calling_priors.md` §3.2), so a mixed coefficient is exactly the
+mixture of the two states' priors. Near a boundary the prior is a mixture rather than a switch.
+Where the data say little — low depth, few variable sites — the probabilities stay near the
+sample's overall share of autozygous genome and the coefficient falls back towards the sample's
+genome-wide average.
+
+**"Data elsewhere" excludes the site's own reads.** The site's genotype likelihoods enter calling
+through the likelihood. If they also decided the prior, the same reads would count twice, and a
+heterozygote seen on two reads would be judged more probable for having been seen. So the
+probability at site `i` is computed from every site except `i` (§3.4).
+
+## 2. Where it runs
+
+```text
+generate-psps → estimate-parameters → [first pass over the psps → model fit] → calling over the psps
+```
+
+**The first pass.** One extra streaming read of the cohort's psps, through calling's own walk with
+every sample's coefficient set to 0. At each biallelic SNP record it writes, for every sample, the
+genotype likelihoods of the sample's reads (the numbers the VCF writes as `PL`) and the site's
+allele frequency, to a temporary file in the run's work directory. It writes no VCF. The
+hidden-duplication filter does not run in this pass.
+
+- **Not the alignment files.** Reading them twice is ruled out (owner, 2026-12-06).
+- **Not the cohort in memory.** The emissions go to disk; the fit then reads them one batch of
+  samples at a time (§4).
+- **Chromosomes stay whole per worker**, as calling's do: the pass uses calling's own sharding,
+  which never cuts a segment.
+
+**The fit** reads the file, fits each sample's model, and turns each sample's per-site coefficients
+into piecewise-constant segments (§4.2), which calling reads.
+
+**Calling** reads the psps as today. Wherever a sample's coefficient is read — the frequency loop
+and the final pass's leave-one-out prior — it takes the segment's value at the locus instead of the
+sample's genome-wide one. Every locus gets a value: STR loci, indels and multi-allelic sites read
+the segment they fall in, though they do not feed the model.
+
+`call-from-alignments` writes psps internally first, so it can take the same step. **That is not
+built**: only `call-from-psps` runs it.
+
+## 3. The model
+
+### 3.1 Sites
+
+**Biallelic SNP records of the first pass, and nothing else** — as `bcftools roh` reads. STR
+records, indels and multi-allelic sites are left out, because their likelihoods carry stutter and
+alignment uncertainty that would read as heterozygosity. A record enters only if its filter is
+`PASS`.
+
+Sites are records the first pass called, so they are the cohort's candidate variant sites: every
+site where some sample's reads showed a non-reference base strongly enough to become a candidate.
+A monomorphic position says nothing about the state (both states predict the reference
+homozygote), so leaving those positions out loses nothing.
+
+### 3.2 Emissions: what a site says about the state
+
+At site `i`, with `L_i(g)` the likelihood of the sample's reads under genotype `g` (0, 1 or 2
+copies of the alternative allele) and `p_i` the allele frequency:
+
+```text
+P(reads at i | state s) = Σ_g  L_i(g) · P(g | s, p_i)
+
+P(g | s, p) = Hardy–Weinberg proportions mixed with the inbred branch at coefficient F_s:
+    g = 0:  (1−p)²·(1−F_s) + (1−p)·F_s
+    g = 1:  2p(1−p)·(1−F_s)
+    g = 2:  p²·(1−F_s) + p·F_s
+with F_s = F_az = 0.99 in the autozygous state and F_s = F_naz in the other.
+```
+
+**Genotype likelihoods, never calls.** At 3x a heterozygote shows both alleles only three times in
+four, and a site seen on one read cannot tell a heterozygote from a homozygote at all. A site with
+few reads therefore has nearly equal likelihoods and pulls the state probabilities little. That is
+how the model avoids reading missed heterozygotes as autozygosity: a hard call of `0/0` at a site
+read once would count as strong evidence of autozygosity, and a likelihood does not.
+
+**The allele frequency, and why it is not calling's.** Calling's frequency fit uses the inbreeding
+prior. A model whose input came from that fit would be fed the coefficient it is meant to estimate.
+The first pass runs calling's frequency loop with every coefficient set to 0, so `p_i` is the
+cohort's frequency under random mating, fitted from all samples' likelihoods. **The sample's own
+contribution is removed** before its emission is computed:
+
+```text
+p_i, without sample j  =  (2N·p_i − E_j) / (2N − 2)
+```
+
+where `N` is the number of samples the loop scored and `E_j` is sample `j`'s expected count of the
+alternative allele under `p_i` and `F = 0`. It is held inside `[1/(4N), 1 − 1/(4N)]`, so a variant
+only this sample carries still has a heterozygote the model can explain.
+
+The genotype likelihoods do not depend on any prior, so they carry no circularity. The error model
+inside them is the one `estimate-parameters` fitted.
+
+**With fewer than 5 samples there is no cohort frequency worth the name**, and the frequency would
+be mostly the sample's own data. The non-autozygous state then uses the sample's own genotype
+frequencies at the candidate sites, `(π0, π1, π2)`, fitted by the model, and the autozygous state
+draws one allele from them:
+
+```text
+non-autozygous:  P(g) = π_g
+autozygous:      P(g) = F_az · (π0 + π1/2,  0,  π2 + π1/2)  +  (1 − F_az) · π_g
+```
+
+At one sample the model reads only the sample's own density of heterozygous evidence along its
+chromosomes, as the spec's runs-of-homozygosity model did (`parameter_prepass_generic.md` §6.1).
+In this mode `F_naz` offered to calling is 0: without a cohort there is no expected heterozygosity
+to measure a deficit against, which is what calling does today at one sample.
+
+### 3.3 Transitions: how far a state lasts
+
+Each state has an **expected segment length**, `ℓ_az` and `ℓ_naz` in bases. Between two sites `d`
+bases apart, a sample in state `s` leaves it with probability
+
+```text
+P(switch | s, d) = 1 − exp(−d / ℓ_s)
+```
+
+so a long gap between sites makes a switch likely and two adjacent sites almost never switch. The
+chain starts each chromosome in the autozygous state with probability `ℓ_az / (ℓ_az + ℓ_naz)`, its
+long-run share. Each chromosome is a separate chain.
+
+### 3.4 Fitting, and the probability at each site
+
+**Fitted per sample by expectation-maximisation (Baum–Welch)**: four numbers, `ℓ_az`, `ℓ_naz`, and
+`F_naz` (or, below 5 samples, `π0, π1, π2` instead of `F_naz`). Each iteration runs the
+forward-backward algorithm over every chromosome, then:
+
+- `ℓ_az` and `ℓ_naz` each maximise the expected log-probability of the transitions, a
+  one-dimensional search on `log ℓ` between 1 kb and 1 Gb;
+- `F_naz` maximises the expected log-probability of the non-autozygous sites' data, searched in
+  `[0, F_az]`;
+- `π` is the non-autozygous sites' expected genotype counts.
+
+**Several starting points**, because expectation-maximisation climbs to the nearest stationary point
+([`parameter_prepass_generic.md`](parameter_prepass_generic.md) §6.5 records how a single start
+returned 0 with full confidence): autozygous share 0.1, 0.5 and 0.9, each with segments of 300 kb
+and 3 Mb. The start with the highest likelihood is kept. Each start stops when an iteration raises
+the log-likelihood by less than 0.01, or after 60 iterations.
+
+**The probability used at site `i`** is the forward probability up to site `i − 1`, carried across
+the gap to `i`, times the backward probability from site `i + 1`:
+
+```text
+P(s_i = s | every site but i)  ∝  [ Σ_s' α_{i−1}(s') · T(s' → s; d_i) ] · β_i(s)
+```
+
+where `α_{i−1}` is the probability of the data up to site `i − 1` and the state there, and `β_i(s)`
+the probability of the data after site `i` given state `s` at `i`. Both are the forward-backward's own
+quantities; leaving out the emission at `i` is the only change from the usual posterior.
+
+### 3.5 What happens at the two ends of the range
+
+| | what the model does |
+|---|---|
+| one sample | the sample's own genotype frequencies replace the cohort's (§3.2); `F_naz` offered to calling is 0 |
+| thousands of samples | each sample's model is fitted alone; the first pass writes three bytes a sample a site, and the fit reads them in batches sized to a memory budget (§4) |
+| about 3 reads a position | likelihoods, not calls (§3.2); state probabilities stay uncertain where sites are thin, and the coefficient falls back towards the sample's mixture |
+| hundreds of reads | likelihoods are sharp; a misplaced read pile that looks heterozygous inside an autozygous segment costs the autozygous state a factor of 100 per site (`1 − F_az = 0.01`), so a few such sites do not break a segment, and a cluster of them does |
+| a window with no sites | no emission; the transitions carry the probability across the gap, towards the long-run share as the gap grows |
+
+## 4. Storage and memory
+
+### 4.1 The emission file
+
+One file per run in the work directory, written by the first pass in genome order, in chunks of 4,096
+sites compressed with zstd. Each chunk holds the sites' positions and allele frequencies once, then
+each sample's likelihoods as three bytes a site: `L(g)` on the Phred scale relative to the most
+likely genotype, capped at 255 (a likelihood ratio of 10^25.5, past which nothing in the model
+changes). Within a chunk the samples' bytes are stored one sample after another, so the fit can take
+a batch of samples without decoding the others' bytes into memory.
+
+**What the owner's sketch asked for and what is stored instead.** The sketch was two numbers a site
+a sample, the log-likelihood under each state. Those depend on `F_naz` and `π`, which the fit
+changes at every iteration, so the file holds the genotype likelihoods they are computed from: three
+bytes instead of two numbers of two or four bytes.
+
+### 4.2 Segments handed to calling
+
+Each sample's per-site coefficient is cut into pieces of constant value. The probability of the
+autozygous state is quantised on the log-odds scale in steps of 0.5 between −12 and +12 (49 levels),
+which keeps the heterozygote's prior within about 1 Phred of the unquantised value. A segment runs
+from halfway after the previous site to halfway before the next site that changes level. Before a
+chromosome's first site and after its last, the nearest site's value holds. A chromosome with no
+site at all takes the sample's genome-wide mixture.
+
+Calling looks a locus up by binary search in the sample's segments for that chromosome.
+
+## 5. What it does not do
+
+- **It does not replace `estimate-parameters`' coefficient**: that one is still fitted, written to
+  the parameters file and used by the hidden-duplication filter and the refinement decision. Only
+  the genotype prior reads the per-site value.
+- **It does not refit the allele frequencies** of calling's own loop; calling fits them as before,
+  under the new prior.
+- **`F_az` is not fitted.** It is the cap; fitting it would reopen the 53-Phred penalty the cap was
+  restored to prevent (`calling_priors.md` §7).
+- **Ploidy above two** is not handled: the model is written for diploids, and a run at another
+  ploidy keeps the genome-wide coefficient.
