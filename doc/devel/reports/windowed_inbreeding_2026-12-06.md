@@ -737,6 +737,9 @@ back were not re-called. The baseline arm (a) is the same binary with
 way (two states; clusters with their own rate; clusters of 20 kb) are named where their numbers
 appear, in §2.3, §4.2 and §5.
 
+**Tests.** `cargo test --lib --tests` in the dev container at `e69c27cf`: 5,565 passed, none
+failed.
+
 **Code.**
 
 - `src/calling/local_inbreeding/model.rs`: the three-state model, the fit, and the leave-one-out
