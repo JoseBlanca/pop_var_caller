@@ -254,12 +254,14 @@ quantities; leaving out the emission at `i` is the only change from the usual po
 
 ### 4.1 The emission file
 
-One file per run in the work directory, written by the first pass in genome order, in chunks of 4,096
-sites compressed with zstd. Each chunk holds the sites' positions and allele frequencies once, then
-each sample's likelihoods as three bytes a site: `L(g)` on the Phred scale relative to the most
-likely genotype, capped at 255 (a likelihood ratio of 10^25.5, past which nothing in the model
-changes). Within a chunk the samples' bytes are stored one sample after another, so the fit can take
-a batch of samples without decoding the others' bytes into memory.
+One file per run, beside the parameters file and removed after the fit, written by the first pass in
+genome order, in chunks of 4,096 sites. Each chunk holds the sites' positions and allele frequencies
+once, compressed, then each sample's likelihoods as three bytes a site — `L(g)` on the Phred scale
+relative to the most likely genotype, capped at 255 (a likelihood ratio of 10^25.5, past which
+nothing in the model changes) — **each sample's slice compressed on its own**, behind a table of
+the slices' lengths. The fit reads one batch of samples at a time, sized so the batch's likelihoods
+fit in 2 GB, and seeks past the other samples' slices: a batch costs its own bytes, and the whole
+file is read once over all batches, however many there are.
 
 **What the owner's sketch asked for and what is stored instead.** The sketch was two numbers a site
 a sample, the log-likelihood under each state. Those depend on `F_naz` and `π`, which the fit

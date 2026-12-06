@@ -7,13 +7,18 @@
 //! ```text
 //!   magic       8 bytes  "PVCAZEM1"
 //!   samples     u32
-//!   chunks      repeated: compressed length u64, then the compressed chunk
-//!
-//!   a chunk, uncompressed:
-//!     sites      u32
-//!     per site   contig u32, position u64, alternative frequency f32, samples scored f32
-//!     per sample its sites' likelihoods, three bytes a site, one sample after another
+//!   chunks      repeated:
+//!     sites                 u32
+//!     site table length     u64, then the site table, compressed: per site contig u32,
+//!                           position u64, alternative frequency f32, samples scored f32
+//!     slice lengths         u32 per sample
+//!     slices                per sample, its sites' likelihoods, three bytes a site, compressed
+//!                           on its own
 //! ```
+//!
+//! **Each sample's slice is compressed on its own** so the fit, which reads a batch of samples at a
+//! time, reads and decompresses only that batch's bytes and seeks past the rest: at thousands of
+//! samples a file read whole for every batch would be read a hundred times.
 //!
 //! A likelihood byte is the genotype's likelihood on the Phred scale relative to the site's most
 //! likely genotype for that sample, capped at 255; three zeros mean the reads say nothing.
@@ -25,7 +30,7 @@ use std::path::{Path, PathBuf};
 
 use crate::vcf::{FilterVerdict, VcfRecord};
 
-const MAGIC: &[u8; 8] = b"PVCAZEM1";
+const MAGIC: &[u8; 8] = b"PVCAZEM2";
 
 /// **Sites a chunk holds.** At 63 samples a chunk is about 0.8 MB before compression, small enough
 /// to hold one at a time and large enough that the per-chunk header is noise.
@@ -210,43 +215,51 @@ impl EmissionFileWriter {
             return Ok(());
         }
         let n = self.pending.len();
-        let mut raw = Vec::with_capacity(4 + n * 20 + n * self.samples * 3);
-        raw.extend_from_slice(&(n as u32).to_le_bytes());
-        for row in &self.pending {
-            raw.extend_from_slice(&row.header.contig.to_le_bytes());
-            raw.extend_from_slice(&row.header.position.to_le_bytes());
-            raw.extend_from_slice(&row.header.alternative_frequency.to_le_bytes());
-            raw.extend_from_slice(&row.header.samples_scored.to_le_bytes());
-        }
-        for sample in 0..self.samples {
-            for row in &self.pending {
-                raw.extend_from_slice(&row.likelihood_phred[sample]);
-            }
-        }
-        let compressed = zstd::bulk::compress(&raw, COMPRESSION_LEVEL).map_err(|source| {
-            EmissionFileError::Io {
+        let compress = |raw: &[u8]| {
+            zstd::bulk::compress(raw, COMPRESSION_LEVEL).map_err(|source| EmissionFileError::Io {
                 action: "compressing a chunk of",
                 path: self.path.clone(),
                 source,
-            }
-        })?;
-        let io = |source| EmissionFileError::Io {
-            action: "writing",
-            path: self.path.clone(),
-            source,
+            })
         };
+        let mut sites = Vec::with_capacity(n * 20);
+        for row in &self.pending {
+            sites.extend_from_slice(&row.header.contig.to_le_bytes());
+            sites.extend_from_slice(&row.header.position.to_le_bytes());
+            sites.extend_from_slice(&row.header.alternative_frequency.to_le_bytes());
+            sites.extend_from_slice(&row.header.samples_scored.to_le_bytes());
+        }
+        let sites = compress(&sites)?;
+        let mut slices = Vec::with_capacity(self.samples);
+        let mut raw = Vec::with_capacity(n * 3);
+        for sample in 0..self.samples {
+            raw.clear();
+            for row in &self.pending {
+                raw.extend_from_slice(&row.likelihood_phred[sample]);
+            }
+            slices.push(compress(&raw)?);
+        }
+        let mut chunk = Vec::with_capacity(
+            4 + 8 + sites.len() + 4 * self.samples + slices.iter().map(Vec::len).sum::<usize>(),
+        );
+        chunk.extend_from_slice(&(n as u32).to_le_bytes());
+        chunk.extend_from_slice(&(sites.len() as u64).to_le_bytes());
+        chunk.extend_from_slice(&sites);
+        for slice in &slices {
+            chunk.extend_from_slice(&(slice.len() as u32).to_le_bytes());
+        }
+        for slice in &slices {
+            chunk.extend_from_slice(slice);
+        }
         self.out
-            .write_all(&(compressed.len() as u64).to_le_bytes())
-            .map_err(io)?;
-        self.out
-            .write_all(&compressed)
+            .write_all(&chunk)
             .map_err(|source| EmissionFileError::Io {
                 action: "writing",
                 path: self.path.clone(),
                 source,
             })?;
         self.stats.sites += n as u64;
-        self.stats.bytes += 8 + compressed.len() as u64;
+        self.stats.bytes += chunk.len() as u64;
         self.pending.clear();
         Ok(())
     }
@@ -311,30 +324,33 @@ pub fn read_samples(
     }
     let mut headers = Vec::new();
     let mut likelihoods: Vec<Vec<[u8; 3]>> = vec![Vec::new(); samples.len()];
+    let mut wanted: Vec<(usize, usize)> = samples
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(slot, sample)| (sample, slot))
+        .collect();
+    wanted.sort_unstable();
     let mut compressed = Vec::new();
+    let mut lengths = vec![0u32; run_samples];
     loop {
-        let mut length = [0u8; 8];
-        match input.read_exact(&mut length) {
+        let mut word = [0u8; 4];
+        match input.read_exact(&mut word) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(error) => return Err(io(error)),
         }
-        let length = u64::from_le_bytes(length) as usize;
-        compressed.resize(length, 0);
+        let n = u32::from_le_bytes(word) as usize;
+        let mut length = [0u8; 8];
+        input.read_exact(&mut length).map_err(io)?;
+        compressed.resize(u64::from_le_bytes(length) as usize, 0);
         input.read_exact(&mut compressed).map_err(io)?;
         let raw = zstd::stream::decode_all(compressed.as_slice()).map_err(io)?;
-        let n = u32::from_le_bytes(
-            raw.get(0..4)
-                .ok_or_else(malformed)?
-                .try_into()
-                .unwrap_or_default(),
-        ) as usize;
-        let header_bytes = 4 + n * 20;
-        if raw.len() != header_bytes + n * run_samples * 3 {
+        if raw.len() != n * 20 {
             return Err(malformed());
         }
         for site in 0..n {
-            let at = 4 + site * 20;
+            let at = site * 20;
             let field = |from: usize, to: usize| &raw[at + from..at + to];
             headers.push(SiteHeader {
                 contig: u32::from_le_bytes(field(0, 4).try_into().unwrap_or_default()),
@@ -345,13 +361,30 @@ pub fn read_samples(
                 samples_scored: f32::from_le_bytes(field(16, 20).try_into().unwrap_or_default()),
             });
         }
-        for (slot, &sample) in samples.iter().enumerate() {
-            let from = header_bytes + sample * n * 3;
-            for site in 0..n {
-                let at = from + site * 3;
-                likelihoods[slot].push([raw[at], raw[at + 1], raw[at + 2]]);
-            }
+        for slot in &mut lengths {
+            input.read_exact(&mut word).map_err(io)?;
+            *slot = u32::from_le_bytes(word);
         }
+        // **Only the slices asked for are read and decompressed**; the others are skipped by a
+        // seek, so a batch of samples costs its own bytes, not the whole file's.
+        let mut at_sample = 0;
+        for &(sample, slot) in &wanted {
+            let skip: i64 = lengths[at_sample..sample]
+                .iter()
+                .map(|&l| i64::from(l))
+                .sum();
+            input.seek_relative(skip).map_err(io)?;
+            compressed.resize(lengths[sample] as usize, 0);
+            input.read_exact(&mut compressed).map_err(io)?;
+            let raw = zstd::stream::decode_all(compressed.as_slice()).map_err(io)?;
+            if raw.len() != n * 3 {
+                return Err(malformed());
+            }
+            likelihoods[slot].extend(raw.chunks_exact(3).map(|b| [b[0], b[1], b[2]]));
+            at_sample = sample + 1;
+        }
+        let rest: i64 = lengths[at_sample..].iter().map(|&l| i64::from(l)).sum();
+        input.seek_relative(rest).map_err(io)?;
     }
     Ok((headers, likelihoods))
 }
