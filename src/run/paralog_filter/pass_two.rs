@@ -565,6 +565,8 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
                 positions,
                 ref_lens,
                 flank_records,
+                flagged_records_count_as_calls:
+                    super::shared_differences::flagged_records_count_as_calls(),
             },
         )
     });

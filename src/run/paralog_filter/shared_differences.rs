@@ -94,6 +94,18 @@ pub struct RecordPlaces {
     pub ref_lens: Vec<u32>,
     /// Each flank record's index with its window record's, ascending by the first.
     pub flank_records: Vec<(usize, usize)>,
+    /// **Whether a record this filter flags still counts as a call** for the rule — the
+    /// experiment switch `PVC_FOREIGN_FLAGGED_CALLED=1` ([`flagged_records_count_as_calls`]).
+    pub flagged_records_count_as_calls: bool,
+}
+
+/// **Whether a record the hidden-duplication filter flags counts as a call** when the rule asks
+/// whether a position carries one: `PVC_FOREIGN_FLAGGED_CALLED=1`. Off, the rule's "called" is
+/// the run's output; on, it is every record the run parked, so the rule never acts on the filter's
+/// own verdicts. An experiment switch, not an interface.
+#[must_use]
+pub fn flagged_records_count_as_calls() -> bool {
+    std::env::var_os("PVC_FOREIGN_FLAGGED_CALLED").is_some_and(|value| value == "1")
 }
 
 impl RecordPlaces {
@@ -110,7 +122,7 @@ impl RecordPlaces {
     fn written(&self, index: usize, flagged: &impl Fn(usize) -> bool) -> bool {
         match self.window_record_of(index) {
             Some(window) => flagged(window),
-            None => !flagged(index),
+            None => self.flagged_records_count_as_calls || !flagged(index),
         }
     }
 
@@ -176,6 +188,7 @@ mod tests {
             positions: records.iter().map(|&(p, _)| p).collect(),
             ref_lens: records.iter().map(|&(_, l)| l).collect(),
             flank_records: Vec::new(),
+            flagged_records_count_as_calls: false,
         }
     }
 
