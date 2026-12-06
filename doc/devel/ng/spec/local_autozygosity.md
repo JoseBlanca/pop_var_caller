@@ -270,16 +270,21 @@ bytes instead of two numbers of two or four bytes.
 
 ### 4.2 Segments handed to calling
 
-Each sample's per-site coefficient is cut into pieces of constant value. The probability of the
-autozygous state is quantised on the log-odds scale in steps of 0.5 between −12 and +12 (49 levels).
-**A site starts a new segment only when its level differs from the segment's by two or more**, so a
-segment's value is within one level (a factor of 1.65 in the odds, about 2 Phred on the
-heterozygote's prior where `F` is near 0.99) of every site it covers. Cut at every change of level,
-tomato2's samples (8 sites a kilobase) held 15,000 to 85,000 segments each; with the two-level rule,
-2,400 to 10,600. A segment starts halfway between the last site of the previous segment and its own
-first site. Before a
-chromosome's first site and after its last, the nearest site's value holds. A chromosome with no
-site at all takes the sample's genome-wide mixture.
+Each sample's per-site coefficient is cut into pieces of constant value. **A site starts a new
+segment only where the prior would change materially**: where its coefficient differs from the
+segment's by 0.05 or more, or its heterozygote penalty `−ln(1 − F)` by 0.25 or more (a factor of
+1.28 on the heterozygote's prior, about 1 Phred). The first bounds the homozygote terms of the
+prior, which move with `F`; the second the heterozygote term, which moves with `1 − F` and is what
+changes near `F = 0.99`. A segment holds the coefficient of its first site, and starts halfway
+between the last site of the previous segment and its own first site. Before a chromosome's first
+site and after its last, the nearest segment's value holds. A chromosome with no site at all takes
+the sample's genome-wide mixture.
+
+*Two cuts measured and dropped.* Cut at every change of the autozygous probability's level on the
+log-odds scale (steps of 0.5), tomato2's samples (59, 8 sites a kilobase) held 15,000 to 85,000
+segments each. With a new segment only at two levels' difference, 2,400 to 10,600 — and the
+simulation's 10-sample cohort at 3x 24,507 over 12 Mb, most where an outbred sample's probability
+wandered between 0.001 and 0.05, which moves the coefficient by under 0.05.
 
 Calling looks a locus up by binary search in the sample's segments for that chromosome.
 

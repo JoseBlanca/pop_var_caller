@@ -28,32 +28,27 @@ const FORMAT_LINE: &str = "##pvc-autozygosity-segments=1";
 const PARAMETERS_DIGEST_KEY: &str = "##parameters-digest=";
 const PSP_SET_DIGEST_KEY: &str = "##psp-set-digest=";
 
-/// **The step of the quantised autozygous probability, on the log-odds scale**, and the largest
-/// log-odds kept (spec §4.2): 49 levels between −12 and +12. A step of 0.5 changes the odds by a
-/// factor of 1.65, which keeps the heterozygote prior within about 1 Phred of the unquantised one
-/// near `F = 0.99`.
-const LOG_ODDS_STEP: f64 = 0.5;
-const LARGEST_LOG_ODDS: f64 = 12.0;
+/// **How far a site's coefficient may move from its segment's before it starts a new segment**
+/// (spec §4.2): by 0.05 in the coefficient itself, or by 0.25 in the heterozygote's penalty
+/// `−ln(1 − F)`. The first bounds the homozygote terms of the prior, which move with `F`; the
+/// second bounds the heterozygote term, which moves with `1 − F` and is what changes near
+/// `F = 0.99` (0.25 is a factor of 1.28, about 1 Phred).
+///
+/// Cut on the autozygous probability's log-odds instead (steps of 0.5, a new segment at two
+/// steps), the simulation's 10-sample cohort at 3x held 24,507 segments over 12 Mb, most of them
+/// where the probability wandered between 0.001 and 0.05 in outbred samples — a change of under
+/// 0.05 in the coefficient, which no genotype notices.
+pub const LARGEST_COEFFICIENT_CHANGE_IN_A_SEGMENT: f64 = 0.05;
+/// See [`LARGEST_COEFFICIENT_CHANGE_IN_A_SEGMENT`].
+pub const LARGEST_PENALTY_CHANGE_IN_A_SEGMENT: f64 = 0.25;
 
-/// **How many levels a site must differ from its segment's before it starts a new one** (spec
-/// §4.2). At one level, every wiggle of a probability that hovers near a level's edge starts a
-/// segment: 15,000 to 85,000 segments a sample on tomato2 (59 samples, 8 sites a kilobase). At
-/// two, a segment's value is within one level (0.5 on the log-odds scale, a factor of 1.65 in the
-/// odds) of every site it covers, plus the rounding.
-pub const LEVELS_BEFORE_A_NEW_SEGMENT: i32 = 2;
-
-/// The quantised level of an autozygous probability: an integer in `[−24, 24]`.
+/// Whether a site whose coefficient is `site` belongs in a new segment rather than the one whose
+/// coefficient is `segment`.
 #[must_use]
-pub fn level_of(probability: f64) -> i32 {
-    let p = probability.clamp(1e-300, 1.0 - 1e-16);
-    let log_odds = crate::float::ln(p / (1.0 - p)).clamp(-LARGEST_LOG_ODDS, LARGEST_LOG_ODDS);
-    (log_odds / LOG_ODDS_STEP).round() as i32
-}
-
-/// The probability a level stands for.
-#[must_use]
-pub fn probability_of(level: i32) -> f64 {
-    1.0 / (1.0 + crate::float::exp(-f64::from(level) * LOG_ODDS_STEP))
+pub fn changes_the_prior(segment: f64, site: f64) -> bool {
+    let penalty = |coefficient: f64| -crate::float::ln(1.0 - coefficient);
+    (site - segment).abs() >= LARGEST_COEFFICIENT_CHANGE_IN_A_SEGMENT
+        || (penalty(site) - penalty(segment)).abs() >= LARGEST_PENALTY_CHANGE_IN_A_SEGMENT
 }
 
 /// **One sample's segments.**
@@ -85,24 +80,24 @@ impl SampleSegments {
             .zip(&result.leave_one_out_autozygous_probability)
         {
             let mut segments: Vec<(u64, f64)> = Vec::new();
-            // The level the current segment was started at, and the last site's position.
-            let mut current: Option<(i32, u64)> = None;
+            // The current segment's coefficient, and the last site's position.
+            let mut current: Option<(f64, u64)> = None;
             for (&position, &probability) in chromosome.positions.iter().zip(probabilities) {
-                let level = level_of(probability);
+                let coefficient = fit.coefficient_at(probability);
                 match current {
-                    Some((segment_level, _))
-                        if (level - segment_level).abs() < LEVELS_BEFORE_A_NEW_SEGMENT =>
+                    Some((segment_coefficient, _))
+                        if !changes_the_prior(segment_coefficient, coefficient) =>
                     {
-                        current = Some((segment_level, position));
+                        current = Some((segment_coefficient, position));
                     }
                     Some((_, previous_position)) => {
                         let start = previous_position + (position - previous_position).div_ceil(2);
-                        segments.push((start, fit.coefficient_at(probability_of(level))));
-                        current = Some((level, position));
+                        segments.push((start, coefficient));
+                        current = Some((coefficient, position));
                     }
                     None => {
-                        segments.push((1, fit.coefficient_at(probability_of(level))));
-                        current = Some((level, position));
+                        segments.push((1, coefficient));
+                        current = Some((coefficient, position));
                     }
                 }
             }
@@ -387,11 +382,13 @@ mod tests {
     }
 
     #[test]
-    fn levels_cover_the_probability_range_symmetrically() {
-        assert_eq!(level_of(0.5), 0);
-        assert_eq!(level_of(1.0), 24);
-        assert_eq!(level_of(0.0), -24);
-        assert!((probability_of(level_of(0.9)) - 0.9).abs() < 0.03);
+    fn a_new_segment_starts_where_the_prior_changes_materially() {
+        // Low coefficients: the coefficient's own change decides.
+        assert!(!changes_the_prior(0.13, 0.17));
+        assert!(changes_the_prior(0.13, 0.19));
+        // Near the cap: the heterozygote's penalty decides, 0.98 to 0.99 is a factor of two.
+        assert!(changes_the_prior(0.98, 0.99));
+        assert!(!changes_the_prior(0.989, 0.99));
     }
 
     /// **Segments start halfway between sites that change level, and a lookup reads the segment
