@@ -1,7 +1,7 @@
 # ng — a sample's inbreeding coefficient along its genome
 
 *Design spec, 2026-12-06. **Built, not adopted**: the code exists on branch `windowed-f`, runs only
-when the environment variable `PVC_AUTOZYGOSITY` is set, and is measured in
+when the environment variable `PVC_AUTOZYGOSITY` is set (§6), and is measured in
 `doc/devel/reports/windowed_inbreeding_2026-12-06.md`. Without the variable, calling uses one
 coefficient per sample, as [`calling_priors.md`](calling_priors.md) §7 describes. The owner set the
 shape on 2026-12-06: a hidden Markov model over sites rather than fixed windows, marginalised over
@@ -106,7 +106,7 @@ At site `i`, with `L_i(g)` the likelihood of the sample's reads under genotype `
 copies of the alternative allele) and `p_i` the allele frequency:
 
 ```text
-P(reads at i | state s) = Σ_g  L_i(g) · P(g | s, p_i)
+P(reads at i | state s) = (1 − r) · Σ_g L_i(g) · P(g | s, p_i)  +  r · L_i(0/1)
 
 P(g | s, p) = Hardy–Weinberg proportions mixed with the inbred branch at coefficient F_s:
     g = 0:  (1−p)²·(1−F_s) + (1−p)·F_s
@@ -114,6 +114,15 @@ P(g | s, p) = Hardy–Weinberg proportions mixed with the inbred branch at coeff
     g = 2:  p²·(1−F_s) + p·F_s
 with F_s = F_az = 0.99 in the autozygous state and F_s = F_naz in the other.
 ```
+
+**`r` is the false-heterozygote rate**: the probability that a site shows a heterozygote whatever
+the state — a misplaced read, a collapsed paralog. It is fitted per sample and is the same in both
+states, so a uniform floor of false heterozygotes lifts both and does not move a site between them
+(`parameter_prepass_generic.md` §6.1 makes the same argument for its fitted inside-run
+heterozygote share). **It is capped at 0.01.** On the tomato2 inbred samples it fits 2 × 10⁻⁵ to
+10⁻³; left free to 0.2 it reached 0.15 on a hybrid, where it let the autozygous state explain
+stretches heterozygous at one site in seven — stretches calling would then have called at
+`F = 0.99`. A partial deficit of heterozygotes is `F_naz`'s to fit, not `r`'s.
 
 **Genotype likelihoods, never calls.** At 3x a heterozygote shows both alleles only three times in
 four, and a site seen on one read cannot tell a heterozygote from a homozygote at all. A site with
@@ -166,6 +175,31 @@ so a long gap between sites makes a switch likely and two adjacent sites almost 
 chain starts each chromosome in the autozygous state with probability `ℓ_az / (ℓ_az + ℓ_naz)`, its
 long-run share. Each chromosome is a separate chain.
 
+**Both lengths are held between 50 kb and 1 Gb.** Left free down to 1 kb, an outbred simulated
+sample (a site a kilobase, 10 reads) fitted autozygous segments of 4.8 kb and put a chance run of
+ten homozygous sites at an autozygous probability of 0.92. Autozygosity that short is old enough
+that the population's allele frequencies already carry it; the segments this model is for —
+introgressed blocks and the stretches two parental lines share — are hundreds of kilobases long
+(median 400 kb among the owner's heterozygous tomato blocks). **The floor binds on real data**:
+on tomato2 (59 samples, about 5x) the non-autozygous length sits at 50 kb for most samples, and
+lowered to 20 kb it sits at 20 kb. The data ask for short non-autozygous stretches inside
+autozygous genome, which are clustered heterozygous-looking sites — the false-heterozygote rate,
+being per site, cannot absorb a cluster. A third, short-lived state for such clusters is the open
+problem this leaves (§7).
+
+**How this differs from `bcftools roh`** ([`bcftools/vcfroh.c`](../../../../bcftools/vcfroh.c),
+lines 452–499), whose hidden Markov model is the precedent:
+
+| | `bcftools roh` | here |
+|---|---|---|
+| autozygous emission | `(1−f)·P(D\|RR) + f·P(D\|AA)`: `F = 1` exactly | `F_az = 0.99`, plus the false-heterozygote rate |
+| non-autozygous emission | Hardy–Weinberg at `f` | Hardy–Weinberg mixed with the inbred branch at a fitted `F_naz` |
+| frequency | per site, from a tag or the samples | per site, the first pass's frequency under `F = 0` with the sample left out |
+| transitions | `P(AZ\|HW)·c_i`, `c_i` the genetic distance (or bases × a rate), capped at 1 | `1 − exp(−d/ℓ_s)` per state |
+| parameters | fixed (`6.7e-8`, `5e-9`), or Viterbi training | `ℓ_az`, `ℓ_naz`, `F_naz`, `r` by Baum–Welch from six starts |
+| output | Viterbi path and per-site posterior | per-site probability **without the site's own emission**, as segments |
+| one sample | needs a frequency from somewhere | the sample's own genotype frequencies (§3.2) |
+
 ### 3.4 Fitting, and the probability at each site
 
 **Fitted per sample by expectation-maximisation (Baum–Welch)**: four numbers, `ℓ_az`, `ℓ_naz`, and
@@ -183,6 +217,10 @@ forward-backward algorithm over every chromosome, then:
 returned 0 with full confidence): autozygous share 0.1, 0.5 and 0.9, each with segments of 300 kb
 and 3 Mb. The start with the highest likelihood is kept. Each start stops when an iteration raises
 the log-likelihood by less than 0.01, or after 60 iterations.
+
+The false-heterozygote rate is updated by maximising the expected log-probability of every site's
+data over `[0, 0.01]`, and starts at 0.001. The starting lengths are clamped to the bounds above:
+a start below the floor scored best on one tomato2 sample and was kept without ever being fitted.
 
 **The probability used at site `i`** is the forward probability up to site `i − 1`, carried across
 the gap to `i`, times the backward probability from site `i + 1`:
@@ -224,13 +262,53 @@ bytes instead of two numbers of two or four bytes.
 ### 4.2 Segments handed to calling
 
 Each sample's per-site coefficient is cut into pieces of constant value. The probability of the
-autozygous state is quantised on the log-odds scale in steps of 0.5 between −12 and +12 (49 levels),
-which keeps the heterozygote's prior within about 1 Phred of the unquantised value. A segment runs
-from halfway after the previous site to halfway before the next site that changes level. Before a
+autozygous state is quantised on the log-odds scale in steps of 0.5 between −12 and +12 (49 levels).
+**A site starts a new segment only when its level differs from the segment's by two or more**, so a
+segment's value is within one level (a factor of 1.65 in the odds, about 2 Phred on the
+heterozygote's prior where `F` is near 0.99) of every site it covers. Cut at every change of level,
+tomato2's samples (8 sites a kilobase) held 15,000 to 85,000 segments each; with the two-level rule,
+2,400 to 10,600. A segment starts halfway between the last site of the previous segment and its own
+first site. Before a
 chromosome's first site and after its last, the nearest site's value holds. A chromosome with no
 site at all takes the sample's genome-wide mixture.
 
 Calling looks a locus up by binary search in the sample's segments for that chromosome.
+
+### 4.3 Where the segments and the fitted values are kept
+
+**Not in the psps** (owner, 2026-12-06). A psp holds only what one sample's alignments say, which is
+why it never needs regenerating; the segments depend on the cohort's allele frequencies and on the
+fitted error model.
+
+**The segments file** sits beside the parameters file, named after it with
+`.autozygosity_segments.tsv` appended. It is text, one block a sample, so per-sample fits can write
+their blocks independently and be concatenated:
+
+```text
+##pvc-autozygosity-segments=1
+##parameters-digest=<16 hex digits>
+##psp-set-digest=<16 hex digits>
+sample<TAB><name><TAB><genome-wide mixture><TAB><segment count>
+<contig name><TAB><first position><TAB><coefficient>        one line a segment
+```
+
+- **`parameters-digest`** is a 64-bit xxh3 of the parameters file as this build writes it, without
+  its `[autozygosity]` section — so writing that section does not change the digest.
+- **`psp-set-digest`** is a 64-bit xxh3 of each psp's sample name and footer (block-index and trailer
+  offsets and lengths, block count, block-index checksum), in the run's order.
+- **The genome-wide mixture** is the coefficient at the sample's realised autozygous share, used on a
+  contig where the sample has no segment.
+
+**Calling refuses**, naming the file and the cause, a segments file that is missing, carries either
+digest other than the run's, lacks a block for one of the run's samples, names a contig the
+reference does not have, or holds a coefficient outside `[0, 1)` (design principle 3). It does not
+fall back to the genome-wide coefficients.
+
+**The fitted values** go into the parameters file, as an optional `[autozygosity]` section with one
+row a sample: `autozygous_segment_bp`, `non_autozygous_segment_bp`, `autozygous_share`,
+`non_autozygous_coefficient`, `genotype_frequencies` (`cohort_frequency` or
+`own_genotype_frequencies`), `sites` and `segments`. Calling does not read it. An older build
+refuses a file that carries it, as an unknown key; the format version is unchanged.
 
 ## 5. What it does not do
 
@@ -243,3 +321,24 @@ Calling looks a locus up by binary search in the sample's segments for that chro
   restored to prevent (`calling_priors.md` §7).
 - **Ploidy above two** is not handled: the model is written for diploids, and a run at another
   ploidy keeps the genome-wide coefficient.
+
+## 6. How it is run while not adopted
+
+| `PVC_AUTOZYGOSITY` | what `call-from-psps` does |
+|---|---|
+| unset | calls as before, with each sample's genome-wide coefficient |
+| `estimate` | the first pass, the fit, the segments file, the `[autozygosity]` section; no calls |
+| `use` | calls with the segments file beside `--parameters`, refusing a missing or mismatched one |
+| `estimate-and-call` | both, in one command |
+
+All three need `--parameters`. `PVC_AUTOZYGOSITY_KEEP_EMISSIONS` keeps the first pass's emission
+file for diagnosis (`examples/autozygosity_probe.rs` reads it). Adoption would replace the variable
+with a step of its own between `estimate-parameters` and calling, run by both calling commands.
+
+## 7. Open
+
+- **Clustered false heterozygotes** (§3.3): a third state, short-lived and heterozygote-rich, which
+  the prior would treat as the state it interrupts.
+- **The first pass is a whole calling pass** with the coefficients at 0. Restricting it to biallelic
+  SNP candidates, skipping repeat tracts and indels, would cut its cost; it is not done.
+- **`call-from-alignments`** does not run the step.
