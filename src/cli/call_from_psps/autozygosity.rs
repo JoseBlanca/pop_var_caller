@@ -15,8 +15,8 @@ use std::time::Instant;
 use rayon::prelude::*;
 
 use crate::calling::local_inbreeding::emission_file::{
-    EmissionFileError, EmissionFileStats, LARGEST_PHRED, STRAY_READ_RATE, SiteHeader, SiteRow,
-    likelihoods_of, read_samples, with_stray_reads,
+    EmissionFileError, EmissionFileStats, LARGEST_PHRED, STRAY_READS, SiteHeader, SiteRow,
+    StrayReads, likelihoods_of, read_samples, with_stray_reads,
 };
 use crate::calling::local_inbreeding::model::{
     ChromosomeSites, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES, GenotypeFrequencySource, fit_sample,
@@ -124,21 +124,40 @@ fn forced_prior_from_environment() -> Result<Option<bool>, AutozygosityStepError
     }
 }
 
-/// **The variable that sets the stray-read rate of the first pass's likelihoods, for measurement
-/// only**: a number from 0 (the calling model's likelihoods unchanged) to 0.5; unset,
-/// [`STRAY_READ_RATE`].
-const STRAY_READ_RATE_VARIABLE: &str = "PVC_AUTOZYGOSITY_STRAY_READ_RATE";
+/// **The variable that sets the first pass's stray reads, for measurement only**: `off` (the
+/// calling model's likelihoods unchanged), or three numbers `per_read_rate,site_share,site_fraction`;
+/// unset or unreadable, [`STRAY_READS`].
+const STRAY_READS_VARIABLE: &str = "PVC_AUTOZYGOSITY_STRAY_READS";
 
 /// Read once a process: the first pass asks at every record.
-fn stray_read_rate_from_environment() -> f64 {
-    static RATE: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| {
-        std::env::var(STRAY_READ_RATE_VARIABLE)
-            .ok()
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|rate| (0.0..=0.5).contains(rate))
-            .unwrap_or(STRAY_READ_RATE)
+fn stray_reads_from_environment() -> StrayReads {
+    static STRAYS: std::sync::LazyLock<StrayReads> = std::sync::LazyLock::new(|| {
+        let value = std::env::var(STRAY_READS_VARIABLE).unwrap_or_default();
+        if value == "off" {
+            return StrayReads {
+                per_read_rate: 0.0,
+                site_share: 0.0,
+                site_fraction: 0.0,
+            };
+        }
+        let numbers: Vec<f64> = value
+            .split(',')
+            .filter_map(|part| part.trim().parse::<f64>().ok())
+            .collect();
+        match numbers[..] {
+            [per_read_rate, site_share, site_fraction]
+                if numbers.iter().all(|number| (0.0..=0.5).contains(number)) =>
+            {
+                StrayReads {
+                    per_read_rate,
+                    site_share,
+                    site_fraction,
+                }
+            }
+            _ => STRAY_READS,
+        }
     });
-    *RATE
+    *STRAYS
 }
 
 /// Where the first pass writes its emissions: beside the parameters file, removed after the fit.
@@ -399,10 +418,10 @@ pub(super) fn install_segments(
 /// among many is weak evidence of a heterozygote.
 #[must_use]
 pub(super) fn site_row_of(record: &VcfRecord) -> Option<SiteRow> {
-    site_row_with_stray_reads(record, stray_read_rate_from_environment())
+    site_row_with_stray_reads(record, stray_reads_from_environment())
 }
 
-fn site_row_with_stray_reads(record: &VcfRecord, stray_read_rate: f64) -> Option<SiteRow> {
+fn site_row_with_stray_reads(record: &VcfRecord, stray: StrayReads) -> Option<SiteRow> {
     if record.filter() != FilterVerdict::Pass {
         return None;
     }
@@ -429,7 +448,7 @@ fn site_row_with_stray_reads(record: &VcfRecord, stray_read_rate: f64) -> Option
                     ],
                     reads.first().copied().unwrap_or(0),
                     reads.get(1).copied().unwrap_or(0),
-                    stray_read_rate,
+                    stray,
                 );
                 let best = log_likelihoods
                     .iter()
