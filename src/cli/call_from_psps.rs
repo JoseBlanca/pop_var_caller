@@ -920,8 +920,9 @@ fn first_pass_over(
     ploidy: crate::types::Ploidy,
     psps: Vec<PathBuf>,
 ) -> Result<FirstPassOutcome, CallFromPspsCliError> {
-    use crate::calling::local_inbreeding::emission_file::{EmissionFileWriter, site_row_of};
+    use crate::calling::local_inbreeding::emission_file::EmissionFileWriter;
     use crate::calling::local_inbreeding::{LocalInbreeding, install};
+    use autozygosity::site_row_of;
     if ploidy.get() != 2 {
         return Err(AutozygosityStepError::NotDiploid {
             ploidy: ploidy.get(),

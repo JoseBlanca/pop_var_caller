@@ -28,8 +28,6 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
-use crate::vcf::{FilterVerdict, VcfRecord};
-
 const MAGIC: &[u8; 8] = b"PVCAZEM2";
 
 /// **Sites a chunk holds.** At 63 samples a chunk is about 0.8 MB before compression, small enough
@@ -41,7 +39,7 @@ const COMPRESSION_LEVEL: i32 = 3;
 
 /// The largest likelihood byte: a ratio of 10^25.5 to the best genotype, past which nothing in the
 /// model changes.
-const LARGEST_PHRED: f64 = 255.0;
+pub const LARGEST_PHRED: f64 = 255.0;
 
 /// **What one site says, shared by every sample.**
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,55 +61,6 @@ pub struct SiteRow {
     pub header: SiteHeader,
     /// One entry a sample of the run, in the run's order.
     pub likelihood_phred: Vec<[u8; 3]>,
-}
-
-/// **The row a called record contributes, or `None`**: only a `PASS` record with two alleles of
-/// one base each, at diploidy, enters the model (spec §3.1).
-#[must_use]
-pub fn site_row_of(record: &VcfRecord) -> Option<SiteRow> {
-    if record.filter() != FilterVerdict::Pass {
-        return None;
-    }
-    let alleles = record.alleles();
-    if alleles.len() != 2 || alleles.iter().any(|allele| allele.len() != 1) {
-        return None;
-    }
-    let copies = record.expected_copies();
-    let total: f64 = copies.iter().sum();
-    if copies.len() != 2 || total <= 0.0 {
-        return None;
-    }
-    let region = record.region();
-    let mut likelihood_phred = Vec::with_capacity(record.sample_columns().len());
-    for column in record.sample_columns() {
-        let phred = match &column.genotype_rows {
-            Some(rows) if rows.log_likelihoods.len() == 3 => {
-                let best = rows
-                    .log_likelihoods
-                    .iter()
-                    .copied()
-                    .fold(f64::NEG_INFINITY, f64::max);
-                let mut out = [0u8; 3];
-                for (slot, &log_likelihood) in out.iter_mut().zip(rows.log_likelihoods.iter()) {
-                    let phred = -10.0 * (log_likelihood - best) / std::f64::consts::LN_10;
-                    *slot = phred.round().clamp(0.0, LARGEST_PHRED) as u8;
-                }
-                out
-            }
-            // Not diploid, or no rows: the reads say nothing the model can read.
-            _ => [0, 0, 0],
-        };
-        likelihood_phred.push(phred);
-    }
-    Some(SiteRow {
-        header: SiteHeader {
-            contig: region.contig.get(),
-            position: region.start.get(),
-            alternative_frequency: (copies[1] / total) as f32,
-            samples_scored: (total / 2.0) as f32,
-        },
-        likelihood_phred,
-    })
 }
 
 /// The linear likelihoods of three Phred bytes, the best 1.

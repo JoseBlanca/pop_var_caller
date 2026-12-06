@@ -15,7 +15,8 @@ use std::time::Instant;
 use rayon::prelude::*;
 
 use crate::calling::local_inbreeding::emission_file::{
-    EmissionFileError, EmissionFileStats, likelihoods_of, read_samples,
+    EmissionFileError, EmissionFileStats, LARGEST_PHRED, SiteHeader, SiteRow, likelihoods_of,
+    read_samples,
 };
 use crate::calling::local_inbreeding::model::{
     ChromosomeSites, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES, GenotypeFrequencySource, fit_sample,
@@ -28,6 +29,7 @@ use crate::calling::local_inbreeding::segments::{
 use crate::calling::local_inbreeding::{LocalInbreeding, install};
 use crate::calling::parameters_file::{Autozygosity, AutozygosityRow, ParametersFile};
 use crate::psp::{PspReadError, PspReader};
+use crate::vcf::{FilterVerdict, VcfRecord};
 
 /// The environment variable that turns the step on.
 pub(super) const MODE_VARIABLE: &str = "PVC_AUTOZYGOSITY";
@@ -341,4 +343,53 @@ pub(super) fn install_segments(
         segments,
     ))));
     Ok(total)
+}
+
+/// **The row a called record contributes, or `None`**: only a `PASS` record with two alleles of
+/// one base each, at diploidy, enters the model (spec §3.1).
+#[must_use]
+pub(super) fn site_row_of(record: &VcfRecord) -> Option<SiteRow> {
+    if record.filter() != FilterVerdict::Pass {
+        return None;
+    }
+    let alleles = record.alleles();
+    if alleles.len() != 2 || alleles.iter().any(|allele| allele.len() != 1) {
+        return None;
+    }
+    let copies = record.expected_copies();
+    let total: f64 = copies.iter().sum();
+    if copies.len() != 2 || total <= 0.0 {
+        return None;
+    }
+    let region = record.region();
+    let mut likelihood_phred = Vec::with_capacity(record.sample_columns().len());
+    for column in record.sample_columns() {
+        let phred = match &column.genotype_rows {
+            Some(rows) if rows.log_likelihoods.len() == 3 => {
+                let best = rows
+                    .log_likelihoods
+                    .iter()
+                    .copied()
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let mut out = [0u8; 3];
+                for (slot, &log_likelihood) in out.iter_mut().zip(rows.log_likelihoods.iter()) {
+                    let phred = -10.0 * (log_likelihood - best) / std::f64::consts::LN_10;
+                    *slot = phred.round().clamp(0.0, LARGEST_PHRED) as u8;
+                }
+                out
+            }
+            // Not diploid, or no rows: the reads say nothing the model can read.
+            _ => [0, 0, 0],
+        };
+        likelihood_phred.push(phred);
+    }
+    Some(SiteRow {
+        header: SiteHeader {
+            contig: region.contig.get(),
+            position: region.start.get(),
+            alternative_frequency: (copies[1] / total) as f32,
+            samples_scored: (total / 2.0) as f32,
+        },
+        likelihood_phred,
+    })
 }
