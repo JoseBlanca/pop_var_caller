@@ -1646,7 +1646,13 @@ fn both_walkers_report_the_same_error_on_the_same_malformed_input() {
         let case = Case {
             reference: reference.clone(),
             reads,
-            config: WalkerConfig::default(),
+            // The clipped-substitution rule holds a locus showing a substitution until reads
+            // past it arrive, so a walk that fails first never hands it over; production had no
+            // such rule, and its frozen stream is compared with the rule off.
+            config: WalkerConfig {
+                clipped_snp_rule: None,
+                ..WalkerConfig::default()
+            },
             reads_with_live_adaptor_boundary: 0,
         };
         assert_same_walk(name, &ng_walk(&case), &frozen);
