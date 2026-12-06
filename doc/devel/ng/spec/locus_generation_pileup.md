@@ -600,10 +600,10 @@ but each wrong one is a wrong call where there was none, so the condition is on 
 **Aligner dependence.** The rule only finds clips that hold one mismatch. BWA-MEM, which aligned
 the HG002 reads, clips a single mismatch near a read's end; minimap2 `-x sr`, which aligned the
 tomato reads, extends through it and clips only at two or more mismatches. On the tomato data the
-rule changes no stored locus.
+rule changes 38 stored observations in 63 accessions at full depth and no record.
 
 **At high depth** the rule mostly adds clipped reads to loci already built, capped by the aligned
-count; at 30x on HG002 chr20 it added about 30 true calls for 9 false ones (the report's §4).
+count; at 30x on HG002 chr20 it added 22 to 31 true SNPs for 6 to 9 false ones (the report's §4).
 
 ---
 

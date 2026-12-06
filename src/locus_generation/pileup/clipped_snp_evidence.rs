@@ -56,10 +56,10 @@
 //! # Why the clip is checked over so few bases
 //!
 //! The mapper clips a read when the mismatch lies within a few bases of its end, so the clips
-//! that carry a real substitution are short. At 10x on chr20:10–20 Mb, of the 79 true sites with
+//! that carry a real substitution are short. At 10x on chr20:10–20 Mb, of the 80 true sites with
 //! one aligned variant read and a clipped one, 16 had no clipped base besides the variant, 38 had
 //! one or two, 25 three or four, and one had five or more. A floor of five matching bases would
-//! keep one site in 79. A floor of one removes the clips that hold the variant base alone, where
+//! keep one site in 80. A floor of one removes the clips that hold the variant base alone, where
 //! nothing can be compared with the reference, and keeps 64. After pvc's prior and artifact
 //! penalties it gave 67 more true calls and 1 more false one on that stretch, against 87 and 3
 //! with no floor.
