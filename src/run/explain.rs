@@ -463,22 +463,27 @@ pub(crate) fn calling_rows<S>(
     let table = GenotypeTable::build(ploidy, candidates.len());
     let genotypes = table.view();
     for (row, &run_sample) in scratch.run_sample_of_each_row().iter().enumerate() {
+        let priors = sample_log_priors(inference, run_sample);
         for (at, likelihood) in scratch.sample_genotype_likelihoods(row).iter().enumerate() {
             let named = genotypes
                 .allele_counts_of(GenotypeIdx(at as u32))
                 .map_or_else(|| format!("#{at}"), genotype_from_counts);
-            rows.push(
-                ExplainRow::of(
-                    region,
-                    ExplainStep::Likelihood,
-                    format!("{:.4}", likelihood.0),
-                )
-                .for_sample(run_sample)
-                .about(named)
-                // Every digit, because the flatness test (`reads_said_nothing`) compares rows
-                // exactly, and two values that agree to four decimals can still differ there.
-                .with("exact", format!("{:?}", likelihood.0)),
-            );
+            let mut explained = ExplainRow::of(
+                region,
+                ExplainStep::Likelihood,
+                format!("{:.4}", likelihood.0),
+            )
+            .for_sample(run_sample)
+            .about(named)
+            // Every digit, because the flatness test (`reads_said_nothing`) compares rows
+            // exactly, and two values that agree to four decimals can still differ there.
+            .with("exact", format!("{:?}", likelihood.0));
+            if let Some((prior, posterior)) = priors.as_ref().and_then(|p| p.get(at)) {
+                explained = explained
+                    .with("log_prior", format!("{prior:.4}"))
+                    .with("posterior", format!("{posterior:.6}"));
+            }
+            rows.push(explained);
         }
     }
     for (run_sample, call) in inference.per_sample.iter().enumerate() {
@@ -513,6 +518,44 @@ pub(crate) fn calling_rows<S>(
             .with("converged", inference.converged)
             .with("passes", inference.passes),
     );
+}
+
+/// **One called sample's genotype prior and posterior**, per genotype in the table's order, or
+/// `None` for a sample with no call.
+///
+/// The prior is recovered from the call rather than kept: the posterior is likelihood plus prior,
+/// normalised, so `ln(posterior) − likelihood` is the log prior up to one constant, and the
+/// constant is fixed by making the priors sum to one. Exact to floating-point rounding wherever
+/// the posterior has not underflowed; a genotype whose posterior is zero gets `−inf`, which says
+/// only that the prior and likelihood together put it below `f64`'s range.
+fn sample_log_priors(inference: &LocusInference, run_sample: usize) -> Option<Vec<(f64, f64)>> {
+    let SampleGenotypeCall::Called { genotype_rows, .. } = inference.per_sample.get(run_sample)?
+    else {
+        return None;
+    };
+    let unnormalised: Vec<f64> = genotype_rows
+        .posteriors
+        .iter()
+        .zip(genotype_rows.log_likelihoods.iter())
+        .map(|(&posterior, &likelihood)| crate::float::ln(posterior) - likelihood)
+        .collect();
+    let largest = unnormalised
+        .iter()
+        .copied()
+        .filter(|value| value.is_finite())
+        .fold(f64::NEG_INFINITY, f64::max);
+    let total: f64 = unnormalised
+        .iter()
+        .map(|&value| crate::float::exp(value - largest))
+        .sum();
+    let constant = largest + crate::float::ln(total);
+    Some(
+        unnormalised
+            .iter()
+            .zip(genotype_rows.posteriors.iter())
+            .map(|(&value, &posterior)| (value - constant, posterior))
+            .collect(),
+    )
 }
 
 /// What became of a locus the caller met: its `outcome` row, and the written record's half of
