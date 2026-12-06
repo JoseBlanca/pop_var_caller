@@ -696,6 +696,8 @@ mod tests {
             alternative_placed_left_reads: 0.0,
             reference_low_quality_reads: 0.0,
             alternative_low_quality_reads: 0.0,
+            alternative_fragments: 0.0,
+            homozygous_carriers: 0.0,
             total_reads: 0.0,
             genotype_expected_alternative_reads: 0.0,
         };
@@ -707,6 +709,8 @@ mod tests {
             counts.reference_forward_reads += f64::from(reference_forward);
             counts.reference_placed_left_reads += f64::from(reference_placed_left);
             counts.alternative_reads += f64::from(alternative_reads);
+            // Every fixture read is its own fragment: none names an overlapping pair.
+            counts.alternative_fragments += f64::from(alternative_reads);
             counts.alternative_forward_reads += f64::from(alternative_forward);
             counts.alternative_placed_left_reads += f64::from(alternative_placed_left);
             let depth = f64::from(reference_reads) + f64::from(alternative_reads);
@@ -716,6 +720,9 @@ mod tests {
                 .filter(|&&allele| allele == 1)
                 .count();
             counts.genotype_expected_alternative_reads += (alternative_copies as f64 / 2.0) * depth;
+            if alternative_copies == 2 {
+                counts.homozygous_carriers += 1.0;
+            }
         }
         counts
     }

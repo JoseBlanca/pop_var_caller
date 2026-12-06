@@ -1363,6 +1363,8 @@ impl CohortObservation {
 #[derive(Debug, Clone, Copy, Default)]
 struct AlleleSupportTally {
     num_reads: u32,
+    /// Distinct fragments behind those reads ([`AlleleSupport::num_fragments`]).
+    num_fragments: u32,
     sums: SupportSums,
 }
 
@@ -1384,6 +1386,9 @@ impl AlleleSupportTally {
     /// behind the sequence showed this allele and nothing has to be divided.
     fn add_whole(&mut self, sequence: &SequenceObservation) {
         self.num_reads = self.num_reads.saturating_add(sequence.num_obs);
+        self.num_fragments = self
+            .num_fragments
+            .saturating_add(fragments_behind(sequence));
         self.sums.add_counts_of(sequence);
         // The quality is added whole here, where a read's share takes the weakest sighting's
         // mean instead — the one place the two paths differ, stated at both of them.
@@ -1393,6 +1398,9 @@ impl AlleleSupportTally {
     /// One read's share, divided out of the sequences it showed across the locus.
     fn add_one_reads_share(&mut self, share: SupportSums) {
         self.num_reads = self.num_reads.saturating_add(1);
+        // A "read" here is one chain id, and an overlapping pair's mates share one, so this is
+        // a fragment as well as a read.
+        self.num_fragments = self.num_fragments.saturating_add(1);
         self.sums.add(share);
     }
 
@@ -1410,7 +1418,21 @@ impl AlleleSupportTally {
             mapq_sum_sq: round_to_u64(self.sums.mapq_sum_sq),
             placed_left: self.sums.placed_left,
             num_low_quality: round_to_u32(self.sums.num_low_quality),
+            num_fragments: self.num_fragments,
         }
+    }
+}
+
+/// **How many fragments stand behind one sequence**: its chain ids, which the walk deduplicates
+/// with an overlapping pair's two mates on one id, capped at its reads. A sequence that names no
+/// reads (the STR path) counts each read as a fragment.
+fn fragments_behind(sequence: &SequenceObservation) -> u32 {
+    if sequence.chain_ids.is_empty() {
+        sequence.num_obs
+    } else {
+        u32::try_from(sequence.chain_ids.len())
+            .unwrap_or(u32::MAX)
+            .min(sequence.num_obs)
     }
 }
 
@@ -3423,6 +3445,27 @@ mod tests {
         assert_eq!(over_generic.kind, LocusKind::Generic);
     }
 
+    /// **An overlapping pair is two reads and one fragment.** The walk names both mates with one
+    /// chain id, so a sequence shown by three reads under two ids — one pair whose overlap covers
+    /// the site, one lone read — is three reads to `num_reads` and two fragments to
+    /// `num_fragments`, which the allele-balance step reads (`calling_quality.md` §6.2).
+    #[test]
+    fn an_overlapping_pairs_mates_are_one_fragment() {
+        let mut paired = shown_by(b"T", &[7, 9], -8.0, 1, 180, 10_800, 1);
+        paired.num_obs = 3;
+        let one_record = [record_of(region(12, 12), b"G", vec![paired])];
+        let deletion = [member(region(10, 14), b"ACGTA", b"A")];
+        let locus = closed_locus(region(10, 14), &[&one_record, &deletion]);
+        let observed = CohortObservation::over(&locus, &no_measurement());
+        let snp = observed
+            .alleles
+            .iter()
+            .position(|allele| &**allele == b"ACTTA")
+            .expect("the SNP is in the table");
+        let support = observed.per_sample[0].pooled_support_for(snp);
+        assert_eq!((support.num_reads, support.num_fragments), (3, 2));
+    }
+
     /// **At a sample with one record every sum is the mint's own** — nothing is divided,
     /// because each of that record's sequences is one allele and all the reads behind it
     /// showed that allele.
@@ -3457,6 +3500,7 @@ mod tests {
                 mapq_sum_sq: 5_000,
                 placed_left: 0.0,
                 num_low_quality: 0,
+                num_fragments: 2,
             },
             "the reads that agreed with the reference are support for allele 0",
         );
@@ -3475,6 +3519,7 @@ mod tests {
                 mapq_sum_sq: 14_400,
                 placed_left: 1.0,
                 num_low_quality: 0,
+                num_fragments: 4,
             },
         );
     }
@@ -3541,6 +3586,7 @@ mod tests {
                 mapq_sum_sq: 7_500,
                 placed_left: 0.0,
                 num_low_quality: 0,
+                num_fragments: 3,
             },
         );
         assert_eq!(
@@ -3553,6 +3599,7 @@ mod tests {
                 mapq_sum_sq: 7_200,
                 placed_left: 1.0,
                 num_low_quality: 0,
+                num_fragments: 2,
             },
         );
         assert_eq!(
@@ -3565,6 +3612,7 @@ mod tests {
                 mapq_sum_sq: 14_700,
                 placed_left: 1.0,
                 num_low_quality: 0,
+                num_fragments: 5,
             },
             "the two rows add back to the one row this used to be",
         );
@@ -4061,6 +4109,7 @@ mod tests {
                 mapq_sum_sq: 9_700,
                 placed_left: 1.0,
                 num_low_quality: 0,
+                num_fragments: 3,
             },
             "and adding the two rows back gives what the one row used to hold",
         );
@@ -4074,6 +4123,7 @@ mod tests {
                 mapq_sum_sq: 3_600,
                 placed_left: 0.0,
                 num_low_quality: 0,
+                num_fragments: 1,
             },
             "the other allele keeps its own, unmixed",
         );
@@ -4131,6 +4181,7 @@ mod tests {
                 mapq_sum_sq: 3_233,
                 placed_left: 1.0 / 3.0,
                 num_low_quality: 0,
+                num_fragments: 1,
             },
         );
         assert_eq!(support.reads_composed_across_records, 1);
@@ -4212,6 +4263,7 @@ mod tests {
                 mapq_sum_sq: 7_200,
                 placed_left: 0.0,
                 num_low_quality: 0,
+                num_fragments: 2,
             },
             "reads 7 and 9, each taking the weaker −0.5 of its two sightings",
         );
@@ -4225,6 +4277,7 @@ mod tests {
                 mapq_sum_sq: 2_925,
                 placed_left: 0.25,
                 num_low_quality: 0,
+                num_fragments: 1,
             },
             "read 11, from the sequence it was sighted at rather than the record's first",
         );
@@ -4415,6 +4468,7 @@ mod tests {
                 mapq_sum_sq: 5_400,
                 placed_left: 1.5,
                 num_low_quality: 0,
+                num_fragments: 3,
             },
             "three halves of a left-placed read are 1.5, where three halves rounded are 3",
         );

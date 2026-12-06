@@ -522,6 +522,7 @@ fn observation(
         forward_reads: f64::from(forward_reads),
         placed_left_reads: f64::from(placed_left_reads),
         low_quality_reads: 0,
+        fragments: num_reads,
         mapq_sum: 60 * num_reads,
         mapq_sum_sq: 3_600 * u64::from(num_reads),
     }

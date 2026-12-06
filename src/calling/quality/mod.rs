@@ -103,6 +103,14 @@ pub struct ArtifactTestCounts {
     pub reference_low_quality_reads: f64,
     /// Of the alternative reads, how many had a low base quality.
     pub alternative_low_quality_reads: f64,
+    /// How many **fragments** across the cohort showed [`Self::primary_alternative`]: the
+    /// alternative reads with an overlapping pair's two mates counted once. What the
+    /// allele-balance step compares with its threshold
+    /// ([`ALLELE_BALANCE_NO_POWER_AT_OR_BELOW`](artifact_correction::ALLELE_BALANCE_NO_POWER_AT_OR_BELOW)).
+    pub alternative_fragments: f64,
+    /// How many called samples carry [`Self::primary_alternative`] on every copy: called
+    /// homozygous for it. The allele-balance step applies only where this is zero.
+    pub homozygous_carriers: f64,
     /// Every allele's reads, summed over the samples the locus was called on — the
     /// denominator the allele-balance test compares against.
     pub total_reads: f64,

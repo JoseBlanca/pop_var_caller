@@ -738,6 +738,7 @@ mod tests {
                 mapq_sum_sq: minted.mapq_sum_sq,
                 placed_left: f64::from(minted.placed_left),
                 num_low_quality: 0,
+                num_fragments: minted.num_obs,
             },
             "one record, so every sum is the one the generator wrote",
         );

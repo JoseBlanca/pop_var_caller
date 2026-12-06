@@ -638,6 +638,8 @@ fn counts_the_tests_charge_on() -> ArtifactTestCounts {
         alternative_placed_left_reads: 4.0,
         reference_low_quality_reads: 0.0,
         alternative_low_quality_reads: 0.0,
+        alternative_fragments: 4.0,
+        homozygous_carriers: 0.0,
         total_reads: 24.0,
         genotype_expected_alternative_reads: 12.0,
     }
