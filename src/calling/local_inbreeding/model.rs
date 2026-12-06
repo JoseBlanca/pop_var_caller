@@ -136,8 +136,6 @@ pub struct AutozygosityFit {
     /// collapsed paralogs, errors — fitted per sample, in the autozygous and non-autozygous states
     /// alike (spec §3.2).
     pub false_heterozygote_rate: f64,
-    /// The same probability inside a heterozygous cluster.
-    pub cluster_heterozygote_rate: f64,
     /// The non-autozygous state's genotype frequencies under
     /// [`GenotypeFrequencySource::OwnGenotypeFrequencies`]; unused otherwise.
     pub own_genotype_frequencies: [f64; 3],
@@ -199,7 +197,6 @@ pub struct IterationTrace {
     pub cluster_gap_bp: f64,
     pub non_autozygous_coefficient: f64,
     pub false_heterozygote_rate: f64,
-    pub cluster_heterozygote_rate: f64,
 }
 
 /// What every site contributes to the emissions, precomputed once: under the cohort-frequency
@@ -225,33 +222,30 @@ fn cohort_site_terms(frequency: f64, likelihoods: [f64; 3]) -> SiteTerms {
 }
 
 /// The states' emissions at one site (spec §3.2): each state's genotype prior, the false
-/// heterozygote mixed in at the state's own rate.
+/// heterozygote mixed in.
 fn emissions_at(
     parameters: &ModelParameters,
     site_terms: &SiteTerms,
     likelihoods: [f64; 3],
 ) -> [f64; STATES] {
-    let [autozygous, non_autozygous] =
-        genotype_prior_emissions(parameters, site_terms, likelihoods);
-    let mix = |emission: f64, rate: f64| (1.0 - rate) * emission + rate * likelihoods[1];
-    [
-        mix(autozygous, parameters.false_heterozygote_rate),
-        mix(non_autozygous, parameters.false_heterozygote_rate),
-        mix(autozygous, parameters.cluster_heterozygote_rate),
-    ]
+    let rate = parameters.false_heterozygote_rate;
+    genotype_prior_emissions(parameters, site_terms, likelihoods)
+        .map(|emission| (1.0 - rate) * emission + rate * likelihoods[1])
 }
 
-/// The autozygous and non-autozygous genotype priors' emissions at one site, before any false
-/// heterozygote is mixed in.
+/// The three states' genotype priors' emissions at one site, before the false heterozygote is
+/// mixed in: autozygous, non-autozygous, and the cluster's, which is the non-autozygous one at
+/// `F = 0` — a cluster looks non-autozygous; only its length and what calling does with it differ.
 fn genotype_prior_emissions(
     parameters: &ModelParameters,
     site_terms: &SiteTerms,
     likelihoods: [f64; 3],
-) -> [f64; 2] {
+) -> [f64; STATES] {
     match parameters.source {
         GenotypeFrequencySource::CohortFrequency => [
             site_terms.base + AUTOZYGOUS_COEFFICIENT * site_terms.slope,
             site_terms.base + parameters.non_autozygous_coefficient * site_terms.slope,
+            site_terms.base,
         ],
         GenotypeFrequencySource::OwnGenotypeFrequencies => {
             let pi = parameters.own_genotype_frequencies;
@@ -262,6 +256,7 @@ fn genotype_prior_emissions(
             [
                 AUTOZYGOUS_COEFFICIENT * one_allele_draw
                     + (1.0 - AUTOZYGOUS_COEFFICIENT) * non_autozygous,
+                non_autozygous,
                 non_autozygous,
             ]
         }
@@ -275,7 +270,6 @@ struct ModelParameters {
     cluster_bp: f64,
     cluster_gap_bp: f64,
     false_heterozygote_rate: f64,
-    cluster_heterozygote_rate: f64,
     non_autozygous_coefficient: f64,
     own_genotype_frequencies: [f64; 3],
     source: GenotypeFrequencySource,
@@ -357,10 +351,8 @@ struct ExpectedCounts {
     /// (base, slope, L(0/1), P(non-autozygous)) per site, for the coefficient's update.
     non_autozygous_sites: Vec<(f64, f64, f64, f64)>,
     /// (emission before the false heterozygote, L(0/1), weight) per site and state, for the
-    /// false-heterozygote rate's update: the autozygous and non-autozygous states.
+    /// false-heterozygote rate's update.
     false_heterozygote_sites: Vec<(f64, f64, f64)>,
-    /// The same for the cluster state, for its own rate.
-    cluster_heterozygote_sites: Vec<(f64, f64, f64)>,
     /// Expected genotype counts in the non-autozygous state, for the own-frequency update.
     non_autozygous_genotypes: [f64; 3],
 }
@@ -453,18 +445,14 @@ fn accumulate_expected_counts(
             likelihoods[1],
             posterior[NON_AUTOZYGOUS],
         ));
-        let [autozygous, non_autozygous] = genotype_prior_emissions(parameters, terms, likelihoods);
-        counts
-            .false_heterozygote_sites
-            .push((autozygous, likelihoods[1], posterior[AUTOZYGOUS]));
-        counts.false_heterozygote_sites.push((
-            non_autozygous,
-            likelihoods[1],
-            posterior[NON_AUTOZYGOUS],
-        ));
-        counts
-            .cluster_heterozygote_sites
-            .push((autozygous, likelihoods[1], posterior[CLUSTER]));
+        let before_mixing = genotype_prior_emissions(parameters, terms, likelihoods);
+        for state in 0..STATES {
+            counts.false_heterozygote_sites.push((
+                before_mixing[state],
+                likelihoods[1],
+                posterior[state],
+            ));
+        }
         if parameters.source == GenotypeFrequencySource::OwnGenotypeFrequencies {
             let pi = parameters.own_genotype_frequencies;
             let joint = [
@@ -598,13 +586,6 @@ const LARGEST_FALSE_HETEROZYGOTE_RATE: f64 = 0.01;
 /// Where the false-heterozygote rate starts: one site in a thousand.
 const STARTING_FALSE_HETEROZYGOTE_RATE: f64 = 1e-3;
 
-/// **The range of the heterozygote rate inside a cluster**: from the largest false-heterozygote
-/// rate, so a cluster is always more heterozygous than the genome around it, to every site.
-const CLUSTER_HETEROZYGOTE_RATES: (f64, f64) = (LARGEST_FALSE_HETEROZYGOTE_RATE, 1.0);
-
-/// Where the cluster's heterozygote rate starts: one site in three.
-const STARTING_CLUSTER_HETEROZYGOTE_RATE: f64 = 0.3;
-
 /// **The rate `r` that maximises `Σ w · ln((1 − r) E + r · L(0/1))`** over `[low, high]` —
 /// concave in `r`, so bisection on the derivative.
 fn best_heterozygote_rate(sites: &[(f64, f64, f64)], (low, high): (f64, f64)) -> f64 {
@@ -679,7 +660,6 @@ pub fn fit_sample(
                 cluster_bp: STARTING_CLUSTER_BP,
                 cluster_gap_bp: STARTING_CLUSTER_GAP_BP,
                 false_heterozygote_rate: STARTING_FALSE_HETEROZYGOTE_RATE,
-                cluster_heterozygote_rate: STARTING_CLUSTER_HETEROZYGOTE_RATE,
                 non_autozygous_coefficient: 0.0,
                 own_genotype_frequencies: own_start,
                 source,
@@ -759,7 +739,6 @@ pub fn fit_sample(
             cluster_bp: parameters.cluster_bp,
             cluster_gap_bp: parameters.cluster_gap_bp,
             false_heterozygote_rate: parameters.false_heterozygote_rate,
-            cluster_heterozygote_rate: parameters.cluster_heterozygote_rate,
             non_autozygous_coefficient: match source {
                 GenotypeFrequencySource::CohortFrequency => parameters.non_autozygous_coefficient,
                 GenotypeFrequencySource::OwnGenotypeFrequencies => 0.0,
@@ -807,7 +786,6 @@ fn fit_from(
             cluster_gap_bp: parameters.cluster_gap_bp,
             non_autozygous_coefficient: parameters.non_autozygous_coefficient,
             false_heterozygote_rate: parameters.false_heterozygote_rate,
-            cluster_heterozygote_rate: parameters.cluster_heterozygote_rate,
         });
         if log_likelihood > best.0 {
             best = (log_likelihood, parameters, iteration);
@@ -839,10 +817,6 @@ fn fit_from(
         parameters.false_heterozygote_rate = best_heterozygote_rate(
             &counts.false_heterozygote_sites,
             (0.0, LARGEST_FALSE_HETEROZYGOTE_RATE),
-        );
-        parameters.cluster_heterozygote_rate = best_heterozygote_rate(
-            &counts.cluster_heterozygote_sites,
-            CLUSTER_HETEROZYGOTE_RATES,
         );
         match parameters.source {
             GenotypeFrequencySource::CohortFrequency => {
