@@ -106,6 +106,7 @@ mod tests {
 
     fn read(qname: &str, alignment_start: u32, mate_role: MateRole) -> PreparedRead {
         PreparedRead {
+            differences: Vec::new(),
             chrom_id: 0,
             alignment_start,
             alignment_end: alignment_start + 9,

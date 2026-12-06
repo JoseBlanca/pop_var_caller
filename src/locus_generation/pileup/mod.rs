@@ -72,6 +72,7 @@ mod partial_rescore;
 /// so which reads survive a cap is a fact about the reads and not about the container
 /// that happens to hold them.
 mod read_sampling;
+mod shared_differences;
 mod witnessed_ref;
 
 /// The deleted caller's end-to-end walker suite, transcribed and run against ng's walk
@@ -201,6 +202,7 @@ mod chain_renaming_tests {
             },
             reference_bases: Box::from(&b"A"[..]),
             observations: vec![SequenceObservation {
+                shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: Box::from(&b"A"[..]),

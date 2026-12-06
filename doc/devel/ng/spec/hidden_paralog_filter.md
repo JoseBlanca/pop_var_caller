@@ -837,3 +837,70 @@ strict binomial the highest score a split alone could reach at one copy's depth 
 **What was not changed.** No mapping-quality term (§1.2 stands). No change to the depth
 likelihood, the configurations, the prior, or the cut. A larger dispersion that would make depth the
 gate again was measured and declined (report §5.2).
+
+## 12. The shared-difference rule — built 2026-12-06, not adopted
+
+*Branch `foreign-diff`. Adoption is the owner's decision. Evidence:
+[`low_share_hets_linkage_2026-12-06.md`](../../reports/low_share_hets_linkage_2026-12-06.md) §1, §9
+(the analysis) and [`foreign_diff_2026-12-06.md`](../../reports/foreign_diff_2026-12-06.md) (the
+build and its measurements).*
+
+**What it removes.** A heterozygous call two or more of whose variant read pairs share one
+difference from the reference at a position where the run calls no variant, at a record whose
+`PARALOG_POST` is at least 1 in 1,000. Reads from another copy of the sequence carry that copy's
+own differences, and reads of a real variant do not, so two variant read pairs sharing an uncalled
+difference mark the call as made by another copy. The rule alone removes more true calls than false
+ones (on HG002 at 30x, chromosomes 19–22, every heterozygous SNP call: 964 true against 457 false);
+`PARALOG_POST`, which this filter already writes on every record, says where the sequence is
+duplicated, and the gate is what makes the rule pay.
+
+**Where each half is computed.**
+
+1. **The walk lists** (`src/locus_generation/pileup/shared_differences.rs`). The misplacement
+   look-ahead already compares every read with the reference; each read leaves it carrying its
+   substitutions at base quality 20 or more (`PreparedRead::differences`). At admission the walk
+   files them under the read's pair. At each locus, for each non-reference sequence two or more
+   read pairs show, it lists the positions within 800 bases of the locus, and outside it, where two
+   or more of those pairs show the same base
+   (`SequenceObservation::shared_differences`, at most 32, the nearest kept). **A pair's reads that
+   start after the locus's last base are not counted**: they have not reached the walk when the
+   locus is handed over, and holding loci back for them would hold every locus behind. The list
+   depends only on the reads, so it is the same at any thread count and wherever a region starts.
+2. **The list travels**: in the psp, as the body field `observation-shared-differences`
+   (format 1.3); in the merge, as `SampleSupport::shared_differences`, from a sequence a sample's
+   record showed whole (an allele composed read by read across several records carries none); on
+   the record, as `VcfRecord::het_shared_differences` — for each sample whose genotype holds the
+   reference and one alternative shown by two or more reads, that alternative's list; on the spill,
+   beside the samples (spill format 3).
+3. **Pass three decides** (`src/run/paralog_filter/shared_differences.rs`). A listed position
+   is **called** when a record the run writes before this rule covers it — a parked record, `POS`
+   to the end of `REF`, that this filter does not flag (a window record's flank changes count where
+   they are written). Pass two keeps every record's place for it: the contig and position the
+   windowed rate keeps already, and the `REF` length, 4 bytes a record more. **The rule reads no
+   verdict of its own**, so the order records are decided in cannot matter.
+
+**One sample to thousands.** A read pair belongs to one sample, so lists are per sample. A record
+goes when the samples failing the test are at least a quarter of the samples the rule can judge
+there, and at least one. At one sample that is the per-sample rule. The quarter is unmeasured in a
+cohort: chosen between the share of false heterozygotes behind the gate that fail (70 in 100 at
+30x, 45 in 100 at 10x on HG002) and of true ones (1.4 in 100 at 30x). **Pooling read pairs across
+samples** — a paralog's differences sit at the same positions in every carrier, so ten carriers at
+3x would give about one sample at 30x — needs the shared positions per read pair rather than per
+sample, and is not built.
+
+**Three reads to hundreds.** At about 3x two variant read pairs over one position are rare, and the
+rule removes little: on HG002, 19 false and 7 true of 44,595 heterozygous SNP calls. At 30x it
+removes 213 false and 17 true of 142,716. Nothing in it grows with depth but the list's
+computation, which runs only on sequences two or more pairs show.
+
+**What it costs.** One empty `Vec` on every prepared read and one boxed slice on every sequence
+observation, empty but where a variant's pairs share differences; the walk's store holds the
+differing reads of about 1,800 bases a sample; the psp adds one byte a record and the list where
+there is one; pass two adds 4 bytes a record.
+
+**Removed or tagged.** As this filter: dropped by default, written on `FILTER` `foreignDiff` under
+`--hidden-dup-tag`. A record this filter flags is never also judged by the rule. The run report
+counts what the rule did on its own line.
+
+**Experiment switch, not an interface.** `PVC_FOREIGN_GATE` sets the gate, or `off` turns the rule
+off.

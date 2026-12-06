@@ -563,6 +563,7 @@ impl SsrEvidenceScratch {
             rows.reserve(sample.supported.len() + sample.partials.len());
             for row in &sample.supported {
                 rows.push(SequenceObservation {
+                    shared_differences: Box::default(),
                     flank_deletion: observation.flank_deletion_of(row.allele),
                     held_flank: None,
                     bases: observation.alleles[row.allele].clone(),
@@ -584,6 +585,7 @@ impl SsrEvidenceScratch {
             }
             for partial in &sample.partials {
                 rows.push(SequenceObservation {
+                    shared_differences: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: partial.held_flank,
                     bases: partial.bases.clone(),
@@ -676,6 +678,7 @@ mod tests {
     /// One covering sample's merge entry.
     fn covering(sample: usize, supported: Vec<SupportedAllele>) -> SampleSupport {
         SampleSupport {
+            shared_differences: Vec::new(),
             sample,
             supported,
             partials: Vec::new(),
@@ -1323,6 +1326,7 @@ mod tests {
             right_flank: Box::from(b"TTTAAA".as_slice()),
         };
         let seen = [SequenceObservation {
+            shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: Box::from(b"ATAT".as_slice()),

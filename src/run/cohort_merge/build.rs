@@ -38,8 +38,8 @@ use super::MaxCohortLocusSpan;
 use super::close::{ClosedLocus, LocusCloser, SampleMembers, Verdict, span_of};
 use super::observation_cache::WindowedCohort;
 use crate::cohort_observation::{
-    AlleleSupport, CohortObservation, MinAltReads, PartialObservation, REFERENCE_ALLELE,
-    SampleSupport, SupportedAllele,
+    AlleleSharedDifferences, AlleleSupport, CohortObservation, MinAltReads, PartialObservation,
+    REFERENCE_ALLELE, SampleSupport, SupportedAllele,
 };
 use crate::locus_generation::{
     FlankDeletion, ReadWitness, SampleLocusObservations, SequenceObservation,
@@ -679,6 +679,8 @@ impl AlleleTable {
         // settled into the sample's own list (read phase spec §2.2).
         let mut captured: Vec<ReadAllele> = Vec::new();
         let capture_on = read_alleles.is_some();
+        // Each allele's shared differences in the sample, refilled per sample.
+        let mut shared: Vec<AlleleSharedDifferences> = Vec::new();
 
         for sample_members in &locus.members {
             let records = sample_members.observations;
@@ -686,6 +688,7 @@ impl AlleleTable {
             tally.clear();
             let mut composed_across_records = 0u32;
             captured.clear();
+            shared.clear();
 
             let removed = alleles_of_sample(
                 &reference,
@@ -731,6 +734,14 @@ impl AlleleTable {
                     match backing {
                         AlleleBacking::OneSequence(sequence) => {
                             tally[entry].tally.add_whole(sequence);
+                            if !sequence.shared_differences.is_empty()
+                                && !shared.iter().any(|held| held.allele == allele)
+                            {
+                                shared.push(AlleleSharedDifferences {
+                                    allele,
+                                    positions: sequence.shared_differences.clone(),
+                                });
+                            }
                             if capture_on {
                                 // Every read behind the sequence showed it; `num_obs` is not zero
                                 // here, as the derivation emits only sequences with a read behind
@@ -822,6 +833,7 @@ impl AlleleTable {
                 }),
                 reads_removed_as_evidence: removed,
                 reads_composed_across_records: composed_across_records,
+                shared_differences: std::mem::take(&mut shared),
             });
         }
 
@@ -846,6 +858,12 @@ impl AlleleTable {
             support
                 .supported
                 .sort_unstable_by_key(|row| (row.allele, row.read_group));
+            for held in &mut support.shared_differences {
+                held.allele = moved_to[held.allele];
+            }
+            support
+                .shared_differences
+                .sort_unstable_by_key(|held| held.allele);
         }
 
         (
@@ -2128,6 +2146,7 @@ mod tests {
     /// at a fixed value rather than varied.
     fn sequence(bases: &[u8]) -> SequenceObservation {
         SequenceObservation {
+            shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: Box::from(bases),

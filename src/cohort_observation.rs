@@ -190,6 +190,26 @@ pub struct SampleSupport {
     /// five quality sums in `supported` are therefore **divided rather than measured** (see
     /// [`AlleleSupport`]). Zero on a one-record sample, where every sum is exact. Saturating.
     pub reads_composed_across_records: u32,
+    /// **Where two or more of this sample's read pairs showing an allele share a difference
+    /// from the reference**, one entry per allele that has any, ascending by allele — carried
+    /// from [`SequenceObservation::shared_differences`](crate::locus_generation::SequenceObservation::shared_differences)
+    /// for the hidden-duplication filter's shared-difference rule
+    /// (`doc/devel/ng/spec/hidden_paralog_filter.md` §12).
+    ///
+    /// Taken only from a sequence the sample's own record showed whole; an allele composed
+    /// read by read across several of the sample's records carries none, and the rule leaves
+    /// it alone. Empty at most loci.
+    pub shared_differences: Vec<AlleleSharedDifferences>,
+}
+
+/// **One allele's shared differences in one sample**: the positions where two or more of the
+/// sample's read pairs showing it also show one same difference from the reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlleleSharedDifferences {
+    /// Which allele — an index into [`CohortObservation::alleles`].
+    pub allele: usize,
+    /// The 1-based reference positions, ascending.
+    pub positions: Box<[u32]>,
 }
 
 impl SampleSupport {

@@ -45,6 +45,7 @@ fn a_row() -> SpilledSample {
 /// A parked record whose line is a real nine-column VCF line with one sample column.
 fn a_record(contig: u32, position: u64, filter: &str) -> SpillEntry {
     SpillEntry {
+        het_shared_differences: crate::vcf::HetSharedDifferences::default(),
         contig: ContigId(contig),
         position: Position(position),
         is_repeat_tract: false,
@@ -69,6 +70,7 @@ fn verdicts_over(ratios: Vec<f64>, target_fdr: f64) -> ParalogVerdicts {
     }
     let records_in_the_fit = histogram.total();
     ParalogVerdicts {
+        shared_differences: None,
         calibration: calibrate_from_the_ratio_histogram(
             &histogram,
             target_fdr,
@@ -98,6 +100,7 @@ fn verdicts_that_remove_everything(ratios: Vec<f64>) -> ParalogVerdicts {
     };
     let curve = ParalogFdrCurve::from_histogram(&histogram, &prior);
     ParalogVerdicts {
+        shared_differences: None,
         calibration: ParalogCalibration {
             prior,
             curve,

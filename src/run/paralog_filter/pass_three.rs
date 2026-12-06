@@ -21,8 +21,8 @@
 //! Spec: `doc/devel/ng/spec/hidden_paralog_filter.md` §3.5.
 
 use crate::vcf::{
-    HIDDEN_PARALOG_FILTER_ID, PARALOG_POSTERIOR_DECIMALS, PARALOG_RATIO_DECIMALS, RecordPlace,
-    VcfWriteError, VcfWriter,
+    FOREIGN_DIFFERENCE_FILTER_ID, HIDDEN_PARALOG_FILTER_ID, PARALOG_POSTERIOR_DECIMALS,
+    PARALOG_RATIO_DECIMALS, RecordPlace, VcfWriteError, VcfWriter,
 };
 
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
@@ -64,6 +64,12 @@ pub struct WhatTheFilterDid {
     /// Window records' flank changes not written, because their window record was not flagged
     /// and holds them. Counted nowhere else.
     pub flank_records_not_needed: u64,
+    /// **Records the shared-difference rule removed** (spec §12) and the file does not contain;
+    /// not counted in `dropped`. Zero when the operator asked for tagging.
+    pub foreign_dropped: u64,
+    /// Records the shared-difference rule removed but the operator asked to keep, written on its
+    /// own filter id; counted in `written`, not in `tagged`.
+    pub foreign_tagged: u64,
 }
 
 /// What can go wrong writing the calls back.
@@ -262,6 +268,8 @@ struct PreparedRecord {
     ratio: f64,
     posterior: Option<f64>,
     flagged: bool,
+    /// Whether the shared-difference rule removes the record (spec §12); never with `flagged`.
+    foreign: bool,
     /// The patched line; `None` for a record the cut drops, which is never written.
     line: Option<Vec<u8>>,
     fragments: RecordFragments,
@@ -341,7 +349,29 @@ fn prepare_one(
         window_record < verdicts.ratios.len() && verdict_at(verdicts, window_record).0
     });
 
-    let line = if flank_record_needed == Some(false) || (flagged && !tag_instead_of_dropping) {
+    // **The shared-difference rule**, on a record the hidden-duplication filter keeps whose
+    // probability of being a duplication reaches the gate (spec §12). Judged against the records
+    // written before the rule, so no verdict of its own feeds another.
+    let foreign = match &verdicts.shared_differences {
+        Some((gate, places))
+            if !flagged
+                && entry.window_record_offset.is_none()
+                && !entry.is_repeat_tract
+                && posterior.is_some_and(|posterior| posterior >= *gate) =>
+        {
+            super::shared_differences::removes(
+                &entry.het_shared_differences,
+                entry.contig.get(),
+                places,
+                |other| verdict_at(verdicts, other).0,
+            )
+        }
+        _ => false,
+    };
+
+    let line = if flank_record_needed == Some(false)
+        || ((flagged || foreign) && !tag_instead_of_dropping)
+    {
         None
     } else {
         // **What decides the fields is whether the record was scored — a finite ratio** (spec
@@ -360,7 +390,11 @@ fn prepare_one(
                 ));
             }
         }
-        let filter_to_add = flagged.then_some(HIDDEN_PARALOG_FILTER_ID);
+        let filter_to_add = if flagged {
+            Some(HIDDEN_PARALOG_FILTER_ID)
+        } else {
+            foreign.then_some(FOREIGN_DIFFERENCE_FILTER_ID)
+        };
         Some(
             rewrite_filter_and_info(&entry.line, filter_to_add, &info_to_add).map_err(
                 |source| PassThreeError::Patch {
@@ -382,6 +416,7 @@ fn prepare_one(
         ratio,
         posterior,
         flagged,
+        foreign,
         line,
         fragments,
     })
@@ -428,6 +463,7 @@ fn write_one(
         ratio,
         posterior,
         flagged,
+        foreign,
         line,
         fragments,
     } = record;
@@ -448,9 +484,16 @@ fn write_one(
         });
     }
     let Some(line) = line else {
-        did.dropped += 1;
+        if foreign {
+            did.foreign_dropped += 1;
+        } else {
+            did.dropped += 1;
+        }
         return Ok(());
     };
+    if foreign {
+        did.foreign_tagged += 1;
+    }
     if !ratio.is_finite() {
         did.unscored += 1;
     }

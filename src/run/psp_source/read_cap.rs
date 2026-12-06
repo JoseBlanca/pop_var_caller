@@ -149,6 +149,7 @@ mod tests {
     fn observation(group: u32, bases: &[u8], ids: std::ops::Range<u64>) -> SequenceObservation {
         let reads = (ids.end - ids.start) as u32;
         SequenceObservation {
+            shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: bases.into(),

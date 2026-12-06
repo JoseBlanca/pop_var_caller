@@ -85,6 +85,7 @@ pub fn entry_for(
         window_record_offset: None,
         line: record_line(record, contigs, ploidy).into_bytes(),
         samples,
+        het_shared_differences: record.het_shared_differences().clone(),
     }
 }
 

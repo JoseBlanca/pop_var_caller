@@ -690,6 +690,7 @@ mod tests {
 
     fn solo_read(qname: &str, chrom_id: u32, alignment_start: u32, span: u32) -> PreparedRead {
         PreparedRead {
+            differences: Vec::new(),
             chrom_id,
             alignment_start,
             alignment_end: alignment_start + span - 1,

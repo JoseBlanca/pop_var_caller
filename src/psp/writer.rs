@@ -794,6 +794,7 @@ pub(crate) mod tests_support {
             },
             reference_bases: bases.clone(),
             observations: vec![SequenceObservation {
+                shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases,

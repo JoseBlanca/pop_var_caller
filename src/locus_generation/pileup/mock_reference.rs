@@ -316,6 +316,7 @@ mod tests {
                 // deletion widens the record at position 4 past the reads that
                 // opened it.
                 PreparedRead {
+                    differences: Vec::new(),
                     chrom_id: 0,
                     alignment_start: 1,
                     alignment_end: 10,

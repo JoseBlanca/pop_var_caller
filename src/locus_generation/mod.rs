@@ -651,7 +651,37 @@ pub struct SequenceObservation {
     /// 2.1 carries none, and such a read is scored from both sides, one half each
     /// ([`HeldFlank::of_witness`]).
     pub held_flank: Option<HeldFlank>,
+    /// **The reference positions (1-based) where two or more of the read pairs showing these
+    /// bases also show one same difference from the reference** — a substitution at base
+    /// quality 20 or more, within [`SHARED_DIFFERENCE_REACH`] bases of the locus and outside
+    /// it, ascending, at most [`MAX_SHARED_DIFFERENCES`] of them.
+    ///
+    /// **Counted over every observation of these bases at the locus**, whatever its read group
+    /// or witness, so each such observation carries the same list. **Empty on the reference's
+    /// own bases, wherever fewer than two read pairs show these bases, and on the STR path.**
+    ///
+    /// Reads from another copy of the sequence carry that copy's own differences, and reads of
+    /// a real variant do not. So a heterozygote whose variant read pairs share a difference at
+    /// a position where the run calls no variant was likely made by another copy. Which of
+    /// these positions carry a call is known only once every record is written; the
+    /// hidden-duplication filter decides it then (`doc/devel/ng/spec/hidden_paralog_filter.md`
+    /// §12). Counted in the walk (`pileup::shared_differences`), because only the walk sees
+    /// every read's differences.
+    pub shared_differences: Box<[u32]>,
 }
+
+/// How far from a locus, in bases, a difference two of its variant read pairs share is looked
+/// for: the 800 the analysis that found the signature used
+/// (`doc/devel/reports/low_share_hets_linkage_2026-12-06.md` §2), beyond the far end of a short
+/// read pair.
+pub const SHARED_DIFFERENCE_REACH: u32 = 800;
+
+/// The most shared-difference positions one observation keeps: the nearest to the locus. Most
+/// carry none or a few — the variant's neighbouring heterozygotes on the same copy, and another
+/// copy's differences — and the decision asks only whether one of them carries no call, which
+/// thirty-two answers wherever fewer than thirty-two neighbouring variants share the variant's
+/// reads.
+pub const MAX_SHARED_DIFFERENCES: usize = 32;
 
 /// Whether a read has at least as many aligned reference bases left of a locus as right of it —
 /// freebayes' `placedLeft` (`Genotype.cpp`, `basesLeft >= basesRight`, the two counted in
@@ -1942,6 +1972,7 @@ mod tests {
     /// fields are irrelevant to the depth derivation, so they are fixed.
     fn obs(bases: &[u8], read_witness: ReadWitness, num_obs: u32) -> SequenceObservation {
         SequenceObservation {
+            shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: Box::from(bases),
@@ -2421,6 +2452,7 @@ mod tests {
             region: region(100, 100),
             reference_bases: Box::from(&b"A"[..]),
             observations: vec![SequenceObservation {
+                shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: Box::from(&b"T"[..]),
@@ -2480,6 +2512,7 @@ mod tests {
     #[test]
     fn same_bases_differ_by_read_witness() {
         let complete = SequenceObservation {
+            shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: Box::from(&b"ATATAT"[..]),

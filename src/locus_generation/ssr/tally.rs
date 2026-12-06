@@ -137,6 +137,7 @@ pub(super) fn tally<'a>(
         .map(
             |((bases, read_witness, read_group, flank_deletion, held_flank), support)| {
                 SequenceObservation {
+                    shared_differences: Box::default(),
                     bases,
                     read_witness,
                     read_group,

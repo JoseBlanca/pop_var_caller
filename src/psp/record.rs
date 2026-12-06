@@ -256,7 +256,7 @@ const RECORD_BODY_BYTE_COUNT: &str = record_head_field(6);
 /// **The head's eight fields are not here.** They are the part in front of the body
 /// ([`RECORD_HEAD_FIELDS`]); this array is what a reader meets *after* deciding it wants the
 /// record.
-const BODY_FIELDS: [(&str, FieldEncoding); 26] = [
+const BODY_FIELDS: [(&str, FieldEncoding); 27] = [
     ("reference-bases", FieldEncoding::LengthPrefixedBytes),
     ("observation-count", FieldEncoding::Varint),
     // Which observation's reads are derived rather than stored, or the observation count for
@@ -337,6 +337,14 @@ const BODY_FIELDS: [(&str, FieldEncoding); 26] = [
         "observation-low-quality-reads",
         FieldEncoding::LengthPrefixedBytes,
     ),
+    // **Where two of an observation's read pairs share a difference from the reference**
+    // (`SequenceObservation::shared_differences`, `hidden_paralog_filter.md` §12), last for the
+    // same reason. For each observation with any: its index, the count, and the positions as
+    // signed steps, the first from the record's start. Empty on most records.
+    (
+        "observation-shared-differences",
+        FieldEncoding::LengthPrefixedBytes,
+    ),
 ];
 
 /// The declared name of one field, by its position in [`BODY_FIELDS`].
@@ -376,6 +384,7 @@ const OBSERVATION_FLANK_DELETIONS: &str = body_field(22);
 const STR_BUNDLE_PAYLOAD: &str = body_field(23);
 const OBSERVATION_HELD_FLANKS: &str = body_field(24);
 const OBSERVATION_LOW_QUALITY_READS: &str = body_field(25);
+const OBSERVATION_SHARED_DIFFERENCES: &str = body_field(26);
 
 /// The witness as a whole, for the two faults that are about the set rather than about one of
 /// its numbers. Not a declared field: the three `witness-run-*` entries are.
@@ -1062,7 +1071,7 @@ pub fn encode_record_body_reusing(
     // a field silently left out of every psp written from that day. The compiler already stops
     // at `decode_record_body`'s struct literals, but naming a field there is not encoding it.
     let SampleLocusObservations {
-        region: _,        // rides in the head, not the body
+        region,           // rides in the head, not the body; the shared differences are steps from it
         chain_id_base: _, // so does this
         reference_bases,
         observations,
@@ -1091,8 +1100,9 @@ pub fn encode_record_body_reusing(
             placed_left,
             num_low_quality: _, // written once per record, after the held flanks
             chain_ids,
-            flank_deletion: _, // written once per record, after the kind
-            held_flank: _,     // written once per record, after the bundle payload
+            flank_deletion: _,     // written once per record, after the kind
+            held_flank: _,         // written once per record, after the bundle payload
+            shared_differences: _, // written once per record, after the low-quality counts
         } = observation;
         put_bytes(out, bases);
         put_witness(out, read_witness);
@@ -1121,6 +1131,27 @@ pub fn encode_record_body_reusing(
     put_bundle_payload(out, kind);
     put_held_flanks(out, observations);
     put_low_quality_reads(out, observations);
+    put_shared_differences(out, region.start.get(), observations);
+}
+
+/// The observations' shared differences as one length-prefixed field: for each observation whose
+/// list is not empty, in observation order, its index, the list's length, and each position as a
+/// signed step — the first from the record's start, each later one from the one before.
+fn put_shared_differences(out: &mut Vec<u8>, start: u64, observations: &[SequenceObservation]) {
+    let mut field: Vec<u8> = Vec::new();
+    for (at, observation) in observations.iter().enumerate() {
+        if observation.shared_differences.is_empty() {
+            continue;
+        }
+        put_varint(&mut field, at as u64);
+        put_varint(&mut field, observation.shared_differences.len() as u64);
+        let mut previous = start as i64;
+        for &position in &observation.shared_differences {
+            put_signed_varint(&mut field, i64::from(position) - previous);
+            previous = i64::from(position);
+        }
+    }
+    put_bytes(out, &field);
 }
 
 /// The observations' low-quality read counts as one length-prefixed field: a varint pair
@@ -1353,6 +1384,7 @@ pub fn decode_record_body(
             std::mem::take(&mut one_list)
         };
         observations.push(SequenceObservation {
+            shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases,
@@ -1489,6 +1521,44 @@ pub fn decode_record_body(
             ));
         };
         observation.num_low_quality = count as u32;
+    }
+
+    let field = body.read_length_prefixed(OBSERVATION_SHARED_DIFFERENCES)?;
+    let mut list = FieldReader::new(field);
+    while list.bytes_left() > 0 {
+        let at = list.read_varint(OBSERVATION_SHARED_DIFFERENCES)?;
+        let count = list.read_varint(OBSERVATION_SHARED_DIFFERENCES)?;
+        let mut positions: Vec<u32> = Vec::new();
+        let mut previous = region.start.get() as i64;
+        let mut in_order =
+            count > 0 && count <= crate::locus_generation::MAX_SHARED_DIFFERENCES as u64;
+        for _ in 0..count.min(crate::locus_generation::MAX_SHARED_DIFFERENCES as u64) {
+            let step = list.read_signed_varint(OBSERVATION_SHARED_DIFFERENCES)?;
+            let position = previous.saturating_add(step);
+            match u32::try_from(position) {
+                Ok(position) if positions.last().is_none_or(|&last| last < position) => {
+                    positions.push(position);
+                }
+                _ => in_order = false,
+            }
+            previous = position;
+        }
+        let observation = usize::try_from(at)
+            .ok()
+            .and_then(|at| observations.get_mut(at))
+            .filter(|observation| observation.shared_differences.is_empty());
+        let (Some(observation), true) = (observation, in_order) else {
+            return Err(body.malformed(
+                OBSERVATION_SHARED_DIFFERENCES,
+                format!(
+                    "observation {at} given {count} shared differences, in a record of \
+                     {declared_observations} observations; a list is recorded once, holds 1 to \
+                     {} ascending positions",
+                    crate::locus_generation::MAX_SHARED_DIFFERENCES
+                ),
+            ));
+        };
+        observation.shared_differences = positions.into_boxed_slice();
     }
 
     for encoding in &layout.unknown_final_encodings {
@@ -2764,6 +2834,7 @@ mod tests {
             reference_bases: b"ACGTACG".to_vec().into_boxed_slice(),
             observations: vec![
                 SequenceObservation {
+                    shared_differences: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
                     bases: b"ACGTACG".to_vec().into_boxed_slice(),
@@ -2779,6 +2850,7 @@ mod tests {
                     chain_ids: Vec::new(),
                 },
                 SequenceObservation {
+                    shared_differences: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
                     bases: b"ACGTACGTACGTAC".to_vec().into_boxed_slice(),
@@ -2794,6 +2866,7 @@ mod tests {
                     chain_ids: Vec::new(),
                 },
                 SequenceObservation {
+                    shared_differences: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
                     bases: Box::from(&b""[..]),
@@ -2963,6 +3036,7 @@ mod tests {
                 0, // str-bundle-payload: empty, the record is no bundle
                 0, // observation-held-flanks: none
                 0, // observation-low-quality-reads: none
+                0, // observation-shared-differences: none
             ]
         );
     }
@@ -3081,7 +3155,7 @@ mod tests {
         });
         let mut bytes = Vec::new();
         encode_record_body(&record, &mut bytes);
-        let tail = &bytes[bytes.len() - 23..];
+        let tail = &bytes[bytes.len() - 24..];
         assert_eq!(
             tail,
             [
@@ -3097,6 +3171,7 @@ mod tests {
                 130, 1, 16, 2, b'A', b'T', // the second, its offset two bytes long
                 0,    // observation-held-flanks: none
                 0,    // observation-low-quality-reads: none
+                0,    // observation-shared-differences: none
             ]
             .as_slice()
         );
@@ -3126,13 +3201,14 @@ mod tests {
         let mut bytes = Vec::new();
         encode_record_body(&record, &mut bytes);
         assert_eq!(
-            bytes[bytes.len() - 4..],
-            [0, 0, 0, 0],
-            "no flank deletion, an empty payload, no held flank and no low-quality count"
+            bytes[bytes.len() - 5..],
+            [0, 0, 0, 0, 0],
+            "no flank deletion, an empty payload, no held flank, no low-quality count and no \
+             shared difference"
         );
 
-        // The payload made one byte long, `A`, before the two empty lists after it.
-        let payload_at = bytes.len() - 3;
+        // The payload made one byte long, `A`, before the three empty lists after it.
+        let payload_at = bytes.len() - 4;
         bytes[payload_at] = 1;
         bytes.insert(payload_at + 1, b'A');
         let refused = decode_record_body(
@@ -3276,8 +3352,8 @@ mod tests {
 
         // The body's last bytes are the field: its length, then (1, right) and (2, left) — and
         // after it the low-quality counts' empty list.
-        let at = bytes.len() - 6;
-        assert_eq!(bytes[at..], [4, 1, 1, 2, 0, 0]);
+        let at = bytes.len() - 7;
+        assert_eq!(bytes[at..], [4, 1, 1, 2, 0, 0, 0]);
         // A flank neither left nor right; an observation given one twice; one given to a read
         // that spanned the locus (observation 0 is complete).
         for (byte, value) in [(4, 2), (3, 1), (1, 0)] {
@@ -3289,6 +3365,42 @@ mod tests {
                 "byte {byte} set to {value}: {refused:?}"
             );
         }
+    }
+
+    /// **The shared differences round-trip, and a list that cannot be is refused**: positions
+    /// out of order, or a second list for one observation.
+    #[test]
+    fn the_shared_differences_round_trip_and_an_impossible_list_is_refused() {
+        let mut written = a_rich_record();
+        let start = written.region.start.get() as u32;
+        written.observations[1].shared_differences =
+            vec![start - 300, start + 5, start + 700].into();
+        written.observations[2].shared_differences = vec![start + 1].into();
+        let (bytes, block_starts_at) = a_run_of_records(std::slice::from_ref(&written));
+        let decode = |bytes: &[u8]| {
+            decode_a_record(
+                &mut a_live_set_reader(),
+                bytes,
+                A_CONTIG,
+                OffsetBase::at_block_start(block_starts_at),
+                &RecordLayout::as_this_build_writes_it(),
+            )
+        };
+        let decoded = decode(&bytes).expect("what this encoder wrote, this decoder reads");
+        assert_eq!(decoded.record, written);
+
+        // The field closes the body: observation 2's list is `2, 1, step +1`.
+        let at = bytes.len() - 3;
+        assert_eq!(bytes[at..], [2, 1, 2]);
+        // A step of -1 puts its one position before the record's start, which is still in order
+        // on its own; naming observation 1 again is a second list.
+        let mut damaged = bytes.clone();
+        damaged[at] = 1;
+        let refused = decode(&damaged);
+        assert!(
+            matches!(&refused, Err(error) if format!("{error:?}").contains("observation-shared-differences")),
+            "{refused:?}"
+        );
     }
 
     /// **The low-quality read counts round-trip, and a count that cannot be is refused**: zero
@@ -3313,8 +3425,8 @@ mod tests {
         assert_eq!(decoded.record, written);
 
         // The body's last bytes are the field: its length, then (0, 2) and (1, 3).
-        let at = bytes.len() - 5;
-        assert_eq!(bytes[at..], [4, 0, 2, 1, 3]);
+        let at = bytes.len() - 6;
+        assert_eq!(bytes[at..], [4, 0, 2, 1, 3, 0]);
         // Observation 1 has three reads, so four is more than it has; zero is never written; and
         // observation 0 given a second count.
         for (byte, value) in [(4, 4), (4, 0), (3, 0)] {
@@ -3571,6 +3683,7 @@ mod tests {
                 "str-bundle-payload",
                 "observation-held-flanks",
                 "observation-low-quality-reads",
+                "observation-shared-differences",
             ]
         );
 
@@ -4345,6 +4458,7 @@ mod tests {
             kind: LocusKind::Generic,
         };
         let cheapest_observation = SequenceObservation {
+            shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: Box::from(&b""[..]),
@@ -4529,7 +4643,7 @@ mod tests {
         // The kind is the byte before the (empty) flank-deletion list, the (empty) bundle
         // payload, the (empty) held-flank list and the (empty) low-quality counts that end every
         // body.
-        let last = body.len() - 5;
+        let last = body.len() - 6;
         assert_eq!(
             body[last], 0,
             "the fixture's kind is Generic, which is tag 0"
@@ -4618,6 +4732,7 @@ mod tests {
             .prop_map(
                 |(bases, run, group, obs, forward, steps, mapq, mapq_squared, left)| {
                     SequenceObservation {
+                        shared_differences: Box::default(),
                         flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                         held_flank: None,
                         bases: bases.into_boxed_slice(),
@@ -4737,6 +4852,7 @@ mod tests {
         a_position_where_every_read_agreed
             .observations
             .push(SequenceObservation {
+                shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: b"A".to_vec().into_boxed_slice(),
@@ -4840,6 +4956,7 @@ mod tests {
         nineteen_reads_varied
             .observations
             .push(SequenceObservation {
+                shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: b"ACGTACT".to_vec().into_boxed_slice(),
@@ -4885,6 +5002,7 @@ mod tests {
     fn a_head_whose_non_reference_count_disagrees_with_its_body_is_refused_either_way() {
         let mut varying = a_rich_record();
         varying.observations.push(SequenceObservation {
+            shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: b"ACGTACT".to_vec().into_boxed_slice(),
@@ -5161,6 +5279,7 @@ mod tests {
     #[test]
     fn the_head_this_version_writes_is_these_exact_bytes() {
         let observation = |bases: &[u8], num_obs: u32| SequenceObservation {
+            shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: bases.to_vec().into_boxed_slice(),
@@ -6488,6 +6607,7 @@ mod tests {
         deep.observations.clear();
         for read in 0..300u32 {
             deep.observations.push(SequenceObservation {
+                shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 // Not the reference's own bases, so every one of these reads is non-reference.

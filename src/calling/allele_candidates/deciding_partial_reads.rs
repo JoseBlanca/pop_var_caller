@@ -132,11 +132,14 @@ pub(super) fn count_deciding_partial_reads(
                 reads_without_observation,
                 reads_removed_as_evidence,
                 reads_composed_across_records,
+                shared_differences,
             } = sample;
             let mut supported = supported.clone();
             move_reads_to_their_known_sequence(&mut supported, &known_sequence_of);
             add_deciding_reads(&mut supported, deciding);
             SampleSupport {
+                // The table keeps its alleles' numbers and only appends, so the indices hold.
+                shared_differences: shared_differences.clone(),
                 sample: *sample,
                 supported,
                 partials: Vec::new(),

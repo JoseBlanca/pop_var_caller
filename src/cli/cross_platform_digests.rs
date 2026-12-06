@@ -612,7 +612,12 @@ mod tests {
     /// writes its shortened tract with the gap, so none of its reads is placed a copy off. Those
     /// caps were chance explanations of mismatches near read ends, the defect the floor removes.
     /// It was `18855bf51eb58b5766c16e627ebe86b7`.
-    const CALLS_MD5: &str = "1e53b93a76646802605073109bd76c7d";
+    ///
+    /// **Re-recorded 2026-12-06 on macOS (arm64) only** (branch `foreign-diff`): the header gained
+    /// the shared-difference rule's `##FILTER=<ID=foreignDiff,…>` line, declared wherever the
+    /// hidden-duplication filter runs. That line is the whole change: with it taken out the old
+    /// checksum came back. It was `1e53b93a76646802605073109bd76c7d`.
+    const CALLS_MD5: &str = "5d649436c0bdeddb18843a39004f0ba9";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -1062,7 +1067,12 @@ mod tests {
     /// rule at medium indels were merged together (branch `dvgap-combined`): both change the reads'
     /// evidence, so the fit and the calls move. Checked on macOS (arm64) only; Linux not yet
     /// checked. It was `b0cd50a9ec0d65fce78055d2844b0363`.
-    const WITH_ERRORS_CALLS_MD5: &str = "d181fd48e94df0f8f047f29b0faccb0c";
+    ///
+    /// **Re-recorded 2026-12-06 on macOS (arm64) only** (branch `foreign-diff`): the header gained
+    /// the shared-difference rule's `##FILTER=<ID=foreignDiff,…>` line, declared wherever the
+    /// hidden-duplication filter runs. That line is the whole change: with it taken out the old
+    /// checksum came back. It was `d181fd48e94df0f8f047f29b0faccb0c`.
+    const WITH_ERRORS_CALLS_MD5: &str = "e7762238c1df417cd10f34d09174b9c0";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1538,7 +1548,12 @@ mod tests {
     /// rule at medium indels were merged together (branch `dvgap-combined`): both change the reads'
     /// evidence, so the fit and the calls move. Checked on macOS (arm64) only; Linux not yet
     /// checked. It was `9bf38b012643182ae10354ea71270a73`.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "63dc44b875157bd90909a29b3029463a";
+    ///
+    /// **Re-recorded 2026-12-06 on macOS (arm64) only** (branch `foreign-diff`): the header gained
+    /// the shared-difference rule's `##FILTER=<ID=foreignDiff,…>` line, declared wherever the
+    /// hidden-duplication filter runs. That line is the whole change: with it taken out the old
+    /// checksum came back. It was `63dc44b875157bd90909a29b3029463a`.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "e3e542e95258cdf3ddfa4d8f01161557";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

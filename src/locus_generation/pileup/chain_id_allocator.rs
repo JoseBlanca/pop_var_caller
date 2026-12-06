@@ -570,6 +570,7 @@ mod tests {
 
     fn make_read(qname: &str, mate_role: MateRole, alignment_start: u32) -> PreparedRead {
         PreparedRead {
+            differences: Vec::new(),
             chrom_id: 0,
             alignment_start,
             alignment_end: alignment_start + 99,
