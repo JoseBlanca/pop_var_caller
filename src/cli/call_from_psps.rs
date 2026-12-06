@@ -476,7 +476,10 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
             &parameters,
             fingerprint,
         )?;
-        let _ = std::fs::remove_file(&emission);
+        // Kept for diagnosis where asked; otherwise it is scratch.
+        if std::env::var_os("PVC_AUTOZYGOSITY_KEEP_EMISSIONS").is_none() {
+            let _ = std::fs::remove_file(&emission);
+        }
         eprintln!(
             "autozygosity: first pass {:.1} s, {} sites, emission file {} bytes; fit {:.1} s in {} \
              batch(es); {} segments, segments file {} ({} bytes)",

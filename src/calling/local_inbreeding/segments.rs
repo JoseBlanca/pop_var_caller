@@ -35,6 +35,13 @@ const PSP_SET_DIGEST_KEY: &str = "##psp-set-digest=";
 const LOG_ODDS_STEP: f64 = 0.5;
 const LARGEST_LOG_ODDS: f64 = 12.0;
 
+/// **How many levels a site must differ from its segment's before it starts a new one** (spec
+/// §4.2). At one level, every wiggle of a probability that hovers near a level's edge starts a
+/// segment: 15,000 to 85,000 segments a sample on tomato2 (59 samples, 8 sites a kilobase). At
+/// two, a segment's value is within one level (0.5 on the log-odds scale, a factor of 1.65 in the
+/// odds) of every site it covers, plus the rounding.
+pub const LEVELS_BEFORE_A_NEW_SEGMENT: i32 = 2;
+
 /// The quantised level of an autozygous probability: an integer in `[−24, 24]`.
 #[must_use]
 pub fn level_of(probability: f64) -> i32 {
@@ -78,18 +85,26 @@ impl SampleSegments {
             .zip(&result.leave_one_out_autozygous_probability)
         {
             let mut segments: Vec<(u64, f64)> = Vec::new();
-            let mut previous: Option<(i32, u64)> = None;
+            // The level the current segment was started at, and the last site's position.
+            let mut current: Option<(i32, u64)> = None;
             for (&position, &probability) in chromosome.positions.iter().zip(probabilities) {
                 let level = level_of(probability);
-                match previous {
-                    Some((previous_level, _)) if previous_level == level => {}
+                match current {
+                    Some((segment_level, _))
+                        if (level - segment_level).abs() < LEVELS_BEFORE_A_NEW_SEGMENT =>
+                    {
+                        current = Some((segment_level, position));
+                    }
                     Some((_, previous_position)) => {
                         let start = previous_position + (position - previous_position).div_ceil(2);
                         segments.push((start, fit.coefficient_at(probability_of(level))));
+                        current = Some((level, position));
                     }
-                    None => segments.push((1, fit.coefficient_at(probability_of(level)))),
+                    None => {
+                        segments.push((1, fit.coefficient_at(probability_of(level))));
+                        current = Some((level, position));
+                    }
                 }
-                previous = Some((level, position));
             }
             if !segments.is_empty() {
                 by_contig.insert(chromosome.contig, segments);
@@ -362,6 +377,7 @@ mod tests {
             autozygous_segment_bp: 1e6,
             non_autozygous_segment_bp: 1e5,
             non_autozygous_coefficient: 0.1,
+            false_heterozygote_rate: 0.001,
             own_genotype_frequencies: [0.3, 0.4, 0.3],
             source: GenotypeFrequencySource::CohortFrequency,
             log_likelihood: 0.0,
@@ -391,6 +407,7 @@ mod tests {
         let result = SampleAutozygosity {
             fit: fit(),
             leave_one_out_autozygous_probability: vec![vec![0.999_999, 0.999_999, 0.001, 0.001]],
+            start_traces: Vec::new(),
             realised_autozygous_share: 0.5,
         };
         let segments =
