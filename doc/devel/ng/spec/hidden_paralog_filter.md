@@ -873,11 +873,20 @@ duplicated, and the gate is what makes the rule pay.
    reference and one alternative shown by two or more reads, that alternative's list; on the spill,
    beside the samples (spill format 3).
 3. **Pass three decides** (`src/run/paralog_filter/shared_differences.rs`). A listed position
-   is **called** when a record the run writes before this rule covers it — a parked record, `POS`
-   to the end of `REF`, that this filter does not flag (a window record's flank changes count where
-   they are written). Pass two keeps every record's place for it: the contig and position the
-   windowed rate keeps already, and the `REF` length, 4 bytes a record more. **The rule reads no
-   verdict of its own**, so the order records are decided in cannot matter.
+   is **called** when a record the run parked covers it, `POS` to the end of `REF` — **whether or
+   not this filter flags that record** (a window record's flank changes count where they are
+   written). Pass two keeps every record's place for it: the contig and position the windowed rate
+   keeps already, and the `REF` length, 4 bytes a record more. **The rule reads no verdict of its
+   own**, so the order records are decided in cannot matter.
+
+   *Why a flagged record counts as a call.* Where this filter flags most records of a stretch, the
+   few it keeps sit among positions that would read as uncalled, and the rule would remove them for
+   the filter's verdicts rather than for anything their own reads show. On 63 tomato accessions over
+   80 regions, counting flagged records as no call removed 1,407 records, 22 of them with five or
+   more homozygous carriers (in inbred lines a real variant is mostly homozygous); counting them as
+   calls removes 924, 2 with five or more. On HG002 it removes fewer false calls at lower depth: at
+   10x, 112 false against 21 true instead of 127 against 21. `PVC_FOREIGN_FLAGGED_CALLED=0` restores
+   the analysis's definition, where a flagged record is no call.
 
 **One sample to thousands.** A read pair belongs to one sample, so lists are per sample. A record
 goes when the samples failing the test are at least a quarter of the samples the rule can judge
@@ -889,8 +898,8 @@ samples** — a paralog's differences sit at the same positions in every carrier
 sample, and is not built.
 
 **Three reads to hundreds.** At about 3x two variant read pairs over one position are rare, and the
-rule removes little: on HG002, 19 false and 7 true of 44,595 heterozygous SNP calls. At 30x it
-removes 213 false and 17 true of 142,716. Nothing in it grows with depth but the list's
+rule removes little: on HG002, 14 false and 6 true of 44,595 heterozygous SNP calls on chromosomes
+19–22. At 30x, on chromosomes 19, 21 and 22, it removes 146 false and 7 true. Nothing in it grows with depth but the list's
 computation, which runs only on sequences two or more pairs show.
 
 **What it costs.** One empty `Vec` on every prepared read and one boxed slice on every sequence
@@ -902,5 +911,5 @@ there is one; pass two adds 4 bytes a record.
 `--hidden-dup-tag`. A record this filter flags is never also judged by the rule. The run report
 counts what the rule did on its own line.
 
-**Experiment switch, not an interface.** `PVC_FOREIGN_GATE` sets the gate, or `off` turns the rule
-off.
+**Experiment switches, not an interface.** `PVC_FOREIGN_GATE` sets the gate, or `off` turns the
+rule off; `PVC_FOREIGN_FLAGGED_CALLED=0` makes a flagged record no call.
