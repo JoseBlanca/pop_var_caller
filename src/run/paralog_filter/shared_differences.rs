@@ -26,6 +26,17 @@
 //! heterozygous SNP calls at 30x (and 9 more true ones) and 16 more false at ~10x
 //! (`doc/devel/reports/merge_candidate_2026-12-06.md`; `doc/devel/reports/foreign_diff_2026-12-06.md`).
 //!
+//! # Where the run did not look
+//!
+//! **A listed position outside the regions the run walked is unknown**: it neither makes the call
+//! fail nor counts as called. A read pair over a call near a region's edge reaches past it, and
+//! pvc writes no record where it does not walk, so a real neighbouring variant there would read as
+//! uncalled. On GIAB's tandem-repeat benchmark (50,000 regions averaging 122 bases, HG002 at 5x)
+//! that removed 78 true calls for 7 false ones; calling the same regions widened by 800 bases and
+//! scoring only the originals, the rule removed 0 true and 4 false
+//! (`doc/devel/reports/combined_tr_shift_2026-12-06.md`). A run over whole contigs walks every
+//! position a read can show, so there nothing changes.
+//!
 //! # The gate
 //!
 //! The rule alone removes more true calls than false ones: on HG002 at 30x, over every
@@ -45,8 +56,16 @@
 //! test together is removed: at 30x two in three false heterozygotes behind the gate fail it,
 //! and one true one in seventy.
 //!
+//! **A sample is not judged when its outcome hangs on positions the run did not walk**: none of
+//! its listed positions is uncalled inside the walked regions, and at least one lies outside them
+//! (2026-12-06). It is taken out of the samples the rule can judge, rather than counted as
+//! passing, because its reads say nothing either way about the positions that decide it. Counted
+//! as passing, the samples near a region's edge would outvote, on no evidence, the samples whose
+//! reads do show an uncalled difference inside the region.
+//!
 //! Spec: `doc/devel/ng/spec/hidden_paralog_filter.md` §12.
 
+use crate::region_typing::GenomeRegions;
 use crate::vcf::HetSharedDifferences;
 
 /// **The smallest `PARALOG_POST` at which the rule acts**: 1 in 1,000. The analysis chose 1 in
@@ -103,6 +122,9 @@ pub struct RecordPlaces {
     pub ref_lens: Vec<u32>,
     /// Each flank record's index with its window record's, ascending by the first.
     pub flank_records: Vec<(usize, usize)>,
+    /// **The regions the run walked**, or `None` where it is not known and every position counts
+    /// as walked. A listed position outside them is unknown to the rule (see the module notes).
+    pub walked: Option<GenomeRegions>,
 }
 
 impl RecordPlaces {
@@ -122,6 +144,21 @@ impl RecordPlaces {
             Some(window) => flagged(window),
             None => true,
         }
+    }
+
+    /// **Whether the run walked `position` on `contig`**: true where no regions are recorded.
+    /// One binary search over the regions, which are sorted and do not overlap.
+    fn was_walked(&self, contig: u32, position: u64) -> bool {
+        let Some(walked) = &self.walked else {
+            return true;
+        };
+        let spans = walked.spans();
+        // The first region that does not end before `(contig, position)`.
+        let at =
+            spans.partition_point(|span| (span.chrom_id, u64::from(span.end)) < (contig, position));
+        spans
+            .get(at)
+            .is_some_and(|span| span.chrom_id == contig && u64::from(span.start) <= position)
     }
 
     /// **Whether a record that counts as a call covers `position` on `contig`.**
@@ -154,6 +191,11 @@ impl RecordPlaces {
 
 /// **Whether the rule removes a record** on `contig` with these shared differences, given where
 /// every record sits and which the hidden-duplication filter flags. The gate is the caller's.
+///
+/// Each listed sample either **fails** (a position inside the walked regions that no record
+/// covers), **passes** (every position covered by a record), or **is not judged** (none fails,
+/// and at least one lies outside the walked regions). Samples not judged leave the count of
+/// samples the rule can judge.
 pub fn removes(
     het: &HetSharedDifferences,
     contig: u32,
@@ -163,16 +205,28 @@ pub fn removes(
     if het.samples.is_empty() {
         return false;
     }
-    let failing = het
-        .samples
-        .iter()
-        .filter(|(_, positions)| {
-            positions
-                .iter()
-                .any(|&position| !places.is_called(contig, u64::from(position), &flagged))
-        })
-        .count();
-    failing >= 1 && failing as f64 >= SHARE_OF_JUDGED_SAMPLES * f64::from(het.testable_samples)
+    let (mut failing, mut not_judged) = (0u32, 0u32);
+    for (_, positions) in &het.samples {
+        let mut outside = false;
+        let fails = positions.iter().any(|&position| {
+            let position = u64::from(position);
+            if places.is_called(contig, position, &flagged) {
+                false
+            } else if places.was_walked(contig, position) {
+                true
+            } else {
+                outside = true;
+                false
+            }
+        });
+        if fails {
+            failing += 1;
+        } else if outside {
+            not_judged += 1;
+        }
+    }
+    let judged = het.testable_samples.saturating_sub(not_judged);
+    failing >= 1 && f64::from(failing) >= SHARE_OF_JUDGED_SAMPLES * f64::from(judged)
 }
 
 #[cfg(test)]
@@ -186,7 +240,27 @@ mod tests {
             positions: records.iter().map(|&(p, _)| p).collect(),
             ref_lens: records.iter().map(|&(_, l)| l).collect(),
             flank_records: Vec::new(),
+            walked: None,
         }
+    }
+
+    /// `places`, walked only over these 1-based inclusive stretches of contig 0, on a contig of
+    /// 10,000 bases.
+    fn walked_over(mut places: RecordPlaces, stretches: &[(u32, u32)]) -> RecordPlaces {
+        let bounds = [crate::regions::ContigBounds {
+            name: "chr1",
+            length: 10_000,
+        }];
+        let spans = stretches
+            .iter()
+            .map(|&(start, end)| crate::regions::Region {
+                chrom_id: 0,
+                start,
+                end,
+            })
+            .collect();
+        places.walked = Some(GenomeRegions::from_normalized_spans(spans, &bounds).unwrap());
+        places
     }
 
     fn het(testable: u32, samples: &[(u32, &[u32])]) -> HetSharedDifferences {
@@ -266,5 +340,82 @@ mod tests {
         let mut places = places(&[(1_000, 1), (1_050, 1)]);
         places.contigs[1] = 1;
         assert!(removes(&het(1, &[(0, &[1_050])]), 0, &places, |_| false));
+    }
+
+    #[test]
+    fn a_position_outside_the_walked_regions_does_not_remove_the_call() {
+        // The run walked 900 to 1,099; 1,100 lies past the region's end, where nothing is written.
+        let one_record = walked_over(places(&[(1_000, 1)]), &[(900, 1_099)]);
+        assert!(!removes(&het(1, &[(0, &[1_100])]), 0, &one_record, |_| {
+            false
+        }));
+        // Beside a called position it still does not.
+        let two_records = walked_over(places(&[(1_000, 1), (1_050, 1)]), &[(900, 1_099)]);
+        assert!(!removes(
+            &het(1, &[(0, &[1_050, 1_100])]),
+            0,
+            &two_records,
+            |_| false
+        ));
+    }
+
+    #[test]
+    fn an_uncalled_position_inside_the_walked_regions_still_removes_the_call() {
+        let places = walked_over(places(&[(1_000, 1)]), &[(900, 1_099), (2_000, 2_099)]);
+        // Inside the region, uncalled: removed, whatever lies outside beside it.
+        assert!(removes(&het(1, &[(0, &[1_050])]), 0, &places, |_| false));
+        assert!(removes(
+            &het(1, &[(0, &[1_050, 1_500])]),
+            0,
+            &places,
+            |_| false
+        ));
+        // Inside another walked region of the same contig.
+        assert!(removes(&het(1, &[(0, &[2_000])]), 0, &places, |_| false));
+        // Both ends of a region are inside it.
+        assert!(removes(&het(1, &[(0, &[900])]), 0, &places, |_| false));
+        assert!(removes(&het(1, &[(0, &[1_099])]), 0, &places, |_| false));
+        assert!(!removes(&het(1, &[(0, &[899])]), 0, &places, |_| false));
+    }
+
+    #[test]
+    fn a_record_outside_the_walked_regions_still_counts_as_a_call() {
+        // A deletion written from inside the region whose REF runs past its end.
+        let places = walked_over(places(&[(1_090, 20)]), &[(900, 1_099)]);
+        assert!(!removes(&het(1, &[(0, &[1_105])]), 0, &places, |_| false));
+    }
+
+    #[test]
+    fn a_cohort_sample_with_only_outside_positions_is_not_judged() {
+        let places = walked_over(places(&[(1_000, 1)]), &[(900, 1_099)]);
+        // Four samples can be judged; one fails inside the region, one has only a position
+        // outside it. Not counting the second, one of three fails, which reaches a quarter.
+        let cohort = het(4, &[(0, &[1_050]), (2, &[1_200])]);
+        assert!(removes(&cohort, 0, &places, |_| false));
+        // With five, one fails of four judged: still a quarter.
+        let cohort = het(5, &[(0, &[1_050]), (2, &[1_200])]);
+        assert!(removes(&cohort, 0, &places, |_| false));
+        // Six, one of five: below a quarter. Had the outside sample failed, two of six would go.
+        let cohort = het(6, &[(0, &[1_050]), (2, &[1_200])]);
+        assert!(!removes(&cohort, 0, &places, |_| false));
+        // A sample with only outside positions never counts as failing.
+        assert!(!removes(
+            &het(2, &[(0, &[1_200]), (1, &[1_300])]),
+            0,
+            &places,
+            |_| false
+        ));
+    }
+
+    #[test]
+    fn without_walked_regions_every_position_counts_as_walked() {
+        let places = places(&[(1_000, 1)]);
+        assert!(removes(&het(1, &[(0, &[1_100])]), 0, &places, |_| false));
+    }
+
+    #[test]
+    fn a_position_on_a_contig_with_no_walked_region_is_unknown() {
+        let places = walked_over(places(&[(1_000, 1)]), &[(900, 1_099)]);
+        assert!(!removes(&het(1, &[(0, &[1_050])]), 1, &places, |_| false));
     }
 }

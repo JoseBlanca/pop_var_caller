@@ -565,6 +565,8 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
                 positions,
                 ref_lens,
                 flank_records,
+                // Set by the caller, which knows the regions the run walked.
+                walked: None,
             },
         )
     });

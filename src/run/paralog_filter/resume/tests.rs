@@ -43,7 +43,7 @@ fn the_metadata(inbreeding: &[InbreedingF]) -> VcfHeaderMetadata {
 
 /// **A resume point comes back as the values calling handed the filter**, bit for bit: the
 /// histograms, the inbreeding, what was asked of the filter, the header with its refinement
-/// decision, the ploidy, and the spill's entry count.
+/// decision, the ploidy, the regions walked, and the spill's entry count.
 #[test]
 fn a_resume_point_is_read_back_as_it_was_written() {
     let directory = tempfile::tempdir().expect("a temporary directory");
@@ -73,6 +73,31 @@ fn a_resume_point_is_read_back_as_it_was_written() {
     };
     let metadata = the_metadata(&inbreeding);
     let ploidy = Ploidy::try_new(2).expect("two copies");
+    let walked = GenomeRegions::from_normalized_spans(
+        vec![
+            Region {
+                chrom_id: 0,
+                start: 10,
+                end: 130,
+            },
+            Region {
+                chrom_id: 1,
+                start: 1_500,
+                end: 2_000,
+            },
+        ],
+        &[
+            ContigBounds {
+                name: "chr1",
+                length: 1_000,
+            },
+            ContigBounds {
+                name: "chr2",
+                length: 2_000,
+            },
+        ],
+    )
+    .expect("normalized regions");
 
     assert!(!is_resumable(directory.path()));
     save(
@@ -82,6 +107,7 @@ fn a_resume_point_is_read_back_as_it_was_written() {
         asked_for,
         &metadata,
         ploidy,
+        Some(&walked),
     )
     .expect("saved");
     assert!(is_resumable(directory.path()));
@@ -101,6 +127,7 @@ fn a_resume_point_is_read_back_as_it_was_written() {
     assert_eq!(back.asked_for, asked_for);
     assert_eq!(back.metadata, metadata);
     assert_eq!(back.ploidy, ploidy);
+    assert_eq!(back.walked, Some(walked));
     assert_eq!(back.spill.entries_written(), spill.entries_written());
 }
 
@@ -128,6 +155,7 @@ fn a_resume_point_from_another_spill_layout_is_refused() {
         },
         &the_metadata(&inbreeding),
         Ploidy::try_new(2).expect("two copies"),
+        None,
     )
     .expect("saved");
     let path = directory.path().join(RESUME_FILE_NAME);

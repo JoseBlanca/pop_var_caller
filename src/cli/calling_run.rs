@@ -2071,6 +2071,7 @@ pub fn finish_the_run<E: From<RunTailError>>(
                 output,
                 metadata,
                 ploidy,
+                Some(analysed),
                 paralog_explanations.as_mut(),
             )
             .map_err(|source| {

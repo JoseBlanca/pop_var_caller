@@ -905,6 +905,46 @@ duplicated, and the gate is what makes the rule pay.
    them without the step); simulation figures from `sim_dup_introgression_2026-12-06.md` (branch
    `sim-dup-introg`).
 
+**Where the run did not look (2026-12-06).** A listed position outside the regions the run walked
+is **unknown**: it neither makes the call fail nor counts as called. With `--regions`, pvc writes
+no record outside the regions, but the reads over a call near a region's edge reach past it, so a
+real neighbouring variant there used to read as uncalled and the rule removed the call. On GIAB's
+tandem-repeat benchmark (HG002, 50,000 regions averaging 122 bases) at 5x, the rule removed 78 true
+calls and 7 false ones; of the 64 true calls removed that match a truth variant by position, 62 had
+an uncalled true variant on the same chromosome copy within 800 bases, and for only 8 of them did
+one lie inside the regions. Calling the same regions widened by 800 bases and scoring only the
+originals, the rule removed 0 true and 4 false calls
+([`combined_tr_shift_2026-12-06.md`](../../reports/combined_tr_shift_2026-12-06.md) §4).
+
+How it is decided. Pass three holds the regions the run walked beside each record's place (the
+regions `--regions` named, or the regions the psps were written over), and asks of a listed
+position, in this order: does a record cover it (called); does a walked region hold it (uncalled,
+the call fails); otherwise unknown. Each is a binary search, nothing is allocated per call, and no
+verdict feeds another. A resumed run reads the regions from its resume manifest; a manifest written
+before they were kept has none, and every position then counts as walked, as before.
+
+**A sample is not judged** when none of its listed positions is uncalled inside the walked regions
+and at least one lies outside them. It leaves the count of samples the rule can judge rather than
+counting as passing: its reads say nothing about the positions that would decide it, and counted as
+passing, samples near a region's edge would outvote, on no evidence, the samples whose reads do show
+an uncalled difference inside the region. At one sample nothing differs: an unjudged sample is kept
+either way.
+
+A run over whole contigs walks every position a read can show, so there nothing changes. Measured
+on HG002 chromosome 20 (30x BAM thinned to 10x, 4 threads): the VCF body is byte-identical before
+and after, with `--regions` naming the whole chromosome and without `--regions`. On 10,843 regions
+of about 120 bases centred on every fifth GIAB heterozygous variant of chromosome 20 (1.3 Mb), the
+rule removed, before and after, labelled by the GIAB truth (inside its confident regions):
+
+| | before: false / true | after: false / true |
+|---|---|---|
+| 5x (30x thinned) | 19 / 400 | 1 / 1 |
+| 10x | 4 / 100 | 0 / 0 |
+| 5x, gate open (`PVC_FOREIGN_GATE=0`) | 28 / 585 | 1 / 1 |
+
+The windows are a deliberately hard case — every one holds a true heterozygote, with others within
+reach of its reads — so the counts show the defect's size there, not a rate to expect elsewhere.
+
 **One sample to thousands.** A read pair belongs to one sample, so lists are per sample. A record
 goes when the samples failing the test are at least a quarter of the samples the rule can judge
 there, and at least one. At one sample that is the per-sample rule. The quarter is unmeasured in a
