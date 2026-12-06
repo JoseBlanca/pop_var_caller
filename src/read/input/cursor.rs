@@ -77,7 +77,7 @@ use crate::read::input::region_raw_aligned_reads::{
     RegionRawAlignedReads, RegionReadError, read_end, read_overlaps,
 };
 use crate::ref_seq::{EvictableRefSeq, RawRefSeq, RefSeqError};
-use crate::types::{ContigId, GenomeRegion, ReadGroupId};
+use crate::types::{ContigId, GenomeRegion, Position, ReadGroupId};
 
 /// What can go wrong once a cursor exists.
 ///
@@ -350,6 +350,14 @@ pub struct AlignmentCursor<R: RawRefSeq> {
     /// the whole saving, since a read is returned by about a dozen consecutive regions and
     /// would otherwise be turned into an `AlignedRead` a dozen times (spec §5).
     kept: VecDeque<AlignedRead>,
+    /// **The serial of `kept`'s first read.** This cursor numbers its reads 0, 1, 2, … in the
+    /// order it decoded them, and `kept` holds a run of consecutive serials — reads are added
+    /// at the back as they are decoded and dropped only from the front — so `kept[i]` is
+    /// serial `kept_front_serial + i`. Raised by one for each read dropped from the front.
+    kept_front_serial: u64,
+    /// The serial of the read [`next_read`](Self::next_read) last handed out — see
+    /// [`last_served_serial`](Self::last_served_serial).
+    last_served_serial: u64,
     /// How far into `kept` the region being served has looked — the index of the next kept
     /// read to consider. **Not a drain**: a read this region has already been given may still
     /// be owed to the next one, so it stays where it is and only this marker moves.
@@ -369,6 +377,13 @@ pub struct AlignmentCursor<R: RawRefSeq> {
     /// of cursors over many files.
     path: Arc<Path>,
     counts: CursorCounts,
+    /// **Every read of the region being served is already in `kept`**: a
+    /// [`first_position_before`](Self::first_position_before) scan read the region to its end.
+    /// Cleared by a move.
+    region_read_out: bool,
+    /// A failure that scan met. Yielded by [`next_read`](Self::next_read) once the reads kept
+    /// before it have been served, which is where a read-by-read walk would have met it.
+    scan_failure: Option<ReadFilterError>,
 }
 
 /// What a cursor did, as opposed to what it returned.
@@ -485,6 +500,8 @@ impl<R: RawRefSeq> AlignmentCursor<R> {
             other_sample_at_window_start: 0,
             failed: false,
             kept: VecDeque::new(),
+            kept_front_serial: 0,
+            last_served_serial: 0,
             examined: 0,
             last_region_start: None,
             last_emitted: None,
@@ -492,6 +509,8 @@ impl<R: RawRefSeq> AlignmentCursor<R> {
             contig,
             path,
             counts: CursorCounts::default(),
+            region_read_out: false,
+            scan_failure: None,
         }
     }
 
@@ -582,11 +601,13 @@ impl<R: RawRefSeq> AlignmentCursor<R> {
                 .is_some_and(|read| read_end(read) < region.start.get())
             {
                 self.kept.pop_front();
+                self.kept_front_serial += 1;
                 self.counts.reads_evicted += 1;
             }
             self.counts.regions_reusing += 1;
         } else {
             self.counts.reads_evicted += self.kept.len() as u64;
+            self.kept_front_serial += self.kept.len() as u64;
             self.kept.clear();
             self.counts.regions_jumping += 1;
         }
@@ -612,6 +633,7 @@ impl<R: RawRefSeq> AlignmentCursor<R> {
         // both.
         self.examined = 0;
         self.region = Some(region);
+        self.region_read_out = false;
         self.last_region_start = Some(region.start.get());
         // Per region, because a new region rewinds through what is kept: positions ascend
         // *within* a region, never across one.
@@ -664,27 +686,113 @@ impl<R: RawRefSeq> AlignmentCursor<R> {
             if read.pos > region.end.get() {
                 return None;
             }
+            let serial = self.kept_front_serial + self.examined as u64;
             self.examined += 1;
             if read_overlaps(read, region) {
                 let read = read.clone();
+                self.last_served_serial = serial;
                 self.counts.reads_replayed += 1;
                 return Some(self.emit(read));
             }
         }
 
+        // What a scan stopped on, now that the reads before it have been served.
+        if let Some(error) = self.scan_failure.take() {
+            return Some(Err(self.read_failure(error)));
+        }
+        if self.region_read_out {
+            return None;
+        }
+
         // Then read on, from wherever the reader is. Everything below already overlaps the
-        // region — `RegionRawAlignedReads` narrowed it — so what is kept here is exactly what a
-        // later region may be able to reuse.
-        match self.next_filtered_read() {
-            None => None,
-            Some(Err(error)) => Some(Err(self.read_failure(error))),
-            Some(Ok(read)) => {
-                self.counts.reads_decoded += 1;
-                self.kept.push_back(read.clone());
-                self.examined = self.kept.len();
-                Some(self.emit(read))
+        // region as it was moved to — `RegionRawAlignedReads` narrowed it — so what is kept here
+        // is exactly what a later region may be able to reuse. A start narrowed since
+        // ([`narrow_start`](Self::narrow_start)) is checked here, since the layer below was not
+        // told of it.
+        loop {
+            match self.next_filtered_read() {
+                None => return None,
+                Some(Err(error)) => return Some(Err(self.read_failure(error))),
+                Some(Ok(read)) => {
+                    self.counts.reads_decoded += 1;
+                    self.kept.push_back(read.clone());
+                    self.examined = self.kept.len();
+                    if read_overlaps(&read, region) {
+                        self.last_served_serial =
+                            self.kept_front_serial + self.kept.len() as u64 - 1;
+                        return Some(self.emit(read));
+                    }
+                }
             }
         }
+    }
+
+    /// **The position of the first read of this region that starts before `before` and that
+    /// `wanted` picks** — found without handing any read out, so that the caller can then
+    /// [`narrow_start`](Self::narrow_start) the region to it. `None` when no such read exists:
+    /// the scan met a read starting at or after `before`, or the region's end.
+    ///
+    /// Reads it has to take off the file to find out go into `kept`, as reading them would
+    /// have put them; [`next_read`](Self::next_read) then serves them from there. A failure
+    /// it meets is held and yielded by `next_read` where a read-by-read walk would have met it.
+    ///
+    /// The generic walk's stream uses this to skip, without copying, the reads to the left of a
+    /// segment that no read it walks can reach (`PreparedSampleReads::move_to_region`).
+    pub fn first_position_before(
+        &mut self,
+        before: u64,
+        mut wanted: impl FnMut(&AlignedRead) -> bool,
+    ) -> Option<u64> {
+        let region = self.region?;
+        let mut at = self.examined;
+        loop {
+            if let Some(read) = self.kept.get(at) {
+                if read.pos >= before || read.pos > region.end.get() {
+                    return None;
+                }
+                at += 1;
+                if read_overlaps(read, region) && wanted(read) {
+                    return Some(read.pos);
+                }
+                continue;
+            }
+            if self.region_read_out || self.scan_failure.is_some() {
+                return None;
+            }
+            match self.next_filtered_read() {
+                None => {
+                    self.region_read_out = true;
+                    return None;
+                }
+                Some(Err(error)) => {
+                    self.scan_failure = Some(error);
+                    return None;
+                }
+                Some(Ok(read)) => {
+                    self.counts.reads_decoded += 1;
+                    self.kept.push_back(read);
+                }
+            }
+        }
+    }
+
+    /// **Serve the region from `start` on**, where it began earlier: the reads ending before
+    /// `start` are skipped by [`next_read`](Self::next_read) without being copied out.
+    ///
+    /// Only what is served changes. What is kept, and the forget rule's own start, stay those of
+    /// the region as it was moved to, so the next region's reuse is decided exactly as it would
+    /// have been. A `start` at or before the region's own does nothing.
+    pub fn narrow_start(&mut self, start: u64) {
+        let Some(region) = self.region else {
+            return;
+        };
+        if start <= region.start.get() {
+            return;
+        }
+        self.region = Some(GenomeRegion {
+            start: Position(start.min(region.end.get())),
+            ..region
+        });
     }
 
     /// **Step 1, one read at a time** — the loop that used to be `ReadFilter::next`.
@@ -835,6 +943,15 @@ impl<R: RawRefSeq> AlignmentCursor<R> {
         self.kept.len()
     }
 
+    /// **Which read [`next_read`](Self::next_read) last handed out**, as its serial: this
+    /// cursor numbers its reads 0, 1, 2, … in the order it decoded them, so two reads it hands
+    /// out with the same serial are the same decoded read — the second a copy of the first,
+    /// kept and served again to a later region — and agree in every field. A read evicted and
+    /// later decoded again gets a new serial. Meaningful only after `next_read` returned a read.
+    pub fn last_served_serial(&self) -> u64 {
+        self.last_served_serial
+    }
+
     /// What this cursor did — see [`CursorCounts`], and read `reads_decoded` first.
     pub fn counts(&self) -> CursorCounts {
         self.counts
@@ -979,7 +1096,7 @@ mod tests {
         only_tally, read_named_with_length,
     };
     use crate::ref_seq::{InMemoryRefSeq, RefSeqError};
-    use crate::types::Position;
+
     use noodles_sam::alignment::RecordBuf;
 
     // For the drop-tally fixture below, which builds records by hand rather than through
@@ -1794,6 +1911,63 @@ mod tests {
 
         assert_eq!(reads_of(&mut cursor, left), by_linear_scan(&script, left));
         assert_eq!(reads_of(&mut cursor, right), by_linear_scan(&script, right));
+    }
+
+    /// **A read served again keeps its serial, and a serial never names two reads.** The
+    /// prepared stream reuses a read's preparation on the strength of the serial alone
+    /// (`RecentlyPreparedReads` in the generic walk), so a serial shared by two different
+    /// reads would hand one read another's preparation. A read decoded again after a jump is a
+    /// new decode and gets a new serial, which costs a reuse and nothing else.
+    #[test]
+    fn a_served_read_keeps_its_serial_and_no_serial_names_two_reads() {
+        let mut cursor = cursor_over(script());
+        let mut served = Vec::new();
+        // Forward twice (r2 is replayed), back to the start (a jump: everything decoded
+        // again), then forward over what the jump decoded.
+        for region in [
+            region(31, 45),
+            region(46, 60),
+            region(1, 20),
+            region(16, 50),
+        ] {
+            cursor.move_to_region(region).expect("on this chromosome");
+            let mut names = Vec::new();
+            while let Some(read) = cursor.next_read() {
+                let read = read.expect("the scripted reads decode");
+                names.push((
+                    String::from_utf8_lossy(&read.qname).into_owned(),
+                    cursor.last_served_serial(),
+                ));
+            }
+            served.push(names);
+        }
+        let serial_of = |region: usize, name: &str| {
+            served[region]
+                .iter()
+                .find(|(served, _)| served == name)
+                .unwrap_or_else(|| panic!("{name} is served to region {region}"))
+                .1
+        };
+        assert_eq!(
+            serial_of(0, "r2"),
+            serial_of(1, "r2"),
+            "a replayed read keeps its serial"
+        );
+        assert_ne!(
+            serial_of(0, "r1"),
+            serial_of(2, "r1"),
+            "after a jump the read is decoded again, and a new decode is a new serial"
+        );
+        assert_eq!(
+            serial_of(2, "r1"),
+            serial_of(3, "r1"),
+            "and replayed from there"
+        );
+        let mut by_serial = std::collections::BTreeMap::new();
+        for (name, serial) in served.iter().flatten() {
+            let first = by_serial.entry(*serial).or_insert_with(|| name.clone());
+            assert_eq!(first, name, "serial {serial} names two reads");
+        }
     }
 
     /// Reuse must not hand the same read to one region twice — which is what simply *not
@@ -3368,5 +3542,84 @@ mod tests {
              or — if the other D2 test also reads 0 — that the increment has left \
              `convert_buffered_read`"
         );
+    }
+
+    /// Every read a cursor already moved to `region` yields, by name, with the failure that
+    /// ends it, if any.
+    fn rest_of(cursor: &mut AlignmentCursor<InMemoryRefSeq>) -> (Vec<String>, bool) {
+        let mut names = Vec::new();
+        while let Some(read) = cursor.next_read() {
+            match read {
+                Ok(read) => names.push(String::from_utf8_lossy(&read.qname).into_owned()),
+                Err(_) => return (names, true),
+            }
+        }
+        (names, false)
+    }
+
+    fn spaced_reads() -> Vec<RecordBuf> {
+        [
+            ("r1", 1),
+            ("r10", 10),
+            ("r20", 20),
+            ("r40", 40),
+            ("r50", 50),
+            ("r60", 60),
+            ("r65", 65),
+        ]
+        .into_iter()
+        .map(|(name, start)| read_at(name, start))
+        .collect()
+    }
+
+    /// **A narrowed region serves what a region starting there would**, the reads before the
+    /// narrowed start skipped whether they were kept or still on the file; and the next region
+    /// is served in full, as by a fresh cursor, because narrowing keeps what was kept.
+    #[test]
+    fn a_narrowed_region_serves_the_reads_a_region_starting_there_would() {
+        let mut cursor = cursor_over(spaced_reads());
+        cursor.move_to_region(region(1, 200)).expect("on contig 0");
+        // The first read starting before 70 that reaches 55: r40 (40..=69).
+        let first = cursor.first_position_before(70, |read| read_end(read) >= 55);
+        assert_eq!(first, Some(40));
+        cursor.narrow_start(40);
+        assert_eq!(
+            rest_of(&mut cursor),
+            (
+                reads_of(&mut cursor_over(spaced_reads()), region(40, 200)),
+                false
+            )
+        );
+        assert_eq!(
+            reads_of(&mut cursor, region(15, 200)),
+            reads_of(&mut cursor_over(spaced_reads()), region(15, 200)),
+            "the next region gets r1 and r10 back: narrowing evicts nothing"
+        );
+        assert_eq!(
+            cursor.counts().regions_jumping,
+            1,
+            "the second region reused what was kept"
+        );
+        // No read starting before 15 reaches 1,000.
+        cursor.move_to_region(region(20, 200)).expect("on contig 0");
+        assert_eq!(
+            cursor.first_position_before(50, |read| read_end(read) >= 1_000),
+            None
+        );
+    }
+
+    /// **A failure the scan meets comes out where a read-by-read walk would have met it**: after
+    /// the reads before it.
+    #[test]
+    fn a_failure_met_by_a_scan_is_yielded_after_the_reads_before_it() {
+        let mut scanned = cursor_whose_reader_fails_at_read(spaced_reads(), 3);
+        scanned.move_to_region(region(1, 200)).expect("on contig 0");
+        assert_eq!(scanned.first_position_before(100, |_| false), None);
+        let mut plain = cursor_whose_reader_fails_at_read(spaced_reads(), 3);
+        plain.move_to_region(region(1, 200)).expect("on contig 0");
+        let served = rest_of(&mut scanned);
+        assert_eq!(served, rest_of(&mut plain));
+        assert!(served.1, "the failure is yielded");
+        assert_eq!(served.0.len(), 3);
     }
 }

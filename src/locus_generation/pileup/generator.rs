@@ -12,6 +12,7 @@
 //! ([`begin_segment`](super::super::LocusGenerator::begin_segment) and the halo)
 //! is C2's, and the allocator's lifetime across segments is C3's.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::bam::alignment_input::CigarOp;
@@ -23,13 +24,13 @@ use crate::read::input::SampleReads;
 #[cfg(test)]
 use crate::read::input::cursor::CursorCounts;
 use crate::read::input::region_raw_aligned_reads::read_end;
-use crate::read::input::sample_cursor::SampleCursor;
+use crate::read::input::sample_cursor::{ReadSerial, SampleCursor};
 use crate::read::misplacement::{DEFAULT_MODEL, MisplacementLookahead};
 use crate::read::{AlignedRead, PreparedRead, ReadPrepError, ReadPreparer};
 use crate::ref_seq::{ContigTable, EvictableRefSeq, RawRefSeq};
 use crate::types::{ContigId, GenomeRegion, Position, ReadGroupId};
 
-use super::chain_id_allocator::{ChainIdAllocator, ChainIdAllocatorCounters};
+use super::chain_id_allocator::{ChainIdAllocator, ChainIdAllocatorCounters, KeptAcrossRegions};
 use super::genome_walk::{PileupWalker, RegionReadSource, RunSummary};
 use super::{
     DEFAULT_MATE_LOOKUP_WINDOW, DEFAULT_MAX_ACTIVE_READS, DEFAULT_MAX_READS_PER_POSITION,
@@ -626,6 +627,86 @@ struct PreparedSampleReads<R: RawRefSeq, P: ReadPreparer> {
     /// The reads to the left of the segment, which the look-ahead needs and the walk does not
     /// — see [`LeftContext`].
     left: LeftContext,
+    /// The reads this stream prepared near the end of the last segment, which the next segment
+    /// is served again — see [`RecentlyPreparedReads`].
+    recent: RecentlyPreparedReads,
+}
+
+/// **The reads prepared near a segment's end, kept so that the next segment does not prepare
+/// them again.**
+///
+/// Consecutive segments are served some of the same reads: a read crossing the boundary
+/// between them, a read the look-ahead needs as context for one that does, and a read the walk
+/// pulled past the first segment's end. Preparing a read — left-aligning its indels and the
+/// repeat-shift check — depends only on the read and the reference, so preparing it a second
+/// time gives the first result again. This keeps that result, keyed by the read's serial in the
+/// cursor ([`ReadSerial`]). Equal serials are copies of one decoded read, so a kept preparation
+/// is exactly what preparing the copy would give, and the output cannot change.
+///
+/// **What is kept.** A segment is served reads ending at or after its start, and, to the left
+/// of it, the look-ahead's context reads and the clip rule's lead-in, which end at most a few
+/// hundred bases before it. So a read is kept only if it ends no more than
+/// [`RECENT_READS_REACH`] bases before its own segment's end, and dropped when a segment begins
+/// more than that many bases after the read's end. What is held is the reads around one
+/// segment boundary, not the reads of a segment: on HG002 at 30 reads a position, 128 to 511
+/// reads at most boundaries, about 520 bytes each.
+///
+/// **The bound.** At most [`RECENT_READS_CAPACITY`] reads are held. A pile-up of thousands of
+/// reads reaches it; reads offered past it are not kept, and are prepared again if served
+/// again. The cap keeps one sample's share to about a megabyte, which matters because
+/// `call-from-alignments` holds one of these for every sample at once.
+struct RecentlyPreparedReads {
+    /// Each kept read's preparation (`None` for a read the preparer declined), and the last
+    /// base its alignment covers, by serial.
+    entries: BTreeMap<ReadSerial, (u64, Option<PreparedRead>)>,
+}
+
+/// How many bases before its segment's end a prepared read may end and still be kept for the
+/// next segment — see [`RecentlyPreparedReads`]. Over HG002's chromosome 20 at 30 reads a
+/// position (2 × 150 bases), 300 kept every read a later segment was served again: 5,000
+/// gave not one reuse more.
+const RECENT_READS_REACH: u64 = 300;
+
+/// The most prepared reads one stream keeps — see [`RecentlyPreparedReads`].
+const RECENT_READS_CAPACITY: usize = 2_048;
+
+impl RecentlyPreparedReads {
+    fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+        }
+    }
+
+    /// The preparation kept for the read with `serial`, if any.
+    fn get(&self, serial: ReadSerial) -> Option<Option<PreparedRead>> {
+        self.entries
+            .get(&serial)
+            .map(|(_, prepared)| prepared.clone())
+    }
+
+    /// Keep a read's preparation if it ends (at `end`) close enough to its segment's end
+    /// (`segment_end`) for a later segment to be served it, and there is room.
+    fn offer(
+        &mut self,
+        serial: ReadSerial,
+        end: u64,
+        segment_end: u64,
+        prepared: &Option<PreparedRead>,
+    ) {
+        if end.saturating_add(RECENT_READS_REACH) < segment_end
+            || self.entries.len() >= RECENT_READS_CAPACITY
+        {
+            return;
+        }
+        self.entries.insert(serial, (end, prepared.clone()));
+    }
+
+    /// A segment starting at `segment_start` begins: drop what ends too far before it to be
+    /// served to it or to any later segment.
+    fn begin(&mut self, segment_start: u64) {
+        self.entries
+            .retain(|_, (end, _)| end.saturating_add(RECENT_READS_REACH) >= segment_start);
+    }
 }
 
 /// **The reads ending before the segment begins, which only the look-ahead sees.**
@@ -664,7 +745,7 @@ struct LeftContext {
     /// read has.
     first_straddler: Option<u64>,
     /// Context reads before the first straddling read, unprepared.
-    buffered: Vec<AlignedRead>,
+    buffered: Vec<ServedRead>,
     /// The buffer length at which it is next pruned — doubling, so a prune costs a constant
     /// a read.
     prune_at: usize,
@@ -701,22 +782,29 @@ impl LeftContext {
 
     /// Buffer a context read arriving before any straddling read, dropping what can no longer
     /// reach one.
-    fn buffer(&mut self, read: AlignedRead) {
+    fn buffer(&mut self, read: ServedRead) {
         if self.buffered.len() >= self.prune_at {
-            let start = read.pos;
-            self.buffered.retain(|kept| read_end(kept) >= start);
+            let start = read.read.pos;
+            self.buffered.retain(|kept| read_end(&kept.read) >= start);
             self.prune_at = (2 * self.buffered.len()).max(LEFT_CONTEXT_PRUNE_FLOOR);
         }
         self.buffered.push(read);
     }
 }
 
+/// A read the cursor handed over, with its identity in the cursor — what
+/// [`RecentlyPreparedReads`] is keyed on.
+struct ServedRead {
+    read: AlignedRead,
+    serial: ReadSerial,
+}
+
 /// What the stream does with a read the cursor handed over.
 enum ReadRole {
     /// It reaches the segment: prepared, held, and emitted.
-    Walked(AlignedRead),
+    Walked(ServedRead),
     /// It ends before the segment and reaches a straddling read: prepared and tallied only.
-    Context(AlignedRead),
+    Context(ServedRead),
     /// Nothing to do now: buffered, or dropped as reaching no straddling read.
     Deferred,
 }
@@ -778,31 +866,32 @@ impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
     ///
     /// When the first straddling read arrives, the buffered context reads that reach it are
     /// tallied first, which keeps the look-ahead fed in stream order.
-    fn role_of(&mut self, raw: AlignedRead) -> ReadRole {
+    fn role_of(&mut self, served: ServedRead) -> ReadRole {
+        let raw = &served.read;
         let segment_start = self.left.segment_start;
         // The clip rule's own filter, applied as on its branch to every read it was served:
         // with the rule on, a read reaching the segment neither by alignment nor by right
         // soft clip is not walked. Only a read consuming no reference anchored at the
         // segment's first base can fail it here, as on that branch.
-        if self.lead_in > 0 && raw.pos >= segment_start && !reaches_the_segment(&raw, segment_start)
+        if self.lead_in > 0 && raw.pos >= segment_start && !reaches_the_segment(raw, segment_start)
         {
             return ReadRole::Deferred;
         }
         if !self.left.active {
-            return ReadRole::Walked(raw);
+            return ReadRole::Walked(served);
         }
         if raw.pos >= segment_start {
             self.left.active = false;
             self.left.end();
-            return ReadRole::Walked(raw);
+            return ReadRole::Walked(served);
         }
-        let end = read_end(&raw);
-        if end < segment_start && !self.kept_for_its_clip(&raw, end) {
+        let end = read_end(raw);
+        if end < segment_start && !self.kept_for_its_clip(raw, end) {
             return match self.left.first_straddler {
-                Some(first) if end >= first => ReadRole::Context(raw),
+                Some(first) if end >= first => ReadRole::Context(served),
                 Some(_) => ReadRole::Deferred,
                 None => {
-                    self.left.buffer(raw);
+                    self.left.buffer(served);
                     ReadRole::Deferred
                 }
             };
@@ -814,13 +903,13 @@ impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
             self.left.first_straddler = Some(first);
             let buffered = std::mem::take(&mut self.left.buffered);
             for context in buffered {
-                if read_end(&context) >= first && self.add_context(context).is_none() {
+                if read_end(&context.read) >= first && self.add_context(context).is_none() {
                     // Shed: the stream is over, and `next` finds it so.
                     return ReadRole::Deferred;
                 }
             }
         }
-        ReadRole::Walked(raw)
+        ReadRole::Walked(served)
     }
 
     /// **Whether a read ending before the segment (at `end`) goes to the walk for the clip
@@ -830,15 +919,12 @@ impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
     /// with the read and fragment ids they would have had in a walk begun earlier. Never with
     /// the rule off (`lead_in` 0).
     fn kept_for_its_clip(&self, raw: &AlignedRead, end: u64) -> bool {
-        let segment_start = self.left.segment_start;
-        self.lead_in > 0
-            && end >= segment_start.saturating_sub(u64::from(self.lead_in)).max(1)
-            && reaches_the_segment(raw, segment_start)
+        kept_for_its_clip(raw, end, self.left.segment_start, self.lead_in)
     }
 
     /// Prepare a context read and add it to the look-ahead's columns. `None` when that failed
     /// and the error was shed.
-    fn add_context(&mut self, raw: AlignedRead) -> Option<()> {
+    fn add_context(&mut self, raw: ServedRead) -> Option<()> {
         if self.done {
             return None;
         }
@@ -855,7 +941,7 @@ impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
     }
 
     /// The next read straight from the cursor, filtered but not prepared.
-    fn next_raw(&mut self) -> Option<AlignedRead> {
+    fn next_raw(&mut self) -> Option<ServedRead> {
         if self.done {
             return None;
         }
@@ -864,7 +950,10 @@ impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
                 self.done = true;
                 None
             }
-            Some(Ok(read)) => Some(read),
+            Some(Ok(read)) => Some(ServedRead {
+                read,
+                serial: self.reads.last_read_serial(),
+            }),
             Some(Err(source)) => {
                 let region = self.region;
                 self.shed(LocusGenerationError::Reads {
@@ -879,17 +968,31 @@ impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
     /// Prepare one read. `Some(None)` when the preparer declined it — counted only for a read
     /// the walk would have been given (`walked`), since a context read was never owed to it;
     /// `None` when preparation failed and the error was shed.
-    fn prepare(&mut self, read: AlignedRead, walked: bool) -> Option<Option<PreparedRead>> {
+    ///
+    /// A read an earlier segment prepared is taken from [`RecentlyPreparedReads`] instead, and
+    /// counted the same way. A failed preparation is never kept: it ends the run.
+    fn prepare(&mut self, served: ServedRead, walked: bool) -> Option<Option<PreparedRead>> {
+        if let Some(prepared) = self.recent.get(served.serial) {
+            if prepared.is_none() && walked {
+                lock_preparation(&self.preparation).declined += 1;
+            }
+            return Some(prepared);
+        }
+        let ServedRead { read, serial } = served;
+        let end = read_end(&read);
         let mut preparation = lock_preparation(&self.preparation);
         // Split the borrow: `prepare_read` takes `&self` and `&mut
         // Self::Scratch`, which are two fields of the same cell.
         let ReadPreparation {
-            preparer,
-            scratch,
-            declined,
-            ..
+            preparer, scratch, ..
         } = &mut *preparation;
-        match preparer.prepare_read(read, scratch) {
+        let outcome = preparer.prepare_read(read, scratch);
+        drop(preparation);
+        if let Ok(prepared) = &outcome {
+            self.recent
+                .offer(serial, end, self.region.end.get(), prepared);
+        }
+        match outcome {
             Ok(Some(prepared)) => Some(Some(prepared)),
             // "No usable observation" — the preparer declined this read and the run
             // continues. **No v1 preparer returns it** (the only step that could
@@ -899,12 +1002,11 @@ impl<R: RawRefSeq, P: ReadPreparer> PreparedSampleReads<R, P> {
             // where it went (D2).
             Ok(None) => {
                 if walked {
-                    *declined += 1;
+                    lock_preparation(&self.preparation).declined += 1;
                 }
                 Some(None)
             }
             Err(source) => {
-                drop(preparation);
                 // Matched exhaustively rather than through a catch-all:
                 // `ReadPrepError` is `#[non_exhaustive]`, which binds other
                 // crates but not this one, so a preparation failure ng
@@ -948,11 +1050,24 @@ impl<R: RawRefSeq, P: ReadPreparer> RegionReadSource for PreparedSampleReads<R, 
                 region: segment,
                 source: source.into(),
             })?;
+        // **Only the left reads that can reach a walked read are served.** The look-ahead needs
+        // the reads ending before the segment only from the first walked read's start on
+        // ([`LeftContext`]); the cursor finds that read without copying anything out and skips
+        // the reads ending before it — at 30× about a thousand a segment, which the stream
+        // otherwise copied out only to drop. The reads served are those `role_of` would have
+        // kept, in the same order.
+        let segment_start = segment.start.get();
+        let lead_in = self.lead_in;
+        self.reads.narrow_to_first_wanted(segment_start, |raw| {
+            let end = read_end(raw);
+            end >= segment_start || kept_for_its_clip(raw, end, segment_start, lead_in)
+        });
         self.region = segment;
         self.done = false;
         self.prepared_ended = false;
         self.misplacement.reset();
         self.left.begin(segment.start.get());
+        self.recent.begin(segment.start.get());
         Ok(())
     }
 }
@@ -983,6 +1098,14 @@ fn reaches_the_segment(read: &AlignedRead, segment_start: u64) -> bool {
         _ => 0,
     };
     end + right_clip >= segment_start
+}
+
+/// [`PreparedSampleReads::kept_for_its_clip`], for a segment starting at `segment_start` under a
+/// clip-rule lead-in of `lead_in` bases (0 with the rule off).
+fn kept_for_its_clip(raw: &AlignedRead, end: u64, segment_start: u64, lead_in: u32) -> bool {
+    lead_in > 0
+        && end >= segment_start.saturating_sub(u64::from(lead_in)).max(1)
+        && reaches_the_segment(raw, segment_start)
 }
 
 /// The span a segment's reads are asked for: `lead_in` bases before it (never before base 1)
@@ -1097,6 +1220,10 @@ struct RegionWalk {
     /// again once the locus it yields is [`REFERENCE_RELEASE_STRIDE_BP`] past the one it last
     /// released behind.
     reference_kept_from: u64,
+    /// **`Some` for a census-only region** ([`PileupGenerator::begin_census_only_segment`]):
+    /// the chain-id allocator as it stood before the region opened, put back when it ends, so
+    /// the region leaves no trace in the ids or counters of the regions walked after it.
+    census_only: Option<KeptAcrossRegions>,
 }
 
 /// How far the walk advances inside one region between releases of the reference behind it.
@@ -1206,6 +1333,9 @@ pub struct PileupGenerator<
     /// [`WalkerState`](super::genome_walk)'s junction claim on an insertion anchored one
     /// base before the region.
     region_adjoins_repeat_ground: bool,
+    /// Whether `current_region` is walked for the census alone
+    /// ([`begin_census_only_segment`](Self::begin_census_only_segment)). Cleared by `end_walk`.
+    current_region_census_only: bool,
     /// How far the walk advances inside one region between releases of the reference:
     /// [`REFERENCE_RELEASE_STRIDE_BP`], except in tests, whose fixture contigs are a few hundred
     /// bases long.
@@ -1283,6 +1413,7 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             counts: PileupGeneratorCounts::default(),
             current_region: None,
             region_adjoins_repeat_ground: false,
+            current_region_census_only: false,
             reference_release_stride_bp: REFERENCE_RELEASE_STRIDE_BP,
             chromosome: None,
             walk: None,
@@ -1368,6 +1499,26 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
         self.region_adjoins_repeat_ground = false;
     }
 
+    /// **Start a region whose loci are for the census alone** — the bases beside a repeat that
+    /// calling reads as part of the repeat and the census still counts as ordinary ground
+    /// (`CensusPlan::str_flanks`).
+    ///
+    /// The region is walked exactly as [`begin_segment`](Self::begin_segment) would walk it,
+    /// over the same cursor and read stream as the generator's other regions, so the reads the
+    /// two kinds of region share are decoded once. What differs is what it leaves behind:
+    /// **nothing**. The chain-id allocator is put back as it was when the region opened, and
+    /// none of the region's work is folded into [`counts`](Self::counts), so every region walked
+    /// after it yields the records, chain ids and counts it would have yielded had the region
+    /// never been walked. The junction claim is never armed, as for a plain `begin_segment`.
+    ///
+    /// The one trace left is in the reader's tallies ([`read_filter_counts`](Self::read_filter_counts)):
+    /// a read the census region's query reaches and no other region's does is decoded and
+    /// counted there. A region's errors are reported, and are terminal, like any other region's.
+    pub fn begin_census_only_segment(&mut self, region: GenomeRegion) {
+        self.begin_segment(region);
+        self.current_region_census_only = true;
+    }
+
     /// End the region walk in flight, if any: fold its counters into the run's totals and
     /// take its shed error out of the shared preparation cell.
     ///
@@ -1402,24 +1553,37 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
         // admitted a second time and its fragment handed a second chain id
         // (review).
         self.current_region = None;
+        self.current_region_census_only = false;
         let Some(walk) = self.walk.take() else {
             return;
         };
         // PANIC-FREE: a region walk is only ever opened through `open_walk`, which puts a
         // chromosome walk in place first and never clears one while `walk` is `Some`.
-        let summary = self
+        let walker = &mut self
             .chromosome
-            .as_ref()
+            .as_mut()
             .expect("a region walk is open, so its chromosome's walker is here")
-            .walker
-            .summary();
-        self.counts
-            .fold_region_walk(&summary, walk.chain_ids_at_open);
-        let mut preparation = lock_preparation(&self.preparation);
-        // Taken, not read: the cell outlives every walk, so a tally left in it would be
-        // folded again at the next region's end — the same shape as the shed error below.
-        self.counts.reads_declined_by_preparer += std::mem::take(&mut preparation.declined);
-        if let Some(error) = preparation.latched_error.take() {
+            .walker;
+        // Both taken, not read: the cell outlives every walk, so a tally or an error left in it
+        // would be charged again at the next region's end.
+        let (declined, latched_error) = {
+            let mut preparation = lock_preparation(&self.preparation);
+            (
+                std::mem::take(&mut preparation.declined),
+                preparation.latched_error.take(),
+            )
+        };
+        if let Some(kept) = walk.census_only {
+            // A census-only region leaves nothing: the ids it issued are issued again, and its
+            // summary and declined reads are dropped rather than folded.
+            walker.restore_chain_ids_kept_across_regions(kept);
+        } else {
+            let summary = walker.summary();
+            self.counts
+                .fold_region_walk(&summary, walk.chain_ids_at_open);
+            self.counts.reads_declined_by_preparer += declined;
+        }
+        if let Some(error) = latched_error {
             self.failed = true;
             // First error wins: a later one describes a run that is already over.
             self.pending_failure.get_or_insert(error);
@@ -1487,7 +1651,14 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
                         locus.chain_id_base = chain_id_base;
                         return Ok(Some(locus));
                     }
-                    self.counts.records_outside_region += 1;
+                    // A census-only region counts nothing (`begin_census_only_segment`).
+                    if self
+                        .walk
+                        .as_ref()
+                        .is_some_and(|walk| walk.census_only.is_none())
+                    {
+                        self.counts.records_outside_region += 1;
+                    }
                 }
                 Some(Err(source)) => {
                     // Fatal and terminal: the walker yields nothing after an
@@ -1576,11 +1747,15 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
         // half-open walk behind for `end_walk` to fold.
         let chain_ids_at_open = walker.chain_id_counters();
         let chain_id_base = walker.next_chain_id();
+        let census_only = self
+            .current_region_census_only
+            .then(|| walker.chain_ids_kept_across_regions());
         self.walk = Some(RegionWalk {
             region,
             chain_ids_at_open,
             chain_id_base,
             reference_kept_from,
+            census_only,
         });
         Ok(())
     }
@@ -1718,6 +1893,7 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             prepared_ended: true,
             reference: Arc::clone(&self.reference),
             left: LeftContext::new(),
+            recent: RecentlyPreparedReads::new(),
         };
         // Taken **after** the cursor, which is the only fallible step: taken before, an
         // unopenable chromosome would carry the run's chain-id sequence off with the error.
@@ -1766,6 +1942,11 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
     ) {
         PileupGenerator::begin_segment(self, region);
         self.region_adjoins_repeat_ground = adjoins_repeat_ground;
+    }
+
+    fn begin_census_only_segment(&mut self, region: GenomeRegion) -> bool {
+        PileupGenerator::begin_census_only_segment(self, region);
+        true
     }
 
     fn next_locus(
@@ -3214,6 +3395,66 @@ mod tests {
     /// which is blind to the failure: a fresh allocator per region mints one id
     /// per read either way, and both reads would come back as `ChainId(0)`.
     #[test]
+    fn a_census_only_region_leaves_no_trace_in_the_regions_after_it() {
+        // Mismatching reads in all three regions, so every region issues chain ids: a census-only
+        // region that kept its ids would shift the third region's.
+        let (_reference_dir, _bam_dir, reads) = sample_reads_with(&[
+            read_with_one_mismatch("first", 1, 5, 10),
+            read_with_one_mismatch("flank", 1, 85, 3),
+            read_with_one_mismatch("second", 1, 150, 10),
+        ]);
+        let config = PileupGeneratorConfig {
+            max_record_span: 5,
+            ..PileupGeneratorConfig::default()
+        };
+        let census_region = region(1, 86, 91);
+
+        let mut plain = a_generator(config).expect("config");
+        let plain_first = loci_of(&mut plain, region(1, 1, 80), &reads);
+        let plain_second = loci_of(&mut plain, region(1, 140, 220), &reads);
+
+        let mut with_census = a_generator(config).expect("config");
+        let first = loci_of(&mut with_census, region(1, 1, 80), &reads);
+        with_census.begin_census_only_segment(census_region);
+        let mut census_loci = Vec::new();
+        while let Some(locus) = with_census.next_locus(&reads).expect("the walk succeeds") {
+            census_loci.push(locus);
+        }
+        let second = loci_of(&mut with_census, region(1, 140, 220), &reads);
+
+        assert_eq!(first, plain_first);
+        assert_eq!(
+            second, plain_second,
+            "the region after a census-only one yields the loci and chain ids it would without it"
+        );
+        assert_eq!(
+            with_census.counts(),
+            plain.counts(),
+            "a census-only region is folded into no count"
+        );
+
+        // And the census-only region yields what a generator of its own would, ids aside: the
+        // ids are only compared for equality within a region, and nothing keeps them.
+        let mut alone = a_generator(config).expect("config");
+        let mut alone_loci = loci_of(&mut alone, census_region, &reads);
+        assert!(
+            !census_loci.is_empty(),
+            "the flank read covers the census-only region"
+        );
+        let forget_ids = |loci: &mut Vec<SampleLocusObservations>| {
+            for locus in loci.iter_mut() {
+                locus.chain_id_base = 0;
+                for observation in &mut locus.observations {
+                    observation.chain_ids.clear();
+                }
+            }
+        };
+        forget_ids(&mut census_loci);
+        forget_ids(&mut alone_loci);
+        assert_eq!(census_loci, alone_loci);
+    }
+
+    #[test]
     fn a_second_region_does_not_reissue_the_first_regions_chain_ids() {
         let (_reference_dir, _bam_dir, reads) = sample_reads_with(&[
             read_with_one_mismatch("first", 1, 5, 10),
@@ -4358,6 +4599,63 @@ mod tests {
                 .get(),
             5,
             "and by the end every read has been pulled exactly once"
+        );
+    }
+
+    /// **A read served to two segments is prepared once** (`RecentlyPreparedReads`): the read
+    /// crossing the boundary at 100, and any the first walk pulled past it, are taken from the
+    /// first segment's preparations by the second.
+    #[test]
+    fn a_read_served_to_two_segments_is_prepared_once() {
+        let records: Vec<RecordBuf> = [10, 50, 90, 130, 170]
+            .iter()
+            .map(|start| read_named_with_length(&format!("r{start}"), 1, *start, 30))
+            .collect();
+        let (_reference_dir, _bam_dir, reads) = sample_reads_with(&records);
+        let mut generator = a_generator_with(
+            PileupGeneratorConfig::default(),
+            CountingPreparer::default(),
+        )
+        .expect("config");
+
+        let left = loci_of(&mut generator, region(1, 1, 100), &reads);
+        let right = loci_of(&mut generator, region(1, 101, 200), &reads);
+
+        assert!(
+            left.iter().any(|locus| locus.region.end.get() >= 90)
+                && right.iter().any(|locus| locus.region.start.get() <= 119),
+            "the read at 90..=119 reached the walk in both segments"
+        );
+        assert_eq!(
+            lock_preparation(&generator.preparation)
+                .preparer
+                .prepared
+                .get(),
+            5,
+            "five reads, each prepared once, though the one at 90 was served to both segments"
+        );
+    }
+
+    /// **A declined read served to two segments is counted in both**, as it was when each
+    /// segment prepared it: the kept answer is counted like a fresh one.
+    #[test]
+    fn a_declined_read_served_to_two_segments_is_counted_by_both() {
+        let (_reference_dir, _bam_dir, reads) = sample_reads_with(&[
+            read_named_with_length("kept_1", 1, 10, 30),
+            read_named_with_length("declined", 1, 90, 30),
+            read_named_with_length("kept_2", 1, 150, 30),
+        ]);
+        let mut generator =
+            a_generator_with(PileupGeneratorConfig::default(), DeclinesRead("declined"))
+                .expect("the default config is valid");
+
+        loci_of(&mut generator, region(1, 1, 100), &reads);
+        loci_of(&mut generator, region(1, 101, 200), &reads);
+
+        assert_eq!(
+            generator.counts().reads_declined_by_preparer,
+            2,
+            "the read at 90..=119 is owed to both segments and declined for each"
         );
     }
 

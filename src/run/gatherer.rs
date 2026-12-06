@@ -51,7 +51,7 @@ use crate::read::input::reference::OpenReference;
 use crate::read::input::{IngestError, SampleReads};
 use crate::reference_info::{ContigInfo, ReferenceInfo};
 use crate::region_typing::GenomeRegions;
-use crate::region_typing::{RegionKind, TypedRegion};
+use crate::region_typing::RegionKind;
 use crate::repeat_catalog::{GenomeSegments, ReadScope, RepeatCatalog, StrRepeatCriteria};
 use crate::run::psp_writer_line::{PspTrailer, PspWriterLine};
 use crate::types::{Bp, ContigId, GenomeRegion, Position, ReadGroupId};
@@ -106,17 +106,11 @@ pub struct SampleObservationGatherer {
     reached: WalkProgress,
     /// **The census being accumulated, or nothing** — fed at the yield point below.
     census: Option<CensusWriter>,
+    /// The walk. When the run keeps a census, it also walks the flank bases beside each repeat
+    /// ([`CensusPlan::str_flanks`]) for the census alone, and keeps their loci aside for
+    /// [`feed_flanks_before`](Self::feed_flanks_before).
     loci: SampleLocusObservationsIterator<RunSegments>,
-    /// **The census's own walk over the flank bases beside each repeat** ([`CensusPlan::str_flanks`]),
-    /// fed to the census and to nothing else. `None` when the run keeps no census or its ground
-    /// has no such flanks.
-    flank_walk: Option<std::iter::Peekable<FlankWalk>>,
 }
-
-/// A walk over the STR flanks alone, typed as ordinary ground.
-type FlankWalk = SampleLocusObservationsIterator<
-    std::vec::IntoIter<Result<TypedRegion, std::convert::Infallible>>,
->;
 
 /// **What a run needs to build the census inside each sample's psp**, shared by every sample of
 /// the run.
@@ -152,9 +146,9 @@ pub struct CensusPlan {
     /// those bases are STR ground and the generic walk never writes them. The census chooses its
     /// ordinary positions from the ground as it is *before* that widening
     /// ([`select_kept_loci`]), because the bases beside a repeat are what anchors the SNP/indel
-    /// fit's mismapped class; this list is the difference between the two, and the gatherer walks
-    /// it a second time, for the census only. Sorted, not overlapping; empty for a run that read no
-    /// catalog.
+    /// fit's mismapped class; this list is the difference between the two, and the gatherer's walk
+    /// walks it as ordinary ground for the census only, beside the repeat ground it walks for the
+    /// psp. Sorted, not overlapping; empty for a run that read no catalog.
     pub str_flanks: Arc<Vec<GenomeRegion>>,
 }
 
@@ -354,8 +348,8 @@ impl CensusPlan {
                 writer.mark_walked(region.region);
             }
         }
-        // The flanks the census walks on its own ([`str_flanks`](Self::str_flanks)) are walked
-        // too, by the gatherer's second walk.
+        // The flanks the walk covers for the census alone ([`str_flanks`](Self::str_flanks)) are
+        // walked too.
         for region in self.str_flanks.iter() {
             writer.mark_walked(*region);
         }
@@ -521,57 +515,30 @@ impl SampleObservationGatherer {
                 Box::new(walk_reference.accessor()),
             )
         });
-        // **The census's walk over the STR flanks**: a second read of the same files over the
-        // flank bases alone, typed as ordinary ground, so the census sees there what a generic walk
-        // would — and the psp gets no record from it.
-        let flank_walk = match census_plan {
+        // **The census's walk over the STR flanks**: the flank bases are walked as ordinary
+        // ground by the main walk's own generic generator, for the census alone
+        // (`SampleLocusObservationsIterator::with_census_only_regions`), so the census sees there
+        // what a generic walk would and the psp gets no record from them. One walk, one cursor:
+        // the reads a flank shares with its neighbouring regions are decoded once.
+        let census_only_regions = match census_plan {
             Some(plan) if census.is_some() && !plan.str_flanks.is_empty() => {
-                let flank_reads = SampleReads::open(
-                    only_sample,
-                    &read_groups,
-                    inputs.reference,
-                    inputs.read_filters,
-                )
-                .map_err(|source| RunError::OpeningSample {
-                    sample: only_sample.sample.to_string(),
-                    source: Box::new(source),
-                })?;
-                let flank_generators = run_generators(
-                    &walk_reference,
-                    inputs.locus_generator_settings,
-                    segmentation.inputs(),
-                )?;
-                let regions: Vec<Result<TypedRegion, std::convert::Infallible>> = plan
-                    .str_flanks
-                    .iter()
-                    .map(|region| {
-                        Ok(TypedRegion {
-                            region: *region,
-                            kind: RegionKind::Generic,
-                        })
-                    })
-                    .collect();
-                Some(
-                    SampleLocusObservationsIterator::new(
-                        regions.into_iter(),
-                        flank_reads,
-                        flank_generators,
-                    )
-                    .peekable(),
-                )
+                Some(Arc::clone(&plan.str_flanks))
             }
             _ => None,
         };
+        let mut loci = SampleLocusObservationsIterator::new(
+            RunSegments::of(Arc::clone(&segmentation)),
+            reads,
+            generators,
+        );
+        if let Some(regions) = census_only_regions {
+            loci = loci.with_census_only_regions(regions);
+        }
         Ok(Self {
             header,
             reached: WalkProgress::NothingYet,
             census,
-            flank_walk,
-            loci: SampleLocusObservationsIterator::new(
-                RunSegments::of(Arc::clone(&segmentation)),
-                reads,
-                generators,
-            ),
+            loci,
         })
     }
 
@@ -798,7 +765,6 @@ impl std::fmt::Debug for SampleObservationGatherer {
             reached,
             census,
             loci: _,
-            flank_walk: _,
         } = self;
         formatter
             .debug_struct("SampleObservationGatherer")
@@ -821,9 +787,7 @@ impl Iterator for SampleObservationGatherer {
         let Some(next) = self.loci.next() else {
             // **The flanks after the last ordinary locus** reach the census before the walk says
             // it is done, since the census is finished as soon as it does.
-            if let Err(source) = self.feed_flanks_before(None) {
-                return Some(Err(self.failed(source)));
-            }
+            self.feed_flanks_before(None);
             return None;
         };
         match next {
@@ -831,9 +795,7 @@ impl Iterator for SampleObservationGatherer {
                 // The flank loci that come before this one, so both walks move through the files
                 // together.
                 let at = (observation.region.contig, observation.region.start);
-                if let Err(source) = self.feed_flanks_before(Some(at)) {
-                    return Some(Err(self.failed(source)));
-                }
+                self.feed_flanks_before(Some(at));
                 // `reach_position` rather than `region.end`, for the walker's reason: the
                 // crate keeps the reach rule in one place.
                 self.reached = WalkProgress::After(observation.reach_position());
@@ -867,29 +829,15 @@ impl SampleObservationGatherer {
     /// **Hand the census every flank locus that starts before `until`** (all of them when `None`).
     ///
     /// The census reads these as it reads the walk's own generic loci; nothing else sees them.
-    fn feed_flanks_before(
-        &mut self,
-        until: Option<(ContigId, Position)>,
-    ) -> Result<(), crate::locus_generation::LocusGenerationError> {
-        let (Some(flanks), Some(census)) = (self.flank_walk.as_mut(), self.census.as_mut()) else {
-            return Ok(());
+    /// The walk has already walked every flank that can start before a locus it yields
+    /// ([`SampleLocusObservationsIterator::with_census_only_regions`]), so the census is handed
+    /// the two kinds of locus in start order, flanks first where they tie with nothing earlier.
+    fn feed_flanks_before(&mut self, until: Option<(ContigId, Position)>) {
+        let Some(census) = self.census.as_mut() else {
+            return;
         };
-        loop {
-            let due = match flanks.peek() {
-                None => return Ok(()),
-                Some(Err(_)) => true,
-                Some(Ok(locus)) => {
-                    until.is_none_or(|at| (locus.region.contig, locus.region.start) < at)
-                }
-            };
-            if !due {
-                return Ok(());
-            }
-            match flanks.next() {
-                Some(Ok(locus)) => census.add_locus(&locus),
-                Some(Err(source)) => return Err(source),
-                None => return Ok(()),
-            }
+        while let Some(locus) = self.loci.next_census_only_locus_before(until) {
+            census.add_locus(&locus);
         }
     }
 }

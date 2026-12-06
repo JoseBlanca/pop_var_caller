@@ -432,10 +432,8 @@ pub fn check_assembly(
 /// reader logic**: opening, validating, seeking and filtering are
 /// [`AlignmentFile`]'s.
 ///
-/// Not `Clone` — cloning it would hand out two views onto one set of reader
-/// pools and one set of tallies. The files themselves are shared by `Arc`, so
-/// the `Vec` no longer refuses a `Clone` derive on its own: the rule is a
-/// decision now, not a compile error.
+/// Not `Clone`: one sample's files are walked once, and a second view onto them would
+/// decode the same ground twice. What a walk tallies lives in its cursors, not here.
 #[derive(Debug)]
 pub struct SampleReads {
     /// `Arc` because a reader **owns** the file it reads through, and outlives the

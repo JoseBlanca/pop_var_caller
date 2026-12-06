@@ -151,6 +151,41 @@ impl<R: RawRefSeq> SampleCursor<R> {
         }
     }
 
+    /// **Serve the region just moved to from the first read, starting before `segment_start`,
+    /// that `wanted` picks — and from `segment_start` when no read does.** The reads ending
+    /// before that are never copied out of the cursors.
+    ///
+    /// Across every file: the earliest such read of any file sets the start for all of them, so
+    /// the sample's stream is the stream it was, less the reads ending before that point. Call
+    /// it straight after [`move_to_region`](Self::move_to_region), before any read is taken.
+    pub fn narrow_to_first_wanted(
+        &mut self,
+        segment_start: u64,
+        mut wanted: impl FnMut(&AlignedRead) -> bool,
+    ) {
+        match self {
+            Self::Single(cursor) => {
+                let start = cursor
+                    .first_position_before(segment_start, &mut wanted)
+                    .unwrap_or(segment_start);
+                cursor.narrow_start(start);
+            }
+            Self::Merged(merged) => {
+                debug_assert!(!merged.filled, "narrowed after a read was taken");
+                let start = merged
+                    .cursors
+                    .iter_mut()
+                    .filter_map(|cursor| cursor.first_position_before(segment_start, &mut wanted))
+                    .min()
+                    .unwrap_or(segment_start);
+                merged
+                    .cursors
+                    .iter_mut()
+                    .for_each(|cursor| cursor.narrow_start(start));
+            }
+        }
+    }
+
     /// The next read of the current region, in position order across every file.
     pub fn next_read(&mut self) -> Option<Result<AlignedRead, CursorError>> {
         match self {
@@ -158,6 +193,31 @@ impl<R: RawRefSeq> SampleCursor<R> {
             Self::Merged(merged) => merged.next_read(),
         }
     }
+
+    /// **Which read [`next_read`](Self::next_read) last handed out**: the file it came from and
+    /// its serial in that file's cursor ([`AlignmentCursor::last_served_serial`]). Two reads
+    /// this cursor hands out with the same [`ReadSerial`] are the same decoded read and agree
+    /// in every field. Meaningful only after `next_read` returned a read.
+    pub fn last_read_serial(&self) -> ReadSerial {
+        match self {
+            Self::Single(cursor) => ReadSerial {
+                file: 0,
+                serial: cursor.last_served_serial(),
+            },
+            Self::Merged(merged) => merged.last_served,
+        }
+    }
+}
+
+/// **A read's identity within one [`SampleCursor`]**: which of the sample's files it came from,
+/// and where it falls in the order that file's cursor decoded reads. Equal serials mean the
+/// same decoded read, so whatever was computed from one copy holds for the other.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ReadSerial {
+    /// The file's index among the sample's files.
+    pub file: u32,
+    /// The read's serial in that file's cursor.
+    pub serial: u64,
 }
 
 /// Argmin k-way merge over a sample's per-file cursors.
@@ -172,6 +232,10 @@ pub struct MergedCursors<R: RawRefSeq> {
     heads: Vec<Option<AlignedRead>>,
     /// `keys[i]` is `heads[i]`'s key; `None` in lockstep.
     keys: Vec<Option<GenomePosition>>,
+    /// `serials[i]` is `heads[i]`'s serial in cursor `i`, set with it.
+    serials: Vec<u64>,
+    /// The read last handed out — see [`SampleCursor::last_read_serial`].
+    last_served: ReadSerial,
     /// Cleared by `move_to_region`, because a primed head belongs to a region.
     filled: bool,
     /// An error met while refilling *after* a good read was already in hand. The read is
@@ -189,6 +253,8 @@ impl<R: RawRefSeq> MergedCursors<R> {
             cursors,
             heads: (0..k).map(|_| None).collect(),
             keys: vec![None; k],
+            serials: vec![0; k],
+            last_served: ReadSerial::default(),
             filled: false,
             pending_error: None,
             done: false,
@@ -226,6 +292,7 @@ impl<R: RawRefSeq> MergedCursors<R> {
             }
             Some(Ok(read)) => {
                 self.keys[i] = Some(key_of(&read));
+                self.serials[i] = self.cursors[i].last_served_serial();
                 self.heads[i] = Some(read);
                 Ok(())
             }
@@ -324,6 +391,12 @@ impl<R: RawRefSeq> MergedCursors<R> {
         // refilled from its own cursor. No clone.
         let read = self.heads[winner].take().expect("the argmin found a head");
         self.keys[winner] = None;
+        self.last_served = ReadSerial {
+            // PANIC-FREE: a sample's files are counted in the handful; four billion of them
+            // could not be opened at once.
+            file: u32::try_from(winner).expect("a sample has fewer than 2^32 files"),
+            serial: self.serials[winner],
+        };
         if let Err(error) = self.refill(winner) {
             // The read in hand is good and goes out first; the failure is yielded next.
             self.pending_error = Some(error);
@@ -426,6 +499,34 @@ mod tests {
             names_of(&mut sample, region(1, 100)),
             ["a1", "b2", "a3", "b4"],
         );
+    }
+
+    /// **A merged sample's serials name one read each, and follow a read across regions.**
+    /// The merge pulls a file's next read into its slot before the read in hand goes out, so
+    /// a serial read from the file's cursor at hand-out time would be the next read's; the
+    /// serial is taken with the read into its slot instead. Both files number their reads from
+    /// 0, so without the file in the serial a1 and b2 would share one.
+    #[test]
+    fn a_merged_samples_serials_name_one_read_each_and_follow_it_across_regions() {
+        let mut sample = SampleCursor::new(vec![
+            cursor_over("/a.bam", vec![read_at("a1", 1), read_at("a3", 31)]),
+            cursor_over("/b.bam", vec![read_at("b2", 16), read_at("b4", 46)]),
+        ]);
+        let mut serials = std::collections::BTreeMap::new();
+        for asked in [region(1, 40), region(35, 100)] {
+            sample.move_to_region(asked).expect("on this chromosome");
+            while let Some(read) = sample.next_read() {
+                let name = String::from_utf8_lossy(&read.expect("decodes").qname).into_owned();
+                let serial = sample.last_read_serial();
+                let first = serials.entry(name.clone()).or_insert(serial);
+                assert_eq!(*first, serial, "{name} changed serial between regions");
+            }
+        }
+        assert_eq!(serials.len(), 4, "all four reads were served");
+        let mut distinct: Vec<ReadSerial> = serials.values().copied().collect();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 4, "two reads share a serial: {serials:?}");
     }
 
     /// **Three files, to prove the argmin is not accidentally a two-way compare.**
