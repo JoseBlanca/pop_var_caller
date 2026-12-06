@@ -380,7 +380,7 @@ pub fn read_samples(
             if raw.len() != n * 3 {
                 return Err(malformed());
             }
-            likelihoods[slot].extend(raw.chunks_exact(3).map(|b| [b[0], b[1], b[2]]));
+            likelihoods[slot].extend(raw.as_chunks::<3>().0.iter().copied());
             at_sample = sample + 1;
         }
         let rest: i64 = lengths[at_sample..].iter().map(|&l| i64::from(l)).sum();
