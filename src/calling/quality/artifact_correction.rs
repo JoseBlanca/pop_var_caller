@@ -96,6 +96,29 @@ pub const BIAS_RAMP_FULL_POWER_AT: f64 = 7.0;
 /// production, which applies the same guard at the same value (§6.2).
 pub const ALLELE_BALANCE_SKIPPED_AT_OR_ABOVE: f64 = 0.9;
 
+/// **The allele-balance test charges nothing where the cohort's reads show the alternative this
+/// many times or fewer**, counted over every sample the locus was called on
+/// ([`ArtifactTestCounts::alternative_reads`]). A step, not the strand test's ramp.
+///
+/// **Why.** The test is a p-value: it charges how improbable the split is for the called
+/// genotypes, and never asks whether an artifact would explain it better. Beside two variant
+/// reads it grows with the reference reads — 3.4 Phred at 5, 7.5 at 7, 11.8 at 9, 16.5 at 11 —
+/// and a true heterozygote at 9 reads shows two or fewer variant reads 9 times in 100 by chance.
+/// With the fitted base-quality multiplier those heterozygotes reach QUAL 3–18 before the
+/// penalties, so the penalty removes them: about 24,500 on HG002 at 10×
+/// (`doc/devel/reports/dv_gap_snp_breakdown_10x_2026-12-06.md` §4.3), and on chromosome 20 at 10×
+/// the step adds 84 correct SNP calls for 7 false ones and removes none
+/// (`doc/devel/reports/ab_step_2026-12-06.md`).
+///
+/// **A step and not a ramp to 7**, because the ramp is harmful at 30×: there it adds at most 61
+/// true calls against 354 false ones on chromosome 20, nearly all at 4–6 variant reads.
+///
+/// **Over the cohort, not per sample**, so that an artifact recurring at one or two reads in each
+/// of many samples still faces the full test: its pooled count is far above three. In a cohort
+/// the step therefore reaches only sites where the whole cohort shows three variant reads or
+/// fewer — a singleton heterozygote at low depth.
+pub const ALLELE_BALANCE_NO_POWER_AT_OR_BELOW: f64 = 3.0;
+
 /// **The ramp runs upward, and it is the compiler that says so rather than a test.** A
 /// transposition would charge the full penalty at three alternative reads and nothing at seven —
 /// the failure the ramp was added to prevent, in reverse — and it is a property of two literals,
@@ -342,9 +365,11 @@ fn log_binomial_probability(count: f64, total: f64, share: f64) -> f64 {
 /// reads is sequencing error; a binomial against a probability near one reads that as a deficit
 /// and charges for it.
 ///
-/// **No ramp, and that is a measurement rather than a symmetry.** Production's per-record
-/// decomposition found this test at zero for true heterozygotes at every depth while growing with
-/// depth for false positives; it is the strand test next door that had the power problem (§6.2).
+/// **Nothing is charged at three or fewer alternative reads across the cohort**
+/// ([`ALLELE_BALANCE_NO_POWER_AT_OR_BELOW`], 2026-12-06). Production's per-record decomposition
+/// found this test at zero for true heterozygotes at every depth, so it was ported without the
+/// strand test's ramp; with ng's fitted base-quality multiplier at 10× that no longer holds, and
+/// the constant's comment has the measurements (§6.2).
 ///
 /// Production's, inline in `refine_qual` (`d9e7b076:src/vcf/qual_refine.rs`).
 pub fn allele_balance_penalty(counts: &ArtifactTestCounts) -> Phred {
@@ -352,6 +377,9 @@ pub fn allele_balance_penalty(counts: &ArtifactTestCounts) -> Phred {
     // worker hands back no summary at all in that case — but this is where a division by zero
     // would be, and two comparisons are cheaper than the argument that it cannot happen.
     if counts.total_reads < 1.0 || counts.alternative_reads < 1.0 {
+        return NO_PENALTY;
+    }
+    if counts.alternative_reads <= ALLELE_BALANCE_NO_POWER_AT_OR_BELOW {
         return NO_PENALTY;
     }
     let expected_share = (counts.genotype_expected_alternative_reads / counts.total_reads)
@@ -1177,15 +1205,57 @@ mod tests {
         );
     }
 
-    /// **One alternative read is weighed, not skipped.** The guard above stops at none; a
-    /// heterozygous call resting on one read in thirty is the deficit this test exists for.
-    /// A mutation that moved the guard to one read survived every other test here.
+    /// **Three alternative reads or fewer are charged nothing, however many reference reads
+    /// stand beside them** ([`ALLELE_BALANCE_NO_POWER_AT_OR_BELOW`]). Two variant reads beside
+    /// eleven reference reads, at a heterozygous expectation, is the 10× site the step exists
+    /// for: charged 16.5 Phred before it. One read in thirty, and three in sixty, are charged nothing too — the step is a count,
+    /// not a share.
     #[test]
-    fn a_single_alternative_read_against_a_heterozygous_expectation_is_charged() {
-        let penalty = allele_balance_penalty(&balanced_counts(29.0, 1.0, 15.0)).get();
+    fn three_alternative_reads_or_fewer_are_charged_nothing() {
+        for (reference, alternative) in [(11.0, 2.0), (29.0, 1.0), (57.0, 3.0), (300.0, 2.0)] {
+            let total = reference + alternative;
+            let counts = balanced_counts(reference, alternative, total / 2.0);
+            assert_eq!(
+                allele_balance_penalty(&counts).get(),
+                0.0,
+                "{alternative} alternative reads of {total} at a heterozygous expectation"
+            );
+        }
+        // What the step takes away: the same split weighed by the tail directly.
+        let unstepped = two_sided_binomial_tail_phred(2.0, 13.0, 0.5);
         assert!(
-            penalty > 30.0,
-            "one read in thirty where fifteen were expected: {penalty}"
+            (unstepped - 16.5).abs() < 0.1,
+            "two reads of thirteen against a half would be charged {unstepped}"
+        );
+    }
+
+    /// **Four alternative reads are weighed in full, not ramped.** The step stops at three; at
+    /// four the test charges what it always did. Four in sixty against an expected thirty is
+    /// charged well over thirty Phred. A ramp here was measured harmful at 30× (at most 61 true
+    /// calls against 354 false on HG002 chromosome 20), so a mutation that softened four reads
+    /// has to fail.
+    #[test]
+    fn four_alternative_reads_are_charged_in_full() {
+        let counts = balanced_counts(56.0, 4.0, 30.0);
+        let charged = f64::from(allele_balance_penalty(&counts).get());
+        let tail = two_sided_binomial_tail_phred(4.0, 60.0, 0.5);
+        assert!(tail > 30.0, "four reads of sixty against a half: {tail}");
+        assert!(
+            (charged - tail).abs() < 1e-3,
+            "four alternative reads are charged the full tail: {charged} against {tail}"
+        );
+    }
+
+    /// **The step reads the cohort's pooled count, so an artifact spread thinly over many
+    /// samples still pays.** Two variant reads in each of fifty samples, of twenty reads each,
+    /// with every sample called heterozygous: 100 alternative reads of 1,000 where the calls
+    /// expect 500. Each sample alone would fall under the step; the cohort does not.
+    #[test]
+    fn an_artifact_at_two_reads_a_sample_across_a_cohort_still_pays() {
+        let counts = balanced_counts(900.0, 100.0, 500.0);
+        assert!(
+            allele_balance_penalty(&counts).get() > 100.0,
+            "a hundred pooled alternative reads of a thousand against an expected five hundred"
         );
     }
 

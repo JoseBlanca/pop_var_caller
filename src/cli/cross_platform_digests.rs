@@ -1538,7 +1538,14 @@ mod tests {
     /// rule at medium indels were merged together (branch `dvgap-combined`): both change the reads'
     /// evidence, so the fit and the calls move. Checked on macOS (arm64) only; Linux not yet
     /// checked. It was `9bf38b012643182ae10354ea71270a73`.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "63dc44b875157bd90909a29b3029463a";
+    ///
+    /// **Re-recorded 2026-12-06 on macOS (arm64) only** for the allele-balance step (branch
+    /// `ab-step`, `ALLELE_BALANCE_NO_POWER_AT_OR_BELOW`): the test charges nothing at three
+    /// alternative reads or fewer across the cohort. One record moves, in `QUAL` only: chrV:590,
+    /// one sample 0/1 at 15 reference and 2 alternative reads, rises to 37.5 by the 16.7 Phred its
+    /// allele-balance penalty took (two alternative reads of 357 against an expected 8.5). Its
+    /// genotypes and the other records are unchanged. Linux not yet checked. It was `63dc44b875157bd90909a29b3029463a`.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "7b59d19b012b125923174d65d4f20514";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

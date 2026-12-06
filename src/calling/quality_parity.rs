@@ -790,17 +790,35 @@ mod tests {
         (f64::from(ng.get()), production)
     }
 
-    /// **Below the ramp the strand test charges nothing on either side**, so three alternative
-    /// reads on one strand are still parity: a ramp transcribed with its endpoints the other way
-    /// round would charge this locus in full.
+    /// **Below the ramp the strand test charges nothing on either side**: a ramp transcribed
+    /// with its endpoints the other way round would charge this locus in full.
+    ///
+    /// **Not parity since 2026-12-06**, because ng's allele-balance test charges nothing at three
+    /// alternative reads or fewer across the cohort
+    /// ([`ALLELE_BALANCE_NO_POWER_AT_OR_BELOW`]) and production's charges three reads of 63 in
+    /// full. So ng leaves the baseline whole, and production takes off exactly its
+    /// allele-balance tail and nothing for strand.
+    ///
+    /// [`ALLELE_BALANCE_NO_POWER_AT_OR_BELOW`]: crate::calling::quality::artifact_correction::ALLELE_BALANCE_NO_POWER_AT_OR_BELOW
     #[test]
-    fn three_alternative_reads_on_one_strand_are_corrected_the_same_by_both() {
+    fn three_alternative_reads_on_one_strand_are_charged_no_strand_penalty_by_either() {
+        use crate::calling::quality::artifact_correction::two_sided_binomial_tail_phred;
         let thin = vec![SampleReads {
             reference: (60, 30, 30),
             alternative: (3, 3, 2),
             genotype: 1,
         }];
-        assert_corrections_agree(&thin, 900.0, "three alternative reads on one strand");
+        let (ng, production) = both_corrections(&thin, 900.0);
+        assert!(
+            (ng - 900.0).abs() < CORRECTION_TOLERANCE,
+            "three alternative reads: ng charges nothing, and corrects to {ng}"
+        );
+        let production_allele_balance = two_sided_binomial_tail_phred(3.0, 63.0, 0.5);
+        assert!(
+            (900.0 - production - production_allele_balance).abs() < CORRECTION_TOLERANCE,
+            "production takes off its allele-balance tail ({production_allele_balance}) and no \
+             strand penalty: it corrects to {production}"
+        );
     }
 
     /// **Above the ramp the strand test is ng's own since 2026-10-07, and this is a differential,
