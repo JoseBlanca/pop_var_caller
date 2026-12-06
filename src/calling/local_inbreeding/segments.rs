@@ -6,25 +6,29 @@
 //! and be concatenated:
 //!
 //! ```text
-//! ##pvc-autozygosity-segments=1
+//! ##pvc-autozygosity-segments=2
 //! ##parameters-digest=<16 hex digits>
 //! ##psp-set-digest=<16 hex digits>
-//! sample<TAB><name><TAB><genome-wide mixture><TAB><segment count>
+//! sample<TAB><name><TAB><genome-wide mixture><TAB><segment count><TAB><prior>
 //! <contig name><TAB><first position><TAB><coefficient>       (one line a segment)
 //! ```
 //!
 //! A segment runs from its first position to the position before the next segment's first on
 //! the same contig, and the last one to the contig's end. A locus before a contig's first segment
 //! takes the first segment's value; a contig with no segment takes the sample's genome-wide
-//! mixture.
+//! mixture. `<prior>` is `segments` or `fallback` (spec §3.6): a fallback sample has no segment
+//! line, and calling takes the parameters file's coefficient for it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use super::model::{AutozygosityFit, ChromosomeSites, SampleAutozygosity};
 
+/// The prior word of a sample that takes the parameters file's coefficient.
+pub const FALLBACK: &str = "fallback";
+
 /// The format line every segments file starts with.
-const FORMAT_LINE: &str = "##pvc-autozygosity-segments=1";
+const FORMAT_LINE: &str = "##pvc-autozygosity-segments=2";
 const PARAMETERS_DIGEST_KEY: &str = "##parameters-digest=";
 const PSP_SET_DIGEST_KEY: &str = "##psp-set-digest=";
 
@@ -61,6 +65,8 @@ pub struct SampleSegments {
     pub genome_wide_mixture: f64,
     /// Per contig index: (first position, coefficient), in increasing position.
     pub by_contig: BTreeMap<u32, Vec<(u64, f64)>>,
+    /// Which prior the sample got: `segments`, or `fallback` (the parameters file's coefficient).
+    pub prior: String,
 }
 
 impl SampleSegments {
@@ -109,7 +115,27 @@ impl SampleSegments {
             sample: sample.to_owned(),
             genome_wide_mixture: fit.coefficient_at(result.realised_autozygous_share),
             by_contig,
+            prior: "segments".to_owned(),
         }
+    }
+
+    /// **A sample whose segments were not reliable enough** (spec §3.6): no segments, and calling
+    /// takes the parameters file's coefficient for it — the declared value, the fitted one, or 0,
+    /// as it does today.
+    #[must_use]
+    pub fn fallback(sample: &str) -> Self {
+        Self {
+            sample: sample.to_owned(),
+            genome_wide_mixture: 0.0,
+            by_contig: BTreeMap::new(),
+            prior: FALLBACK.to_owned(),
+        }
+    }
+
+    /// Whether calling uses the parameters file's coefficient for this sample.
+    #[must_use]
+    pub fn is_fallback(&self) -> bool {
+        self.prior == FALLBACK
     }
 
     /// The coefficient at `position` of contig `contig`.
@@ -190,10 +216,11 @@ pub fn segments_file_text(
     );
     for sample in samples {
         text.push_str(&format!(
-            "sample\t{}\t{:.6}\t{}\n",
+            "sample\t{}\t{:.6}\t{}\t{}\n",
             sample.sample,
             sample.genome_wide_mixture,
-            sample.segment_count()
+            sample.segment_count(),
+            sample.prior
         ));
         for (contig, segments) in &sample.by_contig {
             for (start, coefficient) in segments {
@@ -249,10 +276,10 @@ pub fn read_segments_file(
             .ok_or_else(|| malformed(number + 1, &format!("expected a line starting {key}")))
     };
     let format = header("##pvc-autozygosity-segments=")?;
-    if format != "1" {
+    if format != "2" {
         return Err(malformed(
             1,
-            &format!("format {format}, and this build reads 1"),
+            &format!("format {format}, and this build reads 2"),
         ));
     }
     for (key, what, expected_digest) in [
@@ -289,8 +316,8 @@ pub fn read_segments_file(
                 }
                 by_name.insert(done.sample.clone(), done);
             }
-            let [_, name, mixture, count] = fields[..] else {
-                return Err(malformed(number + 1, "a sample line has four fields"));
+            let [_, name, mixture, count, prior] = fields[..] else {
+                return Err(malformed(number + 1, "a sample line has five fields"));
             };
             current = Some((
                 SampleSegments {
@@ -299,6 +326,7 @@ pub fn read_segments_file(
                         .parse()
                         .map_err(|_| malformed(number + 1, "the mixture is not a number"))?,
                     by_contig: BTreeMap::new(),
+                    prior: prior.to_owned(),
                 },
                 count
                     .parse()
@@ -409,6 +437,10 @@ mod tests {
             start_traces: Vec::new(),
             realised_autozygous_share: 0.5,
             realised_cluster_share: 0.0,
+            log_likelihood_over_all_sites: 0.0,
+            decided_share: 1.0,
+            expected_switches_per_mb: 0.0,
+            sites_per_mb: 1_000.0,
         };
         let segments =
             SampleSegments::from_fit("plant", std::slice::from_ref(&chromosome), &result);

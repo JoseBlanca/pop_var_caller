@@ -286,6 +286,43 @@ quantities; leaving out the emission at `i` is the only change from the usual po
 | hundreds of reads | likelihoods are sharp; a misplaced read pile that looks heterozygous inside an autozygous segment is taken by the cluster state when it is short (§3.3), and costs the autozygous state a factor of about 100 per site otherwise |
 | a window with no sites | no emission; the transitions carry the probability across the gap, towards the long-run share as the gap grows |
 
+### 3.6 When the segments are used, and what a sample gets otherwise
+
+**Each sample's segments are used only where its own fit says they are reliable.** Otherwise the
+sample falls back to what pvc does today, the coefficient in the parameters file's `[inbreeding]`
+table:
+
+1. the value the user declared (`estimate-parameters --inbreeding`, recorded as declared), if any;
+2. otherwise the per-sample fitted value (the homozygote excess, capped at 0.99);
+3. otherwise 0, which is what one sample gets today.
+
+pvc does not try to estimate a coefficient for a single sample (owner, 2026-12-06). Earlier
+research in this project found no confident single-sample value, and cohorts are pvc's main use.
+
+**The reliability measures** are computed from the fit alone, with no truth, and recorded for every
+sample in the parameters file's `[autozygosity]` rows:
+
+| measure | what it is |
+|---|---|
+| `decided_share` | the share of the sample's sites whose leave-one-out probability of autozygous genome is at most 0.1 or at least 0.9 |
+| `likelihood_gain_per_site` | the segment model's log-likelihood over all sites, minus that of the same emissions with the transitions removed (every site autozygous with one fitted probability), per site: how much the segments explain beyond one value for the whole sample |
+| `expected_switches_per_mb` | the expected moves between autozygous and non-autozygous genome per megabase, from the posteriors |
+| `sites_per_mb` | the sites the model read per megabase of the stretch they span |
+
+**The rule: a sample's segments are used where its expected switches are at most 5 per megabase**
+(`model::MOST_SWITCHES_PER_MB`); above that it falls back. Five switches a megabase is segments of
+200 kb on average, against the hundreds of kilobases to megabases autozygous segments last in the
+plants this is for. Switches are counted only across gaps of at most 100 kb, since across the
+megabases between a region-restricted run's regions a switch is nearly free. How the threshold was
+set, and why the decided share and the likelihood gain are recorded but not used, is in
+`windowed_inbreeding_2026-12-06.md` §3.4: in simulation those two predict how accurate the states
+are, but not whether the segments help the genotypes.
+
+**What the output says.** Each sample's block in the segments file and its `[autozygosity]` row
+carry `prior = segments` or `prior = fallback`. A fallback sample has no segment lines, and calling
+takes its `[inbreeding]` coefficient. `PVC_AUTOZYGOSITY_PRIOR=segments` or `=fallback` forces one
+choice for every sample, for measurement only.
+
 ## 4. Storage and memory
 
 ### 4.1 The emission file

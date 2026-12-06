@@ -572,7 +572,7 @@ impl ParametersFile {
             note(
                 &mut out,
                 &[
-                    "Each sample's model of autozygosity along its genome (doc/devel/ng/spec/local_autozygosity.md). At every site a sample is either autozygous — its two copies one ancestral copy, called with the coefficient 0.99 — or not, called with `non_autozygous_coefficient`. `autozygous_segment_bp` and `non_autozygous_segment_bp` are how long each state lasts on average; `autozygous_share` is the share of the sample's sites in the autozygous state, `cluster_share` the part of it in short heterozygous clusters (misplaced reads, collapsed paralogs) that calling treats as autozygous, and `false_heterozygote_rate` how often a site shows a heterozygote whatever the state. Calling reads the per-site coefficients from the segments file beside this one, not from here.",
+                    "Each sample's model of autozygosity along its genome (doc/devel/ng/spec/local_autozygosity.md). At every site a sample is either autozygous — its two copies one ancestral copy, called with the coefficient 0.99 — or not, called with `non_autozygous_coefficient`. `autozygous_segment_bp` and `non_autozygous_segment_bp` are how long each state lasts on average; `autozygous_share` is the share of the sample's sites in the autozygous state, `cluster_share` the part of it in short heterozygous clusters (misplaced reads, collapsed paralogs) that calling treats as autozygous, and `false_heterozygote_rate` how often a site shows a heterozygote whatever the state. `prior` says which prior calling got: `segments` (the per-site coefficient) or `fallback` (the `[inbreeding]` coefficient above: declared, fitted or 0), chosen by the reliability measures that follow it — the share of sites whose state is decided, the expected switches per megabase, the segment model's log-likelihood gain per site over one value for the whole sample, and the sites per megabase. Calling reads the coefficients from the segments file beside this one, not from here.",
                 ],
             );
             one_a_line(
@@ -1858,6 +1858,17 @@ fn an_autozygosity_row(row: &super::AutozygosityRow) -> String {
         ),
         ("sites", a_toml_integer(row.sites)),
         ("segments", a_toml_integer(row.segments)),
+        ("prior", a_toml_string(&row.prior)),
+        ("decided_share", format!("{:?}", row.decided_share)),
+        (
+            "expected_switches_per_mb",
+            format!("{:?}", row.expected_switches_per_mb),
+        ),
+        (
+            "likelihood_gain_per_site",
+            format!("{:?}", row.likelihood_gain_per_site),
+        ),
+        ("sites_per_mb", format!("{:?}", row.sites_per_mb)),
     ])
 }
 

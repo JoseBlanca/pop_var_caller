@@ -20,7 +20,7 @@ use crate::calling::local_inbreeding::emission_file::{
 };
 use crate::calling::local_inbreeding::model::{
     ChromosomeSites, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES, GenotypeFrequencySource, fit_sample,
-    frequency_without_sample,
+    fit_single_value, frequency_without_sample, segments_are_reliable,
 };
 use crate::calling::local_inbreeding::segments::{
     SampleSegments, SegmentsFileError, SegmentsFingerprint, read_segments_file, segments_file_text,
@@ -105,6 +105,21 @@ pub(super) fn mode_from_environment() -> Result<Option<AutozygosityMode>, Autozy
         Some("estimate-and-call") => Ok(Some(AutozygosityMode::EstimateAndCall)),
         Some(other) => Err(AutozygosityStepError::UnknownMode {
             value: other.to_owned(),
+        }),
+    }
+}
+
+/// **The variable that forces one choice for every sample, for measurement only**: `segments` or
+/// `fallback`; unset, each sample's reliability decides (spec §3.6).
+const FORCED_PRIOR_VARIABLE: &str = "PVC_AUTOZYGOSITY_PRIOR";
+
+fn forced_prior_from_environment() -> Result<Option<bool>, AutozygosityStepError> {
+    match std::env::var(FORCED_PRIOR_VARIABLE).ok().as_deref() {
+        None | Some("") => Ok(None),
+        Some("segments") => Ok(Some(true)),
+        Some("fallback") => Ok(Some(false)),
+        Some(other) => Err(AutozygosityStepError::UnknownMode {
+            value: format!("{other} (in {FORCED_PRIOR_VARIABLE})"),
         }),
     }
 }
@@ -208,6 +223,7 @@ pub(super) fn fit_and_write(
     let mut segments: Vec<SampleSegments> = Vec::with_capacity(samples);
     let mut rows: Vec<AutozygosityRow> = Vec::with_capacity(samples);
     let mut batches = 0;
+    let forced_prior = forced_prior_from_environment()?;
     for first in (0..samples).step_by(batch) {
         batches += 1;
         let indices: Vec<usize> = (first..(first + batch).min(samples)).collect();
@@ -249,8 +265,18 @@ pub(super) fn fit_and_write(
                     chromosome.likelihoods.push(likelihoods);
                 }
                 let result = fit_sample(&chromosomes, source);
+                let single = fit_single_value(&chromosomes, source);
+                let site_count: usize = chromosomes.iter().map(ChromosomeSites::len).sum();
+                let gain_per_site = (result.log_likelihood_over_all_sites - single.log_likelihood)
+                    / site_count.max(1) as f64;
+                let reliable = forced_prior
+                    .unwrap_or_else(|| segments_are_reliable(result.expected_switches_per_mb));
                 let name = &sample_names[sample];
-                let sample_segments = SampleSegments::from_fit(name, &chromosomes, &result);
+                let sample_segments = if reliable {
+                    SampleSegments::from_fit(name, &chromosomes, &result)
+                } else {
+                    SampleSegments::fallback(name)
+                };
                 let row = AutozygosityRow {
                     sample: name.clone(),
                     autozygous_segment_bp: result.fit.autozygous_segment_bp,
@@ -268,6 +294,11 @@ pub(super) fn fit_and_write(
                     .to_owned(),
                     sites: chromosomes.iter().map(|c| c.len() as u64).sum(),
                     segments: sample_segments.segment_count() as u64,
+                    prior: sample_segments.prior.clone(),
+                    decided_share: result.decided_share,
+                    expected_switches_per_mb: result.expected_switches_per_mb,
+                    likelihood_gain_per_site: gain_per_site,
+                    sites_per_mb: result.sites_per_mb,
                 };
                 (sample_segments, row)
             })

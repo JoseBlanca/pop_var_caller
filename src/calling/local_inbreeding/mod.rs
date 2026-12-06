@@ -25,14 +25,23 @@ pub enum LocalInbreeding {
 }
 
 impl LocalInbreeding {
-    /// The coefficient sample `run_sample` is called with at `region`, which starts the locus.
+    /// The coefficient sample `run_sample` is called with at `region`, which starts the locus;
+    /// `genome_wide` is the parameters file's value, which a fallback sample takes.
     #[must_use]
-    pub fn coefficient(&self, run_sample: usize, region: GenomeRegion) -> InbreedingF {
+    pub fn coefficient(
+        &self,
+        run_sample: usize,
+        region: GenomeRegion,
+        genome_wide: InbreedingF,
+    ) -> InbreedingF {
         match self {
             Self::Constant(coefficient) => *coefficient,
             Self::Segments(samples) => {
-                let value =
-                    samples[run_sample].coefficient_at(region.contig.get(), region.start.get());
+                let sample = &samples[run_sample];
+                if sample.is_fallback() {
+                    return genome_wide;
+                }
+                let value = sample.coefficient_at(region.contig.get(), region.start.get());
                 InbreedingF::try_new(value).expect("a segment's coefficient is checked in [0, 1)")
             }
         }
@@ -78,7 +87,9 @@ pub fn inbreeding_at(
     region: GenomeRegion,
     genome_wide: InbreedingF,
 ) -> InbreedingF {
-    active.map_or(genome_wide, |source| source.coefficient(run_sample, region))
+    active.map_or(genome_wide, |source| {
+        source.coefficient(run_sample, region, genome_wide)
+    })
 }
 
 #[cfg(test)]
@@ -108,6 +119,7 @@ mod tests {
             sample: "plant".to_owned(),
             genome_wide_mixture: 0.5,
             by_contig: BTreeMap::from([(0, vec![(1, segment)])]),
+            prior: "segments".to_owned(),
         }]));
         for genome_wide in [0.0, 0.95] {
             let genome_wide_f = InbreedingF::try_new(genome_wide).expect("a coefficient");
@@ -123,6 +135,19 @@ mod tests {
             }
             let without = inbreeding_at(None, 0, region(1_000), genome_wide_f).get();
             assert_eq!(without, genome_wide);
+        }
+    }
+
+    /// **A fallback sample takes the parameters file's coefficient**, whatever it is.
+    #[test]
+    fn a_fallback_sample_takes_the_parameters_files_coefficient() {
+        let source = LocalInbreeding::Segments(Arc::new(vec![SampleSegments::fallback("plant")]));
+        for genome_wide in [0.0, 0.42, 0.99] {
+            let genome_wide_f = InbreedingF::try_new(genome_wide).expect("a coefficient");
+            assert_eq!(
+                inbreeding_at(Some(&source), 0, region(5), genome_wide_f).get(),
+                genome_wide
+            );
         }
     }
 }

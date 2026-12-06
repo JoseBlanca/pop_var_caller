@@ -6,7 +6,70 @@ merged onto `error-model` at `04f682ab`). The design is in
 data, its depth and its sample count; a figure measured on one corner of the input range is a fact
 about that corner.*
 
-<!-- ANSWER -->
+## 1. Answer
+
+**Built, not adopted.** It is a per-sample hidden Markov model along each chromosome, over the
+cohort's biallelic SNP sites, read from the psps between `estimate-parameters` and calling. It has
+three states: autozygous (F = 0.99), non-autozygous (F fitted), and short heterozygous clusters
+inside autozygous genome, called as autozygous. Calling gets each sample's coefficient at every
+site, from every other site's genotype likelihoods. **That coefficient replaces the genome-wide one
+and is never applied on top of it.** It runs when `PVC_AUTOZYGOSITY` is set; unset, pvc is today's
+caller. Segments go to a cohort-level file beside the parameters file, carrying fingerprints that
+calling checks, and the fitted values go into a new `[autozygosity]` section. The psp format does
+not change, so only the error-model branch's bump to 1.4 remains, and the merge with that branch is
+clean. All 5,563 tests pass in the dev container.
+
+**What it does, by input:**
+
+- **Simulation** (12 Mb of tomato sequence; inbred lines with introgressed blocks, hybrids, outbred
+  and mixed samples; 1, 10 and 50 samples; 3x, 10x and 30x). It places the segments.
+  - **Placement.** In the 10-sample cohort, 99.8 in 100 of the inbred lines' autozygous positions
+    and all of their block positions fall on the right side of 0.5, at every depth.
+  - **Genotypes at 3x, 10 samples.** Inside the inbred lines' blocks it finds 7,354 true
+    heterozygotes against 5,163 today. The true coefficient finds 7,382. False heterozygotes in
+    autozygous genome fall from 111 to 7.
+  - **Depth.** The gain shrinks at 10x (13,325 to 13,994 in the blocks) and is gone at 30x, where
+    reads decide.
+  - **Where it is wrong.** An outbred sample loses 176 of 4,971 true heterozygotes at 3x, because
+    other samples' introgressions read as autozygosity in it.
+  C50_ANSWER
+- **tomato1, 63 runs, about 3x, scored against full depth.** It finds 3,311 more true
+  heterozygotes (37,747 to 41,058 of 70,141), for 224 more false ones. The research's offline
+  100 kb windows found 4,348 more, for 272 more false ones, by only ever lowering a coefficient.
+  The model also raises coefficients, which costs it 1,070 true heterozygotes and removes 92 of the
+  119 false ones in homozygous blocks.
+- **tomato1 at full depth.** Heterozygous calls rise by 871 inside heterozygous blocks and by 177
+  inside homozygous ones. The research's rule added 926 inside homozygous blocks, and the model's
+  own two-state version 3,319.
+- **tomato2, 59 samples, about 5x.** In the collapsed hybrids' homozygous blocks, 2,102
+  heterozygous calls drop to 37, as the research's windows did (39). But one hybrid, SRS1839250,
+  loses 1,204 of the 16,485 heterozygous calls inside its own heterozygous blocks.
+- **HG002 chr20, one sample.** **It does not come out non-autozygous.** The model puts 24 % of the
+  chromosome in the autozygous state, because one sample has no per-site frequencies to tell
+  autozygosity from low local diversity.
+  - **10x, candidate-main.** Of 127 changed genotypes today's caller is right in 78 and the model
+    in 46.
+  - **30x, candidate-main.** The model is right in 10 against 1.
+  - **Error-model base.** The model is right in 144 against 24 at 10x, and 13 against 3 at 30x.
+- **On top of error-model**, at full depth, it does not remove the 4,210 heterozygous calls that the
+  corrected multiplier adds inside homozygous blocks. It adds 1,025 more.
+- **Cost.**
+  - **Today's cohorts.** The first pass costs about one calling pass and the fit 95 to 350 s on
+    4 threads. A run with the step takes 3 to 5 times as long as calling alone.
+  - **5,000 samples on a tomato genome, extrapolated.** About 100 GB of temporary disk and about
+    47 CPU hours of fitting. 2.9 GB of segments are held during calling, which is not yet capped.
+
+**Recommendation.**
+
+- **Not as a default yet.** It earns its cost in cohorts at about 3 to 5x: the simulation's blocks,
+  tomato1's heterozygous blocks, tomato2's collapsed hybrids. It does little at 30x.
+- **Two failures should be fixed first.** One sample of an outbred species (HG002) comes out a
+  quarter autozygous. Heterozygous stretches inside a hybrid (SRS1839250) are partly called
+  autozygous.
+- **The next steps**, in §9:
+  - per-site frequencies from a reference panel for small cohorts;
+  - allele balance in the emissions, to tell clusters from heterozygous stretches;
+  - a coarser segment cut, for the memory at 5,000 samples.
 
 ## 2. What was built
 
@@ -134,7 +197,17 @@ Every 10 kb, each sample's coefficient against the truth (0.99 autozygous, 0 els
 side* is the share of positions where the coefficient and the truth fall on the same side of 0.5.
 Under (a) the coefficient is the sample's genome-wide value everywhere.
 
-C10_WINDOWS
+**10 samples.** Mean absolute error, (b) per-site / (a) genome-wide; then the share on the right side of 0.5, (b) / (a).
+
+| group | class | positions | 3x error | 3x right side | 10x error | 10x right side | 30x error | 30x right side |
+|---|---|---|---|---|---|---|---|---|
+| inbred | az | 4560 | 0.003 / 0.042 | 0.998 / 1.000 | 0.003 / 0.036 | 0.998 / 1.000 | 0.003 / 0.038 | 0.998 / 1.000 |
+| inbred | block | 240 | 0.022 / 0.945 | 1.000 / 0.000 | 0.017 / 0.952 | 1.000 / 0.000 | 0.018 / 0.950 | 1.000 / 0.000 |
+| hybrid | az | 587 | 0.006 / 0.646 | 0.998 / 0.000 | 0.004 / 0.666 | 1.000 / 0.000 | 0.005 / 0.665 | 0.998 / 0.000 |
+| hybrid | naz | 1813 | 0.167 / 0.255 | 0.947 / 1.000 | 0.167 / 0.247 | 0.951 / 1.000 | 0.161 / 0.246 | 0.955 / 1.000 |
+| mixed | az | 1112 | 0.009 / 0.469 | 0.995 / 0.608 | 0.004 / 0.479 | 0.997 / 0.608 | 0.004 / 0.472 | 0.997 / 0.608 |
+| mixed | naz | 1288 | 0.119 / 0.486 | 0.975 / 0.593 | 0.137 / 0.480 | 0.974 / 0.593 | 0.135 / 0.484 | 0.974 / 0.593 |
+| outbred | naz | 2400 | 0.164 / 0.063 | 0.978 / 1.000 | 0.178 / 0.030 | 0.947 / 1.000 | 0.174 / 0.024 | 0.947 / 1.000 |
 
 C50_WINDOWS
 
@@ -145,7 +218,7 @@ lowest, 0.959). The outbred sample's autozygous share is 0.000004 or less at eve
 **Where (b) is wrong.**
 
 - **The outbred samples are put partly autozygous inside other samples' introgressed blocks.**
-  92 to 95 in 100 of their positions are right, and their fitted share is 0.05 to 0.08. At a block
+  In the 10-sample cohort 95 to 98 in 100 of their positions are right. At a block
   that other samples carry, the outbred sample is homozygous reference at every donor variant.
   Their cohort frequency is a few in twenty, so Hardy–Weinberg proportions read the homozygotes as
   a deficit of heterozygotes. This is real population structure, and an autozygous segment is a
@@ -160,7 +233,31 @@ lowest, 0.959). The outbred sample's autozygous share is 0.000004 or less at eve
 True heterozygotes found, false heterozygotes, and true homozygous-alternative found, summed over the
 group's samples. Each cell is (a) / (b) / (c).
 
-C10_GENOTYPES
+**10 samples.** Each cell (a) genome-wide / (b) per-site / (c) true per-site.
+
+| group | class | depth | true hets | found | false hets | true hom-alt | found |
+|---|---|---|---|---|---|---|---|
+| inbred | az | 3x | 0 | 0 / 0 / 0 | 13 / 3 / 3 | 23199 | 19213 / 19217 / 19217 |
+| inbred | az | 10x | 0 | 0 / 0 / 0 | 1 / 0 / 0 | 23199 | 20203 / 20204 / 20204 |
+| inbred | az | 30x | 0 | 0 / 0 / 0 | 0 / 0 / 0 | 23199 | 20005 / 20005 / 20005 |
+| inbred | block | 3x | 17450 | 5163 / 7354 / 7382 | 509 / 825 / 828 | 0 | 0 / 0 / 0 |
+| inbred | block | 10x | 17450 | 13325 / 13994 / 14015 | 1564 / 1666 / 1666 | 0 | 0 / 0 / 0 |
+| inbred | block | 30x | 17450 | 15201 / 15204 / 15204 | 1922 / 1926 / 1926 | 0 | 0 / 0 / 0 |
+| hybrid | az | 3x | 0 | 0 / 0 / 0 | 83 / 1 / 1 | 2951 | 2398 / 2431 / 2431 |
+| hybrid | az | 10x | 0 | 0 / 0 / 0 | 2 / 0 / 0 | 2951 | 2575 / 2576 / 2576 |
+| hybrid | az | 30x | 0 | 0 / 0 / 0 | 0 / 0 / 0 | 2951 | 2547 / 2547 / 2547 |
+| hybrid | naz | 3x | 6606 | 3588 / 3703 / 3953 | 533 / 651 / 923 | 5904 | 4816 / 4769 / 4636 |
+| hybrid | naz | 10x | 6606 | 5644 / 5645 / 5658 | 691 / 694 / 698 | 5904 | 5150 / 5149 / 5148 |
+| hybrid | naz | 30x | 6606 | 5724 / 5724 / 5725 | 772 / 772 / 772 | 5904 | 5098 / 5098 / 5098 |
+| mixed | az | 3x | 0 | 0 / 0 / 0 | 15 / 3 / 1 | 5468 | 4552 / 4556 / 4557 |
+| mixed | az | 10x | 0 | 0 / 0 / 0 | 8 / 1 / 1 | 5468 | 4807 / 4808 / 4808 |
+| mixed | az | 30x | 0 | 0 / 0 / 0 | 0 / 0 / 0 | 5468 | 4763 / 4763 / 4763 |
+| mixed | naz | 3x | 4737 | 2301 / 2617 / 2720 | 265 / 492 / 648 | 4198 | 3501 / 3419 / 3351 |
+| mixed | naz | 10x | 4737 | 3982 / 4002 / 4012 | 516 / 520 / 523 | 4198 | 3679 / 3679 / 3679 |
+| mixed | naz | 30x | 4737 | 4058 / 4060 / 4060 | 579 / 580 / 581 | 4198 | 3643 / 3643 / 3642 |
+| outbred | naz | 3x | 8745 | 4971 / 4795 / 5080 | 1102 / 869 / 1300 | 7709 | 6137 / 6236 / 6047 |
+| outbred | naz | 10x | 8745 | 7397 / 7377 / 7399 | 976 / 965 / 979 | 7709 | 6744 / 6748 / 6744 |
+| outbred | naz | 30x | 8745 | 7525 / 7525 / 7525 | 1062 / 1061 / 1063 | 7709 | 6679 / 6679 / 6678 |
 
 C50_GENOTYPES
 

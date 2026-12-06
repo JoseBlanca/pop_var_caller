@@ -194,6 +194,19 @@ pub struct SampleAutozygosity {
     pub realised_autozygous_share: f64,
     /// The share of the sample's sites in a heterozygous cluster, weighted the same way.
     pub realised_cluster_share: f64,
+    /// **The fitted model's log-likelihood over every site** (not only the sites a thinned fit
+    /// read), natural log: what the comparison with the single-value model reads.
+    pub log_likelihood_over_all_sites: f64,
+    /// **Reliability: the share of sites whose state is decided** — leave-one-out probability of
+    /// autozygous genome at most 0.1 or at least 0.9.
+    pub decided_share: f64,
+    /// **Reliability: the expected moves between autozygous and non-autozygous genome per
+    /// megabase** of the stretch the sites span, from the posteriors, across gaps of at most
+    /// [`LONGEST_COUNTED_GAP_BP`].
+    pub expected_switches_per_mb: f64,
+    /// **Reliability: sites per megabase** of the stretch the sites span (gaps capped at
+    /// [`LARGEST_WEIGHTED_GAP_BP`] each side).
+    pub sites_per_mb: f64,
 }
 
 /// One iteration of one start: the log-likelihood and the parameters it was computed at.
@@ -746,11 +759,34 @@ pub fn fit_sample(
     let mut leave_one_out = Vec::with_capacity(chromosomes.len());
     let mut weighted = [0.0; STATES];
     let mut weight_total = 0.0;
+    let mut log_likelihood_over_all_sites = 0.0;
+    let mut decided_sites = 0usize;
+    let mut expected_switches = 0.0;
     for (chromosome, terms) in chromosomes.iter().zip(&site_terms) {
-        forward_backward(&parameters, chromosome, terms, &mut scratch);
+        log_likelihood_over_all_sites +=
+            forward_backward(&parameters, chromosome, terms, &mut scratch);
         let n = chromosome.len();
         let mut probabilities = Vec::with_capacity(n);
         for i in 0..n {
+            if i > 0
+                && chromosome.positions[i] - chromosome.positions[i - 1] <= LONGEST_COUNTED_GAP_BP
+            {
+                // The expected number of moves between autozygous genome (the autozygous state and
+                // its clusters) and the non-autozygous state across this gap.
+                let t = parameters
+                    .transitions((chromosome.positions[i] - chromosome.positions[i - 1]) as f64);
+                let before = scratch.filtered[i - 1];
+                let emission = scratch.emissions[i];
+                let after = scratch.backward[i];
+                let scale = scratch.scale[i];
+                let moved = |from: usize, to: usize| {
+                    before[from] * t[from][to] * emission[to] * after[to] / scale
+                };
+                expected_switches += moved(AUTOZYGOUS, NON_AUTOZYGOUS)
+                    + moved(NON_AUTOZYGOUS, AUTOZYGOUS)
+                    + moved(CLUSTER, NON_AUTOZYGOUS)
+                    + moved(NON_AUTOZYGOUS, CLUSTER);
+            }
             let predicted = scratch.predicted[i];
             let after = scratch.backward[i];
             let mut unnormalised = [0.0; STATES];
@@ -764,6 +800,11 @@ pub fn fit_sample(
                 let share = parameters.long_run_share();
                 share[AUTOZYGOUS] + share[CLUSTER]
             });
+            let leave_one_out_probability = *probabilities.last().expect("pushed above");
+            if leave_one_out_probability <= DECIDED_LOW || leave_one_out_probability >= DECIDED_HIGH
+            {
+                decided_sites += 1;
+            }
             let posterior = posterior_at(&scratch, i);
             let gap_before = if i > 0 {
                 (chromosome.positions[i] - chromosome.positions[i - 1]) as f64
@@ -817,8 +858,42 @@ pub fn fit_sample(
         start_traces,
         realised_autozygous_share,
         realised_cluster_share,
+        log_likelihood_over_all_sites,
+        decided_share: decided_sites as f64 / total_sites.max(1) as f64,
+        expected_switches_per_mb: expected_switches / (weight_total / 1e6).max(1e-9),
+        sites_per_mb: total_sites as f64 / (weight_total / 1e6).max(1e-9),
     }
 }
+
+/// **The most expected switches per megabase for a sample's segments to be used** (spec §3.6);
+/// above it the sample falls back to the parameters file's coefficient. Set from
+/// `windowed_inbreeding_2026-12-06.md` §3.4: every simulated sample (189 fits over 1, 10 and 50
+/// samples at 3x, 10x and 30x) stays at or below 3.1, and there the segments gained genotypes
+/// against the fallback or changed none; HG002 alone (chr20) sits at 12.4 to 12.8, where the
+/// segments track local diversity and cost genotypes at 10x. Autozygous segments in the plants this
+/// is for are hundreds of kilobases to megabases long; five switches a megabase is segments of
+/// 200 kb on average.
+pub const MOST_SWITCHES_PER_MB: f64 = 5.0;
+
+/// **Whether a sample's segments are reliable enough to call with** (spec §3.6), from the fit
+/// alone. The other measures — the decided share, the likelihood gain — are recorded beside it: in
+/// the simulation they predict how accurate the states are, but not whether the segments help the
+/// genotypes, which they did even where the states were 80 % right.
+#[must_use]
+pub fn segments_are_reliable(expected_switches_per_mb: f64) -> bool {
+    expected_switches_per_mb <= MOST_SWITCHES_PER_MB
+}
+
+/// **Switches are counted only across gaps of at most this many bases.** Across a longer gap — the
+/// megabases between a region-restricted run's regions — the chain forgets its state and a switch
+/// is nearly free, which measures the gap and not the genome: on tomato1 (80 regions of 100 kb) it
+/// lifted one sample to 35 switches a megabase.
+const LONGEST_COUNTED_GAP_BP: u64 = 100_000;
+
+/// **A site's state is decided** when its leave-one-out probability of autozygous genome is at or
+/// below this, or at or above [`DECIDED_HIGH`].
+const DECIDED_LOW: f64 = 0.1;
+const DECIDED_HIGH: f64 = 0.9;
 
 /// Baum–Welch from one starting point: the best log-likelihood reached, the parameters that
 /// reached it, and the iterations run.
@@ -903,6 +978,148 @@ fn fit_from(
         }
     }
     best
+}
+
+/// **The same emissions with the transitions removed** (spec §3.6): every site autozygous with
+/// probability `π` and non-autozygous otherwise, independently. Fitted only to measure how much the
+/// segments explain beyond one value for the whole sample — one of the reliability measures.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SingleValueFit {
+    /// `π`, the share of the sample's sites that are autozygous.
+    pub autozygous_share: f64,
+    /// The non-autozygous coefficient (0 under the sample's own genotype frequencies).
+    pub non_autozygous_coefficient: f64,
+    /// The false-heterozygote rate.
+    pub false_heterozygote_rate: f64,
+    /// The log-likelihood over every site, natural log.
+    pub log_likelihood: f64,
+}
+
+impl SingleValueFit {
+    /// The coefficient this fit offers calling at every site.
+    #[must_use]
+    pub fn coefficient(&self) -> f64 {
+        self.autozygous_share * AUTOZYGOUS_COEFFICIENT
+            + (1.0 - self.autozygous_share) * self.non_autozygous_coefficient
+    }
+}
+
+/// The single-value fit stops when an iteration gains less than [`CONVERGED_GAIN`], or after this
+/// many iterations.
+const MOST_SINGLE_VALUE_ITERATIONS: usize = 200;
+
+/// **Fit the single-value model** by expectation-maximisation from three starting shares.
+#[must_use]
+pub fn fit_single_value(
+    chromosomes: &[ChromosomeSites],
+    source: GenotypeFrequencySource,
+) -> SingleValueFit {
+    let mut sites: Vec<(SiteTerms, [f64; 3])> = Vec::new();
+    for chromosome in chromosomes {
+        for (&frequency, &likelihoods) in chromosome.frequencies.iter().zip(&chromosome.likelihoods)
+        {
+            let terms = match source {
+                GenotypeFrequencySource::CohortFrequency => {
+                    cohort_site_terms(frequency, likelihoods)
+                }
+                GenotypeFrequencySource::OwnGenotypeFrequencies => SiteTerms {
+                    base: 0.0,
+                    slope: 0.0,
+                },
+            };
+            sites.push((terms, likelihoods));
+        }
+    }
+    let own_start = starting_own_genotype_frequencies(chromosomes);
+    let mut best: Option<(f64, ModelParameters, f64)> = None;
+    for start_share in [0.05, 0.5, 0.95] {
+        let mut parameters = ModelParameters {
+            segment_bp: [1.0, 1.0],
+            cluster_bp: 1.0,
+            cluster_gap_bp: 1.0,
+            false_heterozygote_rate: STARTING_FALSE_HETEROZYGOTE_RATE,
+            non_autozygous_coefficient: 0.0,
+            own_genotype_frequencies: own_start,
+            source,
+        };
+        let mut share: f64 = start_share;
+        let mut previous = f64::NEG_INFINITY;
+        let mut kept = (f64::NEG_INFINITY, parameters, share);
+        for _ in 0..MOST_SINGLE_VALUE_ITERATIONS {
+            let mut log_likelihood = 0.0;
+            let mut share_sum = 0.0;
+            let mut coefficient_sites = Vec::with_capacity(sites.len());
+            let mut rate_sites = Vec::with_capacity(2 * sites.len());
+            let mut genotypes = [0.0; 3];
+            for (terms, likelihoods) in &sites {
+                let before = genotype_prior_emissions(&parameters, terms, *likelihoods);
+                let e = emissions_at(&parameters, terms, *likelihoods);
+                let joint_az = share * e[AUTOZYGOUS];
+                let joint_naz = (1.0 - share) * e[NON_AUTOZYGOUS];
+                let total = (joint_az + joint_naz).max(f64::MIN_POSITIVE);
+                log_likelihood += crate::float::ln(total);
+                let w = joint_az / total;
+                share_sum += w;
+                coefficient_sites.push((terms.base, terms.slope, likelihoods[1], 1.0 - w));
+                rate_sites.push((before[AUTOZYGOUS], likelihoods[1], w));
+                rate_sites.push((before[NON_AUTOZYGOUS], likelihoods[1], 1.0 - w));
+                if source == GenotypeFrequencySource::OwnGenotypeFrequencies {
+                    let pi = parameters.own_genotype_frequencies;
+                    let joint = [
+                        likelihoods[0] * pi[0],
+                        likelihoods[1] * pi[1],
+                        likelihoods[2] * pi[2],
+                    ];
+                    let sum: f64 = joint.iter().sum();
+                    if sum > 0.0 {
+                        for (count, part) in genotypes.iter_mut().zip(joint) {
+                            *count += (1.0 - w) * part / sum;
+                        }
+                    }
+                }
+            }
+            if log_likelihood > kept.0 {
+                kept = (log_likelihood, parameters, share);
+            }
+            if log_likelihood - previous < CONVERGED_GAIN {
+                break;
+            }
+            previous = log_likelihood;
+            share = (share_sum / sites.len().max(1) as f64).clamp(1e-6, 1.0 - 1e-6);
+            parameters.false_heterozygote_rate =
+                best_heterozygote_rate(&rate_sites, (0.0, LARGEST_FALSE_HETEROZYGOTE_RATE));
+            match source {
+                GenotypeFrequencySource::CohortFrequency => {
+                    parameters.non_autozygous_coefficient = best_non_autozygous_coefficient(
+                        &coefficient_sites,
+                        parameters.false_heterozygote_rate,
+                    );
+                }
+                GenotypeFrequencySource::OwnGenotypeFrequencies => {
+                    let total: f64 = genotypes.iter().sum();
+                    if total > 0.0 {
+                        let pi =
+                            genotypes.map(|c| (c / total).max(SMALLEST_OWN_GENOTYPE_FREQUENCY));
+                        let sum: f64 = pi.iter().sum();
+                        parameters.own_genotype_frequencies = pi.map(|p| p / sum);
+                    }
+                }
+            }
+        }
+        if best.as_ref().is_none_or(|b| kept.0 > b.0) {
+            best = Some(kept);
+        }
+    }
+    let (log_likelihood, parameters, share) = best.expect("three starts ran");
+    SingleValueFit {
+        autozygous_share: share,
+        non_autozygous_coefficient: match source {
+            GenotypeFrequencySource::CohortFrequency => parameters.non_autozygous_coefficient,
+            GenotypeFrequencySource::OwnGenotypeFrequencies => 0.0,
+        },
+        false_heterozygote_rate: parameters.false_heterozygote_rate,
+        log_likelihood,
+    }
 }
 
 /// **The alternative allele's frequency with one sample left out, held inside the open interval**
@@ -1121,6 +1338,14 @@ mod tests {
             assert!((probability - share).abs() < 0.05, "{probability} {share}");
             assert!((probability - probabilities[250]).abs() < 0.05);
         }
+    }
+
+    /// **The rule: segments at five expected switches a megabase or fewer, the fallback above.**
+    #[test]
+    fn segments_are_used_up_to_five_switches_a_megabase() {
+        assert!(segments_are_reliable(0.0));
+        assert!(segments_are_reliable(MOST_SWITCHES_PER_MB));
+        assert!(!segments_are_reliable(12.4));
     }
 
     /// **Thinning keeps every k-th site from the first, all three vectors in step.**

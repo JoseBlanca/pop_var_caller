@@ -1294,6 +1294,17 @@ pub struct AutozygosityRow {
     pub sites: u64,
     /// The segments handed to calling.
     pub segments: u64,
+    /// **Which prior calling got** (spec §3.6): `segments`, or `fallback` (the `[inbreeding]`
+    /// coefficient: declared, fitted, or 0).
+    pub prior: String,
+    /// Reliability: the share of sites whose state is decided (probability ≤ 0.1 or ≥ 0.9).
+    pub decided_share: f64,
+    /// Reliability: expected moves between autozygous and non-autozygous genome per megabase.
+    pub expected_switches_per_mb: f64,
+    /// Reliability: the segment model's log-likelihood gain over the single-value model, per site.
+    pub likelihood_gain_per_site: f64,
+    /// Reliability: sites per megabase.
+    pub sites_per_mb: f64,
 }
 
 /// Where a base sits after the run a row names.
@@ -2588,6 +2599,11 @@ pub(crate) mod tests {
                 genotype_frequencies: "cohort_frequency".to_owned(),
                 sites: 4_321,
                 segments: 17,
+                prior: "segments".to_owned(),
+                decided_share: 0.9375,
+                expected_switches_per_mb: 0.5,
+                likelihood_gain_per_site: 0.03125,
+                sites_per_mb: 812.5,
             }],
         });
         let text = file.to_toml();
