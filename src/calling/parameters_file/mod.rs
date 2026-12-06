@@ -631,6 +631,12 @@ pub struct ParametersFile {
     /// under the built-in defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub misread_after_runs: Option<MisreadAfterRuns>,
+    /// **Each sample's model of autozygosity along its genome** (`local_autozygosity.md` §4.3) —
+    /// informational: calling reads the segments file beside this one, never this section. Absent
+    /// unless the autozygosity step ran; an older build refuses a file that carries it, as an
+    /// unknown key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autozygosity: Option<Autozygosity>,
     /// How often a read slips a repeat, and what lengths a tract's chromosomes are spread over
     /// (spec §3.7).
     pub repeat_tracts: RepeatTracts,
@@ -1250,6 +1256,39 @@ pub struct RepeatTractsLeftOut {
 pub struct MisreadAfterRuns {
     /// One row per read group and entry of the table.
     pub entries: Vec<MisreadAfterRunRow>,
+}
+
+/// **`[autozygosity]` — each sample's fitted model of autozygosity along its genome**
+/// (`local_autozygosity.md` §3.4, §4.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Autozygosity {
+    /// One row a sample, in the run's sample order.
+    pub by_sample: Vec<AutozygosityRow>,
+}
+
+/// One sample's fitted model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutozygosityRow {
+    /// The sample's name.
+    pub sample: String,
+    /// How long an autozygous segment lasts on average, in bases.
+    pub autozygous_segment_bp: f64,
+    /// How long a non-autozygous segment lasts on average, in bases.
+    pub non_autozygous_segment_bp: f64,
+    /// The share of the sample's sites in the autozygous state, each weighted by the distance it
+    /// stands for.
+    pub autozygous_share: f64,
+    /// The non-autozygous state's coefficient: fitted from cohort frequencies, or 0 where the
+    /// model read the sample's own genotype frequencies.
+    pub non_autozygous_coefficient: f64,
+    /// `cohort_frequency` or `own_genotype_frequencies`.
+    pub genotype_frequencies: String,
+    /// The biallelic SNP sites the model read.
+    pub sites: u64,
+    /// The segments handed to calling.
+    pub segments: u64,
 }
 
 /// Where a base sits after the run a row names.
@@ -2185,6 +2224,7 @@ pub(crate) mod tests {
                     in_stutter_tail: 2,
                 }],
             }),
+            autozygosity: None,
             // **Every entry for read group 1**, since a read group with rows needs all of them;
             // the first fitted with both standard errors, the rest defaulted without, so both
             // shapes of a row are in the file. The single-length entries carry their length twice
@@ -2534,6 +2574,31 @@ pub(crate) mod tests {
     /// hand-written writer emits one-row-a-line inline tables and carries comments, and its
     /// golden file is `testdata/every_shape_as_written.toml`. What this one holds is the
     /// *names*, which are the same under either writer.
+
+    /// **`[autozygosity]` survives the text**: written by `to_toml` and read back by
+    /// `from_toml` to the same rows. Kept out of [`a_file_using_every_shape`], whose text is the
+    /// checked-in golden file and whose run-parameters round trip has no field for it (calling
+    /// reads the segments file, not this section).
+    #[test]
+    fn the_autozygosity_section_survives_the_text() {
+        let mut file = a_file_using_every_shape();
+        file.autozygosity = Some(Autozygosity {
+            by_sample: vec![AutozygosityRow {
+                sample: "plant_a".to_owned(),
+                autozygous_segment_bp: 812_345.0,
+                non_autozygous_segment_bp: 54_321.0,
+                autozygous_share: 0.875,
+                non_autozygous_coefficient: 0.012_345,
+                genotype_frequencies: "cohort_frequency".to_owned(),
+                sites: 4_321,
+                segments: 17,
+            }],
+        });
+        let text = file.to_toml();
+        assert!(text.contains("[autozygosity]"));
+        assert_eq!(ParametersFile::from_toml(&text).expect("reads back"), file);
+    }
+
     #[test]
     fn the_whole_shape_emits_the_documented_toml() {
         let text = toml::to_string(&a_file_using_every_shape()).expect("serialises");

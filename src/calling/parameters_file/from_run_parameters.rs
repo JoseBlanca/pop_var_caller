@@ -445,6 +445,7 @@ impl ParametersFile {
             snp_indel_fit: None,
             repeat_tracts_left_out: None,
             misread_after_runs: misread_after_runs_of(run),
+            autozygosity: None,
             repeat_routing: repeat_routing.map(RepeatRouting::of),
             repeat_tracts: repeat_tracts_of(run),
             stated_constants: StatedConstants {
