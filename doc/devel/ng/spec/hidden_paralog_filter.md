@@ -899,7 +899,7 @@ sample, and is not built.
 
 **Three reads to hundreds.** At about 3x two variant read pairs over one position are rare, and the
 rule removes little: on HG002, 14 false and 6 true of 44,595 heterozygous SNP calls on chromosomes
-19–22. At 30x, on chromosomes 19, 21 and 22, it removes 146 false and 7 true. Nothing in it grows with depth but the list's
+19–22. At 30x it removes 205 false and 8 true of 142,716. Nothing in it grows with depth but the list's
 computation, which runs only on sequences two or more pairs show.
 
 **What it costs.** One empty `Vec` on every prepared read and one boxed slice on every sequence
