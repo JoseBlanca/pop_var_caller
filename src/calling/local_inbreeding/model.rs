@@ -624,6 +624,40 @@ fn starting_own_genotype_frequencies(chromosomes: &[ChromosomeSites]) -> [f64; 3
     counts.map(|count| count / total)
 }
 
+/// **The most sites a sample's parameters are fitted on** (spec §4.4). The fit runs six starts of up
+/// to 60 forward-backward passes each; on a genome of millions of sites a sample that would be the
+/// whole step's cost. Above this count the parameters — a handful of lengths, rates and one
+/// coefficient, each an average over the genome — are fitted on every k-th site, and one more pass
+/// over all sites gives each site its probability. No input measured in
+/// `windowed_inbreeding_2026-12-06.md` reaches it (the largest, tomato2, has about 258,000 sites
+/// a sample).
+const MOST_SITES_TO_FIT: usize = 300_000;
+
+/// One chromosome's every `stride`-th site, from the first.
+fn every_kth_site(chromosome: &ChromosomeSites, stride: usize) -> ChromosomeSites {
+    ChromosomeSites {
+        contig: chromosome.contig,
+        positions: chromosome
+            .positions
+            .iter()
+            .copied()
+            .step_by(stride)
+            .collect(),
+        frequencies: chromosome
+            .frequencies
+            .iter()
+            .copied()
+            .step_by(stride)
+            .collect(),
+        likelihoods: chromosome
+            .likelihoods
+            .iter()
+            .copied()
+            .step_by(stride)
+            .collect(),
+    }
+}
+
 /// **Fit one sample's model and compute every site's leave-one-out autozygous probability.**
 ///
 /// `chromosomes` hold the sample's sites; an empty list, or one with no site, returns the
@@ -634,25 +668,46 @@ pub fn fit_sample(
     chromosomes: &[ChromosomeSites],
     source: GenotypeFrequencySource,
 ) -> SampleAutozygosity {
-    let site_terms: Vec<Vec<SiteTerms>> = chromosomes
-        .iter()
-        .map(|chromosome| {
-            chromosome
-                .frequencies
-                .iter()
-                .zip(&chromosome.likelihoods)
-                .map(|(&frequency, &likelihoods)| match source {
-                    GenotypeFrequencySource::CohortFrequency => {
-                        cohort_site_terms(frequency, likelihoods)
-                    }
-                    GenotypeFrequencySource::OwnGenotypeFrequencies => SiteTerms {
-                        base: 0.0,
-                        slope: 0.0,
-                    },
-                })
-                .collect()
-        })
-        .collect();
+    let terms_of = |chromosomes: &[ChromosomeSites]| -> Vec<Vec<SiteTerms>> {
+        chromosomes
+            .iter()
+            .map(|chromosome| {
+                chromosome
+                    .frequencies
+                    .iter()
+                    .zip(&chromosome.likelihoods)
+                    .map(|(&frequency, &likelihoods)| match source {
+                        GenotypeFrequencySource::CohortFrequency => {
+                            cohort_site_terms(frequency, likelihoods)
+                        }
+                        GenotypeFrequencySource::OwnGenotypeFrequencies => SiteTerms {
+                            base: 0.0,
+                            slope: 0.0,
+                        },
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let site_terms = terms_of(chromosomes);
+    // **The parameters are fitted on at most `MOST_SITES_TO_FIT` sites** (every k-th), and every
+    // site's probability then comes from one pass over all of them.
+    let total_sites: usize = chromosomes.iter().map(ChromosomeSites::len).sum();
+    let thinned: Vec<ChromosomeSites>;
+    let (fit_chromosomes, fit_terms_owned);
+    if total_sites > MOST_SITES_TO_FIT {
+        let stride = total_sites.div_ceil(MOST_SITES_TO_FIT);
+        thinned = chromosomes
+            .iter()
+            .map(|chromosome| every_kth_site(chromosome, stride))
+            .collect();
+        fit_terms_owned = Some(terms_of(&thinned));
+        fit_chromosomes = thinned.as_slice();
+    } else {
+        fit_terms_owned = None;
+        fit_chromosomes = chromosomes;
+    }
+    let fit_terms = fit_terms_owned.as_ref().unwrap_or(&site_terms);
     let own_start = starting_own_genotype_frequencies(chromosomes);
     let mut scratch = ForwardBackward::default();
     let mut results: Vec<(f64, ModelParameters, usize)> = Vec::new();
@@ -672,8 +727,8 @@ pub fn fit_sample(
             let mut trace = Vec::new();
             results.push(fit_from(
                 start,
-                chromosomes,
-                &site_terms,
+                fit_chromosomes,
+                fit_terms,
                 &mut scratch,
                 &mut trace,
             ));
@@ -1062,6 +1117,22 @@ mod tests {
             assert!((probability - share).abs() < 0.05, "{probability} {share}");
             assert!((probability - probabilities[250]).abs() < 0.05);
         }
+    }
+
+    /// **Thinning keeps every k-th site from the first, all three vectors in step.**
+    #[test]
+    fn thinning_keeps_every_kth_site_in_step() {
+        let chromosome = ChromosomeSites {
+            contig: 4,
+            positions: (1..=10).collect(),
+            frequencies: (1..=10).map(f64::from).collect(),
+            likelihoods: (1..=10).map(|i| [f64::from(i), 1.0, 1.0]).collect(),
+        };
+        let thinned = every_kth_site(&chromosome, 3);
+        assert_eq!(thinned.positions, vec![1, 4, 7, 10]);
+        assert_eq!(thinned.frequencies, vec![1.0, 4.0, 7.0, 10.0]);
+        assert_eq!(thinned.likelihoods[2], [7.0, 1.0, 1.0]);
+        assert_eq!(thinned.contig, 4);
     }
 
     #[test]

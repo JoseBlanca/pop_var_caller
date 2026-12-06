@@ -357,6 +357,16 @@ row a sample: `autozygous_segment_bp`, `non_autozygous_segment_bp`, `autozygous_
 `own_genotype_frequencies`), `sites` and `segments`. Calling does not read it. An older build
 refuses a file that carries it, as an unknown key; the format version is unchanged.
 
+### 4.4 The fit's cost at genome scale
+
+The fit runs six starts of up to 60 forward-backward passes per sample. **Above 300,000 sites a
+sample the parameters are fitted on every k-th site** (k the smallest that brings the count under
+300,000), and one more pass over all sites gives every site its probability. The parameters are
+averages over the genome — lengths, two rates, one coefficient — so a thinned fit estimates them;
+what thinning cannot do is place a segment, and the final pass over all sites is what places
+them. No input measured so far reaches the threshold (the largest, tomato2, has about 258,000 sites
+a sample), so its effect on placement is not yet measured.
+
 ## 5. What it does not do
 
 - **It does not replace `estimate-parameters`' coefficient**: that one is still fitted, written to
