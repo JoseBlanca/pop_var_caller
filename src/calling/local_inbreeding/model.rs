@@ -16,6 +16,11 @@
 //! probability of each state from every *other* site's genotype likelihoods. Everything here is
 //! arithmetic on numbers handed in: no file, no thread, no global.
 
+#![allow(
+    clippy::needless_range_loop,
+    reason = "the forward-backward loops index several three-state arrays by state, which an index says plainly"
+)]
+
 use crate::parameter_estimation::joint::fit::FITTED_INBREEDING_CAP;
 
 /// **The coefficient the autozygous state's genotype prior uses**: the fitted-coefficient cap,
