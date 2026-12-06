@@ -512,6 +512,7 @@ pub(super) fn try_ordinary_column(
         .iter_mut()
         .map(|o| {
             SequenceObservation {
+                shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: vec![o.base].into_boxed_slice(),

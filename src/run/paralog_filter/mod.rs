@@ -47,6 +47,7 @@ pub mod pass_two;
 pub mod patch;
 pub mod resume;
 pub mod scoring_context;
+pub mod shared_differences;
 pub mod spill;
 pub mod spill_file;
 

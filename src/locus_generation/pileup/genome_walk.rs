@@ -46,6 +46,7 @@ use super::open_record::{
     ReadContribution, process_position,
 };
 use super::read_sampling;
+use super::shared_differences::SharedDifferenceStore;
 use super::{PreparedRead, ReadLengthError, WalkerConfig};
 use crate::ref_seq::RefSeq;
 use crate::types::ContigId;
@@ -596,7 +597,21 @@ where
             return None;
         }
         match self.fill_pending() {
-            Ok(()) => self.pending.pop_front().map(Ok),
+            Ok(()) => {
+                // **Every locus is given its shared differences as it leaves the walk**: the
+                // queue was empty before this fill, so all of it is new. Each list depends only
+                // on the reads, never on when the walk handed the locus over
+                // ([`super::shared_differences`]).
+                for locus in &mut self.pending {
+                    self.state.shared_differences.annotate(locus);
+                }
+                let needed_from = self.state.first_base_a_locus_still_to_come_can_start_at();
+                let chrom_id = self.state.chrom_id;
+                self.state
+                    .shared_differences
+                    .forget_before(chrom_id, needed_from);
+                self.pending.pop_front().map(Ok)
+            }
             Err(e) => {
                 // Terminal-on-first-error: stop yielding after this.
                 // The previous push-based shape stopped emission as
@@ -907,6 +922,10 @@ struct WalkerState {
     /// [`CLIP_REACH_LIMIT`](super::partial_rescore::CLIP_REACH_LIMIT) bases before it, and a
     /// read ending before it is kept only for its clip ([`WalkerState::admit_read`]).
     region_start: Option<u32>,
+    /// **The admitted reads' differences, by read pair**, from which each locus handed over
+    /// takes the differences its variant read pairs share ([`super::shared_differences`]).
+    /// Region-scoped: a new region's walk starts with none.
+    shared_differences: SharedDifferenceStore,
 }
 
 /// What the clip rule keeps across walker steps.
@@ -984,6 +1003,7 @@ impl WalkerState {
                 })
             }),
             region_start: None,
+            shared_differences: SharedDifferenceStore::default(),
         }
     }
 
@@ -1084,7 +1104,10 @@ impl WalkerState {
             clip_hold,
             // Replaced outright, like the bound.
             region_start,
+            // Region-scoped: the reads it holds are the region being left's.
+            shared_differences,
         } = self;
+        shared_differences.reset();
         if let Some(hold) = clip_hold.as_deref_mut() {
             hold.held.clear();
             hold.retained.clear();
@@ -1123,6 +1146,31 @@ impl WalkerState {
 
         // The walk's own counters are per region, because `fold_region_walk` sums them.
         *summary = RunSummary::default();
+    }
+
+    /// **The first base a locus not yet handed over can start at**: an open record's, a locus
+    /// the clip rule holds, or the base before the walker, where a record anchored on the base
+    /// before an event opens. What the shared-difference store keeps is measured back from it.
+    fn first_base_a_locus_still_to_come_can_start_at(&self) -> u32 {
+        let mut from = self.walker_pos.saturating_sub(1);
+        if let Some(anchor) = self.open_records.first_open_anchor() {
+            from = from.min(anchor);
+        }
+        if let Some(locus) = &self.sealed {
+            from = from.min(u32::try_from(locus.region.start.get()).unwrap_or(u32::MAX));
+        }
+        if let Some(hold) = self.clip_hold.as_deref() {
+            for held in &hold.held {
+                let start = match held {
+                    HeldLocus::Ready(locus) => {
+                        u32::try_from(locus.region.start.get()).unwrap_or(u32::MAX)
+                    }
+                    HeldLocus::Waiting { record, .. } => record.pos,
+                };
+                from = from.min(start);
+            }
+        }
+        from
     }
 
     fn admit_read(&mut self, read: PreparedRead) -> Result<(), WalkerError> {
@@ -1263,7 +1311,18 @@ impl WalkerState {
         }
 
         self.last_admitted_locus = Some(read_locus);
-        self.active_reads.admit(read, &mut self.chain_ids)?;
+        let mut read = read;
+        let differences = std::mem::take(&mut read.differences);
+        let (chrom_id, start) = (read.chrom_id, read.alignment_start);
+        let read_id = self.active_reads.admit(read, &mut self.chain_ids)?;
+        if let Some(chain_id) = self
+            .active_reads
+            .get_by_read_id(read_id)
+            .map(|active| active.chain_id)
+        {
+            self.shared_differences
+                .admit(chrom_id, start, chain_id, differences);
+        }
         self.summary.reads_admitted += 1;
         Ok(())
     }

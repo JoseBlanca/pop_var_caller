@@ -1364,6 +1364,7 @@ pub(super) mod fixtures {
     /// One covering sample showing `rows` and nothing on the merge's other axes.
     pub(super) fn sample_showing(sample: usize, rows: Vec<SupportedAllele>) -> SampleSupport {
         SampleSupport {
+            shared_differences: Vec::new(),
             sample,
             supported: rows,
             partials: Vec::new(),

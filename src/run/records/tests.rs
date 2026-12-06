@@ -398,6 +398,7 @@ fn row_from_group(
 /// One covering sample, naming which sample of the run it is.
 fn covering(sample: usize, rows: Vec<SupportedAllele>) -> SampleSupport {
     SampleSupport {
+        shared_differences: Vec::new(),
         sample,
         supported: rows,
         partials: Vec::new(),

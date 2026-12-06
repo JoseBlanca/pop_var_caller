@@ -2276,6 +2276,7 @@ mod tests {
             },
             reference_bases: bases.clone(),
             observations: vec![SequenceObservation {
+                shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases,
@@ -4083,6 +4084,7 @@ mod tests {
         let mut enormous = a_record(0, 500, 1);
         enormous.observations = (0..4_000u32)
             .map(|read| SequenceObservation {
+                shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: vec![b"ACGT"[(read % 4) as usize]; 24].into_boxed_slice(),
@@ -4564,6 +4566,7 @@ mod tests {
         let mut bulky = a_record(0, start, 1);
         bulky.observations = (0..4u32)
             .map(|read| SequenceObservation {
+                shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: bases[read as usize * 12..(read as usize + 1) * 12]
@@ -4922,6 +4925,7 @@ mod tests {
         let mut wide = a_record(0, start, 1);
         wide.observations = (0..observations)
             .map(|read| SequenceObservation {
+                shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: vec![b"ACGT"[(read % 4) as usize]; 16].into_boxed_slice(),
@@ -5051,6 +5055,7 @@ mod tests {
         let mut enormous = a_record(0, 500, 1);
         enormous.observations = (0..40_000u32)
             .map(|read| SequenceObservation {
+                shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: vec![b"ACGT"[(read % 4) as usize]; 16].into_boxed_slice(),
@@ -5693,6 +5698,7 @@ mod tests {
         let mut enormous = a_record(0, 500, 1);
         enormous.observations = (0..2_600u32)
             .map(|read| SequenceObservation {
+                shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: vec![b"ACGT"[(read % 4) as usize]; 12].into_boxed_slice(),

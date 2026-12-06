@@ -1569,6 +1569,7 @@ impl OpenPileupRecord {
                     mapq_sum_sq,
                 } = observation.support;
                 SequenceObservation {
+                    shared_differences: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
                     bases: observation.key.bases.into_boxed_slice(),
@@ -4954,6 +4955,7 @@ mod tests {
         let contig = "ACGTACGTACGTACGTACGTACGTA"; // 25 bases
         let read =
             |qname: &str, start: u32, end: u32, cigar: Vec<CigarOp>, seq: Vec<u8>| PreparedRead {
+                differences: Vec::new(),
                 chrom_id: 0,
                 alignment_start: start,
                 alignment_end: end,
@@ -5118,6 +5120,7 @@ mod tests {
         seq: Vec<u8>,
     ) -> PreparedRead {
         PreparedRead {
+            differences: Vec::new(),
             chrom_id: 0,
             alignment_start: start,
             alignment_end: end,

@@ -459,6 +459,14 @@ pub fn what_to_tell_the_operator(run: &FilteredRun) -> Vec<String> {
             did.flank_records_written, did.flank_records_not_needed,
         ));
     }
+    // **The shared-difference rule** (spec §12), whose removals are not in the counts above.
+    if let Some((gate, _)) = &verdicts.shared_differences {
+        lines.push(format!(
+            "  shared-difference rule (PARALOG_POST at least {gate}): {} record(s) dropped, {} \
+             tagged",
+            did.foreign_dropped, did.foreign_tagged,
+        ));
+    }
 
     lines.push(format!(
         "  duplication rate {:.6} ({}), cut at {}, over {} of {} sample(s) with a coverage model",

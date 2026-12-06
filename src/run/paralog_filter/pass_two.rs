@@ -38,6 +38,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 
 use rayon::prelude::*;
 
+use super::shared_differences::RecordPlaces;
 use super::{
     CohortSizeMismatch, CompressedSpillBody, ParalogScoringContext, SpillEntryDecoder, SpillError,
     SpillFile, SpillFileError,
@@ -213,6 +214,9 @@ pub struct ParalogVerdicts {
     /// Where it is `Some`, pass three takes the verdict and `PARALOG_POST` from here rather than
     /// from [`Self::calibration`]; where it is `None`, the one run-wide rate decides.
     pub windowed: Option<WindowedVerdicts>,
+    /// **The shared-difference rule's gate, and where every record sits**, or `None` when the
+    /// rule is off ([`super::shared_differences`], spec §12).
+    pub shared_differences: Option<(f64, RecordPlaces)>,
 }
 
 impl ParalogVerdicts {
@@ -259,7 +263,18 @@ struct ScoredRecord {
     ratio: f64,
     contig: u32,
     position: u64,
+    ref_len: u32,
     window_record_offset: Option<i8>,
+}
+
+/// **The length of a record line's `REF`**, its fourth tab-separated column — 1 where the line
+/// has fewer columns, which no line pass one encodes does.
+fn ref_len_of_line(line: &[u8]) -> u32 {
+    line.split(|&byte| byte == b'\t')
+        .nth(3)
+        .map_or(1, |reference| {
+            u32::try_from(reference.len()).unwrap_or(u32::MAX)
+        })
 }
 
 /// Why one body produced no ratio.
@@ -394,6 +409,11 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
     let mut positions: Vec<u64> = Vec::new();
     // Each flank record's place in the spill, with its window record's.
     let mut flank_records: Vec<(usize, usize)> = Vec::new();
+    // The shared-difference rule's gate, and each record's `REF` length where it is on — 4 bytes
+    // a record, beside the contig and position the windowed rate keeps (spec §12).
+    let shared_difference_gate = super::shared_differences::gate_in_force();
+    let keeps_places = windowed.is_some() || shared_difference_gate.is_some();
+    let mut ref_lens: Vec<u32> = Vec::new();
     // **Copy on one thread, unpack and score on the pool, fold on this thread.** The spill is a
     // stream of variable-length entries with no index, so nothing can seek into it: one thread
     // walks it. But that thread only copies each entry's compressed body off the stream, one
@@ -445,6 +465,7 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
                             ratio,
                             contig: entry.contig.0,
                             position: entry.position.0,
+                            ref_len: ref_len_of_line(&entry.line),
                             window_record_offset: entry.window_record_offset,
                         })
                     },
@@ -459,6 +480,7 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
                     ratio,
                     contig,
                     position,
+                    ref_len,
                     window_record_offset,
                 } = record.map_err(|failure| match failure {
                     ScoringFailure::Spill(source) => {
@@ -478,9 +500,12 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
                     }
                 }
                 ratios.push(ratio);
-                if windowed.is_some() {
+                if keeps_places {
                     contigs.push(contig);
                     positions.push(position);
+                }
+                if shared_difference_gate.is_some() {
+                    ref_lens.push(ref_len);
                 }
             }
             if let Some(source) = batch.ended_with {
@@ -532,9 +557,24 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
         )
     });
 
+    let shared_differences = shared_difference_gate.map(|gate| {
+        (
+            gate,
+            RecordPlaces {
+                contigs,
+                positions,
+                ref_lens,
+                flank_records,
+                flagged_records_count_as_calls:
+                    super::shared_differences::flagged_records_count_as_calls(),
+            },
+        )
+    });
+
     Ok(ParalogVerdicts {
         calibration,
         windowed,
+        shared_differences,
         ratios,
         records_in_the_fit,
         ratios_outside_the_histogram,

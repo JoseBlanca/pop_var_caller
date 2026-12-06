@@ -502,7 +502,13 @@ pub const MAX_HEADER_BODY_BYTES: u64 = (16 * 1024 * 1024) - HEADER_FRAMING_BYTES
 /// Phred 20 is written as `N` ([`UNKNOWN_BASE`](crate::locus_generation::UNKNOWN_BASE)). The
 /// layout is unchanged; what a record covers and counts is not, so a 1.1 psp, typed and counted
 /// the old way, is refused.
-pub const FORMAT_VERSION: (u16, u16) = (1, 2);
+///
+/// **1.3 since 2026-12-06** (branch `foreign-diff`), when each record body gained
+/// `observation-shared-differences`: where two of an observation's read pairs share a difference
+/// from the reference (`hidden_paralog_filter.md` §12). A 1.2 psp carries none, and a run from it
+/// would apply the hidden-duplication filter's shared-difference rule to nothing without saying
+/// so, so it is refused.
+pub const FORMAT_VERSION: (u16, u16) = (1, 3);
 
 /// The largest integer a TOML value can carry: TOML's integer is signed 64-bit.
 ///
@@ -729,7 +735,8 @@ impl Header {
         if format_version.1 < FORMAT_VERSION.1 {
             return Err(written_by_another_pvc(format!(
                 "this pvc reads format {}.{} or a later {}.x; earlier psps lack the chain-id base \
-                 read-backed phase needs, or type their repeats without their flank window",
+                 read-backed phase needs, type their repeats without their flank window, or carry no \
+                 shared differences",
                 FORMAT_VERSION.0, FORMAT_VERSION.1, FORMAT_VERSION.0
             )));
         }
@@ -2065,7 +2072,7 @@ mod tests {
         assert_eq!(&bytes[..4], b"NGP\n");
         let body = body_of(&bytes);
         for expected in [
-            "format-version = \"1.2\"",
+            "format-version = \"1.3\"",
             "sample = \"SRR7279481\"",
             "genomic-block-size-bp = 100000",
             "look-back-window-log = 15",
@@ -2205,7 +2212,7 @@ mod tests {
             .filter(|line| !line.starts_with("repeat-ground"))
             .map(|line| format!("{line}\n"))
             .collect();
-        let an_older_layout = "format-version = \"1.2\"\n\
+        let an_older_layout = "format-version = \"1.3\"\n\
                                sample = 7\n\
                                [segmentation]\n\
                                whatever-1-2-had = true\n";
@@ -2230,10 +2237,10 @@ mod tests {
         let mut written = a_written_header();
         let bytes = written.encode().expect("a valid header encodes");
         let body = body_of(&bytes)
-            .replace("format-version = \"1.2\"", "format-version = \"1.4\"")
+            .replace("format-version = \"1.3\"", "format-version = \"1.5\"")
             .replace("sample = ", "a-key-a-later-minor-added = 4000\nsample = ");
 
-        written.format_version = (1, 4);
+        written.format_version = (1, 5);
         let (read_back, _) = decoded(&framed(&body)).expect("a later minor of this major reads");
         assert_eq!(
             read_back, written,
@@ -2248,9 +2255,9 @@ mod tests {
     fn the_writer_refuses_to_stamp_a_version_it_does_not_produce() {
         let mut header = a_written_header();
         header.format_version = (2, 1);
-        let refused = header.encode().expect_err("this writer produces 1.2");
+        let refused = header.encode().expect_err("this writer produces 1.3");
         assert!(
-            refused.to_string().contains("produces 1.2"),
+            refused.to_string().contains("produces 1.3"),
             "got {refused}"
         );
     }
@@ -3063,13 +3070,13 @@ mod tests {
         }
     }
 
-    /// **The record's own fields, and which two of the thirty-four are lists.** A count and
+    /// **The record's own fields, and which two of the thirty-five are lists.** A count and
     /// the names, so a field changing shape has to be changed here on purpose — the two halves
     /// of the chain-id column are the only counted runs a record carries.
     #[test]
     fn exactly_two_of_the_records_fields_are_lists() {
         let fields = crate::psp::record::record_fields();
-        assert_eq!(fields.len(), 34);
+        assert_eq!(fields.len(), 35);
         let lists: Vec<&str> = fields
             .iter()
             .filter(|field| field.shape() == FieldShape::List)

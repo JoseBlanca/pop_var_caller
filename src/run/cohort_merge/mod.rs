@@ -105,6 +105,7 @@ pub(super) mod fixtures {
             region,
             reference_bases: Box::from(reference_bases),
             observations: vec![SequenceObservation {
+                shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: Box::from(observed_bases),

@@ -124,10 +124,12 @@ use std::iter::FusedIterator;
 use thiserror::Error;
 
 use super::WindowCoverage;
+use crate::locus_generation::MAX_SHARED_DIFFERENCES;
 use crate::psp::varint::{MAX_VARINT_BYTES, VarintError, decode_u64_leb128, encode_u64_leb128};
 use crate::read_phase::capture::LARGEST_ERROR_PHRED;
 use crate::read_phase::fragments::{FragmentAllele, RecordFragments};
 use crate::types::{ContigId, Position};
+use crate::vcf::HetSharedDifferences;
 
 /// The field names the decoder reports, one per field of the layout above.
 ///
@@ -155,6 +157,7 @@ mod field {
     pub const FRAGMENT: &str = "fragment";
     pub const FRAGMENT_ALLELE: &str = "fragment_allele";
     pub const FRAGMENT_ERROR_PHRED: &str = "fragment_error_phred";
+    pub const SHARED_DIFFERENCES: &str = "shared_differences";
 }
 
 /// The most per-sample entries reserved up front from a decoded count, so that a corrupt count
@@ -202,8 +205,12 @@ const MAX_SAMPLE_BYTES: usize = 4 + 4 + 5 + 5;
 /// line, and the most samples at their widest row. **About 35 MB**, so a frame that claims more is
 /// damage — and a frame records its own size, so this is checked before anything is allocated
 /// for it.
-const MAX_BODY_BYTES: usize =
-    3 * MAX_VARINT_BYTES + 2 + MAX_LINE_BYTES + MAX_SAMPLES * MAX_SAMPLE_BYTES;
+const MAX_BODY_BYTES: usize = 3 * MAX_VARINT_BYTES
+    + 2
+    + MAX_LINE_BYTES
+    + MAX_SAMPLES * MAX_SAMPLE_BYTES
+    + 2 * MAX_VARINT_BYTES
+    + MAX_SAMPLES * (2 + MAX_SHARED_DIFFERENCES) * 5;
 
 /// The longest compressed frame the decoder will read for something that inflates to at most
 /// `inflated` bytes.
@@ -221,7 +228,7 @@ const fn max_frame_bytes(inflated: usize) -> usize {
 /// reads it in one process, but a run resumed from a kept spill may be a different build. **Raise
 /// it whenever an entry is written or read differently**, so such a build refuses the spill rather
 /// than misreading it.
-pub const SPILL_FORMAT: u32 = 2;
+pub const SPILL_FORMAT: u32 = 3;
 
 /// The level each frame is compressed at.
 ///
@@ -256,6 +263,11 @@ pub struct SpillEntry {
     /// What each sample showed, one entry per sample in the run's order — dense, so a sample
     /// that covered nothing still has its place.
     pub samples: Vec<SpilledSample>,
+    /// **What the shared-difference rule needs from the record**
+    /// ([`HetSharedDifferences`]): pass three decides it once every record's place and verdict
+    /// are known (spec §12). Sparse — only the samples whose variant read pairs share a
+    /// difference are listed.
+    pub het_shared_differences: HetSharedDifferences,
 }
 
 /// What one sample showed at a record: its window, and the split between reads carrying the
@@ -978,6 +990,7 @@ fn encode_body(entry: &SpillEntry, out: &mut Vec<u8>) {
         window_record_offset,
         line,
         samples,
+        het_shared_differences,
     } = entry;
 
     encode_u64_leb128(u64::from(contig.get()), out);
@@ -999,6 +1012,22 @@ fn encode_body(entry: &SpillEntry, out: &mut Vec<u8>) {
         encode_window(window, out);
         encode_u64_leb128(u64::from(*ref_reads), out);
         encode_u64_leb128(u64::from(*alt_reads), out);
+    }
+
+    // The shared-difference rule's input: how many samples it can judge, then each listed
+    // sample's index, its count of positions, and the positions.
+    let HetSharedDifferences {
+        testable_samples,
+        samples: listed,
+    } = het_shared_differences;
+    encode_u64_leb128(u64::from(*testable_samples), out);
+    encode_u64_leb128(listed.len() as u64, out);
+    for (sample, positions) in listed {
+        encode_u64_leb128(u64::from(*sample), out);
+        encode_u64_leb128(positions.len() as u64, out);
+        for &position in positions {
+            encode_u64_leb128(u64::from(position), out);
+        }
     }
 }
 
@@ -1259,6 +1288,31 @@ fn decode_body<R: BufRead>(source: &mut R) -> Result<SpillEntry, SpillError> {
         samples.push(sample);
     }
 
+    let testable_samples = read_u32(source, field::SHARED_DIFFERENCES)?;
+    let listed_count = read_usize(source, field::SHARED_DIFFERENCES)?;
+    if listed_count > sample_count {
+        return Err(SpillError::OutOfRange {
+            field: field::SHARED_DIFFERENCES,
+            value: listed_count as u64,
+        });
+    }
+    let mut listed = Vec::with_capacity(listed_count.min(MAX_SAMPLES_RESERVED_UP_FRONT));
+    for _ in 0..listed_count {
+        let sample = read_u32(source, field::SHARED_DIFFERENCES)?;
+        let count = read_usize(source, field::SHARED_DIFFERENCES)?;
+        if sample as usize >= sample_count || count > MAX_SHARED_DIFFERENCES {
+            return Err(SpillError::OutOfRange {
+                field: field::SHARED_DIFFERENCES,
+                value: u64::from(sample).max(count as u64),
+            });
+        }
+        let mut positions = Vec::with_capacity(count);
+        for _ in 0..count {
+            positions.push(read_u32(source, field::SHARED_DIFFERENCES)?);
+        }
+        listed.push((sample, positions.into_boxed_slice()));
+    }
+
     Ok(SpillEntry {
         contig: ContigId(contig),
         position: Position(position),
@@ -1266,6 +1320,10 @@ fn decode_body<R: BufRead>(source: &mut R) -> Result<SpillEntry, SpillError> {
         window_record_offset,
         line,
         samples,
+        het_shared_differences: HetSharedDifferences {
+            testable_samples,
+            samples: listed,
+        },
     })
 }
 
