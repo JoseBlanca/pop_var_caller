@@ -79,7 +79,7 @@ pub use determined::{
     STATED_FREQUENCY,
 };
 use expectation::{PassKeeps, expectation_pass_every, fill_depth_weights};
-pub use inbreeding::fitted_inbreeding_of;
+pub use inbreeding::{FITTED_INBREEDING_CAP, fitted_inbreeding_of};
 use information::InformationSums;
 use maximisation::{
     GOLDEN_SECTION_WIDTH, fits_homozygote_excess, maximisation, samples_with_reads,
