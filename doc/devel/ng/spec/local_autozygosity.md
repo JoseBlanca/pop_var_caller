@@ -28,19 +28,25 @@ likelihoods along each chromosome and asks, at each site, how probable it is tha
 copies there descend from one ancestral copy. That probability decides the coefficient the genotype
 prior uses at that site.
 
-**The two states.** At any position a sample is in one of two states:
+**The states.** At any position a sample is in one of three states:
 
 - **autozygous** — its two copies are one ancestral copy (identical by descent). A heterozygote
   arises only by mutation, error or a misplaced read. The prior uses the capped coefficient,
   `F_az = 0.99` (`FITTED_INBREEDING_CAP`, [`calling_priors.md`](calling_priors.md) §7).
 - **non-autozygous** — its genotype is drawn from the population's allele frequency with the
   sample's own coefficient `F_naz`, fitted here and normally near 0.
+- **a heterozygous cluster inside autozygous genome** — a stretch of a few kilobases where sites
+  show heterozygotes far more often than autozygosity allows: a collapsed paralog, a pile of
+  misplaced reads. It is reached only from the autozygous state and returns to it, and **the prior
+  treats it as autozygous** (`F_az`), because the genome around it is. Without it, the model read
+  such clusters as non-autozygous stretches and called them at `F_naz` (§3.3).
 
 A sample switches between them along the chromosome, at any point between two sites. The state is
 never observed; the model infers it from the data and, at each site, keeps the probability of each
 state instead of choosing one.
 
-**The coefficient at a site** is the mixture of the two, weighted by the state probabilities:
+**The coefficient at a site** is the mixture of the two coefficients, weighted by the state
+probabilities (the cluster state counting as autozygous):
 
 ```text
 F(i) = P(autozygous at i | data elsewhere) · F_az  +  P(non-autozygous at i | data elsewhere) · F_naz
@@ -191,8 +197,26 @@ introgressed blocks and the stretches two parental lines share — are hundreds 
 on tomato2 (59 samples, about 5x) the non-autozygous length sits at 50 kb for most samples, and
 lowered to 20 kb it sits at 20 kb. The data ask for short non-autozygous stretches inside
 autozygous genome, which are clustered heterozygous-looking sites — the false-heterozygote rate,
-being per site, cannot absorb a cluster. A third, short-lived state for such clusters is the open
-problem this leaves (§7).
+being per site, cannot absorb a cluster.
+
+**What that cost, and the third state that answers it.** With two states, tomato1's inbred
+accessions (63 runs at full depth, genome-wide `F` 0.99) came out 3 to 4 % non-autozygous at the
+50 kb floor with `F_naz = 0`, so 3 to 4 % of each genome was called at `F = 0` instead of 0.99; the
+owner's homozygous blocks gained heterozygous calls, 14,178 to 17,497. The cluster state gives
+those stretches a home that calling treats as autozygous. From the autozygous state the chain asks
+across each gap first whether the autozygous segment ends (`1 − exp(−d/ℓ_az)`), and if not whether
+a cluster starts (`1 − exp(−d/g)`, `g` the expected gap between clusters); a cluster ends with
+`1 − exp(−d/ℓ_c)`. `ℓ_c` is held between 100 bases and 20 kb — a paralog spans one to a few read
+lengths, and anything longer is the non-autozygous state's — and `g` between 50 kb and 1 Gb. In a
+cluster a site shows a heterozygote at its own fitted rate `r_c`, in `[0.01, 1]`, and is otherwise
+autozygous:
+
+```text
+P(reads at i | cluster) = (1 − r_c) · Σ_g L_i(g) · P(g | autozygous, p_i)  +  r_c · L_i(0/1)
+```
+
+Because the three ways out of a state are asked one after another, each length still has its own
+one-dimensional update.
 
 **How this differs from `bcftools roh`** ([`bcftools/vcfroh.c`](../../../../bcftools/vcfroh.c),
 lines 452–499), whose hidden Markov model is the precedent:
@@ -202,19 +226,21 @@ lines 452–499), whose hidden Markov model is the precedent:
 | autozygous emission | `(1−f)·P(D\|RR) + f·P(D\|AA)`: `F = 1` exactly | `F_az = 0.99`, plus the false-heterozygote rate |
 | non-autozygous emission | Hardy–Weinberg at `f` | Hardy–Weinberg mixed with the inbred branch at a fitted `F_naz` |
 | frequency | per site, from a tag or the samples | per site, the first pass's frequency under `F = 0` with the sample left out |
-| transitions | `P(AZ\|HW)·c_i`, `c_i` the genetic distance (or bases × a rate), capped at 1 | `1 − exp(−d/ℓ_s)` per state |
-| parameters | fixed (`6.7e-8`, `5e-9`), or Viterbi training | `ℓ_az`, `ℓ_naz`, `F_naz`, `r` by Baum–Welch from six starts |
+| states | two | three: a short heterozygous-cluster state inside autozygous genome, called as autozygous |
+| transitions | `P(AZ\|HW)·c_i`, `c_i` the genetic distance (or bases × a rate), capped at 1 | `1 − exp(−d/ℓ)` per way out of a state |
+| parameters | fixed (`6.7e-8`, `5e-9`), or Viterbi training | `ℓ_az`, `ℓ_naz`, `ℓ_c`, `g`, `F_naz`, `r`, `r_c` by Baum–Welch from six starts |
 | output | Viterbi path and per-site posterior | per-site probability **without the site's own emission**, as segments |
 | one sample | needs a frequency from somewhere | the sample's own genotype frequencies (§3.2) |
 
 ### 3.4 Fitting, and the probability at each site
 
-**Fitted per sample by expectation-maximisation (Baum–Welch)**: four numbers, `ℓ_az`, `ℓ_naz`, and
-`F_naz` (or, below 5 samples, `π0, π1, π2` instead of `F_naz`). Each iteration runs the
+**Fitted per sample by expectation-maximisation (Baum–Welch)**: `ℓ_az`, `ℓ_naz`, `ℓ_c`, `g`, `r`,
+`r_c` and `F_naz` (or, below 5 samples, `π0, π1, π2` instead of `F_naz`). Each iteration runs the
 forward-backward algorithm over every chromosome, then:
 
-- `ℓ_az` and `ℓ_naz` each maximise the expected log-probability of the transitions, a
-  one-dimensional search on `log ℓ` between 1 kb and 1 Gb;
+- each length maximises the expected log-probability of its way out of its state, a
+  one-dimensional search on `log ℓ` within the bounds of §3.3;
+- `r` and `r_c` each maximise the expected log-probability of their states' sites;
 - `F_naz` maximises the expected log-probability of the non-autozygous sites' data, searched in
   `[0, F_az]`;
 - `π` is the non-autozygous sites' expected genotype counts.
@@ -228,6 +254,8 @@ the log-likelihood by less than 0.01, or after 60 iterations.
 The false-heterozygote rate is updated by maximising the expected log-probability of every site's
 data over `[0, 0.01]`, and starts at 0.001. The starting lengths are clamped to the bounds above:
 a start below the floor scored best on one tomato2 sample and was kept without ever being fitted.
+
+Clusters start 2 kb long, a megabase apart, with `r_c = 0.3`.
 
 **The probability used at site `i`** is the forward probability up to site `i − 1`, carried across
 the gap to `i`, times the backward probability from site `i + 1`:
@@ -351,8 +379,8 @@ with a step of its own between `estimate-parameters` and calling, run by both ca
 
 ## 7. Open
 
-- **Clustered false heterozygotes** (§3.3): a third state, short-lived and heterozygote-rich, which
-  the prior would treat as the state it interrupts.
+- **Clusters inside non-autozygous genome** are not modelled: there a cluster's heterozygotes are
+  what the state predicts anyway, at `F_naz`.
 - **The first pass is a whole calling pass** with the coefficients at 0. Restricting it to biallelic
   SNP candidates, skipping repeat tracts and indels, would cut its cost; it is not done.
 - **`call-from-alignments`** does not run the step.
