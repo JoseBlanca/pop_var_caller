@@ -960,20 +960,22 @@ weighs it by how well each genotype explains its reads, so the same rule works a
 on every read. It took error-model's homozygous blocks further down (18,303) but cost real
 heterozygotes at low depth: in the simulation, which has no stray reads, the outbred samples at 3x
 (50 samples) lost 1,190 true heterozygotes; tomato2's heterozygous blocks lost 297 calls more than
-without it; and one tomato1 sample at 3x (SRS3394663) fitted its non-autozygous coefficient to the
-cap, which made the two states identical and sent it to the fallback. The measured mixture
-charges a single minority read at 3x far less (42 to 1 for the heterozygote at one read against
-two, against 6.5 to 1) and keeps most of the full-depth effect.
+without it; and one tomato1 sample at 3x on candidate-main (SRS3394663) fitted its
+non-autozygous coefficient to the cap, which made the two states identical and sent it to the
+fallback. The measured mixture charges a single minority read at 3x far less (42 to 1 for the
+heterozygote at one read against two, against 6.5 to 1) and keeps four fifths of the full-depth
+effect.
 
-Error-model, tomato1 at full depth, by stray-read setting:
+By stray-read setting (*e-m* error-model, *full* full depth, 3x scored against full depth):
 
-| setting | heterozygous calls in homozygous blocks | in heterozygous blocks | samples falling back |
-|---|---|---|---|
-| off | 19,709 | 28,045 | 2 |
-| measured mixture (shipped) | 18,553 | 28,038 | 1 |
-| 0.01 a read | 18,610 | 28,044 | 1 |
-| 0.02 a read | 18,303 | 28,036 | 1 |
-| 0.05 a read | 17,624 | 28,026 | 1 at full depth, 4 at about 3x |
+| setting | e-m full: heterozygous calls in homozygous blocks | e-m full: in heterozygous blocks | e-m 3x: true heterozygotes found / true hom-alt called heterozygous | tomato2: SRS1839250 in its heterozygous blocks | simulation, 50 samples, 3x: outbred true heterozygotes found |
+|---|---|---|---|---|---|
+| off | 19,709 | 28,045 | 43,290 / 1,129 | 15,285 | 25,566 |
+| measured mixture (shipped) | 18,553 | 28,038 | 44,006 / 1,034 | 15,275 | 25,392 |
+| 0.005 a read | — | — | — | 15,243 | 25,274 |
+| 0.01 a read | 18,610 | 28,044 | 43,907 / 995 | 15,220 | — |
+| 0.02 a read | 18,303 | 28,036 | 43,757 / 948 | 15,181 | 24,376 |
+| 0.05 a read | 17,624 | 28,026 | 42,836 / 841, four samples falling back | — | — |
 
 **The measured rates are tomato1's.** They are constants, stated in `STRAY_READS`; another cohort's
 paralogs and library may differ. Estimating them per sample from the first pass (SRS3394709 has
@@ -1027,6 +1029,7 @@ the blocks 662 fewer (175,333 to 174,671), spread over the hybrids. The same two
   `with_stray_reads` and its test), `src/cli/call_from_psps/autozygosity.rs` (`site_row_of`;
   `PVC_AUTOZYGOSITY_STRAY_READS` for measurement: `off`, or three numbers).
 - Spec: `doc/devel/ng/spec/local_autozygosity.md` §3.2.
+- Tests: `cargo test --lib --tests` at `832d6f6d` (error-model base): 5,570 passed, none failed.
 - Scripts and outputs, not committed: `tmp/ab/` in both worktrees — `diag.py`, `summ.py`,
   `skew.py`, `plskew.py`, `vs099.py`, `strayfit.py`, `strayrate.py`, the queues and scoring
   drivers, and every run (`tmp/ab/<case>/s<setting>/`, `sm` the shipped mixture, `s0` off).
