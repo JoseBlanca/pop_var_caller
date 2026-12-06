@@ -526,6 +526,12 @@ Three choices, each measured in the report:
   one fragment therefore looks like a 2-read heterozygote, and the step exempts it. On HG002
   chromosome 20 most of the false calls the step adds at 10× with the built-in multiplier, and at
   3×, are of this kind. A fragment count does not reach the test today (§6.3, and the report).
+- **It also forgives a homozygous call's reference reads.** Where inbreeding is fitted high (tomato, a
+  median of 0.98), a sample with a few variant reads beside reference reads is called homozygous, and the
+  deficit the test charged for those reference reads is what the step forgives: on 63 tomato
+  accessions at about 3×, 7 of the 9 records the step adds carry a homozygous call on 1 to 3 variant
+  reads. The report recommends applying the step only where every carrier is heterozygous; not
+  built.
 
 ### 6.3 What the tests are given
 
