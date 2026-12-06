@@ -89,4 +89,197 @@ The design went through three measured corrections, all on real data, before the
   calls inside the owner's homozygous blocks then rose from 14,178 to 17,497. With the cluster state
   they fall, to 12,642.
 
-<!-- RESULTS -->
+## 3. Simulation
+
+### 3.1 What was simulated
+
+`scripts/windowed_f/autozygosity_sim.py`. Twelve megabases of real tomato sequence, three 4 Mb
+stretches (SL4.0ch01:5–9 Mb, SL4.0ch03:58–62 Mb, SL4.0ch05:60–64 Mb). Each sample's genome is cut
+into autozygous segments (both copies one haplotype) and non-autozygous ones (two independent
+haplotypes). A population variant site falls every kilobase, at an allele frequency drawn uniformly
+from 0.05 to 0.95, one site in seven an indel. Fifty samples, in four groups:
+
+| group | samples | what their genome is | true F (share of genome autozygous) |
+|---|---|---|---|
+| inbred lines | 20 | autozygous except 1–3 heterozygous introgressed blocks (150–400 kb, from a pool of 8 shared block locations, a donor variant every 147 bases) | 0.93–0.99 |
+| F1-like hybrids | 10 | autozygous where the parents share a haplotype, about 40 % of the genome in segments averaging 1.5 Mb | 0.12–0.65 |
+| outbred | 10 | non-autozygous everywhere | 0 |
+| mixed | 10 | alternating segments averaging 1 Mb, autozygous share drawn from 0.2–0.8 | 0.26–0.79 |
+
+The reads come from the read model of the `dup_introg_sim` benchmark (150 bp pairs, base qualities
+37/25/12, no indel errors, no duplicates). They are mapped with minimap2 at 30x and downsampled to
+10x and 3x. Cohorts: all 50; 10 samples (4 inbred, 2 hybrid, 2 outbred, 2 mixed); and one sample at
+a time (one inbred line, one hybrid, one outbred sample). pvc runs at 4 threads.
+
+Three arms, each alone:
+
+- **(a) genome-wide**: today's caller, each sample's coefficient from `estimate-parameters`;
+- **(b) per-site**: `PVC_AUTOZYGOSITY=estimate-and-call`;
+- **(c) true per-site**: the same calls with the segments file's coefficients replaced by the
+  truth (0.99 where autozygous, 0 elsewhere), under the same fingerprints.
+
+Genotypes are scored at every truth record of each sample, and at every heterozygous call with no
+truth record (a false heterozygote by construction). Records are SNPs and indels, `PASS`, STR
+records left out. *Block* is a sample's own introgressed blocks, *az* its autozygous genome, *naz*
+the rest of its non-autozygous genome.
+
+### 3.2 The coefficient against the truth
+
+Every 10 kb, each sample's coefficient against the truth (0.99 autozygous, 0 elsewhere). *Right
+side* is the share of positions where the coefficient and the truth fall on the same side of 0.5.
+Under (a) the coefficient is the sample's genome-wide value everywhere.
+
+C10_WINDOWS
+
+C50_WINDOWS
+
+**At one sample** the segments are placed as well. Over the three single samples, at 3x, 10x and
+30x, 0.959 to 1.000 of positions fall on the right side (the hybrid's autozygous genome at 3x is the
+lowest, 0.959). The outbred sample's autozygous share is 0.000004 or less at every depth.
+
+**Where (b) is wrong.**
+
+- **The outbred samples are put partly autozygous inside other samples' introgressed blocks.**
+  92 to 95 in 100 of their positions are right, and their fitted share is 0.05 to 0.08. At a block
+  that other samples carry, the outbred sample is homozygous reference at every donor variant.
+  Their cohort frequency is a few in twenty, so Hardy–Weinberg proportions read the homozygotes as
+  a deficit of heterozygotes. This is real population structure, and an autozygous segment is a
+  wrong name for it.
+- **`F_naz` comes out at 0.09 to 0.13** for the outbred, hybrid and mixed samples, against a truth
+  of 0. That is the same structure measured genome-wide: the coefficient is against pooled cohort
+  frequencies, which `calling_priors.md` §7 says is what the prior should get (`F_IT`, not
+  autozygosity alone). So the truth arm (c), with 0 there, is not the prior's ideal either.
+
+### 3.3 Genotypes
+
+True heterozygotes found, false heterozygotes, and true homozygous-alternative found, summed over the
+group's samples. Each cell is (a) / (b) / (c).
+
+C10_GENOTYPES
+
+C50_GENOTYPES
+
+**At one sample** genotypes barely move: one sample is called at F = 0 today, and in its
+autozygous genome the calls are homozygous already. Summed over the three single samples and three
+depths, (b) removes 10 false heterozygotes in autozygous genome (10 to 0) and adds 9
+homozygous-alternative calls found. No heterozygote is lost. (c) is identical to (b).
+
+## 4. tomato1 (63 runs, 80 regions of 100 kb)
+
+The research's inputs and scoring (`local_inbreeding_2026-12-06.md` §2.1, §4.1). The about-3x calls
+are scored against the same runs at full depth. Truth is where two full-depth runs, one with the
+fitted F and one with F = 0, agree at GQ ≥ 20. Blocks are the owner's. Arm A is today's caller;
+arm B the per-site coefficient. Both are this branch's build, on the candidate checkout's psps and
+parameters.
+
+### 4.1 About 3x
+
+| runs | sites | true hets | found A / B | true hom-alt | called het A / B | true 0/0 called het A / B |
+|---|---|---|---|---|---|---|
+| 10 with het blocks | het blocks | 24,619 | 16,438 / 18,137 | 4,882 | 16 / 66 | 12 / 19 |
+| | mixed blocks | 7,202 | 4,259 / 4,927 | 4,048 | 7 / 85 | 3 / 4 |
+| | hom blocks | 2,936 | 1,434 / 1,120 | 69,956 | 119 / 26 | 11 / 0 |
+| | outside blocks | 19,735 | 12,014 / 12,611 | 82,640 | 80 / 103 | 92 / 64 |
+| 53 others | all | 15,649 | 3,602 / 4,070 | 511,972 | 201 / 303 | 111 / 121 |
+| all 63 | all | 70,141 | **37,747 / 40,865** | 673,498 | **423 / 583** | 229 / 208 |
+
+Genotypes the two arms both called and that differ, all 63 runs:
+
+| | right in B | wrong in B |
+|---|---|---|
+| heterozygote gained | 4,418 | 573 |
+| heterozygote lost | 433 (it was wrong) | 1,156 (it was right) |
+
+24,352 further changes are moves to or from a no-call, almost all reference genotypes. The research
+saw the same with its windowed rule and left them out.
+
+**Against the research's offline 100 kb windows**, scored the same way (its §4.3):
+
+| rule | true hets found, all 63 | false hets (true hom-alt called het) |
+|---|---|---|
+| genome-wide (today) | 37,745 | 423 |
+| research, F lowered where a window is lower | 42,093 | 695 |
+| **per-site model (this build)** | **40,865** | **583** |
+
+The research's lowered-only rule finds 1,228 more true heterozygotes than the model, for 112 more
+false ones. It never raises a coefficient, and so never loses a heterozygote. The model also raises
+coefficients where a sample's genome-wide value was too low for its autozygous genome. That is where
+its 1,156 lost heterozygotes are, and also where its false heterozygotes in homozygous blocks fall
+(119 to 26).
+
+### 4.2 Full depth
+
+Heterozygous calls by block class, all 63 runs, SNPs and indels:
+
+| sites | A | B | research's lowered-only rule (its §4.4) |
+|---|---|---|---|
+| het blocks | 26,851 | 27,650 | 28,030 |
+| mixed blocks | 8,248 | 8,536 | 8,714 |
+| hom blocks | 14,178 | **13,868** | 15,104 |
+| outside blocks | 37,142 | 40,843 | 40,540 |
+
+The model moves heterozygous calls in the expected direction in both kinds of block: up in
+heterozygous blocks, down in homozygous ones. The research's rule could only add them, 926 in
+homozygous blocks.
+
+T2_SECTION
+
+## 6. HG002 chromosome 20, one sample
+
+The error-model worktree's psps (written with `--call-satellites`) and its parameters for each base.
+Scored against GIAB v4.2.1 inside its confident regions, SNPs only.
+
+| base | depth | true hets found A / B | true hom-alt found A / B | false het A / B | genotypes that differ | right in A / in B |
+|---|---|---|---|---|---|---|
+| candidate-main | 10x | 40,265 / 40,184 | 25,648 / 25,669 | 316 / 290 | 131 | 81 / 47 |
+| candidate-main | 30x | 43,956 / 43,955 | 25,719 / 25,730 | 182 / 181 | 14 | 1 / 12 |
+| error-model | 10x | 40,671 / 40,636 | 25,616 / 25,659 | 742 / 612 | 212 | 38 / 173 |
+| error-model | 30x | 43,938 / 43,936 | 25,713 / 25,726 | 218 / 213 | 23 | 3 / 18 |
+
+Out of 45,053 true heterozygotes and 26,255 true homozygous-alternative sites.
+
+**HG002 does not come out non-autozygous everywhere.** The model puts 24 % of chr20 in the
+autozygous state (26 % on the error-model base), in segments at the 50 kb floor. At one sample there
+is no cohort frequency, and every homozygote counts as evidence for autozygosity. At HG002's
+genotype frequencies (60 in 100 variant sites heterozygous) a homozygote is 1.8 times likelier
+autozygous and a heterozygote 37 times less likely. So any stretch where fewer than about 1 variant
+site in 7 is heterozygous turns autozygous. An outbred human genome has such stretches, and a
+uniformly simulated one does not (§3.2).
+
+**What it costs in genotypes is small and goes both ways.** On candidate-main at 10x the model is
+worse: of 131 changed genotypes, today's caller is right in 81 and the model in 47. It loses 81
+true heterozygotes and removes 26 false ones. At 30x it is better, 12 against 1. On the error-model
+base it is better at both depths, 173 against 38 at 10x. There it removes 130 of the 742 false
+heterozygotes that the corrected error multiplier allows.
+
+**A longer floor does not fix it.** Raising the one-sample autozygous floor to 1 Mb put 28 % of
+chr20 autozygous, and at 10x left today's caller right in 148 of 215 changed genotypes against 63.
+That change was reverted. Telling autozygosity from low local diversity in one human sample needs
+per-site frequencies: a cohort, or a reference panel's.
+
+## 7. On top of the error-model branch
+
+The owner asked whether the autozygous state removes the heterozygous calls that the corrected
+error multiplier adds inside homozygous blocks. tomato1 at full depth, 63 runs, heterozygous calls
+(SNPs and indels) by block class. Three builds, each on the psps and parameters made for it:
+
+| sites | candidate-main | error-model | error-model + per-site |
+|---|---|---|---|
+| het blocks | 26,851 | 27,296 | 28,064 |
+| mixed blocks | 8,248 | 8,582 | 8,843 |
+| hom blocks | 14,178 | **18,388** | **18,041** |
+| outside blocks | 37,142 | 43,041 | 47,721 |
+
+**It removes 347 of the 4,210** heterozygous calls that error-model adds inside homozygous blocks.
+At full depth those calls stand on reads; the corrected multiplier makes one or two variant reads
+enough for a heterozygote, and a 20-Phred prior does not outweigh them. (This branch's count method
+gives 14,178 → 18,388 where the error-model report's `tomcmp.py` gives 14,756 → 17,980.)
+
+At about 3x on the error-model base (the same truth as §4.1), the model finds 2,915 more true
+heterozygotes (40,815 to 43,730, of 70,141), for 107 more false ones (796 to 903). True 0/0 sites
+called heterozygous fall from 749 to 610. In the homozygous blocks of the 10 runs with
+heterozygous blocks, false heterozygotes fall from 190 to 61.
+
+COST_SECTION
+
+OPEN_SECTION

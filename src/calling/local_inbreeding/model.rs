@@ -47,11 +47,15 @@ const SHORTEST_SEGMENT_BP: f64 = 5e4;
 /// The longest, in bases: longer than any chromosome.
 const LONGEST_SEGMENT_BP: f64 = 1e9;
 
-/// **The expected length of a heterozygous cluster is held between 100 bases and 20 kb** (spec
-/// §3.3): a collapsed paralog or a pile of misplaced reads spans one to a few read lengths, and a
-/// stretch longer than 20 kb is the non-autozygous state's to explain.
+/// **A heterozygous cluster lasts between 100 bases and 5 kb, and clusters start at least 500 kb
+/// apart, on average** (spec §3.3). A collapsed paralog or a pile of misplaced reads spans one to a
+/// few read lengths and is rare. Allowed 20 kb and 50 kb, a tomato2 hybrid (SRS1839250, 59
+/// samples, about 5x) fitted clusters of 18.6 kb every 68 kb: a fifth of its autozygous genome in
+/// clusters, which stood in for heterozygous stretches and were called as autozygous — its
+/// heterozygous calls inside the owner's heterozygous blocks fell from 16,485 to 14,753.
 const SHORTEST_CLUSTER_BP: f64 = 100.0;
-const LONGEST_CLUSTER_BP: f64 = 2e4;
+const LONGEST_CLUSTER_BP: f64 = 5e3;
+const SHORTEST_CLUSTER_GAP_BP: f64 = 5e5;
 
 /// **The fit stops when an iteration raises the log-likelihood by less than this**, in natural-log
 /// units, or after [`MOST_ITERATIONS`] (spec §3.4).
@@ -866,7 +870,7 @@ fn fit_from(
         );
         parameters.cluster_gap_bp = best_length(
             &counts.cluster_starts,
-            SHORTEST_SEGMENT_BP,
+            SHORTEST_CLUSTER_GAP_BP,
             LONGEST_SEGMENT_BP,
         );
         parameters.cluster_bp = best_length(

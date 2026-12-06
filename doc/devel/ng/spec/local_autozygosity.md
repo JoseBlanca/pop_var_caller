@@ -206,8 +206,12 @@ owner's homozygous blocks gained heterozygous calls, 14,178 to 17,497. The clust
 those stretches a home that calling treats as autozygous. From the autozygous state the chain asks
 across each gap first whether the autozygous segment ends (`1 − exp(−d/ℓ_az)`), and if not whether
 a cluster starts (`1 − exp(−d/g)`, `g` the expected gap between clusters); a cluster ends with
-`1 − exp(−d/ℓ_c)`. `ℓ_c` is held between 100 bases and 20 kb — a paralog spans one to a few read
-lengths, and anything longer is the non-autozygous state's — and `g` between 50 kb and 1 Gb. **A
+`1 − exp(−d/ℓ_c)`. `ℓ_c` is held between 100 bases and 5 kb, and `g` between 500 kb and 1 Gb: a
+collapsed paralog or a pile of misplaced reads spans one to a few read lengths, and is rare.
+Allowed 20 kb and 50 kb, a tomato2 hybrid (SRS1839250) fitted clusters of 18.6 kb every 68 kb —
+a fifth of its autozygous genome — which stood in for heterozygous stretches and were called as
+autozygous: its heterozygous calls inside the owner's heterozygous blocks fell from 16,485 to
+14,753. **A
 cluster's emission is the non-autozygous one at `F = 0`** (with the false-heterozygote rate). The
 cluster and the non-autozygous state then differ only in length and in what calling does with them:
 a short heterozygous stretch inside autozygous genome is cheaper as a cluster, and a long block is
