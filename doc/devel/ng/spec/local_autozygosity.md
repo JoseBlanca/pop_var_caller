@@ -35,7 +35,7 @@ prior uses at that site.
   `F_az = 0.99` (`FITTED_INBREEDING_CAP`, [`calling_priors.md`](calling_priors.md) §7).
 - **non-autozygous** — its genotype is drawn from the population's allele frequency with the
   sample's own coefficient `F_naz`, fitted here and normally near 0.
-- **a heterozygous cluster inside autozygous genome** — a stretch of at most 20 kb whose sites look
+- **a heterozygous cluster inside autozygous genome** — a stretch of at most 5 kb whose sites look
   non-autozygous: a collapsed paralog, a pile of misplaced reads. It is reached only from the
   autozygous state and returns to it, and **the prior treats it as autozygous** (`F_az`), because
   the genome around it is. Without it, the model read such clusters as non-autozygous stretches and
@@ -129,8 +129,8 @@ with F_s = F_az = 0.99 in the autozygous state and F_s = F_naz in the other.
 ```
 
 **`r` is the false-heterozygote rate**: the probability that a site shows a heterozygote whatever
-the state — a misplaced read, a collapsed paralog. It is fitted per sample and is the same in both
-states, so a uniform floor of false heterozygotes lifts both and does not move a site between them
+the state — a misplaced read, a collapsed paralog. It is fitted per sample and is the same in every
+state, so a uniform floor of false heterozygotes lifts both and does not move a site between them
 (`parameter_prepass_generic.md` §6.1 makes the same argument for its fitted inside-run
 heterozygote share). **It is capped at 0.01.** On the tomato2 inbred samples it fits 2 × 10⁻⁵ to
 10⁻³; left free to 0.2 it reached 0.15 on a hybrid, where it let the autozygous state explain
@@ -211,8 +211,7 @@ collapsed paralog or a pile of misplaced reads spans one to a few read lengths, 
 Allowed 20 kb and 50 kb, a tomato2 hybrid (SRS1839250) fitted clusters of 18.6 kb every 68 kb —
 a fifth of its autozygous genome — which stood in for heterozygous stretches and were called as
 autozygous: its heterozygous calls inside the owner's heterozygous blocks fell from 16,485 to
-14,753. **A
-cluster's emission is the non-autozygous one at `F = 0`** (with the false-heterozygote rate). The
+14,753 (with the shipped bounds, to 15,281). **A cluster's emission is the non-autozygous one at `F = 0`** (with the false-heterozygote rate). The
 cluster and the non-autozygous state then differ only in length and in what calling does with them:
 a short heterozygous stretch inside autozygous genome is cheaper as a cluster, and a long block is
 cheaper as one non-autozygous segment than as a chain of clusters, each of which costs a start.
@@ -281,10 +280,10 @@ quantities; leaving out the emission at `i` is the only change from the usual po
 
 | | what the model does |
 |---|---|
-| one sample | the sample's own genotype frequencies replace the cohort's (§3.2); `F_naz` offered to calling is 0 |
+| one sample | the sample's own genotype frequencies replace the cohort's (§3.2); `F_naz` offered to calling is 0. **Measured weak on an outbred human**: HG002 alone comes out about a quarter autozygous, because without per-site frequencies a stretch of low local diversity looks autozygous (report §6) |
 | thousands of samples | each sample's model is fitted alone; the first pass writes three bytes a sample a site, and the fit reads them in batches sized to a memory budget (§4) |
 | about 3 reads a position | likelihoods, not calls (§3.2); state probabilities stay uncertain where sites are thin, and the coefficient falls back towards the sample's mixture |
-| hundreds of reads | likelihoods are sharp; a misplaced read pile that looks heterozygous inside an autozygous segment costs the autozygous state a factor of 100 per site (`1 − F_az = 0.01`), so a few such sites do not break a segment, and a cluster of them does |
+| hundreds of reads | likelihoods are sharp; a misplaced read pile that looks heterozygous inside an autozygous segment is taken by the cluster state when it is short (§3.3), and costs the autozygous state a factor of about 100 per site otherwise |
 | a window with no sites | no emission; the transitions carry the probability across the gap, towards the long-run share as the gap grows |
 
 ## 4. Storage and memory
