@@ -20,8 +20,8 @@ use crate::calling::local_inbreeding::emission_file::{
 };
 use crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods;
 use crate::calling::local_inbreeding::model::{
-    ChromosomeSites, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES, GenotypeFrequencySource, fit_sample,
-    fit_single_value, frequency_without_sample, segments_are_reliable,
+    ChromosomeSites, Clusters, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES, GenotypeFrequencySource,
+    fit_sample, fit_single_value, frequency_without_sample, segments_are_reliable,
 };
 use crate::calling::local_inbreeding::segments::{
     SampleSegments, SegmentsFileError, SegmentsFingerprint, read_segments_file, segments_file_text,
@@ -121,6 +121,20 @@ fn forced_prior_from_environment() -> Result<Option<bool>, AutozygosityStepError
         Some("fallback") => Ok(Some(false)),
         Some(other) => Err(AutozygosityStepError::UnknownMode {
             value: format!("{other} (in {FORCED_PRIOR_VARIABLE})"),
+        }),
+    }
+}
+
+/// **The variable that leaves the heterozygous-cluster state out, for measurement only**: `off`;
+/// unset, the model holds it (spec §3.3).
+const CLUSTERS_VARIABLE: &str = "PVC_AUTOZYGOSITY_CLUSTERS";
+
+fn clusters_from_environment() -> Result<Clusters, AutozygosityStepError> {
+    match std::env::var(CLUSTERS_VARIABLE).ok().as_deref() {
+        None | Some("") | Some("on") => Ok(Clusters::Modelled),
+        Some("off") => Ok(Clusters::Absent),
+        Some(other) => Err(AutozygosityStepError::UnknownMode {
+            value: format!("{other} (in {CLUSTERS_VARIABLE})"),
         }),
     }
 }
@@ -225,6 +239,7 @@ pub(super) fn fit_and_write(
     let mut rows: Vec<AutozygosityRow> = Vec::with_capacity(samples);
     let mut batches = 0;
     let forced_prior = forced_prior_from_environment()?;
+    let clusters = clusters_from_environment()?;
     for first in (0..samples).step_by(batch) {
         batches += 1;
         let indices: Vec<usize> = (first..(first + batch).min(samples)).collect();
@@ -265,7 +280,7 @@ pub(super) fn fit_and_write(
                     ));
                     chromosome.likelihoods.push(likelihoods);
                 }
-                let result = fit_sample(&chromosomes, source);
+                let result = fit_sample(&chromosomes, source, clusters);
                 let single = fit_single_value(&chromosomes, source);
                 let site_count: usize = chromosomes.iter().map(ChromosomeSites::len).sum();
                 let gain_per_site = (result.log_likelihood_over_all_sites - single.log_likelihood)
@@ -283,7 +298,6 @@ pub(super) fn fit_and_write(
                     autozygous_segment_bp: result.fit.autozygous_segment_bp,
                     non_autozygous_segment_bp: result.fit.non_autozygous_segment_bp,
                     autozygous_share: result.realised_autozygous_share,
-                    non_autozygous_coefficient: result.fit.non_autozygous_coefficient,
                     false_heterozygote_rate: result.fit.false_heterozygote_rate,
                     cluster_share: result.realised_cluster_share,
                     genotype_frequencies: match source {
@@ -441,6 +455,9 @@ mod tests {
         assert_eq!(row.header.position, 1_234);
         assert!((row.header.alternative_frequency - 0.25).abs() < 1e-6);
         assert!((row.header.samples_scored - 3.0).abs() < 1e-6);
-        assert_eq!(row.likelihood_phred, vec![[0, 20, 255], [0, 0, 0], [3, 0, 0]]);
+        assert_eq!(
+            row.likelihood_phred,
+            vec![[0, 20, 255], [0, 0, 0], [3, 0, 0]]
+        );
     }
 }

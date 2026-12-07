@@ -401,7 +401,6 @@ mod tests {
             non_autozygous_segment_bp: 1e5,
             cluster_bp: 2e3,
             cluster_gap_bp: 1e6,
-            non_autozygous_coefficient: 0.1,
             false_heterozygote_rate: 0.001,
             own_genotype_frequencies: [0.3, 0.4, 0.3],
             source: GenotypeFrequencySource::CohortFrequency,
@@ -449,7 +448,7 @@ mod tests {
         assert!(segments.coefficient_at(1, 249) > 0.98);
         assert!(segments.coefficient_at(1, 250) < 0.11);
         assert!(segments.coefficient_at(1, 10) > 0.98);
-        assert!((segments.coefficient_at(0, 10) - 0.545).abs() < 1e-9);
+        assert!((segments.coefficient_at(0, 10) - 0.495).abs() < 1e-9);
 
         let fingerprint = SegmentsFingerprint {
             parameters: 7,

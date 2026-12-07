@@ -11,8 +11,8 @@ use rayon::prelude::*;
 
 use pop_var_caller::calling::local_inbreeding::emission_file::{likelihoods_of, read_samples};
 use pop_var_caller::calling::local_inbreeding::model::{
-    ChromosomeSites, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES, GenotypeFrequencySource, fit_sample,
-    fit_single_value, frequency_without_sample, segments_are_reliable,
+    ChromosomeSites, Clusters, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES, GenotypeFrequencySource,
+    fit_sample, fit_single_value, frequency_without_sample, segments_are_reliable,
 };
 
 fn main() {
@@ -32,7 +32,7 @@ fn main() {
         std::io::BufWriter::new(std::fs::File::create(&args[4]).expect("per-site file"));
     writeln!(
         per_sample,
-        "sample\tsites\tdecided_share\texpected_switches_per_mb\tlikelihood_gain_per_site\tsites_per_mb\tautozygous_share\tnon_autozygous_coefficient\treliable"
+        "sample\tsites\tdecided_share\texpected_switches_per_mb\tlikelihood_gain_per_site\tsites_per_mb\tautozygous_share\tcluster_share\treliable"
     )
     .expect("write");
     writeln!(
@@ -76,7 +76,7 @@ fn main() {
                 ));
                 c.likelihoods.push(l);
             }
-            let result = fit_sample(&chromosomes, source);
+            let result = fit_sample(&chromosomes, source, Clusters::Modelled);
             let single = fit_single_value(&chromosomes, source);
             let sites: usize = chromosomes.iter().map(ChromosomeSites::len).sum();
             let gain = (result.log_likelihood_over_all_sites - single.log_likelihood)
@@ -89,7 +89,7 @@ fn main() {
                 gain,
                 result.sites_per_mb,
                 result.realised_autozygous_share,
-                result.fit.non_autozygous_coefficient,
+                result.realised_cluster_share,
                 segments_are_reliable(result.expected_switches_per_mb)
             )
             .expect("write");
