@@ -25,6 +25,8 @@
   filtered and corrected, what a psp file holds, how the parameters are estimated, how genotypes
   are called, scored, filtered, refined and phased, and how each method behaves from one sample
   to thousands.
+- [What can make a genotype wrong](error_sources.md): sequencing errors, stutter, hidden
+  duplications, misalignments, contamination, population structure and inbreeding, and what pvc does about each.
 - [Limits and refusals](limits.md): what pvc does not call, its hard limits, why a run can refuse
   to start, and what a failed run leaves behind.
 - [Estimating contamination](../help/estimate_contamination.md).

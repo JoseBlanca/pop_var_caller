@@ -161,6 +161,7 @@ wrong.
 | `EMNoConv` | the model's allele-frequency estimate did not settle in the allowed rounds; the call is written but less certain |
 | `tooManyAlleles` | STR record with more candidate alleles than the limit of 32, reference included; only the best-supported were considered |
 | `hiddenDup` | written only with `--hidden-dup-tag`: the site looks like a hidden duplication, explained below |
+| `foreignDiff` | written only with `--hidden-dup-tag`: a heterozygous call two of whose variant read pairs share a difference from the reference where no variant is called, at a site the hidden-duplication filter already finds somewhat likely to be a duplication; the reads probably come from another copy of the sequence ([Methods § 10](methods.md#10-site-filters)) |
 
 A repeat is always genotyped, even where some reads differ from the reference by part of a repeat
 unit; those reads are scored by the stutter model like any others.

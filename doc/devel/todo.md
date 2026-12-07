@@ -19,7 +19,11 @@ removing a worktree loses no commit.
 
 ### 1. Merge candidate-main into main
 
-- **status:** in progress — owner approved the merge (2026-12-07) once its last checks pass
+- **status:** merged into main as bd3d1c77 (2026-12-07), not pushed. Full test suite passes on it (5,558
+  tests). Output-check baseline re-recorded on it (95cf64b7). Done.
+- **depth series (last gate), against the same candidate without the rescue:** the simulated
+  inbreeding cohort is identical in accuracy; on HG002 chromosome 20 and the HG002/HG003/HG004 panel
+  no row loses more than 0.002 F1, and 28 rows gain more (all SNPs at 5x and 10x)
 - **branch:** `candidate-main` (165dbe91); rick worktree `pop_var_caller-candidate-165d`
 - **what it is:** fix A, the allele-balance step, the shared-difference rule (version 2, with the
   walked-regions fix), the 0.99 inbreeding cap, the decision log, the clipped-base rescue
@@ -49,10 +53,28 @@ removing a worktree loses no commit.
   `error_model_run_misread_2026-12-06.md`, `multiplier_verification_2026-12-06.md`
 - **next:** rick runs the whole genome at 10x, 30x and 5x, the trio and tandem repeats, simulated
   STRs, the depth series and tomato (`~/run_queue_en2.sh`, logs `~/run_en2_*.log`); then to the owner
+- **bug found by those runs (2026-12-07):** at the trio's 300x the parameter fit refused to write its
+  file: a misread-after-run cell where no wrong read showed the run's base got a standard error of
+  exactly 0. Fixed on `em-next2` 66b55eda (half-read correction where the plain variance is zero;
+  calling unchanged). The trio and tandem-repeat group re-runs on that commit in rick worktree
+  `pop_var_caller-em-next2-fix` (log `~/run_en2fix_trtrio.log`, inputs hard-linked from
+  `pop_var_caller-em-next2`); the other six groups keep running on 2cbdf156.
 - **decision needed:** accept the interim class rule for this batch, with topic 3 as its replacement
   (recommended: yes)
-- **open inside it:** whole genome 10x with defaults lost 1,736 indels on the earlier em-next; check
-  on em-next2's genome run. `--defaults` at 1.0 not yet measured; the rick runs measure it.
+- **whole genome, measured on rick (2026-12-07):** at 10x, SNPs missed beyond DeepVariant at its
+  33,035 false calls: 5,610 with `--defaults`, 7,400 with the fit (em-next 9,250 / 11,004;
+  candidate-main 17,098 / 20,114). At 5x pvc misses fewer SNPs than DeepVariant at DeepVariant's
+  128,969 false calls: 843,429 with `--defaults`, 846,196 with the fit, against 864,084. The 1,736
+  indels em-next lost at 10x with defaults are back: 59,089 missed, candidate-main 59,504.
+  Numbers in the main checkout's `tmp/longrep_cmp/genome_run/main10x.txt`.
+- **trio and tandem-repeat re-run on 66b55eda (2026-12-07):** where 2cbdf156 also has rows, identical
+  (1,972 values). Trio at 300x now runs: same as main but one more false SNP in HG004 with
+  `--defaults`; Mendelian errors 1 in both. GIAB tandem-repeat regions, SNPs missed at main's false
+  count: about even with `--defaults`; with the fit, 136 more at 5x and 226 more at 10x, even at 30x and
+  300x. Unthresholded, em-next2 makes about twice main's false SNP calls with the fit (30x: 1,014
+  against 522) and misses 293 fewer. The rerun's exit 2 comes only from input-stamp checks (inputs
+  hard-linked from another worktree); every pvc step ran.
+- **still running:** whole genome 30x, simulated STRs, depth series, tomato.
 
 ### 3. Error-prone sites as a distribution (gamma) instead of a class
 
@@ -84,7 +106,17 @@ removing a worktree loses no commit.
   per sample, first ask whether there is any inbreeding (if not, all regions not inbred), then, if
   there is, whether the segments are trustworthy (if not, stop before calling, list every such sample,
   suggest `--inbreeding 0`); test the rule on more real samples (HG003, HG004, more tomato)
-- **then:** re-measure on em-next2
+- **re-measured on em-next2 (2026-12-07):** branch `windowed-f-en2` (177a2595 merge, d8ebf207
+  report §14), laptop worktree `pop_var_caller-windowed-f-en2`, tests pass. Same per-sample decisions
+  everywhere except tomato1 at full depth without contamination fitted, where SRS3394709 now gets
+  39.5 expected switches a megabase (2.5 before) and is stopped too; with `--sequencing-batches` it is
+  trusted again. Simulation 3x, 50 samples: true heterozygotes in blocks 26,999 → 39,634 (windowed-f
+  alone 21,544 → 37,314). tomato1 3x: +3,450 true heterozygotes for +412 false. em-next2 itself adds
+  heterozygous calls: 235 false at the simulation's autozygous sites without segments (48 on
+  windowed-f), 2,449 more in tomato1's homozygous blocks, 38,125 more outside blocks in tomato2.
+  Tables: worktree `tmp/m/tables.md`.
+- **next:** find why em-next2 raises SRS3394709's switches; decide whether the extra heterozygous
+  calls of em-next2 on tomato are contamination (topic 5) before merging either branch
 
 ### 5. Reads from another plant in tomato's homozygous blocks
 
@@ -148,6 +180,122 @@ removing a worktree loses no commit.
   so measurements now would be obsolete within hours, and rick is needed for the checks of each change
 - **next:** when the accuracy work settles, rerun the accuracy-page benchmarks on the then-current main;
   figure scripts in `pop_var_caller-accuracy-doc/tmp/`
+
+### 11. The heterozygote prior per region, and a single sample
+
+- **status:** under discussion with the owner (2026-12-07, to continue 2026-12-08); not settled, nothing
+  built for it
+- **the framing agreed so far:**
+  - The aim is not to estimate inbreeding for its own sake. It is the prior: how many heterozygotes to
+    expect at each locus of each sample.
+  - The genotype prior has three ingredients: the candidate alleles; the allele frequencies p (from the
+    cohort, through calling's loop; with one sample, the seed alone, the same at every locus, so "most
+    sites are not variable"); and F, the heterozygotes expected relative to Hardy–Weinberg.
+  - Low diversity belongs in p, not F: where p is near 0 or 1, HW already expects few heterozygotes.
+  - F is not uniform along a genome: a region is either inbred (F = 1, in practice 0.99) or not (F = 0).
+    The sample's single F is the genome-wide average. The inbreeding-segment model (topic 4) is the
+    per-region F.
+  - Population structure should go into p (per-group frequencies, topic 8), not into F.
+- **the open question: segments for a single sample.** Today a sample without a cohort is judged not
+  inbred and gets no segments (topic 4's decision rule). The owner thinks one sample can be done: the
+  question is only whether a region's heterozygotes are zero or not, which a region can show even where
+  no single locus can.
+  - Already known: the single-sample run of the segment model used no p. It looked at the sample's own
+    variant sites and asked, per region, whether the share of heterozygotes among them drops to about
+    zero (in HG002, 60 in 100 variant sites are heterozygous; a region below about 1 in 7 came out
+    inbred). Forced on HG002 chromosome 20 alone, it marked 24 in 100 positions inbred; HG002, HG003 and
+    HG004 share those stretches about five times as often as chance, so they are regions where the
+    sample carries two copies of the same common haplotype, not inbreeding. For the prior that may not
+    matter (owner: the cause does not matter, the expectation is low either way).
+  - Measured against GIAB, segments forced on HG002 alone changed few genotypes: candidate-main 10x 127
+    changed, right without / with segments 78 / 46 (true heterozygotes lost inside those stretches);
+    30x 1 / 10; error-model branch 10x 24 / 144, 30x 3 / 13 (`windowed_inbreeding_2026-12-06.md` §6 on
+    `windowed-f`). Out of about 71,000 true variant genotypes.
+  - The owner's proposal: make both priors windowed — the density of variable sites (diversity) and the
+    expected heterozygotes — estimated from each genome's own observations with forward and backward
+    passes; with a cohort, use the cohort's p for the variable-site part.
+  - Points raised, not resolved: the heterozygote-share signal already exists in the single-sample run,
+    so the windowed diversity mainly gives calling a better seed (prior chance a site is variable) per
+    region rather than better segments; about 100 variable sites per 100 kb in a human genome, many
+    uncertain at 3x, so the diversity would need smoothing along the chromosome (e.g. a few diversity
+    levels in a hidden Markov model) rather than per-window estimates; a region's prior built from the
+    same reads that are then called with it (the cost seen at 10x on candidate-main).
+- **For tomorrow (owner, 2026-12-07 evening): the Aa : aa ratio as the signal of F.** An inbred region
+  with diversity would show non-reference homozygous sites (aa) but
+  almost no heterozygous ones (Aa). So within a region, the share Aa / (Aa + aa) could carry F without
+  any p: low diversity lowers both counts and leaves the ratio, inbreeding removes Aa and keeps aa.
+  To check together: this ratio is what the single-sample run of the segment model already uses (its
+  sites are the sample's own variant sites, heterozygous or homozygous alternative), and its false
+  segments in HG002 are regions where the sample carries two copies of one haplotype that differs from
+  the reference — many aa, few Aa, no inbreeding.
+- **candidate measurements once the design is settled:** HG002 chromosome 20 alone at 3x/10x/30x against
+  GIAB; tomato1 samples run one at a time, compared with the cohort's segments. The re-measurement of
+  the segments on top of em-next2 (done 2026-12-07, topic 4) did not include an HG002-alone,
+  segments-forced condition; it remains to do.
+
+## Robustness table: every module against every kind of error
+
+Each step of pvc has to stay right under every kind of error in the data, not only the module built
+for it: the inbreeding-segment model, for example, can read contamination as heterozygosity. Rows are
+kinds of error, columns the modules they can disturb. A cell is **handled, measured** only where a
+report gives a number for that module under that error, and **fails** only where a report shows the
+module's output wrong under it; **unknown** means no report says. Notes give the number and the
+report (footnotes below). Filled 2026-12-07 from the reports; update a cell whenever a report moves it.
+
+| kind of error | recalibration fit | allele-frequency and genotype prior | inbreeding: per-sample coefficient (today) | inbreeding segments (branch `windowed-f`) | contamination fit | calling's likelihood | hidden-duplication filter |
+|---|---|---|---|---|---|---|---|
+| **base qualities that misstate the error rate** | **handled, measured** — exact qualities give 0.9985 for 1; HG002 0.61–0.67 against 0.665 from the truth [1] | **handled, measured** — one-sample heterozygote : hom-alt ratio 4.1 → 2.6–2.8, truth 1.85 [4] | **unknown** — same fit as the prior; not measured on the coefficient | **unknown** — reads calling's likelihoods | **unknown** | **handled, measured** — HG002 30x misses 547 SNPs with the fitted multiplier, 542 with the truth's [1] | **n/a** — reads no base quality or read likelihood [14] |
+| **misread of the base after a homopolymer run** | **unknown** — positions beside runs hold 450 of 3,440 repeated-error positions (HG002 30x); effect on the multiplier not isolated [1] | **unknown** | **unknown** | **unknown** | **unknown** | **handled, measured** — HG002 30x 598 → 551 SNPs missed at equal false [3] | **unknown** |
+| **hidden duplication** (in the sample, not the reference) | **handled, measured** — 3 in 100 read pairs from a diverged copy: 1.012 for 1 (fit before the truncated one); truncated fit: unit test only [2][1] | **unknown** — one sample: hard ground lifts the ratio 2.4 → 2.8, copies not separated from true variants [4] | **unknown** | **handled, not measured** — the cluster state absorbs short heterozygous-looking stretches; cause not traced [6] | **handled, measured** — mismapping positions left out: tomato median 0.068 → 0.009 [13] | **fails** — filter off, 20,411 of 21,000 copy differences called (simulation) [10]; about 515 of tomato1's extra heterozygotes [9] | **handled, measured** — simulated cohort 20,411 → 86 false calls; one sample only 1,192 → 981; tomato's short copies not flagged [10][9] |
+| **copies the reference has elsewhere** (paralogs) | **handled, not measured** — positions with many disagreeing reads are cut out of the fit [1] | **unknown** — as the row above [4] | **unknown** | **handled, not measured** — as the row above [6] | **handled, not measured** — same exclusion, causes not separated [13] | **handled, measured** — mapping-quality contrast removes 42 of 764 SNP errors, HG002 30x; 337 tomato calls whose minority reads fit elsewhere remain [12][9] | **handled, measured** — HG002 30x removes 83 false and 3 true on duplicated ground, 13 true and 1 false on clean ground [11] |
+| **contamination** (reads from another plant) | **unknown** — tomato multipliers (median 1.08) sit above HG002's (0.61–0.67); cause not traced [1] | **unknown** | **fails** — contaminated inbred lines read 0.81–0.97 for 1.00, contamination fitted [5] | **handled, measured** — fitted contamination: two stopped tomato samples go from 36 and 24 switches a megabase to 2.6 and 0.3 [6] | **handled, measured** — recovered at 30x; about half too high at 10x; 0.005 never seen [8] | **handled, measured** (off by default) — tomato1 heterozygous calls in homozygous blocks 12,575 → 10,885 [6]; simulation 4,060 → 45 false at 30x [8] | **unknown** — flagged none of tomato1's 3,285 extra calls [7] |
+| **population structure** (pooled frequencies fit no group) | **unknown** | **fails** — pooled frequencies: lowering the coefficient alone buys heterozygotes back at one false for every two or three true [5] | **fails** — outbred samples read 0.07–0.26 (three groups), 0.77–0.79 (shared donor), costing 1 to 5 in 100 of their heterozygotes [5] | **handled, measured** — simulated outbred samples judged not inbred, called as the true coefficient calls them [6]; shared-donor cohort measured only on an older build [5] | **handled, measured** — none invented at 38–48 samples, 0.007 at 10; a same-group contaminant read a third low [5] | **unknown** — only the contamination term reads cohort frequencies | **unknown** |
+| **STR stutter** | **n/a** — the STR path does not use the multiplier [14] | **unknown** | **n/a** — fitted at non-repeat positions | **n/a** — the first pass skips repeat tracts [6] | **n/a** — non-repeat positions | **handled, measured** — simulated stuttering libraries, 93.6 in 100 STR segments right (50 samples, PCR, 15x) [15] | **unknown** |
+
+Reports (branch in brackets where the report is not on `main`; paths under `doc/devel/reports/`
+unless given):
+
+1. `em_next2_build_2026-12-07.md` (`em-next2`): §1 the truncated multiplier fit, §3 the repeated
+   errors by context. HG002 chr20 at 3x/10x/30x; tomato1, 63 accessions.
+2. `multiplier_verification_2026-12-06.md` §5 (`multiplier-check`): simulated 3 Mb library, 30x.
+3. `error_model_run_misread_2026-12-06.md` §1 (`em-next2`).
+4. `lowdepth_genotype_prior_2026-12-07.md` §3–§4 (`em-next2`): HG002 alone, 3x to 30x.
+5. `population_structure_2026-12-07.md` §1, §3 (`pop-structure`): simulated cohorts of 10 to 48 at
+   3x and 10x; its segment figures are from `windowed-f` at 2e782290, before §12 of [6].
+6. `windowed_inbreeding_2026-12-06.md` §11, §12.3–§12.8 (`windowed-f`): simulation of 1, 10 and 50
+   samples at 3x/10x/30x; tomato1; tomato2 (59 samples, about 5x).
+7. `stray_reads_2026-12-07.md` §1 (`stray-reads`).
+8. `stray_reads_simulation_2026-12-07.md` §1, §3 (`stray-reads`): 38 samples over 6 Mb, 3x/10x/30x.
+9. `duplicated_copy_test_2026-12-07.md` §1 (`stray-reads`): tomato1 at about 10x.
+10. `sim_dup_introgression_2026-12-06.md` §1, §4 (`sim-dup-introg`): a simulated cohort of 30 and
+    single samples, 3x/10x/30x. The filter also costs 171 of 281 true alleles inside the copies.
+11. `ng_dup_filter_misses_2026-11-01.md` §1: HG002 chr20; at 5x it removed more true SNPs than
+    false (94 against 26) before the later depth and pull fixes.
+12. `fixA_badly_mapped_minority_2026-12-05.md` §1 (`candidate-main`).
+13. `doc/devel/ng/reports/contamination_floor_and_duplicated_class_2026-08-13.md` §1–§2: 63 tomato
+    accessions, August fit.
+14. `model_audit_2026-12-06.md` §1.2, rows 14 and 16 (`em-next2`).
+15. `implementations/str_stutter_benchmark_first_pass_2026-10-10.md`: `main` of 2026-10-10, before
+    the later STR fixes.
+
+**Gaps worth closing first** (unknown or fails, where the error is common in tomato or HG002):
+
+- **Contamination against the per-sample inbreeding coefficient** (fails): 10 of tomato1's 61 read
+  groups and 18 of tomato2's 145 carry fitted contamination, and in simulation a contaminated inbred
+  line reads as partly outbred even with contamination fitted.
+- **Population structure against the prior and the per-sample coefficient** (fails): tomato cohorts
+  carry wild introgressions shared by many plants, the shared-donor case; this is topic 8.
+- **Hidden duplications against calling's likelihood** (fails): about 515 of the 3,285 extra
+  heterozygous calls in tomato1's homozygous blocks are a duplicated copy, and the hidden-duplication
+  filter flagged none of them (the copies are mostly under 1 kb).
+- **Contamination against the recalibration fit** (unknown): the truncated fit keeps exactly the
+  positions with a few disagreeing reads, where contamination shows; tomato is contaminated and its
+  multipliers sit above HG002's.
+- **Contamination against the prior** (unknown): contaminated samples' false heterozygotes feed the
+  cohort's frequencies, and calling's contamination term is off by default.
+- **Run misreads against the recalibration fit** (unknown): they are common in HG002 (450 of the
+  3,440 positions with repeated errors at 30x sit beside runs of 4 or more) and enter the fit
+  unmodelled.
 
 ## Smaller items
 

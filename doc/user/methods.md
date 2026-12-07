@@ -42,8 +42,8 @@ what the other samples carry (section 8).
 
 These are the main methods used by pvc:
 
-- Standard read filters, indel left-alignment and read realignment at STRs; no local
-  reassembly (section 2).
+- Standard read filters, indel left-alignment, corrections for misaligned and misplaced reads,
+  and read realignment at STRs; no local reassembly (section 2).
 - Different likelihood models for generic loci (SNPs and indels), STRs and STR bundles;
   satellites are not called by default (section 4).
 - Candidate alleles are chosen from all the samples together (section 5).
@@ -78,6 +78,37 @@ pvc adjusts the reads, their qualities and their alignments to avoid some known 
   several positions, and mappers do not always choose the same one. On the generic path, pvc
   moves every indel of every read to its leftmost
   equivalent position, so all the reads that carry one indel show it in one place.
+- **Mismatches that a shifted alignment explains get a lower quality.** Mappers charge a gap
+  far more than a few mismatches. So a read that ends a few bases past an indel is often written
+  without the gap, its last bases laid against the wrong reference bases, and inside a tandem
+  repeat a read can be laid one unit off. On the generic path, for each read with a mismatch,
+  pvc asks whether moving part of the read, at least 8 aligned bases of it, by 1 to 60 bases
+  along the reference would fit the reference better. It weighs the mismatches the move removes
+  against those it creates, by their base qualities, and against a prior of 1 in a million for
+  the moved alignment. That gives the probability that the read is misaligned. Each base whose
+  mismatch the move removes is given a quality no higher than that probability states: a base
+  cannot be more reliable than the chance that it is where the alignment puts it. This is the
+  idea behind BAQ (below), applied to this one kind of misalignment. The read is not moved, its
+  other bases keep their qualities, and no indel is added to it.
+- **A substitution in a soft clip can count as one more variant read.** Near the end of a read,
+  a mapper often stops the alignment before a mismatch and leaves the rest of the read
+  *soft-clipped*: kept in the read but not aligned. On the generic path, at a SNP, a read whose
+  soft-clipped bases cover the site counts as one more read showing the substitution when all
+  of these hold: the clipped bases are read where continuing the alignment without a gap puts
+  them, with no search for a better place; the other clipped bases, at least one, match the
+  reference; the clipped base has quality 20 or more; the same sample shows both the
+  substitution and the reference base, at quality 20 or more, in aligned reads; and no more
+  clipped reads are counted than aligned reads showing the substitution. A read whose mate is
+  already counted at the site is not counted. So clipped reads can complete a heterozygote, but
+  never make a call alone.
+- **At a long indel, soft-clipped bases are used.** Where an allele of a generic locus is 10 or
+  more bases longer or shorter than the reference, and a read of the sample crosses the whole
+  locus showing that allele, pvc also reads the soft clips of the sample's other reads there. A
+  read that stops inside the locus keeps the bases its soft clip shows, and a read whose
+  alignment ends just before the locus, or starts just after it, is added when its soft clip
+  reaches into the locus. The bases are kept only when they match exactly the reference or one
+  of the long alleles. These reads remain partial observations (section 4), and no allele is
+  proposed from them. Of the two mates of a pair, only one is used.
 - **Bases read past the end of the fragment are ignored.** When a DNA fragment is shorter than
   the read length, the sequencer reads through the fragment into the adaptor. pvc detects this
   from the pair: the two mates map to opposite strands of one chromosome, and the fragment
@@ -94,8 +125,23 @@ pvc adjusts the reads, their qualities and their alignments to avoid some known 
   wrong sequence there. It comes from the read's qualities. A Phred quality *Q* states an error
   probability of 10^(−*Q*/10): Phred 20 is 1 error in 100, Phred 30 is 1 in 1,000. ε is the
   larger of two such probabilities: the one the read's base quality states, and the one its
-  mapping quality states. The base quality used is the lowest among the read's bases in the
+  mapping quality states, raised for a read that may come from another copy of its sequence
+  (next item). The base quality used is the lowest among the read's bases in the
   locus; for an indel, it is the lowest over the indel and the read bases on each side of it.
+- **A read with differences the rest of its sample does not show counts for less.** A read
+  placed here from another copy of its sequence, such as the other copy of a duplication,
+  carries that copy's differences from the reference, and its mapping quality is often too high.
+  On the generic path, pvc counts each read's substitutions of base quality 20 or more that the
+  rest of the sample's reads do not show: a substitution is shown when the sample's reads at
+  that position, taken alone, call a variant there. A substitution at a position too thinly
+  covered to call a variant counts for less, and at a position covered by one read it counts
+  for nothing. The more such differences a read has, the more likely it is to have come from a
+  copy about 3 bases in 100 different. The starting point is the error the mapping quality
+  states, plus a fixed 1 in 10,000 chance that the read came from a copy the mapper could not
+  see. Where this probability is larger than the mapping quality's, it takes its place in ε,
+  at every position the read covers. A read is never taken as more reliable than its mapping
+  quality says. Only the sample's own reads are used: a variant that only other samples carry
+  does not explain a difference.
 - **Base-quality recalibration.** Base qualities are often optimistic. pvc estimates one
   *calibration factor* per read group: how many times more errors its reads make than their
   qualities claim. Every ε of the read group is then multiplied by that factor, except where
@@ -109,14 +155,25 @@ pvc adjusts the reads, their qualities and their alignments to avoid some known 
   pvc's correction is one number per read group and needs no known variants.
 - **At STRs, each read is aligned again.** A mapper places gaps without a model of repeats, so
   it can misjudge where a repeat ends in a read, or whether the read reaches past it at all.
-  pvc takes the part of the read that the mapper placed over the repeat, plus 15 bases on each
-  side. It aligns that part again against the reference repeat and its flanks, with an aligner
-  that makes gaining or losing a whole repeat unit cheap. Then:
+  An STR locus covers the repeat and up to 6 bases of the sequence beside it on each side, fewer
+  where another repeat lies within 21 bases. pvc takes the part of the read that the mapper
+  placed over the locus, plus 15 bases on each side. It aligns that part again against the
+  reference locus and its 15-base flanks, with an aligner that has two costs for a gap: low
+  inside the locus, where the repeat is expected to change length, and high in the flanks, so
+  that the flanks hold the ends of the locus in place. Then:
   - a read that reaches the flank on both sides is a complete observation, and pvc keeps its
-    sequence over the whole repeat;
+    sequence over the whole locus. Where the mapper wrote an indel in the read, that sequence
+    is the mapper's spelling, and pvc's alignment only decides whether the read spans the
+    locus. A read the mapper aligned with no gap, which is how a mapper often writes an allele
+    much longer than the reference, is spelled by pvc's alignment, over a longer stretch of the
+    read if needed;
   - a read that reaches only one side is a partial observation: it shows that the repeat is at
     least as long as the part it covers;
   - a read that reaches neither side is dropped.
+
+  A repeat with no room for flank bases on either side, because another repeat lies exactly 15
+  bases away on both sides, is a locus of the repeat alone. There pvc aligns the read with an
+  aligner that makes gaining or losing a whole repeat unit cheap.
 
 Two more corrections act later and are described where they apply. Reads that fit no allele at
 an STR are given a small fixed weight (section 4). Variants supported mostly by low-quality
@@ -132,8 +189,9 @@ bases are penalised in QUAL (section 9).
 - **No local reassembly.** GATK's HaplotypeCaller (Poplin et al. 2018) rebuilds the reads of
   each active region into haplotypes with a de Bruijn graph and aligns the reads to them again.
   pvc, like
-  freebayes, takes the mapper's alignment on the generic path, corrected only by
-  left-alignment. This has two consequences. A variant the mapper aligned badly is not rescued.
+  freebayes, takes the mapper's alignment on the generic path. It moves indels left and makes
+  the corrections above to qualities and soft clips, but it never gives a read a new alignment.
+  This has two consequences. A variant the mapper aligned badly is not rescued.
   And a locus on the generic path can span at most 100 reference bases (`--max-locus-span`), so
   the longest deletion pvc can call there is 99 bases. Inside repeated sequence it is shorter,
   because the deletion's possible positions widen the locus.
@@ -184,7 +242,8 @@ The two paths differ in what they take as an observation and in their read likel
 ### The generic path
 
 pvc models a read's errors with the read's error probability ε, defined in section 2: the
-error its base quality or its mapping quality states, whichever is larger, multiplied by its
+error its base quality or its mapping quality states, whichever is larger (the mapping error
+raised for a read with differences the rest of its sample does not show), multiplied by its
 read group's calibration factor. ε is the read's own qualities, turned into a probability and
 corrected.
 
@@ -236,7 +295,8 @@ slip and the copy gains or loses whole units. This is stutter. A sample that car
 copies of `AC` gives reads with 12, and also some with 11 or 13. The stutter model accounts for
 this kind of noise.
 
-An observation at an STR is the read's spelling of the whole repeat. The probability that an
+An observation at an STR is the read's spelling of the whole locus: the repeat and the flank
+bases beside it that the locus covers (section 2). The probability that an
 allele *a* gives that spelling is the product of two parts:
 
 - **The length.** If the read is *n* whole units away from the allele:
@@ -291,10 +351,14 @@ own, with the rates for its unit length and its number of copies in that allele.
 probability of a read is the sum over all the ways the runs could have slipped to give the
 read's length.
 
+A single repeat whose locus takes in flank bases (section 2) is called in the same way, as a
+bundle of one repeat.
+
 ### STR edges
 
-- A SNP or indel in the sequence beside a repeat is on generic ground and is called on the
-  generic path.
+- A SNP or indel in the up to 6 flank bases that the STR locus covers is part of the STR
+  allele. Beyond them, the sequence beside a repeat is on generic ground, and a SNP or indel
+  there is called on the generic path.
 - A deletion that runs from a repeat into the sequence beside it is an allele of the STR
   locus. The STR record is widened over the deleted bases, and any SNP or indel record it then
   overlaps is merged into it ([The VCF § STR records](vcf.md#str-records)).
@@ -718,6 +782,29 @@ share of true variants among the removed sites would exceed 1 in 100 (`--hidden-
 false discovery rate computed from the sites' probabilities (Newton et al. 2004). With
 `--hidden-dup-tag` the removed sites are kept and marked `hiddenDup` instead.
 
+**The shared-difference rule.** Reads from another copy of a sequence carry that
+copy's own differences from the reference, at other positions nearby. The reads of a real
+variant do not. So, for each sample and each variant, pvc lists the positions within 800 bases
+where two or more of the read pairs that show the variant also show the same substitution, at
+base quality 20 or more. Most such positions hold another heterozygous variant on the same
+chromosome copy, and have a record of their own. A shared difference where no record is
+written is the trace of another copy. A record that the filter above keeps is removed when
+both of these hold:
+
+- its `PARALOG_POST` is at least 1 in 1,000. The rule alone removes more true calls than false
+  ones, because a real variant often lies beside a difference that pvc does not call; it acts
+  only where the record already looks somewhat like a duplication.
+- of the samples it can judge there, at least one, and at least a quarter, fail the test. A
+  sample can be judged when it is called heterozygous for the reference and one alternative
+  allele, with at least 2 reads of the alternative. It fails when two of its variant read pairs
+  share a difference at a position that no record covers. A record removed as a hidden
+  duplication still counts as covering its positions, so a call is not removed for its
+  neighbours' verdicts. A position outside the regions the run called counts neither way.
+
+STR records are not judged. With `--hidden-dup-tag` the removed records are kept and marked
+`foreignDiff`. The rule has no option of its own; `--hidden-dup-fdr 0` turns it off with the
+filter, because it needs `PARALOG_POST`.
+
 This filter is the reason the calls of a run wait on disk until the whole genome is called
 ([Calling § scratch space](calling.md#output-logs-and-scratch-space)).
 
@@ -878,7 +965,7 @@ at the ends.
 
 | Method | One sample | Thousands of samples | About 3× | Hundreds × |
 |---|---|---|---|---|
-| Read fixes (section 2) | unchanged: all are per read | unchanged | unchanged | at most `--max-depth` reads per read group are kept at a position; a locus deeper than that is not called |
+| Read fixes (section 2) | unchanged: all are per read or per sample | unchanged | the soft-clip rules and the check for differences the sample does not show need other reads of the same sample at the site, so they do little | at most `--max-depth` reads per read group are kept at a position; a locus deeper than that is not called |
 | Candidate alleles (5) | the bar applies to that sample alone | one clear carrier is enough for the whole cohort; at most 6 alleles, so rare ones can be left out at very variable sites | the 2-read minimum decides: a heterozygote needs 2 reads of the allele in some sample | the 10% share decides: alleles under 10% of every sample's reads, such as low-level mosaics, are not considered |
 | Error rate and calibration (6) | estimated | estimated; the fit reads every sample at the sampled positions | estimated, with wider uncertainty per read group | estimated |
 | Contamination (6) | not estimated, nor with fewer than 8 samples: there is no cohort to give each sample its expected allele frequencies or to draw the contaminant from | estimated | needs positions covered in at least 8 samples | estimated |
@@ -887,7 +974,7 @@ at the ends.
 | Stutter (6) | estimated; the spread of allele lengths between repeats is not, and takes a built-in value | estimated | estimated, since reads are pooled over the repeats of a class | estimated |
 | Calling loop (8) | the prior is the seed alone, so the loop settles at once | cost in proportion to the samples; rare alleles get a prior that reflects their rarity | the prior carries much of the weight, so F and the allele frequencies matter most here | the reads decide; the prior changes few genotypes |
 | QUAL (9) | the probability that this sample is not homozygous for the reference | samples without reads do not change it; the prior asks for less evidence as the cohort grows, 20 Phred at 3,000 samples against 28 at one (at θ = 1/1,000) | `SPPEN` and `BQPEN` are off at 3 alternative reads or fewer | all penalties at full strength |
-| Hidden-duplication filter (10) | runs | runs | runs with less power: at low depth a sample's depth at one site is noisy | runs |
+| Hidden-duplication filter (10) | runs | runs | runs with less power: at low depth a sample's depth at one site is noisy, and two variant read pairs rarely cover the same other position, which the shared-difference rule needs | runs |
 | Refinement (11) | cannot run | 32 templates per sample whatever the cohort size; the window shortens to bound memory | where it helps most, in inbred cohorts; in outbred cohorts results are mixed (section 11) | changes little: the reads already settle the genotypes |
 | Phase (12) | from reads only | from the cohort and from reads | few read pairs cover two sites: from reads alone, 20 of 289 heterozygous SNPs (7%) were phased in 100 regions of the human sample HG002 at 3× | from reads alone, 197 of 289 (68%) in the same regions at 30×, and little more beyond, because 32 reads per site are kept for phasing |
 
