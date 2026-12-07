@@ -1166,3 +1166,32 @@ noun test is not enough — every noun can be plain English and the question sti
 be unanswerable. Ask instead: *what would the reader have to already know to
 invent a third option?* Write that down first. If it is not in the reply, the
 options are decoration and the decision is really still yours.
+
+### 2026-12-07 — evidence summarised in terms the reader had never been given
+
+Explaining where a few minority-allele reads in a tomato plant's homozygous block come from, the
+reply compressed three pieces of evidence into shorthand:
+
+> ❌ "About two-thirds is in the genome, not the library. On your six resequenced accessions, 64 in
+> 100 of these calls appear in both libraries. … The minority reads carry a real haplotype, and the
+> allele that is common in the rest of the cohort."
+
+The owner: *"'About two-thirds is in the genome, not the library' — this sentence does not even make
+sense. … I don't have six resequenced accessions, I have thousands, so you should say which. … which
+minority? They're a minority compared with what. You're being completely cryptic and that is a huge
+problem for our work, in fact it is most of the time the limiting factor."*
+
+Three separate failures: a conclusion stated as if self-evident ("in the genome, not the library");
+a subset named as if the reader knew it ("your six resequenced accessions" — six of thousands,
+unnamed); and a relational word with no reference point ("minority" of what).
+
+> ✅ "Take a plant inside one of its homozygous blocks. At some sites most of its reads show one
+> allele, say `A`, and a few show `G`. … Six accessions in the 63-run tomato test cohort have two
+> sequencing runs each: SRS3394549, SRS3394641, SRS3394687, SRS3394688, SRS3394689 and SRS3394712.
+> At 276 sites where the second run also has reads, the second run also shows `G` at 162; a real
+> heterozygote would give about 249, `G` present only in the first run about 9."
+
+**The check this adds:** every subset gets named or counted out of its whole ("6 of the 63 runs in
+the test cohort"), every relative word gets its comparison ("a few reads, against most of the
+plant's reads"), and every conclusion is preceded by the comparison that produced it, never stated
+on its own.
