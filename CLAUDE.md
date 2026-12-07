@@ -197,8 +197,7 @@ Two skills, and **both are mandatory, not optional reading**:
   specs, architecture, doc comments, commit messages, reports.
 - `ai/skills/reporting-in-chat/SKILL.md` — **read this before sending any
   reply that reports a result, asks for a decision, or summarises work.**
-  It is the conversational counterpart, and it carries a **failure log**:
-  append a real before/after every time a reply has to be corrected.
+  It is the conversational counterpart.
 
 **A reply in chat that explains a result, argues for a design, or
 reports an analysis is reader-facing prose.** That is where this rule
