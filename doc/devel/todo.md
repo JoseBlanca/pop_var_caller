@@ -144,9 +144,10 @@ removing a worktree loses no commit.
 
 ### 10. Accuracy page (doc/user/accuracy.md)
 
-- **status:** open — lowest priority on rick
-- **next:** rerun the accuracy-page benchmarks on main once topics 1 and 2 are merged; figures
-  scripts in `pop_var_caller-accuracy-doc/tmp/`
+- **status:** parked — until pvc is stable (owner, 2026-12-07): pvc is changing several times a day,
+  so measurements now would be obsolete within hours, and rick is needed for the checks of each change
+- **next:** when the accuracy work settles, rerun the accuracy-page benchmarks on the then-current main;
+  figure scripts in `pop_var_caller-accuracy-doc/tmp/`
 
 ## Smaller items
 
