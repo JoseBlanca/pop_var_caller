@@ -93,10 +93,26 @@ pub struct ReadFilterConfig {
 /// path can call in any case, and before this filter the read was lost together with the run.
 pub(crate) const DEFAULT_MAX_DELETION_LEN: u32 = 4_999;
 
+/// The mapping-quality floor in force: [`DEFAULT_MIN_MAPQ`], unless `PVC_MIN_MAPQ` names
+/// another. **An experiment's switch, not an interface** — fix B of the genome-wide DV-gap
+/// analysis (admit reads of MAPQ 5–19), kept so the floor can be measured against the same build.
+fn min_mapq_in_force() -> u8 {
+    static FLOOR: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        std::env::var("PVC_MIN_MAPQ")
+            .ok()
+            .map(|v| {
+                v.parse()
+                    .unwrap_or_else(|_| panic!("PVC_MIN_MAPQ={v} is not a mapping quality"))
+            })
+            .unwrap_or(DEFAULT_MIN_MAPQ)
+    })
+}
+
 impl Default for ReadFilterConfig {
     fn default() -> Self {
         Self {
-            min_mapq: Some(MapQual(DEFAULT_MIN_MAPQ)),
+            min_mapq: Some(MapQual(min_mapq_in_force())),
             // `DEFAULT_MIN_READ_LENGTH` (in `src/bam/`) is `u32`; `Bp` is `u64`
             // (spec §4). Widening here is lossless.
             min_read_length: Some(Bp(u64::from(DEFAULT_MIN_READ_LENGTH))),

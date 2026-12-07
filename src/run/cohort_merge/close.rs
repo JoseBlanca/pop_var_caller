@@ -1103,6 +1103,7 @@ mod tests {
 
     fn sequence(bases: &[u8], num_obs: u32) -> SequenceObservation {
         SequenceObservation {
+            shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: Box::from(bases),

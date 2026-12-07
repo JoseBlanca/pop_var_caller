@@ -80,6 +80,7 @@ pub(crate) fn prepare_passthrough(read: AlignedRead) -> PreparedRead {
     let mq_log_err = phred_to_ln_perr(read.mapq);
     let mapq = read.mapq;
     PreparedRead {
+        differences: Vec::new(),
         chrom_id,
         alignment_start,
         alignment_end,
@@ -330,6 +331,18 @@ pub struct PreparedRead {
     /// [`AlignedRead::read_group`](super::AlignedRead), untouched by
     /// preparation — nothing here reads it (spec §6).
     pub read_group: ReadGroupId,
+    /// **The read's substitutions against the reference**, as `(1-based position, base
+    /// index)`, base index 0 to 3 for `A`, `C`, `G`, `T` — every aligned base at base quality
+    /// [`MIN_COUNTED_QUALITY`](crate::read::misplacement::MIN_COUNTED_QUALITY) or more that
+    /// differs from the reference, in position order. Filled when the misplacement look-ahead
+    /// releases the read, which compares every base against the reference already; empty
+    /// before that, and empty for a read that differs nowhere, which most reads do.
+    ///
+    /// The walk moves it out at admission into the store the shared-difference count reads
+    /// (`crate::locus_generation::pileup::shared_differences`): two variant read pairs
+    /// sharing a difference no call explains mark a heterozygote made by another copy of the
+    /// sequence (`doc/devel/ng/spec/hidden_paralog_filter.md` §12).
+    pub differences: Vec<(u32, u32)>,
 }
 
 // ---------------------------------------------------------------------
@@ -426,6 +439,7 @@ mod tests {
     /// qualities, a CIGAR consuming 4.
     fn consistent_read() -> PreparedRead {
         PreparedRead {
+            differences: Vec::new(),
             chrom_id: 0,
             alignment_start: 10,
             alignment_end: 13,

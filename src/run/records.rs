@@ -695,6 +695,7 @@ pub fn evidence_for_output(
             // covered nothing at this locus keeps it, which says the same thing its missing
             // entry in the merge's own list says.
             window_coverage: WindowCoverage::absent(),
+            shared_differences: Vec::new(),
         })
         .collect();
     let mut allele_mapq = vec![
@@ -735,6 +736,15 @@ pub fn evidence_for_output(
         // index into the first and `support.sample` into the second, which is exactly the
         // translation this loop already does for the counts.
         sample.window_coverage = observation.window_coverage[covering];
+        // Renumbered as the written table numbers its alleles; an allele selection dropped
+        // has nowhere to go.
+        for held in &support.shared_differences {
+            if let Some(written) = remap.candidate_for(held.allele) {
+                sample
+                    .shared_differences
+                    .push((usize::from(written.get()), held.positions.clone()));
+            }
+        }
         // Reads of a dropped spelling with unknown bases that `AD` counts for the written allele
         // they agree with; taken out of the leftover below, which counted them as dropped.
         let mut reads_of_known_spellings = 0_u32;

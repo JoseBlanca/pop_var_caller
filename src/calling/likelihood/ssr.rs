@@ -1070,6 +1070,7 @@ mod tests {
     /// One observation: some bases, seen by `reads` reads that spanned the whole tract.
     fn spanning(bases: &[u8], reads: u32) -> SequenceObservation {
         SequenceObservation {
+            shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: bases.to_vec().into_boxed_slice(),

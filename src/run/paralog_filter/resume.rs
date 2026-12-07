@@ -34,6 +34,8 @@ use super::spill_file::{SpillFile, SpillFileError};
 use crate::neighbour_evidence::phase::PathAgreement;
 use crate::neighbour_evidence::stage::NeighbourEvidenceDecision;
 use crate::neighbour_evidence::windows::{MarginThinning, WindowSizes};
+use crate::region_typing::GenomeRegions;
+use crate::regions::{ContigBounds, Region};
 use crate::types::{InbreedingF, Ploidy};
 use crate::vcf::header::{HeaderContig, VcfHeaderMetadata};
 use crate::window_coverage::SampleHistogram;
@@ -62,6 +64,9 @@ pub struct ResumePoint {
     pub metadata: VcfHeaderMetadata,
     /// The run's ploidy.
     pub ploidy: Ploidy,
+    /// The regions the run walked, for the shared-difference rule; `None` from a manifest written
+    /// before they were kept, where every position then counts as walked.
+    pub walked: Option<GenomeRegions>,
 }
 
 /// **Whether `directory` holds a complete resume point** — its manifest, written last.
@@ -84,6 +89,7 @@ pub fn save(
     asked_for: WhatTheOperatorAskedFor,
     metadata: &VcfHeaderMetadata,
     ploidy: Ploidy,
+    walked: Option<&GenomeRegions>,
 ) -> Result<(), ResumeError> {
     let Some(directory) = spill.directory() else {
         return Ok(());
@@ -110,6 +116,13 @@ pub fn save(
         },
         header: HeaderParts::of(metadata),
         refinement: metadata.neighbour_evidence().map(RefinementParts::of),
+        walked: walked.map(|walked| {
+            walked
+                .spans()
+                .iter()
+                .map(|span| [span.chrom_id, span.start, span.end])
+                .collect()
+        }),
     };
     write_then_rename(&directory.join(RESUME_FILE_NAME), |out| {
         serde_json::to_writer_pretty(&mut *out, &manifest).map_err(std::io::Error::other)?;
@@ -177,6 +190,37 @@ pub fn load(directory: &Path) -> Result<ResumePoint, ResumeError> {
             format!("{} for {samples} samples", inbreeding.len()),
         ));
     }
+    let walked = manifest
+        .walked
+        .map(|spans| {
+            let bounds = manifest
+                .header
+                .contigs
+                .iter()
+                .map(|contig| {
+                    Ok(ContigBounds {
+                        name: &contig.name,
+                        length: u32::try_from(contig.length).map_err(|_| {
+                            invalid(
+                                "a contig's length",
+                                format!("{} is {} bases", contig.name, contig.length),
+                            )
+                        })?,
+                    })
+                })
+                .collect::<Result<Vec<_>, ResumeError>>()?;
+            let spans = spans
+                .into_iter()
+                .map(|[chrom_id, start, end]| Region {
+                    chrom_id,
+                    start,
+                    end,
+                })
+                .collect();
+            GenomeRegions::from_normalized_spans(spans, &bounds)
+                .map_err(|why| invalid("the regions walked", format!("{why:?}")))
+        })
+        .transpose()?;
     let metadata = manifest
         .header
         .into_metadata(manifest.refinement, &inbreeding)?;
@@ -190,6 +234,7 @@ pub fn load(directory: &Path) -> Result<ResumePoint, ResumeError> {
         asked_for,
         metadata,
         ploidy,
+        walked,
     })
 }
 
@@ -262,6 +307,10 @@ struct Manifest {
     hidden_dup: HiddenDupAsked,
     header: HeaderParts,
     refinement: Option<RefinementParts>,
+    /// The regions the run walked, each as contig index, first and last base (1-based); absent in a
+    /// manifest written before they were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    walked: Option<Vec<[u32; 3]>>,
 }
 
 #[derive(Serialize, Deserialize)]

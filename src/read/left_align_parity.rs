@@ -275,6 +275,8 @@ fn assert_same_prepared_read(ours: &PreparedRead, production: &FrozenPreparedRea
         mate_role,
         adaptor_boundary,
         read_group: _,
+        // Filled by the misplacement look-ahead, after preparation; production has none.
+        differences: _,
     } = ours;
     let FrozenPreparedRead {
         chrom_id: their_chrom_id,

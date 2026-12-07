@@ -484,7 +484,13 @@ const HIDDEN_PARALOG_DECLARATIONS: &[&str] = &[
     r#"##INFO=<ID=PARALOG_LR,Number=1,Type=Float,Description="Log likelihood ratio of a hidden paralog over a real variant, from coverage and allele balance across samples">"#,
     r#"##INFO=<ID=PARALOG_POST,Number=1,Type=Float,Description="Posterior probability that this locus is a hidden paralog, under the paralog rate fitted around it (over the whole run where --hidden-dup-window is 0)">"#,
     r#"##FILTER=<ID=hiddenDup,Description="Better explained by a reference-collapsed duplication than by a variant; tail FDR at or below the run's target">"#,
+    r#"##FILTER=<ID=foreignDiff,Description="A heterozygous call two of whose variant read pairs share a difference from the reference where no variant is called, at PARALOG_POST at or above the rule's gate: likely made by reads of another copy of the sequence">"#,
 ];
+
+/// **The shared-difference rule's id**, as it appears in a tagged record's `FILTER` column —
+/// declared beside the hidden-duplication filter's, whose pass applies it
+/// (`hidden_paralog_filter.md` §12).
+pub const FOREIGN_DIFFERENCE_FILTER_ID: &str = "foreignDiff";
 
 /// **The filter's id, as it appears in a removed record's `FILTER` column.**
 ///

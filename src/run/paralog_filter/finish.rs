@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use crate::paralog::windowed_prior::WindowedPriorConfig;
 use crate::paralog::{CalibrationConfig, CoverageFitConfig, ParalogModelParams};
+use crate::region_typing::GenomeRegions;
 use crate::types::{InbreedingF, Ploidy};
 use crate::vcf::{
     FinishedVcf, HiddenParalogProvenance, VcfHeaderMetadata, VcfWriteError, VcfWriter,
@@ -225,12 +226,16 @@ pub fn fit_score_and_write_the_calls(
     ploidy: Ploidy,
 ) -> Result<FilteredRun, ParalogFilterError> {
     fit_score_and_write_the_calls_explaining(
-        spill, histograms, inbreeding, asked_for, output, metadata, ploidy, None,
+        spill, histograms, inbreeding, asked_for, output, metadata, ploidy, None, None,
     )
 }
 
 /// `fit_score_and_write_the_calls`, also keeping the verdict of every record `explained` asks
 /// about (`--explain-loci`). **What is written does not depend on it.**
+///
+/// `walked` is the regions the run walked, which the shared-difference rule needs: a difference
+/// its reads share outside them is one the run never looked at, not one it left uncalled
+/// ([`super::shared_differences`]). `None` counts every position as walked.
 ///
 /// # Panics
 ///
@@ -241,7 +246,8 @@ pub fn fit_score_and_write_the_calls(
 /// As `fit_score_and_write_the_calls`.
 #[expect(
     clippy::too_many_arguments,
-    reason = "fit_score_and_write_the_calls's seven and the explanation it may be asked for"
+    reason = "fit_score_and_write_the_calls's seven, the regions walked and the explanation it \
+              may be asked for"
 )]
 pub fn fit_score_and_write_the_calls_explaining(
     spill: &SpillFile,
@@ -251,12 +257,21 @@ pub fn fit_score_and_write_the_calls_explaining(
     output: &Path,
     metadata: VcfHeaderMetadata,
     ploidy: Ploidy,
+    walked: Option<&GenomeRegions>,
     explained: Option<&mut ParalogExplanations>,
 ) -> Result<FilteredRun, ParalogFilterError> {
     // **What a later run needs to finish this one from its spill, kept before anything here can
     // fail** (`resume`): calling has ended, and the histograms exist nowhere else. A run that
     // cannot keep them goes on — it only loses the chance to be resumed, which it says.
-    match super::resume::save(spill, &histograms, inbreeding, asked_for, &metadata, ploidy) {
+    match super::resume::save(
+        spill,
+        &histograms,
+        inbreeding,
+        asked_for,
+        &metadata,
+        ploidy,
+        walked,
+    ) {
         Ok(()) => tracing::debug!("resume point kept beside the spill"),
         Err(why) => tracing::warn!(
             "this run could not keep what resuming it would need, and goes on without: {}",
@@ -286,7 +301,7 @@ pub fn fit_score_and_write_the_calls_explaining(
     let fitting = began_fitting.elapsed();
 
     let began_scoring = Instant::now();
-    let verdicts = score_the_parked_records_and_resolve_the_cut_windowed(
+    let mut verdicts = score_the_parked_records_and_resolve_the_cut_windowed(
         spill,
         &scoring,
         target_fdr,
@@ -294,6 +309,9 @@ pub fn fit_score_and_write_the_calls_explaining(
         WindowedPriorConfig::for_window(window_bases).as_ref(),
     )
     .map_err(ParalogFilterError::Scoring)?;
+    if let Some((_, places)) = verdicts.shared_differences.as_mut() {
+        places.walked = walked.cloned();
+    }
     let scoring_wall = began_scoring.elapsed();
 
     // **The writing clock starts here, before the header is assembled**, because assembling it
@@ -457,6 +475,14 @@ pub fn what_to_tell_the_operator(run: &FilteredRun) -> Vec<String> {
             "  {} flank change record(s) of flagged STR windows written on their own reads; {} \
              not needed, their window record kept",
             did.flank_records_written, did.flank_records_not_needed,
+        ));
+    }
+    // **The shared-difference rule** (spec §12), whose removals are not in the counts above.
+    if let Some((gate, _)) = &verdicts.shared_differences {
+        lines.push(format!(
+            "  shared-difference rule (PARALOG_POST at least {gate}): {} record(s) dropped, {} \
+             tagged",
+            did.foreign_dropped, did.foreign_tagged,
         ));
     }
 

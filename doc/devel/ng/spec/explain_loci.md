@@ -73,7 +73,7 @@ meaning does.
 | `partial` | sample × partial observation | reads | `witnessed`, `compatible_with` (candidate alleles it fits) |
 | `evidence` | sample × observation the tract row scores, repeat tracts only | reads | `witness` (`complete` or `partial`), `flank_deletion` (left+right bases), `read_group` |
 | `callable` | sample | `callable` or `set_aside` | why, when set aside |
-| `likelihood` | sample × genotype | the genotype's log-likelihood, natural log | `exact`: every digit |
+| `likelihood` | sample × genotype | the genotype's log-likelihood, natural log | `exact`: every digit; `log_prior`: the genotype's prior, natural log, normalised over the genotypes; `posterior`: its posterior probability (both on a called sample only) |
 | `genotype` | sample | the called GT | `GQ`, `missing`, `reads_were_uninformative` |
 | `site` | locus | QUAL as written | `uncorrected_qual`, `ABPEN`, `SPPEN`, `converged`, `passes`, `filter` |
 | `paralog` | locus scored by the hidden-paralog filter | `kept`, `tagged` or `dropped` | `LR`, `posterior` |
@@ -94,6 +94,15 @@ far from zero and no `reads` row. At SL4.0ch05:51017179 a sample's 10 reads spel
 full and ran on into a variant in the next record; all 10 reached the row as partials. The `likelihood` rows' `exact` value is there because the flatness test behind
 `reads_were_uninformative` compares a row's values exactly, and two values that agree to four
 decimals can still differ in it.
+
+**Why a call went the way it did** is the `likelihood` rows' `log_prior` beside the likelihood,
+added 2026-12-06: the call is the genotype with the largest likelihood plus prior, so the two gaps
+between any pair of genotypes say how much of the decision each made. The prior is recovered from
+the call rather than kept: the posterior is likelihood plus prior, normalised, so
+`ln(posterior) − likelihood` is the log prior up to a constant, which making the priors sum to one
+fixes. It is exact to rounding wherever the posterior has not underflowed; a genotype whose
+posterior is zero shows `−inf`. At HG002 chr20:14,249,859 (10×, 1 reference and 11 variant reads),
+`1/1` leads `0/1` by 0.97 in likelihood and trails it by 0.83 in prior, and is called with GQ 3.3.
 
 ### 4.2 Loci the caller never saw
 

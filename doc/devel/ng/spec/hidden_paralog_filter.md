@@ -837,3 +837,137 @@ strict binomial the highest score a split alone could reach at one copy's depth 
 **What was not changed.** No mapping-quality term (§1.2 stands). No change to the depth
 likelihood, the configurations, the prior, or the cut. A larger dispersion that would make depth the
 gate again was measured and declined (report §5.2).
+
+## 12. The shared-difference rule — built 2026-12-06, not adopted
+
+*Built on branch `foreign-diff`; version 2 of "called" (below) is the built-in behaviour, the
+owner's choice on 2026-12-06. Adoption is the owner's decision. Evidence:
+[`low_share_hets_linkage_2026-12-06.md`](../../reports/low_share_hets_linkage_2026-12-06.md) §1, §9
+(the analysis) and [`foreign_diff_2026-12-06.md`](../../reports/foreign_diff_2026-12-06.md) (the
+build and its measurements).*
+
+**What it removes.** A heterozygous call two or more of whose variant read pairs share one
+difference from the reference at a position where the run calls no variant, at a record whose
+`PARALOG_POST` is at least 1 in 1,000. Reads from another copy of the sequence carry that copy's
+own differences, and reads of a real variant do not, so two variant read pairs sharing an uncalled
+difference mark the call as made by another copy. The rule alone removes more true calls than false
+ones (on HG002 at 30x, chromosomes 19–22, every heterozygous SNP call: 964 true against 457 false);
+`PARALOG_POST`, which this filter already writes on every record, says where the sequence is
+duplicated, and the gate is what makes the rule pay.
+
+**Where each half is computed.**
+
+1. **The walk lists** (`src/locus_generation/pileup/shared_differences.rs`). The misplacement
+   look-ahead already compares every read with the reference; each read leaves it carrying its
+   substitutions at base quality 20 or more (`PreparedRead::differences`). At admission the walk
+   files them under the read's pair. At each locus, for each non-reference sequence two or more
+   read pairs show, it lists the positions within 800 bases of the locus, and outside it, where two
+   or more of those pairs show the same base
+   (`SequenceObservation::shared_differences`, at most 32, the nearest kept). **A pair's reads that
+   start after the locus's last base are not counted**: they have not reached the walk when the
+   locus is handed over, and holding loci back for them would hold every locus behind. The list
+   depends only on the reads, so it is the same at any thread count and wherever a region starts.
+2. **The list travels**: in the psp, as the body field `observation-shared-differences`
+   (format 1.3); in the merge, as `SampleSupport::shared_differences`, from a sequence a sample's
+   record showed whole (an allele composed read by read across several records carries none); on
+   the record, as `VcfRecord::het_shared_differences` — for each sample whose genotype holds the
+   reference and one alternative shown by two or more reads, that alternative's list; on the spill,
+   beside the samples (spill format 3).
+3. **Pass three decides** (`src/run/paralog_filter/shared_differences.rs`). A listed position
+   is **called** when a record the run parked covers it, `POS` to the end of `REF` — **whether or
+   not this filter flags that record** (a window record's flank changes count where they are
+   written). Pass two keeps every record's place for it: the contig and position the windowed rate
+   keeps already, and the `REF` length, 4 bytes a record more. **The rule reads no verdict of its
+   own**, so the order records are decided in cannot matter.
+
+   *Why a flagged record counts as a call (version 2; the owner's choice, 2026-12-06).* Where this
+   filter flags most records of a stretch, the few it keeps sit among positions that would read as
+   uncalled, and counting flagged records as no call (version 1) would remove them for the filter's
+   verdicts on their neighbours rather than for their own reads. The two versions measured:
+
+   | | version 1 | version 2 |
+   |---|---|---|
+   | HG002 chr19–22, 30x: false / true heterozygous SNP calls removed (merge candidate) | 204 / 16 | 192 / 7 |
+   | HG002 chr19–22, ~10x (merge candidate) | 105 / 9 | 89 / 9 |
+   | simulation, sample-only duplications: false calls left at copy differences, one sample at 10x / 30x, cohort of 30 at 3x | 851 / 83 / 153 | 927 / 186 / 242 |
+   | simulation: true introgression variants removed, any cell | 0 or 1 | 0 or 1 |
+   | 63 tomato accessions at ~3x, parameters estimated: records removed by version 1 only, with five or more homozygous carriers | 85 of 312 | — |
+
+   Version 1 removes about 15 more false calls on HG002, and more of a copy present only in the
+   sample in the simulation: when pvc calls some of the copy's differences and this filter flags
+   them, version 1 leaves them uncalled, so the reads that share them still count against the copy's
+   other calls. Its cost is in thin inbred cohorts, where a real variant is mostly homozygous: the 85
+   tomato records have no truth, but variant reads that map almost as well as the reference reads in
+   several homozygous accessions look like real variants, and a hidden duplication large enough to
+   matter is caught in a cohort by the filter itself. HG002 figures from
+   [`merge_candidate_2026-12-06.md`](../../reports/merge_candidate_2026-12-06.md) (the step and the
+   rule together; [`foreign_diff_2026-12-06.md`](../../reports/foreign_diff_2026-12-06.md) §3.2 has
+   them without the step); simulation figures from `sim_dup_introgression_2026-12-06.md` (branch
+   `sim-dup-introg`).
+
+**Where the run did not look (2026-12-06).** A listed position outside the regions the run walked
+is **unknown**: it neither makes the call fail nor counts as called. With `--regions`, pvc writes
+no record outside the regions, but the reads over a call near a region's edge reach past it, so a
+real neighbouring variant there used to read as uncalled and the rule removed the call. On GIAB's
+tandem-repeat benchmark (HG002, 50,000 regions averaging 122 bases) at 5x, the rule removed 78 true
+calls and 7 false ones; of the 64 true calls removed that match a truth variant by position, 62 had
+an uncalled true variant on the same chromosome copy within 800 bases, and for only 8 of them did
+one lie inside the regions. Calling the same regions widened by 800 bases and scoring only the
+originals, the rule removed 0 true and 4 false calls
+([`combined_tr_shift_2026-12-06.md`](../../reports/combined_tr_shift_2026-12-06.md) §4).
+
+How it is decided. Pass three holds the regions the run walked beside each record's place (the
+regions `--regions` named, or the regions the psps were written over), and asks of a listed
+position, in this order: does a record cover it (called); does a walked region hold it (uncalled,
+the call fails); otherwise unknown. Each is a binary search, nothing is allocated per call, and no
+verdict feeds another. A resumed run reads the regions from its resume manifest; a manifest written
+before they were kept has none, and every position then counts as walked, as before.
+
+**A sample is not judged** when none of its listed positions is uncalled inside the walked regions
+and at least one lies outside them. It leaves the count of samples the rule can judge rather than
+counting as passing: its reads say nothing about the positions that would decide it, and counted as
+passing, samples near a region's edge would outvote, on no evidence, the samples whose reads do show
+an uncalled difference inside the region. At one sample nothing differs: an unjudged sample is kept
+either way.
+
+A run over whole contigs walks every position a read can show, so there nothing changes. Measured
+on HG002 chromosome 20 (30x BAM thinned to 10x, 4 threads): the VCF body is byte-identical before
+and after, with `--regions` naming the whole chromosome and without `--regions`. On 10,843 regions
+of about 120 bases centred on every fifth GIAB heterozygous variant of chromosome 20 (1.3 Mb), the
+rule removed, before and after, labelled by the GIAB truth (inside its confident regions):
+
+| | before: false / true | after: false / true |
+|---|---|---|
+| 5x (30x thinned) | 19 / 400 | 1 / 1 |
+| 10x | 4 / 100 | 0 / 0 |
+| 5x, gate open (`PVC_FOREIGN_GATE=0`) | 28 / 585 | 1 / 1 |
+
+The windows are a deliberately hard case — every one holds a true heterozygote, with others within
+reach of its reads — so the counts show the defect's size there, not a rate to expect elsewhere.
+
+**One sample to thousands.** A read pair belongs to one sample, so lists are per sample. A record
+goes when the samples failing the test are at least a quarter of the samples the rule can judge
+there, and at least one. At one sample that is the per-sample rule. The quarter is unmeasured in a
+cohort: chosen between the share of false heterozygotes behind the gate that fail (70 in 100 at
+30x, 45 in 100 at 10x on HG002) and of true ones (1.4 in 100 at 30x). **Pooling read pairs across
+samples** — a paralog's differences sit at the same positions in every carrier, so ten carriers at
+3x would give about one sample at 30x — needs the shared positions per read pair rather than per
+sample, and is not built.
+
+**Three reads to hundreds.** At about 3x two variant read pairs over one position are rare, and the
+rule removes little: on HG002, 14 false and 6 true of 44,595 heterozygous SNP calls on chromosomes
+19–22. At 30x it removes 205 false and 8 true of 142,716 (both without the allele-balance step). Nothing in it grows with depth but the list's
+computation, which runs only on sequences two or more pairs show.
+
+**What it costs.** One empty `Vec` on every prepared read and one boxed slice on every sequence
+observation, empty but where a variant's pairs share differences; the walk's store holds the
+differing reads of about 1,800 bases a sample; the psp adds one byte a record and the list where
+there is one; pass two adds 4 bytes a record.
+
+**Removed or tagged.** As this filter: dropped by default, written on `FILTER` `foreignDiff` under
+`--hidden-dup-tag`. A record this filter flags is never also judged by the rule. The run report
+counts what the rule did on its own line.
+
+**Experiment switch, not an interface.** `PVC_FOREIGN_GATE` sets the gate, or `off` turns the
+rule off. The switch between the two definitions of "called" (`PVC_FOREIGN_FLAGGED_CALLED`) was
+removed when the owner chose version 2.

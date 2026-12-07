@@ -220,6 +220,7 @@ mod tests {
     /// not read is fixed, so a fixture's numbers are only the ones under test.
     fn obs(read_witness: ReadWitness, num_obs: u32) -> SequenceObservation {
         SequenceObservation {
+            shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: Box::from(&b"A"[..]),

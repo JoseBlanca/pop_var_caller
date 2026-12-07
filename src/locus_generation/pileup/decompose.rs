@@ -236,6 +236,7 @@ mod tests {
             alignment_start + span - 1
         };
         PreparedRead {
+            differences: Vec::new(),
             chrom_id: 0,
             alignment_start,
             alignment_end,

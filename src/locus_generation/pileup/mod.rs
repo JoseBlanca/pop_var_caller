@@ -61,6 +61,7 @@
 mod active_read_set;
 mod chain_id_allocator;
 mod cigar_cursor;
+mod clipped_snp_evidence;
 mod decompose;
 mod errors;
 mod fast_column;
@@ -72,6 +73,7 @@ mod partial_rescore;
 /// so which reads survive a cap is a fact about the reads and not about the container
 /// that happens to hold them.
 mod read_sampling;
+mod shared_differences;
 mod witnessed_ref;
 
 /// The deleted caller's end-to-end walker suite, transcribed and run against ng's walk
@@ -201,6 +203,7 @@ mod chain_renaming_tests {
             },
             reference_bases: Box::from(&b"A"[..]),
             observations: vec![SequenceObservation {
+                shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: Box::from(&b"A"[..]),
@@ -350,6 +353,10 @@ pub(crate) struct WalkerConfig {
     /// that stop inside it counted ([`partial_rescore`]). See
     /// [`DEFAULT_MIN_INDEL_LEN`](partial_rescore::DEFAULT_MIN_INDEL_LEN).
     pub clipped_partials_min_indel_len: Option<u32>,
+    /// **The clipped-substitution rule, or `None` for the rule off**: at a one-base locus an
+    /// aligned read shows a substitution at, a soft-clipped read showing it too counts as one
+    /// more read ([`clipped_snp_evidence`]). Set from `PVC_SOFTCLIP` by default.
+    pub clipped_snp_rule: Option<clipped_snp_evidence::ClippedSnpRule>,
 }
 
 impl Default for WalkerConfig {
@@ -364,6 +371,7 @@ impl Default for WalkerConfig {
             mate_lookup_window: DEFAULT_MATE_LOOKUP_WINDOW,
             max_active_reads: DEFAULT_MAX_ACTIVE_READS,
             clipped_partials_min_indel_len: Some(partial_rescore::DEFAULT_MIN_INDEL_LEN),
+            clipped_snp_rule: clipped_snp_evidence::ClippedSnpRule::from_env(),
         }
     }
 }

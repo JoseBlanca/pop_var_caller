@@ -34,8 +34,8 @@
 
 use super::TractWidening;
 use super::{
-    FilterVerdict, MapqPool, PaddingBase, SampleCall, SampleColumn, SampleReadCounts,
-    TractAnnotation, VcfRecord,
+    FilterVerdict, HetSharedDifferences, MapqPool, PaddingBase, SampleCall, SampleColumn,
+    SampleReadCounts, TractAnnotation, VcfRecord,
 };
 use crate::calling::genotype_table::{GenotypeIdx, GenotypeTable};
 use crate::calling::quality::artifact_correction::ArtifactPenalties;
@@ -79,6 +79,11 @@ pub struct SampleEvidenceForOutput {
     /// same thing about its window — that there is none. It reaches no VCF field today; the
     /// hidden-duplication filter is what reads it.
     pub window_coverage: WindowCoverage,
+    /// **Each written allele's shared differences in this sample** — `(written allele,
+    /// positions)`, from the merge's
+    /// [`SampleSupport::shared_differences`](crate::cohort_observation::SampleSupport::shared_differences)
+    /// renumbered as the locus's table numbers its alleles. Empty at most loci.
+    pub shared_differences: Vec<(usize, Box<[u32]>)>,
 }
 
 /// **Everything a record needs that the called locus does not already carry.**
@@ -172,6 +177,10 @@ pub fn assemble_record(
         .iter()
         .map(|bases| bases.to_vec().into_boxed_slice())
         .collect();
+
+    // **Read before any alternative is dropped**, while the genotypes and the evidence still
+    // number alleles the same way.
+    let het_shared_differences = het_shared_differences_of(locus, &evidence.samples);
 
     let sample_columns: Vec<SampleColumn> = locus
         .per_sample
@@ -303,6 +312,7 @@ pub fn assemble_record(
         repeat_tract,
     );
     record.replace_read_alleles(read_alleles);
+    record.replace_het_shared_differences(het_shared_differences);
     record
 }
 
@@ -683,6 +693,46 @@ fn written_rows(call: &SampleGenotypeCall) -> Option<GenotypeRows> {
         SampleGenotypeCall::Called { genotype_rows, .. } => Some(genotype_rows.clone()),
         SampleGenotypeCall::Missing => None,
     }
+}
+
+/// **The heterozygous calls the shared-difference rule can judge, and what each one's variant
+/// read pairs share** (`doc/devel/ng/spec/hidden_paralog_filter.md` §12).
+///
+/// A sample counts when its written genotype holds the reference and exactly one alternative, and
+/// two or more of its reads show that alternative: below two read pairs nothing can be shared,
+/// and the rule has no evidence either way.
+fn het_shared_differences_of(
+    locus: &LocusInference,
+    samples: &[SampleEvidenceForOutput],
+) -> HetSharedDifferences {
+    let mut het = HetSharedDifferences::default();
+    for (index, (call, sample)) in locus.per_sample.iter().zip(samples).enumerate() {
+        let SampleCall::Called { genotype, .. } = written_call(call) else {
+            continue;
+        };
+        let alleles = genotype.alleles();
+        let mut alternatives = alleles.iter().filter(|allele| allele.0 != 0);
+        let Some(alternative) = alternatives.next().map(|allele| usize::from(allele.0)) else {
+            continue;
+        };
+        if alleles.iter().all(|allele| allele.0 != 0)
+            || alternatives.any(|other| usize::from(other.0) != alternative)
+            || sample.allele_reads.get(alternative).copied().unwrap_or(0) < 2
+        {
+            continue;
+        }
+        het.testable_samples += 1;
+        if let Some((_, positions)) = sample
+            .shared_differences
+            .iter()
+            .find(|(allele, _)| *allele == alternative)
+        {
+            // PANIC-FREE: a run's samples are counted in a `u32` everywhere downstream.
+            let index = u32::try_from(index).expect("a run's samples are counted in a u32");
+            het.samples.push((index, positions.clone()));
+        }
+    }
+    het
 }
 
 fn written_call(call: &SampleGenotypeCall) -> SampleCall {

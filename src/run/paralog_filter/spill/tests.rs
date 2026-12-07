@@ -72,7 +72,7 @@ fn a_sample_without_a_window(ref_reads: u32, alt_reads: u32) -> SpilledSample {
 
 /// A biallelic SNP two samples covered, one of them with no window.
 fn a_snp_two_samples_covered() -> SpillEntry {
-    SpillEntry {
+    SpillEntry { het_shared_differences: crate::vcf::HetSharedDifferences::default(),
         contig: ContigId(3),
         position: Position(1_000_000),
         is_repeat_tract: false,
@@ -89,7 +89,7 @@ fn a_snp_two_samples_covered() -> SpillEntry {
 /// A repeat tract two samples covered, one of them with no window. Its samples carry read counts
 /// as every record's do (spec §3.2).
 fn a_tract_two_samples_covered() -> SpillEntry {
-    SpillEntry {
+    SpillEntry { het_shared_differences: crate::vcf::HetSharedDifferences::default(),
         contig: ContigId(3),
         position: Position(2_000_000),
         is_repeat_tract: true,
@@ -107,6 +107,7 @@ fn a_tract_two_samples_covered() -> SpillEntry {
 /// out byte by byte. Every test that corrupts a byte by index uses this one.
 fn a_tiny_record() -> SpillEntry {
     SpillEntry {
+        het_shared_differences: crate::vcf::HetSharedDifferences::default(),
         contig: ContigId(1),
         position: Position(300),
         is_repeat_tract: false,
@@ -206,6 +207,7 @@ fn holds_the_same_bits(left: &SpillEntry, right: &SpillEntry) -> bool {
         window_record_offset,
         line,
         samples,
+        het_shared_differences,
     } = left;
     let SpillEntry {
         contig: other_contig,
@@ -214,6 +216,7 @@ fn holds_the_same_bits(left: &SpillEntry, right: &SpillEntry) -> bool {
         window_record_offset: other_window_record_offset,
         line: other_line,
         samples: other_samples,
+        het_shared_differences: other_het_shared_differences,
     } = right;
 
     contig == other_contig
@@ -222,6 +225,7 @@ fn holds_the_same_bits(left: &SpillEntry, right: &SpillEntry) -> bool {
         && window_record_offset == other_window_record_offset
         && line == other_line
         && samples_hold_the_same_bits(samples, other_samples)
+        && het_shared_differences == other_het_shared_differences
 }
 
 /// The samples, compared by bit pattern.
@@ -471,6 +475,27 @@ fn a_snp_with_a_sample_that_has_no_window_comes_back_with_the_absence_intact() {
     );
 }
 
+/// **The shared-difference rule's input round-trips**, and a listed sample past the entry's
+/// samples is refused (spec §12).
+#[test]
+fn the_shared_differences_round_trip_and_a_sample_past_the_entry_is_refused() {
+    let mut entry = a_snp_two_samples_covered();
+    entry.het_shared_differences = crate::vcf::HetSharedDifferences {
+        testable_samples: 2,
+        samples: vec![(1, vec![1_000, 1_200, 1_700].into())],
+    };
+    let back = assert_round_trips(&entry);
+    assert_eq!(back.het_shared_differences, entry.het_shared_differences);
+
+    entry.het_shared_differences.samples[0].0 = 2;
+    let bytes = encoded_bytes(&[entry]);
+    let refused = SpillReader::new(bytes.as_slice(), 1)
+        .next()
+        .expect("one entry")
+        .expect_err("sample 2 of an entry holding two");
+    assert!(format!("{refused:?}").contains("shared_differences"), "{refused:?}");
+}
+
 #[test]
 fn a_nan_comes_back_as_the_same_nan_and_not_merely_as_a_nan() {
     // A NaN with a payload of its own: a codec that reconstructed absence by writing
@@ -539,6 +564,7 @@ fn a_repeat_tract_round_trips_with_its_tract_flag_and_its_read_counts() {
     // Both facts must come back: the tract flag, which the writer's ordering rule reads, and the
     // counts, which the scorer reads (spec §3.2).
     let entry = SpillEntry {
+        het_shared_differences: crate::vcf::HetSharedDifferences::default(),
         contig: ContigId(0),
         position: Position(1),
         is_repeat_tract: true,
@@ -724,6 +750,8 @@ fn the_encoding_matches_the_layout_the_spec_fixes() {
             0x00, 0x00, 0x00, 0x40, // mean_depth 2.0
             0x03, // ref_reads 3
             0x82, 0x01, // alt_reads 130, two varint bytes
+            0x00, // no sample the shared-difference rule can judge     — offset 20
+            0x00, // none listed                                        — offset 21
         ]
     );
     assert_eq!(
@@ -856,12 +884,14 @@ fn a_body_cut_anywhere_inside_names_the_field_the_bytes_ran_out_in() {
         (17, "ref_reads"),
         (18, "alt_reads"),
         (19, "alt_reads"),
+        (20, "shared_differences"),
+        (21, "shared_differences"),
     ];
 
     let whole = raw_body(&a_tiny_record());
     assert_eq!(
         whole.len(),
-        20,
+        22,
         "the byte list moved and the offsets below move with it"
     );
 
@@ -917,7 +947,8 @@ fn a_failure_inside_the_samples_names_which_sample() {
     })
     .len();
     let bytes_per_sample = (whole.len() - head) / 3;
-    let two_bytes_into_the_second_sample = head + bytes_per_sample + 2;
+    // The head ends with the shared-difference rule's two empty counts, after the samples.
+    let two_bytes_into_the_second_sample = head - 2 + bytes_per_sample + 2;
 
     let mut reader = SpillReader::new(
         Cursor::new(framed(&whole[..two_bytes_into_the_second_sample], None)),
@@ -1360,6 +1391,7 @@ fn any_entry() -> impl Strategy<Value = (SpillEntry, RecordFragments)> {
                 });
                 (
                     SpillEntry {
+                        het_shared_differences: crate::vcf::HetSharedDifferences::default(),
                         contig: ContigId(contig),
                         position: Position(position),
                         is_repeat_tract,

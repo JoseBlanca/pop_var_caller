@@ -52,9 +52,9 @@ pub use encode::{
     mapping_quality_text, penalty_text, quality_text, record_line, sample_columns,
 };
 pub use header::{
-    FILE_FORMAT, HIDDEN_PARALOG_FILTER_ID, HeaderContig, HeaderMetadataError,
-    HiddenParalogProvenance, MAX_CONTIG_LENGTH, PARALOG_POSTERIOR_DECIMALS, PARALOG_RATIO_DECIMALS,
-    VcfHeaderMetadata, WindowedPriorProvenance, header_text,
+    FILE_FORMAT, FOREIGN_DIFFERENCE_FILTER_ID, HIDDEN_PARALOG_FILTER_ID, HeaderContig,
+    HeaderMetadataError, HiddenParalogProvenance, MAX_CONTIG_LENGTH, PARALOG_POSTERIOR_DECIMALS,
+    PARALOG_RATIO_DECIMALS, VcfHeaderMetadata, WindowedPriorProvenance, header_text,
 };
 pub use writer::{FinishedVcf, RecordPlace, VcfWriteError, VcfWriter, writer_reads_fragments};
 
@@ -167,6 +167,26 @@ pub struct VcfRecord {
     /// record to the step that writes phase, and moves wherever the record moves. Empty on a
     /// repeat-tract record, whose observations name no reads.
     read_alleles: RecordReadAlleles,
+    /// **The heterozygous calls the shared-difference rule can judge, and what their variant
+    /// read pairs share** (`doc/devel/ng/spec/hidden_paralog_filter.md` §12). **Never written to
+    /// the file**: it travels to the hidden-duplication filter's spill, which decides the rule
+    /// once every record exists. Empty on a repeat-tract record and wherever no sample is such a
+    /// call.
+    het_shared_differences: HetSharedDifferences,
+}
+
+/// **What the shared-difference rule needs from one record**: how many samples it can judge
+/// there, and, for those whose variant read pairs share a difference from the reference, where.
+///
+/// A sample is judged where its genotype holds the reference and exactly one alternative, and
+/// two or more of its reads show that alternative.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct HetSharedDifferences {
+    /// The samples the rule can judge here.
+    pub testable_samples: u32,
+    /// For each of them whose variant read pairs share differences: its index in the run's
+    /// sample order and the 1-based positions, ascending. In sample order.
+    pub samples: Vec<(u32, Box<[u32]>)>,
 }
 
 impl VcfRecord {
@@ -336,6 +356,7 @@ impl VcfRecord {
             filter,
             repeat_tract,
             read_alleles: RecordReadAlleles::default(),
+            het_shared_differences: HetSharedDifferences::default(),
         }
     }
 
@@ -416,6 +437,20 @@ impl VcfRecord {
     /// Replace the record's read alleles, handing back what it held.
     pub fn replace_read_alleles(&mut self, read_alleles: RecordReadAlleles) -> RecordReadAlleles {
         std::mem::replace(&mut self.read_alleles, read_alleles)
+    }
+
+    /// What the shared-difference rule needs from this record ([`HetSharedDifferences`]).
+    #[must_use]
+    pub fn het_shared_differences(&self) -> &HetSharedDifferences {
+        &self.het_shared_differences
+    }
+
+    /// Replace what the shared-difference rule reads, handing back what the record held.
+    pub fn replace_het_shared_differences(
+        &mut self,
+        het: HetSharedDifferences,
+    ) -> HetSharedDifferences {
+        std::mem::replace(&mut self.het_shared_differences, het)
     }
 
     /// **What marks this a repeat-tract record** — `None` at a SNP or indel.

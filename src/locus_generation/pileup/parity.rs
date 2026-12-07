@@ -278,6 +278,7 @@ fn generate_read(
     });
 
     let read = PreparedRead {
+        differences: Vec::new(),
         chrom_id,
         alignment_start: start,
         alignment_end,
@@ -717,6 +718,8 @@ impl PartialEq for ComparableLocus {
                         chain_ids: our_ids,
                         flank_deletion: our_flank_deletion,
                         held_flank: our_held_flank,
+                        // ng's, filled after the walk hands a locus over; production has none.
+                        shared_differences: _,
                     } = ours;
                     our_observation_bases == &theirs.bases
                         && our_witness == &theirs.read_witness
@@ -1204,6 +1207,7 @@ fn a_deletion_anchored_before_its_record_contributes_none_of_the_bases_it_delete
         seq_len: usize,
     ) -> PreparedRead {
         PreparedRead {
+            differences: Vec::new(),
             chrom_id: 0,
             alignment_start: start,
             alignment_end: end,
@@ -1471,6 +1475,7 @@ fn both_walkers_report_the_same_error_on_the_same_malformed_input() {
         seq_len: usize,
     ) -> PreparedRead {
         PreparedRead {
+            differences: Vec::new(),
             chrom_id: 0,
             alignment_start: start,
             alignment_end: end,
@@ -1526,6 +1531,7 @@ fn both_walkers_report_the_same_error_on_the_same_malformed_input() {
             },
             reference_bases: Box::from([reference]),
             observations: vec![SequenceObservation {
+                shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: Box::from(&b"A"[..]),
@@ -1640,7 +1646,13 @@ fn both_walkers_report_the_same_error_on_the_same_malformed_input() {
         let case = Case {
             reference: reference.clone(),
             reads,
-            config: WalkerConfig::default(),
+            // The clipped-substitution rule holds a locus showing a substitution until reads
+            // past it arrive, so a walk that fails first never hands it over; production had no
+            // such rule, and its frozen stream is compared with the rule off.
+            config: WalkerConfig {
+                clipped_snp_rule: None,
+                ..WalkerConfig::default()
+            },
             reads_with_live_adaptor_boundary: 0,
         };
         assert_same_walk(name, &ng_walk(&case), &frozen);

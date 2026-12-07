@@ -854,6 +854,7 @@ pub fn fill_generic_emissions(
             read_group.minted_error(observation.q_sum, observation.num_reads),
         );
     }
+    scratch.fill_mismapped_shares(evidence.supported);
 
     if evidence.partials.is_empty() {
         return;
@@ -1024,6 +1025,12 @@ pub fn assemble_genotype_log_likelihood_row(
         let charged_error = scratch
             .charged_error_of_supported(at)
             .min(MAX_CHARGED_ERROR);
+        // **The chance these reads were placed here from elsewhere**, judged against the
+        // sample's other reads at this locus (fix A, `mapping_contrast`). Such a read shows what
+        // it shows whatever the genotype, so its term is a constant `m` beside the mixture; at
+        // `m = 0`, nearly every observation, the expression is the old one bit for bit.
+        let placed_elsewhere = scratch.mismapped_share_of_supported(at);
+        let placed_here = 1.0 - placed_elsewhere;
         // The same, unscaled — what an indel error is charged (spec §3.5, amended 2026-10-21).
         let minted_error = scratch.minted_error_of_supported(at).min(MAX_CHARGED_ERROR);
 
@@ -1056,7 +1063,11 @@ pub fn assemble_genotype_log_likelihood_row(
                 .map(|(&copies, &value)| copy_share[copies as usize] * value)
                 .sum();
             slot.0 += reads
-                * float::ln(from_this_individual * own + from_somebody_else_carrying_this_allele);
+                * float::ln(
+                    placed_here
+                        * (from_this_individual * own + from_somebody_else_carrying_this_allele)
+                        + placed_elsewhere,
+                );
         }
     }
 
@@ -1736,6 +1747,9 @@ mod tests {
             forward_reads: f64::from(num_reads / 2),
             placed_left_reads: f64::from(num_reads / 2),
             low_quality_reads: 0,
+            fragments: num_reads,
+            mapq_sum: 60 * num_reads,
+            mapq_sum_sq: 3_600 * u64::from(num_reads),
         }
     }
 
@@ -1864,6 +1878,59 @@ mod tests {
         assert!((calibrated_scored[hom_ref] - want_hom_ref).abs() < 1e-12);
         assert!((calibrated_scored[het] - want_het).abs() < 1e-12);
         assert!((calibrated_scored[hom_alt] - want_hom_alt).abs() < 1e-12);
+    }
+
+    /// **Fix A, in the row: a badly mapped reference minority stops making a homozygote
+    /// heterozygous.** 13 variant reads at mapping quality 65 and 3 reference reads at 28, the
+    /// typical site of the defect, each read charged its mapping error. With the reads' mapping
+    /// qualities equal the heterozygote wins, as it should; with the contrast, `1/1` does, and the
+    /// reference reads' term is exactly `ln((1 − m)·own + m)`.
+    #[test]
+    fn a_reference_minority_mapping_far_worse_than_the_variant_reads_is_discounted() {
+        let alleles = locus(&[b"A", b"C"]);
+        let table = diploid(2);
+        let het = genotype_carrying(&table, &[1, 1]).get() as usize;
+        let hom_alt = genotype_carrying(&table, &[0, 2]).get() as usize;
+        let with_mapq = |allele: u16, reads: u32, mapq: u32| GenericObservation {
+            mapq_sum: mapq * reads,
+            mapq_sum_sq: u64::from(mapq * mapq * reads),
+            // Each read's error is its mapping error, as the mint charges it.
+            q_sum: f64::from(reads) * (-f64::from(mapq) / 10.0 * std::f64::consts::LN_10),
+            ..observation(allele, 0, reads, -1.0)
+        };
+
+        let level = [with_mapq(0, 3, 65), with_mapq(1, 13, 65)];
+        let scored = row(
+            &GenericSampleEvidence::new(&level, 0.0, &[]),
+            &alleles,
+            &table,
+            &uncalibrated(),
+        );
+        assert!(scored[het] > scored[hom_alt] + 10.0, "{scored:?}");
+
+        let contrast = [with_mapq(0, 3, 28), with_mapq(1, 13, 65)];
+        let scored = row(
+            &GenericSampleEvidence::new(&contrast, 0.0, &[]),
+            &alleles,
+            &table,
+            &uncalibrated(),
+        );
+        assert!(scored[hom_alt] > scored[het] + 5.0, "{scored:?}");
+
+        let mut m = vec![0.0; 2];
+        super::super::mapping_contrast::fill_mismapped_shares_with(
+            &contrast,
+            super::super::mapping_contrast::LOCUS_SPREAD_FLOOR,
+            &mut m,
+        );
+        let (reference_error, variant_error) = (float::powf(10.0, -2.8), float::powf(10.0, -6.5));
+        let expected_hom_alt = 3.0 * float::ln((1.0 - m[0]) * reference_error / 3.0 + m[0])
+            + 13.0 * float::ln(1.0 - variant_error);
+        assert!(
+            (scored[hom_alt] - expected_hom_alt).abs() < 1e-9,
+            "{} against {expected_hom_alt}",
+            scored[hom_alt]
+        );
     }
 
     /// **What counts as one insertion or deletion.** One contiguous run present in one sequence

@@ -126,6 +126,7 @@
 //! a per-locus loop is for.
 
 pub mod generic;
+pub mod mapping_contrast;
 pub mod ssr;
 pub mod ssr_emission;
 pub mod stutter_rates;
@@ -1618,6 +1619,16 @@ pub struct GenericObservation {
     /// carried for the same reason as [`Self::forward_reads`]
     /// (`doc/devel/ng/spec/low_base_quality.md`).
     pub low_quality_reads: u32,
+    /// How many fragments those reads came from, an overlapping pair's two mates counted once
+    /// ([`AlleleSupport::num_fragments`](crate::cohort_observation::AlleleSupport::num_fragments)).
+    /// Carried for the allele-balance step (`doc/devel/ng/spec/calling_quality.md` §6.2); the
+    /// read model does not use it.
+    pub fragments: u32,
+    /// Σ mapping quality over those reads, and Σ of its square — what
+    /// [`mapping_contrast`] compares against the sample's other reads at the locus.
+    pub mapq_sum: u32,
+    /// See [`Self::mapq_sum`].
+    pub mapq_sum_sq: u64,
 }
 
 impl GenericObservation {
@@ -1642,6 +1653,9 @@ impl GenericObservation {
             forward_reads: row.support.num_fwd,
             placed_left_reads: row.support.placed_left,
             low_quality_reads: row.support.num_low_quality,
+            fragments: row.support.num_fragments,
+            mapq_sum: row.support.mapq_sum,
+            mapq_sum_sq: row.support.mapq_sum_sq,
         }
     }
 
@@ -2302,6 +2316,10 @@ pub struct GenericRowScratch {
     /// without the scale — the charge for an indel error (spec §3.5, amended 2026-10-21).
     /// Partials have none: theirs keeps the scale (spec §5.3).
     minted_error: Vec<f64>,
+    /// One entry per **complete** observation: the chance its reads were placed here from
+    /// elsewhere, judged against the sample's other reads at the locus
+    /// ([`mapping_contrast`]). Zero for nearly every observation.
+    mismapped_share: Vec<f64>,
     supported: usize,
     alleles: usize,
 }
@@ -2328,6 +2346,26 @@ impl GenericRowScratch {
         self.charged_error.resize(supported + partials, f64::NAN);
         self.minted_error.clear();
         self.minted_error.resize(supported, f64::NAN);
+        self.mismapped_share.clear();
+        self.mismapped_share.resize(supported, 0.0);
+    }
+
+    /// One complete observation's mismapped share `m`, by its position in
+    /// [`GenericSampleEvidence::supported`].
+    #[must_use]
+    pub fn mismapped_share_of_supported(&self, observation: usize) -> f64 {
+        assert!(
+            observation < self.supported,
+            "complete observation {observation} is past the {} this cache was prepared for",
+            self.supported
+        );
+        self.mismapped_share[observation]
+    }
+
+    /// Fill every complete observation's mismapped share from the sample's evidence.
+    pub fn fill_mismapped_shares(&mut self, supported: &[GenericObservation]) {
+        assert_eq!(supported.len(), self.supported, "a fill for another sample");
+        mapping_contrast::fill_mismapped_shares(supported, &mut self.mismapped_share);
     }
 
     /// One complete observation's charged error `ε̄`, by its position in
@@ -2532,6 +2570,7 @@ mod tests {
                 mapq_sum_sq: 37_442,
                 placed_left: 3.0,
                 num_low_quality: 0,
+                num_fragments: num_reads,
             },
         }
     }
@@ -2583,6 +2622,7 @@ mod tests {
 
     fn ssr_observation(bases: &[u8], witness: ReadWitness, num_obs: u32) -> SequenceObservation {
         SequenceObservation {
+            shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: bases.into(),
@@ -2637,7 +2677,8 @@ mod tests {
         // read's strand share made the strand test asymmetric. `f32` shares kept it at 32 and
         // saved nothing measurable: a row lives for one locus on one worker. Three eights, plus
         // the two-byte allele id and the two four-byte counts padded out to sixteen.
-        assert_eq!(std::mem::size_of::<GenericObservation>(), 40);
+        // 56 since the two mapping-quality sums joined it (fix A, 2026-12-05).
+        assert_eq!(std::mem::size_of::<GenericObservation>(), 56);
         assert_eq!(std::mem::align_of::<GenericObservation>(), 8);
         assert!(!std::mem::needs_drop::<GenericObservation>());
     }

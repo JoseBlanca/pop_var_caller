@@ -4079,12 +4079,15 @@ mod tests {
                 )]
                 .into_iter()
                 .collect();
+                assert!(
+                    target[excess] < 1.0 && target[excess] > 0.999_999,
+                    "{}",
+                    target[excess]
+                );
+                // Offered to calling, it is capped (`fit::inbreeding`), not left out.
                 let coefficients = fitted_inbreeding_of(&hom_excess);
                 let coefficient = coefficients["nearly_fully_inbred"].value.get();
-                assert!(
-                    coefficient < 1.0 && coefficient > 0.999_999,
-                    "{coefficient}"
-                );
+                assert_eq!(coefficient, inbreeding::FITTED_INBREEDING_CAP);
             }
         }
         // Held: an excess at 0 with no distance stays exactly 0.

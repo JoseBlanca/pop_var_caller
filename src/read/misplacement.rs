@@ -459,6 +459,15 @@ impl MisplacementLookahead {
             .sum();
         let ln_misplaced = self.model.ln_misplaced(read.mapq, unexplained, counted);
         read.mq_log_err = charged_ln_error(read.mq_log_err, ln_misplaced);
+        // **The read's differences go with it**, for the walk's shared-difference count
+        // (`crate::locus_generation::pileup::shared_differences`): they were found here
+        // already, and finding them again in the walk would compare every base twice. A read
+        // with none hands its empty buffer back for reuse, as before.
+        if differences.is_empty() {
+            read.differences.clear();
+        } else {
+            read.differences = std::mem::take(&mut differences);
+        }
         self.spare.truncate(self.held.len() + SPARE_KEPT);
         if self.spare.len() < self.held.len() + SPARE_KEPT {
             differences.clear();
@@ -636,6 +645,7 @@ mod tests {
             seq[i] = if seq[i] == b'A' { b'C' } else { b'A' };
         }
         PreparedRead {
+            differences: Vec::new(),
             chrom_id: 0,
             alignment_start: start,
             alignment_end: start + len - 1,

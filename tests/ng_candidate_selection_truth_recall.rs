@@ -206,6 +206,7 @@ fn observation_of(locus: &FixtureLocus) -> CohortObservation {
             .samples
             .iter()
             .map(|sample| SampleSupport {
+                shared_differences: Vec::new(),
                 sample: sample.sample,
                 supported: sample
                     .reads

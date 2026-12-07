@@ -195,6 +195,7 @@ pub fn run_resume_calling(args: &ResumeCallingArgs) -> Result<(), ResumeCallingC
         &args.output,
         metadata,
         point.ploidy,
+        point.walked.as_ref(),
         None,
     )
     .map_err(|source| {

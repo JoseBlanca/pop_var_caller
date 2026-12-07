@@ -190,6 +190,26 @@ pub struct SampleSupport {
     /// five quality sums in `supported` are therefore **divided rather than measured** (see
     /// [`AlleleSupport`]). Zero on a one-record sample, where every sum is exact. Saturating.
     pub reads_composed_across_records: u32,
+    /// **Where two or more of this sample's read pairs showing an allele share a difference
+    /// from the reference**, one entry per allele that has any, ascending by allele — carried
+    /// from [`SequenceObservation::shared_differences`](crate::locus_generation::SequenceObservation::shared_differences)
+    /// for the hidden-duplication filter's shared-difference rule
+    /// (`doc/devel/ng/spec/hidden_paralog_filter.md` §12).
+    ///
+    /// Taken only from a sequence the sample's own record showed whole; an allele composed
+    /// read by read across several of the sample's records carries none, and the rule leaves
+    /// it alone. Empty at most loci.
+    pub shared_differences: Vec<AlleleSharedDifferences>,
+}
+
+/// **One allele's shared differences in one sample**: the positions where two or more of the
+/// sample's read pairs showing it also show one same difference from the reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlleleSharedDifferences {
+    /// Which allele — an index into [`CohortObservation::alleles`].
+    pub allele: usize,
+    /// The 1-based reference positions, ascending.
+    pub positions: Box<[u32]>,
 }
 
 impl SampleSupport {
@@ -452,6 +472,13 @@ pub struct AlleleSupport {
     /// How many had a low base quality inside the record they were seen at
     /// ([`SequenceObservation::num_low_quality`](crate::locus_generation::SequenceObservation::num_low_quality)) — the low-base-quality penalty's count.
     pub num_low_quality: u32,
+    /// How many **fragments** showed this allele: reads, with the two mates of an overlapping
+    /// pair counted once. The read walk names both mates with one chain id and gives the second
+    /// a base quality of zero, so the likelihood already counts such a pair once; this is the
+    /// same count for the allele-balance step, which `num_reads` would see as two
+    /// (`doc/devel/ng/spec/calling_quality.md` §6.2). At most `num_reads`. Equal to it on the STR
+    /// path, whose observations name no reads.
+    pub num_fragments: u32,
 }
 
 impl AlleleSupport {
@@ -470,6 +497,7 @@ impl AlleleSupport {
             mapq_sum_sq: self.mapq_sum_sq.saturating_add(other.mapq_sum_sq),
             placed_left: self.placed_left + other.placed_left,
             num_low_quality: self.num_low_quality.saturating_add(other.num_low_quality),
+            num_fragments: self.num_fragments.saturating_add(other.num_fragments),
         }
     }
 }
