@@ -173,6 +173,31 @@ Carried from `CLAUDE.md`, repeated because it is the most common quiet failure:
 words like *real*, *large*, *significant*, *dominates*, *tracks* are placeholders
 for a number. Replace them. Prefer natural frequencies to small percentages.
 
+## Required: an outside reader before sending (owner, 2026-12-07)
+
+**Every reply that explains something, reports a finding or asks for a decision is read by an
+outside reader before it is sent.** The checks below are run by the writer, with the same context
+that produced the text, so they cannot see what the reader is missing. An outside reader can.
+The owner, after a two-day session of replies built on terms only the writer knew: *"it is really
+the most pressing limiting factor in our work."*
+
+**How.** Start a fresh agent (no fork: it must not inherit the conversation) and give it only:
+
+1. the owner's message being answered, verbatim;
+2. the draft reply, verbatim;
+3. this instruction: *"You are a geneticist who leads this project and knows its code and biology,
+   but you have seen none of the work behind this draft. Quote every sentence you could not
+   understand without asking a question, and every term, name or abbreviation that is used before
+   it is explained or that the owner's message does not contain. For each, say in a few words what
+   you would have to ask. Do not rewrite the draft and do not judge its content."*
+
+Then fix every sentence it quotes (by explaining, naming the program step and the data, or
+deleting), and send. If a fix is large, run the reader again on the new draft.
+
+**Exempt:** one-line acknowledgements, and replies that only say a run started or finished with no
+finding. When in doubt, run it: it costs a minute; an unreadable reply costs the owner's time and
+the project's.
+
 ## The pass before sending
 
 The curse of knowledge specifically disables self-monitoring — you cannot feel the
