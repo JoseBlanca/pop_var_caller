@@ -1291,14 +1291,19 @@ pub struct AutozygosityRow {
     pub sites: u64,
     /// The segments handed to calling.
     pub segments: u64,
-    /// **Which prior calling got** (spec §3.6): `segments`, or `fallback` (the `[inbreeding]`
-    /// coefficient: declared, fitted, or 0).
-    pub prior: String,
+    /// **What the per-sample decision found** (spec §3.6): `segments`, `not_inbred`,
+    /// `untrustworthy`, or `declared` (the `[inbreeding]` coefficient the user declared).
+    pub outcome: String,
+    /// The evidence that the sample is inbred anywhere: the Bayesian information criterion's
+    /// difference between the model with no inbred region and the segment model. Above
+    /// `model::LEAST_EVIDENCE_OF_INBREEDING_PER_SITE` a site, with cohort frequencies, the sample
+    /// is inbred.
+    pub evidence_of_inbreeding: f64,
     /// Reliability: the share of sites whose state is decided (probability ≤ 0.1 or ≥ 0.9).
     pub decided_share: f64,
     /// Reliability: expected moves between autozygous and non-autozygous genome per megabase.
     pub expected_switches_per_mb: f64,
-    /// Reliability: the segment model's log-likelihood gain over the single-value model, per site.
+    /// The segment model's log-likelihood gain over the model with no inbred region, per site.
     pub likelihood_gain_per_site: f64,
     /// Reliability: sites per megabase.
     pub sites_per_mb: f64,
@@ -2595,7 +2600,8 @@ pub(crate) mod tests {
                 genotype_frequencies: "cohort_frequency".to_owned(),
                 sites: 4_321,
                 segments: 17,
-                prior: "segments".to_owned(),
+                outcome: "segments".to_owned(),
+                evidence_of_inbreeding: 1_234.5,
                 decided_share: 0.9375,
                 expected_switches_per_mb: 0.5,
                 likelihood_gain_per_site: 0.03125,

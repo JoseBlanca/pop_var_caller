@@ -495,6 +495,13 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
             summary.segments_path.display(),
             summary.segments_bytes,
         );
+        eprintln!("autozygosity: samples by outcome: {}", summary.outcomes);
+        if let Some(refusal) = summary.untrustworthy {
+            if mode.calls() {
+                return Err(refusal.into());
+            }
+            eprintln!("autozygosity: calling with these segments would stop: {refusal}");
+        }
     }
     if mode.calls() {
         let result = run_one_pass(

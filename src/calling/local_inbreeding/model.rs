@@ -843,23 +843,93 @@ pub fn fit_sample(
     }
 }
 
-/// **The most expected switches per megabase for a sample's segments to be used** (spec §3.6);
-/// above it the sample falls back to the parameters file's coefficient. Set from
-/// `windowed_inbreeding_2026-12-06.md` §3.4: every simulated sample (189 fits over 1, 10 and 50
-/// samples at 3x, 10x and 30x) stays at or below 3.1, and there the segments gained genotypes
-/// against the fallback or changed none; HG002 alone (chr20) sits at 12.4 to 12.8, where the
-/// segments track local diversity and cost genotypes at 10x. Autozygous segments in the plants this
-/// is for are hundreds of kilobases to megabases long; five switches a megabase is segments of
-/// 200 kb on average.
+/// **What the per-sample decision found** (spec §3.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleInbreeding {
+    /// The segments do not explain the sample's sites clearly better than two independent copies
+    /// everywhere: every region is called not inbred, coefficient 0.
+    NotInbred,
+    /// The sample is inbred somewhere and its segments can be trusted: calling uses them.
+    Segments,
+    /// The sample is inbred somewhere, and its segments cannot be trusted: the run stops before
+    /// calling.
+    Untrustworthy,
+}
+
+impl SampleInbreeding {
+    /// The word the parameters file and the segments file write.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::NotInbred => "not_inbred",
+            Self::Segments => "segments",
+            Self::Untrustworthy => "untrustworthy",
+        }
+    }
+}
+
+/// **The least evidence of inbreeding, per site, that makes a sample inbred** (spec §3.6, first
+/// step): [`evidence_of_inbreeding`] divided by the sites the model read must exceed this.
+///
+/// Per site, because what lifts a sample with no inbred region above zero grows with the genome:
+/// in a structured cohort an outbred sample is pulled towards the inbred state inside every block
+/// other samples carry, and the more genome, the more such blocks. Set from the simulation (12 Mb,
+/// 1, 10 and 50 samples, 3x to 30x; report §12): the outbred samples reach at most 0.013 a site
+/// (10 samples at 30x, where two outbred samples sit among eight that carry blocks), the hybrids
+/// with the least autozygous genome (true F 0.12) at least 0.034, and the inbred lines 0.28 to
+/// 0.68.
+pub const LEAST_EVIDENCE_OF_INBREEDING_PER_SITE: f64 = 0.02;
+
+/// **The most expected switches per megabase a trusted sample's segments may have** (spec §3.6,
+/// second step). Five a megabase is segments of 200 kb on average, against the hundreds of
+/// kilobases to megabases that autozygous segments last in the plants this is for. In the
+/// simulation the inbred samples reach at most 4.2 (a hybrid, 10 samples at 30x).
 pub const MOST_SWITCHES_PER_MB: f64 = 5.0;
 
-/// **Whether a sample's segments are reliable enough to call with** (spec §3.6), from the fit
-/// alone. The other measures — the decided share, the likelihood gain — are recorded beside it: in
-/// the simulation they predict how accurate the states are, but not whether the segments help the
-/// genotypes, which they did even where the states were 80 % right.
+/// **The smallest share of decided sites a trusted sample's segments may have** (spec §3.6, second
+/// step): sites whose leave-one-out probability of autozygous genome is at most 0.1 or at least
+/// 0.9. In the simulation the inbred samples reach at least 0.79 (a hybrid, 10 samples at 30x), and
+/// under 0.85 decided their states are right at 83 sites in 100 (report §3.4).
+pub const LEAST_DECIDED_SHARE: f64 = 0.75;
+
+/// **What the per-sample decision reads**, all from the sample's own fit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DecisionMeasures {
+    /// [`evidence_of_inbreeding`].
+    pub evidence_of_inbreeding: f64,
+    /// The sites the model read.
+    pub sites: usize,
+    /// [`SampleAutozygosity::expected_switches_per_mb`].
+    pub expected_switches_per_mb: f64,
+    /// [`SampleAutozygosity::decided_share`].
+    pub decided_share: f64,
+    /// Where the non-inbred state's genotype frequencies came from.
+    pub source: GenotypeFrequencySource,
+}
+
+/// **The per-sample decision** (spec §3.6): first whether the sample is inbred anywhere, then, if
+/// it is, whether its segments can be trusted.
+///
+/// **Without a cohort the first step always answers not inbred.** The model then reads the
+/// sample's own genotype frequencies, the same along the whole genome, and any stretch where the
+/// sample's variant sites are homozygous looks inbred against them — including the stretches where
+/// both copies carry the population's common haplotype, which allele frequencies would expect.
+/// Measured on HG002 (chromosome 20 alone, 10x and 30x): 0.19 a site of evidence, inside the range
+/// of the simulated inbred lines, with no inbreeding to find (report §12).
 #[must_use]
-pub fn segments_are_reliable(expected_switches_per_mb: f64) -> bool {
-    expected_switches_per_mb <= MOST_SWITCHES_PER_MB
+pub fn judge_sample(measures: &DecisionMeasures) -> SampleInbreeding {
+    let per_site = measures.evidence_of_inbreeding / measures.sites.max(1) as f64;
+    if measures.source == GenotypeFrequencySource::OwnGenotypeFrequencies
+        || per_site <= LEAST_EVIDENCE_OF_INBREEDING_PER_SITE
+    {
+        SampleInbreeding::NotInbred
+    } else if measures.expected_switches_per_mb <= MOST_SWITCHES_PER_MB
+        && measures.decided_share >= LEAST_DECIDED_SHARE
+    {
+        SampleInbreeding::Segments
+    } else {
+        SampleInbreeding::Untrustworthy
+    }
 }
 
 /// **Switches are counted only across gaps of at most this many bases.** Across a longer gap — the
@@ -1073,6 +1143,132 @@ pub fn fit_single_value(
         false_heterozygote_rate: parameters.false_heterozygote_rate,
         log_likelihood,
     }
+}
+
+/// **The model in which no region of the sample is inbred**: every site non-autozygous, the
+/// false-heterozygote rate (and, under the sample's own genotype frequencies, those frequencies)
+/// fitted as in the segment model. It is what the first step of the per-sample decision compares
+/// the segment model against (spec §3.6).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NotInbredFit {
+    /// The log-likelihood over every site, natural log.
+    pub log_likelihood: f64,
+    /// The false-heterozygote rate.
+    pub false_heterozygote_rate: f64,
+    /// How many free parameters it fitted: the rate, plus two genotype frequencies under
+    /// [`GenotypeFrequencySource::OwnGenotypeFrequencies`].
+    pub parameters: usize,
+}
+
+/// **Fit the model in which no region is inbred**, by expectation-maximisation.
+#[must_use]
+pub fn fit_not_inbred(
+    chromosomes: &[ChromosomeSites],
+    source: GenotypeFrequencySource,
+) -> NotInbredFit {
+    let sites: Vec<(SiteTerms, [f64; 3])> = chromosomes
+        .iter()
+        .flat_map(|chromosome| chromosome.frequencies.iter().zip(&chromosome.likelihoods))
+        .map(|(&frequency, &likelihoods)| {
+            let terms = match source {
+                GenotypeFrequencySource::CohortFrequency => {
+                    cohort_site_terms(frequency, likelihoods)
+                }
+                GenotypeFrequencySource::OwnGenotypeFrequencies => SiteTerms {
+                    base: 0.0,
+                    slope: 0.0,
+                },
+            };
+            (terms, likelihoods)
+        })
+        .collect();
+    let mut parameters = ModelParameters {
+        segment_bp: [1.0, 1.0],
+        cluster_bp: 1.0,
+        cluster_gap_bp: f64::INFINITY,
+        false_heterozygote_rate: STARTING_FALSE_HETEROZYGOTE_RATE,
+        own_genotype_frequencies: starting_own_genotype_frequencies(chromosomes),
+        source,
+    };
+    let mut previous = f64::NEG_INFINITY;
+    let mut kept = (f64::NEG_INFINITY, parameters);
+    for _ in 0..MOST_SINGLE_VALUE_ITERATIONS {
+        let mut log_likelihood = 0.0;
+        let mut rate_sites = Vec::with_capacity(sites.len());
+        let mut genotypes = [0.0; 3];
+        for (terms, likelihoods) in &sites {
+            let before = genotype_prior_emissions(&parameters, terms, *likelihoods)[NON_AUTOZYGOUS];
+            let rate = parameters.false_heterozygote_rate;
+            let total = ((1.0 - rate) * before + rate * likelihoods[1]).max(f64::MIN_POSITIVE);
+            log_likelihood += crate::float::ln(total);
+            rate_sites.push((before, likelihoods[1], 1.0));
+            if source == GenotypeFrequencySource::OwnGenotypeFrequencies && before > 0.0 {
+                let pi = parameters.own_genotype_frequencies;
+                let weight = (1.0 - rate) * before / total;
+                for genotype in 0..3 {
+                    genotypes[genotype] += weight * likelihoods[genotype] * pi[genotype] / before;
+                }
+            }
+        }
+        if log_likelihood > kept.0 {
+            kept = (log_likelihood, parameters);
+        }
+        if log_likelihood - previous < CONVERGED_GAIN {
+            break;
+        }
+        previous = log_likelihood;
+        parameters.false_heterozygote_rate =
+            best_heterozygote_rate(&rate_sites, (0.0, LARGEST_FALSE_HETEROZYGOTE_RATE));
+        if source == GenotypeFrequencySource::OwnGenotypeFrequencies {
+            let total: f64 = genotypes.iter().sum();
+            if total > 0.0 {
+                let pi = genotypes.map(|c| (c / total).max(SMALLEST_OWN_GENOTYPE_FREQUENCY));
+                let sum: f64 = pi.iter().sum();
+                parameters.own_genotype_frequencies = pi.map(|p| p / sum);
+            }
+        }
+    }
+    NotInbredFit {
+        log_likelihood: kept.0,
+        false_heterozygote_rate: kept.1.false_heterozygote_rate,
+        parameters: match source {
+            GenotypeFrequencySource::CohortFrequency => 1,
+            GenotypeFrequencySource::OwnGenotypeFrequencies => 3,
+        },
+    }
+}
+
+/// **How many free parameters the segment model fits**: the two segment lengths, the cluster's
+/// length and spacing where it is modelled, the false-heterozygote rate, and two genotype
+/// frequencies under [`GenotypeFrequencySource::OwnGenotypeFrequencies`].
+#[must_use]
+pub fn segment_model_parameters(clusters: Clusters, source: GenotypeFrequencySource) -> usize {
+    let lengths = match clusters {
+        Clusters::Modelled => 4,
+        Clusters::Absent => 2,
+    };
+    let frequencies = match source {
+        GenotypeFrequencySource::CohortFrequency => 0,
+        GenotypeFrequencySource::OwnGenotypeFrequencies => 2,
+    };
+    lengths + 1 + frequencies
+}
+
+/// **The evidence that a sample is inbred anywhere** (spec §3.6, first step): the Bayesian
+/// information criterion's difference between the model with no inbred region and the segment
+/// model, `2·(ℓ_segments − ℓ_not_inbred) − (k_segments − k_not_inbred)·ln(sites)`. Positive
+/// where the segments explain the sample's sites better than two independent copies everywhere,
+/// after paying for their extra parameters.
+#[must_use]
+pub fn evidence_of_inbreeding(
+    segment_log_likelihood: f64,
+    segment_parameters: usize,
+    not_inbred: &NotInbredFit,
+    sites: usize,
+) -> f64 {
+    let extra = segment_parameters.saturating_sub(not_inbred.parameters) as f64;
+    2.0 * (segment_log_likelihood - not_inbred.log_likelihood)
+        - extra * crate::float::ln(sites.max(1) as f64)
 }
 
 /// **The alternative allele's frequency with one sample left out, held inside the open interval**
@@ -1297,12 +1493,67 @@ mod tests {
         }
     }
 
-    /// **The rule: segments at five expected switches a megabase or fewer, the fallback above.**
+    /// **The two steps in order**: no evidence of inbreeding is not inbred whatever the segments
+    /// look like; evidence with untrustworthy segments stops the run.
     #[test]
-    fn segments_are_used_up_to_five_switches_a_megabase() {
-        assert!(segments_are_reliable(0.0));
-        assert!(segments_are_reliable(MOST_SWITCHES_PER_MB));
-        assert!(!segments_are_reliable(12.4));
+    fn a_sample_is_judged_inbred_first_and_trustworthy_second() {
+        let measures = |evidence: f64, switches: f64, decided: f64| DecisionMeasures {
+            evidence_of_inbreeding: evidence,
+            sites: 1_000,
+            expected_switches_per_mb: switches,
+            decided_share: decided,
+            source: GenotypeFrequencySource::CohortFrequency,
+        };
+        let inbred = 1_000.0 * LEAST_EVIDENCE_OF_INBREEDING_PER_SITE + 1.0;
+        let not_inbred = 1_000.0 * LEAST_EVIDENCE_OF_INBREEDING_PER_SITE;
+        assert_eq!(
+            judge_sample(&measures(not_inbred, 50.0, 0.0)),
+            SampleInbreeding::NotInbred
+        );
+        assert_eq!(
+            judge_sample(&measures(inbred, MOST_SWITCHES_PER_MB, LEAST_DECIDED_SHARE)),
+            SampleInbreeding::Segments
+        );
+        assert_eq!(
+            judge_sample(&measures(inbred, MOST_SWITCHES_PER_MB + 1.0, 1.0)),
+            SampleInbreeding::Untrustworthy
+        );
+        assert_eq!(
+            judge_sample(&measures(inbred, 1.0, LEAST_DECIDED_SHARE - 0.01)),
+            SampleInbreeding::Untrustworthy
+        );
+        // Without a cohort the first step answers not inbred, however strong the evidence.
+        assert_eq!(
+            judge_sample(&DecisionMeasures {
+                source: GenotypeFrequencySource::OwnGenotypeFrequencies,
+                ..measures(1e6, 0.0, 1.0)
+            }),
+            SampleInbreeding::NotInbred
+        );
+    }
+
+    /// **An outbred sample shows no evidence of inbreeding; an inbred line with a block shows
+    /// much.**
+    #[test]
+    fn the_evidence_of_inbreeding_separates_an_outbred_sample_from_an_inbred_line() {
+        for (block, expect_inbred) in [((0, u64::MAX), false), ((1_500_000, 2_000_000), true)] {
+            let (chromosome, _) = simulated(4_000, 1_000, block, 10, 11);
+            let chromosomes = std::slice::from_ref(&chromosome);
+            let source = GenotypeFrequencySource::CohortFrequency;
+            let result = fit_sample(chromosomes, source, Clusters::Modelled);
+            let evidence = evidence_of_inbreeding(
+                result.log_likelihood_over_all_sites,
+                segment_model_parameters(Clusters::Modelled, source),
+                &fit_not_inbred(chromosomes, source),
+                chromosome.len(),
+            );
+            let per_site = evidence / chromosome.len() as f64;
+            assert_eq!(
+                per_site > LEAST_EVIDENCE_OF_INBREEDING_PER_SITE,
+                expect_inbred,
+                "{per_site}"
+            );
+        }
     }
 
     /// **Thinning keeps every k-th site from the first, all three vectors in step.**

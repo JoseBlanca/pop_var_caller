@@ -20,15 +20,17 @@ use crate::calling::local_inbreeding::emission_file::{
 };
 use crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods;
 use crate::calling::local_inbreeding::model::{
-    ChromosomeSites, Clusters, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES, GenotypeFrequencySource,
-    fit_sample, fit_single_value, frequency_without_sample, segments_are_reliable,
+    ChromosomeSites, Clusters, DecisionMeasures, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES,
+    GenotypeFrequencySource, LEAST_DECIDED_SHARE, MOST_SWITCHES_PER_MB, SampleInbreeding,
+    evidence_of_inbreeding, fit_not_inbred, fit_sample, frequency_without_sample, judge_sample,
+    segment_model_parameters,
 };
 use crate::calling::local_inbreeding::segments::{
-    SampleSegments, SegmentsFileError, SegmentsFingerprint, read_segments_file, segments_file_text,
-    segments_path_beside,
+    DECLARED, SampleSegments, SegmentsFileError, SegmentsFingerprint, read_segments_file,
+    segments_file_text, segments_path_beside,
 };
 use crate::calling::local_inbreeding::{LocalInbreeding, install};
-use crate::calling::parameters_file::{Autozygosity, AutozygosityRow, ParametersFile};
+use crate::calling::parameters_file::{Autozygosity, AutozygosityRow, ParametersFile, Warrant};
 use crate::psp::{PspReadError, PspReader};
 use crate::types::GenomeRegion;
 
@@ -85,6 +87,13 @@ pub enum AutozygosityStepError {
         #[source]
         source: std::io::Error,
     },
+    #[error(
+        "the inbreeding along the genome of {count} sample(s) could not be trusted, so nothing was \
+         called:\n{listing}\nTheir segments switch between inbred and not inbred too often, or leave \
+         too many sites undecided, to be called with. Consider disabling the inbreeding module: \
+         estimate the parameters again with `--inbreeding 0`."
+    )]
+    UntrustworthySegments { count: usize, listing: String },
     #[error("opening the psp {path} to fingerprint it: {source}")]
     Psp {
         path: PathBuf,
@@ -110,20 +119,25 @@ pub(super) fn mode_from_environment() -> Result<Option<AutozygosityMode>, Autozy
     }
 }
 
-/// **The variable that forces one choice for every sample, for measurement only**: `segments` or
-/// `fallback`; unset, each sample's reliability decides (spec §3.6).
+/// **The variable that forces one outcome on every sample, for measurement only**: `segments` or
+/// `not_inbred`; unset, each sample's own fit decides (spec §3.6).
 const FORCED_PRIOR_VARIABLE: &str = "PVC_AUTOZYGOSITY_PRIOR";
 
-fn forced_prior_from_environment() -> Result<Option<bool>, AutozygosityStepError> {
+fn forced_outcome_from_environment() -> Result<Option<SampleInbreeding>, AutozygosityStepError> {
     match std::env::var(FORCED_PRIOR_VARIABLE).ok().as_deref() {
         None | Some("") => Ok(None),
-        Some("segments") => Ok(Some(true)),
-        Some("fallback") => Ok(Some(false)),
+        Some("segments") => Ok(Some(SampleInbreeding::Segments)),
+        Some("not_inbred") => Ok(Some(SampleInbreeding::NotInbred)),
         Some(other) => Err(AutozygosityStepError::UnknownMode {
             value: format!("{other} (in {FORCED_PRIOR_VARIABLE})"),
         }),
     }
 }
+
+/// **The variable that calls the samples the rule would stop as not inbred, for measurement
+/// only**: `not_inbred`. Their rows then say `not_inbred`; `expected_switches_per_mb` and
+/// `decided_share` show which they were.
+const UNTRUSTWORTHY_VARIABLE: &str = "PVC_AUTOZYGOSITY_UNTRUSTWORTHY";
 
 /// **The variable that leaves the heterozygous-cluster state out, for measurement only**: `off`;
 /// unset, the model holds it (spec §3.3).
@@ -202,8 +216,12 @@ pub(super) fn fingerprint_of(
 }
 
 /// What the fit did, for the log and the report.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct FitSummary {
+    /// How many samples ended at each outcome, as `word count` pairs.
+    pub outcomes: String,
+    /// The refusal calling will make, where some sample is untrustworthy.
+    pub untrustworthy: Option<AutozygosityStepError>,
     pub emission: EmissionFileStats,
     pub segments_path: PathBuf,
     pub segments_bytes: u64,
@@ -238,7 +256,22 @@ pub(super) fn fit_and_write(
     let mut segments: Vec<SampleSegments> = Vec::with_capacity(samples);
     let mut rows: Vec<AutozygosityRow> = Vec::with_capacity(samples);
     let mut batches = 0;
-    let forced_prior = forced_prior_from_environment()?;
+    let forced_outcome = forced_outcome_from_environment()?;
+    let untrustworthy_as_not_inbred =
+        std::env::var(UNTRUSTWORTHY_VARIABLE).is_ok_and(|value| value == "not_inbred");
+    // **A sample whose coefficient the user declared is not evaluated**: it keeps the declared
+    // value (`estimate-parameters --inbreeding`; `supplied` in the parameters file).
+    let declared: Vec<bool> = {
+        let file = read_parameters_file(parameters)?;
+        sample_names
+            .iter()
+            .map(|name| {
+                file.inbreeding.by_sample.iter().any(|row| {
+                    &row.sample == name && row.inbreeding_coefficient.warrant == Warrant::Supplied
+                })
+            })
+            .collect()
+    };
     let clusters = clusters_from_environment()?;
     for first in (0..samples).step_by(batch) {
         batches += 1;
@@ -281,17 +314,40 @@ pub(super) fn fit_and_write(
                     chromosome.likelihoods.push(likelihoods);
                 }
                 let result = fit_sample(&chromosomes, source, clusters);
-                let single = fit_single_value(&chromosomes, source);
+                let not_inbred = fit_not_inbred(&chromosomes, source);
                 let site_count: usize = chromosomes.iter().map(ChromosomeSites::len).sum();
-                let gain_per_site = (result.log_likelihood_over_all_sites - single.log_likelihood)
+                let gain_per_site = (result.log_likelihood_over_all_sites
+                    - not_inbred.log_likelihood)
                     / site_count.max(1) as f64;
-                let reliable = forced_prior
-                    .unwrap_or_else(|| segments_are_reliable(result.expected_switches_per_mb));
+                let evidence = evidence_of_inbreeding(
+                    result.log_likelihood_over_all_sites,
+                    segment_model_parameters(clusters, source),
+                    &not_inbred,
+                    site_count,
+                );
                 let name = &sample_names[sample];
-                let sample_segments = if reliable {
+                let outcome = forced_outcome.unwrap_or_else(|| {
+                    let judged = judge_sample(&DecisionMeasures {
+                        evidence_of_inbreeding: evidence,
+                        sites: site_count,
+                        expected_switches_per_mb: result.expected_switches_per_mb,
+                        decided_share: result.decided_share,
+                        source,
+                    });
+                    // For measurement only: the samples the rule would stop, called not inbred so
+                    // the rest of the cohort can be called.
+                    if judged == SampleInbreeding::Untrustworthy && untrustworthy_as_not_inbred {
+                        SampleInbreeding::NotInbred
+                    } else {
+                        judged
+                    }
+                });
+                let sample_segments = if declared[sample] {
+                    SampleSegments::without_segments(name, DECLARED)
+                } else if outcome == SampleInbreeding::Segments {
                     SampleSegments::from_fit(name, &chromosomes, &result)
                 } else {
-                    SampleSegments::fallback(name)
+                    SampleSegments::without_segments(name, outcome.word())
                 };
                 let row = AutozygosityRow {
                     sample: name.clone(),
@@ -309,7 +365,8 @@ pub(super) fn fit_and_write(
                     .to_owned(),
                     sites: chromosomes.iter().map(|c| c.len() as u64).sum(),
                     segments: sample_segments.segment_count() as u64,
-                    prior: sample_segments.prior.clone(),
+                    outcome: sample_segments.outcome.clone(),
+                    evidence_of_inbreeding: evidence,
                     decided_share: result.decided_share,
                     expected_switches_per_mb: result.expected_switches_per_mb,
                     likelihood_gain_per_site: gain_per_site,
@@ -332,12 +389,24 @@ pub(super) fn fit_and_write(
     let total_segments = rows.iter().map(|row| row.segments).sum();
     file.autozygosity = Some(Autozygosity { by_sample: rows });
     write_replacing(parameters, file.to_toml().as_bytes())?;
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for sample in &segments {
+        *counts.entry(sample.outcome.as_str()).or_default() += 1;
+    }
+    let outcomes = counts
+        .iter()
+        .map(|(word, count)| format!("{word} {count}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let untrustworthy = refuse_untrustworthy_samples(parameters, &segments).err();
 
     Ok(FitSummary {
         emission,
         segments_path,
         segments_bytes: text.len() as u64,
         segments: total_segments,
+        outcomes,
+        untrustworthy,
         batches,
         fit_seconds: started.elapsed().as_secs_f64(),
     })
@@ -357,6 +426,47 @@ fn write_replacing(path: &Path, bytes: &[u8]) -> Result<(), AutozygosityStepErro
         action: "renaming into place",
         path: path.to_path_buf(),
         source,
+    })
+}
+
+/// **Refuse to call a cohort holding an inbred sample whose segments cannot be trusted** (spec
+/// §3.6), naming every such sample with the numbers that ruled it out.
+///
+/// # Errors
+///
+/// [`AutozygosityStepError::UntrustworthySegments`], or a parameters file that cannot be read.
+pub(super) fn refuse_untrustworthy_samples(
+    parameters: &Path,
+    segments: &[SampleSegments],
+) -> Result<(), AutozygosityStepError> {
+    let untrustworthy: Vec<&str> = segments
+        .iter()
+        .filter(|sample| sample.is_untrustworthy())
+        .map(|sample| sample.sample.as_str())
+        .collect();
+    if untrustworthy.is_empty() {
+        return Ok(());
+    }
+    let file = read_parameters_file(parameters)?;
+    let rows = file
+        .autozygosity
+        .map(|section| section.by_sample)
+        .unwrap_or_default();
+    let listing = untrustworthy
+        .iter()
+        .map(|name| match rows.iter().find(|row| row.sample == *name) {
+            Some(row) => format!(
+                "  {name}: {:.1} switches a megabase (at most {MOST_SWITCHES_PER_MB}), {:.2} of \
+                 sites decided (at least {LEAST_DECIDED_SHARE})",
+                row.expected_switches_per_mb, row.decided_share
+            ),
+            None => format!("  {name}"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Err(AutozygosityStepError::UntrustworthySegments {
+        count: untrustworthy.len(),
+        listing,
     })
 }
 
@@ -384,6 +494,7 @@ pub(super) fn install_segments(
         sample_names,
         &index,
     )?;
+    refuse_untrustworthy_samples(parameters, &segments)?;
     let total = segments.iter().map(SampleSegments::segment_count).sum();
     install(Some(LocalInbreeding::Segments(std::sync::Arc::new(
         segments,

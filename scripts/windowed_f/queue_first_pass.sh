@@ -21,7 +21,7 @@ for c in hg10 hg30 t63f_n1 t63f_n10 t63f t63x3f t2 \
          sim:one_inbred_01:3x sim:one_hybrid_01:3x sim:one_outbred_01:3x \
          sim:one_inbred_01:30x sim:one_hybrid_01:30x sim:one_outbred_01:30x; do
   d=${c//:/_}
-  [ -s $W/tmp/c1/$d/new/time.txt ] || $S/estimate_case.sh $c $NEW $W/tmp/c1/$d/new
-  [ -s $W/tmp/c1/$d/old/time.txt ] || PVC_AUTOZYGOSITY_STRAY_READS=off $S/estimate_case.sh $c $OLD $W/tmp/c1/$d/old
+  [ -s $W/tmp/c1/$d/new/params.toml.autozygosity_segments.tsv ] || $S/estimate_case.sh $c $NEW $W/tmp/c1/$d/new
+  [ -s $W/tmp/c1/$d/old/params.toml.autozygosity_segments.tsv ] || PVC_AUTOZYGOSITY_STRAY_READS=off $S/estimate_case.sh $c $OLD $W/tmp/c1/$d/old
 done
 echo first-pass queue done

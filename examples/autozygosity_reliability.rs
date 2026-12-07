@@ -11,8 +11,9 @@ use rayon::prelude::*;
 
 use pop_var_caller::calling::local_inbreeding::emission_file::{likelihoods_of, read_samples};
 use pop_var_caller::calling::local_inbreeding::model::{
-    ChromosomeSites, Clusters, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES, GenotypeFrequencySource,
-    fit_sample, fit_single_value, frequency_without_sample, segments_are_reliable,
+    ChromosomeSites, Clusters, DecisionMeasures, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES,
+    GenotypeFrequencySource, evidence_of_inbreeding, fit_not_inbred, fit_sample,
+    frequency_without_sample, judge_sample, segment_model_parameters,
 };
 
 fn main() {
@@ -32,7 +33,7 @@ fn main() {
         std::io::BufWriter::new(std::fs::File::create(&args[4]).expect("per-site file"));
     writeln!(
         per_sample,
-        "sample\tsites\tdecided_share\texpected_switches_per_mb\tlikelihood_gain_per_site\tsites_per_mb\tautozygous_share\tcluster_share\treliable"
+        "sample\tsites\tdecided_share\texpected_switches_per_mb\tlikelihood_gain_per_site\tsites_per_mb\tautozygous_share\tcluster_share\tevidence_of_inbreeding\toutcome"
     )
     .expect("write");
     writeln!(
@@ -77,20 +78,34 @@ fn main() {
                 c.likelihoods.push(l);
             }
             let result = fit_sample(&chromosomes, source, Clusters::Modelled);
-            let single = fit_single_value(&chromosomes, source);
+            let not_inbred = fit_not_inbred(&chromosomes, source);
             let sites: usize = chromosomes.iter().map(ChromosomeSites::len).sum();
-            let gain = (result.log_likelihood_over_all_sites - single.log_likelihood)
+            let gain = (result.log_likelihood_over_all_sites - not_inbred.log_likelihood)
                 / sites.max(1) as f64;
+            let evidence = evidence_of_inbreeding(
+                result.log_likelihood_over_all_sites,
+                segment_model_parameters(Clusters::Modelled, source),
+                &not_inbred,
+                sites,
+            );
             writeln!(
                 sample_line,
-                "{name}\t{sites}\t{:.4}\t{:.4}\t{:.6}\t{:.1}\t{:.4}\t{:.4}\t{}",
+                "{name}\t{sites}\t{:.4}\t{:.4}\t{:.6}\t{:.1}\t{:.4}\t{:.4}\t{:.2}\t{}",
                 result.decided_share,
                 result.expected_switches_per_mb,
                 gain,
                 result.sites_per_mb,
                 result.realised_autozygous_share,
                 result.realised_cluster_share,
-                segments_are_reliable(result.expected_switches_per_mb)
+                evidence,
+                judge_sample(&DecisionMeasures {
+                    evidence_of_inbreeding: evidence,
+                    sites,
+                    expected_switches_per_mb: result.expected_switches_per_mb,
+                    decided_share: result.decided_share,
+                    source,
+                })
+                .word()
             )
             .expect("write");
             for (chromosome, probabilities) in chromosomes

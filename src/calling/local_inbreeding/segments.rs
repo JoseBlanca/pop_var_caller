@@ -6,29 +6,35 @@
 //! and be concatenated:
 //!
 //! ```text
-//! ##pvc-autozygosity-segments=2
+//! ##pvc-autozygosity-segments=3
 //! ##parameters-digest=<16 hex digits>
 //! ##psp-set-digest=<16 hex digits>
-//! sample<TAB><name><TAB><genome-wide mixture><TAB><segment count><TAB><prior>
+//! sample<TAB><name><TAB><genome-wide mixture><TAB><segment count><TAB><outcome>
 //! <contig name><TAB><first position><TAB><coefficient>       (one line a segment)
 //! ```
 //!
 //! A segment runs from its first position to the position before the next segment's first on
 //! the same contig, and the last one to the contig's end. A locus before a contig's first segment
 //! takes the first segment's value; a contig with no segment takes the sample's genome-wide
-//! mixture. `<prior>` is `segments` or `fallback` (spec §3.6): a fallback sample has no segment
-//! line, and calling takes the parameters file's coefficient for it.
+//! mixture. `<outcome>` is `segments`, `not_inbred`, `untrustworthy` or `declared` (spec §3.6):
+//! only `segments` has segment lines; a `not_inbred` sample is called at 0 everywhere, a `declared`
+//! one at the parameters file's value, and calling refuses a file holding an `untrustworthy` one.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use super::model::{AutozygosityFit, ChromosomeSites, SampleAutozygosity};
 
-/// The prior word of a sample that takes the parameters file's coefficient.
-pub const FALLBACK: &str = "fallback";
+/// The outcome word of a sample whose coefficient the user declared: it takes the parameters
+/// file's `[inbreeding]` value and was not evaluated.
+pub const DECLARED: &str = "declared";
+/// The outcome word of a sample with no inbred region: coefficient 0 everywhere.
+pub const NOT_INBRED: &str = "not_inbred";
+/// The outcome word of an inbred sample whose segments cannot be trusted: calling refuses it.
+pub const UNTRUSTWORTHY: &str = "untrustworthy";
 
 /// The format line every segments file starts with.
-const FORMAT_LINE: &str = "##pvc-autozygosity-segments=2";
+const FORMAT_LINE: &str = "##pvc-autozygosity-segments=3";
 const PARAMETERS_DIGEST_KEY: &str = "##parameters-digest=";
 const PSP_SET_DIGEST_KEY: &str = "##psp-set-digest=";
 
@@ -65,8 +71,9 @@ pub struct SampleSegments {
     pub genome_wide_mixture: f64,
     /// Per contig index: (first position, coefficient), in increasing position.
     pub by_contig: BTreeMap<u32, Vec<(u64, f64)>>,
-    /// Which prior the sample got: `segments`, or `fallback` (the parameters file's coefficient).
-    pub prior: String,
+    /// What the per-sample decision found (spec §3.6): `segments`, `not_inbred`, `untrustworthy`
+    /// or `declared`.
+    pub outcome: String,
 }
 
 impl SampleSegments {
@@ -115,27 +122,32 @@ impl SampleSegments {
             sample: sample.to_owned(),
             genome_wide_mixture: fit.coefficient_at(result.realised_autozygous_share),
             by_contig,
-            prior: "segments".to_owned(),
+            outcome: "segments".to_owned(),
         }
     }
 
-    /// **A sample whose segments were not reliable enough** (spec §3.6): no segments, and calling
-    /// takes the parameters file's coefficient for it — the declared value, the fitted one, or 0,
-    /// as it does today.
+    /// **A sample with no segments** (spec §3.6): `outcome` is [`NOT_INBRED`], [`UNTRUSTWORTHY`] or
+    /// [`DECLARED`].
     #[must_use]
-    pub fn fallback(sample: &str) -> Self {
+    pub fn without_segments(sample: &str, outcome: &str) -> Self {
         Self {
             sample: sample.to_owned(),
             genome_wide_mixture: 0.0,
             by_contig: BTreeMap::new(),
-            prior: FALLBACK.to_owned(),
+            outcome: outcome.to_owned(),
         }
     }
 
-    /// Whether calling uses the parameters file's coefficient for this sample.
+    /// Whether calling uses the parameters file's declared coefficient for this sample.
     #[must_use]
-    pub fn is_fallback(&self) -> bool {
-        self.prior == FALLBACK
+    pub fn is_declared(&self) -> bool {
+        self.outcome == DECLARED
+    }
+
+    /// Whether the sample is inbred and its segments could not be trusted.
+    #[must_use]
+    pub fn is_untrustworthy(&self) -> bool {
+        self.outcome == UNTRUSTWORTHY
     }
 
     /// The coefficient at `position` of contig `contig`.
@@ -220,7 +232,7 @@ pub fn segments_file_text(
             sample.sample,
             sample.genome_wide_mixture,
             sample.segment_count(),
-            sample.prior
+            sample.outcome
         ));
         for (contig, segments) in &sample.by_contig {
             for (start, coefficient) in segments {
@@ -276,10 +288,10 @@ pub fn read_segments_file(
             .ok_or_else(|| malformed(number + 1, &format!("expected a line starting {key}")))
     };
     let format = header("##pvc-autozygosity-segments=")?;
-    if format != "2" {
+    if format != "3" {
         return Err(malformed(
             1,
-            &format!("format {format}, and this build reads 2"),
+            &format!("format {format}, and this build reads 3"),
         ));
     }
     for (key, what, expected_digest) in [
@@ -316,7 +328,7 @@ pub fn read_segments_file(
                 }
                 by_name.insert(done.sample.clone(), done);
             }
-            let [_, name, mixture, count, prior] = fields[..] else {
+            let [_, name, mixture, count, outcome] = fields[..] else {
                 return Err(malformed(number + 1, "a sample line has five fields"));
             };
             current = Some((
@@ -326,7 +338,7 @@ pub fn read_segments_file(
                         .parse()
                         .map_err(|_| malformed(number + 1, "the mixture is not a number"))?,
                     by_contig: BTreeMap::new(),
-                    prior: prior.to_owned(),
+                    outcome: outcome.to_owned(),
                 },
                 count
                     .parse()

@@ -31,7 +31,8 @@ case $c in
   *) echo "unknown case $c"; exit 2 ;;
 esac
 mkdir -p $O
-cp $PAR $O/params.toml
+# An earlier build's [autozygosity] section is dropped: the estimate writes its own.
+awk '/^\[/ { skip = ($0 == "[autozygosity]") } !skip' $PAR > $O/params.toml
 args=(); for p in "${psps[@]}"; do args+=(--psp $p); done
 PVC_AUTOZYGOSITY=$ARM PVC_AUTOZYGOSITY_KEEP_EMISSIONS=${KEEP:-1} /usr/bin/time -l $PVC call-from-psps \
   --reference $REF --catalog $CAT "${args[@]}" --parameters $O/params.toml --threads ${THREADS:-4} \

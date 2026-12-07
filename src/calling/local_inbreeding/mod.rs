@@ -27,7 +27,8 @@ pub enum LocalInbreeding {
 
 impl LocalInbreeding {
     /// The coefficient sample `run_sample` is called with at `region`, which starts the locus;
-    /// `genome_wide` is the parameters file's value, which a fallback sample takes.
+    /// `genome_wide` is the parameters file's value, which a sample whose coefficient was declared takes;
+    /// a sample with no inbred region has no segment and takes its mixture, 0.
     #[must_use]
     pub fn coefficient(
         &self,
@@ -39,7 +40,7 @@ impl LocalInbreeding {
             Self::Constant(coefficient) => *coefficient,
             Self::Segments(samples) => {
                 let sample = &samples[run_sample];
-                if sample.is_fallback() {
+                if sample.is_declared() {
                     return genome_wide;
                 }
                 let value = sample.coefficient_at(region.contig.get(), region.start.get());
@@ -120,7 +121,7 @@ mod tests {
             sample: "plant".to_owned(),
             genome_wide_mixture: 0.5,
             by_contig: BTreeMap::from([(0, vec![(1, segment)])]),
-            prior: "segments".to_owned(),
+            outcome: "segments".to_owned(),
         }]));
         for genome_wide in [0.0, 0.95] {
             let genome_wide_f = InbreedingF::try_new(genome_wide).expect("a coefficient");
@@ -139,15 +140,36 @@ mod tests {
         }
     }
 
-    /// **A fallback sample takes the parameters file's coefficient**, whatever it is.
+    /// **A sample whose coefficient was declared takes the parameters file's coefficient**, whatever
+    /// it is.
     #[test]
-    fn a_fallback_sample_takes_the_parameters_files_coefficient() {
-        let source = LocalInbreeding::Segments(Arc::new(vec![SampleSegments::fallback("plant")]));
+    fn a_declared_sample_takes_the_parameters_files_coefficient() {
+        let source = LocalInbreeding::Segments(Arc::new(vec![SampleSegments::without_segments(
+            "plant",
+            segments::DECLARED,
+        )]));
         for genome_wide in [0.0, 0.42, 0.99] {
             let genome_wide_f = InbreedingF::try_new(genome_wide).expect("a coefficient");
             assert_eq!(
                 inbreeding_at(Some(&source), 0, region(5), genome_wide_f).get(),
                 genome_wide
+            );
+        }
+    }
+
+    /// **A sample with no inbred region is called at 0 everywhere**, whatever the parameters file
+    /// fitted for it: the not-inbred state is two independent copies (owner, 2026-12-07).
+    #[test]
+    fn a_not_inbred_sample_is_called_at_zero_whatever_its_fitted_coefficient() {
+        let source = LocalInbreeding::Segments(Arc::new(vec![SampleSegments::without_segments(
+            "plant",
+            segments::NOT_INBRED,
+        )]));
+        for genome_wide in [0.0, 0.42, 0.99] {
+            let genome_wide_f = InbreedingF::try_new(genome_wide).expect("a coefficient");
+            assert_eq!(
+                inbreeding_at(Some(&source), 0, region(5), genome_wide_f).get(),
+                0.0
             );
         }
     }
