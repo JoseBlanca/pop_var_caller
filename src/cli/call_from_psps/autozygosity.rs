@@ -15,9 +15,10 @@ use std::time::Instant;
 use rayon::prelude::*;
 
 use crate::calling::local_inbreeding::emission_file::{
-    EmissionFileError, EmissionFileStats, LARGEST_PHRED, STRAY_READS, SiteHeader, SiteRow,
-    StrayReads, likelihoods_of, read_samples, with_stray_reads,
+    EmissionFileError, EmissionFileStats, LARGEST_PHRED, SiteHeader, SiteRow, likelihoods_of,
+    read_samples,
 };
+use crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods;
 use crate::calling::local_inbreeding::model::{
     ChromosomeSites, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES, GenotypeFrequencySource, fit_sample,
     fit_single_value, frequency_without_sample, segments_are_reliable,
@@ -29,7 +30,7 @@ use crate::calling::local_inbreeding::segments::{
 use crate::calling::local_inbreeding::{LocalInbreeding, install};
 use crate::calling::parameters_file::{Autozygosity, AutozygosityRow, ParametersFile};
 use crate::psp::{PspReadError, PspReader};
-use crate::vcf::{FilterVerdict, VcfRecord};
+use crate::types::GenomeRegion;
 
 /// The environment variable that turns the step on.
 pub(super) const MODE_VARIABLE: &str = "PVC_AUTOZYGOSITY";
@@ -122,42 +123,6 @@ fn forced_prior_from_environment() -> Result<Option<bool>, AutozygosityStepError
             value: format!("{other} (in {FORCED_PRIOR_VARIABLE})"),
         }),
     }
-}
-
-/// **The variable that sets the first pass's stray reads, for measurement only**: `off` (the
-/// calling model's likelihoods unchanged), or three numbers `per_read_rate,site_share,site_fraction`;
-/// unset or unreadable, [`STRAY_READS`].
-const STRAY_READS_VARIABLE: &str = "PVC_AUTOZYGOSITY_STRAY_READS";
-
-/// Read once a process: the first pass asks at every record.
-fn stray_reads_from_environment() -> StrayReads {
-    static STRAYS: std::sync::LazyLock<StrayReads> = std::sync::LazyLock::new(|| {
-        let value = std::env::var(STRAY_READS_VARIABLE).unwrap_or_default();
-        if value == "off" {
-            return StrayReads {
-                per_read_rate: 0.0,
-                site_share: 0.0,
-                site_fraction: 0.0,
-            };
-        }
-        let numbers: Vec<f64> = value
-            .split(',')
-            .filter_map(|part| part.trim().parse::<f64>().ok())
-            .collect();
-        match numbers[..] {
-            [per_read_rate, site_share, site_fraction]
-                if numbers.iter().all(|number| (0.0..=0.5).contains(number)) =>
-            {
-                StrayReads {
-                    per_read_rate,
-                    site_share,
-                    site_fraction,
-                }
-            }
-            _ => STRAY_READS,
-        }
-    });
-    *STRAYS
 }
 
 /// Where the first pass writes its emissions: beside the parameters file, removed after the fit.
@@ -412,44 +377,16 @@ pub(super) fn install_segments(
     Ok(total)
 }
 
-/// **The row a called record contributes, or `None`**: only a `PASS` record with two alleles of
-/// one base each, at diploidy, enters the model (spec §3.1). Each sample's likelihoods allow a
-/// stray read at the homozygotes ([`with_stray_reads`]), so one read showing the other allele
-/// among many is weak evidence of a heterozygote.
+/// **The emission file's row for one site of the first pass**: each sample's likelihoods on the
+/// Phred scale relative to its most likely genotype, and the cohort's frequency at `F = 0`. A
+/// sample candidate selection ruled out at the locus says nothing (`[0, 0, 0]`).
 #[must_use]
-pub(super) fn site_row_of(record: &VcfRecord) -> Option<SiteRow> {
-    site_row_with_stray_reads(record, stray_reads_from_environment())
-}
-
-fn site_row_with_stray_reads(record: &VcfRecord, stray: StrayReads) -> Option<SiteRow> {
-    if record.filter() != FilterVerdict::Pass {
-        return None;
-    }
-    let alleles = record.alleles();
-    if alleles.len() != 2 || alleles.iter().any(|allele| allele.len() != 1) {
-        return None;
-    }
-    let copies = record.expected_copies();
-    let total: f64 = copies.iter().sum();
-    if copies.len() != 2 || total <= 0.0 {
-        return None;
-    }
-    let region = record.region();
-    let mut likelihood_phred = Vec::with_capacity(record.sample_columns().len());
-    for column in record.sample_columns() {
-        let phred = match &column.genotype_rows {
-            Some(rows) if rows.log_likelihoods.len() == 3 => {
-                let reads = column.read_counts.allele_reads();
-                let log_likelihoods = with_stray_reads(
-                    [
-                        rows.log_likelihoods[0],
-                        rows.log_likelihoods[1],
-                        rows.log_likelihoods[2],
-                    ],
-                    reads.first().copied().unwrap_or(0),
-                    reads.get(1).copied().unwrap_or(0),
-                    stray,
-                );
+pub(super) fn site_row_of(region: GenomeRegion, site: &TwoAlleleSiteLikelihoods) -> SiteRow {
+    let likelihood_phred = site
+        .log_likelihoods
+        .iter()
+        .map(|row| match row {
+            Some(log_likelihoods) => {
                 let best = log_likelihoods
                     .iter()
                     .copied()
@@ -461,18 +398,49 @@ fn site_row_with_stray_reads(record: &VcfRecord, stray: StrayReads) -> Option<Si
                 }
                 out
             }
-            // Not diploid, or no rows: the reads say nothing the model can read.
-            _ => [0, 0, 0],
-        };
-        likelihood_phred.push(phred);
-    }
-    Some(SiteRow {
+            None => [0, 0, 0],
+        })
+        .collect();
+    SiteRow {
         header: SiteHeader {
             contig: region.contig.get(),
             position: region.start.get(),
-            alternative_frequency: (copies[1] / total) as f32,
-            samples_scored: (total / 2.0) as f32,
+            alternative_frequency: (site.alternative_copies / site.copies_scored) as f32,
+            samples_scored: (site.copies_scored / 2.0) as f32,
         },
         likelihood_phred,
-    })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{ContigId, Position};
+
+    /// **A site's row: Phred against each sample's best genotype, the frequency the loop
+    /// settled on, and nothing for a sample selection ruled out.**
+    #[test]
+    fn a_first_pass_site_becomes_its_emission_row() {
+        let ln_10 = std::f64::consts::LN_10;
+        let site = TwoAlleleSiteLikelihoods {
+            alternative_copies: 1.5,
+            copies_scored: 6.0,
+            log_likelihoods: vec![
+                Some([-1.0, -1.0 - 2.0 * ln_10, -1.0 - 40.0 * ln_10]),
+                None,
+                Some([-5.0 - 0.3 * ln_10, -5.0, -5.0 - 0.04 * ln_10]),
+            ],
+        };
+        let region = GenomeRegion {
+            contig: ContigId(2),
+            start: Position(1_234),
+            end: Position(1_234),
+        };
+        let row = site_row_of(region, &site);
+        assert_eq!(row.header.contig, 2);
+        assert_eq!(row.header.position, 1_234);
+        assert!((row.header.alternative_frequency - 0.25).abs() < 1e-6);
+        assert!((row.header.samples_scored - 3.0).abs() < 1e-6);
+        assert_eq!(row.likelihood_phred, vec![[0, 20, 255], [0, 0, 0], [3, 0, 0]]);
+    }
 }

@@ -11,6 +11,7 @@ use std::sync::{Arc, RwLock};
 use crate::types::{GenomeRegion, InbreedingF};
 
 pub mod emission_file;
+pub mod first_pass;
 pub mod model;
 pub mod segments;
 

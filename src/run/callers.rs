@@ -2538,6 +2538,9 @@ fn check_every_sample_against_the_reference(
     })
 }
 
+mod two_allele_sites;
+pub(crate) use two_allele_sites::{TwoAlleleWalkCounts, walk_two_allele_snp_sites};
+
 #[cfg(test)]
 mod tests {
     use super::*;

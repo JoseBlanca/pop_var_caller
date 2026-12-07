@@ -689,6 +689,111 @@ impl PspVariantCaller {
         )
     }
 
+    /// **The autozygosity step's first pass** (`doc/devel/ng/spec/local_autozygosity.md` §2): the
+    /// cohort's psps read through calling's merge, and every two-allele SNP site's genotype
+    /// likelihoods and frequency at `F = 0` handed to `on_site` in genome order. Nothing else is
+    /// scored, and nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// A psp that will not read, a reference that will not read beside a locus, and the first
+    /// refusal of `on_site`.
+    pub(crate) fn walk_two_allele_snp_sites(
+        self,
+        prior: &(dyn crate::calling::genotype_prior::GenotypePriorModel + Sync),
+        on_site: &mut impl FnMut(
+            crate::types::GenomeRegion,
+            crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods,
+        ) -> Result<(), RunError>,
+    ) -> Result<super::callers::TwoAlleleWalkCounts, RunError> {
+        let Self {
+            cohort,
+            segmentation,
+            walk_reference,
+            parameters,
+            calling_loop_config,
+            candidate_selection,
+            merge_parameters,
+            psp_prefetch_budget_bytes,
+            max_reads_per_position,
+            settings,
+        } = self;
+        let padding_reference = walk_reference.accessor();
+        let reference_for_the_merge = walk_reference.accessor();
+        let contigs = walk_reference.contigs();
+        let OpenPspCohort {
+            mut psps,
+            paths,
+            read_groups,
+            segmentation_inputs: as_walked,
+            observation_reach_ceiling,
+        } = cohort;
+        let first_wanted = (segmentation.inputs().analysed_regions != as_walked.analysed_regions)
+            .then(|| {
+                segmentation
+                    .inputs()
+                    .analysed_regions
+                    .iter()
+                    .next()
+                    .map(|first| GenomePosition {
+                        contig: first.contig,
+                        position: first.start,
+                    })
+            })
+            .flatten();
+        let measured_over = first_wanted.map(|_| segmentation.inputs().analysed_regions.clone());
+        let prefetch = PspPrefetch::start(&psps, &paths, psp_prefetch_budget_bytes);
+        let mut sources = Vec::with_capacity(psps.len());
+        for (psp, sample) in psps.iter_mut().zip(read_groups.read_groups_per_sample()) {
+            assert_eq!(
+                psp.header().sample.as_str(),
+                &*sample.sample,
+                "the psp for {} was paired with {}'s read groups. This is a defect in ng rather \
+                 than anything about the data.",
+                psp.header().sample,
+                sample.sample,
+            );
+            let read_cap =
+                super::psp_source::read_cap::needs_thinning(psp.header(), max_reads_per_position)
+                    .then_some(max_reads_per_position);
+            let source = match first_wanted {
+                Some(first_wanted) => PspSummarySource::over_part(
+                    psp,
+                    &sample.read_groups,
+                    first_wanted,
+                    observation_reach_ceiling,
+                )?,
+                None => PspSummarySource::over(psp, &sample.read_groups)?,
+            };
+            sources.push(
+                source
+                    .with_read_cap(read_cap)
+                    .with_depth_ceiling(Some(settings.depth_ceiling)),
+            );
+        }
+        let inputs = CohortCallingInputs {
+            segmentation: segmentation.as_ref(),
+            merge_parameters,
+            parameters: &parameters,
+            calling_loop_config: &calling_loop_config,
+            candidate_selection: &candidate_selection,
+            padding_reference,
+            contigs: &contigs,
+            settings: &settings,
+        };
+        super::callers::walk_two_allele_snp_sites(
+            cache_over(
+                sources,
+                Box::new(reference_for_the_merge),
+                prefetch,
+                measured_over.as_ref(),
+            ),
+            inputs,
+            prior,
+            on_site,
+        )
+    }
+
     /// `call_cohort_handing_each_record_over`, with
     /// each record **got ready by `prepare` on the pool, a batch of [`PREPARED_A_BATCH`] at a
     /// time,** and then taken by `hand_over` on the calling thread, in genome order, beside every

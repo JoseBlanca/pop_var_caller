@@ -481,9 +481,12 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
             let _ = std::fs::remove_file(&emission);
         }
         eprintln!(
-            "autozygosity: first pass {:.1} s, {} sites, emission file {} bytes; fit {:.1} s in {} \
-             batch(es); {} segments, segments file {} ({} bytes)",
+            "autozygosity: first pass {:.1} s over {} loci, {} two-allele SNP loci scored, {} sites kept, \
+             emission file {} bytes; fit {:.1} s in {} batch(es); {} segments, segments file {} \
+             ({} bytes)",
             first.seconds,
+            first.loci,
+            first.scored,
             summary.emission.sites,
             summary.emission.bytes,
             summary.fit_seconds,
@@ -525,6 +528,9 @@ struct FirstPassOutcome {
     contig_names: Vec<String>,
     psps: Vec<PathBuf>,
     seconds: f64,
+    /// Loci the merge built, and of them the two-allele SNP loci scored.
+    loci: u64,
+    scored: u64,
 }
 
 #[allow(
@@ -921,7 +927,6 @@ fn first_pass_over(
     psps: Vec<PathBuf>,
 ) -> Result<FirstPassOutcome, CallFromPspsCliError> {
     use crate::calling::local_inbreeding::emission_file::EmissionFileWriter;
-    use crate::calling::local_inbreeding::{LocalInbreeding, install};
     use autozygosity::site_row_of;
     if ploidy.get() != 2 {
         return Err(AutozygosityStepError::NotDiploid {
@@ -932,21 +937,23 @@ fn first_pass_over(
     let started = Instant::now();
     let mut writer = EmissionFileWriter::create(emission, sample_names.len())
         .map_err(AutozygosityStepError::from)?;
-    install(Some(LocalInbreeding::Constant(
-        InbreedingF::try_new(0.0).expect("zero is a coefficient"),
-    )));
-    let walked = caller.call_cohort_preparing_each_record(
-        &SummariseConditionLoop::new(StutterSubstitutionEmission, MarginalizedDirichletPrior),
-        &|record, _, _| Ok::<_, AutozygosityStepError>(site_row_of(&record)),
-        &mut |row, _| {
-            if let Some(row) = row {
-                writer.push(row).map_err(AutozygosityStepError::from)?;
+    // **The writer's refusal is kept here and the walk told only that it stopped**: the walk's
+    // error type is the run's, and the emission file's is the step's.
+    let mut refused: Option<AutozygosityStepError> = None;
+    let walked =
+        caller.walk_two_allele_snp_sites(&MarginalizedDirichletPrior, &mut |region, site| {
+            match writer.push(site_row_of(region, &site)) {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    refused = Some(error.into());
+                    Err(crate::run::RunError::FirstPassStopped)
+                }
             }
-            Ok(())
-        },
-    );
-    install(None);
-    walked.map_err(|source| CallFromPspsCliError::Run { source })?;
+        });
+    if let Some(error) = refused {
+        return Err(error.into());
+    }
+    let counts = walked.map_err(|source| CallFromPspsCliError::Run { source })?;
     let stats = writer.finish().map_err(AutozygosityStepError::from)?;
     Ok(FirstPassOutcome {
         emission: stats,
@@ -954,6 +961,8 @@ fn first_pass_over(
         contig_names,
         psps,
         seconds: started.elapsed().as_secs_f64(),
+        loci: counts.loci,
+        scored: counts.scored,
     })
 }
 
