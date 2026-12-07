@@ -8,6 +8,11 @@ about that corner.*
 
 ## 1. Answer
 
+*Revised 2026-12-07, §12: the first pass is a dedicated walk; the not-inbred state is fixed at 0;
+contamination comes from the fit; and each sample is judged in two steps — inbred anywhere, then
+trustworthy — with no fallback, a single sample always judged not inbred. Where this section and §12
+disagree, §12 is current.*
+
 **Built, not adopted.** It is a per-sample hidden Markov model along each chromosome, over the
 cohort's biallelic SNP sites, read from the psps between `estimate-parameters` and calling. It has
 three states: autozygous (F = 0.99), non-autozygous (F fitted), and short heterozygous clusters
@@ -1033,3 +1038,408 @@ the blocks 662 fewer (175,333 to 174,671), spread over the hybrids. The same two
 - Scripts and outputs, not committed: `tmp/ab/` in both worktrees — `diag.py`, `summ.py`,
   `skew.py`, `plskew.py`, `vs099.py`, `strayfit.py`, `strayrate.py`, the queues and scoring
   drivers, and every run (`tmp/ab/<case>/s<setting>/`, `sm` the shipped mixture, `s0` off).
+
+## 12. The owner's four changes: a dedicated first pass, no fitted coefficient for the not-inbred state, contamination from the fit, and a two-step decision per sample (2026-12-07)
+
+*Branch `windowed-f`, commits `b0444d79` (first pass), `93c78526` (not-inbred state at 0),
+`c2b52843` (contamination), `87c4accb` (per-sample decision). Every figure names its data, depth and
+sample count. "Previous build" is §11's (stray reads in the emissions, the switches rule with its
+fallback); "genome-wide" is today's caller, one coefficient per sample.*
+
+### 12.1 Answer
+
+- **The first pass is now a walk of its own** over the psps' two-allele SNP loci: calling's merge
+  and candidate selection, calling's read likelihoods and frequency loop at `F = 0`, and nothing
+  after. Its numbers are calling's to the bit (a unit test against `call_locus`, clean and
+  contaminated). The segments it gives agree with the old pass's at 99.2 to 100 positions in 100
+  on every input. It is 9 to 20 % cheaper than the calling pass it replaces (63 tomato1 runs: 31
+  against 39 s), because decoding the psps through the merge, which both do, is most of the cost
+  (§12.2).
+- **The not-inbred state is two independent copies.** In the simulation the hybrids and mixed
+  samples get back true heterozygotes the fitted coefficient had suppressed, and their genotypes
+  move to within about 150 of the true-coefficient arm's (§12.3).
+- **Contamination from the fit replaces tomato1's stray-read constants.** With each read group's
+  fraction fitted (`--sequencing-batches`), the two samples whose segments switched 24 to 36 times
+  a megabase because of reads from another plant come out at 2.6 and 0.3, and are trusted (§12.4).
+- **Each sample is judged in two steps, with no fallback** (§12.5):
+  1. *inbred anywhere?* — the Bayesian information criterion between the segment model and the
+     model with no inbred region, per site, above 0.02; otherwise all its regions are not inbred,
+     called at 0, and the run goes on;
+  2. *for an inbred sample, trustworthy?* — at most 5 switches a megabase and at least 0.75 of its
+     sites decided; otherwise the run stops before calling, naming every such sample.
+- **Where every sample lands:**
+
+| input | samples | not inbred | segments | stopped |
+|---|---|---|---|---|
+| simulation, 10 and 50 samples, 3x/10x/30x | 180 fits | 36 (every outbred sample) | 144 | 0 |
+| simulation, one sample alone, 3x/10x/30x | 9 fits | 9 (no cohort) | 0 | 0 |
+| HG002, HG003, HG004 chr20, 10x and 30x, each alone | 6 | 6 (no cohort) | 0 | 0 |
+| tomato1, about 3x, 63 runs | 63 | 0 | 62; 63 with contamination fitted | SRS3394709; none with contamination fitted |
+| tomato1, full depth, 63 runs | 63 | 0 | 62 | SRS3394697, with or without contamination |
+| tomato2, about 5x, 59 samples | 59 | 0 | 57; 58 with contamination fitted | SRS1839242 and SRS1839272; only SRS1839242 with contamination fitted |
+
+- **HG002 ends not inbred, but only because it is alone.** The evidence it shows, 0.19 a site, is
+  inside the simulated inbred lines' range. The cause is not the cluster state, the error model or
+  contamination: without a cohort the model compares the sample's sites with its own genotype
+  frequencies, one set for the whole chromosome, and any stretch where both copies carry the
+  population's common haplotype looks inbred. HG002's two unrelated parents, run alone the same
+  way, put 20 % of chr20 inbred-looking too, and the three coincide at 4.7 times the rate that
+  independent placement would give (§12.7). So without a cohort the first step always answers
+  *not inbred*, which is what today's caller does at one sample. **This is the one choice here the
+  owner may want to overrule**: it gives up the one-sample segments, which in the simulation moved
+  19 genotypes over three single samples and three depths.
+- **The cluster state stays**: §12.8.
+
+### 12.2 The first pass
+
+**What it reads.** The walk is calling's psp merge and candidate selection
+(`run::callers::walk_two_allele_snp_sites`). A repeat tract, or a locus wider than one base, is
+passed over before its reads are shaped; a one-base locus whose selected candidates are not exactly
+two single bases is passed over after selection. At each remaining locus
+`summarise_condition::two_allele_site_likelihoods` runs calling's own steps to the end of the
+frequency loop at every coefficient 0 and stops: no genotype, no quality, no record, no filter. A
+site enters the emission file only where the loop puts at least half an expected alternative copy
+in the cohort.
+
+**The same segments.** The new pass against the old one (a calling pass at `F = 0`), both without
+stray reads, the model otherwise unchanged, the coefficient compared every kilobase of the run's
+regions (`tmp/c1/<case>/{old,new}`, `scripts/windowed_f/compare_estimates.py`):
+
+| input | sites, old / new | samples whose decision changed | coefficient's mean difference | positions on the same side of 0.5 |
+|---|---|---|---|---|
+| tomato1, about 3x, 63 runs | 162,574 / 174,579 | 1 | 0.0034 | 0.9973 |
+| tomato1, full depth, 63 runs | 171,421 / 178,757 | 0 | 0.0028 | 0.9976 |
+| tomato1, full depth, first 10 runs | 83,010 / 85,933 | 1 (SRS3394599, 6.1 to 4.7 switches a megabase, across the old threshold) | 0.0017 | 0.9989 |
+| tomato2, 59 samples | 257,819 / 273,841 | 0 | 0.0087 | 0.9923 |
+| simulation, 10 and 50 samples, 3x/10x/30x | — | 0 | 0.0001 to 0.0038 | 0.9988 to 1.0000 |
+| simulation, one sample | — | 0 | 0.0000 to 0.0004 | 1.0000 |
+| HG002 chr20 alone, 10x / 30x | 89,657 / 91,535; 94,719 / 99,635 | 0 | autozygous share 0.0009 / 0.0011 apart | — |
+
+The new pass keeps 2 to 7 % more sites: those a calling pass's site filters or a record with no
+alternative genotype left out, and those whose third candidate calling's final prune would have
+dropped.
+
+**What it costs.** Estimate only (`PVC_AUTOZYGOSITY=estimate`), old pass against new, one run at a
+time on an otherwise idle laptop, 4 threads (`scripts/windowed_f/queue_cost.sh`, `tmp/cost/`):
+
+| input | first pass, old / new (s) | whole step, wall / CPU s, old / new | peak MB, old / new | emission file (temporary disk) |
+|---|---|---|---|---|
+| tomato1 full depth, 1 run, 8 Mb | 1.3 / 1.3 | 2.5 / 2.5; 2.5 / 2.5 | 245 / 217 | 27 KB |
+| tomato1 full depth, 10 runs | 3.9 / 3.4 | 13.7 / 10.2; 42 / 29 | 371 / 340 | 1.8 MB |
+| tomato1 full depth, 63 runs | 38.6 / 30.7 | 119 / 97; 437 / 355 | 653 / 657 | 15.4 MB |
+| tomato2, 59 samples, 32 Mb | 71.7 / 65.2 | 277 / 265; 1,028 / 983 | 765 / 881 | 26.0 MB |
+
+- **The pass is 9 to 20 % faster**, not more: both read every psp record the merge builds a locus
+  from, repeat tracts included, and that decoding is most of the pass. Skipping repeat tracts inside
+  the merge would be the next saving (spec §7).
+- **Memory**: the step's peak is the fit's batch of likelihoods, not the pass's; it is within 15 %
+  of the old step's. Calling alone peaks at 412 to 484 MB on these inputs (§8.1).
+- **Temporary disk**: 1.4 to 1.6 bytes a site a sample, as before.
+- **At 5,000 samples over a 780 Mb genome**, scaling the 63-run figure by samples and genome
+  length (0.061 s a sample a megabase at 4 threads): about 66 hours on 4 threads for the pass,
+  8 hours on 32, against a calling pass that costs about as much; the emission file about 100 GB
+  and the fit as §8.2 gives. The extrapolation assumes the merge's cost grows linearly in samples,
+  which §8.2 also assumed and nobody has measured past 63.
+
+### 12.3 The not-inbred state at coefficient 0
+
+The fitted coefficient of the not-inbred state came out 0.09 to 0.13 for the simulation's outbred,
+hybrid and mixed samples, whose truth is 0 (§3.2): it measured population structure, not
+inbreeding. Without it the not-inbred state is Hardy–Weinberg at the cohort's frequency without the
+sample. Simulation, 50 samples at 3x, each cell genome-wide / previous build / this build / true
+coefficient (`scripts/windowed_f/summarise_sim_arms.py`):
+
+| group | class | true hets | found | false hets | true hom-alt found (of) |
+|---|---|---|---|---|---|
+| inbred lines | blocks | 77,952 | 21,544 / 37,281 / 37,314 / 37,424 | 2,166 / 4,265 / 4,263 / 4,303 | — |
+| inbred lines | autozygous | 0 | — | 48 / 27 / 26 / 17 | 96,099 / 96,106 / 96,106 / 96,114 (116,937) |
+| hybrids | not autozygous | 27,366 | 14,724 / 15,893 / 16,576 / 16,727 | 2,094 / 2,933 / 3,648 / 3,801 | 19,467 / 19,159 / 18,866 / 18,810 (23,918) |
+| mixed | not autozygous | 21,870 | 11,195 / 12,519 / 13,089 / 13,219 | 1,367 / 2,259 / 2,858 / 2,975 | 15,891 / 15,586 / 15,368 / 15,326 (19,294) |
+| outbred | not autozygous | 43,803 | 26,413 / 25,392 / 26,561 / 26,559 | 6,000 / 4,832 / 6,212 / 6,206 | 30,536 / 31,004 / 30,447 / 30,453 (38,542) |
+
+- **The hybrids and mixed samples move towards the true coefficient's arm**: 683 and 570 more true
+  heterozygotes found than the previous build, for 715 and 599 more false ones. The true
+  coefficient does the same, more so (834 and 700 more found, 868 and 716 more false). At 3x a prior
+  that expects heterozygotes calls more of both.
+- **The outbred samples are now not inbred** (§12.5) and are called as the true coefficient calls
+  them, 26,561 true heterozygotes against 26,559. The previous build lost 1,021 of theirs inside
+  other samples' blocks.
+- **At 10x and 30x** this build is within 50 genotypes of the true coefficient in every cell; 10
+  samples at 3x give the same picture as 50 (`tmp/c5_sim_arms.md` has every cohort and depth).
+- **States.** The outbred samples' positions are now on the right side of 0.5 everywhere (1.000,
+  from 0.940 to 0.987). The hybrids' not-autozygous positions at 10 samples go from 0.945 to 0.926
+  (10x), the largest loss: their heterozygote shortfall against the cohort's frequency is no longer
+  absorbed by a fitted coefficient, and pulls some positions towards the inbred state.
+
+### 12.4 Contamination from the fit
+
+The first pass's likelihoods are calling's, so each read group's fitted contamination fraction
+enters them as it enters calling, drawn against its batch's frequencies with the sample left out.
+The tomato parameters files used so far fitted none (no `--sequencing-batches`). Each cohort was
+refitted as one batch (`scripts/windowed_f/contamination_params.sh`):
+
+| cohort | read groups with a fraction above 0 | largest |
+|---|---|---|
+| tomato1, about 3x | 2 of 61 | 0.015 (SRS3394709) |
+| tomato1, full depth | 10 of 61 | 0.023 (SRS3394709) |
+| tomato2 | 18 of 145 | 0.061 (SRS1839242), 0.039 (SRS1839272) |
+
+What it does to the samples the rule stops (expected switches a megabase; decided share):
+
+| sample | without contamination fitted | with |
+|---|---|---|
+| SRS3394709, tomato1 about 3x | 36.3; 0.910 — stopped | 2.6; 0.980 — segments |
+| SRS3394697, tomato1 full depth | 27.9; 0.924 — stopped | 27.9; 0.924 — stopped |
+| SRS1839272, tomato2 | 24.0; 0.788 — stopped | 0.3; 0.985 — segments |
+| SRS1839242, tomato2 | 19.1; 0.832 — stopped | 23.3; 0.818 — stopped |
+
+SRS3394709 is the sample §11 traced, whose reads show the other allele at homozygous sites six
+times as often as the median sample's; a 1.5 % fraction does at the source what the stray-read
+constants did by hand. SRS3394697 (genome-wide coefficient 0.34, heterozygous well beyond its
+marked blocks) and SRS1839242 (2.2 Mb of mixed blocks) are not contamination cases, and the rule
+stops them either way.
+
+**Genotypes with contamination fitted**: both arms then carry the fractions, since calling's own
+likelihoods use them too. Genome-wide / this build:
+
+| input | samples | measure | genome-wide | this build |
+|---|---|---|---|---|
+| tomato1, about 3x, scored against full depth | all 63 (none stopped) | true hets found, of 70,141 | 37,650 | 41,108 |
+| | | true hom-alt called het, of 673,498 | 278 | 679 |
+| | | true 0/0 called het | 210 | 231 |
+| tomato1, full depth | 62 (SRS3394697 stopped) | het calls in het blocks | 14,489 | 15,362 |
+| | | in hom blocks | 10,885 | 12,226 |
+| | | outside blocks | 26,231 | 30,529 |
+| tomato2 | 58 (SRS1839242 stopped) | SRS1839250 in its het blocks | 16,462 | 15,264 |
+| | | SRS1839220 + SRS1839258 in hom blocks | 2,086 | 33 |
+| | | all 58 in hom blocks | 6,621 | 3,400 |
+| | | all 58 in het blocks | 66,961 | 66,463 |
+
+- **Fitting contamination lowers calling's own heterozygous calls inside tomato1's homozygous
+  blocks at full depth**, 12,575 to 10,885 on the genome-wide arm and 13,353 to 12,226 with the
+  segments: the reads from another plant that made those calls are now explained as such.
+- **Against that lower baseline the segments add 1,341 there**, against 778 without contamination;
+  where in the segments those calls sit was not traced.
+- **At 3x every one of the 63 runs is called on its segments**, and the model finds 3,458 more true
+  heterozygotes than the genome-wide arm for 401 more false ones, the same trade as §4.1.
+
+### 12.5 The decision per sample
+
+**Step one: the evidence of inbreeding.** For each sample the segment model is compared with the
+model with no inbred region (every site Hardy–Weinberg at the cohort's frequency without the
+sample, the false-heterozygote rate refitted): twice the log-likelihood gain, less `ln(sites)` for
+each of the segment model's four extra parameters (two segment lengths, the cluster's length and
+spacing). Divided by the sites (`tmp/c4_decision.tsv`, `scripts/windowed_f/decision_table.py`):
+
+| group | fits | evidence a site | expected switches/Mb, highest | decided share, lowest |
+|---|---|---|---|---|
+| outbred, 10 samples | 6 | 0.001 to 0.013 | 3.8 | 0.81 |
+| outbred, 50 samples | 30 | −0.002 to 0.004 | 3.8 | 0.79 |
+| hybrids, 10 / 50 samples | 6 / 30 | 0.055 to 0.259 / 0.034 to 0.371 | 4.2 / 2.7 | 0.79 / 0.85 |
+| mixed, 10 / 50 samples | 6 / 30 | 0.177 to 0.399 / 0.080 to 0.441 | 1.5 / 3.5 | 0.94 / 0.88 |
+| inbred lines, 10 / 50 samples | 12 / 60 | 0.397 to 0.682 / 0.277 to 0.556 | 0.5 / 0.5 | 1.00 / 1.00 |
+| one sample alone: outbred / hybrid / inbred line | 3 / 3 / 3 | −0.008 to 0.000 / 0.036 to 0.139 / 0.145 to 0.419 | 0.0 / 0.6 / 0.4 | 1.00 / 0.96 / 0.99 |
+| tomato1, about 3x and full depth, 63 runs each | 126 | 0.036 to 1.42 | 36.3 (SRS3394709, 3x) | 0.91 |
+| tomato2, 59 samples | 59 | 0.047 (SRS1839250) to 0.76 | 24.0 (SRS1839272) | 0.79 |
+| HG002, HG003, HG004 alone, 10x and 30x | 6 | 0.171 to 0.195 | 14.3 | 0.94 |
+
+- **Why per site.** The outbred samples' positive evidence is population structure: inside every
+  block other samples carry, an outbred sample is homozygous for the common allele, which
+  Hardy–Weinberg reads as a heterozygote shortfall. The more genome, the more such blocks, so a
+  criterion not divided by the sites would call every outbred sample of a large cohort inbred.
+- **The threshold, 0.02 a site**, sits between the outbred samples' highest, 0.013 (two outbred
+  samples among eight carrying blocks), and the least-autozygous hybrids' lowest, 0.034 (true
+  coefficient 0.12, 50 samples at 3x). The margin is a factor of 1.5 on one side and 1.7 on the
+  other: it rests on one simulated block divergence and block length (§3.4's caveat).
+- **No tomato sample is not inbred.** Cultivated tomato is self-pollinated, and the tomato2 hybrids
+  carry long stretches where their parents share a haplotype; the lowest is SRS1839250, the hybrid
+  of §11.4, at 0.047.
+
+**Step two, for an inbred sample: can its segments be trusted?** In the simulation every inbred
+sample has at most 4.2 expected switches a megabase and at least 0.79 of its sites decided; the
+thresholds are 5 and 0.75. Every real sample above them is in §12.4.
+
+**What a stopped sample would cost if it were called not inbred instead** (measured with
+`PVC_AUTOZYGOSITY_UNTRUSTWORTHY=not_inbred`): at about 3x SRS3394709, an inbred line, gets 6,013
+true homozygous-alternative genotypes called heterozygous, against 156 under its genome-wide
+coefficient and 49 under the previous build's fallback. A sample the step cannot read is not a
+sample with no inbreeding, which is why the rule stops the run rather than calling it not inbred.
+
+### 12.6 Genotypes on tomato and HG002
+
+**tomato1 at about 3x, scored against full depth** (§4.1's truth), the 62 runs the rule lets
+through (SRS3394709 stopped), genome-wide / previous build / this build:
+
+| | true hets found, of 69,064 | true hom-alt called het, of 647,816 | true 0/0 called het |
+|---|---|---|---|
+| 62 runs | 37,344 / 40,798 / 40,930 | 267 / 592 / 657 | 200 / 213 / 226 |
+
+This build finds 132 more true heterozygotes than the previous build, for 65 more false ones: the
+stray-read allowance is gone and nothing replaces it where no contamination was fitted. With
+contamination fitted, §12.4 gives the same cohort with all 63 runs.
+
+**tomato1 at full depth**, heterozygous calls (SNPs and indels) by the owner's block class, the 62
+runs the rule lets through (SRS3394697 stopped):
+
+| sites | genome-wide | previous build | this build |
+|---|---|---|---|
+| het blocks | 14,500 | 15,311 | 15,368 |
+| mixed blocks | 5,947 | 6,339 | 6,379 |
+| hom blocks | 12,575 | 12,751 | 13,353 |
+| outside blocks | 26,893 | 30,897 | 30,966 |
+
+Inside homozygous blocks this build adds 778 heterozygous calls to the genome-wide arm's, where the
+previous build added 176. The stray-read allowance, which took 148 off there on this base (§11.1),
+is gone, and no contamination was fitted in these parameters; with it fitted the count is 12,226
+(§12.4). SRS3394697 itself, called at 0 everywhere for measurement, would hold 2,146 heterozygous
+calls in homozygous blocks against 1,603 at its genome-wide coefficient.
+
+**tomato2**, heterozygous calls:
+
+| samples | sites | genome-wide | previous build | this build |
+|---|---|---|---|---|
+| SRS1839250 | its het blocks | 16,485 | 15,275 | 15,291 |
+| SRS1839220 + SRS1839258 | hom blocks | 2,102 | 37 | 35 |
+| the 57 the rule lets through | het blocks | 67,136 | 66,555 | 66,592 |
+| the 57 the rule lets through | outside blocks | 168,325 | 162,923 | 164,478 |
+| all 59 | hom blocks | 8,457 | 5,397 | 5,338 |
+
+tomato2 barely moves from the previous build: the collapsed hybrids' homozygous blocks stay at 35
+heterozygous calls (2,102 genome-wide), and SRS1839250 still loses 1,194 of its 16,485 inside its
+own heterozygous blocks (§11.4; open problem 3).
+
+**HG002 chr20**, 10x and 30x: not inbred, so every genotype is today's caller's (0 changed at
+either depth).
+
+### 12.7 Why HG002 looks inbred on its own
+
+HG002 alone puts 24 % of chr20 in inbred-looking segments, at the 50 kb floor, 12.5 to 13.2
+switches a megabase, evidence 0.19 a site. The owner asked whether the cluster state, the error
+model or contamination is the cause:
+
+- **Not the cluster state**: it holds 0.5 % of the sites.
+- **Not contamination**: a single-sample run fits none.
+- **Not the error model**: 10x and 30x agree (0.188 and 0.195 a site; 23.8 and 23.7 %
+  inbred-looking), and at 30x the likelihoods are sharp.
+- **The comparison itself.** With one sample there is no cohort frequency, so the not-inbred state
+  reads the sample's own genotype frequencies, one set for the whole chromosome. The sites are the
+  sample's own variant sites, each heterozygous or homozygous for the alternative allele. Where both
+  of HG002's copies carry the population's common haplotype and the reference carries another, a run
+  of homozygous-alternative sites appears, and against one chromosome-wide heterozygote rate it
+  looks inbred. A cohort's frequencies would expect it.
+
+**The check: where the three GIAB samples put their segments.** HG003 and HG004 are HG002's
+parents and are not related to each other. Their chr20 at 10x and 30x was read from `rick`'s GIAB
+downsamples (seed 42) by byte range, without running anything there
+(`tmp/giab_parents/fetch_chr20.sh`), and each was run alone like HG002. Every 1 kb of chr20, with
+segments forced (`scripts/windowed_f/trio_overlap.py`):
+
+| | 10x | 30x |
+|---|---|---|
+| inbred-looking share: HG002 / HG003 / HG004 | 0.234 / 0.202 / 0.208 | 0.235 / 0.198 / 0.206 |
+| HG003 and HG004 both, against independent placement | 0.068 against 0.042 (1.6 times) | 0.065 against 0.041 (1.6 times) |
+| all three, against independent placement | 0.046 against 0.010 (4.7 times) | 0.046 against 0.010 (4.9 times) |
+| HG002's inbred-looking positions where both parents are inbred-looking too | 0.196 (independent 0.042) | 0.197 (independent 0.041) |
+
+Two unrelated people's inbred-looking stretches coincide 1.6 times as often as chance would put
+them, and their child's coincide with both of theirs nearly five times as often. Autozygosity in the
+child, both copies from one ancestor, has no reason to sit where the parents' own stretches sit.
+These are places where the population's haplotypes make many genomes homozygous.
+
+**So without a cohort the first step answers not inbred** (spec §3.6). In the simulation, where
+diversity is even along the genome, a single sample's segments were right; on a real genome they
+cannot be told from the population's haplotype structure, and the model has no frequencies to tell
+them apart with. What the simulation gives up: over the single inbred line and hybrid at 3x, 10x
+and 30x, 10 false heterozygotes no longer removed and 9 homozygous-alternative calls not gained.
+
+### 12.8 Is the cluster state still needed?
+
+**Yes.** The cluster state (stretches of at most 5 kb inside autozygous genome whose sites look
+heterozygous, called as autozygous; §2.3) was added while the not-inbred state still had a fitted
+coefficient. Left out now (`PVC_AUTOZYGOSITY_CLUSTERS=off`), the tomato samples' segments break up
+at every such stretch:
+
+| input | samples the rule stops, with / without the cluster state | median expected switches a megabase, with / without |
+|---|---|---|
+| tomato1, about 3x, 63 runs | 1 / 46 | 1.3 / 7.9 |
+| tomato1, full depth, 63 runs | 1 / 59 | 1.6 / 24.8 |
+| tomato2, 59 samples | 2 / 20 | 0.9 / 4.0 |
+
+Without it almost every tomato1 run at full depth would stop the run. In the simulation, which has
+no collapsed paralogs or misplaced reads, it changes no count by more than 6 (50 samples at 3x).
+Where it was seen to cost something, SRS1839250's heterozygous blocks (§11.4), it costs 195 calls
+(15,291 with it, 15,486 without), and that sample is trusted either way.
+
+### 12.9 Files
+
+- Code: `src/run/callers/two_allele_sites.rs` (the walk); `src/run/psp_caller.rs`
+  (`walk_two_allele_snp_sites`); `src/calling/inference/summarise_condition.rs`
+  (`two_allele_site_likelihoods`) and `summarise_condition/tests/first_pass.rs`;
+  `src/calling/local_inbreeding/first_pass.rs`; `model.rs` (`fit_not_inbred`,
+  `evidence_of_inbreeding`, `judge_sample`, `Clusters`); `segments.rs` (format 3, outcomes);
+  `src/cli/call_from_psps/autozygosity.rs` (the decision and the refusal).
+- Spec: `doc/devel/ng/spec/local_autozygosity.md`, revised 2026-12-07.
+- Scripts (`scripts/windowed_f/`): `estimate_case.sh`, `queue_first_pass.sh`, `queue_decision.sh`,
+  `queue_calls.sh`, `compare_estimates.py`, `decision_table.py`, `summarise_sim_arms.py`,
+  `trio_overlap.py`, `giab_parents.sh`, `contamination_params.sh`.
+- Outputs, not committed, under this worktree's `tmp/`: `c1/` (old against new first pass), `c4/`
+  (every input's estimate and measures), `c5/` (calls), `contam/`, `giab_parents/` (HG003 and
+  HG004 chr20 slices, psps, parameters).
+- Tests: `cargo test --lib --tests` in the dev container at `87c4accb`: 5,505 passed, none failed.
+
+## 13. Where this stopped and what is next (2026-12-07)
+
+**Built and committed on `windowed-f`** (nothing pushed or merged):
+
+| commit | what |
+|---|---|
+| `b0444d79` | the dedicated first pass (change 1), with tests that it reads calling's numbers to the bit |
+| `93c78526` | the not-inbred state at coefficient 0, nothing fitted for it (change 2); `PVC_AUTOZYGOSITY_CLUSTERS=off` for measurement |
+| `c2b52843` | the stray-read constants removed; contamination comes from the parameters file's fit (change 3) |
+| `87c4accb` | the two-step decision per sample, the refusal before calling, no fallback (change 4) |
+| the commit after `87c4accb` | spec revision, this report's §12 and §13, the measurement scripts |
+
+**Measured** (§12): every input of the brief — the simulation (1, 10, 50 samples; 3x, 10x, 30x),
+tomato1 at about 3x and full depth, tomato2, HG002 chr20 at 10x and 30x, and HG003 and HG004 chr20
+at 10x and 30x — with and without fitted contamination on tomato, and with and without the cluster
+state. The headline numbers are in §12.1.
+
+**Not done, and the exact next steps:**
+
+1. **Owner's decision: single samples.** Without a cohort the decision always answers not inbred
+   (§12.7). If the owner wants single inbred samples evaluated, that needs per-site frequencies from
+   a reference panel; the rule is `judge_sample` in `src/calling/local_inbreeding/model.rs`.
+2. **The step-one threshold (0.02 evidence a site) rests on one simulated block divergence and
+   length.** Simulating shorter and less divergent blocks (open problem 9) would test its margins
+   (1.5 below, 1.7 above).
+3. **Where the 1,341 heterozygous calls the segments add inside tomato1's homozygous blocks at full
+   depth sit** (contamination fitted, §12.4) was not traced; §11.2's `diag.py` (in
+   `pop_var_caller-windowed-f-em/tmp/ab/`) is the tool to repeat.
+4. **The first pass's cost** is the merge's decoding (§12.2); skipping repeat tracts inside the merge
+   is the next saving, not built.
+5. **HG003 and HG004 have no chr20 truth here** (rick holds only chr22's), so their genotypes were
+   not scored; they were used for where their segments sit (§12.7).
+6. **The emission file still holds no read counts**, so per-sample stray-read rates (§11.5) remain
+   unmeasured; with contamination fitted they were not needed on these data.
+
+**Inputs and scratch**, all under this worktree's `tmp/` and not committed:
+
+- `tmp/c1/` (187 MB) — first pass old against new; `tmp/cost/` (104 MB) — the quiet cost runs;
+- `tmp/c4/` (165 MB) — every input's estimate with the decision's measures, `tmp/c4_decision.tsv`;
+- `tmp/c5/` (1.4 GB) — calls of this build (`az`), without the cluster state (`az_noclusters`),
+  with contamination fitted (`*_contam/{base,az}`), and the GIAB trio's forced segments (`*/forced`);
+- `tmp/contam/` — tomato parameters with contamination fitted, one batch each;
+- `tmp/giab_parents/` (4.0 GB) — HG003 and HG004 chr20 CRAM slices at 10x and 30x (read by byte
+  range from rick's `giab_wgs_benchmark/data/coverage_alignments/`), their psps and parameters;
+- `tmp/subsets/` — parameters for the first 1 and 10 tomato1 runs;
+- `tmp/beds/` — the region BEDs the comparisons read;
+- `tmp/bin/pvc_c1`, `pvc_c4`, `pvc_c5` (the build of `87c4accb`), `pvc_old` (the build of
+  `2e782290`).
+
+**Files the owner may want deleted** (none was deleted here): the four CRAM slices in
+`tmp/giab_parents/*.chr20.cram` (2.0 GB; keep if HG003/HG004 will be rerun), the copied rick
+indexes `tmp/giab_parents/*.seed42.cram.crai`, the emission files kept under `tmp/c1/`, `tmp/c4/`,
+`tmp/c5/` and `tmp/cost/` (`*.autozygosity_emissions.bin`), `tmp/c5/*/az_noclusters/calls.vcf.gz`,
+the empty `tmp/c5nc/` symlinks, and `tmp/bin/pvc_c1` and `pvc_c4` (superseded by `pvc_c5`). The
+worktree's `tmp/` is 30 GB in all, 20 GB of it the simulation's reads and alignments in `tmp/sim/`
+from the earlier rounds.

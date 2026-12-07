@@ -7,6 +7,12 @@ coefficient per sample, as [`calling_priors.md`](calling_priors.md) §7 describe
 shape on 2026-12-06: a hidden Markov model over sites rather than fixed windows, marginalised over
 the state path, run on the psps between `estimate-parameters` and calling.*
 
+*Revised 2026-12-07 (owner's decisions; report §12): the first pass is a dedicated walk over
+the psps' two-allele SNP sites (§2); the not-inbred state is two independent copies, coefficient 0,
+with nothing fitted (§3.2); contamination comes from the parameters file's fit, not from constants
+(§3.2); and each sample is judged in two steps — inbred anywhere, then trustworthy — with no
+fallback to a single coefficient (§3.6).*
+
 *Reads on: [`calling_priors.md`](calling_priors.md) §3.2 (the inbreeding branch of the genotype
 prior) and §7 (where the coefficient comes from); [`parameter_prepass_generic.md`](parameter_prepass_generic.md)
 §6.1, the runs-of-homozygosity model this replaces at calling time;
@@ -33,13 +39,15 @@ prior uses at that site.
 - **autozygous** — its two copies are one ancestral copy (identical by descent). A heterozygote
   arises only by mutation, error or a misplaced read. The prior uses the capped coefficient,
   `F_az = 0.99` (`FITTED_INBREEDING_CAP`, [`calling_priors.md`](calling_priors.md) §7).
-- **non-autozygous** — its genotype is drawn from the population's allele frequency with the
-  sample's own coefficient `F_naz`, fitted here and normally near 0.
+- **non-autozygous** — two independent copies: its genotype is drawn from the population's allele
+  frequency in Hardy–Weinberg proportions, coefficient 0. Nothing is fitted for this state
+  (owner, 2026-12-07): a heterozygote shortfall that population structure causes is the
+  allele-frequency prior's problem, and a fitted coefficient here only absorbed it.
 - **a heterozygous cluster inside autozygous genome** — a stretch of at most 5 kb whose sites look
   non-autozygous: a collapsed paralog, a pile of misplaced reads. It is reached only from the
   autozygous state and returns to it, and **the prior treats it as autozygous** (`F_az`), because
   the genome around it is. Without it, the model read such clusters as non-autozygous stretches and
-  called them at `F_naz` (§3.3).
+  called them at a coefficient far below the autozygous genome around them (§3.3).
 
 A sample switches between them along the chromosome, at any point between two sites. The state is
 never observed; the model infers it from the data and, at each site, keeps the probability of each
@@ -49,7 +57,7 @@ state instead of choosing one.
 probabilities (the cluster state counting as autozygous):
 
 ```text
-F(i) = P(autozygous at i | data elsewhere) · F_az  +  P(non-autozygous at i | data elsewhere) · F_naz
+F(i) = P(autozygous at i | data elsewhere) · F_az
 ```
 
 The prior is linear in `F` (`calling_priors.md` §3.2), so a mixed coefficient is exactly the
@@ -60,10 +68,12 @@ genome-wide average.
 
 **It replaces the sample's genome-wide coefficient; it is never applied on top of it.** At each
 site the genotype prior is `Σ_s P(s | other sites) · P(genotype | s)`, the autozygous state with
-its own capped coefficient and the non-autozygous state with its own fitted one. The coefficient
-`estimate-parameters` fits per sample is not read anywhere on this path; it stays the prior when
-the step is not run (`PVC_AUTOZYGOSITY` unset), and is still used by the hidden-duplication filter
-and the refinement decision (§5).
+its own capped coefficient and the non-autozygous state at 0. The coefficient `estimate-parameters`
+fits per sample is not read anywhere on this path, not even for a sample the step finds not inbred
+(it is called at 0 everywhere); it stays the prior when the step is not run (`PVC_AUTOZYGOSITY`
+unset), and is still used by the hidden-duplication filter and the refinement decision (§5). A
+sample whose coefficient the user declared (`estimate-parameters --inbreeding`) is not evaluated and
+keeps the declared value.
 
 **"Data elsewhere" excludes the site's own reads.** The site's genotype likelihoods enter calling
 through the likelihood. If they also decided the prior, the same reads would count twice, and a
@@ -76,11 +86,21 @@ probability at site `i` is computed from every site except `i` (§3.4).
 generate-psps → estimate-parameters → [first pass over the psps → model fit] → calling over the psps
 ```
 
-**The first pass.** One extra streaming read of the cohort's psps, through calling's own walk with
-every sample's coefficient set to 0. At each biallelic SNP record it writes, for every sample, the
-genotype likelihoods of the sample's reads (the numbers the VCF writes as `PL`) and the site's
-allele frequency, to a temporary file in the run's work directory. It writes no VCF. The
-hidden-duplication filter does not run in this pass.
+**The first pass** (dedicated since 2026-12-07). One extra streaming read of the cohort's psps,
+through calling's merge and candidate selection, that stops at every locus that is not a two-allele
+SNP: repeat tracts and loci wider than one base are passed over before their reads are shaped, and
+a one-base locus whose candidates are not exactly two single bases after candidate selection is
+passed over too. At each two-allele SNP locus it computes, for every sample, the likelihood of the
+sample's reads under the three genotypes, with calling's read model and the run's fitted error
+model (calibration, misread charges and, where fitted, contamination — §3.2), then the cohort's
+allele frequency with calling's frequency loop at every coefficient 0. It calls no genotype,
+scores no quality and builds no record; the numbers it writes are the ones calling's final pass
+would read at `F = 0`, to the bit (test
+`the_first_pass_reads_calling_s_likelihoods_and_frequency_at_random_mating`). A site enters the
+emission file only where the loop puts at least half an expected copy of the alternative allele in
+the cohort: below that no sample is likely to carry it, both states predict the reference
+homozygote, and calling would not write it. The hidden-duplication filter does not run in this
+pass.
 
 - **Not the alignment files.** Reading them twice is ruled out (owner, 2026-12-06).
 - **Not the cohort in memory.** The emissions go to disk; the fit then reads them one batch of
@@ -103,12 +123,13 @@ built**: only `call-from-psps` runs it.
 
 ### 3.1 Sites
 
-**Biallelic SNP records of the first pass, and nothing else** — as `bcftools roh` reads. STR
-records, indels and multi-allelic sites are left out, because their likelihoods carry stutter and
-alignment uncertainty that would read as heterozygosity. A record enters only if its filter is
-`PASS`.
+**Two-allele SNP loci of the first pass, and nothing else** — as `bcftools roh` reads. STR loci,
+indels and multi-allelic sites are left out, because their likelihoods carry stutter and alignment
+uncertainty that would read as heterozygosity. No site filter applies: the pass scores no site
+quality. (Until 2026-12-07 the sites were the `PASS` records of a calling pass at `F = 0`; the
+segments the two give agree at 99.2 to 99.9 sites in 100, report §12.)
 
-Sites are records the first pass called, so they are the cohort's candidate variant sites: every
+Sites are candidate loci the merge built, so they are the cohort's candidate variant sites: every
 site where some sample's reads showed a non-reference base strongly enough to become a candidate.
 A monomorphic position says nothing about the state (both states predict the reference
 homozygote), so leaving those positions out loses nothing.
@@ -125,7 +146,7 @@ P(g | s, p) = Hardy–Weinberg proportions mixed with the inbred branch at coeff
     g = 0:  (1−p)²·(1−F_s) + (1−p)·F_s
     g = 1:  2p(1−p)·(1−F_s)
     g = 2:  p²·(1−F_s) + p·F_s
-with F_s = F_az = 0.99 in the autozygous state and F_s = F_naz in the other.
+with F_s = F_az = 0.99 in the autozygous state and F_s = 0 in the other.
 ```
 
 **`r` is the false-heterozygote rate**: the probability that a site shows a heterozygote whatever
@@ -135,7 +156,7 @@ state, so a uniform floor of false heterozygotes lifts both and does not move a 
 heterozygote share). **It is capped at 0.01.** On the tomato2 inbred samples it fits 2 × 10⁻⁵ to
 10⁻³; left free to 0.2 it reached 0.15 on a hybrid, where it let the autozygous state explain
 stretches heterozygous at one site in seven — stretches calling would then have called at
-`F = 0.99`. A partial deficit of heterozygotes is `F_naz`'s to fit, not `r`'s.
+`F = 0.99`.
 
 **Genotype likelihoods, never calls.** At 3x a heterozygote shows both alleles only three times in
 four, and a site seen on one read cannot tell a heterozygote from a homozygote at all. A site with
@@ -143,31 +164,17 @@ few reads therefore has nearly equal likelihoods and pulls the state probabiliti
 how the model avoids reading missed heterozygotes as autozygosity: a hard call of `0/0` at a site
 read once would count as strong evidence of autozygosity, and a likelihood does not.
 
-**Stray reads are allowed at the homozygotes** (added 2026-12-07). Calling's likelihoods charge a
-read showing the other allele of a homozygote only as a sequencing error, so one reference read
-among six variant reads makes a heterozygote about 30 times likelier than the homozygote. Inside
-homozygous genome such reads are far more common than base qualities predict. Fitted to the
-minority allele's reads at every sample and site with 8 reads or more inside the owner's
-homozygous tomato1 blocks (63 runs at full depth), they come in two kinds: every read shows the
-other allele 18 times in 10,000, and 1.2 sites in 100 carry reads from another copy of the sequence
-— a collapsed paralog, misplaced reads — at 13 in 100 of their reads.
-
-Before the likelihoods go into the emission file, each homozygote's likelihood is raised, where
-that is larger, to what its reads would have if every read showing the other allele were a stray
-read of either kind (`emission_file::with_stray_reads`, `STRAY_READS`). Against the heterozygote,
-`r` minority and `a` majority reads at a homozygote then have
-
-```text
-(1 − π) · (2e)^r · (2(1 − e))^a  +  π · (2f)^r · (2(1 − f))^a
-```
-
-times its likelihood (`e` = 0.0018, `π` = 0.012, `f` = 0.13). A heterozygote's reads split about
-half and half, so a balanced site keeps its weight (three reads of each allele: the heterozygote
-900 to 1), while one minority read against six favours the heterozygote only 3 to 1 and against
-eight or more favours the homozygote. At three reads a site little changes (one against two: the
-heterozygote 42 to 1). Calling's own likelihoods are not changed. The constants are tomato1's;
-estimating them per sample would need the read counts in the emission file. The measurements are
-in `windowed_inbreeding_2026-12-06.md` §11.
+**Contamination comes from the parameters file's fit** (2026-12-07). A homozygote's reads that show
+the other allele are, in tomato, mostly reads from another plant, visible only where the
+contaminant differs from the sample. Calling's read model already scores them: each read group's
+fitted contamination fraction mixes into every read's likelihood the batch's own frequency of the
+allele the read shows, with the scored sample left out of its batch
+([`read_likelihoods.md`](read_likelihoods.md) §3.6). The first pass uses that model, so the
+emissions carry the same mixture, at the frequencies the loop settles on. A read group the fit
+found no contamination in, and every run whose parameters file has no `[contamination]` section
+(`estimate-parameters` without `--sequencing-batches`), gets none. *Replaced:* a constant
+stray-read allowance measured once on tomato1 (0.0018 a read, plus 1.2 sites in 100 at 13 in 100 of
+their reads; report §11), applied to the emissions only.
 
 **The allele frequency, and why it is not calling's.** Calling's frequency fit uses the inbreeding
 prior. A model whose input came from that fit would be fed the coefficient it is meant to estimate.
@@ -198,8 +205,9 @@ autozygous:      P(g) = F_az · (π0 + π1/2,  0,  π2 + π1/2)  +  (1 − F_az)
 
 At one sample the model reads only the sample's own density of heterozygous evidence along its
 chromosomes, as the spec's runs-of-homozygosity model did (`parameter_prepass_generic.md` §6.1).
-In this mode `F_naz` offered to calling is 0: without a cohort there is no expected heterozygosity
-to measure a deficit against, which is what calling does today at one sample.
+In this mode the decision of §3.6 always finds the sample not inbred: without a cohort there is no
+expected heterozygosity to measure a deficit against, which is what calling does today at one
+sample.
 
 ### 3.3 Transitions: how far a state lasts
 
@@ -227,7 +235,7 @@ being per site, cannot absorb a cluster.
 
 **What that cost, and the third state that answers it.** With two states, tomato1's inbred
 accessions (63 runs at full depth, genome-wide `F` 0.99) came out 3 to 4 % non-autozygous at the
-50 kb floor with `F_naz = 0`, so 3 to 4 % of each genome was called at `F = 0` instead of 0.99; the
+50 kb floor with a non-autozygous coefficient of 0, so 3 to 4 % of each genome was called at `F = 0` instead of 0.99; the
 owner's homozygous blocks gained heterozygous calls, 14,178 to 17,497. The cluster state gives
 those stretches a home that calling treats as autozygous. From the autozygous state the chain asks
 across each gap first whether the autozygous segment ends (`1 − exp(−d/ℓ_az)`), and if not whether
@@ -249,6 +257,13 @@ Hardy–Weinberg proportions penalise their heterozygotes and a frequency-blind 
 calling then treated the blocks as autozygous: their true heterozygotes found fell from 16,438 to
 15,325.
 
+**Still needed with the not-inbred state at 0** (measured 2026-12-07, report §12.8). Without the
+cluster state the tomato samples' segments break up at every such stretch: the median sample's
+expected switches go from 1.3 to 7.9 a megabase (tomato1, about 3x) and from 1.6 to 24.8 (full
+depth), and the decision of §3.6 would stop the run on 46 and 59 of tomato1's 63 runs, and on 20 of
+tomato2's 59 samples, against 1, 1 and 2 with it. `PVC_AUTOZYGOSITY_CLUSTERS=off` leaves it out, for
+measurement only.
+
 Because the three ways out of a state are asked one after another, each length still has its own
 one-dimensional update.
 
@@ -258,25 +273,24 @@ lines 452–499), whose hidden Markov model is the precedent:
 | | `bcftools roh` | here |
 |---|---|---|
 | autozygous emission | `(1−f)·P(D\|RR) + f·P(D\|AA)`: `F = 1` exactly | `F_az = 0.99`, plus the false-heterozygote rate |
-| non-autozygous emission | Hardy–Weinberg at `f` | Hardy–Weinberg mixed with the inbred branch at a fitted `F_naz` |
+| non-autozygous emission | Hardy–Weinberg at `f` | Hardy–Weinberg at the cohort's frequency without the sample, plus the false-heterozygote rate |
 | frequency | per site, from a tag or the samples | per site, the first pass's frequency under `F = 0` with the sample left out |
 | states | two | three: a short heterozygous-cluster state inside autozygous genome, called as autozygous |
 | transitions | `P(AZ\|HW)·c_i`, `c_i` the genetic distance (or bases × a rate), capped at 1 | `1 − exp(−d/ℓ)` per way out of a state |
-| parameters | fixed (`6.7e-8`, `5e-9`), or Viterbi training | `ℓ_az`, `ℓ_naz`, `ℓ_c`, `g`, `F_naz`, `r` by Baum–Welch from six starts |
+| parameters | fixed (`6.7e-8`, `5e-9`), or Viterbi training | `ℓ_az`, `ℓ_naz`, `ℓ_c`, `g`, `r` by Baum–Welch from six starts |
 | output | Viterbi path and per-site posterior | per-site probability **without the site's own emission**, as segments |
 | one sample | needs a frequency from somewhere | the sample's own genotype frequencies (§3.2) |
 
 ### 3.4 Fitting, and the probability at each site
 
 **Fitted per sample by expectation-maximisation (Baum–Welch)**: `ℓ_az`, `ℓ_naz`, `ℓ_c`, `g`, `r`
-and `F_naz` (or, below 5 samples, `π0, π1, π2` instead of `F_naz`). Each iteration runs the
+(and, below 5 samples, `π0, π1, π2`). Nothing is fitted for the non-autozygous state's coefficient,
+which is 0 (until 2026-12-07 a fitted `F_naz`). Each iteration runs the
 forward-backward algorithm over every chromosome, then:
 
 - each length maximises the expected log-probability of its way out of its state, a
   one-dimensional search on `log ℓ` within the bounds of §3.3;
 - `r` maximises the expected log-probability of every state's sites;
-- `F_naz` maximises the expected log-probability of the non-autozygous sites' data, searched in
-  `[0, F_az]`;
 - `π` is the non-autozygous sites' expected genotype counts.
 
 **Several starting points**, because expectation-maximisation climbs to the nearest stationary point
@@ -306,48 +320,63 @@ quantities; leaving out the emission at `i` is the only change from the usual po
 
 | | what the model does |
 |---|---|
-| one sample | the sample's own genotype frequencies replace the cohort's (§3.2); `F_naz` offered to calling is 0. **Measured weak on an outbred human**: HG002 alone comes out about a quarter autozygous, because without per-site frequencies a stretch of low local diversity looks autozygous (report §6); its segments switch 12 times a megabase, so the reliability rule (§3.6) sends it back to today's coefficient, 0 |
+| one sample (fewer than 5) | the sample's own genotype frequencies replace the cohort's (§3.2), and the decision (§3.6) finds the sample **not inbred**: called at 0 everywhere, as today. The segments are still fitted and recorded. **Why**: HG002 alone comes out about a quarter autozygous with 0.19 a site of evidence, inside the simulated inbred lines' range, because against frequencies that are the same along the whole genome any stretch where both copies carry the population's common haplotype looks inbred (report §12) |
 | thousands of samples | each sample's model is fitted alone; the first pass writes three bytes a sample a site, and the fit reads them in batches sized to a memory budget (§4) |
 | about 3 reads a position | likelihoods, not calls (§3.2); state probabilities stay uncertain where sites are thin, and the coefficient falls back towards the sample's mixture |
 | hundreds of reads | likelihoods are sharp; a misplaced read pile that looks heterozygous inside an autozygous segment is taken by the cluster state when it is short (§3.3), and costs the autozygous state a factor of about 100 per site otherwise |
 | a window with no sites | no emission; the transitions carry the probability across the gap, towards the long-run share as the gap grows |
 
-### 3.6 When the segments are used, and what a sample gets otherwise
+### 3.6 What each sample gets: inbred anywhere, then trustworthy
 
-**Each sample's segments are used only where its own fit says they are reliable.** Otherwise the
-sample falls back to what pvc does today, the coefficient in the parameters file's `[inbreeding]`
-table:
+*Rewritten 2026-12-07 (owner). Replaces a rule that sent an unreliable sample back to a single
+genome-wide coefficient; there is no such fallback now.*
 
-1. the value the user declared (`estimate-parameters --inbreeding`, recorded as declared), if any;
-2. otherwise the per-sample fitted value (the homozygote excess, capped at 0.99);
-3. otherwise 0, which is what one sample gets today.
+**The user chooses first.** A sample whose coefficient the user declared
+(`estimate-parameters --inbreeding`, recorded `supplied`) is not evaluated and keeps the declared
+value; `--inbreeding 0` is how the module is turned off for a cohort. Every other sample is
+evaluated, in two steps, from its own fit alone.
 
-pvc does not try to estimate a coefficient for a single sample (owner, 2026-12-06). Earlier
-research in this project found no confident single-sample value, and cohorts are pvc's main use.
+**Step one: is the sample inbred anywhere?** In a cohort some samples may have no inbreeding at
+all, and that is a normal result. The step compares the segment model with the model in which no
+region is inbred — every site two independent copies, the false-heterozygote rate refitted — by
+the Bayesian information criterion: twice the log-likelihood gain, less `ln(sites)` for each extra
+parameter the segment model fits (the two segment lengths and the cluster's length and spacing).
+That difference, **divided by the sites the model read, must exceed 0.02**
+(`model::LEAST_EVIDENCE_OF_INBREEDING_PER_SITE`). Below it the sample is **not inbred**: no
+segments, coefficient 0 everywhere, and the run goes on.
 
-**The reliability measures** are computed from the fit alone, with no truth, and recorded for every
-sample in the parameters file's `[autozygosity]` rows:
+- *Per site*, because what lifts a sample with no inbred region above zero grows with the genome:
+  in a structured cohort an outbred sample is pulled towards the inbred state inside every block
+  other samples carry. In the simulation (report §12) the outbred samples reach at most 0.013 a
+  site, the hybrids with the least autozygous genome at least 0.034, the inbred lines 0.28 to
+  0.68.
+- *Without a cohort* (fewer than 5 samples) the answer is always not inbred. Against the sample's
+  own genotype frequencies, which are the same along the whole genome, a stretch where both copies
+  carry the population's common haplotype looks inbred: HG002 alone (chromosome 20) shows 0.19 a
+  site, inside the simulated inbred lines' range. That is what today's caller does at one sample.
 
-| measure | what it is |
-|---|---|
-| `decided_share` | the share of the sample's sites whose leave-one-out probability of autozygous genome is at most 0.1 or at least 0.9 |
-| `likelihood_gain_per_site` | the segment model's log-likelihood over all sites, minus that of the same emissions with the transitions removed (every site autozygous with one fitted probability), per site: how much the segments explain beyond one value for the whole sample |
-| `expected_switches_per_mb` | the expected moves between autozygous and non-autozygous genome per megabase, from the posteriors |
-| `sites_per_mb` | the sites the model read per megabase of the stretch they span |
+**Step two, for an inbred sample: can its segments be trusted?** Both of:
 
-**The rule: a sample's segments are used where its expected switches are at most 5 per megabase**
-(`model::MOST_SWITCHES_PER_MB`); above that it falls back. Five switches a megabase is segments of
-200 kb on average, against the hundreds of kilobases to megabases autozygous segments last in the
-plants this is for. Switches are counted only across gaps of at most 100 kb, since across the
-megabases between a region-restricted run's regions a switch is nearly free. How the threshold was
-set, and why the decided share and the likelihood gain are recorded but not used, is in
-`windowed_inbreeding_2026-12-06.md` §3.4: in simulation those two predict how accurate the states
-are, but not whether the segments help the genotypes.
+| measure | at most / at least | in the simulation's inbred samples |
+|---|---|---|
+| `expected_switches_per_mb`: expected moves between autozygous and non-autozygous genome per megabase, across gaps of at most 100 kb | at most 5 (`MOST_SWITCHES_PER_MB`) | at most 4.2 |
+| `decided_share`: the share of sites whose leave-one-out probability of autozygous genome is at most 0.1 or at least 0.9 | at least 0.75 (`LEAST_DECIDED_SHARE`) | at least 0.79 |
+
+Five switches a megabase is segments of 200 kb on average, against the hundreds of kilobases to
+megabases that autozygous segments last in the plants this is for. Under 0.85 decided, simulated
+states are right at 83 sites in 100 (report §3.4).
+
+**A sample that fails step two stops the run before calling.** One message lists every such sample
+with its two numbers and suggests disabling the module (`--inbreeding 0`). An estimate-only run
+(`PVC_AUTOZYGOSITY=estimate`) writes everything and prints the same message as a warning.
 
 **What the output says.** Each sample's block in the segments file and its `[autozygosity]` row
-carry `prior = segments` or `prior = fallback`. A fallback sample has no segment lines, and calling
-takes its `[inbreeding]` coefficient. `PVC_AUTOZYGOSITY_PRIOR=segments` or `=fallback` forces one
-choice for every sample, for measurement only.
+carry `outcome`: `segments`, `not_inbred`, `untrustworthy` or `declared`. The row also carries
+`evidence_of_inbreeding` (the criterion's difference, not divided), `decided_share`,
+`expected_switches_per_mb`, `likelihood_gain_per_site` (over the not-inbred model) and
+`sites_per_mb`. For measurement only: `PVC_AUTOZYGOSITY_PRIOR=segments` or `=not_inbred` forces one
+outcome on every sample, and `PVC_AUTOZYGOSITY_UNTRUSTWORTHY=not_inbred` calls the samples the rule
+would stop as not inbred.
 
 ## 4. Storage and memory
 
@@ -363,7 +392,7 @@ fit in 2 GB, and seeks past the other samples' slices: a batch costs its own byt
 file is read once over all batches, however many there are.
 
 **What the owner's sketch asked for and what is stored instead.** The sketch was two numbers a site
-a sample, the log-likelihood under each state. Those depend on `F_naz` and `π`, which the fit
+a sample, the log-likelihood under each state. Those depend on `r` and `π`, which the fit
 changes at every iteration, so the file holds the genotype likelihoods they are computed from: three
 bytes instead of two numbers of two or four bytes.
 
@@ -398,10 +427,10 @@ fitted error model.
 their blocks independently and be concatenated:
 
 ```text
-##pvc-autozygosity-segments=1
+##pvc-autozygosity-segments=3
 ##parameters-digest=<16 hex digits>
 ##psp-set-digest=<16 hex digits>
-sample<TAB><name><TAB><genome-wide mixture><TAB><segment count>
+sample<TAB><name><TAB><genome-wide mixture><TAB><segment count><TAB><outcome>
 <contig name><TAB><first position><TAB><coefficient>        one line a segment
 ```
 
@@ -410,17 +439,20 @@ sample<TAB><name><TAB><genome-wide mixture><TAB><segment count>
 - **`psp-set-digest`** is a 64-bit xxh3 of each psp's sample name and footer (block-index and trailer
   offsets and lengths, block count, block-index checksum), in the run's order.
 - **The genome-wide mixture** is the coefficient at the sample's realised autozygous share, used on a
-  contig where the sample has no segment.
+  contig where the sample has no segment; 0 for a sample with no segments.
+- **`outcome`** is §3.6's: only a `segments` sample has segment lines. A `not_inbred` sample is
+  called at 0 everywhere and a `declared` one at its `[inbreeding]` value.
 
 **Calling refuses**, naming the file and the cause, a segments file that is missing, carries either
 digest other than the run's, lacks a block for one of the run's samples, names a contig the
-reference does not have, or holds a coefficient outside `[0, 1)` (design principle 3). It does not
-fall back to the genome-wide coefficients.
+reference does not have, or holds a coefficient outside `[0, 1)` (design principle 3); and a file
+holding an `untrustworthy` sample, listing every such sample (§3.6). It does not fall back to the
+genome-wide coefficients.
 
 **The fitted values** go into the parameters file, as an optional `[autozygosity]` section with one
 row a sample: `autozygous_segment_bp`, `non_autozygous_segment_bp`, `autozygous_share`,
-`non_autozygous_coefficient`, `genotype_frequencies` (`cohort_frequency` or
-`own_genotype_frequencies`), `sites` and `segments`. Calling does not read it. An older build
+`false_heterozygote_rate`, `cluster_share`, `genotype_frequencies` (`cohort_frequency` or
+`own_genotype_frequencies`), `sites`, `segments`, and §3.6's `outcome` and measures. Calling does not read it. An older build
 refuses a file that carries it, as an unknown key; the format version is unchanged.
 
 ### 4.4 The fit's cost at genome scale
@@ -451,8 +483,8 @@ a sample), so its effect on placement is not yet measured.
 |---|---|
 | unset | calls as before, with each sample's genome-wide coefficient |
 | `estimate` | the first pass, the fit, the segments file, the `[autozygosity]` section; no calls |
-| `use` | calls with the segments file beside `--parameters`, refusing a missing or mismatched one |
-| `estimate-and-call` | both, in one command |
+| `use` | calls with the segments file beside `--parameters`, refusing a missing or mismatched one, or one holding an `untrustworthy` sample (§3.6) |
+| `estimate-and-call` | both, in one command; an `untrustworthy` sample stops it right after the fit |
 
 All three need `--parameters`. `PVC_AUTOZYGOSITY_KEEP_EMISSIONS` keeps the first pass's emission
 file for diagnosis (`examples/autozygosity_probe.rs` reads it). Adoption would replace the variable
@@ -461,7 +493,13 @@ with a step of its own between `estimate-parameters` and calling, run by both ca
 ## 7. Open
 
 - **Clusters inside non-autozygous genome** are not modelled: there a cluster's heterozygotes are
-  what the state predicts anyway, at `F_naz`.
-- **The first pass is a whole calling pass** with the coefficients at 0. Restricting it to biallelic
-  SNP candidates, skipping repeat tracts and indels, would cut its cost; it is not done.
+  what the state predicts anyway.
+- **The first pass still decodes every psp record the merge builds a locus from**, repeat tracts
+  included: it passes them over only after the merge has built them. Skipping them inside the merge
+  is what would cut the pass's cost further (report §12.2).
+- **A single sample is never judged inbred** (§3.6). Telling its autozygosity from the population's
+  haplotype structure needs per-site frequencies: a cohort, or a reference panel's.
+- **The step-one threshold rests on one simulated block divergence and block length**: the outbred
+  samples' highest evidence, 0.013 a site, and the least-autozygous hybrids' lowest, 0.034, are a
+  factor of 1.5 and 1.7 from it.
 - **`call-from-alignments`** does not run the step.
