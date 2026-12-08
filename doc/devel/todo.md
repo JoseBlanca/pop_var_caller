@@ -166,6 +166,20 @@ removing a worktree loses no commit.
   sample's frequency from its PCA position). Either way, calling, the inbreeding estimate,
   contamination and the segment model must change together. Needs a stricter test for how many
   PCA axes are real.
+- **researched 2026-12-08 (branch `cohort-groups`, report `cohort_groups_2026-12-08.md`, nothing
+  built):** from pvc's first-pass genotype likelihoods, no called genotypes. How many axes: the
+  zero-diagonal Wigner rule never found structure in a single simulated group (10 to 200 samples, 1x to
+  30x, inbred, noisy or error-prone batches) and found it at F_ST ≥ 0.05; it misses F_ST 0.01 and all
+  structure at ≤ 10 samples. Tracy–Widom and a parametric bootstrap over-call. Soft membership
+  (NGSadmix) and continuous coordinates (PCAngsd) give the prior the same (3x, 50 samples, F_ST 0.25:
+  88,864 / 88,443 true heterozygotes found against 83,440 pooled and 89,661 true); hard groups are worse
+  for admixed samples; small groups need their frequencies pulled towards the cohort's. By region: 50
+  to 1,600 common sites a window depending on F_ST; no false regional axes on pvc's own 50-sample
+  simulation psps; tomato has local structure in every window and no few shared histories. tomato1
+  groups identical at 3x and full depth. No accession labels exist to compare with.
+- **next (owner):** decide whether to build it (recommendation: Wigner rule + soft membership pulled
+  towards the cohort, genome-wide first; by region needs a membership model that changes along the
+  chromosome for tomato)
 
 ### 9. Per-quality recalibration
 
