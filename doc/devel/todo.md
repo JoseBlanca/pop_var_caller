@@ -177,9 +177,16 @@ removing a worktree loses no commit.
   to 1,600 common sites a window depending on F_ST; no false regional axes on pvc's own 50-sample
   simulation psps; tomato has local structure in every window and no few shared histories. tomato1
   groups identical at 3x and full depth. No accession labels exist to compare with.
-- **next (owner):** decide whether to build it (recommendation: Wigner rule + soft membership pulled
-  towards the cohort, genome-wide first; by region needs a membership model that changes along the
-  chromosome for tomato)
+- **owner decided 2026-12-08:** build the genome-wide version, Wigner rule + soft membership; plan
+  `doc/devel/ng/impl_plan/cohort_groups_prior.md`. One common marker per stretch of genome, 5,000
+  stretches (report §9); the groups are called *genetic groups*, `group` in code.
+- **step 1 done (bde8637e):** `[population_structure]` in the parameters file (format 11), read into
+  the run's parameters; nothing uses it.
+- **step 2 done (4fee84d4, review fixes 54f3c682):** `estimate-parameters` fits the groups by default
+  (module `src/genetic_groups/`) and writes each sample's shares; calling ignores them. VCF records
+  identical to main on the code-quality oracle; tomato1 → 3 groups, tomato2 → 2, matching the report.
+- **next:** step 3 — calling's cohort term weighted by shared membership, with the inbreeding
+  coefficient measured against the groups' frequencies (plan §4, §5); waits for the owner.
 
 ### 9. Per-quality recalibration
 
