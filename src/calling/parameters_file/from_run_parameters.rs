@@ -17,15 +17,16 @@ use super::{
     BaseQualityCalibration, BaseQualityCalibrationRow, BetweenLocusShare, CensusIdentity,
     Contamination, ContaminationFittedFrom, ContaminationMeasurement, ContaminationRow, CurveReach,
     EvidenceCount, FORMAT_VERSION, FittedDensity, FittedDuplicatedPositions, Inbreeding,
-    InbreedingRow, InputsFittedFrom, LevelOrigin, LevelSmoothing, MisreadAfterRunRow,
-    MisreadAfterRuns, MisreadBase, OrdinarySitePrior, ParametersFile,
-    PeriodAlleleLengthVariationRow, ReadGroupBatchRow, ReadGroupRow, RepeatRouting, RepeatTracts,
-    RepeatTractsLeftOut, SampleBatchRow, SeedRung, SequencingBatches, ShareSmoothing, SharesOrigin,
-    SlippageGroupRow, SlippageRow, SnpIndelFitAsReturned, SnpIndelFitStart, StatedConstants,
-    StratumAlleleLengthVariationRow, StutterMultiplierRow, SubstitutionRateRow, Warrant,
-    WarrantedValue, between_locus_share_error_of, between_locus_share_of, concentration_error_of,
+    InbreedingRow, InputsFittedFrom, LevelOrigin, LevelSmoothing, MembershipRow,
+    MisreadAfterRunRow, MisreadAfterRuns, MisreadBase, OrdinarySitePrior, ParametersFile,
+    PeriodAlleleLengthVariationRow, PopulationStructure, ReadGroupBatchRow, ReadGroupRow,
+    RepeatRouting, RepeatTracts, RepeatTractsLeftOut, SampleBatchRow, SeedRung, SequencingBatches,
+    ShareSmoothing, SharesOrigin, SlippageGroupRow, SlippageRow, SnpIndelFitAsReturned,
+    SnpIndelFitStart, StatedConstants, StratumAlleleLengthVariationRow, StutterMultiplierRow,
+    SubstitutionRateRow, Warrant, WarrantedValue, between_locus_share_error_of,
+    between_locus_share_of, concentration_error_of,
 };
-use crate::calling::genotype_prior::SeedRegime;
+use crate::calling::genotype_prior::{GroupMembership, SeedRegime};
 use crate::calling::likelihood::{ContaminationView, ReadGroupCalibration};
 use crate::calling::run_parameters::RunParameters;
 use crate::parameter_estimation::joint::census::Stratum;
@@ -38,7 +39,7 @@ use crate::parameter_estimation::joint::slippage_curve::{
 use crate::parameter_estimation::joint::ssr_fit::{LevelProvenance, ShareProvenance};
 use crate::parameter_estimation::joint::stratum_fits::StratumFits;
 use crate::parameter_estimation::{Estimate, Provenance};
-use crate::read::input::read_groups::ReadGroups;
+use crate::read::input::read_groups::{ReadGroups, SampleReadGroups};
 use crate::reference_info::format_md5_hex;
 use crate::repeat_catalog::StrRepeatCriteria;
 #[cfg(test)]
@@ -433,6 +434,7 @@ impl ParametersFile {
                 read_groups,
                 inbreeding_by_sample,
             ),
+            population_structure: population_structure_of(run.group_membership(), samples),
             ordinary_site_prior: OrdinarySitePrior {
                 reference_concentration: run.prior_seed().alpha_ref(),
                 alternative_concentration_total: run.prior_seed().alpha_alt_total(),
@@ -523,6 +525,34 @@ impl ParametersFile {
         self.snp_indel_fit = snp_indel_fit;
         self
     }
+}
+
+/// **`[population_structure]` from the membership the run scores under** — `None` where the run
+/// holds none, which is a run judged against the cohort pooled. `samples` is the run's sample
+/// order, which the membership's rows follow.
+fn population_structure_of(
+    membership: Option<&GroupMembership>,
+    samples: &[SampleReadGroups],
+) -> Option<PopulationStructure> {
+    let membership = membership?;
+    assert_eq!(
+        membership.sample_count(),
+        samples.len(),
+        "the group membership covers {} samples and the run has {}",
+        membership.sample_count(),
+        samples.len()
+    );
+    Some(PopulationStructure {
+        groups: u32::try_from(membership.group_count()).expect("a handful of groups"),
+        by_sample: samples
+            .iter()
+            .enumerate()
+            .map(|(at, of_sample)| MembershipRow {
+                sample: of_sample.sample.to_string(),
+                membership: membership.shares_of(at).to_vec(),
+            })
+            .collect(),
+    })
 }
 
 /// **`[misread_after_runs]` from what the run scores under** — `None` where the run holds no

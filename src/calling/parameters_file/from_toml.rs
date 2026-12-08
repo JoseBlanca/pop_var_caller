@@ -441,7 +441,7 @@ mod tests {
                 format!(
                     "the parameters file cannot be used: format_version is {version}, a format \
                      written only before 2026-10-14, by the repeat-tract fit deleted on \
-                     2026-10-16; this build reads versions 3 to 10, so run \
+                     2026-10-16; this build reads versions 3 to 11, so run \
                      `pvc estimate-parameters` again to write a current file"
                 )
             );

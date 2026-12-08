@@ -276,7 +276,13 @@ use serde::{Deserialize, Serialize};
 /// `estimate-parameters` run starts its fit from (`parameter_prepass_joint_fit.md` §3.3.3). No
 /// calling run reads it. A version-9 build refuses a version-10 file that carries it; this build
 /// reads a version-9 file with the table absent.
-pub const FORMAT_VERSION: u32 = 10;
+///
+/// **Version 11** adds `[population_structure]`: how many genetic groups the cohort was split
+/// into and each sample's share in each (`doc/devel/ng/impl_plan/cohort_groups_prior.md`).
+/// Calling reads it. A version-10 build refuses a version-11 file that carries it; this build
+/// reads a version-10 or older file with the section absent, and every sample is then judged
+/// against the cohort pooled, as before.
+pub const FORMAT_VERSION: u32 = 11;
 
 /// **Why a parameters file could not be used.**
 ///
@@ -610,6 +616,11 @@ pub struct ParametersFile {
     pub sequencing_batches: SequencingBatches,
     /// How inbred each sample is (spec §3.5).
     pub inbreeding: Inbreeding,
+    /// **Each sample's share in each of the cohort's genetic groups** — read by calling
+    /// (`doc/devel/ng/impl_plan/cohort_groups_prior.md`). Absent in a file written before version
+    /// 11 and wherever no group fit ran; every sample is then judged against the cohort pooled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub population_structure: Option<PopulationStructure>,
     /// What the SNP/indel prior is seeded from (spec §3.6).
     pub ordinary_site_prior: OrdinarySitePrior,
     /// **The duplicated class's numbers, for a human** — informational: a calling run reads none
@@ -1040,6 +1051,43 @@ pub struct SampleBatchRow {
     pub sample: String,
     /// The batch it was sequenced in.
     pub batch: u32,
+}
+
+// ---------------------------------------------------------------------
+// Genetic groups — each sample's share in each
+// ---------------------------------------------------------------------
+
+/// **How many genetic groups the cohort was split into, and each sample's share in each**
+/// (`doc/devel/ng/impl_plan/cohort_groups_prior.md` §6).
+///
+/// **One group is written with no rows**: `groups = 1` says the fit ran and found the cohort to
+/// be one group, and calling then judges every sample against the cohort pooled. With two or
+/// more, every sample of the run has one row, keyed by name as `[inbreeding]` is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PopulationStructure {
+    /// How many groups: at least 1.
+    pub groups: u32,
+    /// One row a sample when `groups` is 2 or more; none when it is 1.
+    #[serde(default)]
+    pub by_sample: Vec<MembershipRow>,
+}
+
+/// One sample's share in each group, in group order, summing to one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MembershipRow {
+    /// The sample's name, as the run's read-group table spells it.
+    pub sample: String,
+    /// One share a group, each a fraction in `[0, 1]`, summing to one.
+    pub membership: Vec<f64>,
+}
+
+impl MembershipRow {
+    /// The row's path in the file's own spelling, for a refusal that names it.
+    pub(super) fn path(&self) -> String {
+        format!("population_structure.by_sample[sample = {:?}]", self.sample)
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -2072,6 +2120,20 @@ pub(crate) mod tests {
                     },
                 ],
             },
+            // Two groups, one sample mostly in each: the shape calling reads.
+            population_structure: Some(PopulationStructure {
+                groups: 2,
+                by_sample: vec![
+                    MembershipRow {
+                        sample: "TS-1".into(),
+                        membership: vec![0.9, 0.1],
+                    },
+                    MembershipRow {
+                        sample: AWKWARD_SAMPLE.into(),
+                        membership: vec![0.25, 0.75],
+                    },
+                ],
+            }),
             ordinary_site_prior: OrdinarySitePrior {
                 reference_concentration: 1.0,
                 alternative_concentration_total: 0.000_6,
@@ -3331,20 +3393,20 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
     /// Pinned so that bumping it is a deliberate act with a test to change, rather than a literal
     /// somebody edits in a fixture.
     #[test]
-    fn the_format_version_this_build_writes_is_ten() {
-        assert_eq!(FORMAT_VERSION, 10);
-        assert_eq!(a_file_using_every_shape().format_version, 10);
+    fn the_format_version_this_build_writes_is_eleven() {
+        assert_eq!(FORMAT_VERSION, 11);
+        assert_eq!(a_file_using_every_shape().format_version, 11);
     }
 
     /// **A version-3 file reads, with both informational tables absent** — the fixture with its
     /// version set back, the two tables and format 5's key taken out of its text, and the outlier
     /// weight at the 0.20 a build before format 6 recorded — and passes a run's checks; **a
-    /// version-11 file is refused**; and a version-3 build's reader, which knows neither table,
+    /// version-12 file is refused**; and a version-3 build's reader, which knows neither table,
     /// would refuse a version-4 file rather than misread it: every table refuses a key it does not
     /// know, so the written text of either table, put in a file whose shape lacks it, is refused
     /// naming the key.
     #[test]
-    fn a_version_three_file_reads_without_the_tables_and_a_version_eleven_file_is_refused() {
+    fn a_version_three_file_reads_without_the_tables_and_a_version_twelve_file_is_refused() {
         let mut version_three = a_file_using_every_shape();
         version_three.format_version = 3;
         version_three.ordinary_site_prior.fitted_density = None;
@@ -3352,6 +3414,7 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
         version_three.repeat_tracts_left_out = None;
         version_three.misread_after_runs = None;
         version_three.snp_indel_fit = None;
+        version_three.population_structure = None;
         version_three
             .repeat_tracts
             .stutter_multiplier_by_read_group
@@ -3371,10 +3434,10 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
         read.validate()
             .expect("a version-3 file passes the checks a run applies");
 
-        let mut version_eleven = a_file_using_every_shape();
-        version_eleven.format_version = 11;
-        let read = ParametersFile::from_toml(&version_eleven.to_toml())
-            .expect("a version-11 file with this build's keys parses");
+        let mut version_twelve = a_file_using_every_shape();
+        version_twelve.format_version = 12;
+        let read = ParametersFile::from_toml(&version_twelve.to_toml())
+            .expect("a version-12 file with this build's keys parses");
         assert!(matches!(
             read.validate(),
             Err(ParametersFileError::Meaningless { field, .. }) if field == "format_version"

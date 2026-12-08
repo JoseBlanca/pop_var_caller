@@ -67,10 +67,11 @@ use crate::parameter_estimation::joint::ssr_fit::penalised_fit::{
 use super::{
     BaseQualityCalibrationRow, CensusTerm, ContaminationMeasurement, ContaminationRow, CurveReach,
     EvidenceCount, GroupOfNumbers, InbreedingRow, InformationalNumber, LevelOrigin, LevelSmoothing,
-    MisreadAfterRunRow, MisreadBase, PairedNumber, ParametersFile, PeriodAlleleLengthVariationRow,
-    ReadGroupBatchRow, ReadGroupRow, SampleBatchRow, SeedRung, ShareSmoothing, SharesOrigin,
-    SlippageGroupRow, SlippageRow, SnpIndelFitStart, StartOutcome, StratumAlleleLengthVariationRow,
-    StutterMultiplierRow, SubstitutionRateRow, Warrant, WarrantedValue,
+    MembershipRow, MisreadAfterRunRow, MisreadBase, PairedNumber, ParametersFile,
+    PeriodAlleleLengthVariationRow, ReadGroupBatchRow, ReadGroupRow, SampleBatchRow, SeedRung,
+    ShareSmoothing, SharesOrigin, SlippageGroupRow, SlippageRow, SnpIndelFitStart, StartOutcome,
+    StratumAlleleLengthVariationRow, StutterMultiplierRow, SubstitutionRateRow, Warrant,
+    WarrantedValue,
 };
 
 impl ParametersFile {
@@ -305,6 +306,25 @@ impl ParametersFile {
                 )
             }),
         );
+
+        // **Calling reads this one**: each sample's prior is built from its own groups.
+        if let Some(structure) = &self.population_structure {
+            section(&mut out, "population_structure");
+            note(
+                &mut out,
+                &[
+                    "How many genetic groups the cohort was split into, and each sample's share in each, in group order, summing to 1. Calling builds each sample's genotype prior from the other samples weighted by the groups it shares with them, instead of from the whole cohort pooled. `groups = 1` with no rows: the cohort was found to be one group, and every sample is judged against the cohort pooled.",
+                ],
+            );
+            scalar(&mut out, "groups", &structure.groups.to_string());
+            if !structure.by_sample.is_empty() {
+                one_a_line(
+                    &mut out,
+                    "by_sample",
+                    structure.by_sample.iter().map(a_membership_row),
+                );
+            }
+        }
 
         section(&mut out, "ordinary_site_prior");
         note(
@@ -1570,6 +1590,23 @@ fn a_sample_batch_row(row: &SampleBatchRow) -> String {
     an_inline_table(&[
         ("sample", a_toml_string(&row.sample)),
         ("batch", row.batch.to_string()),
+    ])
+}
+
+fn a_membership_row(row: &MembershipRow) -> String {
+    an_inline_table(&[
+        ("sample", a_toml_string(&row.sample)),
+        (
+            "membership",
+            format!(
+                "[{}]",
+                row.membership
+                    .iter()
+                    .map(|share| a_toml_float(*share))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ),
     ])
 }
 

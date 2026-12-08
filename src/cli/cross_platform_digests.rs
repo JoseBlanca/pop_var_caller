@@ -345,7 +345,12 @@ mod tests {
     /// writes its shortened tract with the gap, so none of its reads is placed a copy off. Those
     /// caps were chance explanations of mismatches near read ends, the defect the floor removes.
     /// It was `cb3bdcf2e39c7f530012f8da6e2a7921`.
-    const FITTED_PARAMETERS_MD5: &str = "642e72a3bc3aeb828934025a2972408b";
+    ///
+    /// **Re-recorded 2026-12-08** for parameters-file format 11 (`[population_structure]`), which
+    /// moves only the `format_version` line here: the section is absent from a file whose cohort
+    /// was not split into groups. Checked on the code-quality oracle's real-data files, where the
+    /// version line was the only difference.
+    const FITTED_PARAMETERS_MD5: &str = "72d71d237a7699e35a2e8c220718c2b3";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -617,7 +622,11 @@ mod tests {
     /// the shared-difference rule's `##FILTER=<ID=foreignDiff,…>` line, declared wherever the
     /// hidden-duplication filter runs. That line is the whole change: with it taken out the old
     /// checksum came back. It was `1e53b93a76646802605073109bd76c7d`.
-    const CALLS_MD5: &str = "5d649436c0bdeddb18843a39004f0ba9";
+    ///
+    /// **Re-recorded 2026-12-08** for parameters-file format 11: only the `##pvcParameters` header
+    /// line moved, because it carries the parameters file's checksum; no record changed (checked on
+    /// the code-quality oracle's real-data calls).
+    const CALLS_MD5: &str = "df488adecb9d855f1ec00a442e6c78e7";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -815,7 +824,12 @@ mod tests {
     /// rule at medium indels were merged together (branch `dvgap-combined`): both change the reads'
     /// evidence, so the fit and the calls move. Checked on macOS (arm64) only; Linux not yet
     /// checked. It was `678f898cabf52228a28b6ccad0751882`.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "42bea155a69a62f55fd5fb99240fcfca";
+    ///
+    /// **Re-recorded 2026-12-08** for parameters-file format 11 (`[population_structure]`), which
+    /// moves only the `format_version` line here: the section is absent from a file whose cohort
+    /// was not split into groups. Checked on the code-quality oracle's real-data files, where the
+    /// version line was the only difference.
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "92cdf777f9a94a90871538f33bd02dee";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1072,7 +1086,11 @@ mod tests {
     /// the shared-difference rule's `##FILTER=<ID=foreignDiff,…>` line, declared wherever the
     /// hidden-duplication filter runs. That line is the whole change: with it taken out the old
     /// checksum came back. It was `d181fd48e94df0f8f047f29b0faccb0c`.
-    const WITH_ERRORS_CALLS_MD5: &str = "e7762238c1df417cd10f34d09174b9c0";
+    ///
+    /// **Re-recorded 2026-12-08** for parameters-file format 11: only the `##pvcParameters` header
+    /// line moved, because it carries the parameters file's checksum; no record changed (checked on
+    /// the code-quality oracle's real-data calls).
+    const WITH_ERRORS_CALLS_MD5: &str = "54767f351fb7f7ed0c8ebae96549427e";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1278,7 +1296,12 @@ mod tests {
     /// rule at medium indels were merged together (branch `dvgap-combined`): both change the reads'
     /// evidence, so the fit and the calls move. Checked on macOS (arm64) only; Linux not yet
     /// checked. It was `a55462091919f0348957f5ceb4a2e633`.
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "26f92f9901bcbf9233daf76e41cae7a2";
+    ///
+    /// **Re-recorded 2026-12-08** for parameters-file format 11 (`[population_structure]`), which
+    /// moves only the `format_version` line here: the section is absent from a file whose cohort
+    /// was not split into groups. Checked on the code-quality oracle's real-data files, where the
+    /// version line was the only difference.
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "baef7db8724add6b6132df2211ea6fe4";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1555,7 +1578,11 @@ mod tests {
     /// alternative reads, its 16.7 Phred penalty gone), and the header gains the shared-difference
     /// rule's `##FILTER=<ID=foreignDiff,…>` line. Linux not yet checked. It was
     /// `63dc44b875157bd90909a29b3029463a` on fixA-main.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "e5719b39328eb678fcf8e7836066e3f2";
+    ///
+    /// **Re-recorded 2026-12-08** for parameters-file format 11: only the `##pvcParameters` header
+    /// line moved, because it carries the parameters file's checksum; no record changed (checked on
+    /// the code-quality oracle's real-data calls).
+    const OF_21_SAMPLES_CALLS_MD5: &str = "5a67a397ad89f289100865e494f75b63";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).
