@@ -93,6 +93,34 @@ impl MarkerLikelihoods {
         &self.likelihoods[marker * self.samples..(marker + 1) * self.samples]
     }
 
+    /// How many markers each sample has reads at (likelihoods that are not all equal).
+    #[must_use]
+    pub fn markers_with_reads(&self) -> Vec<usize> {
+        let mut counts = vec![0; self.samples];
+        for marker in 0..self.markers() {
+            for (count, likelihood) in counts.iter_mut().zip(self.of_marker(marker)) {
+                if likelihood[0] != likelihood[1] || likelihood[1] != likelihood[2] {
+                    *count += 1;
+                }
+            }
+        }
+        counts
+    }
+
+    /// The same markers for `samples` only, in that order.
+    #[must_use]
+    pub fn of_samples(&self, samples: &[usize]) -> Self {
+        let mut out = Self::new(samples.len());
+        let mut row = Vec::with_capacity(samples.len());
+        for marker in 0..self.markers() {
+            let all = self.of_marker(marker);
+            row.clear();
+            row.extend(samples.iter().map(|&s| all[s]));
+            out.push(self.pooled[marker], &row);
+        }
+        out
+    }
+
     /// Each sample's expected copies of the allele at `marker` under Hardy–Weinberg at the pooled
     /// frequency, written over `out`.
     pub fn dosages(&self, marker: usize, out: &mut [f64]) {
@@ -126,6 +154,12 @@ pub struct GroupFitConfig {
     pub min_samples: usize,
     /// Fewer markers than this give one group.
     pub min_markers: usize,
+    /// **A sample with reads at fewer markers than this does not place the groups**: it is left
+    /// out of the axes and the hard groups, does not count towards `min_samples`, and starts the
+    /// share fit at the cohort's group proportions, which its few reads then move little. Left in,
+    /// a sample with no reads sits at the centre of the axes, lowers the noise edge, and is handed
+    /// whichever group k-means puts it in — a confident share in an arbitrary group.
+    pub min_markers_with_reads: usize,
     /// The EM stops after this many rounds…
     pub max_rounds: u32,
     /// …or once a round raises the log-likelihood by less than this fraction of itself.
@@ -144,6 +178,7 @@ impl Default for GroupFitConfig {
             noise_margin: 1.5,
             min_samples: 8,
             min_markers: 100,
+            min_markers_with_reads: 50,
             max_rounds: 500,
             tolerance: 1e-6,
             kmeans_starts: 20,
@@ -155,6 +190,8 @@ impl Default for GroupFitConfig {
 /// Why a cohort was given one group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OneGroupReason {
+    /// Fewer samples with reads at enough markers to place the groups
+    /// ([`GroupFitConfig::min_markers_with_reads`]) than [`GroupFitConfig::min_samples`].
     TooFewSamples {
         samples: usize,
         needed: usize,
@@ -173,14 +210,17 @@ pub enum OneGroupReason {
 impl std::fmt::Display for OneGroupReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::TooFewSamples { samples: 1, needed } => {
-                write!(f, "one sample, and groups are fitted from {needed}")
-            }
-            Self::TooFewSamples { samples, needed } => {
-                write!(f, "{samples} samples, and groups are fitted from {needed}")
-            }
+            Self::TooFewSamples { samples: 1, needed } => write!(
+                f,
+                "one sample with reads enough to place the groups, and the fit needs {needed}"
+            ),
+            Self::TooFewSamples { samples, needed } => write!(
+                f,
+                "{samples} samples with reads enough to place the groups, and the fit needs \
+                 {needed}"
+            ),
             Self::TooFewMarkers { markers, needed } => {
-                write!(f, "{markers} markers, and groups are fitted from {needed}")
+                write!(f, "{markers} markers, and the fit needs {needed}")
             }
             Self::NotDiploid { ploidy } => {
                 write!(
@@ -246,17 +286,7 @@ impl GroupFit {
 /// **The cohort's genetic groups and each sample's shares**, from `table`.
 #[must_use]
 pub fn fit_genetic_groups(table: &MarkerLikelihoods, config: &GroupFitConfig) -> GroupFit {
-    let samples = table.samples();
     let markers = table.markers();
-    if samples < config.min_samples {
-        return GroupFit::one_group(
-            Some(markers),
-            OneGroupReason::TooFewSamples {
-                samples,
-                needed: config.min_samples,
-            },
-        );
-    }
     if markers < config.min_markers {
         return GroupFit::one_group(
             Some(markers),
@@ -266,10 +296,31 @@ pub fn fit_genetic_groups(table: &MarkerLikelihoods, config: &GroupFitConfig) ->
             },
         );
     }
+    let with_reads = table.markers_with_reads();
+    let placing: Vec<usize> = (0..table.samples())
+        .filter(|&s| with_reads[s] >= config.min_markers_with_reads)
+        .collect();
+    if placing.len() < config.min_samples {
+        return GroupFit::one_group(
+            Some(markers),
+            OneGroupReason::TooFewSamples {
+                samples: placing.len(),
+                needed: config.min_samples,
+            },
+        );
+    }
+    // The axes and the hard groups from the samples with reads enough to place them.
+    let placed = if placing.len() == table.samples() {
+        None
+    } else {
+        Some(table.of_samples(&placing))
+    };
+    let placing_table = placed.as_ref().unwrap_or(table);
+    let samples = placing.len();
     let mut dosages = vec![0.0; samples];
     let matrix = similarity::similarity_matrix(samples, markers, |marker, row| {
-        table.dosages(marker, &mut dosages);
-        similarity::centre_and_scale(table.pooled(marker), &dosages, row);
+        placing_table.dosages(marker, &mut dosages);
+        similarity::centre_and_scale(placing_table.pooled(marker), &dosages, row);
     });
     let axes = axes::axes_above_noise(&matrix, samples, config.max_axes, config.noise_margin);
     let kept = axes.kept();
@@ -288,7 +339,11 @@ pub fn fit_genetic_groups(table: &MarkerLikelihoods, config: &GroupFitConfig) ->
             points[sample * kept + axis] = x * scale;
         }
     }
-    let start = kmeans::kmeans(&points, kept, groups, config.kmeans_starts);
+    let hard = kmeans::kmeans(&points, kept, groups, config.kmeans_starts);
+    let mut start = vec![None; table.samples()];
+    for (&sample, &group) in placing.iter().zip(&hard) {
+        start[sample] = Some(group);
+    }
     let fit = admixture::fit_admixture(table, &start, groups, config.max_rounds, config.tolerance);
     // **Four decimals**: a share is an estimate from a few thousand markers, and the digits past
     // the fourth are noise a reader of the parameters file would have to look past. Rounding moves
@@ -473,6 +528,40 @@ mod tests {
             unreachable!()
         };
         assert!(converged);
+    }
+
+    #[test]
+    fn a_sample_without_reads_gets_the_cohorts_proportions_not_a_group() {
+        let (drawn, truth) = drawn_cohort(&[20, 16, 12], 0.25, 3.0, 3000, 11);
+        let mut table = MarkerLikelihoods::new(drawn.samples());
+        for marker in 0..drawn.markers() {
+            let mut row = drawn.of_marker(marker).to_vec();
+            row[0] = [1.0; 3];
+            table.push(drawn.pooled(marker), &row);
+        }
+        let fit = fit_genetic_groups(&table, &GroupFitConfig::default());
+        assert_eq!(fit.group_count(), 3);
+        let membership = fit.membership().expect("three groups");
+        let mut shares = membership.shares_of(0).to_vec();
+        shares.sort_by(|a, b| b.total_cmp(a));
+        for (share, proportion) in shares.iter().zip([20.0 / 47.0, 16.0 / 47.0, 11.0 / 47.0]) {
+            assert!(
+                (share - proportion).abs() < 0.03,
+                "{shares:?}: the cohort's proportions among the placed samples"
+            );
+        }
+        // Every other sample is still placed in its own group.
+        let largest = |i: usize| {
+            let row = membership.shares_of(i);
+            (0..3)
+                .max_by(|&a, &b| row[a].total_cmp(&row[b]))
+                .expect("three")
+        };
+        for i in 1..truth.len() {
+            for j in 1..truth.len() {
+                assert_eq!(largest(i) == largest(j), truth[i] == truth[j]);
+            }
+        }
     }
 
     #[test]

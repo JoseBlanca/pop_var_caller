@@ -562,20 +562,6 @@ pub(super) fn fit_contamination_over(
     if count < 2 {
         return refused(NotIdentifiedReason::NoPanel);
     }
-    // **Each posterior list is empty or holds one value a position.** `marker_weight` reads a
-    // missing entry as "never asked", so a list cut short by an indexing slip would mix the
-    // two marker rules across the genome without anything failing.
-    let positions = positions_in(samples);
-    for (name, posterior) in [
-        ("noisy", noisy_posterior),
-        ("segregating", segregating_posterior),
-    ] {
-        assert!(
-            posterior.is_empty() || posterior.len() == positions,
-            "the {name} posterior holds {} values for {positions} positions",
-            posterior.len()
-        );
-    }
     // **The rate used to choose the markers is one number for the whole panel**, because a
     // marker is a property of the cohort and not of any one library. It is the mean over the
     // read groups the panel holds; the per-library rate enters where it belongs, in the search
@@ -830,6 +816,19 @@ pub(super) fn marker_candidates(
         };
     }
     let positions = positions_in(samples);
+    // **Each posterior list is empty or holds one value a position.** `marker_weight` reads a
+    // missing entry as "never asked", so a list cut short by an indexing slip would mix the
+    // two marker rules across the genome without anything failing.
+    for (name, posterior) in [
+        ("noisy", noisy_posterior),
+        ("segregating", segregating_posterior),
+    ] {
+        assert!(
+            posterior.is_empty() || posterior.len() == positions,
+            "the {name} posterior holds {} values for {positions} positions",
+            posterior.len()
+        );
+    }
     let major = major_alleles(samples, positions);
 
     // One sample's reads, pooled over its libraries — refilled for every sample.
@@ -952,11 +951,17 @@ fn marker_weight(
     }
 }
 
-/// How many kept positions the cohort's sections cover.
+/// How many kept positions the cohort's sections cover: the length of any ordinary-position
+/// section, all of which are one entry a position.
+///
+/// **Any sample's, not the first sample's**: a sample whose census holds repeat tracts only lends
+/// no section, and reading the first sample alone then counted no positions while other samples'
+/// reads indexed into them.
 pub(super) fn positions_in(samples: &[SampleGenericSections<'_>]) -> usize {
     samples
-        .first()
-        .and_then(|sections| sections.first())
+        .iter()
+        .flatten()
+        .next()
         .map_or(0, |(_, records)| records.depth().len())
 }
 

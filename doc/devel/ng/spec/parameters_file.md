@@ -266,8 +266,9 @@ by_sample = [
   with no section at all is read the same way.
 - **The other keys are informational** and nothing reads them: `markers`, the markers the fit used
   (one per stretch of genome); `eigenvalues_over_noise_edge`, the leading eigenvalues of the samples'
-  similarity matrix with its diagonal set to zero, each divided by the edge pure noise stays below,
-  so each above 1 is an axis of variation and K axes give K + 1 groups;
+  similarity matrix with its diagonal set to zero, each divided by the edge an axis must clear (1.5
+  times the largest eigenvalue pure noise reaches), so each above 1 is an axis of variation, up to
+  six, and K axes give K + 1 groups;
   `rounds` and `converged`, how the share fit ended. A calling run that reads the file writes them
   back unchanged.
 

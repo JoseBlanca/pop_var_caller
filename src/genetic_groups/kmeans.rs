@@ -90,14 +90,16 @@ fn seeded_centres(points: &[f64], width: usize, groups: usize, state: &mut u64) 
     centres
 }
 
-/// Lloyd's iteration from `centres` until no point changes group: the sum of squared distances and
-/// each point's group. A group left empty keeps its centre.
+/// Lloyd's iteration from `centres` until no point changes group, or [`MAX_ITERATIONS`]: the sum
+/// of squared distances and each point's group. A group left empty keeps its centre. The sum
+/// returned is always the one of the groups returned, against the centres they were assigned to,
+/// so starts that stopped at the limit are compared fairly with those that settled.
 fn lloyd(points: &[f64], width: usize, mut centres: Vec<f64>) -> (f64, Vec<usize>) {
     let count = points.len() / width;
     let groups = centres.len() / width;
     let mut labels = vec![usize::MAX; count];
     let mut cost = 0.0;
-    for _ in 0..MAX_ITERATIONS {
+    for iteration in 0..=MAX_ITERATIONS {
         let mut changed = false;
         cost = 0.0;
         for (p, label) in labels.iter_mut().enumerate() {
@@ -117,7 +119,7 @@ fn lloyd(points: &[f64], width: usize, mut centres: Vec<f64>) -> (f64, Vec<usize
                 changed = true;
             }
         }
-        if !changed {
+        if !changed || iteration == MAX_ITERATIONS {
             break;
         }
         let mut sums = vec![0.0; groups * width];

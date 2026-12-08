@@ -242,8 +242,18 @@ The parameters file records which frequencies the coefficient was measured again
   tomato benchmarks' windows) is handled without a special case. Within a segment the marker kept
   is the one whose census index has the lowest `splitmix64` value: random, fixed, the same in every
   run.
-- **The markers are built once.** The joint fit builds them when contamination or the groups need
-  them and hands them to both. Contamination's markers and results are unchanged.
+- **The markers are chosen by the same code, not built once.** The contamination fit's marker
+  choice is split so its first pass (which positions qualify, from sums across samples) is a
+  function both fits call; the group fit then reads each sample's reads at the 5,000 it keeps,
+  rather than holding every candidate's per-library counts as contamination does. That costs the
+  group fit three single-threaded passes over every sample's ordinary positions, and a fourth
+  pair when contamination is also asked for. Measured on tomato1 (63 samples): everything from the
+  end of the contamination step to the groups took about a second. It grows with the samples, so
+  about half a minute is expected at 2,000. Contamination's markers and results are unchanged.
+- **A sample with reads at fewer than 50 markers does not place the groups** (review, 2026-12-08):
+  it is left out of the axes and k-means, does not count towards the eight samples, and starts
+  the share fit at the cohort's group proportions. Left in, a sample with no reads sat at the
+  centre of the axes and was given about 96% of an arbitrary group.
 - **A marker's likelihoods** pool each sample's libraries and use the mean read-group error, as the
   contamination fit's dosage already does (the binomial of `dosage_of`). A sample with no reads at
   a marker has equal likelihoods there.

@@ -40,32 +40,45 @@ pub struct AdmixtureFit {
     pub log_likelihood: f64,
 }
 
-/// The EM from hard groups `start` (`0..groups`, one a sample): until a round raises the
+/// The EM from hard groups `start` (`0..groups`, one entry a sample): until a round raises the
 /// log-likelihood by less than `tolerance` of itself, or `max_rounds`.
+///
+/// **A sample with no hard group (`None`) starts at the cohort's group proportions**, and takes
+/// no part in the groups' starting frequencies: it is a sample with too few reads to be placed,
+/// and the proportions are what the cohort says about a sample nothing else is known of.
 ///
 /// # Panics
 ///
-/// When `start` does not hold one group a sample, each below `groups`.
+/// When `start` does not hold one entry a sample, or a group is not below `groups`.
 #[must_use]
 pub fn fit_admixture(
     table: &MarkerLikelihoods,
-    start: &[usize],
+    start: &[Option<usize>],
     groups: usize,
     max_rounds: u32,
     tolerance: f64,
 ) -> AdmixtureFit {
     let samples = table.samples();
     let markers = table.markers();
-    assert_eq!(start.len(), samples, "one starting group a sample");
+    assert_eq!(start.len(), samples, "one starting entry a sample");
     assert!(
-        start.iter().all(|&g| g < groups),
+        start.iter().flatten().all(|&g| g < groups),
         "starting groups below {groups}"
     );
 
+    let mut proportions = vec![0.0; groups];
+    for &g in start.iter().flatten() {
+        proportions[g] += 1.0;
+    }
+    normalise(&mut proportions);
     let mut shares = vec![START_ELSEWHERE; samples * groups];
-    for (i, &g) in start.iter().enumerate() {
-        shares[i * groups + g] = 1.0;
-        normalise(&mut shares[i * groups..(i + 1) * groups]);
+    for (i, g) in start.iter().enumerate() {
+        let row = &mut shares[i * groups..(i + 1) * groups];
+        match g {
+            Some(g) => row[*g] = 1.0,
+            None => row.copy_from_slice(&proportions),
+        }
+        normalise(row);
     }
     let mut frequencies = starting_frequencies(table, start, groups);
 
@@ -175,11 +188,15 @@ fn one_task(
 }
 
 /// Each group's frequency at each marker from its hard members' expected copies under a prior at
-/// the pooled frequency; `markers × groups`.
-fn starting_frequencies(table: &MarkerLikelihoods, start: &[usize], groups: usize) -> Vec<f64> {
+/// the pooled frequency (samples without a hard group left out); `markers × groups`.
+fn starting_frequencies(
+    table: &MarkerLikelihoods,
+    start: &[Option<usize>],
+    groups: usize,
+) -> Vec<f64> {
     let markers = table.markers();
     let mut members = vec![0_usize; groups];
-    for &g in start {
+    for &g in start.iter().flatten() {
         members[g] += 1;
     }
     let mut frequencies = vec![0.0; markers * groups];
@@ -187,8 +204,10 @@ fn starting_frequencies(table: &MarkerLikelihoods, start: &[usize], groups: usiz
     for marker in 0..markers {
         table.dosages(marker, &mut dosages);
         let row = &mut frequencies[marker * groups..(marker + 1) * groups];
-        for (&g, d) in start.iter().zip(&dosages) {
-            row[g] += d;
+        for (g, d) in start.iter().zip(&dosages) {
+            if let Some(g) = g {
+                row[*g] += d;
+            }
         }
         for (g, f) in row.iter_mut().enumerate() {
             *f = if members[g] > 0 {

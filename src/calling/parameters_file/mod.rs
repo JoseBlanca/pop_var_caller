@@ -1079,7 +1079,9 @@ pub struct PopulationStructure {
     pub markers: Option<u64>,
     /// **How far above the noise each axis of variation stands**: the leading eigenvalues of the
     /// samples' similarity matrix with its diagonal set to zero, largest first, each divided by the
-    /// Wigner rule's edge. Each above one is a kept axis, and `K` axes give `K + 1` groups.
+    /// edge an axis must clear (the Wigner rule's: 1.5 times the largest eigenvalue pure noise
+    /// reaches). Each above one is an axis, up to the fit's limit of six, and `K` axes give
+    /// `K + 1` groups.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub eigenvalues_over_noise_edge: Vec<f64>,
     /// The membership fit's rounds, and whether it stopped because the log-likelihood stopped

@@ -89,24 +89,20 @@ pub(super) fn fit_genetic_groups_over(
     let common: Vec<usize> = (0..positions.len())
         .filter(|&m| (COMMON_FREQUENCY..=1.0 - COMMON_FREQUENCY).contains(&pooled[m]))
         .collect();
+    // **No candidate, no reads to gather**: below eight samples with reads there are no
+    // candidates and no cohort allele at each position to count reads on.
+    if common.is_empty() {
+        return fit_genetic_groups(&MarkerLikelihoods::new(samples.len()), config);
+    }
     let census_index: Vec<u64> = common.iter().map(|&m| positions[m] as u64).collect();
     let census_positions = positions_in(samples) as u64;
     let kept: Vec<usize> = one_marker_per_segment(&census_index, census_positions, config.segments)
         .into_iter()
         .map(|k| common[k])
         .collect();
-    let at: Vec<usize> = kept.iter().map(|&m| positions[m]).collect();
-    let reads = each_samples_reads_at(samples, &at, &major, edges, cap);
-    let count = samples.len();
-    let mut table = MarkerLikelihoods::new(count);
-    let mut row = vec![[0.0_f32; 3]; count];
-    for (k, &m) in kept.iter().enumerate() {
-        for (slot, &[alternative, depth]) in row.iter_mut().zip(&reads[k * count..(k + 1) * count])
-        {
-            *slot = genotype_likelihoods(alternative, depth, error);
-        }
-        table.push(pooled[m], &row);
-    }
+    let table = likelihoods_at(
+        samples, &kept, &positions, &pooled, &major, edges, cap, error,
+    );
     crate::parameter_estimation::progress::note(format!(
         "genetic groups: {} of {} candidate markers are common, {} kept at one per stretch of \
          genome",
@@ -118,11 +114,41 @@ pub(super) fn fit_genetic_groups_over(
     if fit.axes.as_ref().is_some_and(|axes| !axes.solver_converged) {
         crate::parameter_estimation::progress::note(
             "genetic groups: the cohort's axes of variation stopped short of full precision; the \
-             fit goes on with them"
-                .to_string(),
+             fit goes on with them",
         );
     }
     fit
+}
+
+/// **The likelihood table at the kept candidates**: each sample's reads there, its libraries
+/// pooled, read into genotype likelihoods. The reads are dropped once the table is built.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the cohort, which candidates, and how its reads are read"
+)]
+fn likelihoods_at(
+    samples: &[SampleGenericSections<'_>],
+    kept: &[usize],
+    positions: &[usize],
+    pooled: &[f64],
+    major: &[u8],
+    edges: &DepthBinEdges,
+    cap: DepthCap,
+    error: f64,
+) -> MarkerLikelihoods {
+    let at: Vec<usize> = kept.iter().map(|&m| positions[m]).collect();
+    let reads = each_samples_reads_at(samples, &at, major, edges, cap);
+    let count = samples.len();
+    let mut table = MarkerLikelihoods::new(count);
+    let mut row = vec![[0.0_f32; 3]; count];
+    for (k, &m) in kept.iter().enumerate() {
+        for (slot, &[alternative, depth]) in row.iter_mut().zip(&reads[k * count..(k + 1) * count])
+        {
+            *slot = genotype_likelihoods(alternative, depth, error);
+        }
+        table.push(pooled[m], &row);
+    }
+    table
 }
 
 /// The likelihood of `alternative` reads on the allele among `depth` under zero, one and two copies

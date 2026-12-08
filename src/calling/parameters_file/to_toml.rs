@@ -314,7 +314,7 @@ impl ParametersFile {
                 &mut out,
                 &[
                     "How many genetic groups the cohort was split into, and each sample's share in each, in group order, summing to 1. Calling builds each sample's genotype prior from the other samples weighted by the groups it shares with them, instead of from the whole cohort pooled. `groups = 1` with no rows: the cohort was found to be one group, and every sample is judged against the cohort pooled.",
-                    "Informational, read by nothing: `reason` says why there is one group; `markers` is how many the fit used, one per stretch of genome; `eigenvalues_over_noise_edge` are the leading eigenvalues of the samples' similarity matrix with its diagonal set to zero, each divided by the edge pure noise stays below, so each above 1 is an axis of variation, and K axes give K + 1 groups; `rounds` and `converged` are the share fit's.",
+                    "Informational, read by nothing: `reason` says why there is one group; `markers` is how many the fit used, one per stretch of genome; `eigenvalues_over_noise_edge` are the leading eigenvalues of the samples' similarity matrix with its diagonal set to zero, each divided by the edge an axis must clear (1.5 times the largest eigenvalue pure noise reaches), so each above 1 is an axis of variation, at most 6 are kept, and K axes give K + 1 groups; `rounds` and `converged` are the share fit's.",
                 ],
             );
             scalar(&mut out, "groups", &structure.groups.to_string());

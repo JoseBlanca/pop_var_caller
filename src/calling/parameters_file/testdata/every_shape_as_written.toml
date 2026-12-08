@@ -232,9 +232,10 @@ by_sample = [
 # Informational, read by nothing: `reason` says why there is one group;
 # `markers` is how many the fit used, one per stretch of genome;
 # `eigenvalues_over_noise_edge` are the leading eigenvalues of the samples'
-# similarity matrix with its diagonal set to zero, each divided by the edge pure
-# noise stays below, so each above 1 is an axis of variation, and K axes give K
-# + 1 groups; `rounds` and `converged` are the share fit's.
+# similarity matrix with its diagonal set to zero, each divided by the edge an
+# axis must clear (1.5 times the largest eigenvalue pure noise reaches), so each
+# above 1 is an axis of variation, at most 6 are kept, and K axes give K + 1
+# groups; `rounds` and `converged` are the share fit's.
 groups = 2
 markers = 4912
 eigenvalues_over_noise_edge = [2.072, 1.163, 0.35]
