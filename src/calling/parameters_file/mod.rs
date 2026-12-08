@@ -1063,11 +1063,31 @@ pub struct SampleBatchRow {
 /// **One group is written with no rows**: `groups = 1` says the fit ran and found the cohort to
 /// be one group, and calling then judges every sample against the cohort pooled. With two or
 /// more, every sample of the run has one row, keyed by name as `[inbreeding]` is.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// **The other keys are informational**, written by the fit for a reader and read by nothing: why
+/// there is one group, how many markers the fit used, and how far above the noise each axis stood.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PopulationStructure {
     /// How many groups: at least 1.
     pub groups: u32,
+    /// Why the cohort is one group, where it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The markers the fit used, after keeping one per stretch of genome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markers: Option<u64>,
+    /// **How far above the noise each axis of variation stands**: the leading eigenvalues of the
+    /// samples' similarity matrix with its diagonal set to zero, largest first, each divided by the
+    /// Wigner rule's edge. Each above one is a kept axis, and `K` axes give `K + 1` groups.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub eigenvalues_over_noise_edge: Vec<f64>,
+    /// The membership fit's rounds, and whether it stopped because the log-likelihood stopped
+    /// rising rather than at the round limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub converged: Option<bool>,
     /// One row a sample when `groups` is 2 or more; none when it is 1.
     #[serde(default)]
     pub by_sample: Vec<MembershipRow>,
@@ -2123,6 +2143,11 @@ pub(crate) mod tests {
             // Two groups, one sample mostly in each: the shape calling reads.
             population_structure: Some(PopulationStructure {
                 groups: 2,
+                reason: None,
+                markers: Some(4_912),
+                eigenvalues_over_noise_edge: vec![2.072, 1.163, 0.35],
+                rounds: Some(37),
+                converged: Some(true),
                 by_sample: vec![
                     MembershipRow {
                         sample: "TS-1".into(),

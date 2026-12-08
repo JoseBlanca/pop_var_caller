@@ -173,7 +173,7 @@ use crate::types::ReadGroupId;
 #[cfg(test)]
 use super::census::{CensusError, CohortCensusEvidence};
 use super::census::{DepthCap, DepthCode, SampleGenericSections};
-use super::linear_algebra;
+use crate::linear_algebra;
 
 /// The default number of axes of variation each sample's frequency is a line in.
 ///
@@ -734,16 +734,105 @@ fn markers(
     config: &ContaminationConfig,
 ) -> Vec<Marker> {
     let count = samples.len();
+    let MarkerCandidates {
+        major,
+        positions: marker_positions,
+        pooled,
+        cleanliness,
+    } = marker_candidates(
+        samples,
+        edges,
+        cap,
+        error,
+        noisy_posterior,
+        segregating_posterior,
+        config,
+    );
+    if marker_positions.is_empty() {
+        return Vec::new();
+    }
+    let positions = positions_in(samples);
+    // One sample's reads, pooled over its libraries — refilled for every sample.
+    let mut alternative = vec![0_u32; positions];
+    let mut depth = vec![0_u32; positions];
+    let priors: Vec<[f64; 3]> = pooled.iter().map(|&p| genotype_priors(p, 0.0)).collect();
+    let mut out: Vec<Marker> = pooled
+        .iter()
+        .zip(&cleanliness)
+        .map(|(&pooled, &cleanliness)| Marker {
+            // Filled by the per-library pass, one entry per unit.
+            alternative: vec![0; units.len()],
+            depth: vec![0; units.len()],
+            depth_low: vec![0; units.len()],
+            depth_high: vec![0; units.len()],
+            pooled,
+            // Filled by the second pass, one entry per sample.
+            dosage: vec![0.0; count],
+            cleanliness,
+        })
+        .collect();
+    let mut marker_at = vec![DROPPED; positions];
+    for (marker, &index) in marker_positions.iter().enumerate() {
+        marker_at[index] = u32::try_from(marker).expect("fewer markers than a u32 can index");
+    }
+
+    // **Second pass: each sample's dosage, at the markers only.**
+    for (s, sections) in samples.iter().enumerate() {
+        pool_one_sample(sections, &major, edges, cap, &mut alternative, &mut depth);
+        for ((marker, &index), prior) in out.iter_mut().zip(&marker_positions).zip(&priors) {
+            marker.dosage[s] = dosage_of(
+                alternative[index],
+                depth[index],
+                prior,
+                marker.pooled,
+                error,
+            );
+        }
+    }
+
+    fill_the_reads_of_each_library(&mut out, &marker_at, samples, units, &major, edges, cap);
+    out
+}
+
+/// **The positions [`markers`] keeps, chosen from sums across samples alone** — its first pass:
+/// each one's index among the census's ordinary positions (ascending), its pooled frequency and
+/// its weight, and the non-reference allele the cohort carries at every position.
+///
+/// The genetic-group fit chooses its markers from these too, and then reads each sample's pooled
+/// reads at the few it keeps ([`each_samples_reads_at`]) rather than building every marker's
+/// per-library counts.
+pub(super) struct MarkerCandidates {
+    pub(super) major: Vec<u8>,
+    pub(super) positions: Vec<usize>,
+    pub(super) pooled: Vec<f64>,
+    cleanliness: Vec<f64>,
+}
+
+pub(super) fn marker_candidates(
+    samples: &[SampleGenericSections<'_>],
+    edges: &DepthBinEdges,
+    cap: DepthCap,
+    error: f64,
+    noisy_posterior: &[f32],
+    segregating_posterior: &[f32],
+    config: &ContaminationConfig,
+) -> MarkerCandidates {
+    let count = samples.len();
     // **A cohort smaller than a marker's quorum has no marker**, so nothing below is built for it:
     // the position-length arrays below hold up to 29 bytes a position at once, 58 MB at the
     // two-million-position budget, whatever the cohort.
     if count < MIN_SAMPLES_WITH_DATA {
-        return Vec::new();
+        return MarkerCandidates {
+            major: Vec::new(),
+            positions: Vec::new(),
+            pooled: Vec::new(),
+            cleanliness: Vec::new(),
+        };
     }
     let positions = positions_in(samples);
     let major = major_alleles(samples, positions);
 
-    // One sample's reads, pooled over its libraries — refilled for every sample in both passes.
+    // One sample's reads, pooled over its libraries — refilled for every sample.
     let mut alternative = vec![0_u32; positions];
     let mut depth = vec![0_u32; positions];
 
@@ -767,10 +856,12 @@ fn markers(
         }
     }
 
-    // Where each marker sits and its genotype prior, both read again in the second pass.
-    let mut marker_positions: Vec<usize> = Vec::new();
-    let mut priors: Vec<[f64; 3]> = Vec::new();
-    let mut out = Vec::new();
+    let mut candidates = MarkerCandidates {
+        major,
+        positions: Vec::new(),
+        pooled: Vec::new(),
+        cleanliness: Vec::new(),
+    };
     for index in 0..positions {
         let Some(cleanliness) =
             marker_weight(index, noisy_posterior, segregating_posterior, config)
@@ -791,41 +882,33 @@ fn markers(
         if !(MIN_FREQUENCY..=1.0 - MIN_FREQUENCY).contains(&pooled) {
             continue;
         }
-        marker_positions.push(index);
-        priors.push(genotype_priors(pooled, 0.0));
-        out.push(Marker {
-            // Filled by the per-library pass, one entry per unit.
-            alternative: vec![0; units.len()],
-            depth: vec![0; units.len()],
-            depth_low: vec![0; units.len()],
-            depth_high: vec![0; units.len()],
-            pooled,
-            // Filled by the second pass, one entry per sample.
-            dosage: vec![0.0; count],
-            cleanliness,
-        });
+        candidates.positions.push(index);
+        candidates.pooled.push(pooled);
+        candidates.cleanliness.push(cleanliness);
     }
-    drop((covered, total_alternative, total_depth));
-    let mut marker_at = vec![DROPPED; positions];
-    for (marker, &index) in marker_positions.iter().enumerate() {
-        marker_at[index] = u32::try_from(marker).expect("fewer markers than a u32 can index");
-    }
+    candidates
+}
 
-    // **Second pass: each sample's dosage, at the markers only.**
+/// **Each sample's reads at `positions`** (census indices, ascending), its libraries pooled:
+/// `[reads on the allele `major` names, depth]`, one pair a sample for each position in turn.
+pub(super) fn each_samples_reads_at(
+    samples: &[SampleGenericSections<'_>],
+    positions: &[usize],
+    major: &[u8],
+    edges: &DepthBinEdges,
+    cap: DepthCap,
+) -> Vec<[u32; 2]> {
+    let all = positions_in(samples);
+    let mut alternative = vec![0_u32; all];
+    let mut depth = vec![0_u32; all];
+    let count = samples.len();
+    let mut out = vec![[0_u32; 2]; positions.len() * count];
     for (s, sections) in samples.iter().enumerate() {
-        pool_one_sample(sections, &major, edges, cap, &mut alternative, &mut depth);
-        for ((marker, &index), prior) in out.iter_mut().zip(&marker_positions).zip(&priors) {
-            marker.dosage[s] = dosage_of(
-                alternative[index],
-                depth[index],
-                prior,
-                marker.pooled,
-                error,
-            );
+        pool_one_sample(sections, major, edges, cap, &mut alternative, &mut depth);
+        for (k, &index) in positions.iter().enumerate() {
+            out[k * count + s] = [alternative[index], depth[index]];
         }
     }
-
-    fill_the_reads_of_each_library(&mut out, &marker_at, samples, units, &major, edges, cap);
     out
 }
 
@@ -870,7 +953,7 @@ fn marker_weight(
 }
 
 /// How many kept positions the cohort's sections cover.
-fn positions_in(samples: &[SampleGenericSections<'_>]) -> usize {
+pub(super) fn positions_in(samples: &[SampleGenericSections<'_>]) -> usize {
     samples
         .first()
         .and_then(|sections| sections.first())
@@ -1012,47 +1095,17 @@ fn ancestry_coordinates(markers: &[Marker], samples: usize, components: usize) -
     leading_eigenvectors(&gram, samples, components)
 }
 
-/// How many markers' centred dosages [`similarity_matrix`] holds at once: 256 markers of 2,000
-/// samples is 4 MB.
-const MARKERS_A_BLOCK: usize = 256;
-
 /// The samples × samples sum, over markers, of the products of two samples' centred and scaled
-/// dosages.
-///
-/// **Built a row at a time across threads, and the same to the bit as one thread adding marker
-/// after marker**: each entry is still the sum of its products in marker order, starting from
-/// zero, so how the rows are shared out changes nothing. The cost is samples² × markers; at 2,000
-/// samples and 35,000 markers one thread took 40 s (B15, 2026-11-30). The markers are taken a
-/// block at a time so the centred dosages held are a block's, not every marker's.
+/// dosages: [`crate::genetic_groups::similarity::similarity_matrix`], which this fit shares with the
+/// genetic-group fit, over the markers' dosages.
 fn similarity_matrix(markers: &[Marker], samples: usize) -> Vec<f64> {
-    let mut gram = vec![0.0_f64; samples * samples];
-    let mut centred = vec![0.0_f64; MARKERS_A_BLOCK * samples];
-    for block in markers.chunks(MARKERS_A_BLOCK) {
-        for (marker, row) in block.iter().zip(centred.chunks_mut(samples)) {
-            let mean = 2.0 * marker.pooled;
-            let scale = (marker.pooled * (1.0 - marker.pooled)).sqrt().max(1e-6);
-            for (slot, dosage) in row.iter_mut().zip(&marker.dosage) {
-                *slot = (dosage - mean) / scale;
-            }
-        }
-        let centred = &centred[..block.len() * samples];
-        gram.par_chunks_mut(samples)
-            .enumerate()
-            .for_each(|(i, out)| {
-                for marker in centred.chunks(samples) {
-                    let here = marker[i];
-                    for (slot, there) in out[i..].iter_mut().zip(&marker[i..]) {
-                        *slot += here * there;
-                    }
-                }
-            });
-    }
-    for i in 0..samples {
-        for j in 0..i {
-            gram[i * samples + j] = gram[j * samples + i];
-        }
-    }
-    gram
+    crate::genetic_groups::similarity::similarity_matrix(samples, markers.len(), |m, row| {
+        crate::genetic_groups::similarity::centre_and_scale(
+            markers[m].pooled,
+            &markers[m].dosage,
+            row,
+        );
+    })
 }
 
 /// **How much of its own fitted allele frequency each sample supplies.**
@@ -1485,7 +1538,7 @@ fn ln_marker(
 }
 
 /// The chance one read shows the alternative allele from a genotype carrying `copies` of it.
-fn read_share(copies: usize, error: f64) -> f64 {
+pub(super) fn read_share(copies: usize, error: f64) -> f64 {
     match copies {
         0 => error,
         1 => 0.5,
@@ -3158,7 +3211,7 @@ mod tests {
     fn the_similarity_matrix_is_the_one_a_single_thread_adds_up() {
         let samples = 37;
         let mut rng = Rng(0x2545_f491_4f6c_dd1d);
-        let markers: Vec<Marker> = (0..2 * MARKERS_A_BLOCK + 41)
+        let markers: Vec<Marker> = (0..2 * crate::genetic_groups::similarity::MARKERS_A_BLOCK + 41)
             .map(|_| Marker {
                 alternative: Vec::new(),
                 depth: Vec::new(),

@@ -229,7 +229,17 @@ by_sample = [
 # instead of from the whole cohort pooled. `groups = 1` with no rows: the cohort
 # was found to be one group, and every sample is judged against the cohort
 # pooled.
+# Informational, read by nothing: `reason` says why there is one group;
+# `markers` is how many the fit used, one per stretch of genome;
+# `eigenvalues_over_noise_edge` are the leading eigenvalues of the samples'
+# similarity matrix with its diagonal set to zero, each divided by the edge pure
+# noise stays below, so each above 1 is an axis of variation, and K axes give K
+# + 1 groups; `rounds` and `converged` are the share fit's.
 groups = 2
+markers = 4912
+eigenvalues_over_noise_edge = [2.072, 1.163, 0.35]
+rounds = 37
+converged = true
 by_sample = [
     { sample = "TS-1", membership = [0.9, 0.1] },
     { sample = "Ailsa ‘Craig’ \"×2\"", membership = [0.25, 0.75] },

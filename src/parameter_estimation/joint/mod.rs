@@ -36,7 +36,7 @@ pub mod census_file;
 pub mod contamination;
 pub mod fit;
 pub mod fit_trace;
-mod linear_algebra;
+mod genetic_groups;
 pub mod loci;
 pub mod sequencing_batches;
 pub mod slippage_curve;

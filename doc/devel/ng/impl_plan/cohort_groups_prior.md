@@ -207,3 +207,82 @@ The parameters file records which frequencies the coefficient was measured again
 - Using groups in the inbreeding-segment model. It lives on `windowed-f-en2`; that model's emissions
   should take the same per-sample frequency once both are on main.
 - A relatedness-aware prior (`calling_priors.md` §10, second item).
+
+## 9. Step 2 in detail: the group fit in `estimate-parameters`
+
+*Owner, 2026-12-08: build it as a module the rest of the caller can use, and call the groups
+**genetic groups** in prose and `group` in code; `cohort` is the whole sample set.*
+
+### 9.1 Two layers
+
+- **`src/genetic_groups/`, at the crate root: the method, with no census types.** Its input is a
+  table of genotype likelihoods (markers × samples × three genotypes) and each marker's pooled
+  frequency; its output is how many groups there are and each sample's shares, or why there is one
+  group. Any other part of the caller that has likelihoods at a set of markers can call it.
+  - `similarity.rs`: the samples' similarity matrix, moved here from the contamination fit, which
+    then calls it. Same arithmetic, so contamination's results do not move.
+  - `axes.rs`: the Wigner rule. The matrix with its diagonal set to zero; s the spread of its
+    off-diagonal entries; keep each eigenvalue above 1.5 × 2s√N, at most 6.
+  - `kmeans.rs`: k-means on the kept axes, each scaled by the square root of its eigenvalue, 20
+    starts from a fixed seed (k-means++ seeding), the lowest within-group sum kept.
+  - `admixture.rs`: NGSadmix's EM from the k-means groups (shares 0.02 off the hard group), until
+    the log-likelihood gains less than 1 in 10⁶ of itself or 500 rounds.
+  - `thinning.rs`: one marker per segment (§3, step 1).
+  - `mod.rs`: `fit_genetic_groups(&MarkerLikelihoods, &GroupFitConfig) -> GroupFit`.
+- **`parameter_estimation/joint/genetic_groups.rs`: the census adapter.** It turns the contamination
+  fit's markers into the likelihood table, thins them, calls the method, and logs the result.
+
+### 9.2 Decisions taken while designing
+
+- **Segments are counted in census positions, not in bases.** The census draws its ordinary
+  positions uniformly over the analysed genome outside repeats (`parameter_prepass_joint_loci.md`
+  §2), so 5,000 runs of equal numbers of census positions are 5,000 stretches of nearly equal length
+  — about 400 positions each at the two-million budget, so within about 5% of each other. This
+  needs no contig lengths or regions inside the fit, and a region list that leaves gaps (the
+  tomato benchmarks' windows) is handled without a special case. Within a segment the marker kept
+  is the one whose census index has the lowest `splitmix64` value: random, fixed, the same in every
+  run.
+- **The markers are built once.** The joint fit builds them when contamination or the groups need
+  them and hands them to both. Contamination's markers and results are unchanged.
+- **A marker's likelihoods** pool each sample's libraries and use the mean read-group error, as the
+  contamination fit's dosage already does (the binomial of `dosage_of`). A sample with no reads at
+  a marker has equal likelihoods there.
+- **The eigenvalues of the zero-diagonal matrix.** Up to 64 samples, the full Jacobi solve. Above,
+  the Krylov solver, which needs a positive semi-definite matrix: it is given the zero-diagonal
+  matrix plus the largest diagonal entry times the identity, which is the similarity matrix plus a
+  non-negative diagonal and so positive semi-definite; the eigenvectors are the same and the
+  eigenvalues are shifted back.
+- **Diploid only.** The likelihoods have three genotypes. A run at another ploidy gets one group,
+  with that reason.
+- **When the fit gives one group**, with the reason written to the parameters file: fewer than 8
+  samples; fewer than 100 markers after thinning; ploidy other than two; no axis above the noise
+  edge.
+- **Memory.** The likelihood table is 12 bytes a sample a marker: at 5,000 markers, 60 KB a sample,
+  120 MB at 2,000 samples. The EM's work is samples × markers × groups a round.
+- **Same output at any thread count.** The similarity matrix already is. The EM sums each sample's
+  share contributions over markers in fixed blocks of markers, added in block order.
+
+### 9.3 What the parameters file gains
+
+`[population_structure]` (format 11, unreleased, so no new version):
+
+- `groups`;
+- `reason`, when `groups = 1`;
+- `markers`: markers the fit used, after thinning;
+- `eigenvalues_over_noise_edge` (up to seven, three decimals), so a reader can see how far above
+  noise each kept axis stood;
+- `rounds` and `converged`, the EM's;
+- `by_sample`, as in step 1.
+
+Calling still reads only `groups` and `by_sample`.
+
+### 9.4 Gates
+
+- Unit tests of the method on simulated likelihoods: one group of 50 → one group; three groups at
+  F_ST 0.25 → three, every sample's largest share in its own group; ten samples → one group; same
+  result at 1 and 4 threads.
+- Contamination unchanged: its tests pass, and the oracle's contamination numbers are identical.
+- The oracle (`scripts/code_quality_oracle.sh --identity`): VCF records identical to main. The
+  parameters files differ by the new section only.
+- Tomato: `estimate-parameters` on tomato1 and tomato2 gives the report's groups (§5).
+- Code review before handing back.

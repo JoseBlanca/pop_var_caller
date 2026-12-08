@@ -1167,7 +1167,7 @@ impl ParametersFile {
     /// two things: `groups = 1` with no rows, or two or more groups with one row for every sample
     /// of the run, each holding one share a group, each share a fraction, summing to one.
     fn the_population_structure_is_shares_of_each_sample(&self) -> Result<(), ParametersFileError> {
-        use crate::calling::genotype_prior::group_membership::SHARES_SUM_TOLERANCE;
+        use crate::genetic_groups::membership::SHARES_SUM_TOLERANCE;
         let Some(structure) = &self.population_structure else {
             return Ok(());
         };
@@ -4055,7 +4055,10 @@ mod tests {
         accepted(|file| {
             file.population_structure = Some(PopulationStructure {
                 groups: 1,
-                by_sample: Vec::new(),
+                reason: Some("no axis of variation stands above the noise".into()),
+                markers: Some(4_900),
+                eigenvalues_over_noise_edge: vec![0.75, 0.5],
+                ..PopulationStructure::default()
             });
         });
         accepted(|file| file.population_structure = None);
@@ -4067,6 +4070,7 @@ mod tests {
                     sample: "TS-1".into(),
                     membership: vec![1.0],
                 }],
+                ..PopulationStructure::default()
             });
         });
         assert_eq!(field, "population_structure.by_sample");

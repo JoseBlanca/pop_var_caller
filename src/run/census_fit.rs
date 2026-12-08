@@ -31,12 +31,13 @@ use std::collections::BTreeMap;
 
 use crate::calling::parameters_file::{
     CensusIdentity, DepthRuleSettings, FittedDensity, FittedDuplicatedPositions,
-    InformationalNumber, PairedNumber, ParametersFile, ReadsBehindEachCalibration,
-    RepeatTractsLeftOut, SeedRung, SnpIndelFitAsReturned, SnpIndelFitReadGroupRow,
-    SnpIndelFitSampleRow, SnpIndelFitStart, StartOutcome, StutterTailPeriodRow,
-    StutterTailRuleSettings, TractsLeftOutRow,
+    InformationalNumber, PairedNumber, ParametersFile, PopulationStructure,
+    ReadsBehindEachCalibration, RepeatTractsLeftOut, SeedRung, SnpIndelFitAsReturned,
+    SnpIndelFitReadGroupRow, SnpIndelFitSampleRow, SnpIndelFitStart, StartOutcome,
+    StutterTailPeriodRow, StutterTailRuleSettings, TractsLeftOutRow,
 };
 use crate::calling::run_parameters::RunParameters;
+use crate::genetic_groups::{GroupFit, GroupOutcome};
 use crate::misread_context::MisreadTable;
 use crate::parameter_estimation::calibration::MintedReadErrors;
 use crate::parameter_estimation::joint::census::{
@@ -525,6 +526,15 @@ pub fn parameters_from_the_fit(
         ploidy,
     )
     .with_misread_after_runs(misread_after_runs_of(cohort))
+    // **Calling does not read the shares yet** (`cohort_groups_prior.md` §7, step 3); they ride
+    // in the run's parameters so the file written from them carries them.
+    .with_group_membership(
+        fit.generic
+            .genetic_groups
+            .as_ref()
+            .and_then(GroupFit::membership)
+            .cloned(),
+    )
 }
 
 /// **Each read group's misread table after runs, fitted from its census counts**
@@ -644,6 +654,44 @@ pub fn parameters_file_of(
     file.with_what_the_data_determine(fitted_density, duplicated_positions)
         .with_repeat_tracts_left_out(Some(the_tracts_left_out_as_written(tracts_left_out)))
         .with_snp_indel_fit(Some(the_fit_as_returned(snp_indel_fit)))
+        .with_population_structure_report(
+            snp_indel_fit
+                .genetic_groups
+                .as_ref()
+                .map(the_population_structure_report),
+        )
+}
+
+/// **What the group fit found, for `[population_structure]`'s reader**: why there is one group,
+/// the markers, the eigenvalues against the noise edge, and how the share fit ended. The shares
+/// come from the run's parameters ([`ParametersFile::with_population_structure_report`]).
+fn the_population_structure_report(fit: &GroupFit) -> PopulationStructure {
+    let (reason, rounds, converged) = match &fit.outcome {
+        GroupOutcome::OneGroup(reason) => (Some(reason.to_string()), None, None),
+        GroupOutcome::Groups {
+            rounds, converged, ..
+        } => (None, Some(*rounds), Some(*converged)),
+    };
+    PopulationStructure {
+        groups: u32::try_from(fit.group_count()).expect("a handful of groups"),
+        reason,
+        markers: fit.markers.map(|markers| markers as u64),
+        // Three decimals: the ratio says how far above noise an axis stands, not its digits.
+        eigenvalues_over_noise_edge: fit
+            .axes
+            .as_ref()
+            .filter(|axes| axes.noise_edge.is_finite() && axes.noise_edge > 0.0)
+            .map(|axes| {
+                axes.leading_eigenvalues
+                    .iter()
+                    .map(|value| (value / axes.noise_edge * 1e3).round() / 1e3)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        rounds,
+        converged,
+        by_sample: Vec::new(),
+    }
 }
 
 /// **The SNP/indel fit's own numbers, unconverted** (`[snp_indel_fit]`): what a later fit of the

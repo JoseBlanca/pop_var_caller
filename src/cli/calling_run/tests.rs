@@ -101,6 +101,7 @@ fn a_calling_run_writes_back_the_fit_starts_it_read() {
         duplicated_positions: None,
         repeat_tracts_left_out: None,
         snp_indel_fit: None,
+        population_structure: None,
     };
     let written = numbers.parameters_file(
         &read_groups,
@@ -171,6 +172,7 @@ fn a_calling_run_writes_back_the_informational_tables_it_read() {
         duplicated_positions: Some(duplicated.clone()),
         repeat_tracts_left_out: None,
         snp_indel_fit: None,
+        population_structure: None,
     };
     let written = numbers.parameters_file(
         &read_groups,

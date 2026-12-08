@@ -346,11 +346,12 @@ mod tests {
     /// caps were chance explanations of mismatches near read ends, the defect the floor removes.
     /// It was `cb3bdcf2e39c7f530012f8da6e2a7921`.
     ///
-    /// **Re-recorded 2026-12-08** for parameters-file format 11 (`[population_structure]`), which
-    /// moves only the `format_version` line here: the section is absent from a file whose cohort
-    /// was not split into groups. Checked on the code-quality oracle's real-data files, where the
-    /// version line was the only difference.
-    const FITTED_PARAMETERS_MD5: &str = "72d71d237a7699e35a2e8c220718c2b3";
+    /// **Re-recorded 2026-12-08** for parameters-file format 11 (`[population_structure]`), and
+    /// again the same day when `estimate-parameters` began fitting the genetic groups: the file now
+    /// carries the section, with one group and the reason (this fixture is below the fit's eight
+    /// samples or hundred markers). Checked on the code-quality oracle's real-data files, where the
+    /// version line and that section were the only differences, and every VCF record matched.
+    const FITTED_PARAMETERS_MD5: &str = "95f3e960360e2ef18f885d9444d8657b";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -623,10 +624,11 @@ mod tests {
     /// hidden-duplication filter runs. That line is the whole change: with it taken out the old
     /// checksum came back. It was `1e53b93a76646802605073109bd76c7d`.
     ///
-    /// **Re-recorded 2026-12-08** for parameters-file format 11: only the `##pvcParameters` header
-    /// line moved, because it carries the parameters file's checksum; no record changed (checked on
-    /// the code-quality oracle's real-data calls).
-    const CALLS_MD5: &str = "df488adecb9d855f1ec00a442e6c78e7";
+    /// **Re-recorded 2026-12-08**, twice, for parameters-file format 11 and then for the genetic
+    /// groups the file gained: only the `##pvcParameters` header line moved, because it carries the
+    /// parameters file's checksum; no record changed (checked on the code-quality oracle's real-data
+    /// calls).
+    const CALLS_MD5: &str = "ab1e00d05fc4b7d39db4feb0f5666e00";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -825,11 +827,12 @@ mod tests {
     /// evidence, so the fit and the calls move. Checked on macOS (arm64) only; Linux not yet
     /// checked. It was `678f898cabf52228a28b6ccad0751882`.
     ///
-    /// **Re-recorded 2026-12-08** for parameters-file format 11 (`[population_structure]`), which
-    /// moves only the `format_version` line here: the section is absent from a file whose cohort
-    /// was not split into groups. Checked on the code-quality oracle's real-data files, where the
-    /// version line was the only difference.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "92cdf777f9a94a90871538f33bd02dee";
+    /// **Re-recorded 2026-12-08** for parameters-file format 11 (`[population_structure]`), and
+    /// again the same day when `estimate-parameters` began fitting the genetic groups: the file now
+    /// carries the section, with one group and the reason (this fixture is below the fit's eight
+    /// samples or hundred markers). Checked on the code-quality oracle's real-data files, where the
+    /// version line and that section were the only differences, and every VCF record matched.
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "53e6d8c6738f64773c1a9139ff1babf8";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1087,10 +1090,11 @@ mod tests {
     /// hidden-duplication filter runs. That line is the whole change: with it taken out the old
     /// checksum came back. It was `d181fd48e94df0f8f047f29b0faccb0c`.
     ///
-    /// **Re-recorded 2026-12-08** for parameters-file format 11: only the `##pvcParameters` header
-    /// line moved, because it carries the parameters file's checksum; no record changed (checked on
-    /// the code-quality oracle's real-data calls).
-    const WITH_ERRORS_CALLS_MD5: &str = "54767f351fb7f7ed0c8ebae96549427e";
+    /// **Re-recorded 2026-12-08**, twice, for parameters-file format 11 and then for the genetic
+    /// groups the file gained: only the `##pvcParameters` header line moved, because it carries the
+    /// parameters file's checksum; no record changed (checked on the code-quality oracle's real-data
+    /// calls).
+    const WITH_ERRORS_CALLS_MD5: &str = "e0728910e0d0f8a446c8d1c4a80fb3ac";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1297,11 +1301,12 @@ mod tests {
     /// evidence, so the fit and the calls move. Checked on macOS (arm64) only; Linux not yet
     /// checked. It was `a55462091919f0348957f5ceb4a2e633`.
     ///
-    /// **Re-recorded 2026-12-08** for parameters-file format 11 (`[population_structure]`), which
-    /// moves only the `format_version` line here: the section is absent from a file whose cohort
-    /// was not split into groups. Checked on the code-quality oracle's real-data files, where the
-    /// version line was the only difference.
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "baef7db8724add6b6132df2211ea6fe4";
+    /// **Re-recorded 2026-12-08** for parameters-file format 11 (`[population_structure]`), and
+    /// again the same day when `estimate-parameters` began fitting the genetic groups: the file now
+    /// carries the section, with one group and the reason (this fixture is below the fit's eight
+    /// samples or hundred markers). Checked on the code-quality oracle's real-data files, where the
+    /// version line and that section were the only differences, and every VCF record matched.
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "b5cd11e9dd8007838aadb3f86563b229";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1579,10 +1584,11 @@ mod tests {
     /// rule's `##FILTER=<ID=foreignDiff,…>` line. Linux not yet checked. It was
     /// `63dc44b875157bd90909a29b3029463a` on fixA-main.
     ///
-    /// **Re-recorded 2026-12-08** for parameters-file format 11: only the `##pvcParameters` header
-    /// line moved, because it carries the parameters file's checksum; no record changed (checked on
-    /// the code-quality oracle's real-data calls).
-    const OF_21_SAMPLES_CALLS_MD5: &str = "5a67a397ad89f289100865e494f75b63";
+    /// **Re-recorded 2026-12-08**, twice, for parameters-file format 11 and then for the genetic
+    /// groups the file gained: only the `##pvcParameters` header line moved, because it carries the
+    /// parameters file's checksum; no record changed (checked on the code-quality oracle's real-data
+    /// calls).
+    const OF_21_SAMPLES_CALLS_MD5: &str = "849861600ba3818e3e1a5fa229a717ec";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

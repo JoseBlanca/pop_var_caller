@@ -525,6 +525,29 @@ impl ParametersFile {
         self.snp_indel_fit = snp_indel_fit;
         self
     }
+
+    /// **`[population_structure]`'s informational keys, as the group fit behind the file wrote
+    /// them** — why there is one group, the markers, the eigenvalues and the share fit's ending.
+    /// `None` leaves the section as the run's membership wrote it.
+    ///
+    /// The shares themselves come from the run's parameters, which calling scores under; only
+    /// what a reader needs besides them is taken from `report`. A cohort found to be one group has
+    /// no membership in the run, and its section comes from `report` alone.
+    #[must_use]
+    pub fn with_population_structure_report(mut self, report: Option<PopulationStructure>) -> Self {
+        if let Some(report) = report {
+            let by_sample = self
+                .population_structure
+                .take()
+                .map(|structure| structure.by_sample)
+                .unwrap_or_default();
+            self.population_structure = Some(PopulationStructure {
+                by_sample,
+                ..report
+            });
+        }
+        self
+    }
 }
 
 /// **`[population_structure]` from the membership the run scores under** — `None` where the run
@@ -552,6 +575,7 @@ fn population_structure_of(
                 membership: membership.shares_of(at).to_vec(),
             })
             .collect(),
+        ..PopulationStructure::default()
     })
 }
 
@@ -3681,7 +3705,8 @@ mod one_writer_three_sources {
             supplied.duplicated_positions.clone(),
         )
         .with_repeat_tracts_left_out(supplied.repeat_tracts_left_out.clone())
-        .with_snp_indel_fit(supplied.snp_indel_fit.clone());
+        .with_snp_indel_fit(supplied.snp_indel_fit.clone())
+        .with_population_structure_report(supplied.population_structure.clone());
 
         assert_eq!(written, supplied);
     }
@@ -3887,7 +3912,8 @@ mod one_writer_three_sources {
             supplied.duplicated_positions.clone(),
         )
         .with_repeat_tracts_left_out(supplied.repeat_tracts_left_out.clone())
-        .with_snp_indel_fit(supplied.snp_indel_fit.clone());
+        .with_snp_indel_fit(supplied.snp_indel_fit.clone())
+        .with_population_structure_report(supplied.population_structure.clone());
 
         assert_eq!(
             written.base_quality_calibration.by_read_group[0].error_probability_multiplier,

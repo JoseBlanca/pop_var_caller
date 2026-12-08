@@ -33,8 +33,8 @@ use crate::calling::inference::{CallingLoopConfig, DiscoveryMode, RunnableCallin
 use crate::calling::likelihood::MAX_PLOIDY_COPIES;
 use crate::calling::parameters_file::{
     CensusIdentity, DeclaredInbreeding, FittedDensity, FittedDuplicatedPositions, ParametersFile,
-    ParametersFileError, ReadsBehindEachCalibration, RepeatTractsLeftOut, SnpIndelFitAsReturned,
-    SnpIndelFitStart,
+    ParametersFileError, PopulationStructure, ReadsBehindEachCalibration, RepeatTractsLeftOut,
+    SnpIndelFitAsReturned, SnpIndelFitStart,
 };
 use crate::calling::run_parameters::RunParameters;
 use crate::cli::provenance::current_command_line;
@@ -1565,6 +1565,9 @@ pub struct TheRunsNumbers {
     /// **The SNP/indel fit's own numbers as the fit behind the file returned them** — format 10's
     /// informational table; carried, like the three above, so a calling run does not drop it.
     pub snp_indel_fit: Option<SnpIndelFitAsReturned>,
+    /// **What the group fit behind the file said besides the shares** — why one group, the
+    /// markers, the eigenvalues; carried, like the four above, so a calling run does not drop it.
+    pub population_structure: Option<PopulationStructure>,
 }
 
 impl TheRunsNumbers {
@@ -1600,6 +1603,7 @@ impl TheRunsNumbers {
         )
         .with_repeat_tracts_left_out(self.repeat_tracts_left_out.clone())
         .with_snp_indel_fit(self.snp_indel_fit.clone())
+        .with_population_structure_report(self.population_structure.clone())
     }
 }
 
@@ -1642,6 +1646,7 @@ pub fn run_parameters(
             duplicated_positions: None,
             repeat_tracts_left_out: None,
             snp_indel_fit: None,
+            population_structure: None,
         });
     };
     let text =
@@ -1705,6 +1710,7 @@ pub fn run_parameters(
         duplicated_positions: file.duplicated_positions.clone(),
         repeat_tracts_left_out: file.repeat_tracts_left_out.clone(),
         snp_indel_fit: file.snp_indel_fit.clone(),
+        population_structure: file.population_structure.clone(),
     })
 }
 

@@ -186,6 +186,10 @@ covered_positions = 9411027
 
 [population_structure]
 groups = 2
+markers = 4912
+eigenvalues_over_noise_edge = [2.072, 1.163, 0.35]
+rounds = 37
+converged = true
 
 [[population_structure.by_sample]]
 sample = "TS-1"

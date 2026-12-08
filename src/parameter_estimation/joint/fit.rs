@@ -49,6 +49,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::float;
+use crate::genetic_groups::{GroupFit, GroupFitConfig, GroupOutcome};
 use crate::parameter_estimation::depth_bins::{DepthBin, DepthBinEdges};
 use crate::parameter_estimation::progress::StageProgress;
 use crate::parameter_estimation::{DEFAULT_ERROR_RATE, Estimate, Provenance};
@@ -340,6 +341,9 @@ pub struct JointFit {
     /// ([`contamination`](super::contamination), 2026-08-20). A sample sequenced from one
     /// library has one entry, and there the grain makes no difference.
     pub contamination: BTreeMap<String, SampleContaminationEstimates>,
+    /// **The cohort's genetic groups and each sample's share in each**, in the cohort's sample
+    /// order; `None` where the run did not ask for them ([`JointFitConfig::genetic_groups`]).
+    pub genetic_groups: Option<GroupFit>,
     /// The population's expected heterozygosity, read off the density.
     pub expected_heterozygosity: f64,
     /// **For every kept position, in position order, the probability that it is mismapped** —
@@ -704,6 +708,13 @@ pub struct JointFitConfig {
     /// count a sample and four read counts a read group. A run that estimates it prints what they
     /// hold, on its `contamination:` progress line.
     pub contamination_batches: Option<ContaminationBatches>,
+    /// **How the cohort's genetic groups are fitted, or `None` not to fit them**
+    /// ([`genetic_groups`](super::genetic_groups), `cohort_groups_prior.md` §3).
+    ///
+    /// On by default: the fit reads the contamination fit's candidate markers, keeps one common
+    /// one per stretch of genome, and gives each sample a share in each group it finds. A cohort
+    /// with no structure above noise, or of fewer than eight samples, gets one group.
+    pub genetic_groups: Option<GroupFitConfig>,
     /// Whether positions a sample carries more copies of than the reference get a class of
     /// their own ([`DuplicatedPositions`]).
     ///
@@ -838,6 +849,7 @@ impl Default for JointFitConfig {
             edges: Arc::new(DepthBinEdges::for_census()),
             contamination: ContaminationConfig::default(),
             contamination_batches: None,
+            genetic_groups: Some(GroupFitConfig::default()),
             duplicated_positions: true,
             coverage_odds: Vec::new(),
             genotype_posteriors: false,
@@ -2193,6 +2205,27 @@ fn the_winners_errors_and_contamination(
         });
         not_identified_anywhere(lent, NotIdentifiedReason::NotAsked)
     };
+    // **The cohort's genetic groups**, from the same candidate markers.
+    let genetic_groups = config.genetic_groups.as_ref().map(|group_config| {
+        let fit = super::genetic_groups::fit_genetic_groups_over(
+            lent,
+            depth_cap,
+            &config.edges,
+            &error_rate,
+            &statistics.noisy_posterior,
+            &statistics.segregating_posterior,
+            &config.contamination,
+            config.ploidy.get(),
+            group_config,
+        );
+        stage.always(|into| {
+            format!(
+                "SNP/indel fit: genetic groups: {}; {into}",
+                what_the_group_fit_found(&fit)
+            )
+        });
+        fit
+    });
     // **Each read group's ordinary-position rate's error, found through its sample**: the
     // errors are laid out a sample at a time, and a read group is one section of one sample. A
     // read group no sample lends an ordinary-position section for — a sample whose census
@@ -2212,6 +2245,7 @@ fn the_winners_errors_and_contamination(
         starts,
         trace,
         contamination,
+        genetic_groups,
         standard_errors,
         density_report,
         duplicated_report,
@@ -2231,6 +2265,7 @@ impl JointFit {
             starts,
             trace,
             contamination,
+            genetic_groups,
             standard_errors,
             density_report,
             duplicated_report,
@@ -2358,6 +2393,7 @@ impl JointFit {
             hom_excess,
             rates,
             contamination,
+            genetic_groups,
             expected_heterozygosity: parameters.density.expected_heterozygosity(),
             duplicated: parameters.duplicated.map(|value| Estimate {
                 value,
@@ -3377,6 +3413,27 @@ fn trace_the_returned_fit(
     }
 }
 
+/// One progress line's worth of what the group fit found.
+fn what_the_group_fit_found(fit: &GroupFit) -> String {
+    match &fit.outcome {
+        GroupOutcome::OneGroup(reason) => format!("one group ({reason})"),
+        GroupOutcome::Groups {
+            membership,
+            rounds,
+            converged,
+        } => format!(
+            "{} groups from {} markers; shares fitted in {rounds} round(s){}",
+            membership.group_count(),
+            fit.markers.unwrap_or(0),
+            if *converged {
+                ""
+            } else {
+                ", stopped at the limit"
+            }
+        ),
+    }
+}
+
 /// What the SNP/indel half of [`fit_jointly`] hands back from inside the evidence's loan.
 struct FittedCohort {
     parameters: Parameters,
@@ -3388,6 +3445,7 @@ struct FittedCohort {
     starts: Vec<StartRecord>,
     trace: Vec<PassSummary>,
     contamination: Vec<SampleContaminationEstimates>,
+    genetic_groups: Option<GroupFit>,
     standard_errors: StandardErrors,
     density_report: DensityReport,
     duplicated_report: Option<DuplicatedReport>,
@@ -4288,6 +4346,7 @@ mod tests {
             hom_excess: BTreeMap::new(),
             rates: BTreeMap::new(),
             contamination: BTreeMap::new(),
+            genetic_groups: None,
             expected_heterozygosity,
             noisy_posterior: Vec::new(),
             genotype_posterior: Vec::new(),

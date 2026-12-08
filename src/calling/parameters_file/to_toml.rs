@@ -314,9 +314,37 @@ impl ParametersFile {
                 &mut out,
                 &[
                     "How many genetic groups the cohort was split into, and each sample's share in each, in group order, summing to 1. Calling builds each sample's genotype prior from the other samples weighted by the groups it shares with them, instead of from the whole cohort pooled. `groups = 1` with no rows: the cohort was found to be one group, and every sample is judged against the cohort pooled.",
+                    "Informational, read by nothing: `reason` says why there is one group; `markers` is how many the fit used, one per stretch of genome; `eigenvalues_over_noise_edge` are the leading eigenvalues of the samples' similarity matrix with its diagonal set to zero, each divided by the edge pure noise stays below, so each above 1 is an axis of variation, and K axes give K + 1 groups; `rounds` and `converged` are the share fit's.",
                 ],
             );
             scalar(&mut out, "groups", &structure.groups.to_string());
+            if let Some(reason) = &structure.reason {
+                scalar(&mut out, "reason", &a_toml_string(reason));
+            }
+            if let Some(markers) = structure.markers {
+                scalar(&mut out, "markers", &markers.to_string());
+            }
+            if !structure.eigenvalues_over_noise_edge.is_empty() {
+                scalar(
+                    &mut out,
+                    "eigenvalues_over_noise_edge",
+                    &format!(
+                        "[{}]",
+                        structure
+                            .eigenvalues_over_noise_edge
+                            .iter()
+                            .map(|value| a_toml_float(*value))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                );
+            }
+            if let Some(rounds) = structure.rounds {
+                scalar(&mut out, "rounds", &rounds.to_string());
+            }
+            if let Some(converged) = structure.converged {
+                scalar(&mut out, "converged", &converged.to_string());
+            }
             if !structure.by_sample.is_empty() {
                 one_a_line(
                     &mut out,

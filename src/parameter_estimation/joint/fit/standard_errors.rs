@@ -82,7 +82,7 @@
 //! on a carrier shape, 13.5 on a share that lives in [0, 1], at two samples and 300,000 positions).
 
 use crate::float;
-use crate::parameter_estimation::joint::linear_algebra;
+use crate::linear_algebra;
 
 use super::determined::{
     DensityReport, DeterminedShare, DuplicatedReport, SEPARATION_LOG_LIKELIHOOD, STATED_FREQUENCY,

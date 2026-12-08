@@ -912,7 +912,8 @@ pub(super) mod tests {
             file.duplicated_positions.clone(),
         )
         .with_repeat_tracts_left_out(file.repeat_tracts_left_out.clone())
-        .with_snp_indel_fit(file.snp_indel_fit.clone());
+        .with_snp_indel_fit(file.snp_indel_fit.clone())
+        .with_population_structure_report(file.population_structure.clone());
         assert_eq!(written, file);
     }
 
@@ -995,7 +996,8 @@ pub(super) mod tests {
             read.duplicated_positions.clone(),
         )
         .with_repeat_tracts_left_out(read.repeat_tracts_left_out.clone())
-        .with_snp_indel_fit(read.snp_indel_fit.clone());
+        .with_snp_indel_fit(read.snp_indel_fit.clone())
+        .with_population_structure_report(read.population_structure.clone());
         assert_eq!(written.to_toml(), text);
     }
 
@@ -2222,7 +2224,8 @@ mod the_north_star_round_trip {
             file.duplicated_positions.clone(),
         )
         .with_repeat_tracts_left_out(file.repeat_tracts_left_out.clone())
-        .with_snp_indel_fit(file.snp_indel_fit.clone());
+        .with_snp_indel_fit(file.snp_indel_fit.clone())
+        .with_population_structure_report(file.population_structure.clone());
         assert_eq!(again, file);
         assert_eq!(
             back.parameters.ssr_slippage_fits().at(ReadGroupId(0), 2, 6),

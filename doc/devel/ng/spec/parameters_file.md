@@ -236,6 +236,41 @@ against allele frequencies the same fit produced — which is stated rather than
 estimator that carried no such dependence was removed on 2026-09-11
 ([`impl_plan/remove_histogram_route.md`](../impl_plan/remove_histogram_route.md)).
 
+### 3.5a Per sample — the cohort's genetic groups (`[population_structure]`, format 11)
+
+**How many genetic groups the cohort splits into, and each sample's share in each**, fitted by
+`estimate-parameters` ([`impl_plan/cohort_groups_prior.md`](../impl_plan/cohort_groups_prior.md);
+the method is `src/genetic_groups/`). A sample's *share* in a group is its estimated fraction of
+ancestry from it; a sample's shares sum to one.
+
+```toml
+[population_structure]
+groups = 3
+markers = 4912
+eigenvalues_over_noise_edge = [2.072, 1.163, 0.35, ...]
+rounds = 37
+converged = true
+by_sample = [
+    { sample = "SRS3394549", membership = [0.0201, 0.0099, 0.97] },
+    ...
+]
+```
+
+- **`groups` and `by_sample` are what calling reads** (from step 3 of the plan; until then, nothing
+  reads them). With two or more groups every sample of the run has one row, keyed by name as
+  `[inbreeding]` is, and a file whose rows do not name every sample once, or whose shares are not
+  fractions summing to one within 1 in 1,000, is refused.
+- **One group is written with no rows**, and `reason` says why: fewer than eight samples, fewer
+  than 100 markers, a ploidy other than two, or no axis of variation above the noise. Calling then
+  judges every sample against the cohort pooled, exactly as before this section existed. A file
+  with no section at all is read the same way.
+- **The other keys are informational** and nothing reads them: `markers`, the markers the fit used
+  (one per stretch of genome); `eigenvalues_over_noise_edge`, the leading eigenvalues of the samples'
+  similarity matrix with its diagonal set to zero, each divided by the edge pure noise stays below,
+  so each above 1 is an axis of variation and K axes give K + 1 groups;
+  `rounds` and `converged`, how the share fit ended. A calling run that reads the file writes them
+  back unchanged.
+
 ### 3.6 The ordinary-site prior's seed
 
 Three values: the reference concentration, the total alternative concentration, and which regime
