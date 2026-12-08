@@ -66,11 +66,26 @@ into a module both fits use, and the group fit runs on every cohort of 8 or more
 
 **Steps.**
 
-1. **Markers and their likelihoods.** The contamination fit's markers and thresholds, unchanged: at
-   least 8 samples with reads, pooled frequency between 0.02 and 0.98, at least 100 markers. Leave
-   out positions the fit judges mismapped or noisy, as now. A marker's genotype likelihoods come from
-   its read counts and the read groups' fitted error, the binomial the contamination fit's
-   `dosage_of` already uses.
+1. **Markers and their likelihoods.** Start from the contamination fit's markers: census positions
+   with at least 8 samples with reads, leaving out positions the fit judges mismapped or noisy, as
+   now. Then, *owner decision 2026-12-08*:
+   - keep only common ones, pooled minor-allele frequency of at least 0.05 (major allele below
+     0.95), the cut the research used;
+   - cut the analysed genome (the run's regions, or every contig) into **5,000 segments of equal
+     length** and keep **one marker per segment**: the one whose census hash is lowest, so the
+     choice is random within the segment, the same in every run, and not biased towards a
+     segment's start. A segment without a common marker contributes nothing.
+
+   Why one per segment: the similarity between samples is a sum over markers, so a stretch dense in
+   variants would otherwise outvote the rest of the genome. Measured on the research scripts
+   (report §9): on tomato1 and tomato2 the axes kept are the same as with every common site and the
+   groups nearly so; at F_ST 0.05 and 3x the groups were found in 2 of 3 simulated cohorts, against
+   3 of 3 with every common site and 0 of 3 at 1,000 segments. The owner judged structure that weak
+   irrelevant to the prior.
+
+   At least 100 markers must remain, or G = 1 with the reason logged. A marker's genotype
+   likelihoods come from its read counts and the read groups' fitted error, the binomial the
+   contamination fit's `dosage_of` already uses.
 2. **Axes.** The similarity matrix with its diagonal set to zero. Keep each eigenvalue above 1.5 ×
    2s√N, where s is the spread of the off-diagonal entries and N the number of samples. K axes give
    G = K + 1 groups. A cap of 6 axes bounds the cost.

@@ -434,6 +434,7 @@ into groups of 3 to 6 (`tmp/out/t63x3f.samples.tsv`).
   tables.
 - `real_cohort.py`, `real_regional.py`: §3.3, §4.3's real tables and §5. Set `SKIP_BOOTSTRAP=1` to skip
   the bootstrap.
+- `exp_thinning.py`: §9, one common site per genome segment.
 - `run_emissions.sh`: writes the likelihood file from psps.
 - **Inputs:**
   - tomato1 and tomato2 likelihoods, written 2026-12-06 by branch `windowed-f` from the candidate
@@ -443,3 +444,62 @@ into groups of 3 to 6 (`tmp/out/t63x3f.samples.tsv`).
     (`tmp/bin/pvc_wen2`) from `pop_var_caller-windowed-f-en2/tmp/m/psps/sim_c50_{3x,10x}`;
   - hidden-duplication positions from `pop_var_caller-windowed-f-en2/tmp/m/{t63x3f,t63f,t2}/base/calls.vcf.gz`.
 - **Outputs** (not committed): this worktree's `tmp/out/` and `tmp/psp_runs/`.
+
+## 9. One common site per genome segment (added 2026-12-08, after the owner's question)
+
+**Question.** The owner proposed fitting the groups on one common site per segment of the analysed
+genome, rather than on every common site: fewer sites, and a stretch dense in variants (a wild
+introgression) no longer outvotes the rest. Owner decision after reading the first answer: 5,000
+segments. This section checks that number. Script: `benchmarks/cohort_groups/exp_thinning.py`.
+
+**How.** Common sites as in §3 (pooled minor-allele frequency 0.05 to 0.95). The analysed genome is
+the stretches the sites cover (a gap over 100 kb ends a stretch: the tomato likelihood files hold
+about 160 windows of 100 to 200 kb, not whole chromosomes). It is cut into S equal segments and the
+site with the lowest random rank in each is kept; three draws of the ranks. The Wigner rule is
+applied to the kept sites and the groups are fitted at the number of axes it keeps. Real cohorts are
+compared with the fit on every common site (adjusted Rand index of the hard groups; largest change
+in any sample's share). Simulated cohorts (independent sites, so a segment's site is a random site)
+are compared with the true groups.
+
+**Real cohorts.** Wigner axes, then agreement with every common site, the same in all three draws
+unless shown:
+
+| cohort | every common site | 1,000 segments | 5,000 segments | 10,000 segments |
+|---|---|---|---|---|
+| tomato1, 63 samples, about 3x | 78,474 sites, 2 axes | 997 sites, 2 axes, ARI 0.89–0.94 | 4,912 sites, 2 axes, ARI 0.89 | 9,545 sites, 2 axes, ARI 0.89 |
+| tomato2, 59 samples, about 5x | 95,148 sites, 1 axis | 996 sites, 1 axis, ARI 0.82 | 4,370 sites, 1 axis, ARI 0.82 | 7,703 sites, 1 axis, ARI 0.91 |
+
+The disagreement does not shrink from 1,000 to 10,000 segments, so it is not noise from having
+fewer sites: spacing the sites changes how the genome is weighted. At 5,000 segments:
+
+- tomato1's hard groups go from 10, 7 and 46 samples to 11, 8 and 44. One sample's largest share
+  changes group (SRS3394714). The members of the group of 10 come out purer: SRS3394606's share in
+  it goes from 0.66 to 0.91, SRS3394713's from 0.64 to 0.87. 12 of 63 samples change a share by more
+  than 0.1, at most by 0.26.
+- tomato2's group of 8 keeps its size. Two samples' largest share changes group (SRS1839244,
+  SRS1839264); 7 of 59 change a share by more than 0.1, at most by 0.29 (SRS1839372, 0.71 → 1.00).
+
+Which weighting is nearer the truth cannot be told without labels.
+
+**The inbreeding simulation** (one population, eight introgressed blocks; §3.3), where any axis is a
+block, not a group. Thinning did **not** remove the two block axes: 2 axes at 5,000 and 10,000
+segments in every draw, and at 1,000 in 1 draw of 3. The leading eigenvalue fell from 1.57 to about
+1.43 times the noise edge. The blocks are long enough that one site per segment still gives them a
+large share of the sites. So spacing the sites does not protect a genome-wide fit from a few strong
+regional histories; the regional fit (§4.3) is what would.
+
+**Simulated groups** (§3.2's cohorts, 50 samples, 30,000 simulated sites, about 15,600 common).
+Runs, out of 3, in which the Wigner rule found both true axes; the adjusted Rand index against the
+true groups was 1.00 whenever it did, and 0.74 when it found one:
+
+| cohort | every common site | 1,000 | 5,000 | 10,000 |
+|---|---|---|---|---|
+| three groups, F_ST 0.25, 3x | 3 | 3 | 3 | 3 |
+| three groups, F_ST 0.05, 3x | 3 | 0 | 2 | 3 |
+| three groups, F_ST 0.05, 1x | 1 | 0 | 0 | 1 |
+| one group, inbred, 3x (no true axis) | 0 found in 3 | 0 in 3 | 0 in 3 | 0 in 3 |
+
+**Reading.** At 5,000 segments nothing changes for groups as distinct as tomato's, and no false axis
+appears. Groups at F_ST 0.05 are sometimes merged; the owner judged structure that weak irrelevant
+to the prior. The fit is faster in proportion to the sites (about 3 to 15 s against 9 to 39 s per
+simulated cohort here, Python, 3 threads).
