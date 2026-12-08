@@ -183,6 +183,19 @@ removing a worktree loses no commit.
 
 ### 11. The heterozygote prior per region, and a single sample
 
+- **research done 2026-12-08, awaiting the owner: the spectrum's shape** (`doc/devel/reports/sfs_shape_2026-12-08.md`,
+  branch `sfs-research`). Nothing built. In brief:
+  - A spectrum per region, pulled toward the genome-wide one, gains far more than the choice of shape
+    (tomato2 +420 to +800 nats per 1,000 positions with evidence; tomato1 +53 to +167). It still helps
+    with 25 true variable sites per region in simulation (inbred bottleneck simulation; part of that gain may be local autozygosity), and costs at most 10 where regions do not differ.
+  - The blend (theoretical shape plus the data's counts) is the best genome-wide version in simulation;
+    pvc's four-number density lacks alleles at frequencies 0.5 to 0.99, which tomato2 has.
+  - The gains mostly change confidence (QUAL, GQ), not calls, except with 1 to 5 samples at 3×.
+  - One sample: a per-region spectrum from its own reads beats today's fitted genome-wide seed.
+  - tomato2's excess of alleles near frequency 1 comes from the reference carrying alleles rare in the
+    cohort (one 400 kb stretch on chromosome 5 shared with 9 of 59 samples), not from admixture.
+  - Per labelled group adds to per region (tomato2 +1,399 together); groups must come from the data.
+
 - **status:** under discussion with the owner (2026-12-07, to continue 2026-12-08); not settled, nothing
   built for it
 - **the framing agreed so far:**
