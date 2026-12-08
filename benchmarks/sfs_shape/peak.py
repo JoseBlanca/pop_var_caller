@@ -10,6 +10,9 @@ window's training blocks and scored on its test blocks, exactly as evaluate.py's
 
 - **genome blend + peak** (2 numbers per window): the genome-wide blend from <eval.json>, plus a
   point mass m at one grid frequency p.
+- **genome blend, diversity** (1 number per window): every variable-frequency weight of the genome-wide
+  blend multiplied by one factor, the invariant mass taking up the difference;
+- **genome blend, diversity + peak** (3 numbers per window): that, plus one point mass;
 - **window theory + peak** (6 numbers per window): the theoretical shape fitted to the window, then a
   point mass added on top of it (fitted after the shape, not jointly).
 
@@ -50,6 +53,33 @@ def add_peak(L, mult, bg):
     return w, best_k, best_m
 
 
+S_GRID = np.geomspace(0.1, 10, 31)
+
+
+def scale_diversity(bg, scale):
+    """bg with every non-invariant weight multiplied by `scale` and the f = 0 mass taking up the
+    difference (scale capped so that mass stays non-negative)."""
+    seg_mass = 1 - bg[0]
+    scale = min(scale, 0.999 / seg_mass)
+    w = bg * scale
+    w[0] = 1 - seg_mass * scale
+    return w
+
+
+def fit_diversity(L, mult, bg, peak):
+    """Best diversity scale on bg (1 number), with or without one peak on top (2 more)."""
+    best = None
+    for sc in S_GRID:
+        w = scale_diversity(bg, sc)
+        k, m = 0, 0.0
+        if peak:
+            w, k, m = add_peak(L, mult, w)
+        ll = sl.total_loglik(w, L, mult)
+        if best is None or ll > best[0]:
+            best = (ll, w, sc, k, m)
+    return best[1:]
+
+
 def main(inp, evj, params, window_bp, out):
     r = json.load(open(evj))
     d = sl.load_cohort(inp, params)
@@ -76,7 +106,11 @@ def main(inp, evj, params, window_bp, out):
         w_a, ka, ma = add_peak(L[tr], mult[tr], w_gb)
         w_t, _ = sl.fit_parametric("theory", L[tr], mult[tr], grid)
         w_b, kb, mb = add_peak(L[tr], mult[tr], w_t)
+        w_d, sd, _, _ = fit_diversity(L[tr], mult[tr], w_gb, peak=False)
+        w_dp, sdp, kdp, mdp = fit_diversity(L[tr], mult[tr], w_gb, peak=True)
         sc = {"genome_blend_plus_peak": sl.total_loglik(w_a, L[te], mult[te]) - base - gb,
+              "genome_blend_diversity": sl.total_loglik(w_d, L[te], mult[te]) - base - gb,
+              "genome_blend_diversity_plus_peak": sl.total_loglik(w_dp, L[te], mult[te]) - base - gb,
               "window_theory_plus_peak": sl.total_loglik(w_b, L[te], mult[te]) - base - gb}
         for k in ("region_theory", "region_empirical", "region_blend_to_genome"):
             sc[k] = prior[wid][k] - prior[wid]["genome_blend"]
@@ -85,6 +119,8 @@ def main(inp, evj, params, window_bp, out):
                      "evidence_test": int(((weight[idx] == 1) & te).sum()),
                      "peak_on_genome_blend": [float(grid["nodes"][ka]), ma],
                      "peak_on_window_theory": [float(grid["nodes"][kb]), mb],
+                     "diversity_scale": float(sd),
+                     "diversity_plus_peak": [float(sdp), float(grid["nodes"][kdp]), mdp],
                      "scores_vs_genome_blend": sc})
         print(f"{rows[-1]['contig']}:{rows[-1]['start']} " +
               " ".join(f"{k}={v:+.1f}" for k, v in sc.items()), flush=True)
