@@ -39,17 +39,20 @@ def estimate_F(gl, grid, iters=8):
         # per-site posterior over frequency, then per sample the expected autozygosity
         post_f = np.exp(L + np.log(np.maximum(w, 1e-300)) - sl.logsumexp(L + np.log(np.maximum(w, 1e-300)), axis=1, keepdims=True))
         f = grid["nodes"]
-        g = gl - gl.max(axis=2, keepdims=True)
-        lik = np.exp(g)  # (S,N,3)
-        # P(autozygous | f, reads_j) for each sample, averaged over the site posterior over f
         ibd = np.stack([(1 - f), np.zeros_like(f), f], axis=-1)  # (K,3) genotype probs if autozygous
         hwe = np.stack([(1 - f) ** 2, 2 * f * (1 - f), f ** 2], axis=-1)
-        a = np.einsum("snz,kz->snk", lik, ibd) * F[None, :, None]
-        b = np.einsum("snz,kz->snk", lik, hwe) * (1 - F[None, :, None])
-        r = a / np.maximum(a + b, 1e-300)
         # weight sites by information: only segregating frequencies inform F
         wseg = post_f[:, 1:-1].sum(axis=1)
-        num = (np.einsum("snk,sk->sn", r[:, :, 1:-1], post_f[:, 1:-1])).sum(axis=0)
+        num = np.zeros(N)
+        chunk = max(20, 20000 // N)  # sites at a time: three (chunk, N, K) arrays stay near 40 MB
+        for s0 in range(0, gl.shape[0], chunk):
+            g = gl[s0:s0 + chunk].astype(np.float64)
+            lik = np.exp(g - g.max(axis=2, keepdims=True))  # (s,N,3)
+            # P(autozygous | f, reads_j) for each sample, averaged over the site posterior over f
+            a = np.einsum("snz,kz->snk", lik, ibd) * F[None, :, None]
+            b = np.einsum("snz,kz->snk", lik, hwe) * (1 - F[None, :, None])
+            r = a / np.maximum(a + b, 1e-300)
+            num += np.einsum("snk,sk->n", r[:, :, 1:-1], post_f[s0:s0 + chunk, 1:-1])
         F = np.clip(num / np.maximum(wseg.sum(), 1e-9), 0.0, 0.999)
     return F
 
