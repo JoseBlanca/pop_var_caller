@@ -9,13 +9,16 @@
 //! quality to it. The *walk* — the pass over a sample's reads that builds its loci and writes its
 //! psp — then charges each base the table's error.
 //!
-//! Three rules keep the count from mistaking something else for a misread:
+//! Four rules keep the count from mistaking something else for a misread:
 //!
 //! - a position is dropped where one non-reference base appears in two of the sample's reads — the
 //!   sample's own variant, not a misread ([`position`]);
 //! - a base is counted only if its read has at most 2 *other differences* from the reference:
 //!   mismatches at quality 30 or more, and each insertion or deletion once. A read with more is most
 //!   likely a paralogous copy mapped here, or contamination ([`read_differences`]);
+//! - a read with any of those differences in the last 10 bases it was read is not counted at all:
+//!   that end holds adapter read-through the aligner left aligned, and the latest, worst cycles
+//!   ([`read_differences`]);
 //! - a sample averaging fewer than 15 reads a position keeps its stated qualities: below that, its
 //!   own heterozygous variants are too often seen in one read only, where the two-read rule cannot
 //!   catch them ([`table`]).
@@ -31,7 +34,7 @@ pub mod read_differences;
 pub mod table;
 
 pub use position::{PositionRead, SampleTally, mate_pair_key, tally_position};
-pub use read_differences::{count_read_differences, is_counted_difference};
+pub use read_differences::{ReadDifferences, count_read_differences, is_counted_difference};
 pub use table::{
     QualityTally, ReadGroupRecalibration, RecalibrationTable, StatedQualitiesKept, recalibrate,
 };
@@ -45,6 +48,14 @@ pub const MAX_OTHER_DIFFERENCES: u32 = 2;
 /// §1.1). Lower-quality mismatches are mostly genuine misreads; counting them would drop reads
 /// together with their misreads and bias the rate low (spec §2.3).
 pub const MIN_DIFFERENCE_QUALITY: u8 = 30;
+
+/// How many bases at the end the sequencer read last make a read's *end*: a read with any of its
+/// differences there is not counted at all (spec §1.1, owner 2026-12-09). When a DNA fragment is
+/// shorter than the read, the read runs into the sequencing adapter at that end; the walk drops
+/// those bases by the mate's position, but a read without a usable mate has only its alignment to
+/// go by, and adapter bases the aligner kept show up there as differences. The last cycles are also
+/// where misreads pile up, which this keeps from inflating the rate.
+pub const READ_END_BASES: usize = 10;
 
 /// The most reads a position contributes (spec §3.2, step 2). Above it, ordinary misreads at low
 /// qualities would put the same wrong base in two reads at most positions and the two-read rule
@@ -130,6 +141,7 @@ mod tests {
                 mate_role: read.mate_role,
                 base: read.seq[0],
                 quality: read.bq_baq[0],
+                base_at_read_end: read_differences::read_end_offsets(read).contains(&0),
                 read_differences: count_read_differences(read, REFERENCE),
             })
             .collect();
@@ -158,12 +170,30 @@ mod tests {
     }
 
     #[test]
+    fn one_high_quality_mismatch_in_the_last_10_bases_excludes_the_read() {
+        // A 40-base forward read: offset 29 is outside its last 10 bases, offset 30 inside.
+        let before_end = read("before", vec![CigarOp::Match(40)], &[(29, 36)]);
+        let at_end = read("at_end", vec![CigarOp::Match(40)], &[(30, 36)]);
+        assert_eq!(counted_at_position_1(&[before_end]), 1);
+        assert_eq!(counted_at_position_1(&[at_end]), 0);
+    }
+
+    #[test]
+    fn a_misread_among_the_last_10_bases_is_itself_counted() {
+        // A reverse-strand read is read last at its left end, so position 1 is among its last
+        // bases; its one difference is the base counted there, which is not another difference.
+        let mut misread = read("misread", vec![CigarOp::Match(40)], &[(0, 36)]);
+        misread.is_reverse_strand = true;
+        assert_eq!(counted_at_position_1(&[misread]), 1);
+    }
+
+    #[test]
     fn a_three_base_deletion_is_one_difference() {
         // A 3-base deletion and one high-quality mismatch: 2 other differences, counted. A second
-        // deletion makes 3, not counted.
+        // deletion makes 3, not counted. Every difference is outside the reads' last 10 bases.
         let one_deletion = read(
             "one",
-            vec![CigarOp::Match(10), CigarOp::Deletion(3), CigarOp::Match(20)],
+            vec![CigarOp::Match(10), CigarOp::Deletion(3), CigarOp::Match(30)],
             &[(20, 36)],
         );
         let two_deletions = read(
@@ -173,7 +203,7 @@ mod tests {
                 CigarOp::Deletion(3),
                 CigarOp::Match(10),
                 CigarOp::Deletion(3),
-                CigarOp::Match(10),
+                CigarOp::Match(20),
             ],
             &[(25, 36)],
         );

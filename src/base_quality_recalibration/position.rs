@@ -16,12 +16,15 @@
 //!    groups count together: the rule is about the sample's DNA, not about a library.
 //! 4. **The tally.** Otherwise each read with at most [`MAX_OTHER_DIFFERENCES`] other differences
 //!    adds its base to its read group's tally at its stated quality: one counted base, and one
-//!    mismatch if it differs from the reference.
+//!    mismatch if it differs from the reference. A read with any other difference in its last
+//!    [`READ_END_BASES`](super::READ_END_BASES) bases adds nothing. "Other" leaves out the base
+//!    being counted, in both rules, so a base's own mismatch never decides whether it is counted:
+//!    deciding on it would drop misreads selectively and bias the rate low.
 //!
 //! The depth for the 15-read rule is counted after step 1 and before the cap, at every position
 //! with an `A`, `C`, `G` or `T` reference, dropped or not, read-free or not.
 
-use super::read_differences::{base_index, is_counted_difference};
+use super::read_differences::{ReadDifferences, base_index, is_counted_difference};
 use super::table::QualityTally;
 use super::{MAX_OTHER_DIFFERENCES, MAX_READS_PER_POSITION};
 use crate::read::MateRole;
@@ -40,9 +43,12 @@ pub struct PositionRead {
     pub base: u8,
     /// The base's stated quality.
     pub quality: u8,
+    /// Whether this base is one of its read's last bases
+    /// ([`read_end_offsets`](super::read_differences::read_end_offsets)).
+    pub base_at_read_end: bool,
     /// [`count_read_differences`](super::count_read_differences) of the whole read, this base
     /// included.
-    pub read_differences: u32,
+    pub read_differences: ReadDifferences,
 }
 
 /// FNV-1a's 64-bit offset basis and prime, as in `locus_generation::pileup::read_sampling`.
@@ -54,7 +60,9 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 /// FNV-1a over the name, then the splitmix64 finaliser so every bit of the name reaches the high
 /// bits the lowest-hash cap reads first. Two different names collide with probability about 1 in
 /// 10¹⁹; at 300 reads a position, the chance that any two of them collide is about 1 in 10¹⁴, and
-/// a collision would only drop one read's base at one position.
+/// a collision would only drop one read's base at one position. Equal names in two read groups
+/// (two runs that both number their reads from 1) give equal keys, so the mate rule also compares
+/// read groups, and the cap's key mixes the read group in.
 #[must_use]
 pub fn mate_pair_key(read_name: &str) -> u64 {
     let mut hash = FNV_OFFSET_BASIS;
@@ -65,16 +73,17 @@ pub fn mate_pair_key(read_name: &str) -> u64 {
     splitmix64(hash)
 }
 
-/// The cap's key for one read at one position: lower survives. The read's name, its mate role
-/// (so a pair's two mates are two draws) and the position, so a read kept at one position is not
-/// for that reason kept at the next.
+/// The cap's key for one read at one position: lower survives. The read's name, its read group, its
+/// mate role (so a pair's two mates are two draws) and the position, so a read kept at one position
+/// is not for that reason kept at the next.
 fn sampling_key(read: &PositionRead, position: u32) -> u64 {
     let mate = match read.mate_role {
         MateRole::Solo => 0u64,
         MateRole::FirstOfPair => 1,
         MateRole::SecondOfPair => 2,
     };
-    splitmix64(read.pair_key ^ splitmix64((u64::from(position) << 2) | mate))
+    let group = splitmix64(u64::from(read.read_group.get()));
+    splitmix64(read.pair_key ^ group ^ splitmix64((u64::from(position) << 2) | mate))
 }
 
 /// One sample's counts from the first pass: each read group's tally, and the depth the 15-read rule
@@ -89,6 +98,10 @@ pub struct SampleTally {
     pub depth_sum: u64,
     /// Positions dropped by the two-read rule.
     pub dropped_positions: u64,
+    /// For each read-group id, 1 + its index in `read_groups`, or 0 if it has none: a lookup per
+    /// counted base that costs the same with 1 read group or 1,000. Ids index the run's read-group
+    /// table, so this holds one entry per id up to the largest of the sample's, 4 bytes each.
+    slot_by_read_group: Vec<u32>,
 }
 
 impl SampleTally {
@@ -110,20 +123,18 @@ impl SampleTally {
         self.tally_of(read_group);
     }
 
-    /// The tally of `read_group`, made empty on first use. A sample has a few read groups, so a
-    /// linear search is the fastest lookup.
+    /// The tally of `read_group`, made empty on first use.
     fn tally_of(&mut self, read_group: ReadGroupId) -> &mut QualityTally {
-        let index = match self
-            .read_groups
-            .iter()
-            .position(|(group, _)| *group == read_group)
-        {
-            Some(index) => index,
-            None => {
-                self.read_groups.push((read_group, QualityTally::default()));
-                self.read_groups.len() - 1
-            }
-        };
+        let id = read_group.get() as usize;
+        if id >= self.slot_by_read_group.len() {
+            self.slot_by_read_group.resize(id + 1, 0);
+        }
+        if self.slot_by_read_group[id] == 0 {
+            self.read_groups.push((read_group, QualityTally::default()));
+            self.slot_by_read_group[id] =
+                u32::try_from(self.read_groups.len()).expect("fewer than 2³² read groups");
+        }
+        let index = self.slot_by_read_group[id] as usize - 1;
         &mut self.read_groups[index].1
     }
 }
@@ -168,7 +179,11 @@ pub fn tally_position(
             reference_base,
             read.quality,
         ));
-        if read.read_differences.saturating_sub(this_base) > MAX_OTHER_DIFFERENCES {
+        let this_base_at_end = this_base * u32::from(read.base_at_read_end);
+        let differences = read.read_differences;
+        if differences.count.saturating_sub(this_base) > MAX_OTHER_DIFFERENCES
+            || differences.at_read_end.saturating_sub(this_base_at_end) > 0
+        {
             continue;
         }
         let is_mismatch = read_index != reference_index;
@@ -178,22 +193,23 @@ pub fn tally_position(
     }
 }
 
-/// Remove every second mate whose first mate is also in `reads`.
+/// Remove every second mate whose first mate is also in `reads`: same name, same read group.
 ///
-/// Sorting by pair key, first mates first, puts a pair's second mate just after its first; at the
-/// 30 or so reads of an ordinary position the sort costs less than a lookup table would.
+/// Sorting by pair key and read group, first mates first, puts a pair's second mate just after its
+/// first; at the 30 or so reads of an ordinary position the sort costs less than a lookup table
+/// would.
 fn drop_second_mates_of_overlapping_pairs(reads: &mut Vec<PositionRead>) {
     let mate_order = |role: MateRole| match role {
         MateRole::FirstOfPair => 0u8,
         MateRole::Solo => 1,
         MateRole::SecondOfPair => 2,
     };
-    reads.sort_unstable_by_key(|read| (read.pair_key, mate_order(read.mate_role)));
-    let mut previous: Option<(u64, MateRole)> = None;
+    reads.sort_unstable_by_key(|read| (read.pair_key, read.read_group, mate_order(read.mate_role)));
+    let mut previous: Option<(u64, ReadGroupId, MateRole)> = None;
     reads.retain(|read| {
         let follows_its_first_mate = read.mate_role == MateRole::SecondOfPair
-            && previous == Some((read.pair_key, MateRole::FirstOfPair));
-        previous = Some((read.pair_key, read.mate_role));
+            && previous == Some((read.pair_key, read.read_group, MateRole::FirstOfPair));
+        previous = Some((read.pair_key, read.read_group, read.mate_role));
         !follows_its_first_mate
     });
 }
@@ -229,7 +245,11 @@ mod tests {
             mate_role: MateRole::Solo,
             base,
             quality: 36,
-            read_differences: 0,
+            base_at_read_end: false,
+            read_differences: ReadDifferences {
+                count: 0,
+                at_read_end: 0,
+            },
         }
     }
 
@@ -288,13 +308,58 @@ mod tests {
         let mut tally = SampleTally::default();
         let mut three = solo("r1", b'C');
         // Its own mismatch at quality 36 plus three others.
-        three.read_differences = 4;
+        three.read_differences.count = 4;
         let mut two = solo("r2", b'T');
-        two.read_differences = 3;
+        two.read_differences.count = 3;
         let mut reads = vec![three, two];
         tally_position(100, b'A', &mut reads, &mut tally);
         let group = tally_of(&tally, GROUP_A);
         assert_eq!((group.counted_bases[36], group.mismatches[36]), (1, 1));
+    }
+
+    #[test]
+    fn a_read_with_another_difference_at_its_end_is_not_counted() {
+        let mut tally = SampleTally::default();
+        // This base matches; the read's one difference is elsewhere, at its end.
+        let mut other_at_end = solo("r1", b'A');
+        other_at_end.read_differences = ReadDifferences {
+            count: 1,
+            at_read_end: 1,
+        };
+        let mut reads = vec![other_at_end, solo("r2", b'A')];
+        tally_position(100, b'A', &mut reads, &mut tally);
+        assert_eq!(tally_of(&tally, GROUP_A).counted_bases[36], 1);
+        // It still counts toward the depth: the rule is about which bases are tallied.
+        assert_eq!(tally.depth_sum, 2);
+    }
+
+    #[test]
+    fn a_misread_at_the_end_is_counted_at_its_own_position() {
+        let mut tally = SampleTally::default();
+        // The read's only difference is this base itself, at its end: not another difference.
+        let mut misread = solo("r1", b'C');
+        misread.base_at_read_end = true;
+        misread.read_differences = ReadDifferences {
+            count: 1,
+            at_read_end: 1,
+        };
+        let mut reads = vec![misread, solo("r2", b'A')];
+        tally_position(100, b'A', &mut reads, &mut tally);
+        let group = tally_of(&tally, GROUP_A);
+        assert_eq!((group.counted_bases[36], group.mismatches[36]), (2, 1));
+    }
+
+    #[test]
+    fn reads_of_the_same_name_in_two_read_groups_are_not_mates() {
+        let mut tally = SampleTally::default();
+        let mut first = solo("7", b'A');
+        first.mate_role = MateRole::FirstOfPair;
+        let mut second_elsewhere = solo("7", b'A');
+        second_elsewhere.mate_role = MateRole::SecondOfPair;
+        second_elsewhere.read_group = GROUP_B;
+        let mut reads = vec![second_elsewhere, first];
+        tally_position(100, b'A', &mut reads, &mut tally);
+        assert_eq!(tally.depth_sum, 2);
     }
 
     #[test]
@@ -304,7 +369,7 @@ mod tests {
         let mut tally = SampleTally::default();
         let mut read = solo("r1", b'C');
         read.quality = 20;
-        read.read_differences = 3;
+        read.read_differences.count = 3;
         let mut reads = vec![read, solo("r2", b'A')];
         tally_position(100, b'A', &mut reads, &mut tally);
         let group = tally_of(&tally, GROUP_A);

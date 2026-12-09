@@ -15,13 +15,22 @@
 //! where the reference is not `A`, `C`, `G` or `T`, and skipped reference (`N` in the CIGAR, an
 //! intron in a spliced alignment, which is not a difference of the read from the reference).
 //!
+//! **The read's end.** A base is not counted if any of its read's *other* differences lies in the
+//! last [`READ_END_BASES`] (10) bases the sequencer read ([`ReadDifferences::at_read_end`]). As
+//! with the limit of 2, the base itself is left out, so whether it is a misread does not decide
+//! whether it is counted: a misread in the last bases of an otherwise clean read is counted at its
+//! own position, and the rule removes no misreads selectively. Those are the 10 bases
+//! next to the end of the alignment, soft clips excluded, at the end read last: the right end of a
+//! forward-strand read, the left end of a reverse-strand one. An insertion is there if any of its
+//! bases is; a deletion, if the read base on either side of it is.
+//!
 //! **Not the misplacement test's comparison.** The walk already compares each read with the
 //! reference (`MisplacementLookahead::compare`, `src/read/misplacement.rs`), but keeps mismatches
 //! at quality 20 or more and leaves insertions and deletions out on purpose: an indel in a tandem
 //! repeat is a common misread of a correctly placed read. The recalibration uses this rule instead
 //! because it is the one that was measured (spec §2.3).
 
-use super::MIN_DIFFERENCE_QUALITY;
+use super::{MIN_DIFFERENCE_QUALITY, READ_END_BASES};
 use crate::bam::alignment_input::CigarOp;
 use crate::read::PreparedRead;
 
@@ -49,15 +58,38 @@ pub fn is_counted_difference(read_base: u8, reference_base: u8, quality: u8) -> 
     }
 }
 
-/// The number of differences `read` has from the reference: its mismatches at quality 30 or more,
-/// plus one for each insertion and each deletion (see the module documentation).
+/// A read's differences from the reference, as the count needs them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadDifferences {
+    /// Mismatches at quality 30 or more, plus one for each insertion and each deletion.
+    pub count: u32,
+    /// How many of them lie in the last [`READ_END_BASES`] aligned bases the sequencer read
+    /// ([`read_end_offsets`]).
+    pub at_read_end: u32,
+}
+
+/// The differences `read` has from the reference (see the module documentation).
 ///
 /// `reference` holds the reference bases from the read's `alignment_start` on: `reference[0]` is
-/// the base at `alignment_start`. Bases past the end of `reference` or of the read are not
-/// compared, so a short slice undercounts rather than panics.
+/// the base at `alignment_start`, and it must reach the read's `alignment_end` (checked in debug
+/// builds): a shorter slice would leave the read's last differences uncounted. A malformed read
+/// whose bases run past its alignment loses only the bases with no reference to compare.
 #[must_use]
-pub fn count_read_differences(read: &PreparedRead, reference: &[u8]) -> u32 {
-    let mut differences = 0u32;
+pub fn count_read_differences(read: &PreparedRead, reference: &[u8]) -> ReadDifferences {
+    debug_assert!(
+        reference.len() as u64 > u64::from(read.alignment_end.saturating_sub(read.alignment_start)),
+        "the reference slice must cover the read's alignment"
+    );
+    let read_end = read_end_offsets(read);
+    let at_read_end = |offset: usize| read_end.contains(&offset);
+    let mut differences = ReadDifferences {
+        count: 0,
+        at_read_end: 0,
+    };
+    let mut add = |at_read_end: bool| {
+        differences.count += 1;
+        differences.at_read_end += u32::from(at_read_end);
+    };
     let mut reference_offset = 0usize;
     let mut read_offset = 0usize;
     for op in &read.cigar {
@@ -73,18 +105,21 @@ pub fn count_read_differences(read: &PreparedRead, reference: &[u8]) -> u32 {
                         continue;
                     };
                     if is_counted_difference(base, reference_base, quality) {
-                        differences += 1;
+                        add(at_read_end(read_offset + at));
                     }
                 }
                 read_offset += len;
                 reference_offset += len;
             }
             CigarOp::Insertion(len) => {
-                differences += 1;
-                read_offset += len as usize;
+                let len = len as usize;
+                add((read_offset..read_offset + len).any(at_read_end));
+                read_offset += len;
             }
             CigarOp::Deletion(len) => {
-                differences += 1;
+                // Between the read's bases at `read_offset - 1` and `read_offset`: at the end if
+                // either of them is.
+                add(at_read_end(read_offset) || read_offset.checked_sub(1).is_some_and(at_read_end));
                 reference_offset += len as usize;
             }
             CigarOp::SoftClip(len) => read_offset += len as usize,
@@ -93,6 +128,42 @@ pub fn count_read_differences(read: &PreparedRead, reference: &[u8]) -> u32 {
         }
     }
     differences
+}
+
+/// The read offsets (positions in `read.seq`) of the last [`READ_END_BASES`] bases the sequencer
+/// read, soft clips excluded: the highest offsets of a forward-strand read, the lowest of a
+/// reverse-strand one, whose sequence is stored reverse-complemented. Empty for a read with no
+/// bases outside its soft clips.
+#[must_use]
+pub fn read_end_offsets(read: &PreparedRead) -> std::ops::Range<usize> {
+    let clipped = |op: &CigarOp| match *op {
+        CigarOp::SoftClip(len) => Some(len as usize),
+        _ => None,
+    };
+    let not_hard_clip = |op: &&CigarOp| !matches!(op, CigarOp::HardClip(_));
+    let leading = read
+        .cigar
+        .iter()
+        .find(not_hard_clip)
+        .and_then(clipped)
+        .unwrap_or(0);
+    let trailing = read
+        .cigar
+        .iter()
+        .rev()
+        .find(not_hard_clip)
+        .and_then(clipped)
+        .unwrap_or(0);
+    let first = leading;
+    let end = read.seq.len().saturating_sub(trailing);
+    if end <= first {
+        return 0..0;
+    }
+    if read.is_reverse_strand {
+        first..end.min(first + READ_END_BASES)
+    } else {
+        end.saturating_sub(READ_END_BASES).max(first)..end
+    }
 }
 
 #[cfg(test)]
@@ -152,14 +223,14 @@ mod tests {
     #[test]
     fn a_read_matching_the_reference_has_no_differences() {
         let read = read(vec![CigarOp::Match(30)], 36);
-        assert_eq!(count_read_differences(&read, REFERENCE), 0);
+        assert_eq!(count_read_differences(&read, REFERENCE).count, 0);
     }
 
     #[test]
     fn three_high_quality_mismatches_count_three() {
         let mut read = read(vec![CigarOp::Match(30)], 36);
         substitute(&mut read, &[3, 10, 20]);
-        assert_eq!(count_read_differences(&read, REFERENCE), 3);
+        assert_eq!(count_read_differences(&read, REFERENCE).count, 3);
     }
 
     #[test]
@@ -169,10 +240,10 @@ mod tests {
         for at in [2, 5, 8, 11, 14] {
             read.bq_baq[at] = 29;
         }
-        assert_eq!(count_read_differences(&read, REFERENCE), 0);
+        assert_eq!(count_read_differences(&read, REFERENCE).count, 0);
         // One of them at quality 30 is the threshold itself.
         read.bq_baq[5] = 30;
-        assert_eq!(count_read_differences(&read, REFERENCE), 1);
+        assert_eq!(count_read_differences(&read, REFERENCE).count, 1);
     }
 
     #[test]
@@ -181,7 +252,7 @@ mod tests {
             vec![CigarOp::Match(10), CigarOp::Deletion(3), CigarOp::Match(10)],
             36,
         );
-        assert_eq!(count_read_differences(&deletion, REFERENCE), 1);
+        assert_eq!(count_read_differences(&deletion, REFERENCE).count, 1);
         let insertion = read(
             vec![
                 CigarOp::Match(10),
@@ -190,7 +261,7 @@ mod tests {
             ],
             36,
         );
-        assert_eq!(count_read_differences(&insertion, REFERENCE), 1);
+        assert_eq!(count_read_differences(&insertion, REFERENCE).count, 1);
     }
 
     #[test]
@@ -201,9 +272,9 @@ mod tests {
             vec![CigarOp::Match(10), CigarOp::Deletion(3), CigarOp::Match(10)],
             36,
         );
-        assert_eq!(count_read_differences(&read, REFERENCE), 1);
+        assert_eq!(count_read_differences(&read, REFERENCE).count, 1);
         substitute(&mut read, &[15]);
-        assert_eq!(count_read_differences(&read, REFERENCE), 2);
+        assert_eq!(count_read_differences(&read, REFERENCE).count, 2);
     }
 
     #[test]
@@ -218,9 +289,9 @@ mod tests {
             36,
         );
         // Soft-clipped bases are all `A`, mostly unlike the reference, and are not compared.
-        assert_eq!(count_read_differences(&read, REFERENCE), 0);
+        assert_eq!(count_read_differences(&read, REFERENCE).count, 0);
         read.seq[7] = b'N';
-        assert_eq!(count_read_differences(&read, REFERENCE), 0);
+        assert_eq!(count_read_differences(&read, REFERENCE).count, 0);
     }
 
     #[test]
@@ -229,13 +300,90 @@ mod tests {
         reference[4] = b'N';
         let mut read = read(vec![CigarOp::Match(10)], 36);
         read.seq[4] = b'G';
-        assert_eq!(count_read_differences(&read, &reference), 0);
+        assert_eq!(count_read_differences(&read, &reference).count, 0);
     }
 
     #[test]
     fn lower_case_bases_compare_as_their_upper_case() {
         let mut read = read(vec![CigarOp::Match(10)], 36);
         read.seq[2] = b'g';
-        assert_eq!(count_read_differences(&read, REFERENCE), 0);
+        assert_eq!(count_read_differences(&read, REFERENCE).count, 0);
+    }
+
+    fn near_end(read: &PreparedRead) -> bool {
+        count_read_differences(read, REFERENCE).at_read_end > 0
+    }
+
+    #[test]
+    fn a_forward_read_s_end_is_its_last_10_bases() {
+        let mut read = read(vec![CigarOp::Match(30)], 36);
+        substitute(&mut read, &[19]);
+        assert!(!near_end(&read));
+        let mut read_at_end = self::read(vec![CigarOp::Match(30)], 36);
+        substitute(&mut read_at_end, &[20]);
+        assert!(near_end(&read_at_end));
+    }
+
+    #[test]
+    fn a_reverse_read_s_end_is_its_first_10_bases() {
+        let mut read = read(vec![CigarOp::Match(30)], 36);
+        read.is_reverse_strand = true;
+        let mut at_start = read.clone();
+        substitute(&mut at_start, &[9]);
+        assert!(near_end(&at_start));
+        let mut past_it = read.clone();
+        substitute(&mut past_it, &[10]);
+        assert!(!near_end(&past_it));
+        // The forward end of a reverse read is its start, where it is not looked at.
+        substitute(&mut read, &[29]);
+        assert!(!near_end(&read));
+    }
+
+    #[test]
+    fn a_low_quality_mismatch_at_the_end_is_not_a_difference_there() {
+        let mut read = read(vec![CigarOp::Match(30)], 36);
+        substitute(&mut read, &[25]);
+        read.bq_baq[25] = 29;
+        assert!(!near_end(&read));
+    }
+
+    #[test]
+    fn soft_clipped_bases_are_not_part_of_the_end() {
+        // 30 aligned bases then 5 clipped: the end is offsets 20 to 29.
+        let mut read = read(vec![CigarOp::Match(30), CigarOp::SoftClip(5)], 36);
+        substitute(&mut read, &[22]);
+        assert!(near_end(&read));
+        let mut before = self::read(vec![CigarOp::Match(30), CigarOp::SoftClip(5)], 36);
+        substitute(&mut before, &[19]);
+        assert!(!near_end(&before));
+    }
+
+    #[test]
+    fn an_indel_touching_the_end_is_at_the_end() {
+        // Bases 0..20, a deletion, then bases 20..30: the base after the deletion is offset 20,
+        // the first of the end.
+        let deletion = read(
+            vec![CigarOp::Match(20), CigarOp::Deletion(2), CigarOp::Match(10)],
+            36,
+        );
+        assert!(near_end(&deletion));
+        let earlier = read(
+            vec![CigarOp::Match(19), CigarOp::Deletion(2), CigarOp::Match(11)],
+            36,
+        );
+        assert!(!near_end(&earlier));
+        // An insertion of offsets 18 to 21 reaches into the end (offsets 20 to 29 of 30).
+        let insertion = read(
+            vec![CigarOp::Match(18), CigarOp::Insertion(4), CigarOp::Match(8)],
+            36,
+        );
+        assert!(near_end(&insertion));
+    }
+
+    #[test]
+    fn a_read_of_10_bases_or_fewer_is_all_end() {
+        let mut read = read(vec![CigarOp::Match(8)], 36);
+        substitute(&mut read, &[0]);
+        assert!(near_end(&read));
     }
 }

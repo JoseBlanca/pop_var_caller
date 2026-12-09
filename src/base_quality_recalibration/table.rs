@@ -28,8 +28,11 @@
 //!
 //!    With tomato's five quality values each quality has thousands of mismatches and keeps nearly
 //!    its own rate; with forty values the curve keeps a rare quality from being set by a few counts.
-//! 4. The errors are made non-increasing in quality: each becomes the largest error of any quality
-//!    at or above it. Some places in the walk take the lowest quality over several bases and convert
+//! 4. The errors are made non-increasing in quality by weighted averaging: where a higher quality
+//!    has a larger error than a lower one, both take their average recalibrated quality, each
+//!    weighted by its mismatches + ½, until no such pair is left ([`pool_adjacent_violators`]). A
+//!    quality seen on a handful of bases then gives way to its well-counted neighbours instead of
+//!    raising them. Some places in the walk take the lowest quality over several bases and convert
 //!    that one; the lowest quality must then give the largest error.
 //! 5. Quality 0 keeps error 1. The walk sets a quality to 0 to charge a base nothing, and the table
 //!    leaves that alone.
@@ -394,28 +397,50 @@ fn table_from_tally(counts: &QualityTally) -> RecalibrationTable {
     if counts.total_mismatches() == 0 {
         return RecalibrationTable::identity();
     }
-    let recalibrated = recalibrated_qualities(counts);
-    let mut errors = [1.0_f64; QUALITY_SLOTS];
-    for quality in 1..QUALITY_SLOTS {
-        errors[quality] = error_of(recalibrated[quality]);
+    let mut recalibrated = recalibrated_qualities(counts);
+    // Step 4: non-increasing errors, that is non-decreasing recalibrated qualities, by weighted
+    // pooling. Each quality weighs its mismatches + ½, as in its counting noise.
+    let mut weights = [0.0_f64; QUALITY_SLOTS];
+    for (quality, weight) in weights.iter_mut().enumerate() {
+        *weight = counts.mismatches[quality] as f64 + 0.5;
     }
-    // Step 4: non-increasing in quality.
-    for quality in (1..QUALITY_SLOTS - 1).rev() {
-        errors[quality] = errors[quality].max(errors[quality + 1]);
-    }
+    pool_adjacent_violators(&mut recalibrated[1..], &weights[1..]);
     let mut ln_errors = [0.0_f64; QUALITY_SLOTS];
     for quality in 1..QUALITY_SLOTS {
-        // Step 6: no error raised above ¾.
-        let error = if errors[quality] > MAX_RECALIBRATED_ERROR {
-            MAX_RECALIBRATED_ERROR.max(stated_error(quality))
-        } else {
-            errors[quality]
-        };
+        let error = error_of(recalibrated[quality]);
+        // Step 6: no error raised above ¾ (or above the stated error, where that is higher). A
+        // minimum, so an error the recalibration lowered is never raised back.
+        let error = error.min(MAX_RECALIBRATED_ERROR.max(stated_error(quality)));
         ln_errors[quality] = float::ln(error);
     }
     // Step 5: quality 0 keeps error 1, whose log is 0.
     ln_errors[0] = 0.0;
     RecalibrationTable { ln_errors }
+}
+
+/// Make `values` non-decreasing by weighted pooling (the pool-adjacent-violators algorithm): where a
+/// value is above the one after it, the two are replaced by their weighted average, and this repeats
+/// until no such pair is left. The result is the non-decreasing sequence closest to `values` in
+/// weighted squares, so a value with little weight gives way to its well-weighted neighbours instead
+/// of moving them. `weights` are positive and as many as `values`.
+fn pool_adjacent_violators(values: &mut [f64], weights: &[f64]) {
+    // Each block: its weighted mean, total weight, and how many values it holds.
+    let mut blocks: Vec<(f64, f64, usize)> = Vec::with_capacity(values.len());
+    for (&value, &weight) in values.iter().zip(weights) {
+        blocks.push((value, weight, 1));
+        while blocks.len() >= 2 && blocks[blocks.len() - 2].0 > blocks[blocks.len() - 1].0 {
+            let (mean_after, weight_after, count_after) = blocks.pop().expect("two blocks");
+            let (mean_before, weight_before, count_before) = blocks.pop().expect("two blocks");
+            let weight = weight_before + weight_after;
+            let mean = (mean_before * weight_before + mean_after * weight_after) / weight;
+            blocks.push((mean, weight, count_before + count_after));
+        }
+    }
+    let mut at = 0;
+    for (mean, _, count) in blocks {
+        values[at..at + count].fill(mean);
+        at += count;
+    }
 }
 
 #[cfg(test)]
@@ -650,14 +675,46 @@ mod tests {
         assert_eq!(scatter_variance(&points), 0.0);
     }
 
+    #[test]
+    fn pooling_averages_each_out_of_order_run_by_weight() {
+        let mut values = [1.0, 3.0, 2.0, 4.0];
+        pool_adjacent_violators(&mut values, &[1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(values, [1.0, 2.5, 2.5, 4.0]);
+        // 3 weighs 1 and 2 weighs 3: (3 + 6) / 4.
+        let mut weighted = [1.0, 3.0, 2.0];
+        pool_adjacent_violators(&mut weighted, &[1.0, 1.0, 3.0]);
+        assert_eq!(weighted, [1.0, 2.25, 2.25]);
+        // A violation found late reaches back through earlier blocks.
+        let mut chain = [2.0, 3.0, 4.0, 0.0];
+        pool_adjacent_violators(&mut chain, &[1.0, 1.0, 1.0, 3.0]);
+        assert_eq!(chain, [1.5, 1.5, 1.5, 1.5]);
+    }
+
+    #[test]
+    fn a_quality_seen_on_two_bases_does_not_raise_the_error_of_the_qualities_below_it() {
+        // Quality 30 on 100,000 bases with 500 mismatches (1 in 200); quality 40 on 2 bases with
+        // none, a measured rate of ½ / 3, 1 in 6.
+        let counts = tally(&[(30, 100_000, 500), (40, 2, 0)]);
+        let table = table_from_tally(&counts);
+        let own = phred_of(rate(100_000, 500));
+        // Quality 30 weighs 500.5; qualities 31 to 40 weigh ½ each, 5 in all.
+        assert!(
+            (phred(&table, 30) - own).abs() < 0.3,
+            "{}",
+            phred(&table, 30)
+        );
+        // Quality 20, below the counted range, takes quality 30's correction, as without quality 40.
+        let without = table_from_tally(&tally(&[(30, 100_000, 500)]));
+        assert!((phred(&table, 20) - phred(&without, 20)).abs() < 0.3);
+    }
+
     /// A sample tally of one read group with these counts and this mean depth.
     fn sample(counts: QualityTally, mean_depth: u64) -> SampleTally {
-        SampleTally {
-            read_groups: vec![(ReadGroupId(7), counts)],
-            positions: 1_000,
-            depth_sum: 1_000 * mean_depth,
-            dropped_positions: 0,
-        }
+        let mut tally = SampleTally::default();
+        tally.read_groups = vec![(ReadGroupId(7), counts)];
+        tally.positions = 1_000;
+        tally.depth_sum = 1_000 * mean_depth;
+        tally
     }
 
     #[test]

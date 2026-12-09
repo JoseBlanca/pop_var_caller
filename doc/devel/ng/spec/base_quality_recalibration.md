@@ -43,8 +43,11 @@ reads the caller uses, without those, the measured rates are close to the stated
   differs from the reference, not counting that base. A mismatch counts only if its stated quality
   is 30 or more. Each insertion and each deletion counts as one, whatever its length. Soft-clipped
   bases, N in the read and positions where the reference is not A, C, G or T do not count.
-- **Counted base.** A base of one of the caller's reads whose other differences number 2 or fewer,
-  at a position that was not dropped (§3.2).
+- **The read's end.** The last 10 aligned bases the sequencer read, soft clips excluded: the right
+  end of a forward-strand read, the left end of a reverse-strand one. A difference is there if its
+  base is (an insertion, if any of its bases is; a deletion, if the read base on either side is).
+- **Counted base.** A base of one of the caller's reads whose other differences number 2 or fewer
+  and none of whose other differences is at the read's end, at a position that was not dropped (§3.2).
 - **Phred units, for an error.** |10·log₁₀(estimate / true value)|. 1 unit means a rate 26% too
   high or too low; 0.25 units, 6%.
 
@@ -186,7 +189,7 @@ blocks rather than a few large ones spread the count over more of the genome, so
    or `T`. A read showing `N` there is treated as not covering the position: an `N` says nothing
    about misreads, so it takes no place under the cap, counts toward no depth, and does not remove
    its mate (owner, 2026-12-09; the prototype did the same). **Where both mates
-   of a pair cover the position, keep the first mate only**; the second leaves the position
+   of a pair (same name, same read group) cover the position, keep the first mate only**; the second leaves the position
    entirely: it is not tallied and counts toward neither the two-read rule nor the depth. The main
    walk keeps the higher-quality mate instead (`genome_walk.rs`); choosing by quality would discard
    low-quality misreads and bias the rate low, so the first pass chooses by mate order. (The
@@ -195,9 +198,17 @@ blocks rather than a few large ones spread the count over more of the genome, so
    same input always gives the same table, whatever the order the reads arrive in.
 3. **Drop the position** if one non-reference base appears in two or more of those reads. All read
    groups of the sample count together: the rule is about the sample's own variants.
-4. Otherwise, for each read whose other differences number 2 or fewer, add its base to its read
-   group's tally at the base's stated quality: one counted base, and one mismatch if it differs
-   from the reference.
+4. Otherwise, for each read whose other differences number 2 or fewer, and none of whose
+   other differences is at the read's end (§1.1), add its base to its read group's tally at the base's
+   stated quality: one counted base, and one mismatch if it differs from the reference. **The end
+   rule** (owner, 2026-12-09) keeps out reads that run into the sequencing adapter, when the DNA
+   fragment is shorter than the read and the aligner kept the adapter bases aligned. The walk drops
+   those bases using the mate's position, which a read without a usable mate does not have; and the
+   last cycles are where misreads pile up. As with the limit of 2, the base being counted is not
+   one of its own other differences, so its being a misread never decides whether it is counted;
+   a lone misread in the last bases of an otherwise clean read is counted at its own position.
+   Deciding on the base itself would drop misreads selectively and bias the rate low.
+   The prototype (§2) did not have this rule; Milestone C's comparison with it shows its effect.
 
 **Also counted, for the mean depth:** at every position of the blocks whose reference base is A,
 C, G or T, the number of reads after step 1 and before the cap. Positions with no reads and dropped
@@ -250,8 +261,13 @@ For each read group of the sample:
      (A parabola extended past its points can turn sharply: on tomato, predicting quality 14 from
      the other four missed by up to 2.6 units.)
    - The recalibrated error of a quality is 10^(−recalibrated quality / 10).
-4. **Make the errors non-increasing in quality**: each quality's error becomes the largest error of
-   any quality at or above it. Some places in the walk take the lowest quality over several bases
+4. **Make the errors non-increasing in quality, by weighted averaging** (owner, 2026-12-09):
+   where a higher quality has a larger error than a lower one, both take their weighted average
+   recalibrated quality, each weighing its mismatches + ½, and this repeats until no such pair is
+   left (the pool-adjacent-violators algorithm). A quality seen on a handful of bases then gives
+   way to its well-counted neighbours. Copying the larger error down to every lower quality, the
+   rule before, let 2 bases of quality 40 with no mismatch (a measured rate of 1 in 6) raise every
+   quality below 40 to 1 in 6. Some places in the walk take the lowest quality over several bases
    and convert that one; the lowest quality must then give the largest error.
 5. **Quality 0 keeps error 1.** The walk sets a read's quality to 0 to charge it nothing (a mate
    that lost an overlap, the indel-only fallback); the table maps 0 to itself.
