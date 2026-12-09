@@ -394,3 +394,68 @@ in `[snp_indel_fit]`'s rows.
   term; a group of one gives zero; three outbred groups at F_ST 0.25 measure a mean coefficient
   below 0.05 against their groups.
 - Code review.
+
+## 11. Step 4: measured against main (2026-12-09)
+
+Main is `caa2c8c5`; the branch `88bc6028` plus measurement switches. Runs on rick
+(`benchmarks/cohort_groups/structured_sim/`: `step4.sh`, `sweep.sh`, `summarise.py`,
+`tomato_agreement.py`; outputs under the rick worktree's `tmp/sim/` and `tmp/tomato100/`).
+
+### 11.1 Simulated structured cohort
+
+`simulate.py` (from branch `pop-structure`): 3 Mb of SL4.0ch01, 48 samples in groups of 24, 16
+and 10 — 22 inbred lines, 18 outbred, 3 admixed, 5 contaminated — scored against the truth.
+Outbred samples, 3x, 48 samples; main → branch (margin 1.5):
+
+| F_ST | groups found | true het found (of) | false het | outbred F offered |
+|---|---|---|---|---|
+| 0.25 | 3 | 14,145 → 14,924 (22,282) | 1,007 → 1,217 | 0.12–0.24 → 0.00–0.10 |
+| 0.05 | 2 | 19,144 → 19,054 (28,169) | 1,724 → 1,638 | 0.00–0.08 → 0.00–0.07 |
+
+At 10x the calls move by about 1 in 1,000 (F_ST 0.25: +26 found, +5 false); the outbred
+coefficients still fall from 0.10–0.26 to 0.00–0.11. Ten-sample cohorts: one group, identical to
+main. Inbred samples move by at most 5 calls anywhere. Cost: the group fit about 1 s and +16 MB in
+`estimate-parameters` (232 → 248 MB).
+
+### 11.2 Cohort-size sweep, F_ST 0.25, 3x
+
+Outbred samples; main / margin 1.5 / margin 1.0 (`PVC_GROUP_NOISE_MARGIN`):
+
+| samples | groups | true het found | false het | outbred F offered |
+|---|---|---|---|---|
+| 10 | 1 / 1 / 2 | 4,543 / 4,543 / 4,504 | 356 / 356 / 293 | 0.15–0.21 / same / 0.00–0.33 |
+| 15 | 1 / 1 / 3 | 7,000 / 7,000 / 7,091 | 561 / 561 / 490 | 0.12–0.21 / same / 0.00–0.09 |
+| 20 | 1 / 2 / 3 | 8,586 / 8,739 / 8,825 | 681 / 684 / 709 | 0.12–0.21 / 0.02–0.20 / 0.00–0.09 |
+| 30 | 1 / 3 / 3 | 11,690 / 12,215 / 12,215 | 852 / 965 / 965 | 0.12–0.23 / 0.00–0.13 / same |
+
+Without structure (`margin_probe`, 20 cohorts a size, 3x, 2,000 markers): at margin 1.0 a spurious
+axis in 20, 20, 20, 17 and 15 of 20 cohorts of 10, 15, 20, 30 and 48 samples; at 1.5 in 8 of 20 at
+10 samples and none above. The merge rule (§9.6) joined every one: no cohort kept groups. Not
+tested against spurious axes from linked blocks (report §9).
+
+### 11.3 Tomato, 100 accessions, SL4.0ch01, about 3x
+
+The suite's server cohort (its GATK joint calls' samples); psps made once with main.
+
+| | main | branch |
+|---|---|---|
+| groups | — | 3 (74, 15, 11 accessions; 9 with no share above 0.9), F_ST 0.76–0.80, break-even 0.01–0.03 |
+| inbreeding offered: lowest / median / highest; at the 0.99 cap | 0.27 / 0.98 / 0.99; 19 | 0.07 / 0.94 / 0.99; 0 |
+| records | 1,898,147 | 1,904,960 |
+| fit: wall / peak memory | 60 min / 951 MB | 56 min / 950 MB |
+| call: wall / peak memory | 43 min / 666 MB | 39 min / 676 MB |
+
+Wall times are not comparable (the sweep ran beside main's runs). Agreement with GATK's joint calls
+(the suite's unit: one sample's genotype at one variant where either caller gives the allele):
+
+| | same genotype | other genotype | only pvc | only GATK | GATK no call |
+|---|---|---|---|---|---|
+| SNPs, main | 15,942,695 | 220,961 | 1,385,035 | 6,564,441 | 404,205 |
+| SNPs, branch | 15,997,313 | 229,120 | 1,444,094 | 6,501,428 | 428,884 |
+| indels, main | 3,772,594 | 109,910 | 827,951 | 1,386,475 | 193,306 |
+| indels, branch | 3,776,448 | 113,322 | 845,044 | 1,379,162 | 189,630 |
+
+Main against the branch: the branch gives the allele to 170,678 SNP and 55,718 indel sample
+genotypes main does not, and drops it from 24,164 and 35,035; 35,277 and 10,688 change copy number.
+GATK is not truth: it uses no inbreeding coefficient, so in selfing tomato it is expected to call
+more heterozygotes than an inbreeding-aware caller.
