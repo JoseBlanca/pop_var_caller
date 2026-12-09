@@ -1,0 +1,182 @@
+//! **Base-quality recalibration**: for each read group, the misread rate actually measured at each
+//! stated base quality, used in place of the rate the quality states.
+//!
+//! A sequencer writes a quality for every base, its statement of how likely the base is to be
+//! wrong. The statements are not exact. Before a sample's psp is written, a first pass over part of
+//! its alignments counts, for each read group and each stated quality, how many bases disagree with
+//! the reference at positions where the sample shows no variant of its own. The count divided by
+//! the bases read is the measured misread rate; the **recalibration table** maps each stated
+//! quality to it, and the walk charges each base the table's error.
+//!
+//! Three rules keep the count from mistaking something else for a misread:
+//!
+//! - a position is dropped where one non-reference base appears in two of the sample's reads — the
+//!   sample's own variant, not a misread ([`position`]);
+//! - a base is counted only if its read has at most 2 *other differences* from the reference:
+//!   mismatches at quality 30 or more, and each insertion or deletion once. A read with more is most
+//!   likely a paralogous copy mapped here, or contamination ([`read_differences`]);
+//! - a sample averaging fewer than 15 reads a position keeps its stated qualities: below that, its
+//!   own heterozygous variants are too often seen in one read only, where the two-read rule cannot
+//!   catch them ([`table`]).
+//!
+//! This module holds those rules as plain functions over plain data. The first pass that feeds them
+//! from a sample's alignments, and the places the walk applies the table, are built on top.
+//!
+//! Design: `doc/devel/ng/spec/base_quality_recalibration.md` (§3.2 the count, §3.3 the table);
+//! plan: `doc/devel/ng/impl_plan/base_quality_recalibration.md`.
+
+pub mod position;
+pub mod read_differences;
+pub mod table;
+
+pub use position::{PositionRead, SampleTally, mate_pair_key, tally_position};
+pub use read_differences::{count_read_differences, is_counted_difference};
+pub use table::{
+    QualityTally, ReadGroupRecalibration, RecalibrationTable, StatedQualitiesKept, recalibrate,
+};
+
+/// The most other differences a read may have for its bases to be counted (spec §1.1). Measured on
+/// tomato: quality-36 mismatches per 100,000 bases are 17 to 26 on reads with 0 to 2 other
+/// differences and 95 to 161 on reads with 5 or more (spec §2.3).
+pub const MAX_OTHER_DIFFERENCES: u32 = 2;
+
+/// The stated quality from which a mismatch counts as one of a read's other differences (spec
+/// §1.1). Lower-quality mismatches are mostly genuine misreads; counting them would drop reads
+/// together with their misreads and bias the rate low (spec §2.3).
+pub const MIN_DIFFERENCE_QUALITY: u8 = 30;
+
+/// The most reads a position contributes (spec §3.2, step 2). Above it, ordinary misreads at low
+/// qualities would put the same wrong base in two reads at most positions and the two-read rule
+/// would drop nearly every one; capping keeps the rule as it was measured, at 14 to 29 reads.
+pub const MAX_READS_PER_POSITION: usize = 30;
+
+/// The mean reads a position, over the first pass's blocks, below which a sample keeps its stated
+/// qualities (spec §3.3, step 1).
+pub const MIN_MEAN_DEPTH: f64 = 15.0;
+
+/// The counted mismatches a read group needs for a table, and each group of adjacent qualities
+/// needs for its own ratio (spec §3.3, steps 2 and 3).
+pub const MIN_GROUP_MISMATCHES: u64 = 100;
+
+/// The largest error the table may raise a quality to: a base that is pure noise is wrong 3 times
+/// in 4 (spec §3.3, step 6).
+pub const MAX_RECALIBRATED_ERROR: f64 = 0.75;
+
+/// One entry per possible `u8` quality, so a quality indexes a table without a bounds check. SAM
+/// qualities run 0 to 93; the rest are never filled by real data.
+pub const QUALITY_SLOTS: usize = 256;
+
+#[cfg(test)]
+mod tests {
+    //! The rules together, from a read as the walk holds it to its read group's tally.
+
+    use super::*;
+    use crate::bam::alignment_input::CigarOp;
+    use crate::read::{MateRole, PreparedRead};
+    use crate::types::ReadGroupId;
+    use std::sync::Arc;
+
+    const REFERENCE: &[u8] = b"ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT";
+
+    /// A read at position 1 with `cigar`, its aligned bases the reference's, quality 36, with a
+    /// substitution at each read offset in `substitutions` at that substitution's quality.
+    fn read(name: &str, cigar: Vec<CigarOp>, substitutions: &[(usize, u8)]) -> PreparedRead {
+        let mut seq = Vec::new();
+        let mut reference_offset = 0usize;
+        for op in &cigar {
+            match *op {
+                CigarOp::Match(len) => {
+                    let len = len as usize;
+                    seq.extend_from_slice(&REFERENCE[reference_offset..reference_offset + len]);
+                    reference_offset += len;
+                }
+                CigarOp::Insertion(len) => seq.extend(std::iter::repeat_n(b'A', len as usize)),
+                CigarOp::Deletion(len) => reference_offset += len as usize,
+                _ => unreachable!("not used here"),
+            }
+        }
+        let mut qualities = vec![36; seq.len()];
+        for &(at, quality) in substitutions {
+            seq[at] = if seq[at] == b'A' { b'C' } else { b'A' };
+            qualities[at] = quality;
+        }
+        PreparedRead {
+            differences: Vec::new(),
+            chrom_id: 0,
+            alignment_start: 1,
+            alignment_end: reference_offset as u32,
+            cigar,
+            seq,
+            bq_baq: qualities,
+            mq_log_err: 0.0,
+            mapq: 60,
+            is_reverse_strand: false,
+            qname: Arc::from(name),
+            mate_role: MateRole::Solo,
+            adaptor_boundary: None,
+            read_group: ReadGroupId(0),
+        }
+    }
+
+    /// Tally each read's base at read offset 0 (reference position 1, an `A`), and return how
+    /// many bases were counted at quality 36.
+    fn counted_at_position_1(reads: &[PreparedRead]) -> u64 {
+        let mut position_reads: Vec<PositionRead> = reads
+            .iter()
+            .map(|read| PositionRead {
+                read_group: read.read_group,
+                pair_key: mate_pair_key(&read.qname),
+                mate_role: read.mate_role,
+                base: read.seq[0],
+                quality: read.bq_baq[0],
+                read_differences: count_read_differences(read, REFERENCE),
+            })
+            .collect();
+        let mut tally = SampleTally::default();
+        tally_position(1, REFERENCE[0], &mut position_reads, &mut tally);
+        tally
+            .read_groups
+            .first()
+            .map_or(0, |(_, group)| group.counted_bases[36])
+    }
+
+    #[test]
+    fn three_high_quality_mismatches_exclude_a_read_and_five_low_quality_ones_do_not() {
+        let three_high = read(
+            "high",
+            vec![CigarOp::Match(40)],
+            &[(5, 36), (15, 30), (25, 40)],
+        );
+        let five_low = read(
+            "low",
+            vec![CigarOp::Match(40)],
+            &[(5, 20), (10, 25), (15, 14), (20, 29), (25, 2)],
+        );
+        assert_eq!(counted_at_position_1(&[three_high]), 0);
+        assert_eq!(counted_at_position_1(&[five_low]), 1);
+    }
+
+    #[test]
+    fn a_three_base_deletion_is_one_difference() {
+        // A 3-base deletion and one high-quality mismatch: 2 other differences, counted. A second
+        // deletion makes 3, not counted.
+        let one_deletion = read(
+            "one",
+            vec![CigarOp::Match(10), CigarOp::Deletion(3), CigarOp::Match(20)],
+            &[(20, 36)],
+        );
+        let two_deletions = read(
+            "two",
+            vec![
+                CigarOp::Match(10),
+                CigarOp::Deletion(3),
+                CigarOp::Match(10),
+                CigarOp::Deletion(3),
+                CigarOp::Match(10),
+            ],
+            &[(25, 36)],
+        );
+        assert_eq!(counted_at_position_1(&[one_deletion]), 1);
+        assert_eq!(counted_at_position_1(&[two_deletions]), 0);
+    }
+}
