@@ -10,7 +10,9 @@
 # means there was too little of them, so the mean of the sample's other read
 # groups was taken; `supplied` means the run was handed the number rather than
 # fitting it; `defaulted` means nothing could be fitted and nothing was
-# supplied, so a stated constant was used.
+# supplied, so a stated constant was used; `recalibrated`, on the base-quality
+# multiplier only, means the multiplier is 1 because each read was already
+# charged its read group's base-quality recalibration table.
 #
 # The other 4 — contamination, the ordinary-site prior's seed, repeat-tract
 # slippage and repeat-tract allele length variations — say how a number was
@@ -25,11 +27,12 @@
 # Every number this run scored its reads under, and what each one rests on.
 #
 # A number that could be fitted carries a `warrant`: fitted_here, borrowed,
-# supplied or defaulted. **If you edit one, change its warrant to "supplied" and
-# delete its `observations`** — otherwise this file says a number you typed was
-# measured, and the run that reads it will report it that way. A `supplied`
-# number that still carries `observations` came that way from another run's
-# file, and those counts are that run's.
+# supplied, defaulted or, on the base-quality multiplier alone, recalibrated.
+# **If you edit one, change its warrant to "supplied" and delete its
+# `observations`** — otherwise this file says a number you typed was measured,
+# and the run that reads it will report it that way. A `supplied` number that
+# still carries `observations` came that way from another run's file, and those
+# counts are that run's.
 #
 # A number the fit measured also carries a `standard_error` where it could
 # compute one: how far the number would typically move if the same kind of data
@@ -57,11 +60,10 @@
 # fitted one, so the run will report it as measured, with the old `observations`
 # count still beside it. And on every other key a `defaulted` warrant is checked
 # against nothing — including the inbreeding coefficient, whose built-in number
-# is 0.0. The base-quality multiplier is not one of them: a `defaulted`
-# multiplier is **not** fixed at its built-in 2.0, and the note beside
-# `base_quality_calibration` says what it is instead. A `defaulted` substitution
-# rate is the one to avoid writing by hand, and the reason is worth stating
-# because a note further down looks like it contradicts this: the caller
+# is 0.0. The base-quality multiplier is checked: under `recalibrated` it is 1,
+# and the note beside `base_quality_calibration` says why. A `defaulted`
+# substitution rate is the one to avoid writing by hand, and the reason is worth
+# stating because a note further down looks like it contradicts this: the caller
 # **does** default that number, at the tract and for the cells that need it, but
 # it never writes one as a row here — so a `defaulted` warrant on a row of
 # `substitution_rate_by_stratum` is a claim no build makes.
@@ -150,23 +152,20 @@ terms = [
 ]
 
 [base_quality_calibration]
-# What each read's own reported error probability is multiplied by, per read
-# group. Above one says the instrument was optimistic and the reads are worse
-# than it claimed; below one says they are better; one leaves the qualities
-# exactly as reported. It is not a multiplier on the Phred score, which moves
-# the other way.
+# What each read's error probability is multiplied by, per read group, on top of
+# its base-quality recalibration. **A run writes 1, `recalibrated`, for every
+# read group**: each read was already charged the error its read group's
+# recalibration table gives its stated quality, measured on that read group's
+# own reads before the walk (or the stated quality itself, where the sample has
+# fewer than 15 reads a position or the read group fewer than 100 mismatches
+# counted). The tables, and which read groups kept their stated qualities, are
+# in each psp's header and in the run report, not in this file, so this file
+# does not count the multiplier as fitted from reads.
 #
-# **A `defaulted` multiplier is not one fixed number**, and the rows below say
-# `not calibrated` where it applies. A read group no error rate could be fitted
-# for is *charged the caller's stated rate of one error in a thousand* rather
-# than taken at the quality it reported — so its multiplier is that stated rate
-# divided by this library's own mean reported error, and rises above one
-# wherever the instrument claimed better than one in a thousand. A library
-# averaging Q36 gets 4.0: every base of it is scored four times likelier to be
-# wrong than the file it came in said. **The exception is a run that fitted
-# nothing at all**, which read nothing to take a mean over and writes the
-# caller's default of 2.0: every read twice as likely to be wrong as the file it
-# came in said.
+# Above one says the reads are worse than their charged errors claim; below one,
+# better. It is not a multiplier on the Phred score, which moves the other way.
+# **To apply one, write it as `supplied`**; a `recalibrated` multiplier other
+# than 1 is refused.
 by_read_group = [
     { read_group = 0, error_probability_multiplier = { value = 1.0324, standard_error = 0.0071, warrant = "fitted_here", observations = { reads = 812344 } } },
     # not calibrated: no usable error rate could be fitted for this read group,

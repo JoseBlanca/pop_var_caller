@@ -59,6 +59,24 @@ impl RecalibrationTable {
         table
     }
 
+    /// **The highest stated quality this table charges at least `ln_error`**: the inverse of
+    /// [`ln_error`](Self::ln_error), rounding toward the larger error.
+    ///
+    /// For the mate-overlap rule, which combines two bases into one quality: the combined error is
+    /// worked out from each mate's own charged error, and this finds the stated quality that the
+    /// keeper's table charges that error. With the identity table it is the Phred value of
+    /// `ln_error` rounded down, so the rule's old integer arithmetic comes back exactly. The table's
+    /// errors never fall as quality falls, so the qualities charging at least `ln_error` are 0 up
+    /// to some highest one. A tolerance of 10⁻⁹ in the logarithm keeps a sum that should land
+    /// exactly on a quality from missing it by a rounding error.
+    #[must_use]
+    pub fn highest_quality_charging_at_least(&self, ln_error: f64) -> u8 {
+        let charged = self
+            .ln_errors
+            .partition_point(|&error| error >= ln_error - 1e-9);
+        u8::try_from(charged.saturating_sub(1)).expect("a table has 256 entries")
+    }
+
     /// The natural log of the error charged to a base of stated quality `quality`.
     #[inline]
     #[must_use]

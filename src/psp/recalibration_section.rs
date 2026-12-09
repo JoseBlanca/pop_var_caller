@@ -85,7 +85,7 @@ pub enum StatedQualitiesKeptReason {
 
 /// The `[base-quality-recalibration]` table.
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(rename_all = "kebab-case")]
 pub(super) struct WireRecalibration {
     mean_depth: f64,
     positions: u64,
@@ -96,7 +96,7 @@ pub(super) struct WireRecalibration {
 
 /// One `[[base-quality-recalibration.read-group]]` row.
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(rename_all = "kebab-case")]
 struct WireReadGroupRecalibration {
     walk_local_id: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -107,7 +107,7 @@ struct WireReadGroupRecalibration {
 
 /// One `[[base-quality-recalibration.read-group.quality]]` row.
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(rename_all = "kebab-case")]
 struct WireQuality {
     stated: u8,
     counted_bases: u64,

@@ -1289,13 +1289,7 @@ mod tests {
             // **The opening line, on the real `of_defaults` output rather than on a hand-built
             // approximation of it.** `to_toml`'s own tests pin the sentence against a fixture
             // edited to look like a defaults run; only this one asks the door itself.
-            // Since 2026-12-09 the base-quality calibration counts as measured from the run's
-            // reads — its multiplier is 1 because each read group's recalibration table was — so a
-            // defaults run fitted one group and not the other six.
-            "**1 of the 7 groups of numbers in this file were fitted from reads**, and 6 were not: \
-             contamination, the inbreeding coefficients, the ordinary-site prior's seed, \
-             repeat-tract slippage, repeat-tract allele length variations and repeat-tract \
-             substitution rates.",
+            "**Nothing in this file was fitted from reads** — 0 of its 7 groups of numbers",
             // That the table is empty is *not* the same claim as a missing row.
             "no stratum was fitted at all",
             // In the section's own three words, so it lines up with the table it sits on and

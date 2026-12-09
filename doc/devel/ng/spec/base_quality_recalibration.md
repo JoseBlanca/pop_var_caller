@@ -298,6 +298,19 @@ quality the ratio of the nearest counted one.
   fitted rate includes the mismatches the read filter excludes.
 - **The parameter fit is unchanged.** It still fits its rates, which it uses for the error-prone
   class, contamination and the allele-frequency spectrum. They no longer set the scale.
+- **Overlapping mates** (built 2026-12-09). Where two mates show the same base, the walk charges
+  the keeper both mates' errors together, each from its own table, and gives it the stated quality
+  its table charges that product (capped at 200); where they disagree, the winner keeps 0.8 of
+  its charged error's Phred value. With identity tables this is the samtools integer rule as
+  before. Summing the stated qualities and looking the sum up once would apply the correction to
+  the pair once instead of to each mate.
+- **The parameters file** moves to format 11: every run writes the multiplier as 1, `recalibrated`,
+  and a file of format 10 or older is refused, because its fitted multiplier would count the
+  table's errors twice. A `supplied` multiplier is applied on top of the table. The file does not
+  count a `recalibrated` multiplier as fitted from reads: the measurement is in the psp headers
+  and the run report, and a shallow sample's table measured nothing.
+- **`estimate-contamination`** runs the same first pass per sample and charges reads the same
+  tables, so its census sees what the caller's does.
 - **Errors that only an indel could have made** stay as they are; the scale never applied to them
   ([`read_likelihoods.md`](read_likelihoods.md) §3.5).
 - **Visible in output.** The table, with each read group's counted bases, mismatches, mean depth

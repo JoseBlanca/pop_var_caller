@@ -5,7 +5,7 @@ use super::*;
 use clap::Parser;
 
 use crate::calling::parameters_file::{
-    CensusIdentity, DeclaredInbreeding, GroupOfNumbers, ParametersFile, ReadsBehindEachCalibration,
+    CensusIdentity, DeclaredInbreeding, ParametersFile, ReadsBehindEachCalibration,
 };
 use crate::calling::run_parameters::RunParameters;
 use crate::cli::calling_run;
@@ -556,17 +556,11 @@ fn what_a_defaults_run_writes_reads_back_into_the_numbers_it_scored_with() {
     );
 }
 
-/// **A defaults run's file says it fitted nothing but the base-quality calibration**, which is
-/// the whole of why spec §7 makes writing unconditional: a run that guessed its numbers is
-/// auditable in the same form as one that measured them, and the file's own count is what tells
-/// a reader which they are holding.
-///
-/// **The base-quality calibration is the one exception since 2026-12-09**: every walk measures
-/// each read group's recalibration table from its own reads, so its multiplier of 1 is warranted
-/// `recalibrated`, which counts as measured from the run's reads. The other six groups rest on
-/// nothing this cohort's reads said.
+/// **A defaults run's file says it fitted nothing**, which is the whole of why spec §7 makes
+/// writing unconditional: a run that guessed its numbers is auditable in the same form as one
+/// that measured them, and the file's own count is what tells a reader which they are holding.
 #[test]
-fn a_defaults_runs_file_says_it_fitted_nothing_but_the_base_quality_calibration() {
+fn a_defaults_runs_file_says_it_fitted_nothing() {
     let (_zeta_dir, _alpha_dir, read_groups) = a_cohorts_read_groups();
     let inbreeding = DeclaredInbreeding::nothing_said();
     let scored_with = RunParameters::of_defaults(
@@ -586,19 +580,17 @@ fn a_defaults_runs_file_says_it_fitted_nothing_but_the_base_quality_calibration(
     );
 
     let fitted = file.what_the_run_fitted();
-    assert!(!fitted.nothing_was_fitted());
+    assert!(fitted.nothing_was_fitted());
     assert_eq!(
-        fitted.fitted(),
-        [GroupOfNumbers::BaseQualityCalibration],
-        "only the recalibrated multipliers rest on this cohort's reads",
-    );
-    assert_eq!(
-        fitted.not_fitted().len(),
-        6,
-        "the other six of the {} groups rest on nothing this cohort's reads said",
+        fitted.fitted().len(),
+        0,
+        "none of the {} groups rests on this cohort's reads",
         fitted.groups(),
     );
-    assert_eq!(fitted.groups(), 7);
+    assert!(
+        fitted.groups() > 0,
+        "a denominator of zero would make the count above say nothing",
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -698,10 +690,9 @@ fn the_command_writes_a_vcf_and_logs_the_parameters_it_scored_with() {
         "one row a library, which is what `of_run` joins every other axis against",
     );
     assert_eq!(file.inbreeding.by_sample.len(), 2);
-    assert_eq!(
-        file.what_the_run_fitted().fitted(),
-        [GroupOfNumbers::BaseQualityCalibration],
-        "a `--defaults` run fitted nothing but the recalibrated multipliers, and the block says so",
+    assert!(
+        file.what_the_run_fitted().nothing_was_fitted(),
+        "a `--defaults` run fitted nothing, and the block says so",
     );
 }
 

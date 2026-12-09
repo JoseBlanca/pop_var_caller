@@ -12,8 +12,8 @@ use std::sync::Arc;
 use super::RunError;
 use super::walker::WalkReference;
 use crate::base_quality_recalibration::{
-    ReadGroupRecalibration, SampleQualityErrors, SampleTally, StatedQualitiesKept, choose_blocks,
-    measure_sample, quality_errors_of, recalibrate,
+    MIN_GROUP_MISMATCHES, MIN_MEAN_DEPTH, ReadGroupRecalibration, SampleQualityErrors, SampleTally,
+    StatedQualitiesKept, choose_blocks, measure_sample, quality_errors_of, recalibrate,
 };
 use crate::float;
 use crate::psp::{
@@ -192,7 +192,10 @@ impl SampleRecalibrationReport {
                         .to_string()
                 }
                 Some(StatedQualitiesKeptReason::TooFewMismatches) => {
-                    "stated qualities kept: fewer than 100 mismatches counted".to_string()
+                    format!(
+                        "stated qualities kept: fewer than {MIN_GROUP_MISMATCHES} mismatches \
+                         counted"
+                    )
                 }
                 None => {
                     let charged: Vec<String> = group

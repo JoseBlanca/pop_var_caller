@@ -1535,6 +1535,7 @@ impl WalkerState {
         if may_have_mate_overlap {
             resolve_mate_overlap_at_pos(
                 contributors,
+                &self.active_reads,
                 &mut self.summary,
                 &mut self.mate_overlap_buf,
             );
@@ -2160,9 +2161,20 @@ fn column_shares_a_chain_id(contributors: &[ReadContribution]) -> bool {
 #[allow(clippy::ptr_arg)]
 fn resolve_mate_overlap_at_pos(
     contributors: &mut Vec<ReadContribution>,
+    active_reads: &ActiveReads,
     summary: &mut RunSummary,
     scratch: &mut MateOverlapScratch,
 ) {
+    // Each contributor's base-quality recalibration table: the overlap rule combines two mates'
+    // charged errors, not their stated qualities (`base_quality_recalibration.md` §3.4).
+    let table_of = |contributor: &ReadContribution| {
+        std::sync::Arc::clone(
+            &active_reads
+                .at(contributor.active_index)
+                .read
+                .quality_errors,
+        )
+    };
     // Build a small index: chain_id → list of contributor
     // indices. Anything with a list length >= 2 is a candidate.
     // ahash::AHashMap matches the rest of the module — std HashMap's
@@ -2281,24 +2293,34 @@ fn resolve_mate_overlap_at_pos(
                     let base_b = match_base_at_pos(&contributors[b])
                         .expect("match-only overlap: each side has a Match event at walker_pos");
                     if base_a == base_b {
-                        // Agree case: sum BQs (cap 200), keeper
-                        // takes the sum, other is zeroed.
-                        let combined_bq = sum_bq_capped_at_200(
-                            contributors[a].bq_baq_at_walker_pos,
-                            contributors[b].bq_baq_at_walker_pos,
-                        );
+                        // Agree case: the keeper is charged both mates' errors together —
+                        // their product, each from its own recalibration table — and the
+                        // other is zeroed. The keeper's quality is the one its table charges
+                        // that product, capped at 200; with identity tables that is the
+                        // samtools sum of the two qualities, capped at 200.
                         let keeper_idx = pick_agree_keeper(contributors, a, b);
+                        let combined_ln_error = table_of(&contributors[a])
+                            .ln_error(contributors[a].bq_baq_at_walker_pos)
+                            + table_of(&contributors[b])
+                                .ln_error(contributors[b].bq_baq_at_walker_pos);
+                        let combined_bq = table_of(&contributors[keeper_idx])
+                            .highest_quality_charging_at_least(combined_ln_error)
+                            .min(MATE_OVERLAP_QUALITY_CAP);
                         let other_idx = if keeper_idx == a { b } else { a };
                         bq_updates.push((keeper_idx, combined_bq, false));
                         bq_updates.push((other_idx, 0, true));
                     } else {
-                        // Disagree case: higher-BQ side keeps its
-                        // BQ scaled by 0.8 (samtools' "we trust
-                        // this less" haircut); loser zeroed.
+                        // Disagree case: the higher-BQ side keeps 0.8 of its charged error's
+                        // Phred value (samtools' "we trust this less" haircut), from its own
+                        // recalibration table; the loser is zeroed. With an identity table
+                        // that is samtools' 0.8 × BQ, truncated.
                         let winner_idx = pick_disagree_winner(contributors, a, b);
                         let loser_idx = if winner_idx == a { b } else { a };
-                        let scaled_bq =
-                            scale_bq_by_0_8(contributors[winner_idx].bq_baq_at_walker_pos);
+                        let winner_table = table_of(&contributors[winner_idx]);
+                        let scaled_bq = winner_table.highest_quality_charging_at_least(
+                            0.8 * winner_table
+                                .ln_error(contributors[winner_idx].bq_baq_at_walker_pos),
+                        );
                         bq_updates.push((winner_idx, scaled_bq, false));
                         bq_updates.push((loser_idx, 0, true));
                     }
@@ -2414,10 +2436,15 @@ fn match_base_at_pos(c: &ReadContribution) -> Option<u8> {
     })
 }
 
-/// `min(a + b, 200)` in u8 space without overflow. Cap from
-/// samtools (`tweak_overlap_quality` in
-/// [`htslib/sam.c:5919-5921`](../../../htslib/sam.c#L5919-L5921)) —
-/// quality values above ~Q200 are effectively meaningless.
+/// The highest quality the mate-overlap rule gives an agreeing pair's keeper. Cap from samtools
+/// (`tweak_overlap_quality` in
+/// [`htslib/sam.c:5919-5921`](../../../htslib/sam.c#L5919-L5921)) — quality values above ~Q200
+/// are effectively meaningless.
+const MATE_OVERLAP_QUALITY_CAP: u8 = 200;
+
+/// `min(a + b, 200)` in u8 space without overflow: samtools' rule, which the overlap rule
+/// reproduces with identity tables. Kept as the reference the tests hold it to.
+#[cfg(test)]
 fn sum_bq_capped_at_200(a: u8, b: u8) -> u8 {
     let sum = (a as u16) + (b as u16);
     sum.min(200) as u8
@@ -2426,7 +2453,8 @@ fn sum_bq_capped_at_200(a: u8, b: u8) -> u8 {
 /// `(bq * 0.8)` truncated to u8, matching samtools' C `0.8 *
 /// uint8_t` cast at
 /// [`htslib/sam.c:5927`](../../../htslib/sam.c#L5927) (truncation,
-/// not rounding).
+/// not rounding). Kept, like [`sum_bq_capped_at_200`], as the tests' reference.
+#[cfg(test)]
 fn scale_bq_by_0_8(bq: u8) -> u8 {
     (bq as f64 * 0.8) as u8
 }
@@ -3464,6 +3492,47 @@ mod tests {
     }
 
     // --- Boundary tests for the samtools-C parity helpers --------
+
+    /// **With identity tables the overlap rule is samtools' integer arithmetic, for every pair of
+    /// qualities**: the keeper of an agreeing pair gets the capped sum, the winner of a
+    /// disagreeing one 0.8 of its quality, truncated. So a walk without recalibration writes what
+    /// it wrote before the rule combined charged errors.
+    #[test]
+    fn with_identity_tables_the_overlap_rule_is_samtools_integer_arithmetic() {
+        let identity = crate::read::quality_errors::RecalibrationTable::identity();
+        for a in 0..=u8::MAX {
+            for b in 0..=u8::MAX {
+                let combined = identity
+                    .highest_quality_charging_at_least(identity.ln_error(a) + identity.ln_error(b))
+                    .min(MATE_OVERLAP_QUALITY_CAP);
+                assert_eq!(combined, sum_bq_capped_at_200(a, b), "{a} + {b}");
+            }
+            assert_eq!(
+                identity.highest_quality_charging_at_least(0.8 * identity.ln_error(a)),
+                scale_bq_by_0_8(a),
+                "0.8 × {a}"
+            );
+        }
+    }
+
+    /// **With a measured table the keeper is charged both mates' corrected errors**: a table
+    /// charging every quality 8 Phred units worse gives two agreeing Q30 mates Q44 together
+    /// (22 + 22), where applying the correction once to their summed Q60 would give Q52.
+    #[test]
+    fn an_agreeing_pair_is_charged_each_mates_corrected_error() {
+        let mut errors = [0.0_f64; 256];
+        for (quality, error) in errors.iter_mut().enumerate().skip(1) {
+            *error = -((quality as f64 - 8.0).max(0.0)) * std::f64::consts::LN_10 / 10.0;
+        }
+        let table = crate::read::quality_errors::RecalibrationTable::from_ln_errors(errors);
+        let combined =
+            table.highest_quality_charging_at_least(table.ln_error(30) + table.ln_error(30));
+        assert_eq!(
+            combined, 52,
+            "the keeper's stated quality, which the table charges Q44"
+        );
+        assert!((table.ln_error(combined) - 2.0 * table.ln_error(30)).abs() < 1e-9);
+    }
 
     #[test]
     fn sum_bq_capped_at_200_caps_exactly_at_200() {

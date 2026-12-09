@@ -1858,6 +1858,15 @@ fn a_warranted_value(
     counted_in: EvidenceCount,
 ) -> Result<(), ParametersFileError> {
     finite(at, value.value)?;
+    // **`recalibrated` belongs to the base-quality multiplier alone**: it says the reads were
+    // charged their recalibration table, which is about that number and no other.
+    if value.warrant == Warrant::Recalibrated && !at.ends_with("error_probability_multiplier") {
+        return Err(refuse(
+            format!("{at}.warrant"),
+            "is `recalibrated`, which only the base-quality multiplier can be: it says each read \
+             was charged its recalibration table. Write `supplied` for a number you set",
+        ));
+    }
     if let Some(error) = value.standard_error {
         if value.warrant == Warrant::Defaulted {
             return Err(refuse(

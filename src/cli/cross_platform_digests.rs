@@ -354,7 +354,7 @@ mod tests {
     /// tables are the identity and the multipliers' change is the whole arithmetic change. **Not
     /// yet measured on the real cohort with `scripts/promote_ng_oracle.sh`**, as this module asks
     /// before re-recording. It was `642e72a3bc3aeb828934025a2972408b`.
-    const FITTED_PARAMETERS_MD5: &str = "b0169730dc84672d6cc638fdfbfadc11";
+    const FITTED_PARAMETERS_MD5: &str = "480ebb0e9d49fb2177ee76750b44f384";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -631,7 +631,7 @@ mod tests {
     /// fit above: the calls are scored under multipliers of 1 in place of the fitted ones, and
     /// the `##pvcParameters` md5 moves. **Not yet measured on the real cohort with
     /// `scripts/promote_ng_oracle.sh`.** It was `5d649436c0bdeddb18843a39004f0ba9`.
-    const CALLS_MD5: &str = "ebfeca58b9b320051af01adb80cee5e0";
+    const CALLS_MD5: &str = "f7a51b9820c76c86859633bca31ce56f";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -838,7 +838,7 @@ mod tests {
     /// tables are the identity and the multipliers' change is the whole arithmetic change. **Not
     /// yet measured on the real cohort with `scripts/promote_ng_oracle.sh`**, as this module asks
     /// before re-recording. It was `42bea155a69a62f55fd5fb99240fcfca`.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "348eea274b450421cd0a7e3c50616a04";
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "e5033c74131440658f9af5a83b8d2cf1";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1100,7 +1100,7 @@ mod tests {
     /// fit above: the calls are scored under multipliers of 1 in place of the fitted ones, and
     /// the `##pvcParameters` md5 moves. **Not yet measured on the real cohort with
     /// `scripts/promote_ng_oracle.sh`.** It was `e7762238c1df417cd10f34d09174b9c0`.
-    const WITH_ERRORS_CALLS_MD5: &str = "688cc5b9f4033c672d9671ea48c622c2";
+    const WITH_ERRORS_CALLS_MD5: &str = "ecfdddedc3c638762d8c0ac7ffde9d79";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1315,7 +1315,7 @@ mod tests {
     /// tables are the identity and the multipliers' change is the whole arithmetic change. **Not
     /// yet measured on the real cohort with `scripts/promote_ng_oracle.sh`**, as this module asks
     /// before re-recording. It was `26f92f9901bcbf9233daf76e41cae7a2`.
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "48a99d4cda3c0167217248398c903f63";
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "7835cdf48d823e5d09772bde322464ec";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1597,7 +1597,7 @@ mod tests {
     /// fit above: the calls are scored under multipliers of 1 in place of the fitted ones, and
     /// the `##pvcParameters` md5 moves. **Not yet measured on the real cohort with
     /// `scripts/promote_ng_oracle.sh`.** It was `e5719b39328eb678fcf8e7836066e3f2`.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "f7b8a2203e4c09bc452b18b3b0a0cbcb";
+    const OF_21_SAMPLES_CALLS_MD5: &str = "30b61df295b3592178aea76e752de745";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

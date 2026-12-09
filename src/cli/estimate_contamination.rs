@@ -251,6 +251,13 @@ pub enum EstimateContaminationCliError {
         source: crate::read::input::IngestError,
     },
 
+    #[error("the base qualities of {} could not be recalibrated", .path.display())]
+    Recalibrating {
+        path: PathBuf,
+        #[source]
+        source: crate::base_quality_recalibration::FirstPassError,
+    },
+
     #[error("the walk over {} stopped", .path.display())]
     Walk {
         path: PathBuf,
@@ -572,6 +579,9 @@ struct Prepared {
     /// Only the ordinary stretches. **Repeat tracts are not walked at all**, so no read is
     /// realigned against one — the catalog's whole job here is to say which stretches to skip.
     generic_regions: Vec<TypedRegion>,
+    /// The analysed regions, which each sample's base-quality recalibration places its blocks in,
+    /// as the caller's walk does.
+    analysed_regions: Vec<crate::types::GenomeRegion>,
     analysed_bases: u64,
     regions_described: String,
     catalog_path: PathBuf,
@@ -693,6 +703,7 @@ fn prepare(args: &EstimateContaminationArgs) -> Result<Prepared, EstimateContami
         kept,
         terms,
         generic_regions,
+        analysed_regions: analysed.spans().to_vec(),
         analysed_bases: analysed.total_length().get(),
         regions_described,
         catalog_path,
@@ -741,11 +752,25 @@ fn walk_one_sample(
             )
         }
     };
+    // **The sample's base-quality recalibration, as the caller's walk applies it**, so this census
+    // charges each read what the caller charges it (`base_quality_recalibration.md` §3.1).
+    let quality_errors = {
+        use crate::base_quality_recalibration::{
+            choose_blocks, measure_sample, quality_errors_of, recalibrate,
+        };
+        let blocks = choose_blocks(&prepared.analysed_regions);
+        let tally = measure_sample(&sample_reads, &sample.read_groups, &blocks, &accessor)
+            .map_err(|source| EstimateContaminationCliError::Recalibrating {
+                path: alignment.clone(),
+                source,
+            })?;
+        Arc::new(quality_errors_of(&recalibrate(&tally)))
+    };
     let shared = Arc::new(accessor());
     let generic_generator = PileupGenerator::new(
         Arc::clone(&shared),
         accessor.clone(),
-        LeftAlignPreparer::new(accessor()),
+        LeftAlignPreparer::new(accessor()).with_quality_errors(quality_errors),
         PileupGeneratorConfig::default(),
     )
     .map_err(EstimateContaminationCliError::Generators)?;

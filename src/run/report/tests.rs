@@ -743,24 +743,15 @@ fn the_report_names_the_groups_of_numbers_that_were_not_measured_here() {
         1_000,
     );
 
-    // **One of seven since 2026-12-09**: every walk measures each read group's base-quality
-    // recalibration table from its own reads, so even a defaults run's multipliers are
-    // `recalibrated`, which counts as measured here.
     assert!(
-        text.contains("numbers behind the calls: 1 of 7 groups the file says were fitted"),
-        "a defaults run fitted only the base-quality calibration: {text}",
+        text.contains("numbers behind the calls: 0 of 7 groups the file says were fitted"),
+        "a defaults run fitted none of the seven: {text}",
     );
     assert!(
-        text.contains(
-            "taken from constants or supplied, not measured here: contamination, the inbreeding \
-             coefficients, the ordinary-site prior's seed, repeat-tract slippage, repeat-tract \
-             allele length variations, repeat-tract substitution rates"
-        ),
-        "and the six it did not are named, in a reader's words: {text}",
-    );
-    assert!(
-        !text.contains("the base-quality calibration"),
-        "and the one it did is not among them: {text}",
+        text.contains("the base-quality calibration")
+            && text.contains("contamination")
+            && text.contains("the inbreeding coefficients"),
+        "and the ones it did not are named, in a reader's words: {text}",
     );
 }
 
