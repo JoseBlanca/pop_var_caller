@@ -235,12 +235,20 @@ by_sample = [
 # similarity matrix with its diagonal set to zero, each divided by the edge an
 # axis must clear (1.5 times the largest eigenvalue pure noise reaches), so each
 # above 1 is an axis of variation, at most 6 are kept, and K axes give K + 1
-# groups; `rounds` and `converged` are the share fit's.
+# groups; `rounds` and `converged` are the share fit's; `merged` is how many
+# times two groups were joined because they differed too little to be worth
+# separate priors; `fst_between_groups` is each pair of groups' F_ST, pairs in
+# order (1, 2), (1, 3), ..., (2, 3), ..., and `break_even_fst` the F_ST each
+# pair must reach for its own frequencies to give its samples a closer prior
+# than one merged frequency.
 groups = 2
 markers = 4912
 eigenvalues_over_noise_edge = [2.072, 1.163, 0.35]
 rounds = 37
 converged = true
+merged = 1
+fst_between_groups = [0.214]
+break_even_fst = [0.031]
 by_sample = [
     { sample = "TS-1", membership = [0.9, 0.1] },
     { sample = "Ailsa ‘Craig’ \"×2\"", membership = [0.25, 0.75] },

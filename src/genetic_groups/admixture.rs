@@ -38,6 +38,9 @@ pub struct AdmixtureFit {
     pub converged: bool,
     /// The log-likelihood of the last round's starting point.
     pub log_likelihood: f64,
+    /// `frequencies[marker * groups + group]`: each group's allele frequency at each marker, from
+    /// the last round.
+    pub frequencies: Vec<f64>,
 }
 
 /// The EM from hard groups `start` (`0..groups`, one entry a sample): until a round raises the
@@ -123,6 +126,7 @@ pub fn fit_admixture(
         rounds,
         converged,
         log_likelihood,
+        frequencies,
     }
 }
 

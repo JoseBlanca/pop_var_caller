@@ -190,6 +190,9 @@ markers = 4912
 eigenvalues_over_noise_edge = [2.072, 1.163, 0.35]
 rounds = 37
 converged = true
+merged = 1
+fst_between_groups = [0.214]
+break_even_fst = [0.031]
 
 [[population_structure.by_sample]]
 sample = "TS-1"

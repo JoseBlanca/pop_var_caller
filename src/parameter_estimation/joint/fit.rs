@@ -3416,22 +3416,53 @@ fn trace_the_returned_fit(
 /// One progress line's worth of what the group fit found.
 fn what_the_group_fit_found(fit: &GroupFit) -> String {
     match &fit.outcome {
-        GroupOutcome::OneGroup(reason) => format!("one group ({reason})"),
+        GroupOutcome::OneGroup(reason) => format!("one group ({reason}){}", pairs_of(fit)),
         GroupOutcome::Groups {
             membership,
             rounds,
             converged,
-        } => format!(
-            "{} groups from {} markers; shares fitted in {rounds} round(s){}",
-            membership.group_count(),
-            fit.markers.unwrap_or(0),
-            if *converged {
-                ""
-            } else {
-                ", stopped at the limit"
-            }
-        ),
+        } => {
+            format!(
+                "{} groups from {} markers; shares fitted in {rounds} round(s){}",
+                membership.group_count(),
+                fit.markers.unwrap_or(0),
+                if *converged {
+                    ""
+                } else {
+                    ", stopped at the limit"
+                },
+            ) + &pairs_of(fit)
+        }
     }
+}
+
+/// Each pair of groups' F_ST against its break-even, and the merges, for the progress line.
+fn pairs_of(fit: &GroupFit) -> String {
+    if fit.pairs.is_empty() {
+        return String::new();
+    }
+    let pairs: Vec<String> = fit
+        .pairs
+        .iter()
+        .map(|pair| {
+            format!(
+                "{}-{} {:.3} (needs {:.3})",
+                pair.groups[0] + 1,
+                pair.groups[1] + 1,
+                pair.fst,
+                pair.break_even
+            )
+        })
+        .collect();
+    format!(
+        "; F_ST between groups {}{}",
+        pairs.join(", "),
+        match fit.merged {
+            0 => String::new(),
+            1 => "; one pair merged as too alike".to_string(),
+            n => format!("; {n} pairs merged as too alike"),
+        }
+    )
 }
 
 /// What the SNP/indel half of [`fit_jointly`] hands back from inside the evidence's loan.

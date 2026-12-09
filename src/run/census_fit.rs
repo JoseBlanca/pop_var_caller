@@ -690,6 +690,18 @@ fn the_population_structure_report(fit: &GroupFit) -> PopulationStructure {
             .unwrap_or_default(),
         rounds,
         converged,
+        merged: (fit.merged > 0).then(|| u32::try_from(fit.merged).expect("a handful of merges")),
+        // Three decimals: an F_ST from a few thousand markers.
+        fst_between_groups: fit
+            .pairs
+            .iter()
+            .map(|pair| (pair.fst * 1e3).round() / 1e3)
+            .collect(),
+        break_even_fst: fit
+            .pairs
+            .iter()
+            .map(|pair| (pair.break_even * 1e3).round() / 1e3)
+            .collect(),
         by_sample: Vec::new(),
     }
 }

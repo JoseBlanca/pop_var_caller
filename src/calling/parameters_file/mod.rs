@@ -1090,6 +1090,19 @@ pub struct PopulationStructure {
     pub rounds: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub converged: Option<bool>,
+    /// **How many times two groups found were merged** because they differed too little to be
+    /// worth separate priors (`cohort_groups_prior.md` §9.6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<u32>,
+    /// **Each pair of the final groups' F_ST**, pairs in order `(1, 2), (1, 3), …, (2, 3), …`;
+    /// where the groups were merged into one, the last two's. Hudson's, with the part the
+    /// frequencies' estimation noise adds taken off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fst_between_groups: Vec<f64>,
+    /// **The F_ST each pair must reach to be worth separate priors**, in the same order: above
+    /// it, the groups' own frequencies give their samples a closer prior than a merged one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub break_even_fst: Vec<f64>,
     /// One row a sample when `groups` is 2 or more; none when it is 1.
     #[serde(default)]
     pub by_sample: Vec<MembershipRow>,
@@ -2150,6 +2163,9 @@ pub(crate) mod tests {
                 eigenvalues_over_noise_edge: vec![2.072, 1.163, 0.35],
                 rounds: Some(37),
                 converged: Some(true),
+                merged: Some(1),
+                fst_between_groups: vec![0.214],
+                break_even_fst: vec![0.031],
                 by_sample: vec![
                     MembershipRow {
                         sample: "TS-1".into(),

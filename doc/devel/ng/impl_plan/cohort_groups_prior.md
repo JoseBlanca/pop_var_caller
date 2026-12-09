@@ -282,6 +282,7 @@ The parameters file records which frequencies the coefficient was measured again
 - `eigenvalues_over_noise_edge` (up to seven, three decimals), so a reader can see how far above
   noise each kept axis stood;
 - `rounds` and `converged`, the EM's;
+- `merged`, `fst_between_groups`, `break_even_fst` (§9.6);
 - `by_sample`, as in step 1.
 
 Calling still reads only `groups` and `by_sample`.
@@ -296,3 +297,49 @@ Calling still reads only `groups` and `by_sample`.
   parameters files differ by the new section only.
 - Tomato: `estimate-parameters` on tomato1 and tomato2 gives the report's groups (§5).
 - Code review before handing back.
+
+### 9.6 Groups too alike to be worth separate priors are merged
+
+**Owner, 2026-12-09:** the goal is groups that give different priors, not the true number of
+populations; two groups at F_ST 0.05 have nearly the same frequencies. The report's §4.1 agrees:
+at 3x, groups of about 14 at F_ST 0.05 gained 5 true heterozygotes in 1,000 over the pooled prior,
+against 42 in 1,000 at F_ST 0.25.
+
+The Wigner rule tests whether structure can be detected, so a second test runs after the EM
+(`src/genetic_groups/separation.rs`), for every pair of groups `g`, `h`:
+
+- **Their F_ST**: Hudson's, `Σ(F_g − F_h)²  / Σ F_g(1−F_h) + F_h(1−F_g)` over the markers, with the
+  squared difference the frequencies' estimation noise adds, `Σ σ_g² + σ_h²`, taken off the top.
+- **Its break-even**: merging puts each sample of `g` off by `(W_h/W)·δ` from its group's true
+  frequency, splitting leaves it off by its group's noise. Summed over the samples (`W` the groups'
+  summed shares) the split pays when `(W_g·W_h/W)·Σδ² > Σ W_g·σ_g² + W_h·σ_h² − W·σ_c²`, with `σ_c²`
+  the merged frequency's noise. Divided by Hudson's denominator, that is an F_ST.
+- **σ² from the reads**: each sample carries `Q_ig² · (2 − v/(π(1−π))) / (π(1−π))` of Fisher
+  information about `F_g`, where `v` is the variance of its genotype given its reads: two
+  chromosomes' worth when its genotype is certain, none when it has no reads.
+
+The pair farthest below its break-even (by ratio) is merged: its starting k-means members become
+one group, and the EM reruns with one group fewer, until every pair clears
+`GroupFitConfig::split_margin` (1.0) times its break-even or one group is left
+(`OneGroupReason::GroupsTooAlike`).
+
+**Simulated** (three groups, 5,000 markers, true groups as the EM's start; `separation_probe`):
+
+| groups, depth | measured F_ST at true 0 / 0.02 / 0.05 / 0.25 | break-even |
+|---|---|---|
+| 3 × 16, 3x | 0.008 / 0.025 / 0.055 / 0.256 | 0.048 |
+| 3 × 16, 10x | 0.003 / 0.024 / 0.055 / 0.258 | 0.034 |
+| 3 × 50, 3x | 0.001 / 0.023 / 0.057 / 0.256 | 0.016 |
+| 3 × 5, 3x | 0.018 / 0.038 / 0.065 / 0.256 | 0.15 |
+
+The measured F_ST is close to the truth, a little high in small groups (the noise correction is
+not complete there). The table starts the EM from the true groups; the fit starts it from k-means,
+whose groups are chosen to differ as much as possible, so its F_ST of weakly separated groups will
+read somewhat higher still. Both errors lean towards keeping groups apart.
+
+**Approximations** (code review, 2026-12-09): each group's information leaves out what an admixed
+sample's other groups share with it, so its σ² is somewhat low for admixed samples; a pair's merged
+information is computed with `(Q_g + Q_h)²`, exact. A frequency with less than four chromosomes'
+worth of information is given the variance 1/4 of one nothing is known of. The break-even ignores calling's pull towards the cohort (§4.1), which lowers
+the split's noise, so the true break-even is somewhat lower; `split_margin` is set in step 5 with
+the other constants.
