@@ -57,6 +57,7 @@ use crate::run::psp_writer_line::{PspTrailer, PspWriterLine};
 use crate::types::{Bp, ContigId, GenomeRegion, Position, ReadGroupId};
 
 use super::read_filter_provenance::read_filter_parameters;
+use super::recalibration::recalibrate_sample;
 use super::walker::{WalkReference, run_generators};
 use super::{RunError, RunSegments, Segmentation, WalkProgress};
 
@@ -485,6 +486,15 @@ impl SampleObservationGatherer {
             &segmentation,
             provenance,
         );
+        // **The first pass, before the walk**: the sample's tables have to exist before its first
+        // read is charged (`base_quality_recalibration.md` §3.1).
+        let recalibration = recalibrate_sample(
+            reads.sample_name(),
+            &reads,
+            &only_sample.read_groups,
+            segmentation.analysed_regions(),
+            &walk_reference,
+        )?;
         let generators = run_generators(
             &walk_reference,
             inputs.locus_generator_settings,
@@ -492,6 +502,7 @@ impl SampleObservationGatherer {
             // criteria the ground was actually cut with, the same rule as direct mode's
             // by construction.
             segmentation.inputs(),
+            recalibration.quality_errors(),
         )?;
         // **Built before the walk**, with every generic stretch already marked walked —
         // `CensusPlan::writer_for` says why.
@@ -1120,12 +1131,32 @@ mod tests {
         read_filters: ReadFilterConfig,
         settings: PileupGeneratorConfig,
     ) -> Vec<SampleLocusObservations> {
+        direct_walk_charged(
+            paths,
+            reference,
+            segmentation,
+            read_filters,
+            settings,
+            Arc::default(),
+        )
+    }
+
+    /// [`direct_walk`], each read charged by its read group's table in `quality_errors`.
+    fn direct_walk_charged(
+        paths: &[PathBuf],
+        reference: &OpenReference,
+        segmentation: Arc<Segmentation>,
+        read_filters: ReadFilterConfig,
+        settings: PileupGeneratorConfig,
+        quality_errors: Arc<crate::read::quality_errors::SampleQualityErrors>,
+    ) -> Vec<SampleLocusObservations> {
         let reads =
             SampleReads::open_only_sample(paths, reference, read_filters).expect("the direct open");
         let generators = run_generators(
             &WalkReference::of(reference).expect("bases"),
             settings,
             segmentation.inputs(),
+            quality_errors,
         )
         .expect("generators");
         SampleLocusObservationsIterator::new(RunSegments::of(segmentation), reads, generators)
@@ -1217,6 +1248,46 @@ mod tests {
 
         assert_eq!(header.format_version, crate::psp::FORMAT_VERSION);
         assert_eq!(header.manifest, Manifest::as_this_build_writes_it());
+    }
+
+    /// **The tables a walk is given reach its reads.** The same fixture walked with no tables and
+    /// with a table that doubles every error for its read group: no observation is charged less,
+    /// and the walk as a whole is charged more. Which site charges what is tested in the pileup;
+    /// this is the wiring from `run_generators` to the reads.
+    #[test]
+    fn the_tables_given_to_a_walk_reach_its_reads() {
+        use crate::read::quality_errors::{RecalibrationTable, SampleQualityErrors};
+        let (_reference_dir, reference) = fixture_reference(true);
+        let (_a_dir, bam_a) = bam_with_library("NA12878", "libA", "a.bam");
+        let paths = vec![bam_a];
+        let walk = |tables| {
+            direct_walk_charged(
+                &paths,
+                &reference,
+                segmentation(),
+                ReadFilterConfig::default(),
+                PileupGeneratorConfig::default(),
+                tables,
+            )
+        };
+        let stated = walk(Arc::default());
+        let doubled = walk(Arc::new(SampleQualityErrors::from_tables([(
+            crate::types::ReadGroupId(0),
+            RecalibrationTable::scaled_identity(2.0),
+        )])));
+        assert_eq!(stated.len(), doubled.len());
+        let step = 1.0 / crate::types::SummedLogError::STEPS_PER_NAT as f64;
+        let mut added = 0.0;
+        for (stated, doubled) in stated.iter().zip(&doubled) {
+            assert_eq!(stated.observations.len(), doubled.observations.len());
+            for (s, d) in stated.observations.iter().zip(&doubled.observations) {
+                assert_eq!(s.bases, d.bases);
+                let more = d.q_sum.nats() - s.q_sum.nats();
+                assert!(more >= -step, "{s:?} against {d:?}");
+                added += more;
+            }
+        }
+        assert!(added > std::f64::consts::LN_2 - step, "{added}");
     }
 
     /// **The fixture can tell applied settings from the defaults** — the guard that makes
