@@ -88,11 +88,12 @@ case $stage in
     samples | tr ' ' '\n' | xargs -P "${JOBS:-4}" -I{} bash -c 'psp_one {}' ;;
   fit)
     depth=$4; cohort=$5; arm=$6; D=$W/runs/$depth/$cohort; mkdir -p "$D"
-    args=(); : > "$D/batches.tsv"
+    # One batch file an arm: arms of one cohort may run at the same time.
+    bt=$D/batches_$arm.tsv; args=(); : > "$bt"
     for s in $(members $cohort); do
-      args+=(--psp "$W/runs/$depth/psps/$s.psp"); printf '%s\tall\n' $s >> "$D/batches.tsv"
+      args+=(--psp "$W/runs/$depth/psps/$s.psp"); printf '%s\tall\n' $s >> "$bt"
     done
-    batch=(); [ $(members $cohort | wc -w) -gt 1 ] && batch=(--sequencing-batches "$D/batches.tsv")
+    batch=(); [ $(members $cohort | wc -w) -gt 1 ] && batch=(--sequencing-batches "$bt")
     # The joint fit is the same in every arm; a later arm starts from the off arm's answer, which
     # reaches the same fit (to its stopping rule) in a few passes.
     [ $arm != off ] && [ -s "$D/params_off.toml" ] && batch+=(--start-from "$D/params_off.toml")
