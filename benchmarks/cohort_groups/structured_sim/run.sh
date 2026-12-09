@@ -21,6 +21,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 W=$1; PVC=$2; stage=$3
 SIM=$W/sim; REF=$SIM/reference.fa; CAT=$W/catalog/reference.repeats.parquet
 SEED=${SEED:-7}; COVERAGE=30
+# Time and peak memory where the system has a time command that reports them (macOS `-l`, GNU `-v`);
+# nothing on a machine without one.
+TIMED=(); if [ -x /usr/bin/time ]; then
+  if /usr/bin/time -l true 2>/dev/null; then TIMED=(/usr/bin/time -l); else TIMED=(/usr/bin/time -v); fi
+fi
 SIMPY=${SIMPY:-$here/simulate.py}
 py() { uv run --quiet --with numpy python "$SIMPY" "$@"; }
 samples() { py samples; }
@@ -93,13 +98,13 @@ case $stage in
     [ $arm != off ] && [ -s "$D/params_off.toml" ] && batch+=(--start-from "$D/params_off.toml")
     structure=off; [[ $arm == on* ]] && structure=on
     contaminant=none; [[ $arm == *c ]] && contaminant=batch
-    PVC_POP_STRUCTURE=$structure PVC_CONTAMINANT_INBREEDING=$contaminant /usr/bin/time -l "$PVC" estimate-parameters --reference "$REF" \
+    PVC_POP_STRUCTURE=$structure PVC_CONTAMINANT_INBREEDING=$contaminant ${TIMED[@]+"${TIMED[@]}"} "$PVC" estimate-parameters --reference "$REF" \
       --catalog "$CAT" "${args[@]}" ${batch[@]+"${batch[@]}"} --threads 4 --output "$D/params_$arm.toml" \
       --log "$D/fit_$arm.log" --force --quiet 2> "$D/fit_$arm.time" ;;
   call)
     depth=$4; cohort=$5; arm=$6; D=$W/runs/$depth/$cohort; args=()
     for s in $(members $cohort); do args+=(--psp "$W/runs/$depth/psps/$s.psp"); done
-    /usr/bin/time -l "$PVC" call-from-psps --reference "$REF" --catalog "$CAT" "${args[@]}" \
+    ${TIMED[@]+"${TIMED[@]}"} "$PVC" call-from-psps --reference "$REF" --catalog "$CAT" "${args[@]}" \
       --parameters "$D/params_$arm.toml" --threads 4 --output "$D/calls_$arm.vcf.gz" \
       --log "$D/call_$arm.log" --force --quiet 2> "$D/call_$arm.time" ;;
   *) echo "unknown stage $stage"; exit 1 ;;
