@@ -81,7 +81,7 @@ use super::explain::{
     ssr_evidence_rows, too_wide_rows,
 };
 use super::psp_caller::{RecordRelease, ReleaseBatching};
-use super::recalibration::{SampleRecalibration, recalibrate_sample};
+use super::recalibration::{SampleRecalibration, SampleRecalibrationReport, recalibrate_sample};
 use super::records::{
     DEFAULT_MIN_SITE_QUALITY, ReferenceBesideScratch, a_written_genotype_carries_an_alternative,
     base_before_left_flank, evidence_for_output, padding_base_beside, read_alleles_for_record,
@@ -264,6 +264,8 @@ pub struct AlignedFilesVariantCaller {
     /// Each sample's read groups, in the same order as `samples`: what its first pass gives a
     /// recalibration table each (`base_quality_recalibration.md` §3.2).
     sample_read_groups: Vec<Vec<crate::types::ReadGroupId>>,
+    /// Each of the run's read groups' `@RG ID`, indexed by its id, for the run report.
+    read_group_names: Vec<String>,
     /// The reference the walk fetches its bases from, with its index parsed once for the run.
     ///
     /// **Opened at construction, not at the first locus**, so a reference that holds no bases is
@@ -381,6 +383,14 @@ impl AlignedFilesVariantCaller {
             assembly_check,
             samples,
             sample_read_groups,
+            read_group_names: (0..alignments.read_groups.len())
+                .map(|id| {
+                    let id = crate::types::ReadGroupId(
+                        u32::try_from(id).expect("a run has fewer read groups than a u32 names"),
+                    );
+                    alignments.read_groups.get(id).id.to_string()
+                })
+                .collect(),
             walk_reference,
             segmentation: Arc::new(segmentation),
             parameters,
@@ -479,6 +489,16 @@ impl AlignedFilesVariantCaller {
                 })
                 .collect::<Result<_, _>>()?
         };
+        let recalibration_reports = self
+            .samples
+            .iter()
+            .zip(&recalibrations)
+            .map(|(reads, recalibration)| {
+                SampleRecalibrationReport::of_walk(reads.sample_name(), recalibration, |id| {
+                    self.read_group_names[id.get() as usize].clone()
+                })
+            })
+            .collect();
         let mut walkers = Vec::with_capacity(self.samples.len());
         for (reads, recalibration) in self.samples.into_iter().zip(&recalibrations) {
             let generators = run_generators(
@@ -495,6 +515,7 @@ impl AlignedFilesVariantCaller {
             );
         }
         Ok(RunReadyToWalk {
+            recalibration_reports,
             segmentation: self.segmentation,
             merge_parameters: self.merge_parameters,
             walkers,
@@ -595,6 +616,7 @@ impl AlignedFilesVariantCaller {
         let reference_beside_the_loci = self.walk_reference.accessor();
         let pieces = self.walkers()?;
         let RunReadyToWalk {
+            recalibration_reports: _,
             segmentation,
             merge_parameters,
             walkers,
@@ -768,6 +790,7 @@ impl AlignedFilesVariantCaller {
         let settings = self.settings.clone();
         let pieces = self.walkers()?;
         let RunReadyToWalk {
+            recalibration_reports,
             segmentation,
             merge_parameters,
             walkers,
@@ -826,6 +849,7 @@ impl AlignedFilesVariantCaller {
             calling,
             walk: CohortWalkTallies::of(sample_names, sources, assembly_check),
             window_coverage_histograms,
+            recalibration_reports,
         })
     }
 }
@@ -1862,6 +1886,8 @@ where
 /// this run's configuration, is a signature a reader has to count their way through. The run's
 /// two entry points destructure it and take what each needs.
 struct RunReadyToWalk {
+    /// Each sample's base-quality recalibration, in the run's sample order, for the report.
+    recalibration_reports: Vec<SampleRecalibrationReport>,
     segmentation: Arc<Segmentation>,
     merge_parameters: MergeParameters,
     /// One per sample, in the run's sample order.
@@ -1964,6 +1990,9 @@ pub struct WrittenCohort {
     /// Each sample's coverage-by-GC histogram, or the reason it has none — `CalledCohort`'s
     /// own field, and carried for the same reason.
     pub window_coverage_histograms: Vec<SampleHistogram>,
+    /// Each sample's base-quality recalibration, in the run's sample order
+    /// (`base_quality_recalibration.md` §3.4), for the run report.
+    pub recalibration_reports: Vec<SampleRecalibrationReport>,
 }
 
 /// **What calling a cohort produced, whatever the observations were read from** — the part of
@@ -6131,6 +6160,7 @@ mod records_handed_over_as_the_run_finishes_them {
         let reference_for_the_merge = caller.walk_reference.accessor();
         let contigs = caller.walk_reference.contigs();
         let RunReadyToWalk {
+            recalibration_reports: _,
             segmentation: _,
             mut merge_parameters,
             walkers,

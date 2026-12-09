@@ -959,6 +959,9 @@ impl PspVariantCaller {
                         sample_name: psp.header().sample.clone(),
                         read: read.read,
                         read_filters_the_walk_applied: StoredSample::read_filters_of(psp.header()),
+                        recalibration: super::recalibration::SampleRecalibrationReport::of_header(
+                            psp.header(),
+                        ),
                     }
                 })
                 .collect(),
@@ -1024,6 +1027,9 @@ pub struct StoredSample {
     /// from different reads, and a cohort assembled from files walked under different filters
     /// would otherwise call without a word about it.
     pub read_filters_the_walk_applied: BTreeMap<String, ParameterValue>,
+    /// **The base-quality recalibration the walk that wrote this file applied**, as its header
+    /// records it (`base_quality_recalibration.md` §3.4), for the run report.
+    pub recalibration: super::recalibration::SampleRecalibrationReport,
 }
 
 impl StoredSample {

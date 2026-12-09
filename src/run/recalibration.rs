@@ -113,3 +113,146 @@ pub(crate) fn recalibrate_sample(
     let outcomes = recalibrate(&tally);
     Ok(SampleRecalibration { tally, outcomes })
 }
+
+/// **What a run report says about one sample's recalibration**: the record a psp header carries,
+/// with each read group's `@RG ID` beside it, row for row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SampleRecalibrationReport {
+    /// The sample, as its read groups name it.
+    pub sample: String,
+    /// What the first pass measured and the table charged.
+    pub record: RecalibrationRecord,
+    /// Each row's `@RG ID`, in the order of `record.read_groups`.
+    pub read_group_names: Vec<String>,
+}
+
+impl SampleRecalibrationReport {
+    /// A walked sample's: `names` gives the `@RG ID` of each of the run's read groups.
+    #[must_use]
+    pub fn of_walk(
+        sample: &str,
+        recalibration: &SampleRecalibration,
+        name_of: impl Fn(ReadGroupId) -> String,
+    ) -> Self {
+        let record = recalibration.record();
+        let read_group_names = record
+            .read_groups
+            .iter()
+            .map(|group| name_of(group.walk_local_id))
+            .collect();
+        Self {
+            sample: sample.to_string(),
+            record,
+            read_group_names,
+        }
+    }
+
+    /// A stored sample's, from its psp header.
+    #[must_use]
+    pub fn of_header(header: &crate::psp::Header) -> Self {
+        let read_group_names = header
+            .base_quality_recalibration
+            .read_groups
+            .iter()
+            .map(|group| {
+                header
+                    .read_groups
+                    .iter()
+                    .find(|identity| identity.walk_local_id == group.walk_local_id)
+                    .map_or_else(
+                        || group.walk_local_id.to_string(),
+                        |identity| identity.id.clone(),
+                    )
+            })
+            .collect();
+        Self {
+            sample: header.sample.clone(),
+            record: header.base_quality_recalibration.clone(),
+            read_group_names,
+        }
+    }
+
+    /// The report's lines for this sample: its depth, then one line a read group saying what each
+    /// stated quality was charged, in Phred, or why its stated qualities were kept.
+    #[must_use]
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = vec![format!(
+            "  {}: {:.1} reads a position over {} positions ({} dropped as likely variants of the \
+             sample)",
+            self.sample,
+            self.record.mean_depth,
+            self.record.positions,
+            self.record.dropped_positions
+        )];
+        for (group, name) in self.record.read_groups.iter().zip(&self.read_group_names) {
+            let phred = |error: f64| -10.0 * float::log10(error);
+            let line = match group.stated_qualities_kept {
+                Some(StatedQualitiesKeptReason::ShallowSample) => {
+                    "stated qualities kept: the sample has fewer than 15 reads a position"
+                        .to_string()
+                }
+                Some(StatedQualitiesKeptReason::TooFewMismatches) => {
+                    "stated qualities kept: fewer than 100 mismatches counted".to_string()
+                }
+                None => {
+                    let charged: Vec<String> = group
+                        .qualities
+                        .iter()
+                        .filter(|row| row.quality > 0)
+                        .map(|row| format!("{} → {:.1}", row.quality, phred(row.error)))
+                        .collect();
+                    format!("stated → charged quality: {}", charged.join(", "))
+                }
+            };
+            lines.push(format!("    read group {name}: {line}"));
+        }
+        lines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::psp::QualityRecalibrationRecord;
+
+    #[test]
+    fn the_report_says_what_each_quality_was_charged_or_why_it_was_not_recalibrated() {
+        let mut record = RecalibrationRecord::stated_for_tests(2);
+        record.mean_depth = 25.07;
+        record.positions = 7_999_900;
+        record.dropped_positions = 53_374;
+        record.read_groups[0].stated_qualities_kept = None;
+        record.read_groups[0].qualities = vec![
+            QualityRecalibrationRecord {
+                quality: 14,
+                counted_bases: 8_919_743,
+                mismatches: 309_957,
+                error: 0.034_75,
+            },
+            QualityRecalibrationRecord {
+                quality: 36,
+                counted_bases: 133_727_548,
+                mismatches: 25_518,
+                error: 1.908e-4,
+            },
+        ];
+        record.read_groups[1].stated_qualities_kept =
+            Some(StatedQualitiesKeptReason::TooFewMismatches);
+        let report = SampleRecalibrationReport {
+            sample: "S1".to_string(),
+            record,
+            read_group_names: vec!["lane1".to_string(), "lane2".to_string()],
+        };
+        assert_eq!(
+            report.lines(),
+            vec![
+                "  S1: 25.1 reads a position over 7999900 positions (53374 dropped as likely \
+                 variants of the sample)"
+                    .to_string(),
+                "    read group lane1: stated → charged quality: 14 → 14.6, 36 → 37.2".to_string(),
+                "    read group lane2: stated qualities kept: fewer than 100 mismatches counted"
+                    .to_string(),
+            ]
+        );
+    }
+}

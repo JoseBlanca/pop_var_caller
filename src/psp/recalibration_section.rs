@@ -16,12 +16,17 @@
 //!
 //! [[base-quality-recalibration.read-group]]
 //! walk-local-id = 0
-//! qualities = [[14, 8919743, 309957, 0.0347], [21, 1783594, 8655, 0.00485]]
+//!
+//! [[base-quality-recalibration.read-group.quality]]
+//! stated = 14
+//! counted-bases = 8919743
+//! mismatches = 309957
+//! error = 0.0347
 //! ```
 //!
-//! `qualities` holds one row for each stated quality the first pass counted bases at: the quality,
-//! the bases counted, how many of them differed from the reference, and the error the table
-//! charged that quality. Those are the qualities the sample's reads carry; the table's values at
+//! There is one `quality` row for each stated quality the first pass counted bases at: the
+//! quality, the bases counted, how many of them differed from the reference, and the error the
+//! table charged that quality. Those are the qualities the sample's reads carry; the table's values at
 //! other qualities follow from these by the rules of spec §3.3 and are not repeated. `stated-qualities-kept` is present, as `shallow-sample` or
 //! `too-few-mismatches`, where the table is the identity.
 
@@ -96,7 +101,18 @@ struct WireReadGroupRecalibration {
     walk_local_id: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     stated_qualities_kept: Option<StatedQualitiesKeptReason>,
-    qualities: Vec<(u8, u64, u64, f64)>,
+    #[serde(default)]
+    quality: Vec<WireQuality>,
+}
+
+/// One `[[base-quality-recalibration.read-group.quality]]` row.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct WireQuality {
+    stated: u8,
+    counted_bases: u64,
+    mismatches: u64,
+    error: f64,
 }
 
 impl From<&RecalibrationRecord> for WireRecalibration {
@@ -116,10 +132,15 @@ impl From<&RecalibrationRecord> for WireRecalibration {
                 .map(|group| WireReadGroupRecalibration {
                     walk_local_id: group.walk_local_id.get(),
                     stated_qualities_kept: group.stated_qualities_kept,
-                    qualities: group
+                    quality: group
                         .qualities
                         .iter()
-                        .map(|q| (q.quality, q.counted_bases, q.mismatches, q.error))
+                        .map(|row| WireQuality {
+                            stated: row.quality,
+                            counted_bases: row.counted_bases,
+                            mismatches: row.mismatches,
+                            error: row.error,
+                        })
                         .collect(),
                 })
                 .collect(),
@@ -140,15 +161,13 @@ impl From<WireRecalibration> for RecalibrationRecord {
                     walk_local_id: ReadGroupId(group.walk_local_id),
                     stated_qualities_kept: group.stated_qualities_kept,
                     qualities: group
-                        .qualities
+                        .quality
                         .into_iter()
-                        .map(|(quality, counted_bases, mismatches, error)| {
-                            QualityRecalibrationRecord {
-                                quality,
-                                counted_bases,
-                                mismatches,
-                                error,
-                            }
+                        .map(|row| QualityRecalibrationRecord {
+                            quality: row.stated,
+                            counted_bases: row.counted_bases,
+                            mismatches: row.mismatches,
+                            error: row.error,
                         })
                         .collect(),
                 })
