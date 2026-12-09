@@ -6,8 +6,9 @@
 //! 1. **One mate of an overlapping pair.** Where both mates of a pair cover the position, the second
 //!    mate leaves it entirely. The main walk keeps the higher-quality mate instead; choosing by
 //!    quality here would discard low-quality misreads and bias the rate low, so the choice is by
-//!    mate order. A read whose base is `N` stays: it counts toward the depth and takes a place
-//!    under the cap, but is never tallied and never counts toward the two-read rule.
+//!    mate order. Before that, a read whose base is not `A`, `C`, `G` or `T` (an `N`) is treated
+//!    as not covering the position: it counts toward nothing and leaves its mate in, as in the
+//!    prototype the rules were measured with (owner, 2026-12-09).
 //! 2. **At most [`MAX_READS_PER_POSITION`] reads**, the ones with the lowest hash of read name and
 //!    position, so the same input gives the same tally in whatever order the reads arrive.
 //! 3. **The two-read rule.** If one non-reference base appears in two or more of those reads, the
@@ -142,6 +143,9 @@ pub fn tally_position(
     let Some(reference_index) = base_index(reference_base) else {
         return;
     };
+    // A read whose base here is not A, C, G or T says nothing about misreads: it is treated as
+    // not covering the position, so it neither takes a place under the cap nor removes its mate.
+    reads.retain(|read| base_index(read.base).is_some());
     drop_second_mates_of_overlapping_pairs(reads);
     tally.positions += 1;
     tally.depth_sum += reads.len() as u64;
@@ -156,10 +160,8 @@ pub fn tally_position(
         return;
     }
     for read in reads.iter() {
-        // A base that is not A, C, G or T takes its place in the depth and the cap, as an aligned
-        // base of the read, but says nothing about misreads.
         let Some(read_index) = base_index(read.base) else {
-            continue;
+            unreachable!("reads whose base is not A, C, G or T were removed above");
         };
         let this_base = u32::from(is_counted_difference(
             read.base,
@@ -339,18 +341,18 @@ mod tests {
     }
 
     #[test]
-    fn an_n_base_counts_toward_the_depth_but_is_not_tallied() {
+    fn a_read_showing_n_is_as_if_it_did_not_cover_the_position() {
         let mut tally = SampleTally::default();
         let mut reads = vec![solo("r1", b'N'), solo("r2", b'N'), solo("r3", b'A')];
         tally_position(100, b'A', &mut reads, &mut tally);
-        assert_eq!(tally.depth_sum, 3);
+        assert_eq!(tally.depth_sum, 1);
         assert_eq!(tally.dropped_positions, 0);
         let group = tally_of(&tally, GROUP_A);
         assert_eq!((group.counted_bases[36], group.mismatches[36]), (1, 0));
     }
 
     #[test]
-    fn a_first_mate_showing_n_still_takes_its_second_mate_out() {
+    fn a_first_mate_showing_n_leaves_its_second_mate_in() {
         let mut tally = SampleTally::default();
         let mut first = solo("pair", b'N');
         first.mate_role = MateRole::FirstOfPair;
@@ -358,9 +360,9 @@ mod tests {
         second.mate_role = MateRole::SecondOfPair;
         let mut reads = vec![second, first];
         tally_position(100, b'A', &mut reads, &mut tally);
-        // Only the first mate, whose N is never tallied, is left.
+        // The first mate's N leaves the position, and the second mate's A is counted.
         assert_eq!(tally.depth_sum, 1);
-        assert!(tally.read_groups.is_empty());
+        assert_eq!(tally_of(&tally, GROUP_A).counted_bases[36], 1);
     }
 
     #[test]

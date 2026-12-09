@@ -161,7 +161,10 @@ blocks rather than a few large ones spread the count over more of the genome, so
 
 **At each position:**
 
-1. Take the caller's reads that cover it with an aligned base (not a deletion). **Where both mates
+1. Take the caller's reads that cover it with an aligned base (not a deletion) that is `A`, `C`, `G`
+   or `T`. A read showing `N` there is treated as not covering the position: an `N` says nothing
+   about misreads, so it takes no place under the cap, counts toward no depth, and does not remove
+   its mate (owner, 2026-12-09; the prototype did the same). **Where both mates
    of a pair cover the position, keep the first mate only**; the second leaves the position
    entirely: it is not tallied and counts toward neither the two-read rule nor the depth. The main
    walk keeps the higher-quality mate instead (`genome_walk.rs`); choosing by quality would discard
