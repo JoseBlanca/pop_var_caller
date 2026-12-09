@@ -51,7 +51,16 @@ Each depth against 300×, over the qualities with more than 1,000 counted mismat
 | 15× | 16 | −0.28 | 14 of 16 | 10 | (stated qualities kept) |
 | 15×, second seed | 16 | −0.29 | 14 of 16 | 10 | (stated qualities kept) |
 
-A negative difference means more errors measured at the lower depth.
+A negative difference means more errors measured at the lower depth. The differences are of measured
+rates, before pooling; "beyond 2 standard deviations" uses the noise of the difference, from both
+counts. The thinned copies are subsets of the 300× file and share reads with it, so the true noise
+of a difference is somewhat smaller than this assumes, and the counts beyond 2 standard deviations
+are if anything too low.
+
+**Against the criterion as written, even 60× fails**: its table is more than 0.1 units from 300×'s
+at 8 of 30 qualities (largest 0.24), with no depth effect behind it. 30× is more than 0.1 off at 10
+of 26. Over all 37 qualities, including those with fewer than 1,000 mismatches, 30×'s table is on
+average 0.14 units from 300×'s and at most 0.39.
 
 - **60× agrees with 300× within noise.** Half the qualities are higher, half lower, none beyond 2
   standard deviations. This is expected: the first pass keeps at most 30 reads a position, so at
@@ -62,7 +71,7 @@ A negative difference means more errors measured at the lower depth.
 **Cause: the two-read rule catches fewer of the sample's own variants at low depth.** A position is
 dropped when one non-reference base appears in two reads. Where the sample is heterozygous and only
 one read shows the other base, the position stays and that base is counted as a misread. Positions
-dropped: 28,884 at 300×, 24,389 at 30×, 13,648 at 15×. Over all qualities, mismatches per 10,000
+dropped: 28,884 at 300×, 28,711 at 60×, 24,389 at 30×, 13,648 at 15×. Over all qualities, mismatches per 10,000
 counted bases are 20.6 at 60× and 300×, 20.7 at 30×, and 21.5 at 15×. The specification's
 tomato measurement found the same effect (§2.1) and set the 15-read rule because of it.
 
@@ -105,3 +114,11 @@ owner decided (§3.3, step 5).
   alone puts two measurements more than 0.1 units apart about 6 times in 10.
 - **Unbinned qualities work**: the table follows the measured rates within 0.05 units where they are
   in order, and pools the sequencer's reversals.
+
+## 5. A criterion that can be met
+
+Recommended in place of §8's: **the mean signed difference from the deepest copy, over the
+qualities with more than 1,000 counted mismatches, is within 0.1 Phred units.** A depth effect, such
+as the two-read rule missing heterozygous positions, pushes every quality the same way and shows in
+the mean; counting noise goes both ways and cancels in it. Under it, 60× (−0.02) and 30× (−0.08)
+pass, and 15× (−0.28) fails, which the 15-read rule already allows for.
