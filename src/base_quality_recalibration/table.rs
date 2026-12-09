@@ -1,28 +1,41 @@
 //! **From a read group's tally to its recalibration table** (spec §3.3).
 //!
 //! The table gives, for every stated quality, the error the walk charges a base of that quality,
-//! as a natural log. It is the stated error times a ratio measured on the read group's own bases:
-//! the mismatches counted, divided by the mismatches the stated qualities predict.
+//! as a natural log. It comes from the rate at which the read group's own bases of each quality
+//! were seen to disagree with the reference.
 //!
 //! For each read group:
 //!
 //! 1. A sample averaging fewer than [`MIN_MEAN_DEPTH`] reads a position keeps its stated
 //!    qualities: the table is the identity.
 //! 2. So does a read group with fewer than [`MIN_GROUP_MISMATCHES`] counted mismatches.
-//! 3. Otherwise adjacent stated qualities are grouped, from the highest down, until each group has
-//!    at least 100 counted mismatches; a remainder at the low end joins the group above it. Each
-//!    group's ratio multiplies the stated errors of its qualities. A quality with no counted bases
-//!    takes the ratio of the nearest quality that has some. With tomato's five quality values each
-//!    group is one quality; with forty values, grouping keeps a rare quality from being set by a
-//!    few counts.
+//! 3. Otherwise **each counted quality keeps its own measured rate, pulled toward a parabola by how
+//!    few mismatches it has.** The work is in Phred units:
+//!    - a counted quality's *measured quality* is the Phred value of its rate, and its *counting
+//!      noise* the standard deviation the count alone gives that value ([`CountedQuality`]);
+//!    - a curve is fitted to the *correction*, measured minus stated quality, against the stated
+//!      quality, each point weighted by its counting noise and the scatter below: a parabola with 4
+//!      or more counted qualities, and with fewer one parameter fewer than there are points, so the
+//!      curve passes through each of them ([`CorrectionCurve`]);
+//!    - the *scatter* is how far the true measured qualities lie from the parabola beyond counting
+//!      noise, estimated from the same counts ([`scatter_variance`]);
+//!    - each counted quality's recalibrated quality is its measured quality and the curve's value,
+//!      weighted by scatter² against its counting noise²: thousands of mismatches keep nearly
+//!      their own value, a handful take the curve's;
+//!    - an uncounted quality between counted ones takes the curve's value; below the lowest or above
+//!      the highest counted quality, it takes the nearest counted quality's correction, because a
+//!      parabola extended past its points can turn sharply.
+//!
+//!    With tomato's five quality values each quality has thousands of mismatches and keeps nearly
+//!    its own rate; with forty values the curve keeps a rare quality from being set by a few counts.
 //! 4. The errors are made non-increasing in quality: each becomes the largest error of any quality
 //!    at or above it. Some places in the walk take the lowest quality over several bases and convert
 //!    that one; the lowest quality must then give the largest error.
 //! 5. Quality 0 keeps error 1. The walk sets a quality to 0 to charge a base nothing, and the table
 //!    leaves that alone.
-//! 6. No error is raised above [`MAX_RECALIBRATED_ERROR`] (¾); where the ratio would, the error is
-//!    ¾, or the stated error if that is higher. So an identity table leaves every quality exactly as
-//!    stated.
+//! 6. No error is raised above [`MAX_RECALIBRATED_ERROR`] (¾); where the recalibration would, the
+//!    error is ¾, or the stated error if that is higher. So an identity table leaves every quality
+//!    exactly as stated.
 
 use super::position::SampleTally;
 use super::{MAX_RECALIBRATED_ERROR, MIN_GROUP_MISMATCHES, MIN_MEAN_DEPTH, QUALITY_SLOTS};
@@ -150,23 +163,241 @@ pub fn recalibrate(tally: &SampleTally) -> Vec<ReadGroupRecalibration> {
         .collect()
 }
 
+/// Phred units per unit of natural log: an error `e` is `-PHRED_PER_LN · ln e` in Phred.
+const PHRED_PER_LN: f64 = 10.0 / std::f64::consts::LN_10;
+
+/// The Phred value of an error probability.
+fn phred_of(error: f64) -> f64 {
+    -PHRED_PER_LN * float::ln(error)
+}
+
+/// The error probability of a Phred value.
+fn error_of(phred: f64) -> f64 {
+    float::exp(-phred / PHRED_PER_LN)
+}
+
 /// The stated error of quality `quality`, as a probability.
 fn stated_error(quality: usize) -> f64 {
     float::exp(phred_to_ln_perr(quality as u8))
 }
 
+/// One stated quality with counted bases, as the curve and the pull see it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CountedQuality {
+    stated: f64,
+    /// The Phred value of the measured rate, −10·log₁₀((mismatches + ½) / (bases + 1)). The halves
+    /// keep a quality with no mismatch finite.
+    measured: f64,
+    /// The variance, in Phred units squared, that counting alone gives `measured`:
+    /// (10 / ln 10)² / (mismatches + ½).
+    noise_variance: f64,
+}
+
+impl CountedQuality {
+    fn from_counts(quality: usize, bases: u64, mismatches: u64) -> Self {
+        let mismatches = mismatches as f64 + 0.5;
+        Self {
+            stated: quality as f64,
+            measured: phred_of(mismatches / (bases as f64 + 1.0)),
+            noise_variance: PHRED_PER_LN * PHRED_PER_LN / mismatches,
+        }
+    }
+
+    /// How far the measured quality lies from the stated one, in Phred units.
+    fn correction(&self) -> f64 {
+        self.measured - self.stated
+    }
+}
+
+/// The correction, measured minus stated quality, as a polynomial in the stated quality: a parabola
+/// through 4 or more counted qualities, fitted by weighted least squares, and with fewer, the
+/// polynomial with as many parameters as points, which passes through each of them.
+///
+/// Fitting the correction rather than the measured quality makes the one-point case a constant
+/// correction, the same Phred shift for every quality, which is the stated rates times one ratio.
+/// For 2 or more points the two fits are the same curve.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CorrectionCurve {
+    /// The stated quality the polynomial is centred on, and the scale of its argument, so the
+    /// normal equations stay well conditioned: the argument is (stated − centre) / 10.
+    centre: f64,
+    /// Constant, linear and square terms; the unused ones are 0.
+    coefficients: [f64; 3],
+}
+
+impl CorrectionCurve {
+    /// Fit to `points`, each weighted by 1 / (its counting noise variance + `scatter_variance`).
+    /// `points` holds at least one quality, each stated quality once.
+    fn fit(points: &[CountedQuality], scatter_variance: f64) -> Self {
+        let parameters = points.len().min(3);
+        let centre = points.iter().map(|point| point.stated).sum::<f64>() / points.len() as f64;
+        let mut normal = [[0.0_f64; 3]; 3];
+        let mut target = [0.0_f64; 3];
+        for point in points {
+            let weight = 1.0 / (point.noise_variance + scatter_variance);
+            let basis = Self::basis(centre, point.stated);
+            for row in 0..parameters {
+                target[row] += weight * basis[row] * point.correction();
+                for column in 0..parameters {
+                    normal[row][column] += weight * basis[row] * basis[column];
+                }
+            }
+        }
+        Self {
+            centre,
+            coefficients: solve(normal, target, parameters),
+        }
+    }
+
+    fn basis(centre: f64, stated: f64) -> [f64; 3] {
+        let argument = (stated - centre) / 10.0;
+        [1.0, argument, argument * argument]
+    }
+
+    /// The curve's correction at stated quality `stated`.
+    fn at(&self, stated: f64) -> f64 {
+        let basis = Self::basis(self.centre, stated);
+        (0..3)
+            .map(|term| self.coefficients[term] * basis[term])
+            .sum()
+    }
+}
+
+/// Solve the first `size` rows and columns of `matrix · x = target` by Gaussian elimination with
+/// partial pivoting; the other entries of the result are 0. The matrix is a weighted least-squares
+/// normal matrix over distinct stated qualities, so it is not singular.
+fn solve(mut matrix: [[f64; 3]; 3], mut target: [f64; 3], size: usize) -> [f64; 3] {
+    for column in 0..size {
+        let pivot = (column..size)
+            .max_by(|&a, &b| matrix[a][column].abs().total_cmp(&matrix[b][column].abs()))
+            .expect("at least one row");
+        matrix.swap(column, pivot);
+        target.swap(column, pivot);
+        let pivot_row = matrix[column];
+        for row in column + 1..size {
+            let factor = matrix[row][column] / pivot_row[column];
+            for (entry, pivot_entry) in matrix[row][column..size]
+                .iter_mut()
+                .zip(&pivot_row[column..size])
+            {
+                *entry -= factor * pivot_entry;
+            }
+            target[row] -= factor * target[column];
+        }
+    }
+    let mut solution = [0.0_f64; 3];
+    for row in (0..size).rev() {
+        let known: f64 = (row + 1..size)
+            .map(|entry| matrix[row][entry] * solution[entry])
+            .sum();
+        solution[row] = (target[row] - known) / matrix[row][row];
+    }
+    solution
+}
+
+/// The scatter variance, in Phred units squared: how far the read group's true measured qualities
+/// lie from the parabola beyond counting noise, by the Paule–Mandel estimator.
+///
+/// It is the smallest value for which the misfit — the sum, over counted qualities, of each one's
+/// squared miss from the parabola divided by its variance (counting noise + scatter) — is no more
+/// than its degrees of freedom, the counted qualities minus the parabola's 3 parameters. With 3 or
+/// fewer counted qualities the curve passes through every point, there is nothing to estimate, and
+/// it is 0.
+///
+/// The misfit falls as the scatter grows, so the value is found by doubling an upper bound until
+/// the misfit is low enough, then halving the interval 100 times.
+fn scatter_variance(points: &[CountedQuality]) -> f64 {
+    let degrees_of_freedom = points.len() as f64 - 3.0;
+    if degrees_of_freedom <= 0.0 {
+        return 0.0;
+    }
+    let misfit = |scatter: f64| {
+        let curve = CorrectionCurve::fit(points, scatter);
+        points
+            .iter()
+            .map(|point| {
+                let miss = point.correction() - curve.at(point.stated);
+                miss * miss / (point.noise_variance + scatter)
+            })
+            .sum::<f64>()
+    };
+    if misfit(0.0) <= degrees_of_freedom {
+        return 0.0;
+    }
+    // A scatter of 10⁶ Phred units squared is far beyond any real data; stop there.
+    let mut upper = 1.0;
+    while misfit(upper) > degrees_of_freedom && upper < 1e6 {
+        upper *= 2.0;
+    }
+    let mut lower = 0.0;
+    for _ in 0..100 {
+        let middle = 0.5 * (lower + upper);
+        if misfit(middle) > degrees_of_freedom {
+            lower = middle;
+        } else {
+            upper = middle;
+        }
+    }
+    upper
+}
+
+/// Each stated quality's recalibrated quality, in Phred units: step 3 of the module documentation.
+/// Entry 0 is unused. `counts` has at least one counted base at a quality above 0.
+fn recalibrated_qualities(counts: &QualityTally) -> [f64; QUALITY_SLOTS] {
+    let points: Vec<CountedQuality> = (1..QUALITY_SLOTS)
+        .filter(|&quality| counts.counted_bases[quality] > 0)
+        .map(|quality| {
+            CountedQuality::from_counts(
+                quality,
+                counts.counted_bases[quality],
+                counts.mismatches[quality],
+            )
+        })
+        .collect();
+    let scatter = scatter_variance(&points);
+    let curve = CorrectionCurve::fit(&points, scatter);
+
+    // Each counted quality's correction: its own with 3 or fewer points, which the curve passes
+    // through; otherwise its own and the curve's, weighted by scatter against counting noise.
+    let mut counted_correction = [None::<f64>; QUALITY_SLOTS];
+    for point in &points {
+        let correction = if points.len() <= 3 {
+            point.correction()
+        } else {
+            let own_weight = scatter / (scatter + point.noise_variance);
+            own_weight * point.correction() + (1.0 - own_weight) * curve.at(point.stated)
+        };
+        counted_correction[point.stated as usize] = Some(correction);
+    }
+
+    let lowest = points.first().expect("a counted quality").stated as usize;
+    let highest = points.last().expect("a counted quality").stated as usize;
+    let mut recalibrated = [0.0_f64; QUALITY_SLOTS];
+    for (quality, value) in recalibrated.iter_mut().enumerate().skip(1) {
+        let correction = match counted_correction[quality] {
+            Some(correction) => correction,
+            // Not extended past the counted qualities: a parabola can turn sharply there.
+            None if quality < lowest => counted_correction[lowest].expect("counted"),
+            None if quality > highest => counted_correction[highest].expect("counted"),
+            None => curve.at(quality as f64),
+        };
+        *value = quality as f64 + correction;
+    }
+    recalibrated
+}
+
 /// The table measured from one read group's counts: steps 3 to 6 of the module documentation.
-/// The 15-read and 100-mismatch rules are [`recalibrate`]'s, which alone calls this; with fewer
-/// than 100 mismatches here all qualities form one group, and with none the table is the identity
-/// (a ratio of 0 would charge every base nothing).
+/// The 15-read and 100-mismatch rules are [`recalibrate`]'s, which alone calls this; with no
+/// mismatches the table is the identity, so a read group is never charged a rate measured from
+/// nothing.
 fn table_from_tally(counts: &QualityTally) -> RecalibrationTable {
     if counts.total_mismatches() == 0 {
         return RecalibrationTable::identity();
     }
-    let ratios = ratio_by_quality(counts);
+    let recalibrated = recalibrated_qualities(counts);
     let mut errors = [1.0_f64; QUALITY_SLOTS];
     for quality in 1..QUALITY_SLOTS {
-        errors[quality] = stated_error(quality) * ratios[quality];
+        errors[quality] = error_of(recalibrated[quality]);
     }
     // Step 4: non-increasing in quality.
     for quality in (1..QUALITY_SLOTS - 1).rev() {
@@ -187,63 +418,6 @@ fn table_from_tally(counts: &QualityTally) -> RecalibrationTable {
     RecalibrationTable { ln_errors }
 }
 
-/// Each quality's ratio of counted to predicted mismatches, from the grouping of step 3. Entry 0 is
-/// unused. With no counted bases at all, every ratio is 1.
-fn ratio_by_quality(counts: &QualityTally) -> [f64; QUALITY_SLOTS] {
-    // The qualities with counted bases, highest first, cut into groups of at least 100 mismatches.
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut open: Vec<usize> = Vec::new();
-    let mut open_mismatches = 0u64;
-    for quality in (1..QUALITY_SLOTS).rev() {
-        if counts.counted_bases[quality] == 0 {
-            continue;
-        }
-        open.push(quality);
-        open_mismatches += counts.mismatches[quality];
-        if open_mismatches >= MIN_GROUP_MISMATCHES {
-            groups.push(std::mem::take(&mut open));
-            open_mismatches = 0;
-        }
-    }
-    if !open.is_empty() {
-        match groups.last_mut() {
-            Some(above) => above.extend(open),
-            None => groups.push(open),
-        }
-    }
-
-    // Each observed quality's ratio.
-    let mut observed_ratio = [None::<f64>; QUALITY_SLOTS];
-    for group in &groups {
-        let mismatches: u64 = group.iter().map(|&q| counts.mismatches[q]).sum();
-        let predicted: f64 = group
-            .iter()
-            .map(|&q| counts.counted_bases[q] as f64 * stated_error(q))
-            .sum();
-        let ratio = mismatches as f64 / predicted;
-        for &quality in group {
-            observed_ratio[quality] = Some(ratio);
-        }
-    }
-
-    // Every other quality takes the ratio of the nearest observed one; on a tie, the higher.
-    let mut ratios = [1.0_f64; QUALITY_SLOTS];
-    for (quality, ratio_slot) in ratios.iter_mut().enumerate().skip(1) {
-        let nearest = (0..QUALITY_SLOTS).find_map(|distance| {
-            let above = quality + distance;
-            let below = quality.checked_sub(distance).filter(|&q| q >= 1);
-            [Some(above).filter(|&q| q < QUALITY_SLOTS), below]
-                .into_iter()
-                .flatten()
-                .find_map(|q| observed_ratio[q])
-        });
-        if let Some(ratio) = nearest {
-            *ratio_slot = ratio;
-        }
-    }
-    ratios
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,8 +436,26 @@ mod tests {
         float::exp(table.ln_error(quality))
     }
 
+    /// The table's error at `quality` as a Phred value.
+    fn phred(table: &RecalibrationTable, quality: u8) -> f64 {
+        phred_of(error(table, quality))
+    }
+
+    /// The measured rate of `mismatches` among `bases`, as the table computes it.
+    fn rate(bases: u64, mismatches: u64) -> f64 {
+        (mismatches as f64 + 0.5) / (bases as f64 + 1.0)
+    }
+
     fn close(a: f64, b: f64) -> bool {
-        (a - b).abs() <= 1e-12 * a.abs().max(b.abs())
+        (a - b).abs() <= 1e-9 * a.abs().max(b.abs())
+    }
+
+    /// Counts of 10¹² bases at `quality` whose measured quality is `quality + correction`, so
+    /// precise that counting noise is negligible (about ±0.0005 Phred units).
+    fn exact(quality: u8, correction: f64) -> (u8, u64, u64) {
+        let bases = 1_000_000_000_000_u64;
+        let mismatches = (bases as f64 * error_of(f64::from(quality) + correction)).round() as u64;
+        (quality, bases, mismatches)
     }
 
     #[test]
@@ -278,58 +470,136 @@ mod tests {
     }
 
     #[test]
-    fn each_well_counted_quality_gets_its_own_measured_rate() {
-        // Quality 30 (stated 1 in 1,000) seen wrong twice as often; quality 20 (1 in 100) 1.5 times.
-        let counts = tally(&[(30, 200_000, 400), (20, 20_000, 300)]);
+    fn one_counted_quality_shifts_every_quality_by_its_correction() {
+        let counts = tally(&[(30, 100_000, 500)]);
         let table = table_from_tally(&counts);
-        assert!(close(error(&table, 30), 0.002));
-        assert!(close(error(&table, 20), 0.015));
-    }
-
-    #[test]
-    fn rare_qualities_are_grouped_until_each_group_has_100_mismatches() {
-        // 60 mismatches at each of qualities 40 to 36. From the top: {40, 39} reaches 120,
-        // {38, 37} reaches 120, and 36's 60 are a remainder that joins {38, 37}. Grouped from
-        // the bottom instead, the groups would be {36, 37} and {38, 39, 40}.
-        let counts = tally(&[
-            (40, 600_000, 60),
-            (39, 400_000, 60),
-            (38, 100_000, 60),
-            (37, 100_000, 60),
-            (36, 100_000, 60),
-        ]);
-        let table = table_from_tally(&counts);
-        let ratio_top = 120.0 / (600_000.0 * stated_error(40) + 400_000.0 * stated_error(39));
-        assert!(close(error(&table, 40), stated_error(40) * ratio_top));
-        assert!(close(error(&table, 39), stated_error(39) * ratio_top));
-        let ratio_low =
-            180.0 / (100_000.0 * (stated_error(38) + stated_error(37) + stated_error(36)));
-        for quality in [38, 37, 36] {
+        let correction = phred_of(rate(100_000, 500)) - 30.0;
+        assert!(close(error(&table, 30), rate(100_000, 500)));
+        for quality in [10u8, 25, 40, 60] {
             assert!(close(
                 error(&table, quality),
-                stated_error(usize::from(quality)) * ratio_low
+                error_of(f64::from(quality) + correction)
             ));
         }
     }
 
     #[test]
-    fn a_quality_with_no_bases_takes_the_ratio_of_the_nearest_one_that_has_some() {
-        // Quality 30 measured at twice its stated rate, quality 10 at three times.
-        let counts = tally(&[(30, 100_000, 200), (10, 1_000, 300)]);
+    fn two_counted_qualities_keep_their_own_rates_and_a_line_joins_them() {
+        let counts = tally(&[(30, 200_000, 400), (20, 20_000, 300)]);
         let table = table_from_tally(&counts);
-        // Quality 41, above everything counted, and 25, nearer 30 than 10, take quality 30's
-        // ratio; 12, nearer 10, takes quality 10's.
-        assert!(close(error(&table, 41), 2.0 * stated_error(41)));
-        assert!(close(error(&table, 25), 2.0 * stated_error(25)));
-        assert!(close(error(&table, 12), 3.0 * stated_error(12)));
-        // Quality 20 is 10 from each; a tie goes to the higher quality.
-        assert!(close(error(&table, 20), 2.0 * stated_error(20)));
+        let (at_30, at_20) = (phred_of(rate(200_000, 400)), phred_of(rate(20_000, 300)));
+        assert!(close(phred(&table, 30), at_30));
+        assert!(close(phred(&table, 20), at_20));
+        assert!(close(phred(&table, 25), 0.5 * (at_20 + at_30)));
     }
 
     #[test]
-    fn a_tally_without_mismatches_gives_the_identity_table() {
-        let counts = tally(&[(30, 100_000, 0)]);
-        assert_eq!(table_from_tally(&counts), RecalibrationTable::identity());
+    fn three_counted_qualities_keep_their_own_rates_and_a_parabola_joins_them() {
+        let entries = [
+            (36, 1_000_000, 600),
+            (27, 1_000_000, 4_000),
+            (14, 100_000, 8_000),
+        ];
+        let table = table_from_tally(&tally(&entries));
+        let corrections: Vec<(f64, f64)> = entries
+            .iter()
+            .map(|&(q, bases, mismatches)| {
+                (
+                    f64::from(q),
+                    phred_of(rate(bases, mismatches)) - f64::from(q),
+                )
+            })
+            .collect();
+        for &(q, correction) in &corrections {
+            assert!(close(phred(&table, q as u8), q + correction));
+        }
+        // The parabola through the three corrections, by Lagrange's formula, at quality 20.
+        let at = 20.0;
+        let lagrange: f64 = (0..3)
+            .map(|i| {
+                let (xi, yi) = corrections[i];
+                (0..3)
+                    .filter(|&j| j != i)
+                    .map(|j| (at - corrections[j].0) / (xi - corrections[j].0))
+                    .product::<f64>()
+                    * yi
+            })
+            .sum();
+        assert!((phred(&table, 20) - (at + lagrange)).abs() < 1e-9);
+    }
+
+    /// Corrections on a parabola with its lowest point at quality 25.
+    fn parabola(quality: f64) -> f64 {
+        -3.0 + 0.01 * (quality - 25.0) * (quality - 25.0)
+    }
+
+    #[test]
+    fn counts_on_a_parabola_give_its_values_between_them_and_the_end_corrections_beyond() {
+        let entries: Vec<_> = [14u8, 21, 27, 32, 36]
+            .iter()
+            .map(|&q| exact(q, parabola(f64::from(q))))
+            .collect();
+        let counts = tally(&entries);
+        let points: Vec<CountedQuality> = entries
+            .iter()
+            .map(|&(q, b, m)| CountedQuality::from_counts(usize::from(q), b, m))
+            .collect();
+        assert_eq!(scatter_variance(&points), 0.0);
+        let table = table_from_tally(&counts);
+        for quality in [21u8, 25, 30] {
+            assert!(
+                (phred(&table, quality) - (f64::from(quality) + parabola(f64::from(quality))))
+                    .abs()
+                    < 1e-3
+            );
+        }
+        // Past the counted qualities the parabola is not extended: quality 40 takes quality 36's
+        // correction (−1.79), not the parabola's (−0.75).
+        assert!((phred(&table, 40) - (40.0 + parabola(36.0))).abs() < 1e-3);
+        assert!((phred(&table, 10) - (10.0 + parabola(14.0))).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_well_counted_quality_keeps_its_own_rate_and_a_sparse_one_takes_the_curve() {
+        // Five qualities counted so precisely that their zigzag about the parabola (up to half a
+        // Phred unit) is real scatter, not noise; and quality 30 with 5 mismatches (counting noise
+        // ±1.9 units), measured 2 units above the parabola.
+        let zigzag = [(14u8, 0.0), (21, -0.5), (27, 0.5), (32, -0.3), (36, 0.0)];
+        let mut entries: Vec<_> = zigzag
+            .iter()
+            .map(|&(q, off)| exact(q, parabola(f64::from(q)) + off))
+            .collect();
+        let sparse_bases = (5.5 / error_of(30.0 + parabola(30.0) + 2.0) - 1.0).round() as u64;
+        entries.push((30, sparse_bases, 5));
+        let counts = tally(&entries);
+        let points: Vec<CountedQuality> = (1..QUALITY_SLOTS)
+            .filter(|&q| counts.counted_bases[q] > 0)
+            .map(|q| CountedQuality::from_counts(q, counts.counted_bases[q], counts.mismatches[q]))
+            .collect();
+        let scatter = scatter_variance(&points);
+        assert!(scatter > 0.01, "scatter variance {scatter}");
+        let curve = CorrectionCurve::fit(&points, scatter);
+        let table = table_from_tally(&counts);
+        for &(q, off) in &zigzag {
+            let measured = f64::from(q) + parabola(f64::from(q)) + off;
+            assert!((phred(&table, q) - measured).abs() < 0.01, "quality {q}");
+        }
+        let sparse = points.iter().find(|p| p.stated == 30.0).expect("counted");
+        let own_miss = sparse.correction() - curve.at(30.0);
+        let table_miss = phred(&table, 30) - 30.0 - curve.at(30.0);
+        assert!(own_miss > 1.5);
+        assert!(
+            table_miss.abs() < 0.2 * own_miss,
+            "{table_miss} against {own_miss}"
+        );
+    }
+
+    #[test]
+    fn a_counted_quality_without_mismatches_gets_a_finite_error() {
+        let counts = tally(&[(30, 1_000_000, 0), (20, 100_000, 1_000)]);
+        let table = table_from_tally(&counts);
+        assert!(error(&table, 30) > 0.0 && error(&table, 30) < error(&table, 20));
+        assert!(close(error(&table, 30), rate(1_000_000, 0)));
     }
 
     #[test]
@@ -349,19 +619,35 @@ mod tests {
         let counts = tally(&[(0, 1_000, 900), (30, 100_000, 500)]);
         let table = table_from_tally(&counts);
         assert_eq!(table.ln_error(0), 0.0);
-        // Quality 0's counts do not enter quality 30's ratio of 5.
-        assert!(close(error(&table, 30), 5.0 * stated_error(30)));
+        // Quality 0's counts do not enter quality 30's rate.
+        assert!(close(error(&table, 30), rate(100_000, 500)));
     }
 
     #[test]
     fn no_error_is_raised_above_three_quarters() {
-        // Ratio about 5: quality 3 (stated 0.5) would become 2.5, and quality 2 (stated 0.63) 3.2.
-        let counts = tally(&[(3, 1_000, 2_500)]);
+        // Quality 3 (stated 0.5) measured at 0.99; quality 2 (stated 0.63) shifted as much.
+        let counts = tally(&[(3, 1_000, 990)]);
         let table = table_from_tally(&counts);
         assert!(close(error(&table, 3), 0.75));
         assert!(close(error(&table, 2), 0.75));
         // Quality 1 states 0.79, above ¾ already, and keeps it.
         assert!(close(error(&table, 1), stated_error(1)));
+    }
+
+    #[test]
+    fn a_tally_without_mismatches_gives_the_identity_table() {
+        let counts = tally(&[(30, 100_000, 0)]);
+        assert_eq!(table_from_tally(&counts), RecalibrationTable::identity());
+    }
+
+    #[test]
+    fn with_three_or_fewer_counted_qualities_there_is_no_scatter_to_estimate() {
+        let points = [
+            CountedQuality::from_counts(30, 1_000, 900),
+            CountedQuality::from_counts(20, 1_000, 1),
+            CountedQuality::from_counts(10, 1_000, 500),
+        ];
+        assert_eq!(scatter_variance(&points), 0.0);
     }
 
     /// A sample tally of one read group with these counts and this mean depth.
@@ -403,6 +689,6 @@ mod tests {
             (outcome[0].counted_bases, outcome[0].mismatches),
             (100_000, 100)
         );
-        assert!(close(error(&outcome[0].table, 30), 0.001));
+        assert!(close(error(&outcome[0].table, 30), rate(100_000, 100)));
     }
 }

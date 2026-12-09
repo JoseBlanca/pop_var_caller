@@ -54,8 +54,8 @@ pub const MAX_READS_PER_POSITION: usize = 30;
 /// qualities (spec §3.3, step 1).
 pub const MIN_MEAN_DEPTH: f64 = 15.0;
 
-/// The counted mismatches a read group needs for a table, and each group of adjacent qualities
-/// needs for its own ratio (spec §3.3, steps 2 and 3).
+/// The counted mismatches a read group needs for a measured table; with fewer it keeps its stated
+/// qualities (spec §3.3, step 2).
 pub const MIN_GROUP_MISMATCHES: u64 = 100;
 
 /// The largest error the table may raise a quality to: a base that is pure noise is wrong 3 times

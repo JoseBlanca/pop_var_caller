@@ -127,6 +127,27 @@ whose stated quality was correct, and the design accepts it (§5).
 - Data with unbinned qualities (about 40 values).
 - Calls: whether genotypes improve. The implementation plan's last milestone measures that.
 
+### 2.6 Measured quality against stated quality
+
+For each of the 10 samples, the measured quality (the Phred value of the measured rate) was fitted
+against the stated quality over the 5 values, from the prototype's full-depth counts, each point
+weighted by its counting noise (§3.3): ±0.03 to ±0.05 Phred units at quality 14, which has 8,000 to
+22,000 mismatches a sample, and ±0.16 to ±0.38 at qualities 21 to 36, which have 130 to 750. Script:
+`tmp/curve_fit/wfit.py` in the `bq-recal` worktree.
+
+| largest miss, Phred units | 482 | 485 | 505 | 506 | 511 | 512 | 513 | 514 | 538 | 543 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| line (2 parameters) | 2.43 | 0.46 | 0.47 | 0.58 | 0.67 | 0.41 | 0.63 | 0.23 | 0.38 | 0.80 |
+| parabola (3) | 1.05 | 0.24 | 0.35 | 0.51 | 0.39 | 0.37 | 0.52 | 0.20 | 0.31 | 0.14 |
+
+(Samples are SRR7279 followed by the number.) The parabola's misses are within counting noise
+(chi-square, 2 degrees of freedom, p above 0.05) in 5 samples and beyond it in 5: SRR7279482
+(p = 0.003) and four samples, 505, 506, 512 and 513, which share one pattern, quality 21 below the
+curve and 27 above it. A smooth curve with few parameters cannot follow that, while a rate measured
+per quality has no such bias. Hence §3.3: per-quality rates, with the curve only where counts are
+few. The scatter around the parabola, estimated as in §3.3 from the same counts, is 0.20 to 0.73
+units in 6 samples and 0 in 4.
+
 ## 3. The design
 
 ### 3.1 When it runs: a first pass before the psp is written
@@ -201,23 +222,48 @@ For each read group of the sample:
 1. **If the sample's mean depth over the blocks (§3.2) is below 15 reads a position**, the table
    is the identity: every quality keeps its stated error.
 2. **If the read group has fewer than 100 counted mismatches in total**, the table is the identity.
-3. Otherwise, **group adjacent stated qualities**, starting from the highest, until each group has
-   at least 100 counted mismatches; a remainder at the low end joins the group above it. A group's
-   ratio is its mismatches divided by the mismatches its stated qualities predict (the sum, over its
-   counted bases, of each base's stated error). Every quality in the group is charged its stated
-   error times the ratio. A quality with no counted bases joins the group of the nearest quality
-   that has some.
+3. Otherwise, **each counted quality keeps its own measured rate, pulled toward a parabola by how
+   few mismatches it has** (owner, 2026-12-09; the measurements are in §2.6). In detail:
+   - **The measured quality.** For each stated quality *q* with counted bases, its *measured
+     quality* is the Phred value of its measured rate, −10·log₁₀((*m* + ½) / (*n* + 1)) for *m*
+     mismatches among *n* counted bases. The halves keep a quality with no mismatch finite. Its
+     *counting noise*, the standard deviation that the count alone gives it, is
+     (10 / ln 10) / √(*m* + ½) Phred units: ±0.43 at 100 mismatches, ±0.14 at 1,000.
+   - **The curve.** Measured quality is fitted against stated quality by weighted least squares,
+     each point weighted by 1 / (its counting noise² + *s*²). The curve is a parabola when 4 or more
+     qualities are counted, and when fewer it has one parameter fewer than there are counted
+     qualities: a parabola through 3, a line through 2, a constant offset for 1.
+   - **The scatter *s*** is how far the read group's true measured qualities lie from the parabola,
+     beyond counting noise. It is estimated from the read group's own counts (the Paule–Mandel
+     estimator): the smallest *s* ≥ 0 for which the sum of squared misses, each divided by its
+     point's variance (counting noise² + *s*²), is no more than the number of counted qualities
+     minus 3. With fewer than 4 counted qualities the curve passes through every point and *s* is
+     not needed.
+   - **The pull.** A counted quality's recalibrated quality is *w* × its measured quality +
+     (1 − *w*) × the curve's value, with *w* = *s*² / (*s*² + its counting noise²). A quality with
+     thousands of mismatches keeps nearly its own value; one with a handful takes the curve's. With
+     *s* = 0 every counted quality takes the curve's value: the counts are then consistent with the
+     curve, which is the more precise of the two.
+   - **Uncounted qualities** between the lowest and highest counted quality take the curve's value.
+     Below the lowest or above the highest, the curve is not extended: such a quality takes the
+     correction of the nearest counted quality, its recalibrated quality minus its stated quality.
+     (A parabola extended past its points can turn sharply: on tomato, predicting quality 14 from
+     the other four missed by up to 2.6 units.)
+   - The recalibrated error of a quality is 10^(−recalibrated quality / 10).
 4. **Make the errors non-increasing in quality**: each quality's error becomes the largest error of
    any quality at or above it. Some places in the walk take the lowest quality over several bases
    and convert that one; the lowest quality must then give the largest error.
 5. **Quality 0 keeps error 1.** The walk sets a read's quality to 0 to charge it nothing (a mate
    that lost an overlap, the indel-only fallback); the table maps 0 to itself.
 6. **No error goes above ¾ by the table** (a base that is pure noise is wrong 3 times in 4): where
-   the ratio raises an error above ¾, it becomes ¾, or the stated error if that is higher. An
+   the recalibration raises an error above ¾, it becomes ¾, or the stated error if that is higher. An
    identity table therefore leaves every quality exactly as stated.
 
-With tomato's 5 values each group is a single quality: each has thousands of counted mismatches.
-With 40 values, grouping keeps a rare quality from being set by a few counts.
+With tomato's 5 values each quality has thousands of counted mismatches over the first pass's 10 Mb,
+so each keeps nearly its own rate wherever the scatter is above 0. With 40 values, the pull keeps a
+rare quality from being set by a few counts. This rule replaced, on 2026-12-09 before it was used,
+one that grouped adjacent qualities until each group had 100 mismatches and gave an uncounted
+quality the ratio of the nearest counted one.
 
 ### 3.4 How calling uses the table
 
@@ -302,7 +348,7 @@ All by the owner.
 
 - **Unit tests** for each rule: the other-differences count (a 3-base deletion is one difference; a
   read with 5 low-quality mismatches is kept, one with 3 high-quality mismatches is not), the drop
-  rule, the cap, the grouping, the non-increasing errors, quality 0.
+  rule, the cap, the curve and the pull toward it, the non-increasing errors, quality 0.
 - **Against the prototype.** On the 9 tomato samples at 15 reads or more (the tenth gets the
   identity table), the table agrees with the prototype's
   sample-alone, full-depth rates (`tmp/en2_judge/rates/rf2hq.tsv`) within the difference expected
