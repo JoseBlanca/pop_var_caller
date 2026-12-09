@@ -757,3 +757,36 @@ mod separation_probe {
         }
     }
 }
+
+#[cfg(test)]
+mod margin_probe {
+    use super::tests::drawn_cohort;
+    use super::*;
+
+    #[test]
+    #[ignore = "a measurement, printed"]
+    fn groups_invented_without_structure() {
+        for &n in &[10_usize, 15, 20, 30, 48] {
+            for margin in [1.5, 1.0] {
+                let config = GroupFitConfig {
+                    noise_margin: margin,
+                    ..GroupFitConfig::default()
+                };
+                let (mut axes_found, mut kept) = (0, 0);
+                for seed in 0..20 {
+                    let (table, _) = drawn_cohort(&[n], 0.0, 3.0, 2000, 100 + seed);
+                    let fit = fit_genetic_groups(&table, &config);
+                    if fit.axes.as_ref().is_some_and(|a| a.kept() > 0) {
+                        axes_found += 1;
+                    }
+                    if fit.group_count() > 1 {
+                        kept += 1;
+                    }
+                }
+                println!(
+                    "n {n} margin {margin}: axes in {axes_found}/20, groups kept in {kept}/20"
+                );
+            }
+        }
+    }
+}
