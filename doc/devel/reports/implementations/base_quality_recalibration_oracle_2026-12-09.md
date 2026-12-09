@@ -134,7 +134,7 @@ with the build that keeps debug assertions on. These outputs were the same:
 
 **One check differs, by design: a run per BED line, joined, against one run over the whole BED.**
 The records and genotypes are identical (469 records, 3,752 genotypes); only QUAL moves, by 1.3 or
-less at nine records in ten. Each run builds its tables from the regions it analyses. A run over one
+less at nine records in ten and by 5.9 at most. Each run builds its tables from the regions it analyses. A run over one
 100 kb line counts only that line, and its tables differ from the whole-BED run's by up to 0.5
 Phred units at qualities 27 to 32, which is about the counting noise of 100 kb. Over the whole BED,
 SRR7279482's quality 27 is charged as 30.8; over the first line alone, 30.3; over the second, 31.2.
