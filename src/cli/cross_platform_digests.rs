@@ -345,7 +345,16 @@ mod tests {
     /// writes its shortened tract with the gap, so none of its reads is placed a copy off. Those
     /// caps were chance explanations of mismatches near read ends, the defect the floor removes.
     /// It was `cb3bdcf2e39c7f530012f8da6e2a7921`.
-    const FITTED_PARAMETERS_MD5: &str = "642e72a3bc3aeb828934025a2972408b";
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64) only, provisionally**, for
+    /// base-quality recalibration (`base_quality_recalibration.md` §3.4): every library's
+    /// multiplier is now 1, warranted `recalibrated`, with no count or error, where the fit set
+    /// it from its rate; `format_version` is 11; and the file's opening count of fitted groups and
+    /// prose move with the warrant. The fixture is shallower than 15 reads a position, so its
+    /// tables are the identity and the multipliers' change is the whole arithmetic change. **Not
+    /// yet measured on the real cohort with `scripts/promote_ng_oracle.sh`**, as this module asks
+    /// before re-recording. It was `642e72a3bc3aeb828934025a2972408b`.
+    const FITTED_PARAMETERS_MD5: &str = "b0169730dc84672d6cc638fdfbfadc11";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -617,7 +626,12 @@ mod tests {
     /// the shared-difference rule's `##FILTER=<ID=foreignDiff,…>` line, declared wherever the
     /// hidden-duplication filter runs. That line is the whole change: with it taken out the old
     /// checksum came back. It was `1e53b93a76646802605073109bd76c7d`.
-    const CALLS_MD5: &str = "5d649436c0bdeddb18843a39004f0ba9";
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64) only, provisionally**, with the
+    /// fit above: the calls are scored under multipliers of 1 in place of the fitted ones, and
+    /// the `##pvcParameters` md5 moves. **Not yet measured on the real cohort with
+    /// `scripts/promote_ng_oracle.sh`.** It was `5d649436c0bdeddb18843a39004f0ba9`.
+    const CALLS_MD5: &str = "ebfeca58b9b320051af01adb80cee5e0";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -815,7 +829,16 @@ mod tests {
     /// rule at medium indels were merged together (branch `dvgap-combined`): both change the reads'
     /// evidence, so the fit and the calls move. Checked on macOS (arm64) only; Linux not yet
     /// checked. It was `678f898cabf52228a28b6ccad0751882`.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "42bea155a69a62f55fd5fb99240fcfca";
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64) only, provisionally**, for
+    /// base-quality recalibration (`base_quality_recalibration.md` §3.4): every library's
+    /// multiplier is now 1, warranted `recalibrated`, with no count or error, where the fit set
+    /// it from its rate; `format_version` is 11; and the file's opening count of fitted groups and
+    /// prose move with the warrant. The fixture is shallower than 15 reads a position, so its
+    /// tables are the identity and the multipliers' change is the whole arithmetic change. **Not
+    /// yet measured on the real cohort with `scripts/promote_ng_oracle.sh`**, as this module asks
+    /// before re-recording. It was `42bea155a69a62f55fd5fb99240fcfca`.
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "348eea274b450421cd0a7e3c50616a04";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1072,7 +1095,12 @@ mod tests {
     /// the shared-difference rule's `##FILTER=<ID=foreignDiff,…>` line, declared wherever the
     /// hidden-duplication filter runs. That line is the whole change: with it taken out the old
     /// checksum came back. It was `d181fd48e94df0f8f047f29b0faccb0c`.
-    const WITH_ERRORS_CALLS_MD5: &str = "e7762238c1df417cd10f34d09174b9c0";
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64) only, provisionally**, with the
+    /// fit above: the calls are scored under multipliers of 1 in place of the fitted ones, and
+    /// the `##pvcParameters` md5 moves. **Not yet measured on the real cohort with
+    /// `scripts/promote_ng_oracle.sh`.** It was `e7762238c1df417cd10f34d09174b9c0`.
+    const WITH_ERRORS_CALLS_MD5: &str = "688cc5b9f4033c672d9671ea48c622c2";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1278,7 +1306,16 @@ mod tests {
     /// rule at medium indels were merged together (branch `dvgap-combined`): both change the reads'
     /// evidence, so the fit and the calls move. Checked on macOS (arm64) only; Linux not yet
     /// checked. It was `a55462091919f0348957f5ceb4a2e633`.
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "26f92f9901bcbf9233daf76e41cae7a2";
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64) only, provisionally**, for
+    /// base-quality recalibration (`base_quality_recalibration.md` §3.4): every library's
+    /// multiplier is now 1, warranted `recalibrated`, with no count or error, where the fit set
+    /// it from its rate; `format_version` is 11; and the file's opening count of fitted groups and
+    /// prose move with the warrant. The fixture is shallower than 15 reads a position, so its
+    /// tables are the identity and the multipliers' change is the whole arithmetic change. **Not
+    /// yet measured on the real cohort with `scripts/promote_ng_oracle.sh`**, as this module asks
+    /// before re-recording. It was `26f92f9901bcbf9233daf76e41cae7a2`.
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "48a99d4cda3c0167217248398c903f63";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1555,7 +1592,12 @@ mod tests {
     /// alternative reads, its 16.7 Phred penalty gone), and the header gains the shared-difference
     /// rule's `##FILTER=<ID=foreignDiff,…>` line. Linux not yet checked. It was
     /// `63dc44b875157bd90909a29b3029463a` on fixA-main.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "e5719b39328eb678fcf8e7836066e3f2";
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64) only, provisionally**, with the
+    /// fit above: the calls are scored under multipliers of 1 in place of the fitted ones, and
+    /// the `##pvcParameters` md5 moves. **Not yet measured on the real cohort with
+    /// `scripts/promote_ng_oracle.sh`.** It was `e5719b39328eb678fcf8e7836066e3f2`.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "f7b8a2203e4c09bc452b18b3b0a0cbcb";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).
@@ -1716,18 +1758,27 @@ mod tests {
 
     /// **The fit's standard errors have their recorded checksums** — recorded on arm64 Linux (glibc)
     /// and arm64 macOS; x86_64 not yet compared: the same cohort with sequencing errors in its
-    /// reads, whose file carries a standard error on every library's multiplier.
+    /// reads.
+    ///
+    /// **⚑ Since 2026-12-09 this file carries no error from the fit's matrix.** Until then every
+    /// library's multiplier carried one; now each multiplier is 1, `recalibrated`, with none, and
+    /// the two samples leave the density's and the inbreeding coefficients' errors unwritten. What
+    /// the checksums still pin here is the rest of the fit and the calls on reads with sequencing
+    /// errors; the matrix's errors are pinned by the 21-sample test below.
     #[test]
     fn a_fit_with_standard_errors_writes_the_same_bytes_on_every_platform() {
         let (fitted, called) = one_run_of(a_varying_cohort_with_sequencing_errors_on_disk, THREADS);
-        let multipliers_with_an_error = fitted
+        let recalibrated_multipliers = fitted
             .lines()
-            .filter(|line| line.contains("error_probability_multiplier = { value = "))
-            .filter(|line| line.contains("standard_error = "))
+            .filter(|line| {
+                line.contains(
+                    "error_probability_multiplier = { value = 1.0, warrant = \"recalibrated\" }",
+                )
+            })
             .count();
         assert_eq!(
-            multipliers_with_an_error, 3,
-            "each of the three libraries' multipliers carries the error this test exists to pin:\n\
+            recalibrated_multipliers, 3,
+            "each of the three libraries' multipliers is the recalibration's 1, with no error:\n\
              {fitted}"
         );
         let fitted_md5 = md5_hex(fitted.as_bytes());
@@ -1766,20 +1817,33 @@ mod tests {
     }
 
     /// **The errors computed a sample's block at a time have their recorded checksums too**: 21
-    /// samples, past the 20 at which the fit stops keeping the whole matrix. Every library's
-    /// multiplier carries an error.
+    /// samples, past the 20 at which the fit stops keeping the whole matrix.
+    ///
+    /// Until 2026-12-09 every library's multiplier carried such an error. Since then each
+    /// multiplier is 1, `recalibrated`, with none, and the matrix's errors reach the file through
+    /// the fitted density instead: its fixed non-reference share carries one.
     #[test]
     fn errors_computed_a_block_at_a_time_write_the_same_bytes_on_every_platform() {
         let (fitted, called) = one_run_of(a_cohort_past_the_whole_matrix, THREADS);
         let read_groups = SAMPLES_PAST_THE_WHOLE_MATRIX + 1;
-        let multipliers_with_an_error = fitted
+        let recalibrated_multipliers = fitted
             .lines()
-            .filter(|line| line.contains("error_probability_multiplier = { value = "))
-            .filter(|line| line.contains("standard_error = "))
+            .filter(|line| {
+                line.contains(
+                    "error_probability_multiplier = { value = 1.0, warrant = \"recalibrated\" }",
+                )
+            })
             .count();
         assert_eq!(
-            multipliers_with_an_error, read_groups,
-            "each of the {read_groups} libraries' multipliers carries an error:\n{fitted}"
+            recalibrated_multipliers, read_groups,
+            "each of the {read_groups} libraries' multipliers is the recalibration's 1:\n{fitted}"
+        );
+        assert!(
+            fitted
+                .lines()
+                .any(|line| line.starts_with("fixed_non_reference_share = ")
+                    && line.contains("standard_error = ")),
+            "the fitted density carries an error computed a block at a time:\n{fitted}"
         );
         let fitted_md5 = md5_hex(fitted.as_bytes());
         let calls_md5 = md5_hex(called.as_bytes());

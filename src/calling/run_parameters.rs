@@ -8,14 +8,12 @@
 //!
 //! # The four rules, and each has a failure attached
 //!
-//! **A read group with no usable rate gets the default scale and says so.** The calibration is a
-//! multiplier on each read's own reported error probability, and *no fit* is not the same claim
-//! as *a fitted zero*: a zero scale charges every read of the library the floor, which is
-//! maximal confidence about every base drawn from a number that says the fit found no errors at
-//! all. [`ReadGroupCalibration::from_fitted_rate`] refuses that, and this takes
-//! [`ReadGroupCalibration::defaulted`] —
-//! [`DEFAULT_ERROR_PROBABILITY_MULTIPLIER`](crate::calling::likelihood::DEFAULT_ERROR_PROBABILITY_MULTIPLIER),
-//! two, with provenance `Defaulted` — whenever it does.
+//! **Every read group is scored at a scale of one, warranted `Recalibrated`.** The calibration is
+//! a multiplier on each read's own reported error probability, and since 2026-12-09 each read was
+//! already charged its read group's base-quality recalibration table when it was walked
+//! (`doc/devel/ng/spec/base_quality_recalibration.md` §3.4). A fitted scale on top would count the
+//! same errors twice, so the fitted rates no longer set one: this takes
+//! [`ReadGroupCalibration::recalibrated`] for every read group, whatever rate it was offered.
 //!
 //! **Contamination is absent or measured, never a fitted zero.** Where *no* read group
 //! identified a fraction, the run is [`FrozenParameters::uncontaminated`] and the read
@@ -41,8 +39,8 @@
 //! pre-pass's maps are keyed by id and could carry any set.
 //!
 //! **What a gap actually costs, measured rather than assumed.** The dense vectors are built over
-//! `0..count` by *keyed lookup*, so nothing slides: the missing id's slot holds
-//! [`ReadGroupCalibration::defaulted`], and the vectors come out shorter than the highest id, so
+//! `0..count` by *keyed lookup*, so nothing slides: the vectors come out shorter than the highest
+//! id, so
 //! the **highest read group is dropped entirely**. Its symptom is a panic in `calibration_of` at
 //! whichever locus first carries one of that library's reads — which names the read group and not
 //! the run, arrives after the pre-pass is long finished, and is a whole run's work thrown away.
@@ -197,24 +195,12 @@ impl RunParameters {
              whose calibration inputs name none is one whose read-group axis went missing"
         );
 
-        let calibration_by_read_group: Vec<ReadGroupCalibration> = (0..read_group_count)
-            .map(|group| {
-                let group = ReadGroupId(group as u32);
-                // **Both halves are there by construction** — the count above refuses a rate
-                // without its accumulator total, or the reverse, so this `zip` never takes its
-                // empty arm. What is left for `from_fitted_rate` to refuse is a **zero** rate,
-                // which would give a zero scale and charge every read of the library the error
-                // floor; that takes the honest `Defaulted`, at the default multiplier, marked as
-                // such.
-                error_rate_by_read_group
-                    .get(&group)
-                    .zip(minted_by_read_group.get(&group))
-                    .and_then(|(rate, minted)| {
-                        ReadGroupCalibration::from_fitted_rate(rate, *minted)
-                    })
-                    .unwrap_or_else(ReadGroupCalibration::defaulted)
-            })
-            .collect();
+        // **Every read group's scale is 1, warranted `Recalibrated`**: each read was charged its
+        // read group's base-quality recalibration table when it was walked, and a psp without
+        // one is refused (`base_quality_recalibration.md` §3.4). The fitted rates still go to the
+        // error-prone class, contamination and the spectrum; they no longer set a scale.
+        let calibration_by_read_group =
+            vec![ReadGroupCalibration::recalibrated(); read_group_count];
 
         for group in contamination_by_read_group.keys() {
             assert!(
@@ -641,7 +627,6 @@ fn checked_read_group_count_of(
 mod tests {
     use super::*;
     use crate::calling::genotype_prior::SeedRegime;
-    use crate::calling::likelihood::DEFAULT_ERROR_PROBABILITY_MULTIPLIER;
     use crate::float;
     use crate::parameter_estimation::Provenance;
     use crate::parameter_estimation::joint::contamination::NotIdentifiedReason;
@@ -949,16 +934,32 @@ mod tests {
         )
     }
 
-    /// **A read group the fit measured gets a scale, and it carries the *rate's* warrant.**
+    /// **Every read group is scored at a scale of exactly one, warranted `Recalibrated`, whatever
+    /// rate the fit offers for it** (`base_quality_recalibration.md` §3.4). Each read was charged
+    /// its read group's recalibration table when it was walked, so a fitted scale on top would
+    /// count the same errors twice.
     ///
-    /// The scale is the fitted rate over the reads' own mean reported error, so both halves have
-    /// to be there. A rate borrowed from a sibling read group makes a *borrowed* calibration,
-    /// and stamping it `FittedHere` would launder it.
+    /// The four read groups are the four cases the old fitted scale told apart, each of which
+    /// gave a scale other than one before 2026-12-09: a borrowed rate below the reads' own mean
+    /// (0.5), a fitted zero (the default, 2.0), an accumulator that saw no read (the default,
+    /// 2.0), and a fit noisier than the reads reported (2.0). **The rates' warrants do not
+    /// travel**: a borrowed rate no longer makes a borrowed calibration, because the scale no
+    /// longer rests on the rate.
     #[test]
-    fn a_measured_read_group_gets_a_scale_and_keeps_the_rates_warrant() {
+    fn every_read_group_scores_at_scale_one_warranted_recalibrated_whatever_its_rate() {
         let (rates, totals) = one_read_group(
-            &[(0, fitted_rate(0.002, Provenance::Borrowed))],
-            &[(0, minted(0.004, 500))],
+            &[
+                (0, fitted_rate(0.002, Provenance::Borrowed)),
+                (1, fitted_rate(0.0, Provenance::FittedHere)),
+                (2, fitted_rate(0.002, Provenance::FittedHere)),
+                (3, fitted_rate(0.008, Provenance::FittedHere)),
+            ],
+            &[
+                (0, minted(0.004, 500)),
+                (1, minted(0.004, 500)),
+                (2, MintedReadErrors::default()),
+                (3, minted(0.004, 500)),
+            ],
         );
         let run = RunParameters::assemble(
             &rates,
@@ -973,51 +974,16 @@ mod tests {
         );
         let view = run.view();
         let calibration = view.calibration_by_read_group();
-        assert_eq!(calibration.len(), 1);
-        // The reads' mean reported error is 0.004 and the fit says 0.002, so every read's own
-        // probability is halved. **Not to the bit**: the accumulator sums each read's log error
-        // in fixed point, precisely so that merging shards in different orders gives the same
-        // denominator, and the price of that determinism is a quantised mean — measured here at
-        // 0.500000000282.
-        assert!(
-            (calibration[0].scale - 0.5).abs() < 1e-9,
-            "the fitted rate over the reads' own mean: {}",
-            calibration[0].scale
-        );
-        assert_eq!(
-            calibration[0].provenance,
-            Provenance::Borrowed,
-            "a borrowed rate makes a borrowed calibration"
-        );
-    }
-
-    /// **A read group with a total and no usable rate gets the default scale, and says
-    /// `Defaulted`.**
-    ///
-    /// *No fit* and *a fitted zero* are different claims and only one is safe to multiply by: a
-    /// zero rate would give a zero scale, which charges every read of the library the floor —
-    /// maximal confidence about every base, from a number saying the fit found no errors at all.
-    #[test]
-    fn a_read_group_the_fit_could_not_measure_gets_the_default_scale_and_says_so() {
-        let (rates, totals) = one_read_group(
-            &[(0, fitted_rate(0.0, Provenance::FittedHere))],
-            &[(0, minted(0.004, 500))],
-        );
-        let run = RunParameters::assemble(
-            &rates,
-            &totals,
-            &BTreeMap::new(),
-            one_batch_for(&rates, &totals, 1),
-            vec![outbred()],
-            human_like_seed(),
-            no_strata(),
-            BTreeMap::new(),
-            diploid(),
-        );
-        let view = run.view();
-        let calibration = view.calibration_by_read_group();
-        assert_eq!(calibration[0].scale, DEFAULT_ERROR_PROBABILITY_MULTIPLIER);
-        assert_eq!(calibration[0].provenance, Provenance::Defaulted);
+        assert_eq!(calibration.len(), 4, "one calibration per read group");
+        for (group, calibration) in calibration.iter().enumerate() {
+            assert_eq!(
+                *calibration,
+                ReadGroupCalibration::recalibrated(),
+                "read group {group} must be scored at scale 1, warranted Recalibrated"
+            );
+            assert_eq!(calibration.scale, 1.0);
+            assert_eq!(calibration.provenance, Provenance::Recalibrated);
+        }
     }
 
     /// **Where no read group identified a fraction, the run is uncontaminated** — absent, not a
@@ -1363,66 +1329,6 @@ mod tests {
             no_strata(),
             BTreeMap::new(),
             diploid(),
-        );
-    }
-
-    /// **A read group whose accumulator saw no read gets the default scale too**, and for the third of
-    /// the three reasons `from_fitted_rate` names: there is no average to divide by. The
-    /// module's other fixture covers the zero-rate reason; this one covers the zero-reads one,
-    /// which is what a library present in the header and absent from the data looks like.
-    #[test]
-    fn a_read_group_whose_accumulator_saw_no_read_gets_the_default_scale() {
-        let (rates, totals) = one_read_group(
-            &[(0, fitted_rate(0.002, Provenance::FittedHere))],
-            &[(0, MintedReadErrors::default())],
-        );
-        let run = RunParameters::assemble(
-            &rates,
-            &totals,
-            &BTreeMap::new(),
-            one_batch_for(&rates, &totals, 1),
-            vec![outbred()],
-            human_like_seed(),
-            no_strata(),
-            BTreeMap::new(),
-            diploid(),
-        );
-        let view = run.view();
-        assert_eq!(
-            view.calibration_by_read_group()[0].scale,
-            DEFAULT_ERROR_PROBABILITY_MULTIPLIER
-        );
-        assert_eq!(
-            view.calibration_by_read_group()[0].provenance,
-            Provenance::Defaulted
-        );
-    }
-
-    /// **A fit noisier than the reads reported gives a scale above one**, which every other
-    /// fixture here cannot see: they all put the fit *below* the reported mean, where a
-    /// transposed division gives the same 0.5 the test asserts.
-    #[test]
-    fn a_fit_noisier_than_the_reads_reported_scales_above_one() {
-        let (rates, totals) = one_read_group(
-            &[(0, fitted_rate(0.008, Provenance::FittedHere))],
-            &[(0, minted(0.004, 500))],
-        );
-        let run = RunParameters::assemble(
-            &rates,
-            &totals,
-            &BTreeMap::new(),
-            one_batch_for(&rates, &totals, 1),
-            vec![outbred()],
-            human_like_seed(),
-            no_strata(),
-            BTreeMap::new(),
-            diploid(),
-        );
-        let view = run.view();
-        assert!(
-            (view.calibration_by_read_group()[0].scale - 2.0).abs() < 1e-8,
-            "0.008 over a reads' mean of 0.004 doubles every read's own probability: {}",
-            view.calibration_by_read_group()[0].scale
         );
     }
 

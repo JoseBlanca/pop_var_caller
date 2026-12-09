@@ -548,17 +548,31 @@ impl ParametersFile {
     }
 
     fn the_version_is_one_this_build_reads(&self) -> Result<(), ParametersFileError> {
-        /// Formats 1 and 2 were written only by the repeat-tract fit deleted on 2026-10-16.
-        const OLDEST_FORMAT_THIS_BUILD_READS: u32 = 3;
+        /// **Format 11, the first written after base-quality recalibration**: a file of an earlier
+        /// format carries a multiplier fitted to cover errors each read group's table now charges
+        /// (`super::FORMAT_VERSION`'s documentation). Formats 1 and 2 were written only by the
+        /// repeat-tract fit deleted on 2026-10-16.
+        const OLDEST_FORMAT_THIS_BUILD_READS: u32 = 11;
         // **Both a past and a future version are refused**, which is the shape the project's other
         // TOML artefact already uses (`SampleSummaryError::UnsupportedVersion`). A version this
         // build knows passes. Versions 1 and 2 were written only by the repeat-tract fit deleted
         // on 2026-10-16, and the reader refuses a file saying either before it parses the shape
         // (`ParametersFile::from_toml`), so a file read from text reaches this check saying 1 or 2
         // only if it was built in memory.
-        if self.format_version < OLDEST_FORMAT_THIS_BUILD_READS
-            || self.format_version > super::FORMAT_VERSION
-        {
+        if self.format_version < OLDEST_FORMAT_THIS_BUILD_READS {
+            return Err(refuse(
+                "format_version",
+                format!(
+                    "is {}, from before base-quality recalibration: its error-probability \
+                     multipliers would be applied on top of each read group's recalibration table \
+                     and count the same errors twice. Write the parameters again with this build \
+                     (version {})",
+                    self.format_version,
+                    super::FORMAT_VERSION
+                ),
+            ));
+        }
+        if self.format_version > super::FORMAT_VERSION {
             return Err(refuse(
                 "format_version",
                 format!(
@@ -1032,6 +1046,22 @@ impl ParametersFile {
                     format!(
                         "is {:?}, and a multiplier on an error probability is above zero — a zero \
                          charges every read of that read group the error floor",
+                        row.error_probability_multiplier.value
+                    ),
+                ));
+            }
+            // **A `recalibrated` multiplier is 1 by definition**: the reads were already charged their
+            // read group's table, and the warrant says the multiplier adds nothing to it
+            // (`base_quality_recalibration.md` §3.4). A different value under it is an edit that
+            // forgot to say `supplied`.
+            if row.error_probability_multiplier.warrant == Warrant::Recalibrated
+                && row.error_probability_multiplier.value != 1.0
+            {
+                return Err(refuse(
+                    at,
+                    format!(
+                        "is {:?} under `recalibrated`, which is always 1; mark it `supplied` to \
+                         apply another multiplier on top of the recalibration",
                         row.error_probability_multiplier.value
                     ),
                 ));
@@ -2149,6 +2179,26 @@ mod tests {
             .expect("this edit is legitimate and must be accepted");
     }
 
+    /// **A `recalibrated` multiplier is 1**: the reads were charged their table already. Another
+    /// value under that warrant is refused, naming the key; the same value marked `supplied` is
+    /// the user's own and accepted.
+    #[test]
+    fn a_recalibrated_multiplier_other_than_one_is_refused_and_a_supplied_one_is_not() {
+        let set = |file: &mut ParametersFile, value: f64, warrant: Warrant| {
+            let multiplier =
+                &mut file.base_quality_calibration.by_read_group[0].error_probability_multiplier;
+            multiplier.value = value;
+            multiplier.warrant = warrant;
+            multiplier.observations = None;
+            multiplier.standard_error = None;
+        };
+        accepted(|file| set(file, 1.0, Warrant::Recalibrated));
+        let (field, problem) = refused(|file| set(file, 0.25, Warrant::Recalibrated));
+        assert!(field.ends_with("error_probability_multiplier"), "{field}");
+        assert!(problem.contains("always 1"), "{problem}");
+        accepted(|file| set(file, 0.25, Warrant::Supplied));
+    }
+
     /// **The file this project writes passes its own reader**, which is the check every refusal
     /// below is only meaningful against.
     #[test]
@@ -2461,77 +2511,29 @@ mod tests {
         }
     }
 
+    /// **This build reads version 11 and no other.** Every version below it — 0, never written;
+    /// 1 and 2, written only by the fit deleted on 2026-10-16; 3 to 10 — is refused naming
+    /// `format_version` and saying the file predates base-quality recalibration (2026-12-09),
+    /// whose multipliers would count the same errors twice. A version above it is refused as a
+    /// newer build's. The fixture at 11 is accepted.
     #[test]
     fn a_version_this_build_does_not_read_is_refused() {
-        let (field, problem) = refused(|file| file.format_version = 0);
+        for version in 0..super::super::FORMAT_VERSION {
+            let (field, problem) = refused(|file| file.format_version = version);
+            assert_eq!(field, "format_version");
+            assert!(
+                problem.starts_with(&format!(
+                    "is {version}, from before base-quality recalibration"
+                )),
+                "{problem}"
+            );
+            assert!(problem.contains("count the same errors twice"), "{problem}");
+            assert!(problem.contains("(version 11)"), "{problem}");
+        }
+        let (field, problem) = refused(|file| file.format_version = 12);
         assert_eq!(field, "format_version");
         assert!(problem.contains("written by a newer build"), "{problem}");
-        // A file stamped before format 6 records the outlier weight it inherited as 0.20.
-        let as_written_before_format_6 = |file: &mut ParametersFile| {
-            file.stated_constants.repeat_tract_outlier_weight.value =
-                OUTLIER_WEIGHT_BUILT_IN_BEFORE_FORMAT_6;
-        };
-        accepted(|file| {
-            file.format_version = 3;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-            file.ordinary_site_prior.fitted_density = None;
-            file.duplicated_positions = None;
-            file.repeat_tracts
-                .fallback_between_locus_share_with_own_shares = None;
-            as_written_before_format_6(file);
-        });
-        accepted(|file| {
-            file.format_version = 4;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-            file.repeat_tracts
-                .fallback_between_locus_share_with_own_shares = None;
-            as_written_before_format_6(file);
-        });
-        accepted(|file| {
-            file.format_version = 5;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-            as_written_before_format_6(file);
-        });
-        accepted(|file| {
-            file.format_version = 6;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-        });
-        accepted(|file| {
-            file.format_version = 7;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-            without_the_interrupted_counts(file);
-        });
-        accepted(|file| {
-            file.format_version = 8;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.snp_indel_fit = None;
-            without_the_interrupted_counts(file);
-        });
-        accepted(|file| {
-            file.format_version = 9;
-            file.snp_indel_fit = None;
-        });
-        accepted(|file| file.format_version = 10);
-        // A format-10 table in a file that says 9 cannot say which format it was written in.
-        let (field, problem) = refused(|file| file.format_version = 9);
-        assert_eq!(field, "snp_indel_fit");
-        assert!(problem.contains("format-10 table"), "{problem}");
-        let (field, _) = refused(|file| file.format_version = 11);
-        assert_eq!(field, "format_version");
+        accepted(|file| file.format_version = 11);
     }
 
     /// **`[snp_indel_fit]` refuses a number a fit cannot start from, a doubled row, and a read
@@ -2586,8 +2588,12 @@ mod tests {
     }
 
     /// **A `defaulted` outlier weight is the built-in of the format the file says it was written
-    /// in**: 0.20 before format 6, [`DEFAULT_OUTLIER_WEIGHT`] from it on. Either value under the
-    /// other format is a number somebody changed and left marked `defaulted`.
+    /// in**: 0.20 before format 6, [`DEFAULT_OUTLIER_WEIGHT`] from it on. The old built-in in a
+    /// current file is a number somebody changed and left marked `defaulted`.
+    ///
+    /// **The other half — the current built-in in a file stamped before format 6 — can no longer
+    /// be reached**: since 2026-12-09 such a file is refused at its `format_version` first, which
+    /// `a_later_formats_key_in_an_older_file_is_refused_by_the_version_first` pins.
     #[test]
     fn a_defaulted_outlier_weight_is_the_built_in_of_its_own_format() {
         let (field, problem) = refused(|file| {
@@ -2596,14 +2602,6 @@ mod tests {
         });
         assert_eq!(field, "stated_constants.repeat_tract_outlier_weight");
         assert!(problem.contains("change the warrant"), "{problem}");
-        let (field, _) = refused(|file| {
-            file.format_version = 5;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-        });
-        assert_eq!(field, "stated_constants.repeat_tract_outlier_weight");
     }
 
     /// **The informational tables of format 4 hold numbers, and a marked number carries no error**
@@ -2668,56 +2666,63 @@ mod tests {
         });
     }
 
-    /// **Either table in a file stamped version 3 is refused**, naming the table — the format that
-    /// added them is 4, and a file holding one while saying 3 cannot say which it was written in —
-    /// as the reader refuses a format-3 key in a file stamped 1 or 2. Each table alone is refused;
-    /// version 3 with neither, and version 4 with both, are accepted.
+    /// **A later format's table or key in a file stamped older is refused — and since 2026-12-09
+    /// the version check is what refuses it.** Each edit below was refused naming the table or key
+    /// it added, because a file holding it while stamped older cannot say which format it was
+    /// written in: a format-4 table at 3, format 5's second-rung share at 4, the current outlier
+    /// weight marked `defaulted` at 5, the format-7 table at 6, a format-9 count or table at 8,
+    /// the format-10 table at 9. Every one of those stamps is now below 11, so each file is
+    /// refused at `format_version` as predating base-quality recalibration before any table is
+    /// looked at — and still refused, which is what matters to a person holding one.
     #[test]
-    fn a_format_four_table_in_a_version_three_file_is_refused() {
-        let (field, problem) = refused(|file| {
-            file.format_version = 3;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-            file.duplicated_positions = None;
-        });
-        assert_eq!(field, "ordinary_site_prior.fitted_density");
-        assert!(problem.contains("format-4 table"), "{problem}");
-        assert!(problem.contains("says 3"), "{problem}");
-        let (field, _) = refused(|file| {
-            file.format_version = 3;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-            file.ordinary_site_prior.fitted_density = None;
-        });
-        assert_eq!(field, "duplicated_positions");
-        accepted(|file| {
-            file.format_version = 3;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-            file.ordinary_site_prior.fitted_density = None;
-            file.duplicated_positions = None;
-            file.repeat_tracts
-                .fallback_between_locus_share_with_own_shares = None;
-            file.stated_constants.repeat_tract_outlier_weight.value =
-                OUTLIER_WEIGHT_BUILT_IN_BEFORE_FORMAT_6;
-        });
-        accepted(|file| {
-            file.format_version = 4;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-            file.repeat_tracts
-                .fallback_between_locus_share_with_own_shares = None;
-            file.stated_constants.repeat_tract_outlier_weight.value =
-                OUTLIER_WEIGHT_BUILT_IN_BEFORE_FORMAT_6;
-        });
+    fn a_later_formats_key_in_an_older_file_is_refused_by_the_version_first() {
+        type Edit = fn(&mut ParametersFile);
+        let mis_stamped: [(u32, &str, Edit); 7] = [
+            (3, "a format-4 table", |file| {
+                file.repeat_tracts_left_out = None;
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.misread_after_runs = None;
+                file.snp_indel_fit = None;
+                file.duplicated_positions = None;
+            }),
+            (4, "format 5's second-rung share", |file| {
+                file.repeat_tracts_left_out = None;
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.misread_after_runs = None;
+                file.snp_indel_fit = None;
+            }),
+            (5, "the current outlier weight marked defaulted", |file| {
+                file.repeat_tracts_left_out = None;
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.misread_after_runs = None;
+                file.snp_indel_fit = None;
+            }),
+            (6, "the format-7 table", |_| {}),
+            (8, "a format-9 interrupted count", |file| {
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+            }),
+            (8, "the format-9 stutter table", |file| {
+                file.snp_indel_fit = None;
+                without_the_interrupted_counts(file);
+            }),
+            (9, "the format-10 table", |_| {}),
+        ];
+        for (version, holding, edit) in mis_stamped {
+            let (field, problem) = refused(|file| {
+                file.format_version = version;
+                edit(file);
+            });
+            assert_eq!(
+                field, "format_version",
+                "a version-{version} file holding {holding}: {problem}"
+            );
+            assert!(
+                problem.starts_with(&format!(
+                    "is {version}, from before base-quality recalibration"
+                )),
+                "a version-{version} file holding {holding}: {problem}"
+            );
+        }
     }
 
     /// **A format-9 file's `[repeat_tracts_left_out]` with its interrupted counts at zero**, as a
@@ -2728,64 +2733,6 @@ mod tests {
                 row.interrupted = 0;
             }
         }
-    }
-
-    /// **The interrupted count is a format-9 key** (`str_interrupted_tracts.md` §4): a file
-    /// stamped 8 with a class's count above zero is refused naming that row's key; at zero, as an
-    /// older file reads it, the same file is accepted.
-    #[test]
-    fn an_interrupted_count_in_a_version_eight_file_is_refused() {
-        let (field, problem) = refused(|file| {
-            file.format_version = 8;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-        });
-        assert_eq!(
-            field,
-            "repeat_tracts_left_out.by_stratum[period = 5, reference_repeats = 9].interrupted"
-        );
-        assert!(problem.contains("format-9 count"), "{problem}");
-        assert!(problem.contains("says 8"), "{problem}");
-    }
-
-    /// **`[repeat_tracts_left_out]` is a format-7 table**: a file stamped 6 that holds it is refused
-    /// naming it; the same file without it is accepted.
-    #[test]
-    fn the_tracts_left_out_in_a_version_six_file_are_refused() {
-        let (field, problem) = refused(|file| file.format_version = 6);
-        assert_eq!(field, "repeat_tracts_left_out");
-        assert_eq!(
-            problem,
-            "is a format-7 table in a file whose `format_version` says 6, so it is not clear \
-             which format the file was written in; set `format_version` to the format the file \
-             was written in"
-        );
-        accepted(|file| {
-            file.format_version = 6;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-        });
-    }
-
-    /// **The second rung's stated share is a format-5 key**: a file stamped 4 that holds it is
-    /// refused naming it, as a format-4 table in a file stamped 3 is; the same file without it is
-    /// accepted, and its second rung is then held at `fallback_between_locus_share`.
-    #[test]
-    fn the_second_rungs_stated_share_in_a_version_four_file_is_refused() {
-        let (field, problem) = refused(|file| {
-            file.format_version = 4;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-        });
-        assert_eq!(
-            field,
-            "repeat_tracts.fallback_between_locus_share_with_own_shares"
-        );
-        assert!(problem.contains("format-5 key"), "{problem}");
-        assert!(problem.contains("says 4"), "{problem}");
     }
 
     /// **What version 2 added is checked as the rest is.** A standard error is a spread — finite
@@ -2921,33 +2868,80 @@ mod tests {
         );
     }
 
-    /// **The oldest version this build reads, 3, is accepted** without the keys and tables
-    /// versions 4 to 10 added — and versions 1 and 2, which the fit deleted on 2026-10-16 wrote,
-    /// are refused.
+    /// **A file of each version from 3 to 10, shaped as that version wrote it, is refused at its
+    /// `format_version`** as predating base-quality recalibration (2026-12-09). Until then each
+    /// was accepted — without the keys and tables later versions added, and with the outlier
+    /// weight at the 0.20 a build before format 6 recorded — so this is the refusal a person
+    /// pointing an old run's file at this build meets, rather than one about a table.
     #[test]
-    fn a_version_three_file_is_accepted_and_versions_one_and_two_are_refused() {
-        for version in [1, 2] {
-            let (field, problem) = refused(|file| file.format_version = version);
-            assert_eq!(field, "format_version");
+    fn a_file_of_each_older_version_as_it_was_written_is_refused_as_predating_recalibration() {
+        type Shape = fn(&mut ParametersFile);
+        let as_written_before_format_6 = |file: &mut ParametersFile| {
+            file.stated_constants.repeat_tract_outlier_weight.value =
+                OUTLIER_WEIGHT_BUILT_IN_BEFORE_FORMAT_6;
+        };
+        let shapes: [(u32, Shape); 8] = [
+            (3, |file| {
+                file.repeat_tracts_left_out = None;
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.misread_after_runs = None;
+                file.snp_indel_fit = None;
+                file.repeat_tracts
+                    .fallback_between_locus_share_with_own_shares = None;
+                file.fitted_from.snp_indel_fit_starts = None;
+                file.ordinary_site_prior.fitted_density = None;
+                file.duplicated_positions = None;
+            }),
+            (4, |file| {
+                file.repeat_tracts_left_out = None;
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.misread_after_runs = None;
+                file.snp_indel_fit = None;
+                file.repeat_tracts
+                    .fallback_between_locus_share_with_own_shares = None;
+            }),
+            (5, |file| {
+                file.repeat_tracts_left_out = None;
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.misread_after_runs = None;
+                file.snp_indel_fit = None;
+            }),
+            (6, |file| {
+                file.repeat_tracts_left_out = None;
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.misread_after_runs = None;
+                file.snp_indel_fit = None;
+            }),
+            (7, |file| {
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.misread_after_runs = None;
+                file.snp_indel_fit = None;
+                without_the_interrupted_counts(file);
+            }),
+            (8, |file| {
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.snp_indel_fit = None;
+                without_the_interrupted_counts(file);
+            }),
+            (9, |file| file.snp_indel_fit = None),
+            (10, |_| {}),
+        ];
+        for (version, shape) in shapes {
+            let (field, problem) = refused(|file| {
+                file.format_version = version;
+                shape(file);
+                if version < 6 {
+                    as_written_before_format_6(file);
+                }
+            });
+            assert_eq!(field, "format_version", "version {version}");
             assert!(
-                problem.contains("this build reads versions 3 to"),
-                "{problem}"
+                problem.starts_with(&format!(
+                    "is {version}, from before base-quality recalibration"
+                )),
+                "version {version}: {problem}"
             );
         }
-        let mut file = a_file_using_every_shape();
-        file.format_version = 3;
-        file.repeat_tracts_left_out = None;
-        file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-        file.misread_after_runs = None;
-        file.snp_indel_fit = None;
-        file.repeat_tracts
-            .fallback_between_locus_share_with_own_shares = None;
-        file.fitted_from.snp_indel_fit_starts = None;
-        file.ordinary_site_prior.fitted_density = None;
-        file.duplicated_positions = None;
-        file.stated_constants.repeat_tract_outlier_weight.value =
-            OUTLIER_WEIGHT_BUILT_IN_BEFORE_FORMAT_6;
-        file.validate().expect("a version-3 file is accepted");
     }
 
     #[test]
@@ -2989,9 +2983,8 @@ mod tests {
     /// defaulted scale of one, and the file's claim that the library was fitted is gone with no
     /// message. That is spec §5's third row arriving through the back door.
     /// **Every declared read group has a stutter multiplier at every motif length with a slip rate,
-    /// once, finite and above zero; and the table is a format-9 one** (`str_library_stutter.md`
-    /// §7). A missing row would be read as a multiplier of one, which a format-9 file does not
-    /// mean.
+    /// once, finite and above zero** (`str_library_stutter.md` §7). A missing row would be read as
+    /// a multiplier of one, which a file of format 9 or later does not mean.
     #[test]
     fn a_stutter_multiplier_missing_doubled_or_not_a_multiplier_is_refused() {
         let at = "repeat_tracts.stutter_multiplier_by_read_group";
@@ -3029,21 +3022,8 @@ mod tests {
                 .push(stray);
         });
         assert_eq!(field, format!("{at}[read_group = 0, period = 5]"));
-        // A format-9 table in a file that says 8 cannot say which format it was written in; the
-        // same file without it is a format-8 file, read with every multiplier one.
-        let (field, problem) = refused(|file| {
-            file.format_version = 8;
-            file.snp_indel_fit = None;
-            without_the_interrupted_counts(file);
-        });
-        assert_eq!(field, at);
-        assert!(problem.contains("format-9 table"), "{problem}");
-        accepted(|file| {
-            file.format_version = 8;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.snp_indel_fit = None;
-            without_the_interrupted_counts(file);
-        });
+        // The table in a file that says 8 is refused by the version check before the table is
+        // looked at (`a_later_formats_key_in_an_older_file_is_refused_by_the_version_first`).
     }
 
     #[test]
@@ -3791,7 +3771,7 @@ mod tests {
             refused(|file| file.ordinary_site_prior.reference_concentration = 0.0),
             refused(|file| file.repeat_tracts.fallback_between_locus_share.value = 0.0),
             refused(|file| file.stated_constants.repeat_tract_outlier_weight.value = 2.0),
-            refused(|file| file.format_version = 11),
+            refused(|file| file.format_version = 12),
             refused(|file| {
                 file.snp_indel_fit
                     .as_mut()

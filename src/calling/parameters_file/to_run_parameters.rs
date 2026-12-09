@@ -641,10 +641,12 @@ impl ParametersFile {
             // **Spelled out rather than caught by a wildcard**, so that a fifth warrant is a
             // compile error here as it is in every other conversion in this file, instead of
             // arriving silently as `supplied`.
-            fitted @ (Warrant::FittedHere | Warrant::Borrowed) => unreachable!(
-                "`validate` holds this key to `supplied` or `defaulted` — nothing fits it — and \
+            fitted @ (Warrant::FittedHere | Warrant::Borrowed | Warrant::Recalibrated) => {
+                unreachable!(
+                    "`validate` holds this key to `supplied` or `defaulted` — nothing fits it — and \
                  a warrant of {fitted:?} reached the projection, so the two have come apart"
-            ),
+                )
+            }
         }
     }
 }
@@ -764,6 +766,7 @@ impl From<Warrant> for Provenance {
             Warrant::Borrowed => Self::Borrowed,
             Warrant::Supplied => Self::Supplied,
             Warrant::Defaulted => Self::Defaulted,
+            Warrant::Recalibrated => Self::Recalibrated,
         }
     }
 }

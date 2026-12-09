@@ -478,16 +478,9 @@ impl SampleObservationGatherer {
             source: Box::new(source),
         })?;
 
-        let header = header_for(
-            &inputs,
-            reads.sample_name().to_string(),
-            &read_groups,
-            &walk_reference,
-            &segmentation,
-            provenance,
-        );
-        // **The first pass, before the walk**: the sample's tables have to exist before its first
-        // read is charged (`base_quality_recalibration.md` §3.1).
+        // **The first pass, before the walk and before the header**: the sample's tables have to
+        // exist before its first read is charged, and the header records them
+        // (`base_quality_recalibration.md` §3.1, §3.4).
         let recalibration = recalibrate_sample(
             reads.sample_name(),
             &reads,
@@ -495,6 +488,15 @@ impl SampleObservationGatherer {
             segmentation.analysed_regions(),
             &walk_reference,
         )?;
+        let header = header_for(
+            &inputs,
+            reads.sample_name().to_string(),
+            &read_groups,
+            &walk_reference,
+            &segmentation,
+            provenance,
+            recalibration.record(),
+        );
         let generators = run_generators(
             &walk_reference,
             inputs.locus_generator_settings,
@@ -683,6 +685,7 @@ fn header_for(
     walk_reference: &WalkReference,
     segmentation: &Segmentation,
     mut provenance: WriterProvenance,
+    base_quality_recalibration: crate::psp::RecalibrationRecord,
 ) -> Header {
     // The FASTA's basename is the printable identity the header wants — never the
     // directory, which would leak the producer's layout (spec §6.1). The path comes from
@@ -762,6 +765,7 @@ fn header_for(
         )),
         writer: provenance,
         segmentation_inputs: segmentation.inputs().clone(),
+        base_quality_recalibration,
         manifest: Manifest::as_this_build_writes_it(),
     }
 }

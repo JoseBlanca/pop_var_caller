@@ -12,8 +12,13 @@ use std::sync::Arc;
 use super::RunError;
 use super::walker::WalkReference;
 use crate::base_quality_recalibration::{
-    ReadGroupRecalibration, SampleQualityErrors, SampleTally, choose_blocks, measure_sample,
-    quality_errors_of, recalibrate,
+    ReadGroupRecalibration, SampleQualityErrors, SampleTally, StatedQualitiesKept, choose_blocks,
+    measure_sample, quality_errors_of, recalibrate,
+};
+use crate::float;
+use crate::psp::{
+    QualityRecalibrationRecord, RECORDED_QUALITIES, ReadGroupRecalibrationRecord,
+    RecalibrationRecord, StatedQualitiesKeptReason,
 };
 use crate::read::input::SampleReads;
 use crate::types::{GenomeRegion, ReadGroupId};
@@ -33,6 +38,55 @@ impl SampleRecalibration {
     #[must_use]
     pub fn quality_errors(&self) -> Arc<SampleQualityErrors> {
         Arc::new(quality_errors_of(&self.outcomes))
+    }
+
+    /// **The record a psp header and a run report carry**: the sample's depth and, per read group
+    /// in increasing read-group number, why its qualities were kept if they were, its counts at
+    /// each quality from 0 to 93 with counted bases, and the error its table charged each.
+    #[must_use]
+    pub fn record(&self) -> RecalibrationRecord {
+        let mut outcomes: Vec<&ReadGroupRecalibration> = self.outcomes.iter().collect();
+        outcomes.sort_by_key(|outcome| outcome.read_group);
+        let read_groups = outcomes
+            .into_iter()
+            .map(|outcome| {
+                let qualities = self
+                    .tally
+                    .read_groups
+                    .iter()
+                    .find(|(group, _)| *group == outcome.read_group)
+                    .map(|(_, counts)| {
+                        (0..RECORDED_QUALITIES)
+                            .filter(|&quality| counts.counted_bases[quality] > 0)
+                            .map(|quality| QualityRecalibrationRecord {
+                                quality: quality as u8,
+                                counted_bases: counts.counted_bases[quality],
+                                mismatches: counts.mismatches[quality],
+                                error: float::exp(outcome.table.ln_error(quality as u8)),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                ReadGroupRecalibrationRecord {
+                    walk_local_id: outcome.read_group,
+                    stated_qualities_kept: outcome.stated_qualities_kept.map(|kept| match kept {
+                        StatedQualitiesKept::ShallowSample { .. } => {
+                            StatedQualitiesKeptReason::ShallowSample
+                        }
+                        StatedQualitiesKept::TooFewMismatches { .. } => {
+                            StatedQualitiesKeptReason::TooFewMismatches
+                        }
+                    }),
+                    qualities,
+                }
+            })
+            .collect();
+        RecalibrationRecord {
+            mean_depth: self.tally.mean_depth(),
+            positions: self.tally.positions,
+            dropped_positions: self.tally.dropped_positions,
+            read_groups,
+        }
     }
 }
 

@@ -1852,6 +1852,7 @@ pub(super) fn the_word_for_warrant(warrant: Warrant) -> &'static str {
         Warrant::Borrowed => "borrowed",
         Warrant::Supplied => "supplied",
         Warrant::Defaulted => "defaulted",
+        Warrant::Recalibrated => "recalibrated",
     }
 }
 

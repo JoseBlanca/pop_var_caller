@@ -43,7 +43,8 @@ use super::{GroupOfNumbers, ParametersFile, SeedRung, Warrant, WhatTheRunFitted}
 
 impl Warrant {
     /// **Whether a number under this warrant was measured from the reads of the run that wrote
-    /// the file** — true for `fitted_here` and `borrowed`, false for `supplied` and `defaulted`.
+    /// the file** — true for `fitted_here`, `borrowed` and `recalibrated`, false for `supplied` and
+    /// `defaulted`.
     ///
     /// **`borrowed` counts as fitted and that is the whole of the subtlety.** A borrowed number
     /// is the mean of the sample's *other* read groups (spec §2), so it is a measurement of this
@@ -52,7 +53,7 @@ impl Warrant {
     /// calibrations are all supplied did not.
     pub(super) fn was_measured_from_the_runs_reads(self) -> bool {
         match self {
-            Self::FittedHere | Self::Borrowed => true,
+            Self::FittedHere | Self::Borrowed | Self::Recalibrated => true,
             Self::Supplied | Self::Defaulted => false,
         }
     }

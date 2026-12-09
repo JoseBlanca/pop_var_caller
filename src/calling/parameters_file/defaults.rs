@@ -19,7 +19,7 @@
 //!
 //! | what a run needs | what it takes with no fit | what that is |
 //! |---|---|---|
-//! | the base-quality multiplier, per read group | [`DEFAULT_ERROR_PROBABILITY_MULTIPLIER`](crate::calling::likelihood::DEFAULT_ERROR_PROBABILITY_MULTIPLIER), two | a stated constant, chosen against calls on one human trio; it says the reported qualities are optimistic by about twofold |
+//! | the base-quality multiplier, per read group | one, warranted `recalibrated` (since 2026-12-09; it was [`DEFAULT_ERROR_PROBABILITY_MULTIPLIER`](crate::calling::likelihood::DEFAULT_ERROR_PROBABILITY_MULTIPLIER), two) | not a default: every read was charged its read group's measured base-quality recalibration table when it was walked, which needs no fit |
 //! | the repeat-tract outlier weight, one per run | [`DEFAULT_OUTLIER_WEIGHT`](crate::calling::likelihood::ssr::DEFAULT_OUTLIER_WEIGHT), 0.07 | a stated constant, swept against genotype accuracy and not a measurement of the share it is named for |
 //! | the tract ladder's fallback concentration | [`STATED_FLAT_CONCENTRATION`](crate::parameter_estimation::joint::stratum_fits::STATED_FLAT_CONCENTRATION), ten — written in the file as the between-locus share 1/11 | a stated prior, measured on one human trio |
 //! | contamination, per read group | **absence** — no `[contamination]` section | a model state, not a guess |
@@ -35,8 +35,15 @@
 //!
 //! # What each row means for a run
 //!
-//! - **The multiplier is two: every read's reported error probability is doubled** (owner's
-//!   decision, 2026-10-22). It was one until then, chosen as the value at which the model does
+//! - **Since 2026-12-09 the multiplier is one, warranted `recalibrated`, in a defaults run as in a
+//!   fitted one**: every read was charged its read group's measured base-quality recalibration
+//!   table when it was walked (`base_quality_recalibration.md` §3.4), and a multiplier on top
+//!   would count the same errors twice. **The rest of this bullet is the history of the default
+//!   of two, which no run now takes**; a file written before then is of version 10 or older and
+//!   is refused.
+//!
+//!   **Until then the multiplier was two: every read's reported error probability was doubled**
+//!   (owner's decision, 2026-10-22). It was one until then, chosen as the value at which the model does
 //!   nothing. That rationale no longer holds: one asserts that the instrument's qualities are
 //!   right, which every fitted multiplier this project has measured refutes (2.7 to 19.6 on GIAB
 //!   and tomato). Two makes the opposite claim on purpose — that Illumina qualities are optimistic
@@ -448,16 +455,11 @@ impl RunParameters {
             })
             .collect();
         Self::of_gathered_values(
-            // **⚑ Every read group takes the default multiplier, two, and not the module
-            // header's stated rate** — there, a library nothing was fitted for is charged the
-            // pre-pass's stated rate over its own mean reported error. **A defaults run cannot
-            // be charged that way**, and the reason is arithmetic rather than a second decision:
-            // the mean comes from a `MintedReadErrors` accumulator only a pre-pass fills, and a
-            // defaults run has read no read, so it has no denominator. Spec §8's first bullet
-            // says 2.0, and that is what this can do; a run that wanted the stated rate applied
-            // would need a mean minted error from somewhere, which is a change to what a
-            // defaults run reads.
-            vec![ReadGroupCalibration::defaulted(); read_groups.len()],
+            // **Every read group's multiplier is 1, warranted `recalibrated`**, as in a fitted run:
+            // the walk charged each read its read group's base-quality recalibration table, which
+            // needs no fit (`base_quality_recalibration.md` §3.4). The default multiplier of two
+            // this took before 2026-12-09 no longer applies anywhere.
+            vec![ReadGroupCalibration::recalibrated(); read_groups.len()],
             // **Absence, not a row of zeros** (spec §5's first row): a run told nothing about
             // contamination is scored on the read likelihood's plain formula.
             Vec::<ContaminationView>::new(),
@@ -793,7 +795,8 @@ mod tests {
     // The defaults run: no fit and no supplied file
     // -----------------------------------------------------------------
 
-    /// **A run that fitted nothing assembles, and every number it holds is the defaulted one.**
+    /// **A run that fitted nothing assembles, and every number it holds is the defaulted one** —
+    /// except the base-quality multiplier, which is one, warranted `Recalibrated`.
     ///
     /// This is the defaults run's whole claim, asserted field by field over the nine
     /// `RunParameters` holds — a run that got one of them from somewhere else would still assemble, and the
@@ -810,9 +813,12 @@ mod tests {
         assert_eq!(run.read_group_count(), 3);
         assert_eq!(run.ploidy(), diploid());
 
+        // **The one number a defaults run does not default**: since 2026-12-09 every read was
+        // charged its read group's recalibration table when it was walked, so the multiplier is
+        // one, warranted `Recalibrated`, as in a fitted run.
         for calibration in run.calibration_by_read_group() {
-            assert_eq!(calibration.scale, DEFAULT_ERROR_PROBABILITY_MULTIPLIER);
-            assert_eq!(calibration.provenance, Provenance::Defaulted);
+            assert_eq!(calibration.scale, 1.0);
+            assert_eq!(calibration.provenance, Provenance::Recalibrated);
         }
 
         // **Absence, not a row of zeros.** The empty axis is what `view` reads as the
@@ -1283,7 +1289,13 @@ mod tests {
             // **The opening line, on the real `of_defaults` output rather than on a hand-built
             // approximation of it.** `to_toml`'s own tests pin the sentence against a fixture
             // edited to look like a defaults run; only this one asks the door itself.
-            "**Nothing in this file was fitted from reads** — 0 of its 7 groups of numbers",
+            // Since 2026-12-09 the base-quality calibration counts as measured from the run's
+            // reads — its multiplier is 1 because each read group's recalibration table was — so a
+            // defaults run fitted one group and not the other six.
+            "**1 of the 7 groups of numbers in this file were fitted from reads**, and 6 were not: \
+             contamination, the inbreeding coefficients, the ordinary-site prior's seed, \
+             repeat-tract slippage, repeat-tract allele length variations and repeat-tract \
+             substitution rates.",
             // That the table is empty is *not* the same claim as a missing row.
             "no stratum was fitted at all",
             // In the section's own three words, so it lines up with the table it sits on and

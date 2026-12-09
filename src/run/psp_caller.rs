@@ -1773,6 +1773,11 @@ mod tests {
             lane.id = format!("{sample}-{}", lane.id);
         }
         edit(&mut header);
+        // An edit that changed the read groups leaves the recalibration one row a read group.
+        if header.base_quality_recalibration.read_groups.len() != header.read_groups.len() {
+            header.base_quality_recalibration =
+                crate::psp::RecalibrationRecord::stated_for_tests(header.read_groups.len());
+        }
         let path = dir.path().join(format!("{sample}.psp"));
         let writer = PspWriter::create(&path, header).expect("the header writes");
         let _ = writer.finish(b"").expect("the file seals");

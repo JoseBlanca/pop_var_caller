@@ -449,6 +449,20 @@ impl ReadGroupCalibration {
         }
     }
 
+    /// **The calibration of a read group whose reads were charged its base-quality recalibration
+    /// table when they were walked**: a scale of exactly one, warranted
+    /// [`Provenance::Recalibrated`]. Multiplying again by a fitted scale would undo the table: the
+    /// fitted rate includes the mismatches the recalibration's read filter leaves out
+    /// (`doc/devel/ng/spec/base_quality_recalibration.md` §3.4).
+    #[must_use]
+    pub fn recalibrated() -> Self {
+        Self {
+            scale: 1.0,
+            provenance: Provenance::Recalibrated,
+            scale_standard_error: None,
+        }
+    }
+
     /// **A calibration of exactly one, which leaves every read's reported error as it is** —
     /// marked `Defaulted`, as [`defaulted`](Self::defaulted) is.
     ///
