@@ -36,7 +36,7 @@ use crate::types::ReadGroupId;
 pub struct PositionRead {
     pub read_group: ReadGroupId,
     /// The same for both mates of a pair and, with overwhelming probability, different for every
-    /// other read: [`mate_pair_key`] of the read's name.
+    /// other read: [`mate_pair_key`] of the read's read-group name and its own name.
     pub pair_key: u64,
     pub mate_role: MateRole,
     /// The read's base at the position, as written in the read.
@@ -55,35 +55,45 @@ pub struct PositionRead {
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-/// A 64-bit key of a read's name: the same for the two mates of a pair, which share their name.
+/// A 64-bit key of a read: its read group's name (`@RG ID`) and its own name, so the same for the
+/// two mates of a pair, which share both.
 ///
-/// FNV-1a over the name, then the splitmix64 finaliser so every bit of the name reaches the high
-/// bits the lowest-hash cap reads first. Two different names collide with probability about 1 in
-/// 10¹⁹; at 300 reads a position, the chance that any two of them collide is about 1 in 10¹⁴, and
-/// a collision would only drop one read's base at one position. Equal names in two read groups
-/// (two runs that both number their reads from 1) give equal keys, so the mate rule also compares
-/// read groups, and the cap's key mixes the read group in.
+/// FNV-1a over the read group's name, a zero byte (which neither name can hold) and the read's
+/// name, then the splitmix64 finaliser so every bit reaches the high bits the lowest-hash cap
+/// reads first. Two different reads collide with probability about 1 in 10¹⁹; at 300 reads a
+/// position, the chance that any two of them collide is about 1 in 10¹⁴, and a collision would
+/// only drop one read's base at one position.
+///
+/// The read group enters by its name, not by its [`ReadGroupId`]: ids number the read groups of a
+/// whole run, so one sample's read group has one id when `generate-psps` reads the sample alone
+/// and another when `call-from-alignments` reads it among others. Keyed by id, the cap would keep
+/// different reads in the two runs and write different tables for the same sample. Equal read
+/// names in two read groups (two runs that both number their reads from 1) give different keys.
 #[must_use]
-pub fn mate_pair_key(read_name: &str) -> u64 {
+pub fn mate_pair_key(read_group_name: &str, read_name: &str) -> u64 {
     let mut hash = FNV_OFFSET_BASIS;
-    for &byte in read_name.as_bytes() {
+    for &byte in read_group_name
+        .as_bytes()
+        .iter()
+        .chain(&[0u8])
+        .chain(read_name.as_bytes())
+    {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(FNV_PRIME);
     }
     splitmix64(hash)
 }
 
-/// The cap's key for one read at one position: lower survives. The read's name, its read group, its
-/// mate role (so a pair's two mates are two draws) and the position, so a read kept at one position
-/// is not for that reason kept at the next.
+/// The cap's key for one read at one position: lower survives. The read's pair key (its name and
+/// its read group's name), its mate role (so a pair's two mates are two draws) and the position, so
+/// a read kept at one position is not for that reason kept at the next.
 fn sampling_key(read: &PositionRead, position: u32) -> u64 {
     let mate = match read.mate_role {
         MateRole::Solo => 0u64,
         MateRole::FirstOfPair => 1,
         MateRole::SecondOfPair => 2,
     };
-    let group = splitmix64(u64::from(read.read_group.get()));
-    splitmix64(read.pair_key ^ group ^ splitmix64((u64::from(position) << 2) | mate))
+    splitmix64(read.pair_key ^ splitmix64((u64::from(position) << 2) | mate))
 }
 
 /// One sample's counts from the first pass: each read group's tally, and the depth the 15-read rule
@@ -241,7 +251,7 @@ mod tests {
     fn solo(name: &str, base: u8) -> PositionRead {
         PositionRead {
             read_group: GROUP_A,
-            pair_key: mate_pair_key(name),
+            pair_key: mate_pair_key("group", name),
             mate_role: MateRole::Solo,
             base,
             quality: 36,
@@ -428,6 +438,49 @@ mod tests {
         // The first mate's N leaves the position, and the second mate's A is counted.
         assert_eq!(tally.depth_sum, 1);
         assert_eq!(tally_of(&tally, GROUP_A).counted_bases[36], 1);
+    }
+
+    #[test]
+    fn the_cap_keeps_the_same_reads_whatever_id_the_read_group_has() {
+        // 60 reads at qualities 0 to 39, so which 30 the cap keeps shows in the tally. The run
+        // numbers read groups over all its files, so one sample's read group has id 0 when the
+        // sample is read alone and another id among other samples; both must count the same.
+        let reads_in = |group: ReadGroupId| -> Vec<PositionRead> {
+            (0..60u8)
+                .map(|i| {
+                    let mut read = solo(&format!("r{i}"), b'A');
+                    read.read_group = group;
+                    read.quality = i % 40;
+                    read
+                })
+                .collect()
+        };
+        let mut alone = SampleTally::default();
+        tally_position(100, b'A', &mut reads_in(GROUP_A), &mut alone);
+        let mut among_others = SampleTally::default();
+        tally_position(100, b'A', &mut reads_in(ReadGroupId(7)), &mut among_others);
+        assert_eq!(
+            tally_of(&alone, GROUP_A).counted_bases,
+            tally_of(&among_others, ReadGroupId(7)).counted_bases
+        );
+        assert_eq!(
+            tally_of(&alone, GROUP_A).counted_bases.iter().sum::<u64>(),
+            MAX_READS_PER_POSITION as u64
+        );
+    }
+
+    #[test]
+    fn equal_read_names_in_two_read_groups_get_different_keys() {
+        assert_eq!(
+            mate_pair_key("SRR1", "read7"),
+            mate_pair_key("SRR1", "read7")
+        );
+        assert_ne!(
+            mate_pair_key("SRR1", "read7"),
+            mate_pair_key("SRR2", "read7")
+        );
+        // The zero byte between the names keeps a split moved between them from colliding.
+        assert_ne!(mate_pair_key("SRR1", "7"), mate_pair_key("SRR17", ""));
     }
 
     #[test]

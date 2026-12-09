@@ -137,7 +137,7 @@ mod tests {
             .iter()
             .map(|read| PositionRead {
                 read_group: read.read_group,
-                pair_key: mate_pair_key(&read.qname),
+                pair_key: mate_pair_key("rg", &read.qname),
                 mate_role: read.mate_role,
                 base: read.seq[0],
                 quality: read.bq_baq[0],

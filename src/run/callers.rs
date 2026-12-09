@@ -479,10 +479,14 @@ impl AlignedFilesVariantCaller {
                 .par_iter()
                 .zip(self.sample_read_groups.par_iter())
                 .map(|(reads, read_groups)| {
+                    let named: Vec<(crate::types::ReadGroupId, &str)> = read_groups
+                        .iter()
+                        .map(|&id| (id, self.read_group_names[id.get() as usize].as_str()))
+                        .collect();
                     recalibrate_sample(
                         reads.sample_name(),
                         reads,
-                        read_groups,
+                        &named,
                         self.segmentation.analysed_regions(),
                         &self.walk_reference,
                     )

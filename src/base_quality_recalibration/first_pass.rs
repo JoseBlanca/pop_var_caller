@@ -138,13 +138,14 @@ struct Scratch {
 /// Walk `blocks` of one sample and return its tally (spec §3.2).
 ///
 /// `reads` is the sample as the run opened it, with the run's read filter. `read_groups` are the
-/// sample's read groups: each gets a tally, so a read group none of whose bases is counted still
-/// gets an outcome (the stated qualities). `blocks` come from [`choose_blocks`], in reference order.
+/// sample's read groups, each with its name (`@RG ID`): each gets a tally, so a read group none of
+/// whose bases is counted still gets an outcome (the stated qualities), and the name keys the
+/// 30-read cap ([`mate_pair_key`] says why not the id). `blocks` come from [`choose_blocks`], in reference order.
 /// `make_reference` mints a reference reader, as for the walk: one per file per contig for the
 /// sample's cursors, and one per contig for comparing reads.
 pub fn measure_sample<R, F>(
     reads: &SampleReads,
-    read_groups: &[ReadGroupId],
+    read_groups: &[(ReadGroupId, &str)],
     blocks: &[GenomeRegion],
     mut make_reference: F,
 ) -> Result<SampleTally, FirstPassError>
@@ -159,8 +160,16 @@ where
         "blocks must be in reference order"
     );
     let mut tally = SampleTally::default();
-    for &read_group in read_groups {
+    // Each read group's name, by id; ids are numbered over the run, so most slots are the empty
+    // name of another sample's read group.
+    let mut group_names: Vec<&str> = Vec::new();
+    for &(read_group, name) in read_groups {
         tally.add_read_group(read_group);
+        let id = read_group.get() as usize;
+        if id >= group_names.len() {
+            group_names.resize(id + 1, "");
+        }
+        group_names[id] = name;
     }
     let mut scratch = Scratch::default();
     let mut index = 0;
@@ -180,7 +189,14 @@ where
             let keep_from = block.start.0.saturating_sub(EVICTION_MARGIN);
             cursor.evict_reference_before(keep_from);
             reference.evict_before(keep_from);
-            walk_block(&mut cursor, &reference, block, &mut tally, &mut scratch)?;
+            walk_block(
+                &mut cursor,
+                &reference,
+                block,
+                &group_names,
+                &mut tally,
+                &mut scratch,
+            )?;
             index += 1;
         }
     }
@@ -192,6 +208,7 @@ fn walk_block<R, C>(
     cursor: &mut SampleCursor<C>,
     reference: &R,
     block: GenomeRegion,
+    group_names: &[&str],
     tally: &mut SampleTally,
     scratch: &mut Scratch,
 ) -> Result<(), FirstPassError>
@@ -238,7 +255,16 @@ where
         )?;
         let differences = count_read_differences(&read, &scratch.read_bases);
         let read_end = read_end_offsets(&read);
-        let pair_key = mate_pair_key(&read.qname);
+        let group_name = group_names
+            .get(read.read_group.get() as usize)
+            .copied()
+            .unwrap_or_default();
+        debug_assert!(
+            !group_name.is_empty(),
+            "a read of read group {} is not among the sample's read groups",
+            read.read_group.get()
+        );
+        let pair_key = mate_pair_key(group_name, &read.qname);
         let mut reference_position = start;
         let mut read_offset = 0usize;
         for op in &read.cigar {
@@ -489,8 +515,13 @@ mod tests {
         let reads = SampleReads::open_only_sample(&[bam], &reference, ReadFilterConfig::default())
             .expect("the fixture sample opens");
         let blocks = choose_blocks(&[region(1, 1, 200)]);
-        let tally = measure_sample(&reads, &[ReadGroupId(0)], &blocks, fixture_reference_bases)
-            .expect("the pass runs");
+        let tally = measure_sample(
+            &reads,
+            &[(ReadGroupId(0), "rg")],
+            &blocks,
+            fixture_reference_bases,
+        )
+        .expect("the pass runs");
 
         assert_eq!(tally.positions, 200);
         assert_eq!(tally.depth_sum, 800);
@@ -532,7 +563,7 @@ mod tests {
             .expect("the fixture sample opens");
         let tally = measure_sample(
             &reads,
-            &[ReadGroupId(0)],
+            &[(ReadGroupId(0), "rg")],
             &[region(1, 1, 200)],
             fixture_reference_bases,
         )
@@ -564,8 +595,13 @@ mod tests {
         // Positions 95 to 104 are covered by 5 reads each (those starting at 51 to 91 reach 95;
         // at 101 to 104, those starting at 61 to 101).
         let blocks = [region(1, 95, 104)];
-        let tally = measure_sample(&reads, &[ReadGroupId(0)], &blocks, fixture_reference_bases)
-            .expect("the pass runs");
+        let tally = measure_sample(
+            &reads,
+            &[(ReadGroupId(0), "rg")],
+            &blocks,
+            fixture_reference_bases,
+        )
+        .expect("the pass runs");
         assert_eq!(tally.positions, 10);
         assert_eq!(tally.depth_sum, 50);
         assert_eq!(tally.read_groups[0].1.counted_bases[30], 50);

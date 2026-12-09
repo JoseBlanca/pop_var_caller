@@ -92,13 +92,14 @@ impl SampleRecalibration {
 
 /// Run one sample's first pass over `analysed_regions` and turn its counts into tables.
 ///
-/// `read_groups` are the sample's, so each gets an outcome even if none of its bases is counted.
+/// `read_groups` are the sample's, each with its `@RG ID`, so each gets an outcome even if none of
+/// its bases is counted.
 /// The blocks are chosen from `analysed_regions` alone, so every sample of a run reads the same
 /// stretches.
 pub(crate) fn recalibrate_sample(
     sample: &str,
     reads: &SampleReads,
-    read_groups: &[ReadGroupId],
+    read_groups: &[(ReadGroupId, &str)],
     analysed_regions: &[GenomeRegion],
     reference: &WalkReference,
 ) -> Result<SampleRecalibration, RunError> {
@@ -188,8 +189,10 @@ impl SampleRecalibrationReport {
             let phred = |error: f64| -10.0 * float::log10(error);
             let line = match group.stated_qualities_kept {
                 Some(StatedQualitiesKeptReason::ShallowSample) => {
-                    "stated qualities kept: the sample has fewer than 15 reads a position"
-                        .to_string()
+                    format!(
+                        "stated qualities kept: the sample has fewer than {MIN_MEAN_DEPTH} reads \
+                         a position"
+                    )
                 }
                 Some(StatedQualitiesKeptReason::TooFewMismatches) => {
                     format!(

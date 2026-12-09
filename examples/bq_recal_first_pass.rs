@@ -108,7 +108,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             let started = std::time::Instant::now();
-            let tally = measure_sample(&reads, &sample.read_groups, &blocks, make_reference)?;
+            let tally = measure_sample(
+                &reads,
+                &read_groups.named(&sample.read_groups),
+                &blocks,
+                make_reference,
+            )?;
             eprintln!(
                 "{}: mean depth {:.1}, {:.1} s",
                 sample.sample,

@@ -484,7 +484,7 @@ impl SampleObservationGatherer {
         let recalibration = recalibrate_sample(
             reads.sample_name(),
             &reads,
-            &only_sample.read_groups,
+            &read_groups.named(&only_sample.read_groups),
             segmentation.analysed_regions(),
             &walk_reference,
         )?;

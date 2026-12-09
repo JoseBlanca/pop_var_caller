@@ -759,11 +759,16 @@ fn walk_one_sample(
             choose_blocks, measure_sample, quality_errors_of, recalibrate,
         };
         let blocks = choose_blocks(&prepared.analysed_regions);
-        let tally = measure_sample(&sample_reads, &sample.read_groups, &blocks, &accessor)
-            .map_err(|source| EstimateContaminationCliError::Recalibrating {
-                path: alignment.clone(),
-                source,
-            })?;
+        let tally = measure_sample(
+            &sample_reads,
+            &read_groups.named(&sample.read_groups),
+            &blocks,
+            &accessor,
+        )
+        .map_err(|source| EstimateContaminationCliError::Recalibrating {
+            path: alignment.clone(),
+            source,
+        })?;
         Arc::new(quality_errors_of(&recalibrate(&tally)))
     };
     let shared = Arc::new(accessor());
