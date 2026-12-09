@@ -231,8 +231,8 @@ For each read group of the sample:
      (10 / ln 10) / √(*m* + ½) Phred units: ±0.43 at 100 mismatches, ±0.14 at 1,000.
    - **The curve.** Measured quality is fitted against stated quality by weighted least squares,
      each point weighted by 1 / (its counting noise² + *s*²). The curve is a parabola when 4 or more
-     qualities are counted, and when fewer it has one parameter fewer than there are counted
-     qualities: a parabola through 3, a line through 2, a constant offset for 1.
+     qualities are counted, and when fewer it has as many parameters as there are counted
+     qualities, so it passes through each: a parabola through 3, a line through 2, a constant offset for 1.
    - **The scatter *s*** is how far the read group's true measured qualities lie from the parabola,
      beyond counting noise. It is estimated from the read group's own counts (the Paule–Mandel
      estimator): the smallest *s* ≥ 0 for which the sum of squared misses, each divided by its

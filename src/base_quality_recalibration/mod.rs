@@ -6,7 +6,8 @@
 //! its alignments counts, for each read group and each stated quality, how many bases disagree with
 //! the reference at positions where the sample shows no variant of its own. The count divided by
 //! the bases read is the measured misread rate; the **recalibration table** maps each stated
-//! quality to it, and the walk charges each base the table's error.
+//! quality to it. The *walk* — the pass over a sample's reads that builds its loci and writes its
+//! psp — then charges each base the table's error.
 //!
 //! Three rules keep the count from mistaking something else for a misread:
 //!

@@ -15,7 +15,7 @@
 //!      noise* the standard deviation the count alone gives that value ([`CountedQuality`]);
 //!    - a curve is fitted to the *correction*, measured minus stated quality, against the stated
 //!      quality, each point weighted by its counting noise and the scatter below: a parabola with 4
-//!      or more counted qualities, and with fewer one parameter fewer than there are points, so the
+//!      or more counted qualities, and with fewer as many parameters as there are points, so the
 //!      curve passes through each of them ([`CorrectionCurve`]);
 //!    - the *scatter* is how far the true measured qualities lie from the parabola beyond counting
 //!      noise, estimated from the same counts ([`scatter_variance`]);
