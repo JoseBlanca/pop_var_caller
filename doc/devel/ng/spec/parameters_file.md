@@ -163,6 +163,14 @@ supplied file cannot be paired with a run at a different ploidy without saying s
 
 ### 3.3 Per read group — the base-quality calibration
 
+> **Amended 2026-12-09 (owner).** Every psp of format 1.4 carries a recalibration table
+> ([`base_quality_recalibration.md`](base_quality_recalibration.md)), so the multiplier is always 1
+> and the default of 2.0 below no longer applies. The multiplier's warrant says it is 1 because a
+> table was applied. That is a **fifth warrant state** beside the four of §2, which needs its own
+> spelling in the file, a place in the ranking that decides which warrant survives a merge (ranked
+> with `Fitted`: both are measured on the run's own data), and the spelling test updated. The table
+> itself lives in the psp header and the run report, not in this file.
+
 **One multiplier on each read's own reported error probability**, per read group, with its warrant
 and the number of observations behind it.
 

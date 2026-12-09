@@ -420,6 +420,17 @@ serve, which is why ng cannot simply adopt it.
 
 ### 3.2 The decision: keep the read's own number, set its scale from the fit
 
+> **Amended 2026-12-09 (owner): a per-quality recalibration replaces the fitted scale.** Each read
+> group gets a table, measured on its own reads before the psp is written, that gives each stated
+> base quality its measured error; the walk charges a base the table's error, and **the scale below
+> is 1 for every read group that has a table**, identity tables included
+> ([`base_quality_recalibration.md`](base_quality_recalibration.md)). The fitted rate the scale
+> divided by turned out to measure mostly reads that are not misreads: reads below mapping quality
+> 20 and reads with many other differences from the reference (that document, §2.3). Every psp of
+> format 1.4 carries a table and older psps are refused, so **the fitted scale and its default of
+> 2.0 no longer apply anywhere**; the rest of this section records them as built, as history.
+> Errors that only an indel could have made are unaffected either way.
+
 **ng charges each read the error probability the read carries, rescaled by one number per read group
 so that the average over that read group's admitted reads equals the rate the pre-pass measured.**
 
