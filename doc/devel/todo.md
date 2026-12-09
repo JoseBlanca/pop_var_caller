@@ -185,6 +185,9 @@ removing a worktree loses no commit.
 - **step 2 done (4fee84d4, review fixes 54f3c682):** `estimate-parameters` fits the groups by default
   (module `src/genetic_groups/`) and writes each sample's shares; calling ignores them. VCF records
   identical to main on the code-quality oracle; tomato1 → 3 groups, tomato2 → 2, matching the report.
+- **merge test done (4e2211e4, owner 2026-12-09):** groups whose F_ST is below a break-even computed
+  from their size and depth are merged (plan §9.6). Tomato's groups are at F_ST 0.55–0.80, far above;
+  nothing merged.
 - **next:** step 3 — calling's cohort term weighted by shared membership, with the inbreeding
   coefficient measured against the groups' frequencies (plan §4, §5); waits for the owner.
 
