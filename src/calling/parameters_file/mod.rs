@@ -1103,6 +1103,13 @@ pub struct PopulationStructure {
     /// it, the groups' own frequencies give their samples a closer prior than a merged one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub break_even_fst: Vec<f64>,
+    /// **Whether `[inbreeding]`'s fitted coefficients were measured against the groups'
+    /// frequencies** at the group markers — written only where every sample had reads enough to
+    /// be measured, rather than taken from the SNP/indel fit's homozygote
+    /// excess, which the pooled frequencies inflate (`cohort_groups_prior.md` §5). A supplied
+    /// coefficient is as given either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbreeding_against_groups: Option<bool>,
     /// One row a sample when `groups` is 2 or more; none when it is 1.
     #[serde(default)]
     pub by_sample: Vec<MembershipRow>,
@@ -2166,6 +2173,7 @@ pub(crate) mod tests {
                 merged: Some(1),
                 fst_between_groups: vec![0.214],
                 break_even_fst: vec![0.031],
+                inbreeding_against_groups: Some(true),
                 by_sample: vec![
                     MembershipRow {
                         sample: "TS-1".into(),

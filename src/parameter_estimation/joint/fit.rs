@@ -80,7 +80,7 @@ pub use determined::{
     STATED_FREQUENCY,
 };
 use expectation::{PassKeeps, expectation_pass_every, fill_depth_weights};
-pub use inbreeding::fitted_inbreeding_of;
+pub use inbreeding::{fitted_inbreeding_of, fitted_inbreeding_with_groups};
 use information::InformationSums;
 use maximisation::{
     GOLDEN_SECTION_WIDTH, fits_homozygote_excess, maximisation, samples_with_reads,
@@ -3421,6 +3421,7 @@ fn what_the_group_fit_found(fit: &GroupFit) -> String {
             membership,
             rounds,
             converged,
+            ..
         } => {
             format!(
                 "{} groups from {} markers; shares fitted in {rounds} round(s){}",

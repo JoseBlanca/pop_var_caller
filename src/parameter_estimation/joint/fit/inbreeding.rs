@@ -72,6 +72,44 @@ pub fn fitted_inbreeding_of(
         .collect()
 }
 
+/// **The coefficients offered to calling where the cohort splits into genetic groups**: each
+/// sample's measured against its own groups' frequencies at the group fit's markers
+/// ([`crate::genetic_groups::inbreeding`]), in place of the homozygote excess, which the pooled
+/// frequencies inflate (`cohort_groups_prior.md` §5). A sample the group fit could not measure, and
+/// every sample of a cohort with one group, keeps [`fitted_inbreeding_of`]'s.
+///
+/// `sample_names` is the cohort's sample order, the one the group fit numbers its samples in.
+#[must_use]
+pub fn fitted_inbreeding_with_groups<'a>(
+    hom_excess: &BTreeMap<String, Estimate<HomozygoteExcess>>,
+    groups: Option<&crate::genetic_groups::GroupFit>,
+    sample_names: impl Iterator<Item = &'a str>,
+) -> BTreeMap<Box<str>, Estimate<InbreedingF>> {
+    let mut fitted = fitted_inbreeding_of(hom_excess);
+    let Some(fit) = groups else {
+        return fitted;
+    };
+    let crate::genetic_groups::GroupOutcome::Groups { inbreeding, .. } = &fit.outcome else {
+        return fitted;
+    };
+    for (name, measured) in sample_names.zip(inbreeding) {
+        if let Some(measured) = measured {
+            fitted.insert(
+                name.into(),
+                Estimate {
+                    value: InbreedingF::try_new(measured.coefficient.min(FITTED_INBREEDING_CAP))
+                        .expect("a coefficient in [0, 0.99]"),
+                    provenance: crate::parameter_estimation::Provenance::FittedHere,
+                    // The group markers its reads covered: positions, as the excess counts.
+                    observations: measured.markers_with_reads as u64,
+                    standard_error: None,
+                },
+            );
+        }
+    }
+    fitted
+}
+
 #[cfg(test)]
 mod tests {
     //! **What the fit's homozygote excess becomes when it is offered as a coefficient.**

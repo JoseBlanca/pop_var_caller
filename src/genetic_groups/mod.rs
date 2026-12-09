@@ -28,6 +28,7 @@
 
 pub mod admixture;
 pub mod axes;
+pub mod inbreeding;
 pub mod kmeans;
 pub mod membership;
 pub mod separation;
@@ -276,6 +277,10 @@ pub enum GroupOutcome {
         /// The EM's rounds, and whether it stopped because the log-likelihood stopped rising.
         rounds: u32,
         converged: bool,
+        /// **Each sample's inbreeding coefficient against its groups' frequencies**
+        /// ([`inbreeding`]), in sample order; `None` for a sample with too few markers with
+        /// reads to measure it.
+        inbreeding: Vec<Option<inbreeding::SampleInbreeding>>,
     },
 }
 
@@ -419,6 +424,13 @@ pub fn fit_genetic_groups(table: &MarkerLikelihoods, config: &GroupFitConfig) ->
         .collect();
     let membership = GroupMembership::try_new(groups, &rows)
         .expect("the EM's shares are fractions summing to one");
+    let inbreeding = inbreeding::inbreeding_against_groups(
+        table,
+        &fit.shares,
+        &fit.frequencies,
+        groups,
+        config.min_markers_with_reads,
+    );
     GroupFit {
         markers: Some(markers),
         axes: Some(axes),
@@ -428,6 +440,7 @@ pub fn fit_genetic_groups(table: &MarkerLikelihoods, config: &GroupFitConfig) ->
             membership,
             rounds: fit.rounds,
             converged: fit.converged,
+            inbreeding,
         },
     }
 }
@@ -590,6 +603,23 @@ mod tests {
             unreachable!()
         };
         assert!(converged);
+    }
+
+    #[test]
+    fn outbred_samples_in_groups_measure_outbred_against_their_groups() {
+        // Pooled, three groups at F_ST 0.25 look inbred by about the F_ST; against their own
+        // groups' frequencies they are outbred.
+        let (table, _) = drawn_cohort(&[20, 16, 12], 0.25, 3.0, 3000, 11);
+        let fit = fit_genetic_groups(&table, &GroupFitConfig::default());
+        let GroupOutcome::Groups { inbreeding, .. } = &fit.outcome else {
+            panic!("three groups")
+        };
+        let coefficients: Vec<f64> = inbreeding
+            .iter()
+            .map(|f| f.expect("reads").coefficient)
+            .collect();
+        let mean = coefficients.iter().sum::<f64>() / coefficients.len() as f64;
+        assert!(mean < 0.05, "mean {mean}: {coefficients:?}");
     }
 
     #[test]

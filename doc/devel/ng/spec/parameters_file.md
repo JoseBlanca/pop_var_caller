@@ -258,8 +258,8 @@ by_sample = [
 ]
 ```
 
-- **`groups` and `by_sample` are what calling reads** (from step 3 of the plan; until then, nothing
-  reads them). With two or more groups every sample of the run has one row, keyed by name as
+- **`groups` and `by_sample` are what calling reads**: each sample's genotype prior is built from
+  the other samples weighted by the groups it shares with them (plan §4). With two or more groups every sample of the run has one row, keyed by name as
   `[inbreeding]` is, and a file whose rows do not name every sample once, or whose shares are not
   fractions summing to one within 1 in 1,000, is refused.
 - **One group is written with no rows**, and `reason` says why: fewer than eight samples, fewer
@@ -273,7 +273,9 @@ by_sample = [
   times the largest eigenvalue pure noise reaches), so each above 1 is an axis of variation, up to
   six, and K axes give K + 1 groups;
   `rounds` and `converged`, how the share fit ended; `merged`, how many times two groups were
-  joined as too alike; `fst_between_groups`, each pair of the final groups' F_ST, pairs in order
+  joined as too alike; `inbreeding_against_groups = true`, that each fitted coefficient in
+  `[inbreeding]` was measured against the sample's own groups' frequencies (plan §5) rather than
+  taken from the homozygote excess, which pooling the groups inflates; `fst_between_groups`, each pair of the final groups' F_ST, pairs in order
   (1, 2), (1, 3), …, (2, 3), …, and `break_even_fst`, the F_ST each pair had to reach. Where the
   groups were merged into one, these two are the last pair's. A calling run that reads the file
   writes them back unchanged.

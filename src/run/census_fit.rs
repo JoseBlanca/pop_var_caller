@@ -526,8 +526,9 @@ pub fn parameters_from_the_fit(
         ploidy,
     )
     .with_misread_after_runs(misread_after_runs_of(cohort))
-    // **Calling does not read the shares yet** (`cohort_groups_prior.md` §7, step 3); they ride
-    // in the run's parameters so the file written from them carries them.
+    // **Calling builds each sample's prior from the groups it shares with the others**
+    // (`cohort_groups_prior.md` §4); `None` where the cohort is one group, which is today's
+    // pooled prior.
     .with_group_membership(
         fit.generic
             .genetic_groups
@@ -690,6 +691,11 @@ fn the_population_structure_report(fit: &GroupFit) -> PopulationStructure {
             .unwrap_or_default(),
         rounds,
         converged,
+        inbreeding_against_groups: matches!(
+            &fit.outcome,
+            GroupOutcome::Groups { inbreeding, .. } if inbreeding.iter().all(Option::is_some)
+        )
+        .then_some(true),
         merged: (fit.merged > 0).then(|| u32::try_from(fit.merged).expect("a handful of merges")),
         // Three decimals: an F_ST from a few thousand markers.
         fst_between_groups: fit

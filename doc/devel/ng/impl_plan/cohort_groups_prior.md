@@ -340,6 +340,57 @@ read somewhat higher still. Both errors lean towards keeping groups apart.
 **Approximations** (code review, 2026-12-09): each group's information leaves out what an admixed
 sample's other groups share with it, so its σ² is somewhat low for admixed samples; a pair's merged
 information is computed with `(Q_g + Q_h)²`, exact. A frequency with less than four chromosomes'
-worth of information is given the variance 1/4 of one nothing is known of. The break-even ignores calling's pull towards the cohort (§4.1), which lowers
-the split's noise, so the true break-even is somewhat lower; `split_margin` is set in step 5 with
-the other constants.
+worth of information is given the variance 1/4 of one nothing is known of. The break-even ignores
+calling's pull towards the cohort (§4.1), which lowers the split's noise, so the true break-even is
+somewhat lower; `split_margin` is set in step 5 with the other constants.
+
+## 10. Step 3 in detail: calling reads the groups
+
+**Owner, 2026-12-09: go ahead.** §4 and §5 as written, with these choices.
+
+### 10.1 The cohort term
+
+`src/calling/genotype_prior/group_cohort.rs`. §4.1's formula is computed without dividing by a
+group's size, so a group with no other member gives a zero term, not a `NaN`:
+
+```text
+term_i(a) = w_i · Σ_g Q_ig · (C_g(a) − Q_ig · e_i(a))  +  (n_i · c / (n_i + c)) · (C(a) − e_i(a)) / (N − m)
+```
+
+which is `n_i · f′_i(a)`. `c = POOLED_PULL_CHROMOSOMES = 10`.
+
+- **Scratch** (`calling/scratch.rs`): `claim_group_shares` copies each claimed row's shares after the
+  rows are claimed; `sum_group_copies` fills `C_g` and `N_g` right after the pooled sum, in row order,
+  at the frequency loop's start and after every pass. `prepare_for_locus` clears both, so a locus
+  that does not claim shares is scored pooled.
+- **`score_one_sample`**: with groups, the concentration is the seed plus the term
+  (`fill_sample_concentration_from_term`), and the flank-change prior at an STR bundle reads the
+  same term (`FlankChangePrior::add_to_prior_row_from_others`). Without groups, the code is the one
+  that ran before, untouched, so a one-group run is byte-identical by construction.
+- **The final pass** reads the group sums the loop's last pass left, as it reads the pooled sum.
+- **Pooled, still**: convergence, the VCF's AF, the site quality and the contamination term.
+- **STR loci** go through the same loop and get the same term.
+
+### 10.2 The inbreeding coefficient
+
+`src/genetic_groups/inbreeding.rs`, run in the group fit after the merges, on the same markers:
+
+- each sample's frequency at a marker is `Σ_g Q_ig · F_g`, with its own expected copies taken out of
+  each group's (credited as the share fit credits them);
+- `F` maximises the sum of `log Σ_G L(G) · P(G | π, F)` over `[0, 0.99]`, by golden-section search
+  (the log-likelihood is concave in `F`);
+- a sample with reads at fewer than 50 markers gets none.
+
+`estimate-parameters` offers these to calling in place of the homozygote excess, through
+`fitted_inbreeding_with_groups`: the middle rung of the inbreeding ladder, so a supplied coefficient
+still wins, and a sample the group fit could not measure keeps its homozygote excess. The file
+writes `inbreeding_against_groups = true` in `[population_structure]`; the homozygote excess stays
+in `[snp_indel_fit]`'s rows.
+
+### 10.3 Gates
+
+- One-group cohorts byte-identical: the oracle's HG002 and one-sample tomato cases.
+- Unit tests: the cohort term against a hand computation; one group gives the pooled leave-one-out
+  term; a group of one gives zero; three outbred groups at F_ST 0.25 measure a mean coefficient
+  below 0.05 against their groups.
+- Code review.

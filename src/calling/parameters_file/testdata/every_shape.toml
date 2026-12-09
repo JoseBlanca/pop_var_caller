@@ -193,6 +193,7 @@ converged = true
 merged = 1
 fst_between_groups = [0.214]
 break_even_fst = [0.031]
+inbreeding_against_groups = true
 
 [[population_structure.by_sample]]
 sample = "TS-1"

@@ -351,7 +351,7 @@ mod tests {
     /// carries the section, with one group and the reason (this fixture is below the fit's eight
     /// samples or hundred markers). Checked on the code-quality oracle's real-data files, where the
     /// version line and that section were the only differences, and every VCF record matched.
-    const FITTED_PARAMETERS_MD5: &str = "c035493b31bf3c7316cc1f8a44b60802";
+    const FITTED_PARAMETERS_MD5: &str = "97bb30424e0dccf58d00aaa413175b1b";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -628,7 +628,7 @@ mod tests {
     /// groups the file gained: only the `##pvcParameters` header line moved, because it carries the
     /// parameters file's checksum; no record changed (checked on the code-quality oracle's real-data
     /// calls).
-    const CALLS_MD5: &str = "48f7f998ac9c7884b9e7bf947fe7d11f";
+    const CALLS_MD5: &str = "5ad0e432b623b436826b91c71c8bfdcc";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -832,7 +832,7 @@ mod tests {
     /// carries the section, with one group and the reason (this fixture is below the fit's eight
     /// samples or hundred markers). Checked on the code-quality oracle's real-data files, where the
     /// version line and that section were the only differences, and every VCF record matched.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "f5e8c387a9d91ea2f3b491406361f4e5";
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "8499e8be5cdc56bd0e82614dc8ecf120";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1094,7 +1094,7 @@ mod tests {
     /// groups the file gained: only the `##pvcParameters` header line moved, because it carries the
     /// parameters file's checksum; no record changed (checked on the code-quality oracle's real-data
     /// calls).
-    const WITH_ERRORS_CALLS_MD5: &str = "f2f8c62845658db6c5fa4d225815a9d6";
+    const WITH_ERRORS_CALLS_MD5: &str = "ddafb2ee93cb92ed9cc7d64021d4590b";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1306,7 +1306,7 @@ mod tests {
     /// carries the section, with one group and the reason (this fixture is below the fit's eight
     /// samples or hundred markers). Checked on the code-quality oracle's real-data files, where the
     /// version line and that section were the only differences, and every VCF record matched.
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "15802a87e37e787211dff6c19aac8dfc";
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "01103a78a1695aa0b8310099952d4db6";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1588,7 +1588,7 @@ mod tests {
     /// groups the file gained: only the `##pvcParameters` header line moved, because it carries the
     /// parameters file's checksum; no record changed (checked on the code-quality oracle's real-data
     /// calls).
-    const OF_21_SAMPLES_CALLS_MD5: &str = "1d3755b89c45e4ab88bf98df1d7b7f8e";
+    const OF_21_SAMPLES_CALLS_MD5: &str = "fbb294b9b04c67e96c98704720f364d7";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

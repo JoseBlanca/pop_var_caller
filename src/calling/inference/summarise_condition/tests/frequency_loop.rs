@@ -303,6 +303,7 @@ fn a_short_likelihood_row_is_refused() {
             prior_row: &mut prior_row,
             posterior_row: &mut posterior_row,
             sample_expected_copies: &mut copies,
+            groups: None,
         },
         &view,
         PassPrior::LeaveOneOut {
@@ -392,6 +393,7 @@ fn a_short_posterior_row_is_refused() {
             prior_row: &mut prior_row,
             posterior_row: &mut posterior_row,
             sample_expected_copies: &mut copies,
+            groups: None,
         },
         &view,
         PassPrior::LeaveOneOut {
@@ -432,6 +434,7 @@ fn a_seed_of_the_wrong_width_is_refused() {
             prior_row: &mut prior_row,
             posterior_row: &mut posterior_row,
             sample_expected_copies: &mut copies,
+            groups: None,
         },
         &view,
         PassPrior::LeaveOneOut {
@@ -1438,6 +1441,7 @@ fn a_prior_row_of_the_wrong_width_is_refused_on_a_flat_pass() {
             prior_row: &mut prior_row,
             posterior_row: &mut posterior_row,
             sample_expected_copies: &mut copies,
+            groups: None,
         },
         &view,
         PassPrior::Flat,
@@ -1474,6 +1478,7 @@ fn an_expected_copies_row_of_the_wrong_width_is_refused_on_a_flat_pass() {
             prior_row: &mut prior_row,
             posterior_row: &mut posterior_row,
             sample_expected_copies: &mut copies,
+            groups: None,
         },
         &view,
         PassPrior::Flat,

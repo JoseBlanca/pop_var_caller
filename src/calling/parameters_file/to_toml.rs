@@ -314,7 +314,7 @@ impl ParametersFile {
                 &mut out,
                 &[
                     "How many genetic groups the cohort was split into, and each sample's share in each, in group order, summing to 1. Calling builds each sample's genotype prior from the other samples weighted by the groups it shares with them, instead of from the whole cohort pooled. `groups = 1` with no rows: the cohort was found to be one group, and every sample is judged against the cohort pooled.",
-                    "Informational, read by nothing: `reason` says why there is one group; `markers` is how many the fit used, one per stretch of genome; `eigenvalues_over_noise_edge` are the leading eigenvalues of the samples' similarity matrix with its diagonal set to zero, each divided by the edge an axis must clear (1.5 times the largest eigenvalue pure noise reaches), so each above 1 is an axis of variation, at most 6 are kept, and K axes give K + 1 groups; `rounds` and `converged` are the share fit's; `merged` is how many times two groups were joined because they differed too little to be worth separate priors; `fst_between_groups` is each pair of groups' F_ST, pairs in order (1, 2), (1, 3), ..., (2, 3), ..., and `break_even_fst` the F_ST each pair must reach for its own frequencies to give its samples a closer prior than one merged frequency.",
+                    "Informational, read by nothing: `reason` says why there is one group; `markers` is how many the fit used, one per stretch of genome; `eigenvalues_over_noise_edge` are the leading eigenvalues of the samples' similarity matrix with its diagonal set to zero, each divided by the edge an axis must clear (1.5 times the largest eigenvalue pure noise reaches), so each above 1 is an axis of variation, at most 6 are kept, and K axes give K + 1 groups; `rounds` and `converged` are the share fit's; `merged` is how many times two groups were joined because they differed too little to be worth separate priors; `fst_between_groups` is each pair of groups' F_ST, pairs in order (1, 2), (1, 3), ..., (2, 3), ..., and `break_even_fst` the F_ST each pair must reach for its own frequencies to give its samples a closer prior than one merged frequency; `inbreeding_against_groups = true` says each fitted coefficient in `[inbreeding]` was measured against the sample's own groups' frequencies rather than taken from the homozygote excess, which pooling the groups inflates.",
                 ],
             );
             scalar(&mut out, "groups", &structure.groups.to_string());
@@ -347,6 +347,9 @@ impl ParametersFile {
             }
             if let Some(merged) = structure.merged {
                 scalar(&mut out, "merged", &merged.to_string());
+            }
+            if let Some(against) = structure.inbreeding_against_groups {
+                scalar(&mut out, "inbreeding_against_groups", &against.to_string());
             }
             for (key, values) in [
                 ("fst_between_groups", &structure.fst_between_groups),

@@ -136,6 +136,31 @@ impl FlankChangePrior {
         cohort_expected_copies: &[f64],
         sample_expected_copies: &[f64],
     ) {
+        self.add_given_others(prior_row, genotype_allele_counts, |allele| {
+            (cohort_expected_copies[allele] - sample_expected_copies[allele]).max(0.0)
+        });
+    }
+
+    /// **The same charge, with the other samples' copies of each allele given** rather than
+    /// taken as the cohort's less the sample's own: the cohort term a run with genetic groups
+    /// builds from the groups the sample shares (`group_cohort`).
+    pub fn add_to_prior_row_from_others(
+        &self,
+        prior_row: &mut [LogProb],
+        genotype_allele_counts: &[u32],
+        others_copies: &[f64],
+    ) {
+        self.add_given_others(prior_row, genotype_allele_counts, |allele| {
+            others_copies[allele]
+        });
+    }
+
+    fn add_given_others(
+        &self,
+        prior_row: &mut [LogProb],
+        genotype_allele_counts: &[u32],
+        others_of: impl Fn(usize) -> f64,
+    ) {
         if self.changes.is_empty() || prior_row.is_empty() {
             return;
         }
@@ -152,9 +177,7 @@ impl FlankChangePrior {
                 let others: f64 = change
                     .carriers
                     .iter()
-                    .map(|&allele| {
-                        (cohort_expected_copies[allele] - sample_expected_copies[allele]).max(0.0)
-                    })
+                    .map(|&allele| others_of(allele))
                     .sum();
                 float::ln((self.theta + others) / (1.0 + others))
             })

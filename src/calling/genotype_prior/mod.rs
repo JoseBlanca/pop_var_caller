@@ -76,6 +76,7 @@
 
 pub mod dirichlet_multinomial;
 pub mod flank_change;
+pub mod group_cohort;
 pub mod seed_generic;
 pub mod seed_ssr;
 
