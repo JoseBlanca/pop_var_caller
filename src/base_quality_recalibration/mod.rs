@@ -29,10 +29,12 @@
 //! Design: `doc/devel/ng/spec/base_quality_recalibration.md` (§3.2 the count, §3.3 the table);
 //! plan: `doc/devel/ng/impl_plan/base_quality_recalibration.md`.
 
+pub mod first_pass;
 pub mod position;
 pub mod read_differences;
 pub mod table;
 
+pub use first_pass::{FirstPassError, choose_blocks, measure_sample};
 pub use position::{PositionRead, SampleTally, mate_pair_key, tally_position};
 pub use read_differences::{ReadDifferences, count_read_differences, is_counted_difference};
 pub use table::{
