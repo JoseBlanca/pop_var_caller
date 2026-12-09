@@ -188,8 +188,11 @@ removing a worktree loses no commit.
 - **merge test done (4e2211e4, owner 2026-12-09):** groups whose F_ST is below a break-even computed
   from their size and depth are merged (plan §9.6). Tomato's groups are at F_ST 0.55–0.80, far above;
   nothing merged.
-- **next:** step 3 — calling's cohort term weighted by shared membership, with the inbreeding
-  coefficient measured against the groups' frequencies (plan §4, §5); waits for the owner.
+- **step 3 done (88bc6028, owner 2026-12-09):** calling builds each sample's prior from the groups
+  it shares, pulled 10 chromosomes towards the pooled frequency; inbreeding measured against the
+  groups. One-group runs byte-identical (oracle); tomato16 (2 groups) changes.
+- **next:** step 4 — measure against main on simulations (F_ST 0.25 and 0.05, 3x and 10x) and on
+  tomato1/tomato2 (plan §7); waits for the owner.
 
 ### 9. Per-quality recalibration
 
