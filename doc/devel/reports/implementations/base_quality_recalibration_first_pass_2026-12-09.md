@@ -20,6 +20,24 @@ Nothing in the caller calls it yet: applying the table is milestone D. The tool
 `examples/bq_recal_first_pass.rs` runs it on alignment files and prints each read group's counts
 and table.
 
+## Review
+
+A code review of the first pass found five defects, all fixed:
+
+- A mapped read whose alignment covers no reference base (all soft clips) passes the read filter
+  and crashed the pass in debug builds. It is now skipped; a test writes such a read to a BAM and
+  fails without the fix.
+- With a target list (an exome, a panel) totalling over 10 Mb, each block stopped at the end of
+  its target, so 100 blocks held about 15 kb. Blocks are now laid along the regions placed end to
+  end and continue into the next region, so they always hold 10 Mb (spec §3.2, revised).
+- Regions just over 10 Mb fitted only about 75 randomly redrawn blocks. Blocks are now placed by
+  random gaps between them, so 100 always fit.
+- Each block evicted the reference bases its first reads needed; a 10 kb margin is now kept.
+- The module text used *the walk* and *psp* undefined.
+
+The tomato check below was rerun after the fixes: the output is byte-identical (the 8 Mb of
+regions are read whole, and no tomato read covers no reference base).
+
 ## The check against the prototype
 
 The 10 deepest tomato samples, over the benchmark's 80 regions (8 Mb, under 10 Mb, so every base

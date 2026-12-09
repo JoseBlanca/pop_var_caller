@@ -171,11 +171,17 @@ candidate variants or psp records.
 ### 3.2 What the first pass counts
 
 **Where.** 100 blocks of 100 kb (10 Mb in all), placed at random in the analysed regions (owner,
-2026-12-09). Each block's start is drawn uniformly over the analysed regions' total length, so a
-region's chance of holding a block is proportional to its length; a block is cut at the end of its
-region; a draw that overlaps an earlier block is drawn again. The draws use a fixed seed, so the
-same regions always give the same blocks and the same table. The blocks are read in reference
-order, one index lookup each. If the regions total less than 10 Mb, all of them are used. Positions
+2026-12-09). The blocks are placed along the analysed regions laid end to end in reference order, as
+one sequence of length *L*: 100 points are drawn uniformly in [0, *L* − 10 Mb] and sorted, and block
+*i* starts at the *i*-th point plus *i* − 1 block lengths. So blocks never overlap, every position
+of the regions has the same chance of being read, and 100 blocks always fit however little *L*
+exceeds 10 Mb. A block that reaches the end of a region continues at the start of the next, so it
+always holds 100 kb of analysed bases; with a target list such as an exome's it spans hundreds of
+targets. (Revised 2026-12-09, at review, before use: the first version cut a block at the end of
+its region, which with 150-base targets would have read about 15 kb in all, and redrew
+overlapping blocks, which fits only about 75 blocks in regions just over 10 Mb.) The draws use a
+fixed seed, so the same regions always give the same blocks and the same table. The blocks are
+read in reference order. If the regions total 10 Mb or less, all of them are used. Positions
 whose reference base is not A, C, G or T are skipped.
 
 Random blocks, rather than blocks at fixed spacing, keep the sample from lining up with anything

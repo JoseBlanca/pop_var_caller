@@ -1,7 +1,9 @@
 //! **The first pass**: one sample's reads over 100 blocks of 100 kb, counted into its tally before
-//! the walk writes its psp (spec §3.1, §3.2).
+//! the walk writes its psp (spec §3.1, §3.2). The *walk* is the pass over a sample's reads that
+//! builds its loci; the *psp* is the per-sample file it writes them to, which the calling step
+//! reads.
 //!
-//! The pass is a much lighter version of the walk. It reads the sample's reads with the same reader
+//! The first pass is a much lighter version of the walk. It reads the sample's reads with the same reader
 //! and the same read filter ([`SampleReads`], opened by the run), lines up their bases at each
 //! position of a block, and hands each position to [`tally_position`]. It builds no loci, alleles
 //! or psp records.
@@ -32,75 +34,78 @@ use crate::types::{ContigId, GenomeRegion, Position, ReadGroupId};
 /// How many blocks the first pass reads (spec §3.2).
 pub const BLOCKS: usize = 100;
 
-/// The length of one block, in bases (spec §3.2). A block is cut short at the end of its region.
+/// The length of one block, in bases of the analysed regions (spec §3.2).
 pub const BLOCK_LENGTH: u64 = 100_000;
 
 /// The seed of the block draws. Fixed, so the same analysed regions always give the same blocks.
 pub const BLOCK_SEED: u64 = 0x6261_7365_7175_616c;
 
-/// How many draws [`choose_blocks`] makes at most. A draw that overlaps an earlier block is drawn
-/// again; regions only a little longer than the 100 blocks could make that go on for a long time,
-/// so after this many draws the pass keeps the blocks it has. At 10 Mb of blocks in 20 Mb of
-/// regions, about half the draws are kept, so the limit is never near.
-const MAX_DRAWS: usize = 100_000;
-
-/// The blocks the first pass reads, in reference order (spec §3.2).
+/// The stretches of genome the first pass reads, in reference order (spec §3.2).
 ///
-/// If `regions` total [`BLOCKS`] × [`BLOCK_LENGTH`] bases (10 Mb) or less, the blocks are the
-/// regions themselves. Otherwise each block's start is drawn uniformly over the regions' total
-/// length, so a region's chance of holding a block is proportional to its length; a block is cut
-/// at the end of its region, and a draw that overlaps an earlier block is drawn again.
+/// **The blocks are placed along the analysed regions laid end to end**, in reference order, as one
+/// sequence of length *L*. If *L* is [`BLOCKS`] × [`BLOCK_LENGTH`] (10 Mb) or less, every region is
+/// read whole. Otherwise 100 blocks of 100 kb are placed at random along that sequence without
+/// overlapping, every arrangement equally likely: 100 points are drawn uniformly in
+/// [0, *L* − 10 Mb] and sorted, and block *i* starts at the *i*-th point plus *i* − 1 block
+/// lengths. Every position of the regions then has the same chance of being read, whatever the
+/// regions' sizes, and 100 blocks always fit, however little *L* exceeds 10 Mb.
+///
+/// A block that reaches the end of a region continues at the start of the next one, so it always
+/// holds 100 kb of analysed bases: with a target list such as an exome's, of regions a few hundred
+/// bases long, a block spans hundreds of them rather than stopping at the first. The stretches are
+/// returned one per piece of region, so a block crossing regions gives several.
 ///
 /// `regions` are 1-based and inclusive, and must not overlap one another.
 #[must_use]
 pub fn choose_blocks(regions: &[GenomeRegion]) -> Vec<GenomeRegion> {
+    let mut regions: Vec<GenomeRegion> =
+        regions.iter().copied().filter(|r| !r.is_empty()).collect();
+    regions.sort_by_key(|region| (region.contig, region.start));
     let total: u64 = regions.iter().map(|region| region.len()).sum();
-    let mut blocks: Vec<GenomeRegion> = if total <= BLOCKS as u64 * BLOCK_LENGTH {
-        regions.iter().copied().filter(|r| !r.is_empty()).collect()
-    } else {
-        draw_blocks(regions, total)
-    };
-    blocks.sort_by_key(|block| (block.contig, block.start));
-    blocks
+    let block_bases = BLOCKS as u64 * BLOCK_LENGTH;
+    if total <= block_bases {
+        return regions;
+    }
+    // The blocks' starts along the regions laid end to end.
+    let spare = total - block_bases;
+    let mut state = BLOCK_SEED;
+    let mut points: Vec<u64> = (0..BLOCKS)
+        .map(|_| {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            // A 64-bit draw reduced modulo a genome's length: the bias is below 1 in 10⁹.
+            splitmix64(state) % (spare + 1)
+        })
+        .collect();
+    points.sort_unstable();
+    let mut pieces = Vec::new();
+    let mut region_index = 0;
+    // Where `regions[region_index]` starts along the laid-out sequence.
+    let mut region_offset = 0u64;
+    for (i, point) in points.iter().enumerate() {
+        let mut from = point + i as u64 * BLOCK_LENGTH;
+        let to = from + BLOCK_LENGTH; // exclusive
+        while from < to {
+            while region_offset + regions[region_index].len() <= from {
+                region_offset += regions[region_index].len();
+                region_index += 1;
+            }
+            let region = regions[region_index];
+            let piece_end = to.min(region_offset + region.len());
+            pieces.push(GenomeRegion {
+                contig: region.contig,
+                start: Position(region.start.0 + (from - region_offset)),
+                end: Position(region.start.0 + (piece_end - region_offset) - 1),
+            });
+            from = piece_end;
+        }
+    }
+    pieces
 }
 
-fn draw_blocks(regions: &[GenomeRegion], total: u64) -> Vec<GenomeRegion> {
-    // Where each region starts along the regions laid end to end.
-    let mut offsets = Vec::with_capacity(regions.len());
-    let mut running = 0u64;
-    for region in regions {
-        offsets.push(running);
-        running += region.len();
-    }
-    let mut state = BLOCK_SEED;
-    let mut blocks: Vec<GenomeRegion> = Vec::with_capacity(BLOCKS);
-    for _ in 0..MAX_DRAWS {
-        if blocks.len() == BLOCKS {
-            break;
-        }
-        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        // A 64-bit draw reduced modulo a genome's length: the bias is below 1 in 10⁹.
-        let along = splitmix64(state) % total;
-        let index = offsets.partition_point(|&offset| offset <= along) - 1;
-        let region = regions[index];
-        let start = region.start.0 + (along - offsets[index]);
-        let end = (start + BLOCK_LENGTH - 1).min(region.end.0);
-        let block = GenomeRegion {
-            contig: region.contig,
-            start: Position(start),
-            end: Position(end),
-        };
-        let overlaps = blocks.iter().any(|earlier| {
-            earlier.contig == block.contig
-                && earlier.start.0 <= block.end.0
-                && block.start.0 <= earlier.end.0
-        });
-        if !overlaps {
-            blocks.push(block);
-        }
-    }
-    blocks
-}
+/// How far before a block the reference readers keep their bases: longer than a short read, so a read
+/// overlapping the block's start is not fetched from the file a second time. Eviction is a memory
+/// hint; a longer read is fetched again, with the same answer.
+const EVICTION_MARGIN: u64 = 10_000;
 
 /// What can stop the first pass. Each is an input that also stops the walk.
 #[derive(Debug, thiserror::Error)]
@@ -170,8 +175,11 @@ where
         let reference = make_reference();
         while index < blocks.len() && blocks[index].contig == contig {
             let block = blocks[index];
-            cursor.evict_reference_before(block.start.0);
-            reference.evict_before(block.start.0);
+            // Reads overlapping the block start up to a read length before it, and their bases are
+            // fetched again; the margin keeps them in the readers' windows.
+            let keep_from = block.start.0.saturating_sub(EVICTION_MARGIN);
+            cursor.evict_reference_before(keep_from);
+            reference.evict_before(keep_from);
             walk_block(&mut cursor, &reference, block, &mut tally, &mut scratch)?;
             index += 1;
         }
@@ -215,7 +223,9 @@ where
             tally,
             scratch,
         );
-        if end < block.start.0 || start > block.end.0 {
+        // A read whose alignment covers no reference base (all soft clips, say) has an end before
+        // its start, and nothing to count.
+        if end < start || end < block.start.0 || start > block.end.0 {
             continue;
         }
         fetch_padded(
@@ -343,31 +353,56 @@ mod tests {
         );
     }
 
-    #[test]
-    fn longer_regions_give_100_blocks_of_100_kb_inside_them_without_overlap() {
-        let regions = [
-            region(0, 1, 30_000_000),
-            region(1, 5_000_001, 25_000_000),
-            region(2, 1, 50_000),
-        ];
-        let blocks = choose_blocks(&regions);
-        assert_eq!(blocks.len(), BLOCKS);
-        for block in &blocks {
+    /// Checks every `choose_blocks` result must pass: 10 Mb in all, every piece inside a region,
+    /// in reference order, none overlapping.
+    fn assert_well_formed(regions: &[GenomeRegion], pieces: &[GenomeRegion]) {
+        let total: u64 = pieces.iter().map(|piece| piece.len()).sum();
+        assert_eq!(total, BLOCKS as u64 * BLOCK_LENGTH);
+        for piece in pieces {
             let inside = regions.iter().any(|r| {
-                r.contig == block.contig && r.start.0 <= block.start.0 && block.end.0 <= r.end.0
+                r.contig == piece.contig && r.start.0 <= piece.start.0 && piece.end.0 <= r.end.0
             });
-            assert!(inside, "{block:?}");
-            assert!(block.len() <= BLOCK_LENGTH);
+            assert!(inside, "{piece:?}");
         }
-        for pair in blocks.windows(2) {
+        for pair in pieces.windows(2) {
             assert!(
-                pair[0].contig != pair[1].contig || pair[0].end.0 < pair[1].start.0,
+                pair[0].contig < pair[1].contig
+                    || (pair[0].contig == pair[1].contig && pair[0].end.0 < pair[1].start.0),
                 "{pair:?}"
             );
         }
-        // Only blocks near a region's end are cut short.
-        let short = blocks.iter().filter(|b| b.len() < BLOCK_LENGTH).count();
-        assert!(short < 10, "{short} short blocks");
+    }
+
+    #[test]
+    fn longer_regions_give_10_mb_inside_them_without_overlap() {
+        let regions = [
+            region(1, 5_000_001, 25_000_000),
+            region(0, 1, 30_000_000),
+            region(2, 1, 50_000),
+        ];
+        let pieces = choose_blocks(&regions);
+        assert_well_formed(&regions, &pieces);
+        // A block is cut only where it crosses from one region into the next.
+        assert!(pieces.len() <= BLOCKS + 2, "{} pieces", pieces.len());
+    }
+
+    #[test]
+    fn regions_just_over_10_mb_still_hold_all_100_blocks() {
+        let regions = [region(0, 1, 10_000_500)];
+        let pieces = choose_blocks(&regions);
+        assert_well_formed(&regions, &pieces);
+    }
+
+    #[test]
+    fn short_targets_are_read_10_mb_at_a_time_across_them() {
+        // 10,000 targets of 3,000 bases, 2,000 bases apart: 30 Mb, like a small exome. A block
+        // that stopped at its target's end would hold 3,000 bases at most.
+        let regions: Vec<GenomeRegion> = (0..10_000u64)
+            .map(|i| region(0, 1 + 5_000 * i, 3_000 + 5_000 * i))
+            .collect();
+        let pieces = choose_blocks(&regions);
+        assert_well_formed(&regions, &pieces);
+        assert!(pieces.len() >= 3_000, "{} pieces", pieces.len());
     }
 
     #[test]
@@ -379,10 +414,17 @@ mod tests {
     #[test]
     fn a_region_holds_blocks_in_proportion_to_its_length() {
         let regions = [region(0, 1, 300_000_000), region(1, 1, 100_000_000)];
-        let blocks = choose_blocks(&regions);
-        let on_first = blocks.iter().filter(|b| b.contig == ContigId(0)).count();
-        // Expected 75 of 100; a binomial spread of about ±4.
-        assert!((63..=87).contains(&on_first), "{on_first}");
+        let pieces = choose_blocks(&regions);
+        let on_first: u64 = pieces
+            .iter()
+            .filter(|b| b.contig == ContigId(0))
+            .map(|b| b.len())
+            .sum();
+        // Expected 75 of the 100 blocks; a binomial spread of about ±4.
+        assert!(
+            (6_300_000..=8_700_000).contains(&on_first),
+            "{on_first} bases"
+        );
     }
 
     #[test]
@@ -461,6 +503,41 @@ mod tests {
         assert_eq!(counts.mismatches[36], 1);
         assert_eq!(counts.counted_bases[30], 794);
         assert_eq!(counts.mismatches[30], 0);
+    }
+
+    #[test]
+    fn a_read_covering_no_reference_base_is_skipped() {
+        use crate::read::ReadFilterConfig;
+        use crate::read::input::test_fixtures::{
+            fixture_reference_bases, fixture_reference_from_its_index, header, indexed_bam,
+            matching_contigs,
+        };
+        use noodles_sam::alignment::record::cigar::Op;
+        use noodles_sam::alignment::record::cigar::op::Kind;
+        // A mapped read inside the block whose 50 bases are all soft-clipped, beside an ordinary
+        // read: its alignment ends before it starts.
+        let mut clipped = fixture_read("clipped", 30, &[]);
+        *clipped.cigar_mut() = [Op::new(Kind::SoftClip, 50)].into_iter().collect();
+        let records = vec![fixture_read("plain", 21, &[]), clipped];
+        let (_reference_dir, reference) = fixture_reference_from_its_index();
+        let (_bam_dir, bam) = indexed_bam(
+            &header(
+                Some("coordinate"),
+                &matching_contigs(),
+                &[("rg1", Some("S1"))],
+            ),
+            &records,
+        );
+        let reads = SampleReads::open_only_sample(&[bam], &reference, ReadFilterConfig::default())
+            .expect("the fixture sample opens");
+        let tally = measure_sample(
+            &reads,
+            &[ReadGroupId(0)],
+            &[region(1, 1, 200)],
+            fixture_reference_bases,
+        )
+        .expect("the pass runs");
+        assert_eq!(tally.depth_sum, 50);
     }
 
     #[test]
