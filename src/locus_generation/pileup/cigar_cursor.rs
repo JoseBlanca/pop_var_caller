@@ -895,6 +895,8 @@ mod tests {
             alignment_start + span - 1
         };
         PreparedRead {
+            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(
+            ),
             differences: Vec::new(),
             chrom_id: 0,
             alignment_start,

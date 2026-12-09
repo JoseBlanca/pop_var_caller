@@ -196,6 +196,7 @@ mod tests {
         }
         let length = seq.len();
         PreparedRead {
+            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
             differences: Vec::new(),
             chrom_id: 0,
             alignment_start: 1,

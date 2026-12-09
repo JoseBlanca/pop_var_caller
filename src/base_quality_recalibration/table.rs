@@ -41,9 +41,10 @@
 //!    exactly as stated.
 
 use super::position::SampleTally;
-use super::{MAX_RECALIBRATED_ERROR, MIN_GROUP_MISMATCHES, MIN_MEAN_DEPTH, QUALITY_SLOTS};
+use super::{MAX_RECALIBRATED_ERROR, MIN_GROUP_MISMATCHES, MIN_MEAN_DEPTH};
 use crate::float;
 use crate::read::prepared_read::phred_to_ln_perr;
+use crate::read::quality_errors::{QUALITY_SLOTS, RecalibrationTable, SampleQualityErrors};
 use crate::types::ReadGroupId;
 
 /// One read group's counts from the first pass: for each stated quality, the counted bases and how
@@ -88,30 +89,14 @@ impl QualityTally {
     }
 }
 
-/// For every stated quality, the natural log of the error the walk charges a base of that quality.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RecalibrationTable {
-    ln_errors: [f64; QUALITY_SLOTS],
-}
-
-impl RecalibrationTable {
-    /// The table that charges every quality its stated error: exactly what
-    /// [`phred_to_ln_perr`] gives, bit for bit.
-    #[must_use]
-    pub fn identity() -> Self {
-        let mut ln_errors = [0.0; QUALITY_SLOTS];
-        for (quality, ln_error) in ln_errors.iter_mut().enumerate() {
-            *ln_error = phred_to_ln_perr(quality as u8);
-        }
-        Self { ln_errors }
-    }
-
-    /// The natural log of the error charged to a base of stated quality `quality`.
-    #[inline]
-    #[must_use]
-    pub fn ln_error(&self, quality: u8) -> f64 {
-        self.ln_errors[usize::from(quality)]
-    }
+/// The tables of `outcomes`, each under its read group, as the walk applies them.
+#[must_use]
+pub fn quality_errors_of(outcomes: &[ReadGroupRecalibration]) -> SampleQualityErrors {
+    SampleQualityErrors::from_tables(
+        outcomes
+            .iter()
+            .map(|outcome| (outcome.read_group, outcome.table.clone())),
+    )
 }
 
 /// Why a read group keeps its stated qualities.
@@ -415,7 +400,7 @@ fn table_from_tally(counts: &QualityTally) -> RecalibrationTable {
     }
     // Step 5: quality 0 keeps error 1, whose log is 0.
     ln_errors[0] = 0.0;
-    RecalibrationTable { ln_errors }
+    RecalibrationTable::from_ln_errors(ln_errors)
 }
 
 /// Make `values` non-decreasing by weighted pooling (the pool-adjacent-violators algorithm): where a

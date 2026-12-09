@@ -690,6 +690,8 @@ mod tests {
 
     fn solo_read(qname: &str, chrom_id: u32, alignment_start: u32, span: u32) -> PreparedRead {
         PreparedRead {
+            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(
+            ),
             differences: Vec::new(),
             chrom_id,
             alignment_start,

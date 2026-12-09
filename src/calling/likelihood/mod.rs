@@ -3037,6 +3037,7 @@ mod tests {
             .iter()
             .map(|&quality| {
                 crate::locus_generation::pileup::minted_ln_read_error(
+                    &crate::read::quality_errors::RecalibrationTable::identity(),
                     quality,
                     MAPPING_QUALITY_60_LOG_ERROR,
                 )

@@ -34,11 +34,12 @@ pub mod position;
 pub mod read_differences;
 pub mod table;
 
+pub use crate::read::quality_errors::{QUALITY_SLOTS, RecalibrationTable, SampleQualityErrors};
 pub use first_pass::{FirstPassError, choose_blocks, measure_sample};
 pub use position::{PositionRead, SampleTally, mate_pair_key, tally_position};
 pub use read_differences::{ReadDifferences, count_read_differences, is_counted_difference};
 pub use table::{
-    QualityTally, ReadGroupRecalibration, RecalibrationTable, StatedQualitiesKept, recalibrate,
+    QualityTally, ReadGroupRecalibration, StatedQualitiesKept, quality_errors_of, recalibrate,
 };
 
 /// The most other differences a read may have for its bases to be counted (spec §1.1). Measured on
@@ -76,10 +77,6 @@ pub const MIN_GROUP_MISMATCHES: u64 = 100;
 /// in 4 (spec §3.3, step 6).
 pub const MAX_RECALIBRATED_ERROR: f64 = 0.75;
 
-/// One entry per possible `u8` quality, so a quality indexes a table without a bounds check. SAM
-/// qualities run 0 to 93; the rest are never filled by real data.
-pub const QUALITY_SLOTS: usize = 256;
-
 #[cfg(test)]
 mod tests {
     //! The rules together, from a read as the walk holds it to its read group's tally.
@@ -115,6 +112,7 @@ mod tests {
             qualities[at] = quality;
         }
         PreparedRead {
+            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
             differences: Vec::new(),
             chrom_id: 0,
             alignment_start: 1,
