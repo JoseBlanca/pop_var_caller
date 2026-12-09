@@ -2,8 +2,8 @@
 
     uv run --no-project python summarise.py <work dir> [<work dir> ...]
 
-For each work dir (`step4.sh`'s), depth (10x, 3x) and cohort (all, ten), and each arm (main,
-groups): per sample class (inbred, outbred, admixed, contaminated), summed over the class's samples
+For each work dir (`step4.sh`'s), depth (10x, 3x), cohort (`all`, `ten`, `sub:nN` of `sweep.sh`)
+and arm with a scored call set (`main`, `groups`, `margin15`, `margin10`): per sample class (inbred, outbred, admixed, contaminated), summed over the class's samples
 and over SNPs and indels,
 
 - `het`: true heterozygous genotypes; `found`: called heterozygous;
@@ -21,7 +21,6 @@ import tomllib
 from collections import defaultdict
 
 CLASSES = {"inb": "inbred", "out": "outbred", "adm": "admixed", "con": "contaminated"}
-ARMS = ("main", "groups")
 
 
 def scores(path):
@@ -47,9 +46,14 @@ def main(dirs):
     for w in dirs:
         name = os.path.basename(os.path.normpath(w))
         for depth in ("10x", "3x"):
-            for cohort in ("all", "ten"):
-                d = os.path.join(w, "runs", depth, cohort)
-                for arm in ARMS:
+            root = os.path.join(w, "runs", depth)
+            cohorts = sorted(c for c in os.listdir(root) if c != "psps" and c != "logs") \
+                if os.path.isdir(root) else []
+            for cohort in cohorts:
+                d = os.path.join(root, cohort)
+                arms = sorted(f[len("calls_"):-len(".score.tsv")] for f in os.listdir(d)
+                              if f.startswith("calls_") and f.endswith(".score.tsv"))
+                for arm in arms:
                     s = os.path.join(d, f"calls_{arm}.score.tsv")
                     p = os.path.join(d, f"params_{arm}.toml")
                     if not (os.path.exists(s) and os.path.exists(p)):

@@ -37,6 +37,7 @@ members() {
     all) samples ;;
     ten) echo $TEN ;;
     one:*) echo ${1#one:} ;;
+    sub:*) cat "$W/cohorts/${1#sub:}.txt" ;;
   esac
 }
 
