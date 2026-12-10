@@ -191,3 +191,25 @@ Measured Phred, qualities 20 and up:
 
 This is one sample, from one sequencing run, with a truth set. The tomato cohort has no truth set,
 and its rule was chosen against the cohort-based rate of spec §2.
+
+## 7. The quarter rule adopted (owner, 2026-12-10)
+
+The drop rule now also asks for the base in at least a quarter of the reads
+(`MIN_VARIANT_SHARE_OF_READS`, spec §3.2 step 3). The first pass's real tables, rebuilt on the same
+copies (`tmp/bq_f/tables_quarter.tsv`), each against 300×, over the qualities with more than 1,000
+counted mismatches at both, by the criterion the owner approved (spec §8: the mean signed difference
+within 0.1 Phred units):
+
+| Depth | Qualities compared | Mean difference | Lower at this depth | Positions dropped |
+|---|---:|---:|---:|---:|
+| 15× | 17 | +0.03 | 9 of 17 | 7,736 |
+| 15×, second seed | 17 | +0.02 | 8 of 17 | 7,772 |
+| 30× | 29 | +0.02 | 13 of 29 | 7,295 |
+| 60× | 32 | +0.01 | 14 of 32 | 7,240 |
+| 300× | | | | 7,190 |
+
+Every depth passes, 15× included. The positions dropped no longer grow with depth, and they number
+about what the truth set holds (6,848 SNVs and 1,127 other variants). The code-quality oracle,
+rerun with the rule, still finds the two calling routes in agreement, and its calls move from
+main's by about what Milestone E reported (tomato63: 5,218 records against main's 5,192, where E had
+5,219).

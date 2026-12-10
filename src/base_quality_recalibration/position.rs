@@ -11,9 +11,10 @@
 //!    prototype the rules were measured with (owner, 2026-12-09).
 //! 2. **At most [`MAX_READS_PER_POSITION`] reads**, the ones with the lowest hash of read name and
 //!    position, so the same input gives the same tally in whatever order the reads arrive.
-//! 3. **The two-read rule.** If one non-reference base appears in two or more of those reads, the
-//!    sample probably carries a variant there, and the position is dropped. All the sample's read
-//!    groups count together: the rule is about the sample's DNA, not about a library.
+//! 3. **The two-read rule.** If one non-reference base appears in two or more of those reads, and
+//!    in at least a quarter of them ([`MIN_VARIANT_SHARE_OF_READS`]), the sample probably carries a
+//!    variant there, and the position is dropped. All the sample's read groups count together: the
+//!    rule is about the sample's DNA, not about a library.
 //! 4. **The tally.** Otherwise each read with at most [`MAX_OTHER_DIFFERENCES`] other differences
 //!    adds its base to its read group's tally at its stated quality: one counted base, and one
 //!    mismatch if it differs from the reference. A read with any other difference in its last
@@ -26,7 +27,7 @@
 
 use super::read_differences::{ReadDifferences, base_index, is_counted_difference};
 use super::table::QualityTally;
-use super::{MAX_OTHER_DIFFERENCES, MAX_READS_PER_POSITION};
+use super::{MAX_OTHER_DIFFERENCES, MAX_READS_PER_POSITION, MIN_VARIANT_SHARE_OF_READS};
 use crate::read::MateRole;
 use crate::splitmix::splitmix64;
 use crate::types::ReadGroupId;
@@ -224,7 +225,8 @@ fn drop_second_mates_of_overlapping_pairs(reads: &mut Vec<PositionRead>) {
     });
 }
 
-/// Whether one non-reference base appears in two or more of `reads` (the two-read rule).
+/// Whether one non-reference base appears in two or more of `reads` and in at least
+/// [`MIN_VARIANT_SHARE_OF_READS`] of them (the two-read rule).
 fn carries_a_variant(reads: &[PositionRead], reference_index: u8) -> bool {
     let mut seen = [0u32; 4];
     for read in reads {
@@ -232,12 +234,11 @@ fn carries_a_variant(reads: &[PositionRead], reference_index: u8) -> bool {
             && index != reference_index
         {
             seen[usize::from(index)] += 1;
-            if seen[usize::from(index)] >= 2 {
-                return true;
-            }
         }
     }
-    false
+    let share_needed = MIN_VARIANT_SHARE_OF_READS * reads.len() as f64;
+    seen.iter()
+        .any(|&count| count >= 2 && f64::from(count) >= share_needed)
 }
 
 #[cfg(test)]
@@ -542,9 +543,9 @@ mod tests {
 
     #[test]
     fn the_cap_keeps_the_same_reads_whatever_their_order() {
-        // 15 reads in 300 show G: whether a position is dropped depends on which 30 are kept,
+        // 75 reads in 300 show G: whether a position is dropped depends on which 30 are kept,
         // and that must not depend on the order the reads arrive in.
-        let variant: Vec<usize> = (0..300).step_by(20).collect();
+        let variant: Vec<usize> = (0..300).step_by(4).collect();
         let forward = deep(300, &variant);
         let mut reversed = forward.clone();
         reversed.reverse();
@@ -555,9 +556,28 @@ mod tests {
             tally_position(position, b'A', &mut reversed.clone(), &mut kept_reversed);
         }
         assert_eq!(kept_forward, kept_reversed);
-        // 30 reads drawn from 300 of which 15 show G hold two or more of them at about 45
-        // positions in 100; the kept reads differ from position to position, so neither none nor
-        // all of the 50 positions are dropped.
+        // 30 reads drawn from 300 of which 75 show G hold 8 or more of them, the quarter that
+        // drops a position, at about 55 positions in 100; the kept reads differ from position to
+        // position, so neither none nor all of the 50 positions are dropped.
         assert!(kept_forward.dropped_positions > 5 && kept_forward.dropped_positions < 45);
+    }
+
+    #[test]
+    fn a_base_in_two_reads_drops_the_position_only_if_a_quarter_of_the_reads_show_it() {
+        // 2 of 8 reads is a quarter: dropped. 2 of 9 is not: a misread shared by two reads,
+        // counted. At 30 reads it takes 8.
+        let dropped = |n: usize, showing: usize| {
+            let mut tally = SampleTally::default();
+            let variant: Vec<usize> = (0..showing).collect();
+            tally_position(100, b'A', &mut deep(n, &variant), &mut tally);
+            tally.dropped_positions == 1
+        };
+        assert!(dropped(8, 2));
+        assert!(!dropped(9, 2));
+        assert!(!dropped(30, 2));
+        assert!(!dropped(30, 7));
+        assert!(dropped(30, 8));
+        // One read alone never drops a position, whatever its share.
+        assert!(!dropped(2, 1));
     }
 }

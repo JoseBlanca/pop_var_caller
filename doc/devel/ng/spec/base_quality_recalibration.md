@@ -126,8 +126,9 @@ whose stated quality was correct, and the design accepts it (§5).
 
 ### 2.5 What has not been measured
 
-- Depths above 29 reads a position, and below 15 with the read filter.
-- Data with unbinned qualities (about 40 values).
+- Depths above 29 reads a position, and below 15 with the read filter: measured on HG002 since
+  (§2.7).
+- Data with unbinned qualities (about 40 values): HG002's reads carry 37 (§2.7).
 - Calls: whether genotypes improve. The implementation plan's last milestone measures that.
 
 ### 2.6 Measured quality against stated quality
@@ -150,6 +151,35 @@ curve and 27 above it. A smooth curve with few parameters cannot follow that, wh
 per quality has no such bias. Hence §3.3: per-quality rates, with the curve only where counts are
 few. The scatter around the parabola, estimated as in §3.3 from the same counts, is 0.20 to 0.73
 units in 6 samples and 0 in 4.
+
+### 2.7 Depth on HG002, against its truth set
+
+GIAB HG002 over the benchmark's 1,000 regions (5.1 Mb, about 300 reads a position, stated qualities
+5 to 41), thinned with `samtools view -s` to 5, 10, 15, 30 and 60 reads. GIAB's truth set for these
+regions (6,848 SNVs, 1,127 other variants) gives a rate no rule has to guess at: the *truth rate*
+drops exactly the truth's variant positions (and the positions within one base of an insertion or
+deletion) and counts everything else, under the same read rules. It does not depend on depth.
+Report: `doc/devel/reports/implementations/base_quality_recalibration_depth_2026-12-09.md`.
+
+**The sample's own variants are not what moved with depth.** With the drop rule of two reads alone,
+52 of the 6,848 truth SNV positions were kept at 15 reads, adding 52 mismatches to 161,596.
+
+**Misreads that recur at one spot were.** At positions with no truth variant, two or more reads
+often show the same wrong base. Two reads alone dropped 6,853 such positions at 15 reads and 21,891
+at 300, and their misreads left the count: 2.2 per 10,000 counted bases at 15, 4.2 at 300, against
+about 21 counted. The measured rate came out too good, more so the deeper the sample.
+
+Measured Phred, every base of stated quality 20 or more pooled:
+
+| Drop a position when | 5 | 10 | 15 | 30 | 60 | 300 reads |
+|---|---:|---:|---:|---:|---:|---:|
+| it is a truth variant (the truth rate) | 36.55 | 36.57 | 36.55 | 36.56 | 36.48 | 36.49 |
+| one base is in 2 reads | 35.88 | 36.64 | 36.76 | 36.88 | 36.85 | 36.88 |
+| one base is in 2 reads and in a quarter of them (§3.2) | 35.85 | 36.45 | 36.52 | 36.56 | 36.49 | 36.50 |
+
+Below quality 20 the rule of two reads alone was up to 0.7 units off; with the quarter, within 0.07
+from 15 reads up. At 10 reads the quarter rule is 0.12 off, at 5 reads 0.7: there a heterozygous
+position often shows its other base once. This is one sample from one sequencing run.
 
 ## 3. The design
 
@@ -202,8 +232,15 @@ blocks rather than a few large ones spread the count over more of the genome, so
    prototype counted both mates; about 1 pair in 100 overlaps in tomato.)
 2. If more than 30 reads remain, keep the 30 with the lowest hash of read name and position, so the
    same input always gives the same table, whatever the order the reads arrive in.
-3. **Drop the position** if one non-reference base appears in two or more of those reads. All read
-   groups of the sample count together: the rule is about the sample's own variants.
+3. **Drop the position** if one non-reference base appears in two or more of those reads **and in
+   at least a quarter of them** (the quarter: owner, 2026-12-10, from the HG002 measurement of
+   §2.7). All read groups of the sample count together: the rule is about the sample's own
+   variants. A heterozygous position shows its other base in about half its reads, so it clears a
+   quarter at any depth. A misread that recurs at one spot, in 2 of 30 reads, is 7% of them; the
+   rule without the quarter dropped such positions, and their misreads with them, more often the
+   deeper the sample. **What this gives up:** a real variant present in less than a quarter of the
+   sample's reads (contamination, a collapsed paralogous copy, one copy in a tetraploid) is counted
+   as misreads. Not measured.
 4. Otherwise, for each read whose other differences number 2 or fewer, and none of whose
    other differences is at the read's end (§1.1), add its base to its read group's tally at the base's
    stated quality: one counted base, and one mismatch if it differs from the reference. **The end
@@ -376,8 +413,8 @@ All by the owner.
   but it has not been separated.
 - **The quality-30 threshold** for counting a mismatch as another difference was the only one
   measured.
-- **Depth invariance above 30 reads and data with 40 quality values**: measured in the
-  implementation plan before the change is used.
+- **Depth below 15 reads with the quarter rule**: 10 reads was 0.12 units off on HG002 (§2.7), one
+  sample; whether the 15-read rule could move to 10 is open.
 
 ## 8. How we know it works
 
@@ -388,6 +425,9 @@ All by the owner.
   identity table), the table agrees with the prototype's
   sample-alone, full-depth rates (`tmp/en2_judge/rates/rf2hq.tsv`) within the difference expected
   from 10 Mb of blocks against every 40th base of 8 Mb.
-- **Depth invariance.** HG002 thinned to 15, 30, 60 and 300 reads a position: every quality with
-  more than 1,000 counted mismatches agrees within 0.1 Phred units across depths.
+- **Depth invariance.** HG002 thinned to 15, 30 and 60 reads a position against its 300: over the
+  qualities with more than 1,000 counted mismatches, the mean signed difference from the 300-read
+  table is within 0.1 Phred units (owner, 2026-12-10). A depth effect pushes every quality the same
+  way and shows in the mean; counting noise, about 0.14 units at 1,000 mismatches, goes both ways
+  and cancels in it. A criterion on each quality alone failed at 60 reads with no depth effect.
 - **Calls.** The accuracy checks of the implementation plan's last milestone.

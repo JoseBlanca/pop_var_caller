@@ -11,8 +11,8 @@
 //!
 //! Four rules keep the count from mistaking something else for a misread:
 //!
-//! - a position is dropped where one non-reference base appears in two of the sample's reads — the
-//!   sample's own variant, not a misread ([`position`]);
+//! - a position is dropped where one non-reference base appears in two of the sample's reads and in
+//!   at least a quarter of them — the sample's own variant, not a misread ([`position`]);
 //! - a base is counted only if its read has at most 2 *other differences* from the reference:
 //!   mismatches at quality 30 or more, and each insertion or deletion once. A read with more is most
 //!   likely a paralogous copy mapped here, or contamination ([`read_differences`]);
@@ -64,6 +64,15 @@ pub const READ_END_BASES: usize = 10;
 /// qualities would put the same wrong base in two reads at most positions and the two-read rule
 /// would drop nearly every one; capping keeps the rule as it was measured, at 14 to 29 reads.
 pub const MAX_READS_PER_POSITION: usize = 30;
+
+/// The least share of a position's reads that must show one non-reference base for the position to
+/// be dropped as the sample's own variant, besides showing it in two reads (spec §3.2, step 3;
+/// owner, 2026-12-10). A heterozygous position shows its other base in about half its reads and
+/// clears it at any depth; a misread that recurs at one spot, in 2 of 30 reads, is 7% of them and
+/// stays in the count. Without it, the deeper the sample, the more such misreads the rule dropped:
+/// on GIAB HG002 against its truth set, the measured rate at qualities 20 and up came out 0.2 to 0.4
+/// Phred units too good from 15 to 300 reads a position; with it, within 0.07 (spec §2.7).
+pub const MIN_VARIANT_SHARE_OF_READS: f64 = 0.25;
 
 /// The mean reads a position, over the first pass's blocks, below which a sample keeps its stated
 /// qualities (spec §3.3, step 1).
