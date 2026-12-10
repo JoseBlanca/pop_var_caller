@@ -12,8 +12,9 @@ use std::sync::Arc;
 use super::RunError;
 use super::walker::WalkReference;
 use crate::base_quality_recalibration::{
-    MIN_GROUP_MISMATCHES, MIN_MEAN_DEPTH, ReadGroupRecalibration, SampleQualityErrors, SampleTally,
-    StatedQualitiesKept, choose_blocks, measure_sample, quality_errors_of, recalibrate,
+    MIN_GROUP_MISMATCHES, MIN_MEAN_DEPTH, RUN_EXTENSION_CLASSES, ReadGroupRecalibration,
+    SampleQualityErrors, SampleTally, StatedQualitiesKept, choose_blocks, measure_sample,
+    quality_errors_of, recalibrate,
 };
 use crate::float;
 use crate::psp::{
@@ -112,7 +113,40 @@ pub(crate) fn recalibrate_sample(
             }
         })?;
     let outcomes = recalibrate(&tally);
+    for outcome in &outcomes {
+        for line in run_extension_lines(outcome) {
+            tracing::info!("{sample}: {line}");
+        }
+    }
     Ok(SampleRecalibration { tally, outcomes })
+}
+
+/// One line per run class of `outcome`'s read group: its counted mismatches and, where it has its
+/// own errors, the quality a base of that class is given at stated qualities 10 to 40 (prototype,
+/// branch `context-errors`; not yet in the psp header).
+fn run_extension_lines(outcome: &ReadGroupRecalibration) -> Vec<String> {
+    const RUNS: [&str; RUN_EXTENSION_CLASSES] = ["1", "2", "3", "4-5", "6+"];
+    (0..RUN_EXTENSION_CLASSES)
+        .map(|class| {
+            let given: Vec<String> = (10u8..=40)
+                .step_by(5)
+                .map(|quality| {
+                    format!(
+                        "{quality} → {}",
+                        outcome.table.run_extended_quality(class, quality)
+                    )
+                })
+                .collect();
+            format!(
+                "read group {}: a base extending a run of {}: {} mismatches counted; stated → \
+                 given quality {}",
+                outcome.read_group.get(),
+                RUNS[class],
+                outcome.run_extension_mismatches[class],
+                given.join(", ")
+            )
+        })
+        .collect()
 }
 
 /// **What a run report says about one sample's recalibration**: the record a psp header carries,

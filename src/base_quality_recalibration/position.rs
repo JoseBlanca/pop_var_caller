@@ -29,6 +29,7 @@ use super::read_differences::{ReadDifferences, base_index, is_counted_difference
 use super::table::QualityTally;
 use super::{MAX_OTHER_DIFFERENCES, MAX_READS_PER_POSITION, MIN_VARIANT_SHARE_OF_READS};
 use crate::read::MateRole;
+use crate::read::quality_errors::RUN_EXTENSION_CLASSES;
 use crate::splitmix::splitmix64;
 use crate::types::ReadGroupId;
 
@@ -50,6 +51,9 @@ pub struct PositionRead {
     /// [`count_read_differences`](super::count_read_differences) of the whole read, this base
     /// included.
     pub read_differences: ReadDifferences,
+    /// The [class of the run](crate::read::quality_errors::run_extension_class) the base extends
+    /// in its read, if it extends one.
+    pub run_extension: Option<u8>,
 }
 
 /// FNV-1a's 64-bit offset basis and prime, as in `locus_generation::pileup::read_sampling`.
@@ -103,6 +107,10 @@ fn sampling_key(read: &PositionRead, position: u32) -> u64 {
 pub struct SampleTally {
     /// Each read group's tally, in the order the groups were first met.
     pub read_groups: Vec<(ReadGroupId, QualityTally)>,
+    /// For each entry of `read_groups`, in the same order, the tallies of the bases that extend a
+    /// run, one per [run class](crate::read::quality_errors::run_extension_class). The same bases
+    /// are also in the read group's own tally.
+    pub run_extension: Vec<[QualityTally; RUN_EXTENSION_CLASSES]>,
     /// Positions with an `A`, `C`, `G` or `T` reference, dropped or not.
     pub positions: u64,
     /// Reads summed over those positions, after the mate rule and before the cap.
@@ -136,17 +144,36 @@ impl SampleTally {
 
     /// The tally of `read_group`, made empty on first use.
     fn tally_of(&mut self, read_group: ReadGroupId) -> &mut QualityTally {
+        let index = self.index_of(read_group);
+        &mut self.read_groups[index].1
+    }
+
+    /// The tally of `read_group`'s bases that extend a run of class `class`, made empty on first
+    /// use.
+    fn run_extension_tally_of(
+        &mut self,
+        read_group: ReadGroupId,
+        class: usize,
+    ) -> &mut QualityTally {
+        let index = self.index_of(read_group);
+        &mut self.run_extension[index][class]
+    }
+
+    /// The index of `read_group` in `read_groups` and `run_extension`, its tallies made empty on
+    /// first use.
+    fn index_of(&mut self, read_group: ReadGroupId) -> usize {
         let id = read_group.get() as usize;
         if id >= self.slot_by_read_group.len() {
             self.slot_by_read_group.resize(id + 1, 0);
         }
         if self.slot_by_read_group[id] == 0 {
             self.read_groups.push((read_group, QualityTally::default()));
+            self.run_extension
+                .push(std::array::from_fn(|_| QualityTally::default()));
             self.slot_by_read_group[id] =
                 u32::try_from(self.read_groups.len()).expect("fewer than 2³² read groups");
         }
-        let index = self.slot_by_read_group[id] as usize - 1;
-        &mut self.read_groups[index].1
+        self.slot_by_read_group[id] as usize - 1
     }
 }
 
@@ -201,6 +228,11 @@ pub fn tally_position(
         tally
             .tally_of(read.read_group)
             .add(read.quality, is_mismatch);
+        if let Some(class) = read.run_extension {
+            tally
+                .run_extension_tally_of(read.read_group, usize::from(class))
+                .add(read.quality, is_mismatch);
+        }
     }
 }
 
@@ -261,6 +293,7 @@ mod tests {
                 count: 0,
                 at_read_end: 0,
             },
+            run_extension: None,
         }
     }
 
@@ -579,5 +612,23 @@ mod tests {
         assert!(dropped(30, 8));
         // One read alone never drops a position, whatever its share.
         assert!(!dropped(2, 1));
+    }
+
+    /// A base that extends a run is counted in its read group's tally and, again, in its run
+    /// class's; a base that extends none only in the read group's.
+    #[test]
+    fn a_base_extending_a_run_is_also_counted_in_its_class() {
+        let mut tally = SampleTally::default();
+        let mut reads: Vec<PositionRead> = (0..8).map(|i| solo(&format!("r{i}"), b'A')).collect();
+        reads[0].base = b'G';
+        reads[0].run_extension = Some(2);
+        reads[1].run_extension = Some(2);
+        tally_position(10, b'A', &mut reads, &mut tally);
+        assert_eq!(tally_of(&tally, GROUP_A).counted_bases[36], 8);
+        assert_eq!(tally_of(&tally, GROUP_A).mismatches[36], 1);
+        let class = &tally.run_extension[0][2];
+        assert_eq!(class.counted_bases[36], 2);
+        assert_eq!(class.mismatches[36], 1);
+        assert_eq!(tally.run_extension[0][0].total_counted_bases(), 0);
     }
 }

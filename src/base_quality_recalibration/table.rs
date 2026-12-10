@@ -44,7 +44,9 @@ use super::position::SampleTally;
 use super::{MAX_RECALIBRATED_ERROR, MIN_GROUP_MISMATCHES, MIN_MEAN_DEPTH};
 use crate::float;
 use crate::read::prepared_read::phred_to_ln_perr;
-use crate::read::quality_errors::{QUALITY_SLOTS, RecalibrationTable, SampleQualityErrors};
+use crate::read::quality_errors::{
+    QUALITY_SLOTS, RUN_EXTENSION_CLASSES, RecalibrationTable, SampleQualityErrors,
+};
 use crate::types::ReadGroupId;
 
 /// One read group's counts from the first pass: for each stated quality, the counted bases and how
@@ -116,18 +118,28 @@ pub struct ReadGroupRecalibration {
     pub mismatches: u64,
     /// `None` when the table was measured; the reason when the stated qualities were kept.
     pub stated_qualities_kept: Option<StatedQualitiesKept>,
+    /// The counted mismatches among the bases of each [run class](crate::read::quality_errors::run_extension_class); a class
+    /// gets its own errors in `table` when it has [`MIN_GROUP_MISMATCHES`] or more and the read
+    /// group's table was measured.
+    pub run_extension_mismatches: [u64; RUN_EXTENSION_CLASSES],
     pub table: RecalibrationTable,
 }
 
 /// Every read group's outcome from one sample's tally (see the module documentation), in the order
 /// of `tally.read_groups`.
+///
+/// **Bases that extend a run** (prototype, branch `context-errors`): where the read group's table is
+/// measured, each run class with [`MIN_GROUP_MISMATCHES`] or more counted mismatches gets a table of
+/// its own, made from its bases alone by the same steps, and the read group's table carries it
+/// ([`RecalibrationTable::with_run_extension`]).
 #[must_use]
 pub fn recalibrate(tally: &SampleTally) -> Vec<ReadGroupRecalibration> {
     let mean_depth = tally.mean_depth();
     tally
         .read_groups
         .iter()
-        .map(|(read_group, counts)| {
+        .enumerate()
+        .map(|(index, (read_group, counts))| {
             let mismatches = counts.total_mismatches();
             let stated_qualities_kept = if mean_depth < MIN_MEAN_DEPTH {
                 Some(StatedQualitiesKept::ShallowSample { mean_depth })
@@ -136,15 +148,27 @@ pub fn recalibrate(tally: &SampleTally) -> Vec<ReadGroupRecalibration> {
             } else {
                 None
             };
+            let classes = tally.run_extension.get(index);
+            let run_extension_mismatches: [u64; RUN_EXTENSION_CLASSES] =
+                std::array::from_fn(|c| classes.map_or(0, |classes| classes[c].total_mismatches()));
             let table = match stated_qualities_kept {
                 Some(_) => RecalibrationTable::identity(),
-                None => table_from_tally(counts),
+                None => {
+                    let class_tables: [Option<RecalibrationTable>; RUN_EXTENSION_CLASSES] =
+                        std::array::from_fn(|c| {
+                            classes
+                                .filter(|_| run_extension_mismatches[c] >= MIN_GROUP_MISMATCHES)
+                                .map(|classes| table_from_tally(&classes[c]))
+                        });
+                    table_from_tally(counts).with_run_extension(&class_tables)
+                }
             };
             ReadGroupRecalibration {
                 read_group: *read_group,
                 counted_bases: counts.total_counted_bases(),
                 mismatches,
                 stated_qualities_kept,
+                run_extension_mismatches,
                 table,
             }
         })
@@ -700,6 +724,28 @@ mod tests {
         tally.positions = 1_000;
         tally.depth_sum = 1_000 * mean_depth;
         tally
+    }
+
+    /// A run class with enough mismatches gets its own errors: its bases at quality 30 err ten times
+    /// as often as the read group's, so they are given quality 20. A class below 100 mismatches
+    /// keeps the read group's, and a shallow sample gives no class its own.
+    #[test]
+    fn a_well_counted_run_class_gets_its_own_errors() {
+        let mut deep = sample(tally(&[(30, 1_000_000, 1_000)]), 20);
+        let mut classes: [QualityTally; RUN_EXTENSION_CLASSES] =
+            std::array::from_fn(|_| QualityTally::default());
+        classes[2] = tally(&[(30, 20_000, 199)]);
+        classes[3] = tally(&[(30, 1_000, 99)]);
+        deep.run_extension = vec![classes.clone()];
+        let outcome = recalibrate(&deep);
+        assert_eq!(outcome[0].run_extension_mismatches, [0, 0, 199, 99, 0]);
+        assert!(outcome[0].table.has_run_extension());
+        assert_eq!(outcome[0].table.run_extended_quality(2, 30), 20);
+        assert_eq!(outcome[0].table.run_extended_quality(3, 30), 30);
+        assert_eq!(outcome[0].table.run_extended_quality(0, 30), 30);
+        let mut shallow = sample(tally(&[(30, 1_000_000, 1_000)]), 14);
+        shallow.run_extension = vec![classes];
+        assert!(!recalibrate(&shallow)[0].table.has_run_extension());
     }
 
     #[test]

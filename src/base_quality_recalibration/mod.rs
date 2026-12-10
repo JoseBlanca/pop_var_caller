@@ -34,7 +34,10 @@ pub mod position;
 pub mod read_differences;
 pub mod table;
 
-pub use crate::read::quality_errors::{QUALITY_SLOTS, RecalibrationTable, SampleQualityErrors};
+pub use crate::read::quality_errors::{
+    QUALITY_SLOTS, RUN_EXTENSION_CLASSES, RecalibrationTable, SampleQualityErrors,
+    run_extension_class,
+};
 pub use first_pass::{FirstPassError, choose_blocks, measure_sample};
 pub use position::{PositionRead, SampleTally, mate_pair_key, tally_position};
 pub use read_differences::{ReadDifferences, count_read_differences, is_counted_difference};
@@ -152,6 +155,7 @@ mod tests {
                 quality: read.bq_baq[0],
                 base_at_read_end: read_differences::read_end_offsets(read).contains(&0),
                 read_differences: count_read_differences(read, REFERENCE),
+                run_extension: None,
             })
             .collect();
         let mut tally = SampleTally::default();

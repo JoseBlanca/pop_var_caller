@@ -27,6 +27,7 @@ use crate::bam::alignment_input::CigarOp;
 use crate::read::input::sample_cursor::SampleCursor;
 use crate::read::input::{IngestError, SampleReads, cursor::CursorError};
 use crate::read::prepared_read::prepare_passthrough;
+use crate::read::quality_errors::run_extension_class;
 use crate::ref_seq::{ContigTable, EvictableRefSeq, RawRefSeq, RefSeqError};
 use crate::splitmix::splitmix64;
 use crate::types::{ContigId, GenomeRegion, Position, ReadGroupId};
@@ -289,6 +290,12 @@ where
                             quality,
                             base_at_read_end: read_end.contains(&offset),
                             read_differences: differences,
+                            run_extension: run_extension_class(
+                                &read.seq,
+                                offset,
+                                read.is_reverse_strand,
+                            )
+                            .map(|class| class as u8),
                         });
                     }
                     reference_position += u64::from(len);
