@@ -110,22 +110,6 @@ pub(super) fn fit_genetic_groups_over(
         positions.len(),
         table.markers()
     ));
-    // **Measurement switch, step 4's cohort-size sweep** (`cohort_groups_prior.md` §7): the Wigner
-    // rule's margin from the environment. Removed when step 5 sets the margin.
-    let swept;
-    let config = match std::env::var("PVC_GROUP_NOISE_MARGIN")
-        .ok()
-        .and_then(|v| v.parse::<f64>().ok())
-    {
-        Some(margin) => {
-            swept = GroupFitConfig {
-                noise_margin: margin,
-                ..config.clone()
-            };
-            &swept
-        }
-        None => config,
-    };
     let fit = fit_genetic_groups(&table, config);
     if fit.axes.as_ref().is_some_and(|axes| !axes.solver_converged) {
         crate::parameter_estimation::progress::note(

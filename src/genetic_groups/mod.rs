@@ -153,10 +153,15 @@ impl MarkerLikelihoods {
 pub struct GroupFitConfig {
     /// The most axes kept, so at most one more group: bounds the cost of the EM.
     pub max_axes: usize,
-    /// How far above Wigner's edge `2s√N` an eigenvalue must stand to be an axis.
+    /// How far above Wigner's edge `2s√N` an eigenvalue must stand to be an axis. **1.5, not 1.0**
+    /// (owner, 2026-12-10): 1.0 found three groups at F_ST 0.25 in cohorts of 15 and 20 that 1.5
+    /// missed, but the goal is groups different enough to change the prior, not every split that
+    /// can be detected (`cohort_groups_prior.md` §11.2).
     pub noise_margin: f64,
-    /// Fewer samples than this give one group without looking: the rule found no group in any
-    /// simulated cohort of ten or fewer.
+    /// **Fewer samples than this give one group without looking: 15** (owner, 2026-12-10). At 10
+    /// samples, groups found at F_ST 0.25 gained no true heterozygotes at 3x and gave one outbred
+    /// sample an inbreeding coefficient of 0.33: a group of about five shallow samples gives too
+    /// noisy a frequency (`cohort_groups_prior.md` §11.2).
     pub min_samples: usize,
     /// Fewer markers than this give one group.
     pub min_markers: usize,
@@ -186,7 +191,7 @@ impl Default for GroupFitConfig {
         Self {
             max_axes: 6,
             noise_margin: 1.5,
-            min_samples: 8,
+            min_samples: 15,
             min_markers: 100,
             min_markers_with_reads: 50,
             max_rounds: 500,
@@ -692,7 +697,7 @@ mod tests {
             fit.outcome,
             GroupOutcome::OneGroup(OneGroupReason::TooFewSamples {
                 samples: 6,
-                needed: 8
+                needed: 15
             })
         );
         let (table, _) = drawn_cohort(&[10, 10], 0.25, 3.0, 50, 14);

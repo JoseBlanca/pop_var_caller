@@ -713,7 +713,7 @@ pub struct JointFitConfig {
     ///
     /// On by default: the fit reads the contamination fit's candidate markers, keeps one common
     /// one per stretch of genome, and gives each sample a share in each group it finds. A cohort
-    /// with no structure above noise, or of fewer than eight samples, gets one group.
+    /// with no structure above noise, or of fewer than 15 samples, gets one group.
     pub genetic_groups: Option<GroupFitConfig>,
     /// Whether positions a sample carries more copies of than the reference get a class of
     /// their own ([`DuplicatedPositions`]).

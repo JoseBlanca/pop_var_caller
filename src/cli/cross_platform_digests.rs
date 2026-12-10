@@ -351,7 +351,7 @@ mod tests {
     /// carries the section, with one group and the reason (this fixture is below the fit's eight
     /// samples or hundred markers). Checked on the code-quality oracle's real-data files, where the
     /// version line and that section were the only differences, and every VCF record matched.
-    const FITTED_PARAMETERS_MD5: &str = "97bb30424e0dccf58d00aaa413175b1b";
+    const FITTED_PARAMETERS_MD5: &str = "fd7c944e547d234445dd635a9c6282a7";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -628,7 +628,7 @@ mod tests {
     /// groups the file gained: only the `##pvcParameters` header line moved, because it carries the
     /// parameters file's checksum; no record changed (checked on the code-quality oracle's real-data
     /// calls).
-    const CALLS_MD5: &str = "5ad0e432b623b436826b91c71c8bfdcc";
+    const CALLS_MD5: &str = "d237301333d0457bb4846d5ecfce7152";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -832,7 +832,7 @@ mod tests {
     /// carries the section, with one group and the reason (this fixture is below the fit's eight
     /// samples or hundred markers). Checked on the code-quality oracle's real-data files, where the
     /// version line and that section were the only differences, and every VCF record matched.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "8499e8be5cdc56bd0e82614dc8ecf120";
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "81db6a57aacf9893345108f4288e535d";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1094,7 +1094,7 @@ mod tests {
     /// groups the file gained: only the `##pvcParameters` header line moved, because it carries the
     /// parameters file's checksum; no record changed (checked on the code-quality oracle's real-data
     /// calls).
-    const WITH_ERRORS_CALLS_MD5: &str = "ddafb2ee93cb92ed9cc7d64021d4590b";
+    const WITH_ERRORS_CALLS_MD5: &str = "db22762bb066f67b0a10b0d5bb95e472";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A

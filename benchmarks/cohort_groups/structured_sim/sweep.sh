@@ -2,7 +2,8 @@
 # Step 4's cohort-size sweep (cohort_groups_prior.md §7, owner 2026-12-09): on a cohort step4.sh has
 # simulated, cohorts of N samples spread evenly over the three groups (alternating outbred and
 # inbred within each, the smallest group capped at what it holds), called by main and by this branch
-# with the Wigner rule's margin at 1.5 (the default) and at 1.0 (PVC_GROUP_NOISE_MARGIN).
+# with the Wigner rule's margin at 1.5 (the default) and at 1.0 (PVC_GROUP_NOISE_MARGIN, a switch
+# that existed in d47bf6f7..dc504d12 only; the owner kept 1.5 on 2026-12-10 and it was removed).
 #
 #   sweep.sh <work dir> <pvc of main> <pvc of this branch> <depth> <sizes...>
 set -uo pipefail

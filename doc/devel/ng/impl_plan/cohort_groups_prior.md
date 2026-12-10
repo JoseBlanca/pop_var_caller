@@ -251,7 +251,7 @@ The parameters file records which frequencies the coefficient was measured again
   end of the contamination step to the groups took about a second. It grows with the samples, so
   about half a minute is expected at 2,000. Contamination's markers and results are unchanged.
 - **A sample with reads at fewer than 50 markers does not place the groups** (review, 2026-12-08):
-  it is left out of the axes and k-means, does not count towards the eight samples, and starts
+  it is left out of the axes and k-means, does not count towards the minimum sample count, and starts
   the share fit at the cohort's group proportions. Left in, a sample with no reads sat at the
   centre of the axes and was given about 96% of an arbitrary group.
 - **A marker's likelihoods** pool each sample's libraries and use the mean read-group error, as the
@@ -459,3 +459,13 @@ Main against the branch: the branch gives the allele to 170,678 SNP and 55,718 i
 genotypes main does not, and drops it from 24,164 and 35,035; 35,277 and 10,688 change copy number.
 GATK is not truth: it uses no inbreeding coefficient, so in selfing tomato it is expected to call
 more heterozygotes than an inbreeding-aware caller.
+
+### 11.4 Owner decisions (2026-12-10)
+
+- **Wigner margin stays 1.5.** Margin 1.0 found the three groups at 15 and 20 samples, but the goal
+  is groups different enough to change the prior, not every split that can be detected. The
+  measurement switch `PVC_GROUP_NOISE_MARGIN` is removed.
+- **Minimum cohort: 15 samples** (was 8). At 10 samples the split gained no true heterozygotes and
+  gave one outbred sample a coefficient of 0.33. Cohorts of 8 to 14 samples get the pooled prior,
+  as on main.
+- **The pull, c = 10 chromosomes, stays.** Nothing measured argued for a change.

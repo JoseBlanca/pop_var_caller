@@ -262,7 +262,7 @@ by_sample = [
   the other samples weighted by the groups it shares with them (plan §4). With two or more groups every sample of the run has one row, keyed by name as
   `[inbreeding]` is, and a file whose rows do not name every sample once, or whose shares are not
   fractions summing to one within 1 in 1,000, is refused.
-- **One group is written with no rows**, and `reason` says why: fewer than eight samples, fewer
+- **One group is written with no rows**, and `reason` says why: fewer than 15 samples, fewer
   than 100 markers, a ploidy other than two, no axis of variation above the noise, or groups found
   that differ too little to be worth separate priors (below). Calling then
   judges every sample against the cohort pooled, exactly as before this section existed. A file

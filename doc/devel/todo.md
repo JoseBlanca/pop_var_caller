@@ -191,8 +191,10 @@ removing a worktree loses no commit.
 - **step 3 done (88bc6028, owner 2026-12-09):** calling builds each sample's prior from the groups
   it shares, pulled 10 chromosomes towards the pooled frequency; inbreeding measured against the
   groups. One-group runs byte-identical (oracle); tomato16 (2 groups) changes.
-- **next:** step 4 — measure against main on simulations (F_ST 0.25 and 0.05, 3x and 10x) and on
-  tomato1/tomato2 (plan §7); waits for the owner.
+- **step 4 done (plan §11):** simulations, a cohort-size sweep and 100 tomato accessions against
+  main. At F_ST 0.25, 48 samples, 3x: +779 of 22,282 outbred true heterozygotes, +210 false.
+- **step 5 done (owner 2026-12-10):** Wigner margin stays 1.5; minimum cohort 15 samples; pull 10.
+- **next:** merge `cohort-groups` into main (owner's call).
 
 ### 9. Per-quality recalibration
 
