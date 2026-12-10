@@ -25,6 +25,7 @@
 //! [`SampleScoringBuffers`] rather than returning anything.
 
 use crate::calling::GenotypeTableView;
+use crate::calling::genotype_prior::group_cohort;
 use crate::calling::genotype_prior::seed_generic::{VariantClass, fill_locus_concentration};
 use crate::calling::genotype_prior::{
     BundlePrior, CohortAlleleCopies, Concentration, GenotypePriorModel, PriorRow,
@@ -222,6 +223,7 @@ pub(crate) fn score_one_sample(
         prior_row,
         posterior_row,
         sample_expected_copies,
+        mut groups,
     } = buffers;
 
     let genotype_count = genotypes.genotype_count();
@@ -311,12 +313,35 @@ pub(crate) fn score_one_sample(
         PassPrior::LeaveOneOut { model, inbreeding } => {
             // The seed, plus what the other samples showed. The sample's own copies are read
             // here and overwritten at the end, so the read has to come first.
-            fill_sample_concentration(
-                Concentration::new(seed_concentration),
-                CohortAlleleCopies::new(cohort_expected_copies),
-                SampleAlleleCopies::new(sample_expected_copies),
-                sample_concentration,
-            );
+            //
+            // **With genetic groups, the other samples are weighted by the groups this one
+            // shares with them** (`group_cohort`); with one group, today's pooled term, by the
+            // same code as before groups existed.
+            match groups.as_mut() {
+                None => fill_sample_concentration(
+                    Concentration::new(seed_concentration),
+                    CohortAlleleCopies::new(cohort_expected_copies),
+                    SampleAlleleCopies::new(sample_expected_copies),
+                    sample_concentration,
+                ),
+                Some(groups) => {
+                    group_cohort::fill_group_cohort_term(
+                        groups.shares,
+                        groups.group_copies,
+                        groups.group_chromosomes,
+                        cohort_expected_copies,
+                        sample_expected_copies,
+                        f64::from(genotypes.ploidy().get()),
+                        group_cohort::POOLED_PULL_CHROMOSOMES,
+                        groups.term,
+                    );
+                    group_cohort::fill_sample_concentration_from_term(
+                        Concentration::new(seed_concentration),
+                        groups.term,
+                        sample_concentration,
+                    );
+                }
+            }
             // `PriorRow::new` checks the genotype table's three flat views against the
             // concentration, so a mis-shaped table is refused before any implementation is
             // entered. **The flat arm does not go through it**, which is why the copy table's
@@ -332,12 +357,19 @@ pub(crate) fn score_one_sample(
             model.fill_genotype_log_priors(&mut row, inbreeding);
             // At an STR bundle, what its candidates' changes to the bases beside the repeat cost
             // (`FlankChangePrior`); nothing anywhere else.
-            flank_change_prior.add_to_prior_row(
-                prior_row,
-                genotypes.genotype_allele_counts(),
-                cohort_expected_copies,
-                sample_expected_copies,
-            );
+            match groups.as_ref() {
+                None => flank_change_prior.add_to_prior_row(
+                    prior_row,
+                    genotypes.genotype_allele_counts(),
+                    cohort_expected_copies,
+                    sample_expected_copies,
+                ),
+                Some(groups) => flank_change_prior.add_to_prior_row_from_others(
+                    prior_row,
+                    genotypes.genotype_allele_counts(),
+                    groups.term,
+                ),
+            }
         }
     }
 
@@ -816,6 +848,8 @@ pub(crate) fn run_frequency_loop<SsrEmissionScratch>(
         );
     }
     sum_cohort_expected_copies(scratch.cohort_summing_buffers_mut());
+    let ploidy = f64::from(genotypes.ploidy().get());
+    scratch.sum_group_copies(ploidy);
 
     let max_passes = config.max_passes.get();
     let mut passes = 0;
@@ -849,6 +883,7 @@ pub(crate) fn run_frequency_loop<SsrEmissionScratch>(
         }
         scratch.advance_cohort_expected_copies();
         sum_cohort_expected_copies(scratch.cohort_summing_buffers_mut());
+        scratch.sum_group_copies(ploidy);
         passes += 1;
 
         // **The samples whose reads said something**, since only they put copies in the sum:
@@ -2315,6 +2350,18 @@ where
                     parameters.inbreeding_coefficient_by_sample()[run_sample],
                 );
             }
+        }
+        // **The genetic groups, where the run holds a membership**: each sample's prior is then
+        // built from the groups it shares with the others (`cohort_groups_prior.md` §4).
+        if let Some(membership) = parameters.group_membership() {
+            assert_eq!(
+                membership.sample_count(),
+                evidence.sample_count(),
+                "the group membership covers {} samples and the locus {}",
+                membership.sample_count(),
+                evidence.sample_count()
+            );
+            scratch.claim_group_shares(membership);
         }
         // **Whether this locus's genotype-likelihood table moves as the loop iterates**, which
         // is not the same question as whether the run is contaminated.

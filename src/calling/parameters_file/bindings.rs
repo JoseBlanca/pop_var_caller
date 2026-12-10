@@ -704,6 +704,9 @@ impl ParametersFile {
             contamination: _,
             sequencing_batches: _,
             inbreeding,
+            // Carries no warrant: shares are what the group fit returned, with no evidence count
+            // of their own for a demotion to weaken.
+            population_structure: _,
             ordinary_site_prior: _,
             // Informational, and carries no warrant: a calling run reads none of it.
             duplicated_positions: _,

@@ -64,7 +64,9 @@ mod tract_junction_ownership;
 pub mod walker;
 
 /// Re-exported for the `estimate-parameters` driver; it lives in the fit it reads.
-pub use crate::parameter_estimation::joint::fit::fitted_inbreeding_of;
+pub use crate::parameter_estimation::joint::fit::{
+    fitted_inbreeding_of, fitted_inbreeding_with_groups,
+};
 #[cfg(test)]
 pub use callers::CalledCohort;
 pub use callers::{

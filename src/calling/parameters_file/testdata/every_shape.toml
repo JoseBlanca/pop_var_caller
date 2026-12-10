@@ -1,4 +1,4 @@
-format_version = 10
+format_version = 11
 ploidy = 2
 
 [fitted_from]
@@ -183,6 +183,25 @@ warrant = "borrowed"
 
 [inbreeding.by_sample.inbreeding_coefficient.observations]
 covered_positions = 9411027
+
+[population_structure]
+groups = 2
+markers = 4912
+eigenvalues_over_noise_edge = [2.072, 1.163, 0.35]
+rounds = 37
+converged = true
+merged = 1
+fst_between_groups = [0.214]
+break_even_fst = [0.031]
+inbreeding_against_groups = true
+
+[[population_structure.by_sample]]
+sample = "TS-1"
+membership = [0.9, 0.1]
+
+[[population_structure.by_sample]]
+sample = 'Ailsa ‘Craig’ "×2"'
+membership = [0.25, 0.75]
 
 [ordinary_site_prior]
 reference_concentration = 1.0

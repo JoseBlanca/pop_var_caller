@@ -60,7 +60,7 @@ use super::{
     EvidenceCount, LevelSmoothing, ParametersFile, ParametersFileError, SeedRung, ShareSmoothing,
     Warrant, concentration_error_of, concentration_of,
 };
-use crate::calling::genotype_prior::{SeedRegime, SpectrumSeed};
+use crate::calling::genotype_prior::{GroupMembership, SeedRegime, SpectrumSeed};
 use crate::calling::likelihood::ssr::RepeatTractOutlierWeight;
 use crate::calling::likelihood::{ContaminationView, ReadGroupCalibration};
 use crate::calling::run_parameters::{RunParameters, UNMEASURED_READ_GROUP};
@@ -278,7 +278,8 @@ impl ParametersFile {
                 a_ploidy("ploidy", self.ploidy)?,
                 self.outlier_weight(),
             )
-            .with_misread_after_runs(self.misread_after_runs(order)),
+            .with_misread_after_runs(self.misread_after_runs(order))
+            .with_group_membership(self.group_membership(order)),
             reads_behind_each_calibration,
             inbreeding_by_sample,
         })
@@ -343,6 +344,27 @@ impl ParametersFile {
             of_each_sample,
             batch_count,
             !self.sequencing_batches.batching_was_declared,
+        )
+    }
+
+    /// **Each sample's share in each genetic group, in the run's sample order** — `None` where
+    /// the file has no `[population_structure]` or says `groups = 1`, and every sample is then
+    /// judged against the cohort pooled.
+    ///
+    /// **`validate` has already refused rows that do not cover every sample once, or whose shares
+    /// are not a whole sample**, so every lookup below finds its row and the membership builds.
+    fn group_membership(&self, order: &WhereTheFilesRowsBelong) -> Option<GroupMembership> {
+        let structure = self.population_structure.as_ref()?;
+        if structure.groups < 2 {
+            return None;
+        }
+        let mut by_sample = vec![Vec::new(); self.fitted_from.samples.len()];
+        for row in &structure.by_sample {
+            by_sample[order.sample[row.sample.as_str()]].clone_from(&row.membership);
+        }
+        Some(
+            GroupMembership::try_new(structure.groups as usize, &by_sample)
+                .expect("validate refuses a membership table that is not shares of every sample"),
         )
     }
 
@@ -890,7 +912,8 @@ pub(super) mod tests {
             file.duplicated_positions.clone(),
         )
         .with_repeat_tracts_left_out(file.repeat_tracts_left_out.clone())
-        .with_snp_indel_fit(file.snp_indel_fit.clone());
+        .with_snp_indel_fit(file.snp_indel_fit.clone())
+        .with_population_structure_report(file.population_structure.clone());
         assert_eq!(written, file);
     }
 
@@ -973,7 +996,8 @@ pub(super) mod tests {
             read.duplicated_positions.clone(),
         )
         .with_repeat_tracts_left_out(read.repeat_tracts_left_out.clone())
-        .with_snp_indel_fit(read.snp_indel_fit.clone());
+        .with_snp_indel_fit(read.snp_indel_fit.clone())
+        .with_population_structure_report(read.population_structure.clone());
         assert_eq!(written.to_toml(), text);
     }
 
@@ -1099,6 +1123,7 @@ pub(super) mod tests {
         small.sequencing_batches.by_read_group.truncate(1);
         small.sequencing_batches.by_sample.truncate(1);
         small.inbreeding.by_sample.truncate(1);
+        small.population_structure = None;
         small.repeat_tracts.slippage_group_by_read_group.clear();
         small.repeat_tracts.stutter_multiplier_by_read_group.clear();
         small.repeat_tracts.slippage_by_stratum_and_group.clear();
@@ -2144,6 +2169,7 @@ mod the_north_star_round_trip {
             small.sequencing_batches.by_read_group.truncate(1);
             small.sequencing_batches.by_sample.truncate(1);
             small.inbreeding.by_sample.truncate(1);
+            small.population_structure = None;
             small.repeat_tracts.slippage_group_by_read_group.clear();
             small.repeat_tracts.stutter_multiplier_by_read_group.clear();
             small.repeat_tracts.slippage_by_stratum_and_group.clear();
@@ -2198,7 +2224,8 @@ mod the_north_star_round_trip {
             file.duplicated_positions.clone(),
         )
         .with_repeat_tracts_left_out(file.repeat_tracts_left_out.clone())
-        .with_snp_indel_fit(file.snp_indel_fit.clone());
+        .with_snp_indel_fit(file.snp_indel_fit.clone())
+        .with_population_structure_report(file.population_structure.clone());
         assert_eq!(again, file);
         assert_eq!(
             back.parameters.ssr_slippage_fits().at(ReadGroupId(0), 2, 6),
@@ -2485,6 +2512,53 @@ mod the_five_states_survive_the_round_trip {
             0.0,
             "and the model that library's reads are scored against at this stratum then expects \
              none of them to slip, where the absent row would have taken the shipped 0.05"
+        );
+    }
+
+    /// **Each sample's shares reach the run in its own sample order**, and one group, or no
+    /// section, reaches it as no membership at all.
+    #[test]
+    fn the_group_membership_is_projected_in_the_runs_sample_order() {
+        let mut file = a_file_using_every_shape();
+        let run = file.to_run_parameters().expect("usable").parameters;
+        let membership = run.group_membership().expect("two groups");
+        assert_eq!(membership.group_count(), 2);
+        for row in &file
+            .population_structure
+            .as_ref()
+            .expect("fixture")
+            .by_sample
+        {
+            let at = file
+                .fitted_from
+                .samples
+                .iter()
+                .position(|name| *name == row.sample)
+                .expect("a declared sample");
+            assert_eq!(membership.shares_of(at), row.membership.as_slice());
+        }
+        assert!(run.view().group_membership().is_some());
+
+        file.population_structure.as_mut().expect("fixture").groups = 1;
+        file.population_structure
+            .as_mut()
+            .expect("fixture")
+            .by_sample
+            .clear();
+        assert!(
+            file.to_run_parameters()
+                .expect("usable")
+                .parameters
+                .group_membership()
+                .is_none()
+        );
+        file.population_structure = None;
+        assert!(
+            file.to_run_parameters()
+                .expect("usable")
+                .parameters
+                .group_membership()
+                .is_none()
         );
     }
 }

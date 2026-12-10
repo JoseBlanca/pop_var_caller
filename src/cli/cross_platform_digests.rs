@@ -345,7 +345,13 @@ mod tests {
     /// writes its shortened tract with the gap, so none of its reads is placed a copy off. Those
     /// caps were chance explanations of mismatches near read ends, the defect the floor removes.
     /// It was `cb3bdcf2e39c7f530012f8da6e2a7921`.
-    const FITTED_PARAMETERS_MD5: &str = "642e72a3bc3aeb828934025a2972408b";
+    ///
+    /// **Re-recorded 2026-12-08** for parameters-file format 11 (`[population_structure]`), and
+    /// again the same day when `estimate-parameters` began fitting the genetic groups: the file now
+    /// carries the section, with one group and the reason (this fixture is below the fit's eight
+    /// samples or hundred markers). Checked on the code-quality oracle's real-data files, where the
+    /// version line and that section were the only differences, and every VCF record matched.
+    const FITTED_PARAMETERS_MD5: &str = "fd7c944e547d234445dd635a9c6282a7";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -617,7 +623,12 @@ mod tests {
     /// the shared-difference rule's `##FILTER=<ID=foreignDiff,…>` line, declared wherever the
     /// hidden-duplication filter runs. That line is the whole change: with it taken out the old
     /// checksum came back. It was `1e53b93a76646802605073109bd76c7d`.
-    const CALLS_MD5: &str = "5d649436c0bdeddb18843a39004f0ba9";
+    ///
+    /// **Re-recorded 2026-12-08**, twice, for parameters-file format 11 and then for the genetic
+    /// groups the file gained: only the `##pvcParameters` header line moved, because it carries the
+    /// parameters file's checksum; no record changed (checked on the code-quality oracle's real-data
+    /// calls).
+    const CALLS_MD5: &str = "d237301333d0457bb4846d5ecfce7152";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -815,7 +826,13 @@ mod tests {
     /// rule at medium indels were merged together (branch `dvgap-combined`): both change the reads'
     /// evidence, so the fit and the calls move. Checked on macOS (arm64) only; Linux not yet
     /// checked. It was `678f898cabf52228a28b6ccad0751882`.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "42bea155a69a62f55fd5fb99240fcfca";
+    ///
+    /// **Re-recorded 2026-12-08** for parameters-file format 11 (`[population_structure]`), and
+    /// again the same day when `estimate-parameters` began fitting the genetic groups: the file now
+    /// carries the section, with one group and the reason (this fixture is below the fit's eight
+    /// samples or hundred markers). Checked on the code-quality oracle's real-data files, where the
+    /// version line and that section were the only differences, and every VCF record matched.
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "81db6a57aacf9893345108f4288e535d";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1072,7 +1089,12 @@ mod tests {
     /// the shared-difference rule's `##FILTER=<ID=foreignDiff,…>` line, declared wherever the
     /// hidden-duplication filter runs. That line is the whole change: with it taken out the old
     /// checksum came back. It was `d181fd48e94df0f8f047f29b0faccb0c`.
-    const WITH_ERRORS_CALLS_MD5: &str = "e7762238c1df417cd10f34d09174b9c0";
+    ///
+    /// **Re-recorded 2026-12-08**, twice, for parameters-file format 11 and then for the genetic
+    /// groups the file gained: only the `##pvcParameters` header line moved, because it carries the
+    /// parameters file's checksum; no record changed (checked on the code-quality oracle's real-data
+    /// calls).
+    const WITH_ERRORS_CALLS_MD5: &str = "db22762bb066f67b0a10b0d5bb95e472";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1278,7 +1300,13 @@ mod tests {
     /// rule at medium indels were merged together (branch `dvgap-combined`): both change the reads'
     /// evidence, so the fit and the calls move. Checked on macOS (arm64) only; Linux not yet
     /// checked. It was `a55462091919f0348957f5ceb4a2e633`.
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "26f92f9901bcbf9233daf76e41cae7a2";
+    ///
+    /// **Re-recorded 2026-12-08** for parameters-file format 11 (`[population_structure]`), and
+    /// again the same day when `estimate-parameters` began fitting the genetic groups: the file now
+    /// carries the section, with one group and the reason (this fixture is below the fit's eight
+    /// samples or hundred markers). Checked on the code-quality oracle's real-data files, where the
+    /// version line and that section were the only differences, and every VCF record matched.
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "01103a78a1695aa0b8310099952d4db6";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1555,7 +1583,12 @@ mod tests {
     /// alternative reads, its 16.7 Phred penalty gone), and the header gains the shared-difference
     /// rule's `##FILTER=<ID=foreignDiff,…>` line. Linux not yet checked. It was
     /// `63dc44b875157bd90909a29b3029463a` on fixA-main.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "e5719b39328eb678fcf8e7836066e3f2";
+    ///
+    /// **Re-recorded 2026-12-08**, twice, for parameters-file format 11 and then for the genetic
+    /// groups the file gained: only the `##pvcParameters` header line moved, because it carries the
+    /// parameters file's checksum; no record changed (checked on the code-quality oracle's real-data
+    /// calls).
+    const OF_21_SAMPLES_CALLS_MD5: &str = "fbb294b9b04c67e96c98704720f364d7";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

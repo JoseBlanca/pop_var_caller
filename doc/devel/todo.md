@@ -166,6 +166,35 @@ removing a worktree loses no commit.
   sample's frequency from its PCA position). Either way, calling, the inbreeding estimate,
   contamination and the segment model must change together. Needs a stricter test for how many
   PCA axes are real.
+- **researched 2026-12-08 (branch `cohort-groups`, report `cohort_groups_2026-12-08.md`, nothing
+  built):** from pvc's first-pass genotype likelihoods, no called genotypes. How many axes: the
+  zero-diagonal Wigner rule never found structure in a single simulated group (10 to 200 samples, 1x to
+  30x, inbred, noisy or error-prone batches) and found it at F_ST ≥ 0.05; it misses F_ST 0.01 and all
+  structure at ≤ 10 samples. Tracy–Widom and a parametric bootstrap over-call. Soft membership
+  (NGSadmix) and continuous coordinates (PCAngsd) give the prior the same (3x, 50 samples, F_ST 0.25:
+  88,864 / 88,443 true heterozygotes found against 83,440 pooled and 89,661 true); hard groups are worse
+  for admixed samples; small groups need their frequencies pulled towards the cohort's. By region: 50
+  to 1,600 common sites a window depending on F_ST; no false regional axes on pvc's own 50-sample
+  simulation psps; tomato has local structure in every window and no few shared histories. tomato1
+  groups identical at 3x and full depth. No accession labels exist to compare with.
+- **owner decided 2026-12-08:** build the genome-wide version, Wigner rule + soft membership; plan
+  `doc/devel/ng/impl_plan/cohort_groups_prior.md`. One common marker per stretch of genome, 5,000
+  stretches (report §9); the groups are called *genetic groups*, `group` in code.
+- **step 1 done (bde8637e):** `[population_structure]` in the parameters file (format 11), read into
+  the run's parameters; nothing uses it.
+- **step 2 done (4fee84d4, review fixes 54f3c682):** `estimate-parameters` fits the groups by default
+  (module `src/genetic_groups/`) and writes each sample's shares; calling ignores them. VCF records
+  identical to main on the code-quality oracle; tomato1 → 3 groups, tomato2 → 2, matching the report.
+- **merge test done (4e2211e4, owner 2026-12-09):** groups whose F_ST is below a break-even computed
+  from their size and depth are merged (plan §9.6). Tomato's groups are at F_ST 0.55–0.80, far above;
+  nothing merged.
+- **step 3 done (88bc6028, owner 2026-12-09):** calling builds each sample's prior from the groups
+  it shares, pulled 10 chromosomes towards the pooled frequency; inbreeding measured against the
+  groups. One-group runs byte-identical (oracle); tomato16 (2 groups) changes.
+- **step 4 done (plan §11):** simulations, a cohort-size sweep and 100 tomato accessions against
+  main. At F_ST 0.25, 48 samples, 3x: +779 of 22,282 outbred true heterozygotes, +210 false.
+- **step 5 done (owner 2026-12-10):** Wigner margin stays 1.5; minimum cohort 15 samples; pull 10.
+- **next:** merge `cohort-groups` into main (owner's call).
 
 ### 9. Per-quality recalibration
 

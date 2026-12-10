@@ -1,0 +1,797 @@
+//! **Genetic groups: how a cohort splits into groups of related samples, and each sample's share
+//! in each.**
+//!
+//! A cohort of landraces from several regions, or of wild and cultivated material, is not one
+//! population: its pooled allele frequencies describe none of its groups. This module finds the
+//! groups from genotype likelihoods at a set of markers, so it works at a few reads a position, and
+//! gives each sample a share in each group, summing to one. A sample of mixed ancestry gets shares
+//! in several.
+//!
+//! Method and measurements: `doc/devel/reports/cohort_groups_2026-12-08.md`; how pvc uses it:
+//! `doc/devel/ng/impl_plan/cohort_groups_prior.md`.
+//!
+//! 1. **The samples' similarity matrix** over the markers ([`similarity`]).
+//! 2. **How many axes of variation stand above noise**: the Wigner rule ([`axes`]). `K` axes give
+//!    `K + 1` groups; no axis, one group.
+//! 3. **Hard groups** by k-means on the axes ([`kmeans`]), as the starting point of
+//! 4. **each sample's shares**, by `NGSadmix`'s EM on the likelihoods ([`admixture`]).
+//! 5. **Groups too alike to be worth separate priors are merged** ([`separation`]): the pair
+//!    whose F_ST is the smallest multiple of its break-even, where below one, is joined and the shares refitted, until every pair clears
+//!    it or one group is left.
+//!
+//! [`thinning`] keeps one marker per stretch of genome before any of this, and is the caller's to
+//! apply. Nothing here knows about psps, censuses or read groups: the input is a table of
+//! likelihoods.
+//!
+//! **Vocabulary.** The *cohort* is every sample of the run; a *group* is one of the genetic groups
+//! it splits into; a sample's *share* in a group is its estimated fraction of ancestry from it.
+
+pub mod admixture;
+pub mod axes;
+pub mod inbreeding;
+pub mod kmeans;
+pub mod membership;
+pub mod separation;
+pub mod similarity;
+pub mod thinning;
+
+pub use axes::AxesAboveNoise;
+pub use membership::{GroupMembership, GroupMembershipError};
+pub use separation::GroupPair;
+
+/// **Genotype likelihoods at a set of markers**: for each marker, its pooled allele frequency, and
+/// for each sample the likelihood of its reads under zero, one and two copies of the allele.
+///
+/// Diploid by construction. A sample with no reads at a marker has three equal likelihoods there.
+/// Held as `f32`, scaled so each sample's largest is one: 12 bytes a sample a marker, 120 MB at
+/// 5,000 markers and 2,000 samples.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MarkerLikelihoods {
+    samples: usize,
+    pooled: Vec<f64>,
+    likelihoods: Vec<[f32; 3]>,
+}
+
+impl MarkerLikelihoods {
+    /// An empty table for `samples` samples.
+    #[must_use]
+    pub fn new(samples: usize) -> Self {
+        Self {
+            samples,
+            pooled: Vec::new(),
+            likelihoods: Vec::new(),
+        }
+    }
+
+    /// Adds a marker: its pooled frequency and one likelihood triple a sample, in sample order.
+    ///
+    /// # Panics
+    ///
+    /// When `pooled` is not inside `(0, 1)` or `row` does not hold one triple a sample.
+    pub fn push(&mut self, pooled: f64, row: &[[f32; 3]]) {
+        assert!(
+            pooled > 0.0 && pooled < 1.0,
+            "a pooled frequency inside (0, 1)"
+        );
+        assert_eq!(row.len(), self.samples, "one likelihood triple a sample");
+        self.pooled.push(pooled);
+        self.likelihoods.extend_from_slice(row);
+    }
+
+    #[must_use]
+    pub fn samples(&self) -> usize {
+        self.samples
+    }
+
+    #[must_use]
+    pub fn markers(&self) -> usize {
+        self.pooled.len()
+    }
+
+    #[must_use]
+    pub fn pooled(&self, marker: usize) -> f64 {
+        self.pooled[marker]
+    }
+
+    /// One marker's triples, one a sample.
+    #[must_use]
+    pub fn of_marker(&self, marker: usize) -> &[[f32; 3]] {
+        &self.likelihoods[marker * self.samples..(marker + 1) * self.samples]
+    }
+
+    /// How many markers each sample has reads at (likelihoods that are not all equal).
+    #[must_use]
+    pub fn markers_with_reads(&self) -> Vec<usize> {
+        let mut counts = vec![0; self.samples];
+        for marker in 0..self.markers() {
+            for (count, likelihood) in counts.iter_mut().zip(self.of_marker(marker)) {
+                if likelihood[0] != likelihood[1] || likelihood[1] != likelihood[2] {
+                    *count += 1;
+                }
+            }
+        }
+        counts
+    }
+
+    /// The same markers for `samples` only, in that order.
+    #[must_use]
+    pub fn of_samples(&self, samples: &[usize]) -> Self {
+        let mut out = Self::new(samples.len());
+        let mut row = Vec::with_capacity(samples.len());
+        for marker in 0..self.markers() {
+            let all = self.of_marker(marker);
+            row.clear();
+            row.extend(samples.iter().map(|&s| all[s]));
+            out.push(self.pooled[marker], &row);
+        }
+        out
+    }
+
+    /// Each sample's expected copies of the allele at `marker` under Hardy–Weinberg at the pooled
+    /// frequency, written over `out`.
+    pub fn dosages(&self, marker: usize, out: &mut [f64]) {
+        let p = self.pooled[marker];
+        let prior = [(1.0 - p) * (1.0 - p), 2.0 * p * (1.0 - p), p * p];
+        for (slot, likelihood) in out.iter_mut().zip(self.of_marker(marker)) {
+            let weights = [
+                f64::from(likelihood[0]) * prior[0],
+                f64::from(likelihood[1]) * prior[1],
+                f64::from(likelihood[2]) * prior[2],
+            ];
+            let total = weights[0] + weights[1] + weights[2];
+            *slot = if total > 0.0 {
+                (weights[1] + 2.0 * weights[2]) / total
+            } else {
+                2.0 * p
+            };
+        }
+    }
+}
+
+/// How the groups are fitted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupFitConfig {
+    /// The most axes kept, so at most one more group: bounds the cost of the EM.
+    pub max_axes: usize,
+    /// How far above Wigner's edge `2s√N` an eigenvalue must stand to be an axis. **1.5, not 1.0**
+    /// (owner, 2026-12-10): 1.0 found three groups at F_ST 0.25 in cohorts of 15 and 20 that 1.5
+    /// missed, but the goal is groups different enough to change the prior, not every split that
+    /// can be detected (`cohort_groups_prior.md` §11.2).
+    pub noise_margin: f64,
+    /// **Fewer samples than this give one group without looking: 15** (owner, 2026-12-10). At 10
+    /// samples, groups found at F_ST 0.25 gained no true heterozygotes at 3x and gave one outbred
+    /// sample an inbreeding coefficient of 0.33: a group of about five shallow samples gives too
+    /// noisy a frequency (`cohort_groups_prior.md` §11.2).
+    pub min_samples: usize,
+    /// Fewer markers than this give one group.
+    pub min_markers: usize,
+    /// **A sample with reads at fewer markers than this does not place the groups**: it is left
+    /// out of the axes and the hard groups, does not count towards `min_samples`, and starts the
+    /// share fit at the cohort's group proportions, which its few reads then move little. Left in,
+    /// a sample with no reads sits at the centre of the axes, lowers the noise edge, and is handed
+    /// whichever group k-means puts it in — a confident share in an arbitrary group.
+    pub min_markers_with_reads: usize,
+    /// The EM stops after this many rounds…
+    pub max_rounds: u32,
+    /// …or once a round raises the log-likelihood by less than this fraction of itself.
+    pub tolerance: f64,
+    /// k-means seedings tried; the best is kept.
+    pub kmeans_starts: usize,
+    /// **A pair of groups is kept apart only where its F_ST is at least this many times its
+    /// break-even** ([`separation`]); below it, the two are merged. One is where separate
+    /// frequencies start to give a closer prior than a merged one.
+    pub split_margin: f64,
+    /// How many segments the caller cuts the genome into, keeping one marker in each
+    /// ([`thinning`]). Not read here.
+    pub segments: u64,
+}
+
+impl Default for GroupFitConfig {
+    fn default() -> Self {
+        Self {
+            max_axes: 6,
+            noise_margin: 1.5,
+            min_samples: 15,
+            min_markers: 100,
+            min_markers_with_reads: 50,
+            max_rounds: 500,
+            tolerance: 1e-6,
+            kmeans_starts: 20,
+            split_margin: 1.0,
+            segments: 5_000,
+        }
+    }
+}
+
+/// Why a cohort was given one group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OneGroupReason {
+    /// Fewer samples with reads at enough markers to place the groups
+    /// ([`GroupFitConfig::min_markers_with_reads`]) than [`GroupFitConfig::min_samples`].
+    TooFewSamples {
+        samples: usize,
+        needed: usize,
+    },
+    TooFewMarkers {
+        markers: usize,
+        needed: usize,
+    },
+    /// The likelihoods are diploid; a run at another ploidy is not fitted.
+    NotDiploid {
+        ploidy: u8,
+    },
+    NoAxisAboveNoise,
+    /// Groups were found, and merged into one because they differ too little to give their samples
+    /// a better prior than the pooled one ([`GroupFitConfig::split_margin`]).
+    GroupsTooAlike,
+}
+
+impl std::fmt::Display for OneGroupReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooFewSamples { samples: 1, needed } => write!(
+                f,
+                "one sample with reads enough to place the groups, and the fit needs {needed}"
+            ),
+            Self::TooFewSamples { samples, needed } => write!(
+                f,
+                "{samples} samples with reads enough to place the groups, and the fit needs \
+                 {needed}"
+            ),
+            Self::TooFewMarkers { markers, needed } => {
+                write!(f, "{markers} markers, and the fit needs {needed}")
+            }
+            Self::NotDiploid { ploidy } => {
+                write!(
+                    f,
+                    "ploidy {ploidy}; groups are fitted for diploid runs only"
+                )
+            }
+            Self::NoAxisAboveNoise => {
+                write!(f, "no axis of variation stands above the noise")
+            }
+            Self::GroupsTooAlike => write!(
+                f,
+                "the groups found differ too little to give their samples a better prior than \
+                 the pooled one"
+            ),
+        }
+    }
+}
+
+/// What the fit found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupFit {
+    /// Markers the fit was given; `None` where it stopped before choosing any.
+    pub markers: Option<usize>,
+    /// The Wigner rule's eigenvalues and edge; `None` where the fit stopped before computing them.
+    pub axes: Option<AxesAboveNoise>,
+    /// How far apart the final groups are; where the groups were merged into one, the last two's.
+    /// Empty where no shares were fitted.
+    pub pairs: Vec<GroupPair>,
+    /// How many times two groups were merged.
+    pub merged: usize,
+    pub outcome: GroupOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum GroupOutcome {
+    OneGroup(OneGroupReason),
+    Groups {
+        membership: GroupMembership,
+        /// The EM's rounds, and whether it stopped because the log-likelihood stopped rising.
+        rounds: u32,
+        converged: bool,
+        /// **Each sample's inbreeding coefficient against its groups' frequencies**
+        /// ([`inbreeding`]), in sample order; `None` for a sample with too few markers with
+        /// reads to measure it.
+        inbreeding: Vec<Option<inbreeding::SampleInbreeding>>,
+    },
+}
+
+impl GroupFit {
+    /// A fit stopped before looking, for `reason`.
+    #[must_use]
+    pub fn one_group(markers: Option<usize>, reason: OneGroupReason) -> Self {
+        Self {
+            markers,
+            axes: None,
+            pairs: Vec::new(),
+            merged: 0,
+            outcome: GroupOutcome::OneGroup(reason),
+        }
+    }
+
+    /// The membership, where there is more than one group.
+    #[must_use]
+    pub fn membership(&self) -> Option<&GroupMembership> {
+        match &self.outcome {
+            GroupOutcome::Groups { membership, .. } => Some(membership),
+            GroupOutcome::OneGroup(_) => None,
+        }
+    }
+
+    /// How many groups: one where none was found.
+    #[must_use]
+    pub fn group_count(&self) -> usize {
+        self.membership().map_or(1, GroupMembership::group_count)
+    }
+}
+
+/// **The cohort's genetic groups and each sample's shares**, from `table`.
+#[must_use]
+pub fn fit_genetic_groups(table: &MarkerLikelihoods, config: &GroupFitConfig) -> GroupFit {
+    let markers = table.markers();
+    if markers < config.min_markers {
+        return GroupFit::one_group(
+            Some(markers),
+            OneGroupReason::TooFewMarkers {
+                markers,
+                needed: config.min_markers,
+            },
+        );
+    }
+    let with_reads = table.markers_with_reads();
+    let placing: Vec<usize> = (0..table.samples())
+        .filter(|&s| with_reads[s] >= config.min_markers_with_reads)
+        .collect();
+    if placing.len() < config.min_samples {
+        return GroupFit::one_group(
+            Some(markers),
+            OneGroupReason::TooFewSamples {
+                samples: placing.len(),
+                needed: config.min_samples,
+            },
+        );
+    }
+    // The axes and the hard groups from the samples with reads enough to place them.
+    let placed = if placing.len() == table.samples() {
+        None
+    } else {
+        Some(table.of_samples(&placing))
+    };
+    let placing_table = placed.as_ref().unwrap_or(table);
+    let samples = placing.len();
+    let mut dosages = vec![0.0; samples];
+    let matrix = similarity::similarity_matrix(samples, markers, |marker, row| {
+        placing_table.dosages(marker, &mut dosages);
+        similarity::centre_and_scale(placing_table.pooled(marker), &dosages, row);
+    });
+    let axes = axes::axes_above_noise(&matrix, samples, config.max_axes, config.noise_margin);
+    let kept = axes.kept();
+    if kept == 0 {
+        return GroupFit {
+            markers: Some(markers),
+            axes: Some(axes),
+            pairs: Vec::new(),
+            merged: 0,
+            outcome: GroupOutcome::OneGroup(OneGroupReason::NoAxisAboveNoise),
+        };
+    }
+    let mut groups = kept + 1;
+    let mut points = vec![0.0; samples * kept];
+    for (axis, vector) in axes.vectors.iter().enumerate() {
+        let scale = axes.leading_eigenvalues[axis].max(0.0).sqrt();
+        for (sample, x) in vector.iter().enumerate() {
+            points[sample * kept + axis] = x * scale;
+        }
+    }
+    let hard = kmeans::kmeans(&points, kept, groups, config.kmeans_starts);
+    let mut start = vec![None; table.samples()];
+    for (&sample, &group) in placing.iter().zip(&hard) {
+        start[sample] = Some(group);
+    }
+    let mut merged = 0;
+    let (fit, pairs) = loop {
+        let fit =
+            admixture::fit_admixture(table, &start, groups, config.max_rounds, config.tolerance);
+        let pairs = separation::group_pairs(table, &fit.shares, &fit.frequencies, groups);
+        let closest = pairs
+            .iter()
+            .min_by(|a, b| a.over_break_even().total_cmp(&b.over_break_even()))
+            .expect("at least two groups");
+        if closest.over_break_even() >= config.split_margin {
+            break (fit, pairs);
+        }
+        merged += 1;
+        if groups == 2 {
+            return GroupFit {
+                markers: Some(markers),
+                axes: Some(axes),
+                pairs,
+                merged,
+                outcome: GroupOutcome::OneGroup(OneGroupReason::GroupsTooAlike),
+            };
+        }
+        // The closer pair's starting members become one group, the last group takes the freed
+        // number, and the shares are refitted from there.
+        let [keep, gone] = closest.groups;
+        for slot in start.iter_mut().flatten() {
+            if *slot == gone {
+                *slot = keep;
+            } else if *slot == groups - 1 {
+                *slot = gone;
+            }
+        }
+        groups -= 1;
+    };
+    // **Four decimals**: a share is an estimate from a few thousand markers, and the digits past
+    // the fourth are noise a reader of the parameters file would have to look past. Rounding moves
+    // a row's sum by at most `groups × 0.00005`, inside the tolerance a membership allows.
+    let rows: Vec<Vec<f64>> = fit
+        .shares
+        .chunks(groups)
+        .map(|row| {
+            row.iter()
+                .map(|share| (share * 1e4).round() / 1e4)
+                .collect()
+        })
+        .collect();
+    let membership = GroupMembership::try_new(groups, &rows)
+        .expect("the EM's shares are fractions summing to one");
+    let inbreeding = inbreeding::inbreeding_against_groups(
+        table,
+        &fit.shares,
+        &fit.frequencies,
+        groups,
+        config.min_markers_with_reads,
+    );
+    GroupFit {
+        markers: Some(markers),
+        axes: Some(axes),
+        pairs,
+        merged,
+        outcome: GroupOutcome::Groups {
+            membership,
+            rounds: fit.rounds,
+            converged: fit.converged,
+            inbreeding,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::float;
+    use crate::splitmix::splitmix64;
+
+    /// A deterministic stream of uniform draws.
+    struct Draws(u64);
+
+    impl Draws {
+        fn uniform(&mut self) -> f64 {
+            self.0 = splitmix64(self.0);
+            (self.0 >> 11) as f64 / (1_u64 << 53) as f64
+        }
+
+        /// A Beta draw by the ratio of two Gamma draws (Marsaglia–Tsang, with the boost for
+        /// shapes below one).
+        fn beta(&mut self, a: f64, b: f64) -> f64 {
+            let x = self.gamma(a);
+            let y = self.gamma(b);
+            x / (x + y)
+        }
+
+        fn gamma(&mut self, shape: f64) -> f64 {
+            if shape < 1.0 {
+                let u = self.uniform().max(1e-300);
+                return self.gamma(shape + 1.0) * float::powf(u, 1.0 / shape);
+            }
+            let d = shape - 1.0 / 3.0;
+            let c = 1.0 / (9.0 * d).sqrt();
+            loop {
+                let z = self.normal();
+                let v = float::powi(1.0 + c * z, 3);
+                if v <= 0.0 {
+                    continue;
+                }
+                let u = self.uniform();
+                if float::ln(u) < 0.5 * z * z + d - d * v + d * float::ln(v) {
+                    return d * v;
+                }
+            }
+        }
+
+        fn normal(&mut self) -> f64 {
+            let u = self.uniform().max(1e-300);
+            let v = self.uniform();
+            (-2.0 * float::ln(u)).sqrt() * float::cos(std::f64::consts::TAU * v)
+        }
+
+        fn poisson(&mut self, mean: f64) -> u32 {
+            let limit = float::exp(-mean);
+            let mut product = self.uniform();
+            let mut count = 0;
+            while product > limit {
+                product *= self.uniform();
+                count += 1;
+            }
+            count
+        }
+    }
+
+    /// A cohort drawn at the level of read counts, as the report's simulator draws it: each
+    /// marker's ancestral frequency from a U-shaped Beta, each group's from it by Balding–Nichols
+    /// at `fst`, each sample's two copies from its group, Poisson reads at `depth`, 1% read error.
+    /// Only markers whose pooled read share is between 0.05 and 0.95 are kept.
+    pub(super) fn drawn_cohort(
+        groups: &[usize],
+        fst: f64,
+        depth: f64,
+        markers: usize,
+        seed: u64,
+    ) -> (MarkerLikelihoods, Vec<usize>) {
+        let mut draws = Draws(seed);
+        let error = 0.01;
+        let truth: Vec<usize> = groups
+            .iter()
+            .enumerate()
+            .flat_map(|(g, &n)| std::iter::repeat_n(g, n))
+            .collect();
+        let samples = truth.len();
+        let mut table = MarkerLikelihoods::new(samples);
+        let mut row = vec![[0.0_f32; 3]; samples];
+        while table.markers() < markers {
+            let ancestral = draws.beta(0.3, 0.3).clamp(0.005, 0.995);
+            let frequencies: Vec<f64> = (0..groups.len())
+                .map(|_| {
+                    if fst <= 0.0 {
+                        ancestral
+                    } else {
+                        let a = ancestral * (1.0 - fst) / fst;
+                        let b = (1.0 - ancestral) * (1.0 - fst) / fst;
+                        draws.beta(a, b)
+                    }
+                })
+                .collect();
+            let (mut alt_total, mut depth_total) = (0_u32, 0_u32);
+            for (i, &g) in truth.iter().enumerate() {
+                let copies = u32::from(draws.uniform() < frequencies[g])
+                    + u32::from(draws.uniform() < frequencies[g]);
+                let share = match copies {
+                    0 => error,
+                    1 => 0.5,
+                    _ => 1.0 - error,
+                };
+                let n = draws.poisson(depth);
+                let k = (0..n).filter(|_| draws.uniform() < share).count() as u32;
+                alt_total += k;
+                depth_total += n;
+                let likelihood =
+                    |p: f64| float::powi(p, k as i32) * float::powi(1.0 - p, (n - k) as i32);
+                let raw = [likelihood(error), likelihood(0.5), likelihood(1.0 - error)];
+                let top = raw.iter().copied().fold(0.0_f64, f64::max);
+                row[i] = raw.map(|x| (x / top) as f32);
+            }
+            let pooled = f64::from(alt_total) / f64::from(depth_total.max(1));
+            if (0.05..=0.95).contains(&pooled) {
+                table.push(pooled, &row);
+            }
+        }
+        (table, truth)
+    }
+
+    /// Whether every sample's largest share falls in the group of its true group-mates and of no
+    /// one else.
+    fn recovers(fit: &GroupFit, truth: &[usize]) -> bool {
+        let Some(membership) = fit.membership() else {
+            return false;
+        };
+        let largest: Vec<usize> = (0..truth.len())
+            .map(|i| {
+                let row = membership.shares_of(i);
+                (0..row.len())
+                    .max_by(|&a, &b| row[a].total_cmp(&row[b]))
+                    .expect("at least two groups")
+            })
+            .collect();
+        (0..truth.len())
+            .all(|i| (0..truth.len()).all(|j| (largest[i] == largest[j]) == (truth[i] == truth[j])))
+    }
+
+    #[test]
+    fn three_distinct_groups_at_three_reads_are_found() {
+        let (table, truth) = drawn_cohort(&[20, 16, 12], 0.25, 3.0, 3000, 11);
+        let fit = fit_genetic_groups(&table, &GroupFitConfig::default());
+        assert_eq!(
+            fit.group_count(),
+            3,
+            "{:?}",
+            fit.axes.as_ref().map(|a| &a.leading_eigenvalues)
+        );
+        assert!(
+            recovers(&fit, &truth),
+            "each sample's largest share in its own group"
+        );
+        let GroupOutcome::Groups { converged, .. } = fit.outcome else {
+            unreachable!()
+        };
+        assert!(converged);
+    }
+
+    #[test]
+    fn outbred_samples_in_groups_measure_outbred_against_their_groups() {
+        // Pooled, three groups at F_ST 0.25 look inbred by about the F_ST; against their own
+        // groups' frequencies they are outbred.
+        let (table, _) = drawn_cohort(&[20, 16, 12], 0.25, 3.0, 3000, 11);
+        let fit = fit_genetic_groups(&table, &GroupFitConfig::default());
+        let GroupOutcome::Groups { inbreeding, .. } = &fit.outcome else {
+            panic!("three groups")
+        };
+        let coefficients: Vec<f64> = inbreeding
+            .iter()
+            .map(|f| f.expect("reads").coefficient)
+            .collect();
+        let mean = coefficients.iter().sum::<f64>() / coefficients.len() as f64;
+        assert!(mean < 0.05, "mean {mean}: {coefficients:?}");
+    }
+
+    #[test]
+    fn a_sample_without_reads_gets_the_cohorts_proportions_not_a_group() {
+        let (drawn, truth) = drawn_cohort(&[20, 16, 12], 0.25, 3.0, 3000, 11);
+        let mut table = MarkerLikelihoods::new(drawn.samples());
+        for marker in 0..drawn.markers() {
+            let mut row = drawn.of_marker(marker).to_vec();
+            row[0] = [1.0; 3];
+            table.push(drawn.pooled(marker), &row);
+        }
+        let fit = fit_genetic_groups(&table, &GroupFitConfig::default());
+        assert_eq!(fit.group_count(), 3);
+        let membership = fit.membership().expect("three groups");
+        let mut shares = membership.shares_of(0).to_vec();
+        shares.sort_by(|a, b| b.total_cmp(a));
+        for (share, proportion) in shares.iter().zip([20.0 / 47.0, 16.0 / 47.0, 11.0 / 47.0]) {
+            assert!(
+                (share - proportion).abs() < 0.03,
+                "{shares:?}: the cohort's proportions among the placed samples"
+            );
+        }
+        // Every other sample is still placed in its own group.
+        let largest = |i: usize| {
+            let row = membership.shares_of(i);
+            (0..3)
+                .max_by(|&a, &b| row[a].total_cmp(&row[b]))
+                .expect("three")
+        };
+        for i in 1..truth.len() {
+            for j in 1..truth.len() {
+                assert_eq!(largest(i) == largest(j), truth[i] == truth[j]);
+            }
+        }
+    }
+
+    #[test]
+    fn one_population_is_one_group() {
+        let (table, _) = drawn_cohort(&[48], 0.0, 3.0, 3000, 12);
+        let fit = fit_genetic_groups(&table, &GroupFitConfig::default());
+        assert_eq!(
+            fit.outcome,
+            GroupOutcome::OneGroup(OneGroupReason::NoAxisAboveNoise),
+            "{:?}",
+            fit.axes
+                .as_ref()
+                .map(|a| (&a.leading_eigenvalues, a.noise_edge))
+        );
+    }
+
+    #[test]
+    fn groups_too_alike_to_change_the_prior_are_merged_into_one() {
+        // Three groups of 16 at F_ST 0.02 and 3x: the Wigner rule finds axes, but each pair sits
+        // below its break-even (about 0.05 at this size and depth).
+        let (table, _) = drawn_cohort(&[16, 16, 16], 0.02, 3.0, 5000, 21);
+        let fit = fit_genetic_groups(&table, &GroupFitConfig::default());
+        assert_eq!(
+            fit.outcome,
+            GroupOutcome::OneGroup(OneGroupReason::GroupsTooAlike)
+        );
+        assert_eq!(fit.merged, 2);
+        assert!(fit.pairs[0].over_break_even() < 1.0, "{:?}", fit.pairs);
+    }
+
+    #[test]
+    fn a_small_cohort_or_few_markers_is_one_group_without_looking() {
+        let (table, _) = drawn_cohort(&[3, 3], 0.25, 3.0, 500, 13);
+        let fit = fit_genetic_groups(&table, &GroupFitConfig::default());
+        assert_eq!(
+            fit.outcome,
+            GroupOutcome::OneGroup(OneGroupReason::TooFewSamples {
+                samples: 6,
+                needed: 15
+            })
+        );
+        let (table, _) = drawn_cohort(&[10, 10], 0.25, 3.0, 50, 14);
+        let fit = fit_genetic_groups(&table, &GroupFitConfig::default());
+        assert_eq!(
+            fit.outcome,
+            GroupOutcome::OneGroup(OneGroupReason::TooFewMarkers {
+                markers: 50,
+                needed: 100
+            })
+        );
+    }
+
+    #[test]
+    fn the_answer_is_the_same_at_any_number_of_threads() {
+        // 80 samples, so the axes go through the Krylov solver too.
+        let (table, _) = drawn_cohort(&[40, 40], 0.1, 3.0, 1500, 15);
+        let at = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("a pool")
+                .install(|| fit_genetic_groups(&table, &GroupFitConfig::default()))
+        };
+        let one = at(1);
+        assert_eq!(one.group_count(), 2);
+        assert_eq!(one, at(4));
+    }
+}
+
+#[cfg(test)]
+mod separation_probe {
+    use super::tests::drawn_cohort;
+    use super::*;
+
+    #[test]
+    #[ignore = "a measurement, printed"]
+    fn pair_fst_against_break_even() {
+        for &(sizes, depth) in &[
+            (&[16_usize, 16, 16][..], 3.0),
+            (&[16, 16, 16][..], 10.0),
+            (&[50, 50, 50][..], 3.0),
+            (&[5, 5, 5][..], 3.0),
+        ] {
+            for fst in [0.0, 0.01, 0.02, 0.05, 0.10, 0.25] {
+                let (table, truth) = drawn_cohort(sizes, fst, depth, 5000, 21);
+                let start: Vec<Option<usize>> = truth.iter().map(|&g| Some(g)).collect();
+                let fit = admixture::fit_admixture(&table, &start, sizes.len(), 500, 1e-6);
+                let pairs = separation::group_pairs(&table, &fit.shares, &fit.frequencies, 3);
+                let full = fit_genetic_groups(&table, &GroupFitConfig::default());
+                println!(
+                    "sizes {sizes:?} depth {depth} fst {fst}: {} | fitted groups {} merged {}",
+                    pairs
+                        .iter()
+                        .map(|p| format!("{:.3}/{:.3}", p.fst, p.break_even))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    full.group_count(),
+                    full.merged
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod margin_probe {
+    use super::tests::drawn_cohort;
+    use super::*;
+
+    #[test]
+    #[ignore = "a measurement, printed"]
+    fn groups_invented_without_structure() {
+        for &n in &[10_usize, 15, 20, 30, 48] {
+            for margin in [1.5, 1.0] {
+                let config = GroupFitConfig {
+                    noise_margin: margin,
+                    ..GroupFitConfig::default()
+                };
+                let (mut axes_found, mut kept) = (0, 0);
+                for seed in 0..20 {
+                    let (table, _) = drawn_cohort(&[n], 0.0, 3.0, 2000, 100 + seed);
+                    let fit = fit_genetic_groups(&table, &config);
+                    if fit.axes.as_ref().is_some_and(|a| a.kept() > 0) {
+                        axes_found += 1;
+                    }
+                    if fit.group_count() > 1 {
+                        kept += 1;
+                    }
+                }
+                println!(
+                    "n {n} margin {margin}: axes in {axes_found}/20, groups kept in {kept}/20"
+                );
+            }
+        }
+    }
+}

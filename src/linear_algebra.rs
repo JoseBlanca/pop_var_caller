@@ -1,9 +1,10 @@
-//! **Small matrix routines for the fits**, pure linear algebra with no model in it:
+//! **Small matrix routines for the parameter fits and the genetic-group fit**, pure linear algebra with no model in it:
 //!
 //! - shared by the fits: a Cholesky factor, and cyclic Jacobi rotations for the eigenvectors of a
 //!   symmetric matrix;
-//! - used by the contamination fit alone: a restarted block Krylov method for the few leading
-//!   eigenvectors of a matrix too large for the full Jacobi solve;
+//! - used by the contamination fit and the genetic-group fit ([`crate::genetic_groups`]): a
+//!   restarted block Krylov method for the few leading eigenvectors of a matrix too large for the
+//!   full Jacobi solve;
 //! - used by the repeat-tract (STR) fit alone: its inverse and product of dense matrices, for the
 //!   standard errors, and a banded symmetric matrix with its Cholesky factor, for Newton's method
 //!   along each curve.
@@ -28,7 +29,7 @@ use crate::float;
 /// A `floor` of zero everywhere asks only that the matrix be positive definite; the SNP/indel fit's
 /// standard errors pass a share of each parameter's own curvature instead, to drop a parameter the
 /// others mimic.
-pub(super) fn cholesky_factor(matrix: &[f64], n: usize, floor: &[f64]) -> Result<Vec<f64>, usize> {
+pub(crate) fn cholesky_factor(matrix: &[f64], n: usize, floor: &[f64]) -> Result<Vec<f64>, usize> {
     let mut lower = vec![0.0; n * n];
     for row in 0..n {
         for column in 0..=row {
@@ -56,7 +57,7 @@ pub(super) fn cholesky_factor(matrix: &[f64], n: usize, floor: &[f64]) -> Result
 /// solves for each column of the identity by forward then backward substitution, and the SNP/indel
 /// side forms `L⁻ᵀ L⁻¹`. The two sum in different orders, so moving this one to the other's would
 /// change the last digits of the STR standard errors.
-pub(super) fn dense_inverse(matrix: &[f64], size: usize) -> Option<Vec<f64>> {
+pub(crate) fn dense_inverse(matrix: &[f64], size: usize) -> Option<Vec<f64>> {
     let lower = cholesky_factor(matrix, size, &vec![0.0; size]).ok()?;
     let mut inverse = vec![0.0; size * size];
     let mut column = vec![0.0; size];
@@ -80,7 +81,7 @@ pub(super) fn dense_inverse(matrix: &[f64], size: usize) -> Option<Vec<f64>> {
     Some(inverse)
 }
 
-pub(super) fn dense_product(left: &[f64], right: &[f64], size: usize) -> Vec<f64> {
+pub(crate) fn dense_product(left: &[f64], right: &[f64], size: usize) -> Vec<f64> {
     let mut out = vec![0.0; size * size];
     for i in 0..size {
         for k in 0..size {
@@ -105,7 +106,7 @@ pub(super) fn dense_product(left: &[f64], right: &[f64], size: usize) -> Vec<f64
 /// falls below `stop_below`, or after 100 sweeps. The two fits pass different thresholds (the
 /// quadrature rule 10⁻²² and 10⁻¹⁸, the contamination fit's ancestry axes 10⁻¹⁸ and 10⁻¹⁵), so
 /// they are arguments rather than constants here.
-pub(super) fn jacobi_rotations(
+pub(crate) fn jacobi_rotations(
     matrix: &[f64],
     n: usize,
     stop_below: f64,
@@ -193,7 +194,7 @@ pub(super) fn jacobi_rotations(
 /// Needs `wanted ≤ block ≤ kept`, `depth × block ≥ kept` (the first restart, which has no kept
 /// vectors yet, must still yield `kept` of them) and `kept + depth × block < n`; a basis as wide
 /// as the matrix is the whole space, and the full solve is the right tool there.
-pub(super) fn leading_eigenpairs(
+pub(crate) fn leading_eigenpairs(
     matrix: &[f64],
     n: usize,
     wanted: usize,
@@ -328,37 +329,33 @@ pub(super) fn leading_eigenpairs(
 
 /// The size of the basis [`leading_eigenpairs`] builds.
 #[derive(Copy, Clone, Debug)]
-pub(super) struct KrylovShape {
+pub(crate) struct KrylovShape {
     /// The vectors a product by the matrix takes at once.
-    pub(super) block: usize,
+    pub(crate) block: usize,
     /// The products by the matrix a restart takes.
-    pub(super) depth: usize,
+    pub(crate) depth: usize,
     /// The leading Ritz vectors a restart keeps.
-    pub(super) kept: usize,
+    pub(crate) kept: usize,
 }
 
 /// The answer of [`leading_eigenpairs`].
-pub(super) struct LeadingEigenpairs {
+pub(crate) struct LeadingEigenpairs {
     /// The eigenvalues, largest first.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the contamination fit uses the vectors alone")
-    )]
-    pub(super) values: Vec<f64>,
+    pub(crate) values: Vec<f64>,
     /// `n × wanted`, row-major: `vectors[s * wanted + i]` is entry `s` of eigenvector `i`.
-    pub(super) vectors: Vec<f64>,
+    pub(crate) vectors: Vec<f64>,
     /// How many restarts it took.
-    pub(super) restarts: usize,
+    pub(crate) restarts: usize,
     /// Whether every pair met [`KRYLOV_TOLERANCE`]; `false` where it stopped at
     /// [`KRYLOV_MAX_RESTARTS`] instead.
-    pub(super) converged: bool,
+    pub(crate) converged: bool,
 }
 
 /// A Ritz pair counts as converged once its residual is this share of the largest eigenvalue.
-pub(super) const KRYLOV_TOLERANCE: f64 = 1e-12;
+pub(crate) const KRYLOV_TOLERANCE: f64 = 1e-12;
 
 /// The restarts [`leading_eigenpairs`] gives up after.
-pub(super) const KRYLOV_MAX_RESTARTS: usize = 500;
+pub(crate) const KRYLOV_MAX_RESTARTS: usize = 500;
 
 /// `A` times columns `columns` of the column-major `basis`, into the same columns of `image`.
 /// A row of the product per task, through the row-major scratch `rows`; each entry is summed over
@@ -447,14 +444,14 @@ fn orthonormalise(
 
 /// A symmetric matrix kept as its lower band: entry `(i, i − d)` for `d ≤ width`.
 #[derive(Clone)]
-pub(super) struct SymmetricBand {
-    pub(super) size: usize,
+pub(crate) struct SymmetricBand {
+    pub(crate) size: usize,
     width: usize,
     lower: Vec<f64>,
 }
 
 impl SymmetricBand {
-    pub(super) fn zeros(size: usize, width: usize) -> Self {
+    pub(crate) fn zeros(size: usize, width: usize) -> Self {
         Self {
             size,
             width,
@@ -463,7 +460,7 @@ impl SymmetricBand {
     }
 
     /// Adds `value` at `(row, column)` (and so at `(column, row)`).
-    pub(super) fn add(&mut self, row: usize, column: usize, value: f64) {
+    pub(crate) fn add(&mut self, row: usize, column: usize, value: f64) {
         let (high, low) = if row >= column {
             (row, column)
         } else {
@@ -476,7 +473,7 @@ impl SymmetricBand {
 
     /// The lower-triangular factor `L` with `L Lᵀ` this matrix, or `None` when it is not positive
     /// definite.
-    pub(super) fn cholesky(mut self) -> Option<BandCholesky> {
+    pub(crate) fn cholesky(mut self) -> Option<BandCholesky> {
         let w = self.width;
         let at = |lower: &[f64], i: usize, j: usize| lower[i * (w + 1) + (i - j)];
         for i in 0..self.size {
@@ -505,7 +502,7 @@ impl SymmetricBand {
     }
 }
 
-pub(super) struct BandCholesky {
+pub(crate) struct BandCholesky {
     size: usize,
     width: usize,
     lower: Vec<f64>,
@@ -516,14 +513,14 @@ impl BandCholesky {
         self.lower[i * (self.width + 1) + (i - j)]
     }
 
-    pub(super) fn ln_determinant(&self) -> f64 {
+    pub(crate) fn ln_determinant(&self) -> f64 {
         2.0 * (0..self.size)
             .map(|i| float::ln(self.at(i, i)))
             .sum::<f64>()
     }
 
     /// Overwrites `rhs` with the solution of `L Lᵀ x = rhs`.
-    pub(super) fn solve(&self, rhs: &mut [f64]) {
+    pub(crate) fn solve(&self, rhs: &mut [f64]) {
         for i in 0..self.size {
             let known: f64 = (i.saturating_sub(self.width)..i)
                 .map(|k| self.at(i, k) * rhs[k])

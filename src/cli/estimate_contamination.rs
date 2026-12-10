@@ -477,6 +477,8 @@ pub fn run_estimate_contamination(
             ..ContaminationConfig::default()
         },
         contamination_batches: Some(ContaminationBatches::Everyone),
+        // This command reports contamination alone.
+        genetic_groups: None,
         ..JointFitConfig::default()
     };
     let at = Instant::now();

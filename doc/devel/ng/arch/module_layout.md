@@ -80,6 +80,9 @@ src/
 │                         fitted parameters are written to and read from
 ├── genetics.rs         – the population-genetics arithmetic the genotype prior, site quality
 │                         and duplication filter share
+├── genetic_groups/     – how the cohort splits into genetic groups and each sample's share in
+│                         each, from genotype likelihoods at a set of markers; fitted by the
+│                         parameter fit, and for any step that has likelihoods
 ├── paralog/            – step 11a: the hidden-duplication filter's statistics
 ├── neighbour_evidence/ – refinement: re-calling a sample with the evidence of the samples it
 │                         shares stretches of chromosome with, and the phase written from it
@@ -95,6 +98,7 @@ src/
 │   # small helpers
 ├── float.rs, float/    – transcendental functions computed in Rust, the same bits on every platform
 ├── splitmix.rs         – the hash that thins reads by a shared key
+├── linear_algebra.rs   – small dense matrix routines: Cholesky, Jacobi and Krylov eigenpairs
 ├── memory_limit.rs, memory_limit/ – the most memory the process may hold
 ├── open_files.rs       – the most files the process may open
 ├── error_render.rs, progress_text.rs – how an error and a progress line are written

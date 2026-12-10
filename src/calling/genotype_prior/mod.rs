@@ -76,9 +76,11 @@
 
 pub mod dirichlet_multinomial;
 pub mod flank_change;
+pub mod group_cohort;
 pub mod seed_generic;
 pub mod seed_ssr;
 
+pub use crate::genetic_groups::GroupMembership;
 pub use dirichlet_multinomial::MarginalizedDirichletPrior;
 pub use flank_change::FlankChangePrior;
 pub use seed_generic::{VariantClass, fill_locus_concentration, seed_from_population_moments};

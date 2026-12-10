@@ -72,9 +72,9 @@ use crate::repeat_catalog::RepeatCatalogHeader;
 use crate::run::{
     CensusCohortError, CensusPlan, CensusSelection, CensusesToRegenerate, CohortFitError,
     OpenPspCohort, RunError, Segmentation, THE_COMMAND_THAT_REWRITES_A_PSP,
-    each_census_in_the_cohorts_psps, every_read_group_pooled, fit_a_cohort, fitted_inbreeding_of,
-    parameters_file_of, parameters_from_the_fit, read_groups_of, the_censuses_as_one_cohort,
-    what_the_heads_say_about_every_census_in_a_cohort,
+    each_census_in_the_cohorts_psps, every_read_group_pooled, fit_a_cohort,
+    fitted_inbreeding_with_groups, parameters_file_of, parameters_from_the_fit, read_groups_of,
+    the_censuses_as_one_cohort, what_the_heads_say_about_every_census_in_a_cohort,
     what_the_run_says_about_every_census_in_a_cohort,
 };
 use crate::types::{ContigId, InbreedingF, Ploidy, ReadGroupId};
@@ -637,8 +637,19 @@ fn fit_and_assemble(
     // **One list, resolved once, handed to both the run and the file.** The ladder is
     // `DeclaredInbreeding`'s: what the operator stated, else what this fit measured, else the
     // default — joined to the run's samples by name, and carrying which of the three it was.
-    let inbreeding =
-        declared.of_each_sample_over(&read_groups, &fitted_inbreeding_of(&fit.generic.hom_excess));
+    //
+    // **Where the cohort splits into genetic groups, the fitted rung is each sample's coefficient
+    // against its own groups' frequencies** (`cohort_groups_prior.md` §5): calling then builds its
+    // prior from those groups, and the homozygote excess, measured against the pooled
+    // frequencies, would count the deficit the groups explain a second time.
+    let inbreeding = declared.of_each_sample_over(
+        &read_groups,
+        &fitted_inbreeding_with_groups(
+            &fit.generic.hom_excess,
+            fit.generic.genetic_groups.as_ref(),
+            evidence.sample_names(),
+        ),
+    );
     let batching = batches.as_ref().map_or_else(
         || SequencingBatches::all_together(&read_groups),
         |batches| batches.for_the_run(&read_groups),

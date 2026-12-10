@@ -125,6 +125,7 @@ impl ParametersFile {
         self.the_repeat_tract_numbers_are_what_they_claim()?;
         self.every_read_group_has_a_stutter_multiplier()?;
         self.every_stated_constant_is_in_range()?;
+        self.the_population_structure_is_shares_of_each_sample()?;
         Ok(())
     }
 
@@ -1162,6 +1163,79 @@ impl ParametersFile {
         Ok(())
     }
 
+    /// **`[population_structure]` is not in a file stamped before format 11**, and it says one of
+    /// two things: `groups = 1` with no rows, or two or more groups with one row for every sample
+    /// of the run, each holding one share a group, each share a fraction, summing to one.
+    fn the_population_structure_is_shares_of_each_sample(&self) -> Result<(), ParametersFileError> {
+        use crate::genetic_groups::membership::SHARES_SUM_TOLERANCE;
+        let Some(structure) = &self.population_structure else {
+            return Ok(());
+        };
+        if self.format_version < FORMAT_THAT_ADDED_THE_POPULATION_STRUCTURE {
+            return Err(newer_than_the_files_format(
+                "population_structure",
+                "section",
+                FORMAT_THAT_ADDED_THE_POPULATION_STRUCTURE,
+                self.format_version,
+            ));
+        }
+        match structure.groups {
+            0 => {
+                return Err(refuse(
+                    "population_structure.groups",
+                    "is 0, and a cohort is at least one group",
+                ));
+            }
+            1 => {
+                if !structure.by_sample.is_empty() {
+                    return Err(refuse(
+                        "population_structure.by_sample",
+                        "holds rows, and one group has no shares to give: write `groups = 1` \
+                         with no rows",
+                    ));
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        names_the_samples(
+            "population_structure.by_sample",
+            structure.by_sample.iter().map(|row| row.sample.as_str()),
+            &self.fitted_from.samples,
+        )?;
+        let groups = structure.groups as usize;
+        for row in &structure.by_sample {
+            let at = format!("{}.membership", row.path());
+            if row.membership.len() != groups {
+                return Err(refuse(
+                    at,
+                    format!(
+                        "holds {} shares, and the cohort has {groups} groups",
+                        row.membership.len()
+                    ),
+                ));
+            }
+            if let Some(share) = row
+                .membership
+                .iter()
+                .find(|share| !(0.0..=1.0).contains(*share))
+            {
+                return Err(refuse(
+                    at,
+                    format!("holds {share}, and a share is a fraction in [0, 1]"),
+                ));
+            }
+            let sum: f64 = row.membership.iter().sum();
+            if (sum - 1.0).abs() > SHARES_SUM_TOLERANCE {
+                return Err(refuse(
+                    at,
+                    format!("sums to {sum}, and a sample's shares sum to 1"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn every_inbreeding_coefficient_is_a_fraction(&self) -> Result<(), ParametersFileError> {
         if self.inbreeding.by_sample.is_empty() {
             return Err(refuse(
@@ -1622,6 +1696,9 @@ const FORMAT_THAT_ADDED_THE_INTERRUPTED_COUNT: u32 = 9;
 
 /// **The format that added `[snp_indel_fit]`**: 10. A file stamped earlier and holding it is refused.
 const FORMAT_THAT_ADDED_THE_SNP_INDEL_FIT: u32 = 10;
+
+/// The format that added `[population_structure]`, each sample's share in each genetic group.
+const FORMAT_THAT_ADDED_THE_POPULATION_STRUCTURE: u32 = 11;
 
 /// The format that gave the tract ladder's second rung its own stated between-locus share,
 /// `repeat_tracts.fallback_between_locus_share_with_own_shares`.
@@ -2175,6 +2252,7 @@ mod tests {
         small.sequencing_batches.by_read_group.truncate(1);
         small.sequencing_batches.by_sample.truncate(1);
         small.inbreeding.by_sample.truncate(1);
+        small.population_structure = None;
         small.repeat_tracts.slippage_group_by_read_group.clear();
         small.repeat_tracts.stutter_multiplier_by_read_group.clear();
         small.repeat_tracts.slippage_by_stratum_and_group.clear();
@@ -2477,6 +2555,7 @@ mod tests {
             file.repeat_tracts.stutter_multiplier_by_read_group.clear();
             file.misread_after_runs = None;
             file.snp_indel_fit = None;
+            file.population_structure = None;
             file.ordinary_site_prior.fitted_density = None;
             file.duplicated_positions = None;
             file.repeat_tracts
@@ -2489,6 +2568,7 @@ mod tests {
             file.repeat_tracts.stutter_multiplier_by_read_group.clear();
             file.misread_after_runs = None;
             file.snp_indel_fit = None;
+            file.population_structure = None;
             file.repeat_tracts
                 .fallback_between_locus_share_with_own_shares = None;
             as_written_before_format_6(file);
@@ -2499,6 +2579,7 @@ mod tests {
             file.repeat_tracts.stutter_multiplier_by_read_group.clear();
             file.misread_after_runs = None;
             file.snp_indel_fit = None;
+            file.population_structure = None;
             as_written_before_format_6(file);
         });
         accepted(|file| {
@@ -2507,30 +2588,41 @@ mod tests {
             file.repeat_tracts.stutter_multiplier_by_read_group.clear();
             file.misread_after_runs = None;
             file.snp_indel_fit = None;
+            file.population_structure = None;
         });
         accepted(|file| {
             file.format_version = 7;
             file.repeat_tracts.stutter_multiplier_by_read_group.clear();
             file.misread_after_runs = None;
             file.snp_indel_fit = None;
+            file.population_structure = None;
             without_the_interrupted_counts(file);
         });
         accepted(|file| {
             file.format_version = 8;
             file.repeat_tracts.stutter_multiplier_by_read_group.clear();
             file.snp_indel_fit = None;
+            file.population_structure = None;
             without_the_interrupted_counts(file);
         });
         accepted(|file| {
             file.format_version = 9;
             file.snp_indel_fit = None;
+            file.population_structure = None;
         });
-        accepted(|file| file.format_version = 10);
+        accepted(|file| {
+            file.format_version = 10;
+            file.population_structure = None;
+        });
+        accepted(|file| file.format_version = 11);
+        // A format-11 section in a file that says 10 cannot say which format it was written in.
+        let (field, _) = refused(|file| file.format_version = 10);
+        assert_eq!(field, "population_structure");
         // A format-10 table in a file that says 9 cannot say which format it was written in.
         let (field, problem) = refused(|file| file.format_version = 9);
         assert_eq!(field, "snp_indel_fit");
         assert!(problem.contains("format-10 table"), "{problem}");
-        let (field, _) = refused(|file| file.format_version = 11);
+        let (field, _) = refused(|file| file.format_version = 12);
         assert_eq!(field, "format_version");
     }
 
@@ -2602,6 +2694,7 @@ mod tests {
             file.repeat_tracts.stutter_multiplier_by_read_group.clear();
             file.misread_after_runs = None;
             file.snp_indel_fit = None;
+            file.population_structure = None;
         });
         assert_eq!(field, "stated_constants.repeat_tract_outlier_weight");
     }
@@ -2680,6 +2773,7 @@ mod tests {
             file.repeat_tracts.stutter_multiplier_by_read_group.clear();
             file.misread_after_runs = None;
             file.snp_indel_fit = None;
+            file.population_structure = None;
             file.duplicated_positions = None;
         });
         assert_eq!(field, "ordinary_site_prior.fitted_density");
@@ -2691,6 +2785,7 @@ mod tests {
             file.repeat_tracts.stutter_multiplier_by_read_group.clear();
             file.misread_after_runs = None;
             file.snp_indel_fit = None;
+            file.population_structure = None;
             file.ordinary_site_prior.fitted_density = None;
         });
         assert_eq!(field, "duplicated_positions");
@@ -2700,6 +2795,7 @@ mod tests {
             file.repeat_tracts.stutter_multiplier_by_read_group.clear();
             file.misread_after_runs = None;
             file.snp_indel_fit = None;
+            file.population_structure = None;
             file.ordinary_site_prior.fitted_density = None;
             file.duplicated_positions = None;
             file.repeat_tracts
@@ -2713,6 +2809,7 @@ mod tests {
             file.repeat_tracts.stutter_multiplier_by_read_group.clear();
             file.misread_after_runs = None;
             file.snp_indel_fit = None;
+            file.population_structure = None;
             file.repeat_tracts
                 .fallback_between_locus_share_with_own_shares = None;
             file.stated_constants.repeat_tract_outlier_weight.value =
@@ -2765,6 +2862,7 @@ mod tests {
             file.repeat_tracts.stutter_multiplier_by_read_group.clear();
             file.misread_after_runs = None;
             file.snp_indel_fit = None;
+            file.population_structure = None;
         });
     }
 
@@ -2779,6 +2877,7 @@ mod tests {
             file.repeat_tracts.stutter_multiplier_by_read_group.clear();
             file.misread_after_runs = None;
             file.snp_indel_fit = None;
+            file.population_structure = None;
         });
         assert_eq!(
             field,
@@ -2940,6 +3039,7 @@ mod tests {
         file.repeat_tracts.stutter_multiplier_by_read_group.clear();
         file.misread_after_runs = None;
         file.snp_indel_fit = None;
+        file.population_structure = None;
         file.repeat_tracts
             .fallback_between_locus_share_with_own_shares = None;
         file.fitted_from.snp_indel_fit_starts = None;
@@ -3034,6 +3134,7 @@ mod tests {
         let (field, problem) = refused(|file| {
             file.format_version = 8;
             file.snp_indel_fit = None;
+            file.population_structure = None;
             without_the_interrupted_counts(file);
         });
         assert_eq!(field, at);
@@ -3042,6 +3143,7 @@ mod tests {
             file.format_version = 8;
             file.repeat_tracts.stutter_multiplier_by_read_group.clear();
             file.snp_indel_fit = None;
+            file.population_structure = None;
             without_the_interrupted_counts(file);
         });
     }
@@ -3791,7 +3893,7 @@ mod tests {
             refused(|file| file.ordinary_site_prior.reference_concentration = 0.0),
             refused(|file| file.repeat_tracts.fallback_between_locus_share.value = 0.0),
             refused(|file| file.stated_constants.repeat_tract_outlier_weight.value = 2.0),
-            refused(|file| file.format_version = 11),
+            refused(|file| file.format_version = 12),
             refused(|file| {
                 file.snp_indel_fit
                     .as_mut()
@@ -3944,5 +4046,72 @@ mod tests {
                     standard_error: None,
                 };
         });
+    }
+
+    /// **`[population_structure]`**: one group with no rows, or one row a sample of whole shares.
+    #[test]
+    fn a_population_structure_is_one_group_or_shares_of_every_sample() {
+        use super::super::{MembershipRow, PopulationStructure};
+        accepted(|file| {
+            file.population_structure = Some(PopulationStructure {
+                groups: 1,
+                reason: Some("no axis of variation stands above the noise".into()),
+                markers: Some(4_900),
+                eigenvalues_over_noise_edge: vec![0.75, 0.5],
+                ..PopulationStructure::default()
+            });
+        });
+        accepted(|file| file.population_structure = None);
+
+        let (field, _) = refused(|file| {
+            file.population_structure = Some(PopulationStructure {
+                groups: 1,
+                by_sample: vec![MembershipRow {
+                    sample: "TS-1".into(),
+                    membership: vec![1.0],
+                }],
+                ..PopulationStructure::default()
+            });
+        });
+        assert_eq!(field, "population_structure.by_sample");
+        let (field, _) = refused(|file| {
+            file.population_structure.as_mut().expect("fixture").groups = 0;
+        });
+        assert_eq!(field, "population_structure.groups");
+        let (field, _) = refused(|file| {
+            file.population_structure
+                .as_mut()
+                .expect("fixture")
+                .by_sample
+                .pop();
+        });
+        assert_eq!(field, "population_structure.by_sample");
+        let (field, problem) = refused(|file| {
+            file.population_structure
+                .as_mut()
+                .expect("fixture")
+                .by_sample[0]
+                .membership = vec![0.5, 0.4];
+        });
+        assert!(field.ends_with(".membership"), "{field}");
+        assert!(problem.contains("sums to"), "{problem}");
+        let (_, problem) = refused(|file| {
+            file.population_structure
+                .as_mut()
+                .expect("fixture")
+                .by_sample[0]
+                .membership = vec![0.5, 0.25, 0.25];
+        });
+        assert!(problem.contains("2 groups"), "{problem}");
+        let (_, problem) = refused(|file| {
+            file.population_structure
+                .as_mut()
+                .expect("fixture")
+                .by_sample[0]
+                .membership = vec![1.5, -0.5];
+        });
+        assert!(problem.contains("a fraction"), "{problem}");
+        let (field, _) = refused(|file| file.format_version = 10);
+        assert_eq!(field, "population_structure");
     }
 }

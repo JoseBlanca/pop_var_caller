@@ -1,7 +1,7 @@
 //! [`FrozenParameters`]: everything the parameter pre-pass fitted, borrowed once for the whole
 //! run.
 
-use crate::calling::genotype_prior::SpectrumSeed;
+use crate::calling::genotype_prior::{GroupMembership, SpectrumSeed};
 use crate::calling::likelihood::ssr::RepeatTractOutlierWeight;
 use crate::calling::{ContaminationView, ReadGroupCalibration};
 use crate::misread_context::MisreadTable;
@@ -84,6 +84,11 @@ pub struct FrozenParameters<'a> {
     /// **Each read group's misread table after runs** (`str_context_error_fit.md` §6); a read
     /// group absent from it scores under [`MisreadTable::defaults`].
     misread_tables: &'a BTreeMap<ReadGroupId, MisreadTable>,
+    /// **Each sample's share in each of the cohort's genetic groups**, or `None` for one group
+    /// (`doc/devel/ng/impl_plan/cohort_groups_prior.md` §4). `None` unless a constructor is told
+    /// otherwise ([`Self::with_group_membership`]); with `None` the prior's cohort term is the
+    /// pooled leave-one-out sum, exactly as before groups existed.
+    group_membership: Option<&'a GroupMembership>,
 }
 
 /// No read group's own misread table: what a view built without one points at.
@@ -310,6 +315,7 @@ impl<'a> FrozenParameters<'a> {
             ploidy,
             repeat_tract_outlier_weight: RepeatTractOutlierWeight::defaulted(),
             misread_tables: &NO_MISREAD_TABLES,
+            group_membership: None,
         }
     }
 
@@ -351,6 +357,35 @@ impl<'a> FrozenParameters<'a> {
     pub fn with_misread_tables(mut self, tables: &'a BTreeMap<ReadGroupId, MisreadTable>) -> Self {
         self.misread_tables = tables;
         self
+    }
+
+    /// **Build each sample's prior from its own genetic groups** rather than from the cohort
+    /// pooled — or, with `None`, keep the pooled prior.
+    ///
+    /// # Panics
+    ///
+    /// When the membership covers a different number of samples than the run has.
+    #[must_use]
+    pub fn with_group_membership(mut self, membership: Option<&'a GroupMembership>) -> Self {
+        if let Some(membership) = membership {
+            assert_eq!(
+                membership.sample_count(),
+                self.inbreeding_coefficient_by_sample.len(),
+                "the group membership covers {} samples and the run has {}; it is read by the \
+                 run's own sample index, so the two lists describe different runs",
+                membership.sample_count(),
+                self.inbreeding_coefficient_by_sample.len()
+            );
+        }
+        self.group_membership = membership;
+        self
+    }
+
+    /// **Each sample's share in each genetic group**, or `None` where the cohort is one group.
+    #[inline]
+    #[must_use]
+    pub fn group_membership(&self) -> Option<&'a GroupMembership> {
+        self.group_membership
     }
 
     /// **The misread table a read group's reads are scored under at repeat tracts**: its own,

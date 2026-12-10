@@ -2,7 +2,7 @@
 //! the special functions the shapes' step reads.
 
 use crate::float;
-use crate::parameter_estimation::joint::linear_algebra;
+use crate::linear_algebra;
 
 use super::expectation::{genotype_frequencies, genotype_frequencies_slope_in_frequency};
 

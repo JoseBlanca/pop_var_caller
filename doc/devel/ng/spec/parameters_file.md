@@ -244,6 +244,56 @@ against allele frequencies the same fit produced — which is stated rather than
 estimator that carried no such dependence was removed on 2026-09-11
 ([`impl_plan/remove_histogram_route.md`](../impl_plan/remove_histogram_route.md)).
 
+### 3.5a Per sample — the cohort's genetic groups (`[population_structure]`, format 11)
+
+**How many genetic groups the cohort splits into, and each sample's share in each**, fitted by
+`estimate-parameters` ([`impl_plan/cohort_groups_prior.md`](../impl_plan/cohort_groups_prior.md);
+the method is `src/genetic_groups/`). A sample's *share* in a group is its estimated fraction of
+ancestry from it; a sample's shares sum to one.
+
+```toml
+[population_structure]
+groups = 3
+markers = 4912
+eigenvalues_over_noise_edge = [2.072, 1.163, 0.35, ...]
+rounds = 37
+converged = true
+fst_between_groups = [0.214, 0.187, 0.096]
+break_even_fst = [0.031, 0.044, 0.047]
+by_sample = [
+    { sample = "SRS3394549", membership = [0.0201, 0.0099, 0.97] },
+    ...
+]
+```
+
+- **`groups` and `by_sample` are what calling reads**: each sample's genotype prior is built from
+  the other samples weighted by the groups it shares with them (plan §4). With two or more groups every sample of the run has one row, keyed by name as
+  `[inbreeding]` is, and a file whose rows do not name every sample once, or whose shares are not
+  fractions summing to one within 1 in 1,000, is refused.
+- **One group is written with no rows**, and `reason` says why: fewer than 15 samples, fewer
+  than 100 markers, a ploidy other than two, no axis of variation above the noise, or groups found
+  that differ too little to be worth separate priors (below). Calling then
+  judges every sample against the cohort pooled, exactly as before this section existed. A file
+  with no section at all is read the same way.
+- **The other keys are informational** and nothing reads them: `markers`, the markers the fit used
+  (one per stretch of genome); `eigenvalues_over_noise_edge`, the leading eigenvalues of the samples'
+  similarity matrix with its diagonal set to zero, each divided by the edge an axis must clear (1.5
+  times the largest eigenvalue pure noise reaches), so each above 1 is an axis of variation, up to
+  six, and K axes give K + 1 groups;
+  `rounds` and `converged`, how the share fit ended; `merged`, how many times two groups were
+  joined as too alike; `inbreeding_against_groups = true`, that each fitted coefficient in
+  `[inbreeding]` was measured against the sample's own groups' frequencies (plan §5) rather than
+  taken from the homozygote excess, which pooling the groups inflates; `fst_between_groups`, each pair of the final groups' F_ST, pairs in order
+  (1, 2), (1, 3), …, (2, 3), …, and `break_even_fst`, the F_ST each pair had to reach. Where the
+  groups were merged into one, these two are the last pair's. A calling run that reads the file
+  writes them back unchanged.
+- **Groups are kept apart only where that gives their samples a better prior** (owner, 2026-12-09).
+  A group's frequency is estimated from its own samples, so a split trades the pooled frequency's
+  bias for the group's noise. The break-even is the F_ST at which the two cost the same, computed
+  from how much information the group's reads carry: about 0.05 for groups of 16 samples at 3x,
+  0.016 for groups of 50, 0.15 for groups of 5 (simulated). A pair below it is merged and the
+  shares refitted.
+
 ### 3.6 The ordinary-site prior's seed
 
 Three values: the reference concentration, the total alternative concentration, and which regime
