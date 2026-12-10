@@ -1,7 +1,7 @@
 # ng — the allele-frequency spectrum per window of the genome
 
 **Status:** draft, 2026-12-10, revised the same day after an adversarial review. **Not settled:**
-seven questions are open (§9). Each has a measurement that settles it, to be made in the research
+seven questions are open (§9), plus two not settled by measurement. Each has a measurement that settles it, to be made in the research
 harness before any Rust is written (implementation plan
 [`../impl_plan/windowed_spectrum.md`](../impl_plan/windowed_spectrum.md), milestone R). The spec is
 revised with the answers before the build starts.
@@ -96,7 +96,7 @@ While not adopted, the step is gated by `PVC_SPECTRUM_WINDOWS` = `estimate` | `u
 | `PVC_SPECTRUM_WINDOWS` set, `PVC_AUTOZYGOSITY` unset | refused before any work: the step needs the first pass and the segments |
 | windows off by §4's rule | the step writes no spectrum file and the run log says why; calling reads the parameters-file seed, as today |
 | every sample's F declared (`--inbreeding`) | the first pass still runs (it is what writes the emission file); the segments file holds `declared` blocks; the fit uses the declared F |
-| a sample of ploidy other than 2 | open (§9 R7). `P(g \| f, F)` below is diploid; the segment model keeps such samples at their genome-wide F |
+| a sample of ploidy other than 2 | open (§9, after the table). `P(g \| f, F)` below is diploid; the segment model keeps such samples at their genome-wide F |
 | `call-from-psps --regions` | open, and decided together with `windowed-f`, which has not settled it either: the genome-wide blend and the window cut need the whole genome, while `--regions` jobs (merged on main, `call_from_psps_regions.md`) each see part of it |
 | `call-from-alignments` | not run, as the segment model is not |
 
@@ -363,9 +363,10 @@ All measured in the research harness (`benchmarks/sfs_shape/`) before any Rust i
 | R4 | How much does per-site F change the window spectra and the calls? | a simulation with inbred blocks of known boundaries (hybrids, F around 0.5; lines near 0.99); fit with the genome-wide F, the true per-site F, and segment-file-style values (first-site value, 0.05 / 0.25 steps) | segment-file values |
 | R5 | Do windows still pay at 20, 63 and 500 samples, at F > 0, and at 30 reads? | `fit_size.py` on those cohorts | — |
 | R6 | Is a grid of 20 cells enough? | R1's fits on 20 cells, at 63 and 500 samples, where cells near f = 0 are coarsest against 1/(2N) | 20, if within 1 per 1,000 and QUAL calibration holds |
-| R7 | Ploidy other than 2 | not measured; leaning: such samples keep the parameters-file seed | — |
+| R7 | Does grouping samples by identical (Phred triple, F) give the saving §8 claims? | time the site-by-cell matrix with and without grouping on the 500-sample simulation, in numpy | — |
 
-**Also open, not settled by R:** `--regions` jobs (§2.1); indels and multi-allelic sites read the
+**Also open, not settled by R:** ploidy other than 2 (§2.1; leaning: such samples keep the
+parameters-file seed); `--regions` jobs (§2.1); indels and multi-allelic sites read the
 window of the SNP spectrum they fall in, inherited from today's single seed for all locus kinds,
 never measured.
 

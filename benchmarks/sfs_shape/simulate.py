@@ -26,7 +26,11 @@ The reference is one extra chromosome from the cohort's population (from A in `s
 of mean length 1 Mb, each autozygous (one haplotype twice) with chance F.
 
     uv run --no-project --with msprime --with numpy python simulate.py \
-        <scenario> <samples> <depth> <length_mb> <F> <seed> <out.npz> [invariant_keep]
+        <scenario> <samples> <depth> <length_mb> <F> <seed> <out.npz> [invariant_keep] [error_keep]
+
+With `error_keep`, invariant positions are drawn at that rate, and those showing at least two
+non-reference reads are all kept with weight 1/error_keep; the others are kept at `invariant_keep`.
+A false variant call can then only come from a row of small weight (fit_size.py).
 
 The .npz holds, for every position that carries a variant or at least one non-reference read in some
 sample (plus a subsample of the rest, `invariant_keep` of them, default 1 in 50, each weighted up):
@@ -79,7 +83,7 @@ def demography(scenario):
     raise ValueError(scenario)
 
 
-def simulate(scenario, n, depth, length_mb, F, seed, invariant_keep=0.02):
+def simulate(scenario, n, depth, length_mb, F, seed, invariant_keep=0.02, error_keep=None):
     rng = np.random.default_rng(seed)
     L = int(length_mb * 1e6)
     dem, shares = demography(scenario)
@@ -138,8 +142,11 @@ def simulate(scenario, n, depth, length_mb, F, seed, invariant_keep=0.02):
     # non-reference copies: allele differs from the reference's
     truth = (a1 != ref[:, None]).astype(np.int8) + (a2 != ref[:, None]).astype(np.int8)
     var = truth.sum(axis=1) > 0
-    # positions: every variable one, plus a subsample of the invariant ones
     n_inv = L - var.sum()
+    if error_keep:
+        return _with_error_stratum(pos, var, truth, n, L, depth, rng, invariant_keep, error_keep,
+                                   F, groups)
+    # positions: every variable one, plus a subsample of the invariant ones
     k_inv = int(n_inv * invariant_keep)
     taken = set(pos[var].tolist())
     inv_pos = rng.choice(L, size=k_inv * 2, replace=False)
@@ -153,6 +160,35 @@ def simulate(scenario, n, depth, length_mb, F, seed, invariant_keep=0.02):
                nonref_reads=nonref[order], F=F, group=np.array(groups), length=L,
                cohort_alt_true=all_truth[order].sum(axis=1))
     return out
+
+
+def _with_error_stratum(pos, var, truth, n, L, depth, rng, invariant_keep, error_keep, F, groups):
+    """Invariant positions in two strata, so that the ones that can be miscalled carry a small weight.
+
+    Invariant positions are drawn at rate `error_keep` and their reads simulated. Those with at least
+    two non-reference reads in the cohort are all kept (weight 1/error_keep); the rest are kept at
+    rate invariant_keep (weight 1/invariant_keep). Works through the genome 1 Mb at a time."""
+    var_pos = pos[var]
+    gl_v, nonref_v = reads_to_gl(truth[var], depth, rng)
+    parts_pos, parts_gl, parts_nr, parts_w = [var_pos], [gl_v], [nonref_v], [np.ones(len(var_pos))]
+    step = 1_000_000
+    for x0 in range(0, L, step):
+        cand = x0 + np.flatnonzero(rng.random(min(step, L - x0)) < error_keep)
+        cand = cand[~np.isin(cand, var_pos)]
+        if len(cand) == 0:
+            continue
+        g, nr = reads_to_gl(np.zeros((len(cand), n), dtype=np.int8), depth, rng)
+        hi = nr >= 2
+        lo_keep = ~hi & (rng.random(len(cand)) < invariant_keep / error_keep)
+        for m, w in ((hi, 1 / error_keep), (lo_keep, 1 / invariant_keep)):
+            parts_pos.append(cand[m]); parts_gl.append(g[m]); parts_nr.append(nr[m])
+            parts_w.append(np.full(m.sum(), w))
+    all_pos = np.concatenate(parts_pos)
+    order = np.argsort(all_pos)
+    all_truth = np.concatenate([truth[var], np.zeros((len(all_pos) - var.sum(), n), dtype=np.int8)])
+    return dict(position=all_pos[order], gl=np.concatenate(parts_gl)[order], truth=all_truth[order],
+                weight=np.concatenate(parts_w)[order], nonref_reads=np.concatenate(parts_nr)[order],
+                F=F, group=np.array(groups), length=L, cohort_alt_true=all_truth[order].sum(axis=1))
 
 
 def reads_to_gl(truth, depth, rng):
@@ -187,7 +223,8 @@ def reads_to_gl(truth, depth, rng):
 if __name__ == "__main__":
     a = sys.argv[1:]
     keep = float(a[7]) if len(a) > 7 else 0.02
-    out = simulate(a[0], int(a[1]), float(a[2]), float(a[3]), float(a[4]), int(a[5]), keep)
+    error_keep = float(a[8]) if len(a) > 8 else None
+    out = simulate(a[0], int(a[1]), float(a[2]), float(a[3]), float(a[4]), int(a[5]), keep, error_keep)
     np.savez_compressed(a[6], **out)
     v = out["cohort_alt_true"] > 0
     print(f"{a[0]} n={a[1]} depth={a[2]}: {v.sum()} variable sites, {len(v)} rows")
