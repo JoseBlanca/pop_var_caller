@@ -130,13 +130,16 @@ def simulate(scenario, n, depth, length_mb, F, seed, invariant_keep=0.02, error_
     # inbreeding: autozygous segments
     F = np.full(n, F) if np.isscalar(F) else np.asarray(F)
     auto = np.zeros((len(pos), n), dtype=bool)
+    segs = []  # (sample, start, end) of every autozygous segment, for per-site truth at any row
     for j in range(n):
         x = 0
         while x < L:
             ln = rng.exponential(SEG_MEAN)
             if rng.random() < F[j]:
                 auto[(pos >= x) & (pos < x + ln), j] = True
+                segs.append((j, int(x), int(min(L, x + ln))))
             x += ln
+    segs = np.array(segs, dtype=np.int64).reshape(-1, 3)
     a1 = G[:, hapA]
     a2 = np.where(auto, a1, G[:, hapB])
     # non-reference copies: allele differs from the reference's
@@ -144,8 +147,10 @@ def simulate(scenario, n, depth, length_mb, F, seed, invariant_keep=0.02, error_
     var = truth.sum(axis=1) > 0
     n_inv = L - var.sum()
     if error_keep:
-        return _with_error_stratum(pos, var, truth, n, L, depth, rng, invariant_keep, error_keep,
-                                   F, groups)
+        out = _with_error_stratum(pos, var, truth, n, L, depth, rng, invariant_keep, error_keep,
+                                  F, groups)
+        out["autozygous_segments"] = segs
+        return out
     # positions: every variable one, plus a subsample of the invariant ones
     k_inv = int(n_inv * invariant_keep)
     taken = set(pos[var].tolist())
@@ -158,7 +163,16 @@ def simulate(scenario, n, depth, length_mb, F, seed, invariant_keep=0.02, error_
     order = np.argsort(all_pos)
     out = dict(position=all_pos[order], gl=gl[order], truth=all_truth[order], weight=weight[order],
                nonref_reads=nonref[order], F=F, group=np.array(groups), length=L,
-               cohort_alt_true=all_truth[order].sum(axis=1))
+               cohort_alt_true=all_truth[order].sum(axis=1), autozygous_segments=segs)
+    return out
+
+
+def autozygous_at(position, segments, n):
+    """(rows, samples) bool: whether each row lies in an autozygous segment of each sample."""
+    out = np.zeros((len(position), n), dtype=bool)
+    for j, a, b in segments:
+        lo, hi = np.searchsorted(position, [a, b])
+        out[lo:hi, j] = True
     return out
 
 
@@ -224,7 +238,10 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     keep = float(a[7]) if len(a) > 7 else 0.02
     error_keep = float(a[8]) if len(a) > 8 else None
-    out = simulate(a[0], int(a[1]), float(a[2]), float(a[3]), float(a[4]), int(a[5]), keep, error_keep)
+    # F: one value for every sample, or a comma list cycled over the samples (e.g. 0,0.5,0.99)
+    Fs = [float(x) for x in a[4].split(",")]
+    F = Fs[0] if len(Fs) == 1 else np.array([Fs[j % len(Fs)] for j in range(int(a[1]))])
+    out = simulate(a[0], int(a[1]), float(a[2]), float(a[3]), F, int(a[5]), keep, error_keep)
     np.savez_compressed(a[6], **out)
     v = out["cohort_alt_true"] > 0
     print(f"{a[0]} n={a[1]} depth={a[2]}: {v.sum()} variable sites, {len(v)} rows")

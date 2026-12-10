@@ -12,7 +12,7 @@ from collections import defaultdict
 
 import numpy as np
 
-ARMS = ["genome_grid", "genome_seed", "window_grid", "window_seed", "window_grid_in", "window_seed_in"]
+ARMS = ["genome_grid", "genome_seed", "window_grid", "window_seed", "window_grid_in", "window_seed_in", "genome_beta", "window_beta"]
 
 for path in sys.argv[1:]:
     r = json.load(open(path))
@@ -29,7 +29,7 @@ for path in sys.argv[1:]:
               "−log p(true) per var gt | worst window vs genome_grid")
         base = np.array([1000 * w["arms"]["genome_grid"]["wrong_true_variant"]
                          / max(w["arms"]["genome_grid"]["true_variant_genotypes"], 1) for w in ws])
-        for a in ARMS:
+        for a in [x for x in ARMS if x in ws[0]["arms"]]:
             S = lambda k: sum(w["arms"][a][k] for w in ws)
             tv = S("true_variant_genotypes")
             per_w = np.array([1000 * w["arms"][a]["wrong_true_variant"]

@@ -15,6 +15,10 @@ window, on the calling half, six priors call genotypes:
 | window_seed | window blend | the fitting half | the seed |
 | window_grid_in | window blend | every row of the window, calling half included | the grid |
 | window_seed_in | window blend | every row of the window | the seed |
+| genome_beta | genome-wide blend | 60,000 rows | the seed's Beta(α_alt, α_ref) as a spectrum, exact posterior |
+| window_beta | window blend | the fitting half | the seed's Beta as a spectrum, exact posterior |
+
+genome_beta and window_beta isolate the reduction to two moments; the seed arms add calling's loop.
 
 The seed: the spectrum's E[f] and E[2f(1−f)] through seed_from_population_moments
 (src/calling/genotype_prior/seed_generic.rs:251), then calling's loop (calling_priors.md §3, §6): a
@@ -161,6 +165,9 @@ def main():
                 "window_seed": dm_loop(g_te, F, seeds["window"]),
                 "window_grid_in": sl.genotype_posteriors(g_te, F, grid, w_in),
                 "window_seed_in": dm_loop(g_te, F, seeds["window_in"]),
+                # the two-moment reduction alone: the exact posterior, with the seed's Beta as the spectrum
+                "genome_beta": sl.genotype_posteriors(g_te, F, grid, sl.weights_beta_seed(*g_seed, grid)),
+                "window_beta": sl.genotype_posteriors(g_te, F, grid, sl.weights_beta_seed(*seeds["window"], grid)),
             }
             for name, post in arms.items():
                 row["arms"][name] = score(post, t_te, w_te, a_te)

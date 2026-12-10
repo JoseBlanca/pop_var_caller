@@ -39,12 +39,14 @@ The four spectrum versions compared:
   spectrum, c → ∞ the prior. c is chosen by an inner split of the training sites.
 """
 
+import os
+
 import numpy as np
 from scipy.optimize import minimize
 from scipy.special import expit, logit, logsumexp, gammaln
 
 F_LOW = 1e-5
-N_CELLS = 120
+N_CELLS = int(os.environ.get("SFS_CELLS", 120))  # interior cells; SFS_CELLS=18 gives a 20-cell grid
 SUB = 64  # sub-points per cell for the numeric integral of a density over the cell
 
 
@@ -92,6 +94,48 @@ def per_sample_marginals(gl, F, grid):
     g = gl - gl.max(axis=2, keepdims=True)
     gp = genotype_probs(grid["nodes"], F)
     return np.log(np.maximum(np.einsum("snz,nkz->snk", np.exp(g), gp), 1e-300))
+
+
+def _sitewise_terms(grid):
+    """P(g | f, F) = base + F·delta, linear in F: base is Hardy–Weinberg, delta the IBD branch minus it."""
+    f = grid["nodes"]
+    base = np.stack([(1 - f) ** 2, 2 * f * (1 - f), f ** 2], axis=-1)   # (K, 3)
+    ibd = np.stack([1 - f, np.zeros_like(f), f], axis=-1)
+    return base, ibd - base
+
+
+def site_loglik_sitewise(gl, Fs, grid, chunk=None):
+    """As site_loglik, with F per site and sample: Fs (S, N). → (S, K)."""
+    S, N, _ = gl.shape
+    chunk = chunk or max(20, 100000 // N)
+    base, delta = _sitewise_terms(grid)
+    out = np.empty((S, len(grid["nodes"])))
+    for s0 in range(0, S, chunk):
+        g = gl[s0:s0 + chunk].astype(np.float64)
+        lik = np.exp(g - g.max(axis=2, keepdims=True))
+        m = lik @ base.T + Fs[s0:s0 + chunk, :, None] * (lik @ delta.T)  # (s, N, K)
+        out[s0:s0 + chunk] = np.log(np.maximum(m, 1e-300)).sum(axis=1)
+    return out
+
+
+def genotype_posteriors_sitewise(gl, Fs, grid, w, chunk=None):
+    """As genotype_posteriors, with F per site and sample: Fs (S, N)."""
+    S, N, _ = gl.shape
+    chunk = chunk or max(20, 50000 // N)
+    base, delta = _sitewise_terms(grid)
+    lw = np.log(np.maximum(w, 1e-300))
+    out = np.empty((S, N, 3))
+    for s0 in range(0, S, chunk):
+        g = gl[s0:s0 + chunk].astype(np.float64)
+        lik = np.exp(g - g.max(axis=2, keepdims=True))
+        Fc = Fs[s0:s0 + chunk, :, None]
+        lm = np.log(np.maximum(lik @ base.T + Fc * (lik @ delta.T), 1e-300))  # (s, N, K)
+        loo = lm.sum(axis=1, keepdims=True) - lm + lw[None, None, :]
+        e = np.exp(loo - loo.max(axis=2, keepdims=True))                      # (s, N, K)
+        prior_g = e @ base + Fc * (e @ delta)                                  # (s, N, 3)
+        post = lik * prior_g
+        out[s0:s0 + chunk] = post / post.sum(axis=2, keepdims=True)
+    return out
 
 
 # ---------------------------------------------------------------- spectra as grid weights
