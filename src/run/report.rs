@@ -42,6 +42,7 @@ use crate::types::{GenomeRegion, ReadGroupId};
 use super::callers::{CohortCallingTallies, CohortWalkTallies, WrittenCohort};
 use super::edge_deletion_gathering::EdgeDeletionGatheringCounts;
 use super::psp_caller::StoredCohortTallies;
+use super::recalibration::SampleRecalibrationReport;
 
 /// **The two bounds a run's refusals were measured against**, so the report can name each beside
 /// the count it explains — and name it as the flag a person types, which is the whole of what
@@ -89,6 +90,9 @@ pub struct RunReport<'a> {
     /// **For `call-from-psps --regions` only**: the BED the run called and what the psps cover,
     /// as one phrase. `None` for every other run, which calls everything its inputs cover.
     regions_asked_for: Option<String>,
+    /// **Each sample's base-quality recalibration**: measured by its walk's first pass in direct
+    /// mode, read from its psp's header in psp mode (`base_quality_recalibration.md` §3.4).
+    recalibrations: Vec<&'a SampleRecalibrationReport>,
 }
 
 /// **How this run came by its observations, and therefore what it can say about each sample.**
@@ -128,7 +132,7 @@ impl<'a> RunReport<'a> {
         analysed: &GenomeRegions,
         bounds: BoundsTheRunCalledUnder,
     ) -> Self {
-        Self::new(
+        let mut report = Self::new(
             &written.calling,
             WhatEachSampleDid::TheirReadsWereWalked(&written.walk),
             contigs,
@@ -136,7 +140,9 @@ impl<'a> RunReport<'a> {
             parameters,
             analysed,
             bounds,
-        )
+        );
+        report.recalibrations = written.recalibration_reports.iter().collect();
+        report
     }
 
     /// Gather what a finished run over **stored files** has to say (spec §5.3).
@@ -176,6 +182,15 @@ impl<'a> RunReport<'a> {
         analysed: &GenomeRegions,
         bounds: BoundsTheRunCalledUnder,
     ) -> Self {
+        // A walked run's are set by [`Self::of`], which holds them; a stored run's are its headers'.
+        let recalibrations = match &samples {
+            WhatEachSampleDid::TheirReadsWereWalked(_) => Vec::new(),
+            WhatEachSampleDid::TheirStoredFilesWereRead(stored) => stored
+                .per_sample
+                .iter()
+                .map(|sample| &sample.recalibration)
+                .collect(),
+        };
         Self {
             calling,
             samples,
@@ -188,6 +203,7 @@ impl<'a> RunReport<'a> {
             max_candidate_alleles: bounds.max_candidate_alleles,
             satellite_bases_on_the_generic_path: 0,
             regions_asked_for: None,
+            recalibrations,
         }
     }
 
@@ -239,7 +255,25 @@ impl<'a> RunReport<'a> {
         self.what_was_not_called(&mut lines);
         self.what_the_reads_did(&mut lines);
         self.what_the_numbers_rest_on(&mut lines);
+        self.what_each_quality_was_charged(&mut lines);
         lines
+    }
+
+    /// **What each read group's base qualities were charged**, after the recalibration
+    /// (`base_quality_recalibration.md` §3.4): per sample its depth, and per read group each
+    /// stated quality beside the quality its measured error amounts to, or why the stated
+    /// qualities were kept. Nothing on a run with no sample to report.
+    fn what_each_quality_was_charged(&self, lines: &mut Vec<String>) {
+        if self.recalibrations.is_empty() {
+            return;
+        }
+        lines.push(
+            "base-quality recalibration, measured on each sample's own reads before its walk:"
+                .to_string(),
+        );
+        for sample in &self.recalibrations {
+            lines.extend(sample.lines());
+        }
     }
 
     /// What reached the file, and what was called but established nothing.

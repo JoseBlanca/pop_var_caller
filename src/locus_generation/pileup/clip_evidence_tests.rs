@@ -377,13 +377,47 @@ fn a_partial_read_extended_by_a_low_quality_clip_takes_the_clips_error() {
     reads.push(partial);
     let loci = walk(reads, &on());
     let extended = observation(the_locus(&loci), &deletion_then_after(11)).expect("extended");
-    let expected =
-        crate::types::SummedLogError::from_nats(super::super::minted_ln_read_error(5, mq_log_err));
+    let expected = crate::types::SummedLogError::from_nats(super::super::minted_ln_read_error(
+        &crate::read::quality_errors::RecalibrationTable::identity(),
+        5,
+        mq_log_err,
+    ));
     assert_eq!(extended.q_sum, expected);
     assert_ne!(
         expected,
-        crate::types::SummedLogError::from_nats(super::super::minted_ln_read_error(30, mq_log_err)),
+        crate::types::SummedLogError::from_nats(super::super::minted_ln_read_error(
+            &crate::read::quality_errors::RecalibrationTable::identity(),
+            30,
+            mq_log_err
+        )),
         "the two qualities must mint different errors for this to test anything"
+    );
+}
+
+/// **The clip's charge is looked up in the read's recalibration table.** The partial read above,
+/// its clip Q5, extended once with the identity table and once with a table that doubles every
+/// error: the doubled read is charged ln 2 more.
+#[test]
+fn a_partial_read_extended_by_its_clip_takes_its_tables_error() {
+    let charge = |table: Arc<crate::read::quality_errors::RecalibrationTable>| {
+        let mut reads = crossing_reads();
+        let mut partial = partial_carrier("low", 5);
+        partial.quality_errors = table;
+        reads.push(partial);
+        let loci = walk(reads, &on());
+        observation(the_locus(&loci), &deletion_then_after(11))
+            .expect("extended")
+            .q_sum
+            .nats()
+    };
+    let identity = charge(crate::read::quality_errors::RecalibrationTable::shared_identity());
+    let doubled = charge(Arc::new(
+        crate::read::quality_errors::RecalibrationTable::scaled_identity(2.0),
+    ));
+    let step = 1.0 / crate::types::SummedLogError::STEPS_PER_NAT as f64;
+    assert!(
+        (doubled - identity - std::f64::consts::LN_2).abs() <= step,
+        "{identity} with the identity, {doubled} doubled"
     );
 }
 

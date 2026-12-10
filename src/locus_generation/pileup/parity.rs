@@ -278,6 +278,7 @@ fn generate_read(
     });
 
     let read = PreparedRead {
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id,
         alignment_start: start,
@@ -1207,6 +1208,8 @@ fn a_deletion_anchored_before_its_record_contributes_none_of_the_bases_it_delete
         seq_len: usize,
     ) -> PreparedRead {
         PreparedRead {
+            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(
+            ),
             differences: Vec::new(),
             chrom_id: 0,
             alignment_start: start,
@@ -1475,6 +1478,8 @@ fn both_walkers_report_the_same_error_on_the_same_malformed_input() {
         seq_len: usize,
     ) -> PreparedRead {
         PreparedRead {
+            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(
+            ),
             differences: Vec::new(),
             chrom_id: 0,
             alignment_start: start,

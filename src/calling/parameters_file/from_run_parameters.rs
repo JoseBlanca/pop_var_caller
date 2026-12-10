@@ -78,9 +78,10 @@ impl ReadsBehindEachCalibration {
     /// **The run that fitted nothing and was handed no file** (spec §8): no read group has a
     /// count, because nothing counted anything.
     ///
-    /// Every calibration of such a run is `Defaulted` and a defaulted value writes no
-    /// `observations` in any case, so this is the same file the fit's own door would write from
-    /// an empty rate set — said as a source rather than as an absence.
+    /// Every calibration of such a run is `Recalibrated` — its multiplier is 1 because each read
+    /// was charged its read group's table — and that writes no `observations` in any case, so this
+    /// is the same file the fit's own door would write from an empty rate set — said as a source
+    /// rather than as an absence.
     #[must_use]
     pub fn nothing_was_fitted(read_group_count: usize) -> Self {
         Self(vec![None; read_group_count])
@@ -125,6 +126,11 @@ impl ReadsBehindEachCalibration {
     ///   legitimate disagreement: a rate assembly *refused* leaves the calibration `Defaulted`
     ///   beside a rate that is not (`from_fitted_rate` refuses a zero rate). Anything else means
     ///   the two came from different fits.
+    ///
+    /// **A `Recalibrated` calibration is held to neither per-row rule and writes no count**: its
+    /// multiplier rests on no fitted rate. Since 2026-12-09 that is every calibration
+    /// `RunParameters::assemble` gives, so the per-row rules bind only calibrations built by hand
+    /// from the rates, as assembly built them before then.
     #[must_use]
     pub fn of_the_fits_rates(
         rate_by_read_group: &BTreeMap<ReadGroupId, Estimate<ErrorRate>>,
@@ -156,6 +162,12 @@ impl ReadsBehindEachCalibration {
                     // keeping: a *fitted* calibration whose rate is missing means the rate set
                     // and the calibration axis came from different fits, and the count that row
                     // would write is then the other fit's.
+                    // **A recalibrated multiplier rests on no fitted rate**: it is 1 because the walk
+                    // charged each read its table, and the counts behind the table are the first
+                    // pass's, written in the psp header and the run report. So it writes no count.
+                    if calibration.provenance == Provenance::Recalibrated {
+                        return None;
+                    }
                     let rate = rate_by_read_group.get(&id);
                     assert!(
                         rate.is_some() || calibration.provenance == Provenance::Defaulted,
@@ -1139,6 +1151,7 @@ impl From<Provenance> for Warrant {
             Provenance::Borrowed => Self::Borrowed,
             Provenance::Supplied => Self::Supplied,
             Provenance::Defaulted => Self::Defaulted,
+            Provenance::Recalibrated => Self::Recalibrated,
         }
     }
 }
@@ -1273,7 +1286,9 @@ mod tests {
     }
 
     /// **Three fitted rates whose scales all differ**, so a row written under the wrong read
-    /// group cannot pass a value check:
+    /// group cannot pass a value check. **The scales are what
+    /// [`calibrations_built_from_the_runs_rates`] makes of them**; an assembled run scores every
+    /// read group at 1, `Recalibrated`, whatever its rate:
     ///
     /// - read group 0: 0.004 over reads averaging 0.008, so a **scale of 0.5**, fitted;
     /// - read group 1: a rate of **zero**, which `ReadGroupCalibration::from_fitted_rate` refuses
@@ -1650,6 +1665,48 @@ mod tests {
         projected(&run, &read_groups)
     }
 
+    /// **The calibrations [`the_runs_fitted_rates`] make when built by hand**, as
+    /// `RunParameters::assemble` built them before base-quality recalibration (2026-12-09): each
+    /// rate over its read group's own mean minted error, and the honest `Defaulted` where
+    /// `from_fitted_rate` refuses. So 0.5 fitted, 2.0 defaulted and 0.25 borrowed.
+    ///
+    /// **Not what any run assembles now** — every assembled read group is `Recalibrated` at 1 —
+    /// but what a file's `fitted_here`, `borrowed` and `defaulted` multipliers still are, and the
+    /// only calibrations against which `of_the_fits_rates`' per-row rules and the count beside a
+    /// multiplier can be exercised.
+    fn calibrations_built_from_the_runs_rates() -> Vec<ReadGroupCalibration> {
+        let rates = the_runs_fitted_rates();
+        let totals = the_runs_minted_totals();
+        (0..3)
+            .map(|group| {
+                let id = ReadGroupId(group);
+                ReadGroupCalibration::from_fitted_rate(&rates[&id], totals[&id])
+                    .unwrap_or_else(ReadGroupCalibration::defaulted)
+            })
+            .collect()
+    }
+
+    /// **The fixture run, scored under [`calibrations_built_from_the_runs_rates`]** rather than
+    /// the recalibrated ones assembly gives, and written out with the fit's own counts.
+    fn the_file_of_a_run_under_hand_built_multipliers() -> ParametersFile {
+        let read_groups = a_runs_read_groups();
+        let run = RunParameters::of_gathered_values(
+            calibrations_built_from_the_runs_rates(),
+            Vec::new(),
+            DeclaredBatches::all_together(&read_groups),
+            the_runs_inbreeding()
+                .iter()
+                .map(|estimate| estimate.value)
+                .collect(),
+            a_seed(),
+            the_runs_slippage(),
+            the_runs_substitution_rates(),
+            diploid(),
+            RepeatTractOutlierWeight::defaulted(),
+        );
+        projected(&run, &read_groups)
+    }
+
     /// **Every name in the file comes from the run's own read-group table**, and each axis is
     /// written in the order that axis is indexed in.
     #[test]
@@ -1750,9 +1807,28 @@ mod tests {
     /// `ReadGroupCalibration` is a multiplier and a warrant: the count of reads behind the fitted
     /// rate lives on the `Estimate<ErrorRate>` that assembly reads and drops. A projection
     /// written from the assembled parameters alone would have to leave this absent.
+    ///
+    /// **Since 2026-12-09 an assembled run's multipliers rest on no rate**: each is 1,
+    /// `recalibrated`, and writes no count however many reads its read group's rate carries —
+    /// the first half below. The count still travels beside a multiplier built from a rate, which
+    /// the second half pins on [`calibrations_built_from_the_runs_rates`].
     #[test]
     fn the_calibration_carries_the_count_the_assembled_parameters_dropped() {
-        let file = the_projected_file();
+        for row in &the_projected_file().base_quality_calibration.by_read_group {
+            assert_eq!(row.error_probability_multiplier.value, 1.0);
+            assert_eq!(
+                row.error_probability_multiplier.warrant,
+                Warrant::Recalibrated
+            );
+            assert_eq!(
+                row.error_probability_multiplier.observations, None,
+                "a recalibrated multiplier rests on the first pass's table, not on the fitted \
+                 rate's reads, so read group {} writes none of them",
+                row.read_group
+            );
+        }
+
+        let file = the_file_of_a_run_under_hand_built_multipliers();
         let fitted = &file.base_quality_calibration.by_read_group[0];
 
         assert_eq!(fitted.read_group, 0);
@@ -1797,9 +1873,12 @@ mod tests {
     /// Read group 1's rate fitted to zero and was refused, so its multiplier is the honest
     /// defaulted one. The refused rate still has 4,242 reads on it; writing that count here
     /// would say the default multiplier rests on 4,242 reads, and it rests on nothing.
+    ///
+    /// The multiplier half is pinned on [`calibrations_built_from_the_runs_rates`], since an
+    /// assembled run defaults no multiplier any more.
     #[test]
     fn a_defaulted_number_carries_no_evidence_count() {
-        let file = the_projected_file();
+        let file = the_file_of_a_run_under_hand_built_multipliers();
         let defaulted = &file.base_quality_calibration.by_read_group[1];
 
         assert_eq!(
@@ -2478,35 +2557,24 @@ mod tests {
         assert!(file.repeat_tracts.slippage_by_stratum_and_group.is_empty());
     }
 
-    /// **⚑ A run whose error rate itself was defaulted writes a `defaulted` multiplier that is
-    /// not 1.0, and its own reader accepts the file.**
+    /// **A run whose error rates were themselves defaulted writes a multiplier of 1, warranted
+    /// `recalibrated`, with no count, and its own reader accepts the file.**
     ///
     /// **The state, and how a run reaches it.**
     /// [`resolve_error_rates`](crate::parameter_estimation::generic::fallback::resolve_error_rates)
     /// hands a read group with too few sites to fit, no sibling above the floor to borrow from
     /// and nothing supplied the pre-pass's own constant —
     /// [`DEFAULT_ERROR_RATE`](crate::parameter_estimation::DEFAULT_ERROR_RATE) at
-    /// 0.001, marked `Defaulted`. `ReadGroupCalibration::from_fitted_rate` then copies **the
-    /// rate's** warrant onto `rate / mean minted error`, so what is written is `defaulted` beside
-    /// a multiplier of 0.001 over that library's own average. That is the low-data corner
-    /// `CLAUDE.md` commits this caller to: one gene, a panel, a shallow single sample.
+    /// 0.001, marked `Defaulted`. That is the low-data corner `CLAUDE.md` commits this caller to:
+    /// one gene, a panel, a shallow single sample.
     ///
-    /// **Ruled intended by the owner, 2026-08-31**, and the fixture's two libraries are chosen to
-    /// show the direction that makes it so. A library's real error rate is never its reported
-    /// sequencing quality — the quality scores describe base calling, and the reads also carry
-    /// mismapping, chimeras and damage — so a read group the fit could not measure is charged a
-    /// stated rate rather than taken at its word. **On any real library that is the conservative
-    /// direction**: the two here report 2.5 × 10⁻⁴ and 5 × 10⁻⁴, either side of HG002's measured
-    /// 2.9055 × 10⁻⁴ (`read_likelihoods.md` §3.2), and get multipliers of 4.0 and 2.0 — every read
-    /// charged four times and twice worse than it claimed. **An earlier fixture reported 0.008,
-    /// which is Q21 and unlike any library in this project**, and so showed the multiplier below
-    /// one and the reads made *more* confident. Spec §5's third row says this since 2026-10-22.
-    ///
-    /// **What this guards.** A rung was once added to `validate` reading *a `defaulted` multiplier
-    /// is [`DEFAULT_ERROR_PROBABILITY_MULTIPLIER`](crate::calling::likelihood::DEFAULT_ERROR_PROBABILITY_MULTIPLIER)
-    /// and nothing else*, on the model of the outlier weight's and the fallback concentration's,
-    /// and it **refused the file this test's run writes**. The rung is gone and this is what stops
-    /// it coming back.
+    /// **Until 2026-12-09 this run wrote `defaulted` multipliers of 4.0 and 2.0** — the rate over
+    /// each library's own mean minted error, with the rate's warrant copied on. Since
+    /// base-quality recalibration every read was charged its read group's table when it was
+    /// walked, so the multiplier is 1 whatever the rate and whatever its warrant: a defaulted rate
+    /// must not leak onto the multiplier as `defaulted`, nor its zero-read count as a count. The
+    /// two libraries still report different qualities, either side of HG002's measured
+    /// 2.9055 × 10⁻⁴, so a multiplier still built from the rate could not come out at 1 on both.
     #[test]
     fn a_run_whose_rates_were_defaulted_writes_a_file_its_own_reader_accepts() {
         let read_groups =
@@ -2524,9 +2592,7 @@ mod tests {
                 a_fitted_rate(defaulted_rate, Provenance::Defaulted, 0),
             ),
         ]);
-        // Two libraries at real reported qualities — about Q36 and Q33, either side of HG002's
-        // measured 2.9055e-4 — so the two multipliers differ, both are above one, and the
-        // fixture cannot be read as saying a defaulted rate makes reads cleaner.
+        // Two libraries at real reported qualities — about Q36 and Q33.
         let totals = BTreeMap::from([
             (ReadGroupId(0), a_read_groups_minted_totals(2.5e-4, 1_000)),
             (ReadGroupId(1), a_read_groups_minted_totals(5e-4, 1_000)),
@@ -2557,39 +2623,20 @@ mod tests {
             &StrRepeatCriteria::default(),
         );
 
+        assert_eq!(file.base_quality_calibration.by_read_group.len(), 2);
         for row in &file.base_quality_calibration.by_read_group {
             assert_eq!(
                 row.error_probability_multiplier.warrant,
-                Warrant::Defaulted,
-                "the rate's warrant travels onto the multiplier built from it"
+                Warrant::Recalibrated,
+                "the rate's `defaulted` warrant no longer travels onto the multiplier"
             );
-        }
-        // 0.001 over reads reporting 2.5e-4 and 5e-4 — and **above one on both**, which is the
-        // half of this that says the ruling is the safe direction rather than merely a decision.
-        let multipliers: Vec<f64> = file
-            .base_quality_calibration
-            .by_read_group
-            .iter()
-            .map(|row| row.error_probability_multiplier.value)
-            .collect();
-        // **Compared relatively, against the accumulator's own quantum.** `MintedReadErrors` sums
-        // the per-read log error in fixed point in units of 2⁻²⁰ nats, and its documentation
-        // bounds the resulting relative miss on the mean at 2⁻²¹ ≈ 4.8 × 10⁻⁷; measured here the
-        // multipliers come back 3.9999999984 and 1.9999999992, four parts in ten thousand million.
-        // An absolute 1e-9 tolerance rejects them, which is a test asserting the fixed point
-        // rather than the calibration.
-        for (multiplier, expected) in multipliers.iter().zip([4.0, 2.0]) {
-            assert!(
-                (multiplier - expected).abs() / expected < 1e-6,
-                "a defaulted rate over a library's own minted mean, which is not one: \
-                 {multipliers:?}"
+            assert_eq!(
+                row.error_probability_multiplier.value, 1.0,
+                "the multiplier is 1 whatever the library's reported qualities"
             );
+            assert_eq!(row.error_probability_multiplier.observations, None);
+            assert_eq!(row.error_probability_multiplier.standard_error, None);
         }
-        assert!(
-            multipliers.iter().all(|multiplier| *multiplier > 1.0),
-            "a library reporting better than the stated rate is charged worse than it claimed, \
-             not better: {multipliers:?}"
-        );
 
         file.validate()
             .expect("this caller must not refuse a file it has just written");
@@ -2675,18 +2722,21 @@ mod tests {
     /// pins moved with it, from *has a calibration and no fitted rate* to one that names the
     /// warrant. A rate set missing a **fitted or borrowed** read group's entry is still the two
     /// fits coming apart, which is what the refusal is for.
+    ///
+    /// **Against calibrations built from the rates by hand**: an assembled run's are all
+    /// `Recalibrated` since 2026-12-09, and a recalibrated multiplier needs no rate.
     #[test]
     #[should_panic(expected = "and no rate was offered for it")]
     fn a_rate_set_missing_one_of_the_runs_read_groups_is_refused() {
-        let read_groups = a_runs_read_groups();
-        let run = a_fitted_run(&read_groups, &the_runs_contamination());
+        let calibrations = calibrations_built_from_the_runs_rates();
+        assert_eq!(calibrations[2].provenance, Provenance::Borrowed);
         let mut one_short = the_runs_fitted_rates();
         one_short.remove(&ReadGroupId(2));
         one_short.insert(
             ReadGroupId(9),
             a_fitted_rate(0.001, Provenance::Borrowed, 640_918),
         );
-        let _ = the_counts_of(&run, &one_short);
+        let _ = ReadsBehindEachCalibration::of_the_fits_rates(&one_short, &calibrations);
     }
 
     #[test]
@@ -2720,11 +2770,13 @@ mod tests {
         let _ = the_counts_of(&run, &one_short);
     }
 
+    /// **Against calibrations built from the rates by hand**, as the test above is: an assembled
+    /// run's are all `Recalibrated` since 2026-12-09, and those are held to no rate's warrant.
     #[test]
     #[should_panic(expected = "two different fits")]
     fn a_rate_set_from_another_fit_is_refused() {
-        let read_groups = a_runs_read_groups();
-        let run = a_fitted_run(&read_groups, &the_runs_contamination());
+        let calibrations = calibrations_built_from_the_runs_rates();
+        assert_eq!(calibrations[0].provenance, Provenance::FittedHere);
         // The run's own three read groups, another fit's numbers: read group 0's calibration was
         // fitted and this rate says it was supplied, so the count beside the multiplier would be
         // the other fit's.
@@ -2736,7 +2788,7 @@ mod tests {
                 a_fitted_rate(0.09, Provenance::Defaulted, 9),
             ),
         ]);
-        let _ = the_counts_of(&run, &another_fit);
+        let _ = ReadsBehindEachCalibration::of_the_fits_rates(&another_fit, &calibrations);
     }
 
     #[test]

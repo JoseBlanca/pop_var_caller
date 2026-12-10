@@ -316,7 +316,7 @@ pub(super) fn try_ordinary_column(
             chain_id: active.chain_id,
             read_group: active.read.read_group,
             base,
-            ln_q: minted_ln_read_error(bq, active.read.mq_log_err),
+            ln_q: minted_ln_read_error(&active.read.quality_errors, bq, active.read.mq_log_err),
             fwd: !active.read.is_reverse_strand,
             placed_left: read_placed_left(
                 u64::from(active.read.alignment_start),

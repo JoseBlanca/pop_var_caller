@@ -64,6 +64,7 @@ pub(crate) mod footer;
 pub(crate) mod header;
 pub(crate) mod index;
 pub(crate) mod reader;
+pub(crate) mod recalibration_section;
 pub(crate) mod record;
 pub(crate) mod segmentation_section;
 pub(crate) mod varint;
@@ -90,6 +91,10 @@ pub use header::{
     IEEE_FLOAT_WIDTHS_BYTES, MAX_HEADER_BODY_BYTES, MAX_LOOK_BACK_WINDOW_LOG,
     MIN_LOOK_BACK_WINDOW_LOG, Manifest, ParameterValue, ReadGroupIdentity, ReferenceIdentity,
     WriterProvenance,
+};
+pub use recalibration_section::{
+    QualityRecalibrationRecord, RECORDED_QUALITIES, ReadGroupRecalibrationRecord,
+    RecalibrationRecord, StatedQualitiesKeptReason,
 };
 pub use index::{
     BlockIndexEntry, IndexDecodeError, IndexEntryField, checksum_index, decode_index, encode_index,
@@ -880,6 +885,9 @@ mod tests {
             ),
             contigs,
             read_groups: crate::psp::header::read_groups_for_tests(),
+            base_quality_recalibration: crate::psp::RecalibrationRecord::stated_for_tests(
+                crate::psp::header::read_groups_for_tests().len(),
+            ),
             observation_reach_ceiling_bp: crate::types::Bp(4_000),
             writer: WriterProvenance {
                 tool: "ng".to_string(),

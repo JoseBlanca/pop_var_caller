@@ -1631,10 +1631,16 @@ impl std::fmt::Debug for WalkReference {
 ///
 /// One set per sample: a locus generator carries state across segments and cannot be shared
 /// (spec §8).
+///
+/// **`quality_errors` are the sample's base-quality recalibration tables**, one per read group,
+/// which the SNP/indel generator's read preparer gives each read
+/// ([`recalibration`](super::recalibration)). An empty set charges every read its stated
+/// qualities.
 pub(crate) fn run_generators(
     reference: &WalkReference,
     config: PileupGeneratorConfig,
     segmentation_inputs: &crate::segmentation_inputs::SegmentationInputs,
+    quality_errors: Arc<crate::read::quality_errors::SampleQualityErrors>,
 ) -> Result<GeneratorSet, RunError> {
     let make_reference = {
         let reference = WalkReference {
@@ -1654,7 +1660,7 @@ pub(crate) fn run_generators(
     let generator = PileupGenerator::new(
         shared,
         make_reference,
-        LeftAlignPreparer::new(reference.accessor()),
+        LeftAlignPreparer::new(reference.accessor()).with_quality_errors(quality_errors),
         config,
     )
     .map_err(|source| RunError::LocusGeneratorSettings { source })?;

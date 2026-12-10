@@ -279,10 +279,16 @@ use serde::{Deserialize, Serialize};
 ///
 /// **Version 11** adds `[population_structure]`: how many genetic groups the cohort was split
 /// into and each sample's share in each (`doc/devel/ng/impl_plan/cohort_groups_prior.md`).
-/// Calling reads it. A version-10 build refuses a version-11 file that carries it; this build
-/// reads a version-10 or older file with the section absent, and every sample is then judged
-/// against the cohort pooled, as before.
-pub const FORMAT_VERSION: u32 = 11;
+/// Calling reads it. A version-10 build refuses a version-11 file that carries it.
+///
+/// **Version 12** marks a file written after base-quality recalibration (2026-12-09): each read
+/// group's `error_probability_multiplier` is 1, warranted `recalibrated`, because every read was
+/// charged its read group's measured table when it was walked
+/// (`doc/devel/ng/spec/base_quality_recalibration.md` §3.4). No key changes; what changes is what
+/// the multiplier means. **A file of version 11 or older is refused**: its multiplier, about 5 on
+/// tomato, was fitted to cover errors the table now charges, and applying both would count them
+/// twice.
+pub const FORMAT_VERSION: u32 = 12;
 
 /// **Why a parameters file could not be used.**
 ///
@@ -449,7 +455,7 @@ impl ParametersFileError {
 /// disk. **`every_enum_variant_spells_as_the_file_says` is what makes that guarantee real** —
 /// the round-trip test cannot, because it moves both sides of a rename at once.
 ///
-/// **This word is reserved for these four states.** Where a repeat tract's numbers record how
+/// **This word is reserved for these five states.** Where a repeat tract's numbers record how
 /// much of a period's curve was mixed into the stratum's own answer, that is *smoothing*, not a
 /// warrant, and it is spelled so ([`LevelSmoothing`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -463,6 +469,10 @@ pub enum Warrant {
     Supplied,
     /// Nothing could be fitted and nothing was supplied, so a stated constant was used.
     Defaulted,
+    /// Set by the base-quality recalibration: the error-rate multiplier is 1 because each read was
+    /// charged its read group's measured table when it was walked
+    /// (`doc/devel/ng/spec/base_quality_recalibration.md` §3.4). Written `recalibrated`.
+    Recalibrated,
 }
 
 /// **A number, what entitles a score to claim it, and how much data stood behind it** — the
@@ -2762,6 +2772,7 @@ pub(crate) mod tests {
         assert_eq!(spelling(Warrant::Borrowed), "borrowed");
         assert_eq!(spelling(Warrant::Supplied), "supplied");
         assert_eq!(spelling(Warrant::Defaulted), "defaulted");
+        assert_eq!(spelling(Warrant::Recalibrated), "recalibrated");
 
         assert_eq!(
             spelling(ContaminationFittedFrom::ThisReadGroupsOwnReads),
@@ -3445,19 +3456,21 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
     /// somebody edits in a fixture.
     #[test]
     fn the_format_version_this_build_writes_is_eleven() {
-        assert_eq!(FORMAT_VERSION, 11);
-        assert_eq!(a_file_using_every_shape().format_version, 11);
+        assert_eq!(FORMAT_VERSION, 12);
+        assert_eq!(a_file_using_every_shape().format_version, 12);
     }
 
-    /// **A version-3 file reads, with both informational tables absent** — the fixture with its
-    /// version set back, the two tables and format 5's key taken out of its text, and the outlier
-    /// weight at the 0.20 a build before format 6 recorded — and passes a run's checks; **a
-    /// version-12 file is refused**; and a version-3 build's reader, which knows neither table,
-    /// would refuse a version-4 file rather than misread it: every table refuses a key it does not
-    /// know, so the written text of either table, put in a file whose shape lacks it, is refused
-    /// naming the key.
+    /// **A version-3 file still parses, with both informational tables absent** — the fixture
+    /// with its version set back, the two tables and format 5's key taken out of its text, and the
+    /// outlier weight at the 0.20 a build before format 6 recorded — **but a run refuses it at
+    /// its `format_version`**, as it refuses a version-11 file: since 2026-12-09 every file
+    /// before version 12 carries a multiplier fitted before base-quality recalibration, which
+    /// would count the same errors twice. **A version-13 file is refused** too; and a version-3
+    /// build's reader, which knows neither table, would refuse a version-4 file rather than
+    /// misread it: every table refuses a key it does not know, so the written text of either
+    /// table, put in a file whose shape lacks it, is refused naming the key.
     #[test]
-    fn a_version_three_file_reads_without_the_tables_and_a_version_twelve_file_is_refused() {
+    fn a_file_before_version_twelve_parses_and_is_refused_and_a_version_thirteen_file_is_refused() {
         let mut version_three = a_file_using_every_shape();
         version_three.format_version = 3;
         version_three.ordinary_site_prior.fitted_density = None;
@@ -3482,13 +3495,41 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
         assert_eq!(read, version_three);
         assert!(read.ordinary_site_prior.fitted_density.is_none());
         assert!(read.duplicated_positions.is_none());
-        read.validate()
-            .expect("a version-3 file passes the checks a run applies");
+        let refusal = read
+            .validate()
+            .expect_err("a version-3 file predates recalibration");
+        assert!(
+            matches!(
+                &refusal,
+                ParametersFileError::Meaningless { field, problem }
+                    if field == "format_version"
+                        && problem.starts_with("is 3, from before base-quality recalibration")
+            ),
+            "{refusal:?}"
+        );
 
-        let mut version_twelve = a_file_using_every_shape();
-        version_twelve.format_version = 12;
-        let read = ParametersFile::from_toml(&version_twelve.to_toml())
-            .expect("a version-12 file with this build's keys parses");
+        let mut version_eleven = a_file_using_every_shape();
+        version_eleven.format_version = 11;
+        let read = ParametersFile::from_toml(&version_eleven.to_toml())
+            .expect("a version-11 file with this build's keys parses");
+        let refusal = read
+            .validate()
+            .expect_err("a version-11 file predates recalibration");
+        assert!(
+            matches!(
+                &refusal,
+                ParametersFileError::Meaningless { field, problem }
+                    if field == "format_version"
+                        && problem.starts_with("is 11, from before base-quality recalibration")
+                        && problem.contains("count the same errors twice")
+            ),
+            "{refusal:?}"
+        );
+
+        let mut version_thirteen = a_file_using_every_shape();
+        version_thirteen.format_version = 13;
+        let read = ParametersFile::from_toml(&version_thirteen.to_toml())
+            .expect("a version-13 file with this build's keys parses");
         assert!(matches!(
             read.validate(),
             Err(ParametersFileError::Meaningless { field, .. }) if field == "format_version"

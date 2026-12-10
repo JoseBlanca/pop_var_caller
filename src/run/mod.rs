@@ -53,6 +53,7 @@ pub mod psp_prefetch;
 pub mod psp_source;
 pub mod psp_writer_line;
 pub mod read_filter_provenance;
+pub mod recalibration;
 pub mod records;
 pub mod report;
 pub mod segments;
@@ -149,6 +150,17 @@ pub enum RunError {
         sample: String,
         /// What opening it hit — the file, and why.
         source: Box<IngestError>,
+    },
+
+    /// One sample's base-quality recalibration could not be measured: its first pass over the
+    /// alignments, before its walk, could not read the reads or the reference
+    /// (`doc/devel/ng/spec/base_quality_recalibration.md` §3.1).
+    #[error("sample {sample}: its base qualities could not be recalibrated")]
+    Recalibrating {
+        /// The sample as its read groups name it.
+        sample: String,
+        /// What the first pass hit.
+        source: Box<crate::base_quality_recalibration::FirstPassError>,
     },
 
     /// The run was given no alignment files, so it has no cohort to call.
