@@ -28,10 +28,13 @@ bases in the direction it was sequenced.
 |---|---:|---:|---:|
 | fall below the QUAL cut (45.1) with the run class | **298** | **21** | **1** |
 
-The regional re-call that checks this in pvc itself is in §6.
+**In pvc itself** (§6), re-calling 149 Mb with each build: the prototype leaves 622 of the 1,055
+false SNPs above that QUAL cut, against 991 for the same build without the run class, and 1,382 of
+the 1,446 gained true SNPs, against 1,414. In 150 random 1-Mb windows it calls 629 false SNPs
+against 950, misses 12 fewer true SNPs, and misses 6 more indels (347 against 341).
 
-**What it leaves: about 750 false SNPs that no per-read correction reaches.** Most are in
-segmental duplications and low-mappability ground (460 of the 756 left), where the variant reads
+**What it leaves: 600 to 750 false SNPs that no per-read correction reaches (622 in pvc, 756 offline).** Most are in
+segmental duplications and low-mappability ground (offline, 460 of the 756 left), where the variant reads
 map worse than the reference reads (205) or carry other differences (the reads of a second copy);
 148 have their variant bases bunched near the reads' ends. None of these separate from the true
 SNPs bq-recal gained by any single measure at this one sample (§4.3).
@@ -242,7 +245,60 @@ parameters-file text do not mention the class.
 
 ## 6. Measured in pvc: regional re-call
 
-*Filled in below once the runs finish.*
+**The runs.** Two builds were run on rick with HG002 30x: the base (`0ccfb2df`) and the prototype
+(`ffcf17c1`). Each ran `generate-psps` over the same 149 Mb, then `call-from-psps` with the fitted
+parameters from bq-recal's whole-genome run. That file says format 11 in bq-recal's numbering and
+holds a multiplier of 1, `recalibrated`; the merge renumbered the same content as format 12, so I
+changed only the number in a copy. The 149 Mb are 150 random 1-Mb windows of the calling regions,
+plus 1 kb either side of every site of the two sets. Scoring was vcfeval with genotype match,
+inside GIAB's confident regions.
+
+**The regional base run is not bq-recal's whole-genome run.** The first pass draws its 100 blocks
+inside the analysed regions, so each regional run measures its own table. At the 1,055 false SNPs,
+the base run's QUAL is within 0.5 of the whole-genome QUAL at only 285. So compare the two regional
+runs with each other, not with the whole-genome figures in §2.
+
+**The run class's tables, as measured in the prototype run** (the log lines). Each cell is the
+quality a base is given at the stated quality on the left. The given quality is on the read
+group's own recalibrated scale, so a value equal to the stated one means "no change from the read
+group's table":
+
+| stated quality | run of 1 | 2 | 3 | 4–5 | 6+ |
+|---|---:|---:|---:|---:|---:|
+| 15 | 14 | 9 | 9 | 9 | 9 |
+| 20 | 21 | 18 | 16 | 13 | 9 |
+| 25 | 25 | 24 | 20 | 18 | 20 |
+| 30 | 30 | 30 | 28 | 28 | 27 |
+| mismatches counted | 158,435 | 75,354 | 32,703 | 23,356 | 16,648 |
+
+**The two sets, at the genome run's QUAL cut (45.1).**
+
+| | base run, above the cut | prototype, above the cut |
+|---|---:|---:|
+| false SNPs (of 1,055) | 991 | **622** (369 fewer) |
+| gained true SNPs (of 1,446) | 1,414 | **1,382** (32 fewer) |
+
+That is 11.5 false SNPs removed for each true one lost, against 14 offline (298 and 21).
+
+**The 150 random windows alone** (150 Mb; they contain 63 of the false SNPs and 81 of the gained
+true SNPs, about what their share of the genome predicts):
+
+| | base run | prototype |
+|---|---:|---:|
+| false SNPs, every call | 950 | **629** |
+| SNPs missed, every call | 1,142 | 1,130 |
+| SNPs missed, at 629 false SNPs | 1,212 | **1,130** |
+| false SNPs at QUAL ≥ 45.1 | 412 | **380** |
+| SNPs missed at QUAL ≥ 45.1 | 1,476 | 1,468 |
+| false indels, every call | 197 | 192 |
+| indels missed, every call | 341 | **347** |
+
+The prototype calls a third fewer false SNPs (950 to 629) and misses 12 fewer true ones. At equal
+false SNPs it misses 82 fewer. Most of the false SNPs it removes were already below the QUAL cut:
+above the cut it removes 32 of 412. **The cost is in indels: 6 more missed in these 150 Mb** (341
+to 347), with 5 fewer false. Over all 149 Mb, 10 more indels are missed and 4 fewer are false. I
+have not looked at which indels these are. They are likely indels in homopolymers, whose run bases
+are now charged more.
 
 ## 7. Across the range of inputs
 
@@ -270,6 +326,12 @@ parameters-file text do not mention the class.
    Not measured; I recommend leaving the 15-read rule as it is until a depth series says otherwise.
 3. **Write the class tables into the psp header** (a format change, 1.4 to 1.5) now or with the next
    change to the format. Recommended: with the next change; the log carries them meanwhile.
-4. **The other 750.** No single-sample model found separates them from the true SNPs gained at hard
+4. **The indel cost.** 6 more indels missed in 150 random Mb is small, but I have not checked which
+   ones. Before adopting the run class, someone should look at those indels. If they are
+   homopolymer indels, the class should perhaps leave out bases inside a run the read ends up
+   shortening or lengthening.
+5. **A whole-genome run of the prototype** was not made. The regional figures above are the
+   evidence; a genome run (about 6 hours on rick) would give the numbers to set beside §2's.
+6. **The remaining 600 to 750.** No single-sample model found separates them from the true SNPs gained at hard
    sites. The cohort route (§4.3) is the principled one; for HG002 alone, the mapping contrast and
    the read-position test are where to look next (205 and 148 of them).
