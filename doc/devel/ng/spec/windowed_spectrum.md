@@ -1,14 +1,23 @@
 # ng — the allele-frequency spectrum per window of the genome
 
-**Status:** draft, 2026-12-10, revised the same day after an adversarial review. **Not settled:**
-seven questions are open (§9), plus two not settled by measurement. Each has a measurement that settles it, to be made in the research
-harness before any Rust is written (implementation plan
-[`../impl_plan/windowed_spectrum.md`](../impl_plan/windowed_spectrum.md), milestone R). The spec is
-revised with the answers before the build starts.
+**Status:** draft, 2026-12-10, revised the same day after an adversarial review and again after
+R1–R4 were measured (`doc/devel/reports/sfs_shape_2026-12-10_r.md`). **Not settled:** R5–R7 are open
+(§9), plus two questions no measurement settles. The build starts only after R5–R7 and the owner's
+approval (implementation plan [`../impl_plan/windowed_spectrum.md`](../impl_plan/windowed_spectrum.md),
+checkpoint R).
 
-**Stands on:** the inbreeding-segment model, [`local_autozygosity.md`](local_autozygosity.md) on
-branch `windowed-f` (not merged). This design uses its first pass, its emission file and its
-segments, and changes the first pass only as §5 says.
+**What R1–R4 settled (2026-12-10):** calling reads a seed per window (R1); each window is fitted on
+all its sites, no cross-fitting (R2); the first pass writes its dropped candidates and the cache
+counts never-candidate positions with their depth (R3); the spectrum fit uses each sample's
+genome-wide F, so it does not read the segment model's output (R4).
+
+**Stands on:** the first pass of the inbreeding-segment model,
+[`local_autozygosity.md`](local_autozygosity.md) on branch `windowed-f` (not merged): its walk and its
+emission file, changed as §5 says. Since R4 it does not read the segments.
+
+**Composes with:** the group-weighted prior on branch `principled`
+(`doc/devel/ng/impl_plan/cohort_groups_prior.md`), whose concentration is `α_seed + n_i · f′_i`: the
+window's seed takes the place of `α_seed`, and nothing else in it changes.
 
 **Evidence:** `doc/devel/reports/sfs_shape_2026-12-08.md` (branch `sfs-research`) and the window-size
 measurements of 2026-12-09/10, which the plan's step R0 adds to that report. All of it is simulation
@@ -48,12 +57,14 @@ sites and scored the other half. Calling would fit and call the same sites (§3.
 
 1. cut each chromosome into **spectrum windows**, once for the cohort, by a count of variable sites;
 2. fit **one spectrum per window**, pulled toward a genome-wide spectrum, scoring each sample's reads
-   with its F from the segment model;
+   with its genome-wide F (§2, R4);
 3. hand calling **each window's seed** wherever it reads the genome-wide one today.
 
 ### 1.1 Non-goals
 
-- **Not a spectrum per genetic group.** Groups come from the grouping study (todo topic 8).
+- **Not a spectrum per genetic group.** Groups now exist on `principled`; their prior adds group
+  frequencies to the seed, so a seed per window serves them unchanged. A spectrum per group and
+  window is deferred (§11).
 - **Not a change to the segment model.** It runs first and does not read the spectrum (§2).
 - **Not a change to `estimate-parameters`.** Its seed stays, and is what calling reads wherever
   windows are off (§4).
@@ -71,7 +82,15 @@ generate-psps → estimate-parameters
        calling, reading both files                                              (step 4)
 ```
 
-**Why after the segment model.** The two depend on each other in one direction only.
+**Measured (R4): per-site F does not matter to the spectrum fit; the step uses each sample's
+genome-wide F and does not wait for the segments.** With 21 samples (a third outbred, a third
+F = 0.5, a third inbred lines), fitting with the genome-wide F or with the true per-site F gave calls
+within 0.4 wrong genotypes per 1,000 of each other, and spectra within a total variation of 0.1 in
+100: a window pools many samples, and one sample's local error in F moves it little. Not tested: a
+family whose samples share their inbred segments. The reasoning that led to the first draft's order
+is kept below for the record.
+
+**Why the first draft put it after the segment model.** The two depend on each other in one direction only.
 
 - **The spectrum fit needs F.** Scored with each sample's single genome-wide F, the fit is right on
   average and wrong locally. In a sample's non-inbred stretches it under-expects heterozygotes, which
@@ -121,7 +140,7 @@ P(g | f, F): Hardy–Weinberg mixed with the identical-by-descent branch
    g = 0: (1−f)²(1−F) + (1−f)F      g = 1: 2f(1−f)(1−F)      g = 2: f²(1−F) + fF
 ```
 
-**F_ij is the segments file's value**, the same coefficient calling reads at that position
+**F_ij is the sample's genome-wide F** (R4). *First draft:* the segments file's value, the same coefficient calling reads at that position
 (`local_autozygosity.md` §4.2). Because `P(g | f, F)` is linear in F, scoring with `F = 0.99 × P(inbred)`
 equals averaging the two states' priors by their probabilities. A segment holds the leave-one-out value
 of its first site and changes only at steps of 0.05 in F or 0.25 in −ln(1 − F). So at most sites the
@@ -179,6 +198,10 @@ Two blends:
   differ picks a large c and keeps the genome-wide spectrum.
 
 ### 3.5 Fitted on the sites it then calls
+
+**Settled (R2): in-sample.** Fitting on all of a window's rows against fitting on the other half
+moved wrong genotypes by −2.4 to +0.2 per 1,000 and left the share of wrong 99%-confident genotypes
+unchanged (11 cohorts, 5 to 63 samples, 3 and 10 reads). The question as first posed:
 
 Calling uses a window's spectrum at the same sites the spectrum was fitted on. Every measurement so far
 fitted on half the sites and scored the other half, so the in-sample cost is unknown. It is worst with
@@ -254,13 +277,20 @@ Three groups are missing, and each needs its own treatment:
 | missing | why it matters | treatment |
 |---|---|---|
 | **two-allele SNP candidates under 0.5 expected copies** | in a large cohort at 3 reads these are much of the singleton class, the end that sets γ | the first pass writes them too, with their real likelihoods, to the spectrum's input (a threshold for the segment model only) |
-| **positions that never became candidates** | they carry the mass at f = 0; at 3 reads a heterozygote shows no non-reference read one time in eight, so some variable positions are among them | open (§9 R3): needs, per window, how many such positions there are and each sample's depth distribution there. The first pass visits only candidate loci, so neither comes from it; the psps' window coverage is a possible source, not yet checked |
+| **positions that never became candidates** | they carry the mass at f = 0; at 3 reads a heterozygote shows no non-reference read one time in eight, so some variable positions are among them | counted per window, with each sample's depth histogram there, by the observation cache, which already sees every position's depth (`observation_cache.rs`, `accumulator.observe`, about lines 603–650); psps hold a record with its depth at every covered position but no per-window summary, and the first pass sees only candidate loci. New code, no format change |
 | **multi-allelic, indel and STR positions** | not two-allele SNPs | left out of the spectrum's ground altogether, numerator and denominator |
 
 **For never-candidate positions, the likelihood uses the depth distribution, not the mean.** A position
 read d times with every read showing the reference gives a heterozygote `2^(−d)`. Averaged over depth,
 that is `E[2^(−D)]`, not `2^(−E[D])`: at a Poisson mean of 3 the first is 0.22 and the second 0.125.
 Positions with no reads carry no evidence and are left out.
+
+**Measured (R3):** in simulation, this treatment gives 0.99 to 1.01 times the true count of variable
+sites and the same seed to four digits as having every position; the emission file alone gives 1.4
+to 3.6 times the true count and an alternative concentration 50 to 700 times too large. Dropped
+candidates held 0.2 to 1.4 % of true variable sites, never-candidates 0.03 to 8.5 % (8.5 % at 5
+samples, 3 reads). The simulation's depth is Poisson, so the depth term is exact there by
+construction; real depth is not.
 
 *Rejected:* fitting the window spectrum over candidate sites only and scaling its mass at f = 0. A
 spectrum fitted on sites selected for showing non-reference reads, then used as the prior at those
@@ -283,7 +313,11 @@ non-reference frequency E[f] and its heterozygosity E[2f(1−f)] go through
 search on position, as `windowed-f`'s `SampleSegments::coefficient_at` does; a locus that straddles a
 boundary takes the window of its first base.
 
-**Whether two moments are enough is §9 R1.** The alternative, the grid itself as the prior in
+**Measured (R1): two moments are enough.** Given calling's exact posterior, a window's seed (as a
+Beta) against its full grid: at most 0.7 wrong genotypes per 1,000 worse, and 1.4 better in one
+cohort (5 and 63 samples, 3 reads). Genome-wide, refintro with 5 samples lost 2.6, where the Beta
+has no room for the reference's foreign alleles near f = 1. 500 samples and QUAL calibration are
+R5–R6. The alternative, the grid itself as the prior in
 calling's frequency loop, would replace the Dirichlet-multinomial update for two-allele sites; it is
 deferred to its own spec (§11) and built only if R1 shows the seed loses calls.
 
@@ -292,7 +326,11 @@ deferred to its own spec (§11) and built only if R1 shows the seed loses calls.
 `alpha_alt_total` by the ratio of the two counts, which moves the site-quality toll by a constant
 number of Phred and would look like a window effect. §9 R3 compares the genome-wide blend's seed with
 the parameters-file seed on tomato1 and tomato2; if they differ beyond what the spectra's difference
-explains, the position sets are reconciled before calling reads window seeds.
+explains, the position sets are reconciled before calling reads window seeds. *R3 could not settle
+it:* the research's tomato dumps hold only positions with evidence. On those positions the blend's
+seed has about half the alternative concentration of pvc's four-number density's (tomato2 0.30
+against 0.63; tomato1 0.46 against 0.77), so turning windows on moves the site-quality term by the
+change of form as well. Measured in the build (plan D5).
 
 **Guard.** `total_for_diversity` asserts, in release builds, that the heterozygosity stays below its
 ceiling (`seed_generic.rs` about :153), and `seed_from_population_moments` asserts heterozygosity
@@ -357,10 +395,10 @@ All measured in the research harness (`benchmarks/sfs_shape/`) before any Rust i
 
 | | question | measurement | leaning |
 |---|---|---|---|
-| R1 | Does a two-moment seed per window give the calls the grid gives? | add the seed to `fit_size.py`, scored with calling's leave-one-out Dirichlet update; cohorts of 5, 10, 63 (`crop_n63_d3`) and a simulated 500 or more; wrong genotypes, singletons separately, and QUAL calibration (`conf99`) | seed, if within 2 per 1,000 |
-| R2 | In-sample or cross-fitted windows (§3.5)? | rerun `fit_size.py` calling the sites it fitted, against the held-out numbers already recorded; GQ calibration too | in-sample if the difference is under 2 per 1,000 and calibration holds |
-| R3 | Never-candidate positions: where do their count and depth distribution come from, and does the expected-variable-site count stay near 1× with pvc's inputs? | check the psps' window coverage as a source; rerun `expected_count.py` from emission-file-like rows (0.5-copy threshold, sub-threshold rows added, depth-distribution likelihood for the rest); compare the genome-wide blend's seed with the parameters-file seed on tomato1 and tomato2 | — |
-| R4 | How much does per-site F change the window spectra and the calls? | a simulation with inbred blocks of known boundaries (hybrids, F around 0.5; lines near 0.99); fit with the genome-wide F, the true per-site F, and segment-file-style values (first-site value, 0.05 / 0.25 steps) | segment-file values |
+| ~~R1~~ | **settled: yes** (§6). Does a two-moment seed per window give the calls the grid gives? | add the seed to `fit_size.py`, scored with calling's leave-one-out Dirichlet update; cohorts of 5, 10, 63 (`crop_n63_d3`) and a simulated 500 or more; wrong genotypes, singletons separately, and QUAL calibration (`conf99`) | seed, if within 2 per 1,000 |
+| ~~R2~~ | **settled: in-sample** (§3.5). In-sample or cross-fitted windows? | rerun `fit_size.py` calling the sites it fitted, against the held-out numbers already recorded; GQ calibration too | in-sample if the difference is under 2 per 1,000 and calibration holds |
+| ~~R3~~ | **settled, except the tomato seed comparison** (§5.2, §6). Never-candidate positions: where do their count and depth distribution come from, and does the expected-variable-site count stay near 1× with pvc's inputs? | check the psps' window coverage as a source; rerun `expected_count.py` from emission-file-like rows (0.5-copy threshold, sub-threshold rows added, depth-distribution likelihood for the rest); compare the genome-wide blend's seed with the parameters-file seed on tomato1 and tomato2 | — |
+| ~~R4~~ | **settled: not measurably; genome-wide F** (§2). How much does per-site F change the window spectra and the calls? | a simulation with inbred blocks of known boundaries (hybrids, F around 0.5; lines near 0.99); fit with the genome-wide F, the true per-site F, and segment-file-style values (first-site value, 0.05 / 0.25 steps) | segment-file values |
 | R5 | Do windows still pay at 20, 63 and 500 samples, at F > 0, and at 30 reads? | `fit_size.py` on those cohorts | — |
 | R6 | Is a grid of 20 cells enough? | R1's fits on 20 cells, at 63 and 500 samples, where cells near f = 0 are coarsest against 1/(2N) | 20, if within 1 per 1,000 and QUAL calibration holds |
 | R7 | Does grouping samples by identical (Phred triple, F) give the saving §8 claims? | time the site-by-cell matrix with and without grouping on the 500-sample simulation, in numpy | — |
@@ -390,7 +428,9 @@ never measured.
 
 ## 11. Deferred, with a recommended home
 
-- **Per-group spectra:** with the grouping study (todo topic 8).
+- **Per-group spectra:** a spectrum per group and window, on top of `principled`'s group prior.
+- **Calling's frequency loop against the exact posterior** (report `sfs_shape_2026-12-10_r.md`, R1):
+  a separate investigation, owner 2026-12-10; todo.
 - **The grid as calling's prior** (replacing the seed at two-allele sites): its own spec, if R1 or
   §10.4 shows the seed loses calls.
 - **`call-from-alignments`:** with `windowed-f`'s support for it.

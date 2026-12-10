@@ -3,7 +3,12 @@
 **Status:** draft, 2026-12-10, revised the same day after an adversarial review. The build order for
 [`../spec/windowed_spectrum.md`](../spec/windowed_spectrum.md).
 
-**The spec is not settled:** seven questions are open (spec §9, R1–R7). Milestone R answers them in
+**Progress (2026-12-10):** R0–R4 done (report `doc/devel/reports/sfs_shape_2026-12-10_r.md`); R5–R7
+need rick. R4 removed the spectrum step's dependence on the segments file: wherever a step below
+reads the segments for F, it reads each sample's genome-wide F instead, and B4 (cross-fitting) is
+dropped by R2. R9 rewrites the milestones accordingly.
+
+**The spec is not settled:** seven questions were open (spec §9, R1–R7). Milestone R answers them in
 the research harness and revises the spec. Milestones A to F are the build, and **start only after
 the owner approves the revised spec** (checkpoint R). They are written against the spec as it
 stands; step R9 rewrites them if R's answers change the design (for example, if R1 shows calling
@@ -76,19 +81,19 @@ the dependency is visible.
 
 ## Milestone R — settle the open questions (Python, no Rust)
 
-- ☐ **R0. Record the evidence.** Add the window-size measurements of 2026-12-09/10 (spec §3.6 and §4
+- ✅ **R0. Record the evidence.** Add the window-size measurements of 2026-12-09/10 (spec §3.6 and §4
   tables; `tmp/fitsize/` is not committed) to `doc/devel/reports/sfs_shape_2026-12-08.md`, with the
   scripts that made them. *Depends:* —. *Source:* spec header.
-- ☐ **R1. Exact fitting rules, and seed against grid.** Change `sfslib.py` to spec §3.3–3.4's exact
+- ✅ **R1. Exact fitting rules, and seed against grid.** Change `sfslib.py` to spec §3.3–3.4's exact
   rules (alternate-site split, c ladder with 0, 10⁻³ pseudocount, stopping rule, curve starts and
   bounds). Regenerate the simulation inputs (the 3- and 1-read `.npz` files were not kept; seed 11).
   Add the per-window seed (a Python copy of `seed_from_population_moments` and calling's leave-one-out
   Dirichlet update) to `fit_size.py`. Run cohorts of 5 and 10 samples, `crop_n63_d3`, and a simulated
   500 or more. Report wrong genotypes, singletons separately, and QUAL calibration.
   *Depends:* R0. *Source:* spec §3.3, §3.4, §6, §9 R1.
-- ☐ **R2. In-sample against cross-fitted.** `fit_size.py` calls the sites it fitted; compare with the
+- ✅ **R2. In-sample against cross-fitted.** `fit_size.py` calls the sites it fitted; compare with the
   held-out numbers, and GQ calibration. *Depends:* R1. *Source:* spec §3.5, §9 R2.
-- ☐ **R3. Positions the emission file leaves out.**
+- ✅ **R3. Positions the emission file leaves out.**
   - Check whether the psps' window coverage gives, per window, the never-candidate position count and
     each sample's depth distribution.
   - Rerun `expected_count.py` from emission-file-like rows: 0.5-copy threshold, sub-threshold rows
@@ -96,7 +101,7 @@ the dependency is visible.
   - Compare the genome-wide blend's seed with the parameters-file seed on tomato1 and tomato2.
   
   *Depends:* R1. *Source:* spec §3.6, §5.2, §6, §9 R3.
-- ☐ **R4. Per-site F.** Extend `simulate.py` with inbred blocks of known boundaries (F around 0.5 and
+- ✅ **R4. Per-site F.** Extend `simulate.py` with inbred blocks of known boundaries (F around 0.5 and
   near 0.99), and `sfslib.py` with F per site and sample. Fit with the genome-wide F, the true per-site
   F, and segment-file-style values. *Depends:* R1. *Source:* spec §2, §3.1, §9 R4.
 - ☐ **R5. Range of cohorts.** `fit_size.py` at 20, 63 and 500 samples, F > 0, 30 reads.
