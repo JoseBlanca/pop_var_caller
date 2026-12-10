@@ -288,17 +288,21 @@ removing a worktree loses no commit.
 
 ### 12. Calling's frequency loop against the exact posterior
 
-- **status:** open — owner 2026-12-10: investigate after the windowed-spectrum research
+- **status:** research done 2026-12-10 (branch `freq-loop`); awaiting the owner's decision
 - **what it is:** given the same seed, calling's loop (a Dirichlet-multinomial whose concentration
   grows by the other samples' expected copies, iterated) and the exact leave-one-out posterior over
-  frequencies give different calls. At 3 reads, 5 samples, the loop gets about half as many true
-  singletons wrong (251 against 472 per 1,000 true non-reference genotypes) and fewer wrong-plus-false
-  in total (257 against 285), with up to three times the false variant calls; at 10 reads its
-  wrong-plus-false total is slightly worse (18.6 against 17.3). Simulation only.
-- **measured:** `doc/devel/reports/sfs_shape_2026-12-10_r.md`, R1 (second table);
-  `benchmarks/sfs_shape/seed_vs_grid.py`
-- **next:** decide which behaviour is right, and why the loop's expected copies add up to support
-  a variant from many uncertain samples
+  frequencies give different calls.
+- **measured:** 40 simulated cohorts, outbred and inbred (F = 0.9), 1 to 500 samples, 1 to 30 reads,
+  false calls counted on every row, the Python loop checked against pvc's own (identical once pvc's
+  no-read rule is added). The exact posterior never makes more errors; at 5 outbred samples and 3
+  reads 305 against 543 per 1,000 true variant genotypes; false calls at positions with no variant 3
+  to several hundred times fewer; its confidence is honest where the loop's is not (5 samples, 1
+  read: 210 in 1,000 "99%" variant calls wrong). Identical at one sample and at 10+ reads. Cause: the
+  loop's echo — a sample's own reads return to its prior through the other samples (removing it:
+  87,445 → 6,460 false, exact 5,395). Cost comparable, linear in samples. Report:
+  `doc/devel/reports/freq_loop_2026-12-10.md`
+- **next:** owner decides; recommendation is the exact posterior over ~40 frequencies at two-allele
+  sites. Multi-allelic sites and STR segments need their own design; real-data robustness untested
 
 ## Robustness table: every module against every kind of error
 

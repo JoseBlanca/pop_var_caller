@@ -32,6 +32,7 @@ Every blend uses the alternate-row split for choosing c (spec §3.4).
 """
 
 import json
+import os
 import sys
 import time
 
@@ -40,6 +41,7 @@ import numpy as np
 import sfslib as sl
 
 MAX_WINDOWS = 20
+GENOME_ONLY = os.environ.get("GENOME_ONLY") == "1"
 
 
 def moments(w, grid):
@@ -59,16 +61,20 @@ def seed_of(w, grid):
     return total * (1 - mean_f), total * mean_f
 
 
-def dm_loop(gl, F, seed, tol=1e-6, max_passes=50):
-    """Calling's frequency loop at a two-allele diploid site: (S, N, 3) log likelihoods → posteriors."""
+def dm_loop(gl, F, seed, tol=1e-6, max_passes=50, skip_no_read=False):
+    """Calling's frequency loop at a two-allele diploid site: (S, N, 3) log likelihoods → posteriors.
+
+    skip_no_read: a sample whose likelihoods are flat (no reads) holds no expected copies, as in
+    pvc (summarise_condition.rs, score_one_sample step 4). Off by default, which is how R1 ran."""
     a_ref, a_alt = seed
     g = gl - gl.max(axis=2, keepdims=True)
     lik = np.exp(g)
     post = lik / lik.sum(axis=2, keepdims=True)
     Fb = F[None, :]
+    has_reads = (np.ptp(g, axis=2) > 0) if skip_no_read else np.ones(g.shape[:2], dtype=bool)
     for _ in range(max_passes):
-        own_alt = post[:, :, 1] + 2 * post[:, :, 2]
-        own_ref = 2 - own_alt
+        own_alt = (post[:, :, 1] + 2 * post[:, :, 2]) * has_reads
+        own_ref = 2 * has_reads - own_alt
         ar = a_ref + np.maximum(0.0, own_ref.sum(axis=1, keepdims=True) - own_ref)
         aa = a_alt + np.maximum(0.0, own_alt.sum(axis=1, keepdims=True) - own_alt)
         A = ar + aa
@@ -85,7 +91,10 @@ def dm_loop(gl, F, seed, tol=1e-6, max_passes=50):
     return post
 
 
-def score(post, truth, weight, alt_count):
+CAL_EDGES = [0.5, 0.9, 0.99, 0.999, 0.9999, 1.0 + 1e-12]
+
+
+def score(post, truth, weight, alt_count, gl=None):
     call = post.argmax(axis=2)
     pmax = post.max(axis=2)
     wrong = call != truth
@@ -95,7 +104,41 @@ def score(post, truth, weight, alt_count):
     conf = pmax >= 0.99
     p_true = np.take_along_axis(post, truth[:, :, None], axis=2)[:, :, 0]
     w = weight[:, None]
-    return {
+    # false calls on every row, split by kind of row (freq-loop check 1): a 0/0 sample called
+    # variant at a variable position; at a non-variable row kept in full or at 1 in 5 (weight < 50);
+    # at a non-variable row kept at 1 in 100 (weight ≥ 50), which false_variant_clean leaves out
+    false = wrong & ~var_true
+    variable = (alt_count > 0)[:, None]
+    coarse = (weight >= 50)[:, None]
+    nonvar_rows = alt_count == 0
+    extra = {
+        "false_at_variable": float(((false & variable) * w).sum()),
+        "false_nonvariable_fine": float(((false & ~variable & ~coarse) * w).sum()),
+        "false_nonvariable_coarse": float(((false & ~variable & coarse) * w).sum()),
+        "false_nonvariable_coarse_rows": float((false & ~variable & coarse).sum()),
+        "false_all": float((false * w).sum()),
+        "nonvariable_positions": float(weight[nonvar_rows].sum()),
+        "variable_zero_genotypes": float(((~var_true & variable) * w).sum()),
+    }
+    # calibration (freq-loop): every genotype, weighted, by the called genotype's probability
+    pmax_all = post.max(axis=2)
+    for lo, hi in zip(CAL_EDGES[:-1], CAL_EDGES[1:]):
+        m = (pmax_all >= lo) & (pmax_all < hi)
+        extra[f"cal_{lo}_called"] = float((m * w).sum())
+        extra[f"cal_{lo}_wrong"] = float(((m & wrong) * w).sum())
+        extra[f"cal_{lo}_expected_wrong"] = float(((1 - pmax_all) * m * w).sum())
+        mv = m & (call > 0)  # variant calls only (0/1, 1/1): the calls a user acts on
+        extra[f"calvar_{lo}_called"] = float((mv * w).sum())
+        extra[f"calvar_{lo}_wrong"] = float(((mv & wrong) * w).sum())
+        extra[f"calvar_{lo}_expected_wrong"] = float(((1 - pmax_all) * mv * w).sum())
+    if gl is not None:
+        # mechanism (freq-loop): did the sample's own reads favour 0/0, or had it no reads?
+        no_reads = np.ptp(gl, axis=2) == 0
+        reads_favour_ref = (gl.argmax(axis=2) == 0) & ~no_reads
+        extra["false_no_reads"] = float(((false & no_reads) * w).sum())
+        extra["false_reads_favour_ref"] = float(((false & reads_favour_ref) * w).sum())
+        extra["false_reads_favour_variant"] = float(((false & ~no_reads & ~reads_favour_ref) * w).sum())
+    return extra | {
         "true_variant_genotypes": float((var_true * w).sum()),
         "wrong_true_variant": float(((wrong & var_true) * w).sum()),
         "singleton_genotypes": float((singleton * w).sum()),
@@ -144,6 +187,19 @@ def main():
             r1 = int(np.searchsorted(cv, (k + 1) * span + 1))
             rows = np.arange(r0, r1)
             tr, te = rows[(rows - r0) % 2 == 0], rows[(rows - r0) % 2 == 1]
+            g_te, t_te, w_te, a_te = gl[te].astype(np.float64), truth[te], weight[te], alt_count[te]
+            if GENOME_ONLY:  # freq-loop check 1: the three genome-wide arms only, no window fits
+                row = {"n": n, "window": int(k), "start": int(pos[r0]), "end": int(pos[r1 - 1]) + 1,
+                       "arms": {}}
+                arms = {
+                    "genome_grid": sl.genotype_posteriors(g_te, F, grid, g_blend),
+                    "genome_seed_pvc": dm_loop(g_te, F, g_seed, skip_no_read=True),
+                    "genome_beta": sl.genotype_posteriors(g_te, F, grid, sl.weights_beta_seed(*g_seed, grid)),
+                }
+                for name, post in arms.items():
+                    row["arms"][name] = score(post, t_te, w_te, a_te, g_te)
+                res["windows"].append(row)
+                continue
             L_all = sl.site_loglik(gl[rows], F, grid)
             L_tr = L_all[(rows - r0) % 2 == 0]
             w_held, c_held = sl.fit_blend(L_tr, weight[tr], g_blend, return_c=True, split="alternate")

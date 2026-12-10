@@ -86,6 +86,8 @@
 #[cfg(test)]
 mod genotype_table_parity;
 #[cfg(test)]
+mod freq_loop_probe;
+#[cfg(test)]
 mod loop_parity;
 #[cfg(test)]
 mod quality_parity;
