@@ -58,7 +58,7 @@ on the other half only (same cohorts as R1 plus 5 and 10 samples at 10 reads):
 - full grid: −2.4 to +0.2 wrong per 1,000 (in-sample is never worse by more than 0.2);
 - seed through calling's loop: −0.3 to +0.1;
 - the share of genotypes called at ≥ 99% that are wrong: unchanged to two decimals in every cohort;
-- the chosen pull c: the same median in 9 of 11 cohorts.
+- the chosen pull c: the same median in 7 of 11 cohorts, one ladder step apart in the other 4.
 
 At 500 variable sites a window, a site's own reads barely move the window's spectrum.
 
