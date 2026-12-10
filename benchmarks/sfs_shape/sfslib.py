@@ -220,11 +220,18 @@ def fit_empirical(L, mult, grid):
     return fit_em(L, mult, np.full(K, 1e-3))
 
 
-def fit_blend(L, mult, prior_w, cs=(0.0, 10, 100, 1e3, 1e4, 1e5, 1e6), rng=None, return_c=False):
-    """Dirichlet prior centred on prior_w, strength c chosen by a two-fold split of these sites."""
-    rng = np.random.default_rng(0) if rng is None else rng
+def fit_blend(L, mult, prior_w, cs=(0.0, 10, 100, 1e3, 1e4, 1e5, 1e6), rng=None, return_c=False,
+              split="random"):
+    """Dirichlet prior centred on prior_w, strength c chosen by a two-fold split of these sites.
+
+    split="alternate" takes every other row (rows in position order), the deterministic rule of the
+    windowed-spectrum spec §3.4; "random" is the draw the research used until 2026-12-10."""
     S = L.shape[0]
-    half = rng.random(S) < 0.5
+    if split == "alternate":
+        half = np.arange(S) % 2 == 0
+    else:
+        rng = np.random.default_rng(0) if rng is None else rng
+        half = rng.random(S) < 0.5
     scores = []
     for c in cs:
         sc = 0.0
