@@ -68,12 +68,11 @@ average 0.14 units from 300×'s and at most 0.39.
 - **At 30× the rates are 0.08 units too high on average**, 21 qualities in 26 the same way.
 - **At 15× they are 0.28 units too high**, 14 in 16 the same way; the two seeds agree within 0.01.
 
-**Cause: the two-read rule catches fewer of the sample's own variants at low depth.** A position is
-dropped when one non-reference base appears in two reads. Where the sample is heterozygous and only
-one read shows the other base, the position stays and that base is counted as a misread. Positions
-dropped: 28,884 at 300×, 28,711 at 60×, 24,389 at 30×, 13,648 at 15×. Over all qualities, mismatches per 10,000
-counted bases are 20.6 at 60× and 300×, 20.7 at 30×, and 21.5 at 15×. The specification's
-tomato measurement found the same effect (§2.1) and set the 15-read rule because of it.
+**Cause: the two-read rule drops more positions that are not variants as depth rises** (§6). A
+first version of this report blamed the opposite case, heterozygous positions seen in one read only;
+the truth set rules that out. Positions dropped: 28,884 at 300×, 28,711 at 60×, 24,389 at 30×,
+13,648 at 15×. Over all qualities, mismatches per 10,000 counted bases are 20.6 at 60× and 300×,
+20.7 at 30×, and 21.5 at 15×.
 
 **Against the size of the correction.** The 300× table moves HG002's stated qualities by up to 6
 units: 10 is charged as 14.7, 20 as 26.2, 30 as 33.6, 40 as 39.3. A sample at 15 reads with a
@@ -108,8 +107,10 @@ owner decided (§3.3, step 5).
 
 ## 4. Result
 
-- **No depth effect from 60 reads up**, and at 30 reads a bias of 0.08 units, within the 0.1 the
-  specification allows but measured as a lean rather than noise. At 15 reads, 0.28 units.
+- **Against each other, the tables agree at 60× and 300×**, and lean toward more error at 30× (0.08
+  units) and 15× (0.28). **Against the truth (§6), it is the deeper tables that are wrong**: the
+  current drop rule removes real misreads, more of them at higher depth. A rule that also asks for
+  the base in a quarter of the reads matches the truth within 0.1 units from 15× up.
 - **The specification's criterion cannot be met as written**: at 1,000 mismatches, counting noise
   alone puts two measurements more than 0.1 units apart about 6 times in 10.
 - **Unbinned qualities work**: the table follows the measured rates within 0.05 units where they are
@@ -122,3 +123,71 @@ qualities with more than 1,000 counted mismatches, is within 0.1 Phred units.** 
 as the two-read rule missing heterozygous positions, pushes every quality the same way and shows in
 the mean; counting noise goes both ways and cancels in it. Under it, 60× (−0.02) and 30× (−0.08)
 pass, and 15× (−0.28) fails, which the 15-read rule already allows for.
+
+## 6. Against the truth: which positions the two-read rule drops
+
+GIAB's HG002 truth set for these regions
+(`benchmarks/human_genome_bottle/results/HG002_bottle_reference_1000rg.vcf.gz`: 6,848 SNVs, 4,168 of
+them heterozygous, and 1,127 other variants) tells which dropped positions are real variants. A
+temporary probe in the first pass logged, at every position showing a non-reference base, the reads
+counted, the largest number of reads showing one non-reference base, whether the position was
+dropped, and what it would add to the count if kept. A position counts as a real variant if it is a
+truth SNV or lies within one base of a truth insertion or deletion. Scripts: `tmp/bq_f/join.py`,
+`tmp/bq_f/rules.py`; the probe was removed afterwards.
+
+**The sample's own variants are almost all dropped at every depth.** At 15×, 52 of the 6,848 truth
+SNV positions escape the rule, and they add 52 mismatches to the 161,596 counted. At 300×, 6 escape.
+Missed heterozygous positions do not explain the depth effect.
+
+**Most dropped positions are not variants.**
+
+| Depth | Dropped at a truth variant | Dropped with no truth variant | Their non-reference bases, per 10,000 counted bases |
+|---|---:|---:|---:|
+| 15× | 6,795 | 6,853 | 2.2 |
+| 30× | 6,923 | 17,466 | 3.5 |
+| 60× | 6,967 | 21,744 | 4.2 |
+| 300× | 6,993 | 21,891 | 4.2 |
+
+At most of them the same wrong base is in 2 of the reads counted, and rarely more than a few: at
+300×, 14,554 show it in 2 reads and 2,004 in 5 or more. These are real disagreements with the
+reference at positions where the sample has no variant, the kind the caller meets in its own reads.
+Dropping them removes them from the count, and the more reads a position has, the more likely two of
+them share such an error. So the current rule measures too little error, and too little by an amount
+that grows with depth.
+
+**The rate each rule measures.** The *truth rate* drops exactly the truth's variant positions and
+counts everything else, with the same read rules. It is the target: it does not depend on depth.
+
+Measured Phred, qualities below 20:
+
+| Rule: drop a position when | 5× | 10× | 15× | 30× | 60× | 300× |
+|---|---:|---:|---:|---:|---:|---:|
+| it is a truth variant (the target) | 11.57 | 11.56 | 11.54 | 11.53 | 11.53 | 11.52 |
+| one base in 2 reads (current) | 11.73 | 11.85 | 11.93 | 12.12 | 12.23 | 12.22 |
+| one base in 2 reads and in at least 10% of them | 11.73 | 11.85 | 11.90 | 11.83 | 11.87 | 11.86 |
+| one base in 2 reads and in at least 20% of them | 11.73 | 11.74 | 11.67 | 11.60 | 11.61 | 11.60 |
+| one base in 2 reads and in at least 25% of them | 11.71 | 11.68 | 11.62 | 11.56 | 11.56 | 11.55 |
+
+Measured Phred, qualities 20 and up:
+
+| Rule: drop a position when | 5× | 10× | 15× | 30× | 60× | 300× |
+|---|---:|---:|---:|---:|---:|---:|
+| it is a truth variant (the target) | 36.55 | 36.57 | 36.55 | 36.56 | 36.48 | 36.49 |
+| one base in 2 reads (current) | 35.88 | 36.64 | 36.76 | 36.88 | 36.85 | 36.88 |
+| one base in 2 reads and in at least 10% of them | 35.88 | 36.64 | 36.74 | 36.74 | 36.68 | 36.70 |
+| one base in 2 reads and in at least 20% of them | 35.88 | 36.56 | 36.62 | 36.62 | 36.55 | 36.56 |
+| one base in 2 reads and in at least 25% of them | 35.85 | 36.45 | 36.52 | 36.56 | 36.49 | 36.50 |
+
+(The 5× and 10× copies were thinned like the others, keeping 1/60 and 1/30 of the 300× file's pairs.)
+
+- **The current rule is 0.4 to 0.7 units off at 30× and above**, measuring too little error.
+- **With the 25% condition the rule is within 0.07 units of the truth from 15× to 300×**, in both
+  bands. At 10× it is 0.12 off at qualities 20 and up; at 5× it is 0.7 off, measuring too much
+  error, because at 5 reads a heterozygous position often shows its other base once.
+- **Why 25% works.** A heterozygous position shows its other base in about half its reads, so it
+  passes a 25% bar at any depth; an error shared by 2 of 30 reads is 7% of them and is counted.
+  At 15 reads the bar is 4 reads, and a heterozygous position shows fewer than 4 of 15 about 2 times
+  in 100.
+
+This is one sample, from one sequencing run, with a truth set. The tomato cohort has no truth set,
+and its rule was chosen against the cohort-based rate of spec §2.
