@@ -15,6 +15,8 @@
 //!   region*: a repeat tract or generic sequence — and the settings that decide it.
 //! - [`read`], [`alignment`] — a decoded read turned into evidence: filtered, prepared,
 //!   left-aligned, and lined up against the reference across repeat tracts.
+//! - [`base_quality_recalibration`] — for each read group, the misread rate measured at each stated
+//!   base quality, which the walk charges in place of the rate the quality states.
 //! - [`locus_generation`] — one sample's loci over those typed regions; [`psp`] — the per-sample
 //!   store (one file per sample) the loci can be written to and the cohort merge, below, reads
 //!   back.
@@ -96,6 +98,7 @@ mod scanner_parity;
 
 pub mod alignment;
 pub mod bam;
+pub mod base_quality_recalibration;
 pub mod calling;
 pub mod cli;
 pub mod cohort_observation;

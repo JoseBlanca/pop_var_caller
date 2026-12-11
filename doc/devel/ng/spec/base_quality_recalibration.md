@@ -43,8 +43,11 @@ reads the caller uses, without those, the measured rates are close to the stated
   differs from the reference, not counting that base. A mismatch counts only if its stated quality
   is 30 or more. Each insertion and each deletion counts as one, whatever its length. Soft-clipped
   bases, N in the read and positions where the reference is not A, C, G or T do not count.
-- **Counted base.** A base of one of the caller's reads whose other differences number 2 or fewer,
-  at a position that was not dropped (§3.2).
+- **The read's end.** The last 10 aligned bases the sequencer read, soft clips excluded: the right
+  end of a forward-strand read, the left end of a reverse-strand one. A difference is there if its
+  base is (an insertion, if any of its bases is; a deletion, if the read base on either side is).
+- **Counted base.** A base of one of the caller's reads whose other differences number 2 or fewer
+  and none of whose other differences is at the read's end, at a position that was not dropped (§3.2).
 - **Phred units, for an error.** |10·log₁₀(estimate / true value)|. 1 unit means a rate 26% too
   high or too low; 0.25 units, 6%.
 
@@ -123,9 +126,60 @@ whose stated quality was correct, and the design accepts it (§5).
 
 ### 2.5 What has not been measured
 
-- Depths above 29 reads a position, and below 15 with the read filter.
-- Data with unbinned qualities (about 40 values).
+- Depths above 29 reads a position, and below 15 with the read filter: measured on HG002 since
+  (§2.7).
+- Data with unbinned qualities (about 40 values): HG002's reads carry 37 (§2.7).
 - Calls: whether genotypes improve. The implementation plan's last milestone measures that.
+
+### 2.6 Measured quality against stated quality
+
+For each of the 10 samples, the measured quality (the Phred value of the measured rate) was fitted
+against the stated quality over the 5 values, from the prototype's full-depth counts, each point
+weighted by its counting noise (§3.3): ±0.03 to ±0.05 Phred units at quality 14, which has 8,000 to
+22,000 mismatches a sample, and ±0.16 to ±0.38 at qualities 21 to 36, which have 130 to 750. Script:
+`tmp/curve_fit/wfit.py` in the `bq-recal` worktree.
+
+| largest miss, Phred units | 482 | 485 | 505 | 506 | 511 | 512 | 513 | 514 | 538 | 543 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| line (2 parameters) | 2.43 | 0.46 | 0.47 | 0.58 | 0.67 | 0.41 | 0.63 | 0.23 | 0.38 | 0.80 |
+| parabola (3) | 1.05 | 0.24 | 0.35 | 0.51 | 0.39 | 0.37 | 0.52 | 0.20 | 0.31 | 0.14 |
+
+(Samples are SRR7279 followed by the number.) The parabola's misses are within counting noise
+(chi-square, 2 degrees of freedom, p above 0.05) in 5 samples and beyond it in 5: SRR7279482
+(p = 0.003) and four samples, 505, 506, 512 and 513, which share one pattern, quality 21 below the
+curve and 27 above it. A smooth curve with few parameters cannot follow that, while a rate measured
+per quality has no such bias. Hence §3.3: per-quality rates, with the curve only where counts are
+few. The scatter around the parabola, estimated as in §3.3 from the same counts, is 0.20 to 0.73
+units in 6 samples and 0 in 4.
+
+### 2.7 Depth on HG002, against its truth set
+
+GIAB HG002 over the benchmark's 1,000 regions (5.1 Mb, about 300 reads a position, stated qualities
+5 to 41), thinned with `samtools view -s` to 5, 10, 15, 30 and 60 reads. GIAB's truth set for these
+regions (6,848 SNVs, 1,127 other variants) gives a rate no rule has to guess at: the *truth rate*
+drops exactly the truth's variant positions (and the positions within one base of an insertion or
+deletion) and counts everything else, under the same read rules. It does not depend on depth.
+Report: `doc/devel/reports/implementations/base_quality_recalibration_depth_2026-12-09.md`.
+
+**The sample's own variants are not what moved with depth.** With the drop rule of two reads alone,
+52 of the 6,848 truth SNV positions were kept at 15 reads, adding 52 mismatches to 161,596.
+
+**Misreads that recur at one spot were.** At positions with no truth variant, two or more reads
+often show the same wrong base. Two reads alone dropped 6,853 such positions at 15 reads and 21,891
+at 300, and their misreads left the count: 2.2 per 10,000 counted bases at 15, 4.2 at 300, against
+about 21 counted. The measured rate came out too good, more so the deeper the sample.
+
+Measured Phred, every base of stated quality 20 or more pooled:
+
+| Drop a position when | 5 | 10 | 15 | 30 | 60 | 300 reads |
+|---|---:|---:|---:|---:|---:|---:|
+| it is a truth variant (the truth rate) | 36.55 | 36.57 | 36.55 | 36.56 | 36.48 | 36.49 |
+| one base is in 2 reads | 35.88 | 36.64 | 36.76 | 36.88 | 36.85 | 36.88 |
+| one base is in 2 reads and in a quarter of them (§3.2) | 35.85 | 36.45 | 36.52 | 36.56 | 36.49 | 36.50 |
+
+Below quality 20 the rule of two reads alone was up to 0.7 units off; with the quarter, within 0.07
+from 15 reads up. At 10 reads the quarter rule is 0.12 off, at 5 reads 0.7: there a heterozygous
+position often shows its other base once. This is one sample from one sequencing run.
 
 ## 3. The design
 
@@ -147,11 +201,17 @@ candidate variants or psp records.
 ### 3.2 What the first pass counts
 
 **Where.** 100 blocks of 100 kb (10 Mb in all), placed at random in the analysed regions (owner,
-2026-12-09). Each block's start is drawn uniformly over the analysed regions' total length, so a
-region's chance of holding a block is proportional to its length; a block is cut at the end of its
-region; a draw that overlaps an earlier block is drawn again. The draws use a fixed seed, so the
-same regions always give the same blocks and the same table. The blocks are read in reference
-order, one index lookup each. If the regions total less than 10 Mb, all of them are used. Positions
+2026-12-09). The blocks are placed along the analysed regions laid end to end in reference order, as
+one sequence of length *L*: 100 points are drawn uniformly in [0, *L* − 10 Mb] and sorted, and block
+*i* starts at the *i*-th point plus *i* − 1 block lengths. So blocks never overlap, every position
+of the regions has the same chance of being read, and 100 blocks always fit however little *L*
+exceeds 10 Mb. A block that reaches the end of a region continues at the start of the next, so it
+always holds 100 kb of analysed bases; with a target list such as an exome's it spans hundreds of
+targets. (Revised 2026-12-09, at review, before use: the first version cut a block at the end of
+its region, which with 150-base targets would have read about 15 kb in all, and redrew
+overlapping blocks, which fits only about 75 blocks in regions just over 10 Mb.) The draws use a
+fixed seed, so the same regions always give the same blocks and the same table. The blocks are
+read in reference order. If the regions total 10 Mb or less, all of them are used. Positions
 whose reference base is not A, C, G or T are skipped.
 
 Random blocks, rather than blocks at fixed spacing, keep the sample from lining up with anything
@@ -161,19 +221,37 @@ blocks rather than a few large ones spread the count over more of the genome, so
 
 **At each position:**
 
-1. Take the caller's reads that cover it with an aligned base (not a deletion). **Where both mates
-   of a pair cover the position, keep the first mate only**; the second leaves the position
+1. Take the caller's reads that cover it with an aligned base (not a deletion) that is `A`, `C`, `G`
+   or `T`. A read showing `N` there is treated as not covering the position: an `N` says nothing
+   about misreads, so it takes no place under the cap, counts toward no depth, and does not remove
+   its mate (owner, 2026-12-09; the prototype did the same). **Where both mates
+   of a pair (same name, same read group) cover the position, keep the first mate only**; the second leaves the position
    entirely: it is not tallied and counts toward neither the two-read rule nor the depth. The main
    walk keeps the higher-quality mate instead (`genome_walk.rs`); choosing by quality would discard
    low-quality misreads and bias the rate low, so the first pass chooses by mate order. (The
    prototype counted both mates; about 1 pair in 100 overlaps in tomato.)
 2. If more than 30 reads remain, keep the 30 with the lowest hash of read name and position, so the
    same input always gives the same table, whatever the order the reads arrive in.
-3. **Drop the position** if one non-reference base appears in two or more of those reads. All read
-   groups of the sample count together: the rule is about the sample's own variants.
-4. Otherwise, for each read whose other differences number 2 or fewer, add its base to its read
-   group's tally at the base's stated quality: one counted base, and one mismatch if it differs
-   from the reference.
+3. **Drop the position** if one non-reference base appears in two or more of those reads **and in
+   at least a quarter of them** (the quarter: owner, 2026-12-10, from the HG002 measurement of
+   §2.7). All read groups of the sample count together: the rule is about the sample's own
+   variants. A heterozygous position shows its other base in about half its reads, so it clears a
+   quarter at any depth. A misread that recurs at one spot, in 2 of 30 reads, is 7% of them; the
+   rule without the quarter dropped such positions, and their misreads with them, more often the
+   deeper the sample. **What this gives up:** a real variant present in less than a quarter of the
+   sample's reads (contamination, a collapsed paralogous copy, one copy in a tetraploid) is counted
+   as misreads. Not measured.
+4. Otherwise, for each read whose other differences number 2 or fewer, and none of whose
+   other differences is at the read's end (§1.1), add its base to its read group's tally at the base's
+   stated quality: one counted base, and one mismatch if it differs from the reference. **The end
+   rule** (owner, 2026-12-09) keeps out reads that run into the sequencing adapter, when the DNA
+   fragment is shorter than the read and the aligner kept the adapter bases aligned. The walk drops
+   those bases using the mate's position, which a read without a usable mate does not have; and the
+   last cycles are where misreads pile up. As with the limit of 2, the base being counted is not
+   one of its own other differences, so its being a misread never decides whether it is counted;
+   a lone misread in the last bases of an otherwise clean read is counted at its own position.
+   Deciding on the base itself would drop misreads selectively and bias the rate low.
+   The prototype (§2) did not have this rule; Milestone C's comparison with it shows its effect.
 
 **Also counted, for the mean depth:** at every position of the blocks whose reference base is A,
 C, G or T, the number of reads after step 1 and before the cap. Positions with no reads and dropped
@@ -198,23 +276,53 @@ For each read group of the sample:
 1. **If the sample's mean depth over the blocks (§3.2) is below 15 reads a position**, the table
    is the identity: every quality keeps its stated error.
 2. **If the read group has fewer than 100 counted mismatches in total**, the table is the identity.
-3. Otherwise, **group adjacent stated qualities**, starting from the highest, until each group has
-   at least 100 counted mismatches; a remainder at the low end joins the group above it. A group's
-   ratio is its mismatches divided by the mismatches its stated qualities predict (the sum, over its
-   counted bases, of each base's stated error). Every quality in the group is charged its stated
-   error times the ratio. A quality with no counted bases joins the group of the nearest quality
-   that has some.
-4. **Make the errors non-increasing in quality**: each quality's error becomes the largest error of
-   any quality at or above it. Some places in the walk take the lowest quality over several bases
+3. Otherwise, **each counted quality keeps its own measured rate, pulled toward a parabola by how
+   few mismatches it has** (owner, 2026-12-09; the measurements are in §2.6). In detail:
+   - **The measured quality.** For each stated quality *q* with counted bases, its *measured
+     quality* is the Phred value of its measured rate, −10·log₁₀((*m* + ½) / (*n* + 1)) for *m*
+     mismatches among *n* counted bases. The halves keep a quality with no mismatch finite. Its
+     *counting noise*, the standard deviation that the count alone gives it, is
+     (10 / ln 10) / √(*m* + ½) Phred units: ±0.43 at 100 mismatches, ±0.14 at 1,000.
+   - **The curve.** Measured quality is fitted against stated quality by weighted least squares,
+     each point weighted by 1 / (its counting noise² + *s*²). The curve is a parabola when 4 or more
+     qualities are counted, and when fewer it has as many parameters as there are counted
+     qualities, so it passes through each: a parabola through 3, a line through 2, a constant offset for 1.
+   - **The scatter *s*** is how far the read group's true measured qualities lie from the parabola,
+     beyond counting noise. It is estimated from the read group's own counts (the Paule–Mandel
+     estimator): the smallest *s* ≥ 0 for which the sum of squared misses, each divided by its
+     point's variance (counting noise² + *s*²), is no more than the number of counted qualities
+     minus 3. With fewer than 4 counted qualities the curve passes through every point and *s* is
+     not needed.
+   - **The pull.** A counted quality's recalibrated quality is *w* × its measured quality +
+     (1 − *w*) × the curve's value, with *w* = *s*² / (*s*² + its counting noise²). A quality with
+     thousands of mismatches keeps nearly its own value; one with a handful takes the curve's. With
+     *s* = 0 every counted quality takes the curve's value: the counts are then consistent with the
+     curve, which is the more precise of the two.
+   - **Uncounted qualities** between the lowest and highest counted quality take the curve's value.
+     Below the lowest or above the highest, the curve is not extended: such a quality takes the
+     correction of the nearest counted quality, its recalibrated quality minus its stated quality.
+     (A parabola extended past its points can turn sharply: on tomato, predicting quality 14 from
+     the other four missed by up to 2.6 units.)
+   - The recalibrated error of a quality is 10^(−recalibrated quality / 10).
+4. **Make the errors non-increasing in quality, by weighted averaging** (owner, 2026-12-09):
+   where a higher quality has a larger error than a lower one, both take their weighted average
+   recalibrated quality, each weighing its mismatches + ½, and this repeats until no such pair is
+   left (the pool-adjacent-violators algorithm). A quality seen on a handful of bases then gives
+   way to its well-counted neighbours. Copying the larger error down to every lower quality, the
+   rule before, let 2 bases of quality 40 with no mismatch (a measured rate of 1 in 6) raise every
+   quality below 40 to 1 in 6. Some places in the walk take the lowest quality over several bases
    and convert that one; the lowest quality must then give the largest error.
 5. **Quality 0 keeps error 1.** The walk sets a read's quality to 0 to charge it nothing (a mate
    that lost an overlap, the indel-only fallback); the table maps 0 to itself.
 6. **No error goes above ¾ by the table** (a base that is pure noise is wrong 3 times in 4): where
-   the ratio raises an error above ¾, it becomes ¾, or the stated error if that is higher. An
+   the recalibration raises an error above ¾, it becomes ¾, or the stated error if that is higher. An
    identity table therefore leaves every quality exactly as stated.
 
-With tomato's 5 values each group is a single quality: each has thousands of counted mismatches.
-With 40 values, grouping keeps a rare quality from being set by a few counts.
+With tomato's 5 values each quality has thousands of counted mismatches over the first pass's 10 Mb,
+so each keeps nearly its own rate wherever the scatter is above 0. With 40 values, the pull keeps a
+rare quality from being set by a few counts. This rule replaced, on 2026-12-09 before it was used,
+one that grouped adjacent qualities until each group had 100 mismatches and gave an uncounted
+quality the ratio of the nearest counted one.
 
 ### 3.4 How calling uses the table
 
@@ -227,6 +335,20 @@ With 40 values, grouping keeps a rare quality from being set by a few counts.
   fitted rate includes the mismatches the read filter excludes.
 - **The parameter fit is unchanged.** It still fits its rates, which it uses for the error-prone
   class, contamination and the allele-frequency spectrum. They no longer set the scale.
+- **Overlapping mates** (built 2026-12-09). Where two mates show the same base, the walk charges
+  the keeper both mates' errors together, each from its own table, and gives it the stated quality
+  its table charges that product (capped at 200); where they disagree, the winner keeps 0.8 of
+  its charged error's Phred value. With identity tables this is the samtools integer rule as
+  before. Summing the stated qualities and looking the sum up once would apply the correction to
+  the pair once instead of to each mate.
+- **The parameters file** moves to format 11 (12 on `principled`, where format 11 had already
+  added `[population_structure]`): every run writes the multiplier as 1, `recalibrated`,
+  and a file of an earlier format is refused, because its fitted multiplier would count the
+  table's errors twice. A `supplied` multiplier is applied on top of the table. The file does not
+  count a `recalibrated` multiplier as fitted from reads: the measurement is in the psp headers
+  and the run report, and a shallow sample's table measured nothing.
+- **`estimate-contamination`** runs the same first pass per sample and charges reads the same
+  tables, so its census sees what the caller's does.
 - **Errors that only an indel could have made** stay as they are; the scale never applied to them
   ([`read_likelihoods.md`](read_likelihoods.md) §3.5).
 - **Visible in output.** The table, with each read group's counted bases, mismatches, mean depth
@@ -292,18 +414,21 @@ All by the owner.
   but it has not been separated.
 - **The quality-30 threshold** for counting a mismatch as another difference was the only one
   measured.
-- **Depth invariance above 30 reads and data with 40 quality values**: measured in the
-  implementation plan before the change is used.
+- **Depth below 15 reads with the quarter rule**: 10 reads was 0.12 units off on HG002 (§2.7), one
+  sample; whether the 15-read rule could move to 10 is open.
 
 ## 8. How we know it works
 
 - **Unit tests** for each rule: the other-differences count (a 3-base deletion is one difference; a
   read with 5 low-quality mismatches is kept, one with 3 high-quality mismatches is not), the drop
-  rule, the cap, the grouping, the non-increasing errors, quality 0.
+  rule, the cap, the curve and the pull toward it, the non-increasing errors, quality 0.
 - **Against the prototype.** On the 9 tomato samples at 15 reads or more (the tenth gets the
   identity table), the table agrees with the prototype's
   sample-alone, full-depth rates (`tmp/en2_judge/rates/rf2hq.tsv`) within the difference expected
   from 10 Mb of blocks against every 40th base of 8 Mb.
-- **Depth invariance.** HG002 thinned to 15, 30, 60 and 300 reads a position: every quality with
-  more than 1,000 counted mismatches agrees within 0.1 Phred units across depths.
+- **Depth invariance.** HG002 thinned to 15, 30 and 60 reads a position against its 300: over the
+  qualities with more than 1,000 counted mismatches, the mean signed difference from the 300-read
+  table is within 0.1 Phred units (owner, 2026-12-10). A depth effect pushes every quality the same
+  way and shows in the mean; counting noise, about 0.14 units at 1,000 mismatches, goes both ways
+  and cancels in it. A criterion on each quality alone failed at 60 reads with no depth effect.
 - **Calls.** The accuracy checks of the implementation plan's last milestone.

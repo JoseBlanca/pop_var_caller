@@ -1312,6 +1312,10 @@ mod tests {
     /// groups different base-quality multipliers and the identity reaches every likelihood, so a
     /// read scored against another group's calibration moves the record it is in.
     ///
+    /// **Since 2026-12-09 every run's multipliers are 1, `recalibrated`**, so no run of its own
+    /// gives read groups different ones; the edit below supplies them, which a file may legally
+    /// carry and a run applies on top of each read group's recalibration table.
+    ///
     /// It is also the only place psp mode's supplied-parameters path is compared against direct
     /// mode's: the by-name match of samples and read groups (spec §6.2, §12.5), the reference
     /// binding, and the numbers reaching the calling loop.
@@ -1347,15 +1351,16 @@ mod tests {
     /// Give each read group its own base-quality multiplier, so that which group a read belongs
     /// to reaches the genotype it is scored into.
     ///
-    /// **Three different numbers and none of them the default**: a file that left any group at
-    /// [`DEFAULT_ERROR_PROBABILITY_MULTIPLIER`](crate::calling::likelihood::DEFAULT_ERROR_PROBABILITY_MULTIPLIER)
-    /// would score that group's reads exactly as the defaults run did, and a mis-attribution
-    /// into it would be invisible again.
+    /// **Three different numbers and none of them 1**, the recalibrated multiplier the defaults
+    /// run wrote: a file that left any group at 1 would score that group's reads exactly as the
+    /// defaults run did, and a mis-attribution into it would be invisible again. **Each is
+    /// warranted `supplied`**, as a person editing the file would mark it — a number the run was
+    /// handed, which a file may legally carry and a run applies.
     fn make_the_read_groups_score_differently(parameters: &Path) {
         let text = std::fs::read_to_string(parameters).expect("the parameters file reads");
-        let the_default = format!(
-            "value = {:?}",
-            crate::calling::likelihood::DEFAULT_ERROR_PROBABILITY_MULTIPLIER
+        let the_recalibrated = format!(
+            "value = {:?}, warrant = \"recalibrated\"",
+            crate::calling::likelihood::ReadGroupCalibration::recalibrated().scale
         );
         let mut rewritten = String::with_capacity(text.len());
         for line in text.lines() {
@@ -1370,17 +1375,18 @@ mod tests {
                         .then_some(*value)
                     });
             match multiplier {
-                Some(value) => {
-                    rewritten.push_str(&line.replace(&the_default, &format!("value = {value}")))
-                }
+                Some(value) => rewritten.push_str(&line.replace(
+                    &the_recalibrated,
+                    &format!("value = {value}, warrant = \"supplied\""),
+                )),
                 None => rewritten.push_str(line),
             }
             rewritten.push('\n');
         }
         assert!(
-            rewritten.contains("value = 0.25")
-                && rewritten.contains("value = 2.5")
-                && rewritten.contains("value = 4.0"),
+            rewritten.contains("value = 0.25, warrant = \"supplied\"")
+                && rewritten.contains("value = 2.5, warrant = \"supplied\"")
+                && rewritten.contains("value = 4.0, warrant = \"supplied\""),
             "all three read groups must have been given their own multiplier:\n{rewritten}",
         );
         std::fs::write(parameters, rewritten).expect("the parameters file rewrites");

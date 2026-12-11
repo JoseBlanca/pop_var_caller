@@ -3742,6 +3742,9 @@ mod tests {
             ),
             contigs,
             read_groups: crate::psp::header::read_groups_for_tests(),
+            base_quality_recalibration: crate::psp::RecalibrationRecord::stated_for_tests(
+                crate::psp::header::read_groups_for_tests().len(),
+            ),
             observation_reach_ceiling_bp: crate::types::Bp(4_000),
             writer: WriterProvenance {
                 tool: "ng".to_string(),

@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 use crate::bam::alignment_input::{FLAG_FIRST_OF_PAIR, FLAG_PAIRED, FLAG_REVERSE_STRAND};
 use crate::read::aligned_read::AlignedRead;
+use crate::read::quality_errors::RecalibrationTable;
 use crate::types::ReadGroupId;
 // The decoder's, which is where a CIGAR run is built and read back. It sat in
 // `pileup::walker` until 2026-09-12, and the old path was the misleading one: this is
@@ -94,6 +95,7 @@ pub(crate) fn prepare_passthrough(read: AlignedRead) -> PreparedRead {
         mate_role,
         adaptor_boundary: read.adaptor_boundary,
         read_group: read.read_group,
+        quality_errors: RecalibrationTable::shared_identity(),
     }
 }
 
@@ -343,6 +345,16 @@ pub struct PreparedRead {
     /// sharing a difference no call explains mark a heterozygote made by another copy of the
     /// sequence (`doc/devel/ng/spec/hidden_paralog_filter.md` §12).
     pub differences: Vec<(u32, u32)>,
+    /// **The error each stated base quality of this read is charged**, as a natural log: its read
+    /// group's base-quality recalibration table
+    /// (`doc/devel/ng/spec/base_quality_recalibration.md` §3.4). The walk converts a quality to an
+    /// error through it, and nowhere else ([`minted_ln_read_error`]).
+    ///
+    /// Shared, because every read of a read group carries the same table. A read prepared without
+    /// one carries the identity table, which charges each quality exactly its stated error.
+    ///
+    /// [`minted_ln_read_error`]: crate::locus_generation::pileup::minted_ln_read_error
+    pub quality_errors: std::sync::Arc<RecalibrationTable>,
 }
 
 // ---------------------------------------------------------------------
@@ -439,6 +451,7 @@ mod tests {
     /// qualities, a CIGAR consuming 4.
     fn consistent_read() -> PreparedRead {
         PreparedRead {
+            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
             differences: Vec::new(),
             chrom_id: 0,
             alignment_start: 10,

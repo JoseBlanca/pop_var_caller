@@ -379,7 +379,7 @@ pub(super) fn add_clipped_snp_evidence<'r, F: RefSeq>(
             chain_id: clip_read.chain_id,
             read_group: read.read_group,
             base,
-            ln_error: minted_ln_read_error(quality, read.mq_log_err),
+            ln_error: minted_ln_read_error(&read.quality_errors, quality, read.mq_log_err),
             fwd: !read.is_reverse_strand,
             placed_left: read_placed_left(
                 u64::from(read.alignment_start),

@@ -959,6 +959,9 @@ impl PspVariantCaller {
                         sample_name: psp.header().sample.clone(),
                         read: read.read,
                         read_filters_the_walk_applied: StoredSample::read_filters_of(psp.header()),
+                        recalibration: super::recalibration::SampleRecalibrationReport::of_header(
+                            psp.header(),
+                        ),
                     }
                 })
                 .collect(),
@@ -1024,6 +1027,9 @@ pub struct StoredSample {
     /// from different reads, and a cohort assembled from files walked under different filters
     /// would otherwise call without a word about it.
     pub read_filters_the_walk_applied: BTreeMap<String, ParameterValue>,
+    /// **The base-quality recalibration the walk that wrote this file applied**, as its header
+    /// records it (`base_quality_recalibration.md` §3.4), for the run report.
+    pub recalibration: super::recalibration::SampleRecalibrationReport,
 }
 
 impl StoredSample {
@@ -1773,6 +1779,11 @@ mod tests {
             lane.id = format!("{sample}-{}", lane.id);
         }
         edit(&mut header);
+        // An edit that changed the read groups leaves the recalibration one row a read group.
+        if header.base_quality_recalibration.read_groups.len() != header.read_groups.len() {
+            header.base_quality_recalibration =
+                crate::psp::RecalibrationRecord::stated_for_tests(header.read_groups.len());
+        }
         let path = dir.path().join(format!("{sample}.psp"));
         let writer = PspWriter::create(&path, header).expect("the header writes");
         let _ = writer.finish(b"").expect("the file seals");

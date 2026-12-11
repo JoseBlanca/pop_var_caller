@@ -21,6 +21,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::{PspReadError, PspWriteError};
+use crate::psp::recalibration_section::{
+    RecalibrationRecord, WireRecalibration, check_recalibration,
+};
 use crate::psp::segmentation_section::{self, REPEAT_GROUND_KEY, WireSegmentation};
 use crate::reference_info::format_md5_hex;
 use crate::segmentation_inputs::SegmentationInputs;
@@ -68,6 +71,10 @@ pub struct Header {
     /// nothing refuses on it. `cohort_merge.md` §13 is the consumer; it reads this at
     /// open.
     pub observation_reach_ceiling_bp: Bp,
+    /// **The sample's base-quality recalibration**: what the first pass measured for each read
+    /// group and the table its reads were charged by when the records were written
+    /// ([`crate::psp::recalibration_section`]; format 1.4).
+    pub base_quality_recalibration: RecalibrationRecord,
     /// What produced the file and what it ran with.
     pub writer: WriterProvenance,
     /// The ground the sample was analysed over, and what the segmentation that shaped
@@ -508,7 +515,13 @@ pub const MAX_HEADER_BODY_BYTES: u64 = (16 * 1024 * 1024) - HEADER_FRAMING_BYTES
 /// from the reference (`hidden_paralog_filter.md` §12). A 1.2 psp carries none, and a run from it
 /// would apply the hidden-duplication filter's shared-difference rule to nothing without saying
 /// so, so it is refused.
-pub const FORMAT_VERSION: (u16, u16) = (1, 3);
+///
+/// **1.4 since 2026-12-09** (branch `bq-recal`), when the header gained
+/// `[base-quality-recalibration]`: each read group's recalibration table, which every record's
+/// errors were charged by (`base_quality_recalibration.md` §3.4). A 1.3 psp's errors were charged
+/// at the stated qualities and calling scaled them by a fitted multiplier, which a 1.4 run no
+/// longer applies, so it is refused.
+pub const FORMAT_VERSION: (u16, u16) = (1, 4);
 
 /// The largest integer a TOML value can carry: TOML's integer is signed 64-bit.
 ///
@@ -735,8 +748,8 @@ impl Header {
         if format_version.1 < FORMAT_VERSION.1 {
             return Err(written_by_another_pvc(format!(
                 "this pvc reads format {}.{} or a later {}.x; earlier psps lack the chain-id base \
-                 read-backed phase needs, type their repeats without their flank window, or carry no \
-                 shared differences",
+                 read-backed phase needs, type their repeats without their flank window, carry no \
+                 shared differences, or charge their reads without a base-quality recalibration",
                 FORMAT_VERSION.0, FORMAT_VERSION.1, FORMAT_VERSION.0
             )));
         }
@@ -838,6 +851,7 @@ fn check_rules(header: &Header) -> Result<(), BrokenRule> {
     }
     check_contigs(&header.contigs)?;
     check_read_groups(&header.read_groups)?;
+    check_recalibration(&header.base_quality_recalibration, header.read_groups.len())?;
     check_basename("writer.input-reference", &header.writer.input_reference)?;
     for input in &header.writer.input_alignments {
         check_basename("writer.input-alignments", input)?;
@@ -1196,6 +1210,7 @@ struct WireHeader {
     #[serde(default)]
     read_group: Vec<WireReadGroup>,
     writer: WireWriter,
+    base_quality_recalibration: WireRecalibration,
     // Before the manifest, deliberately: the manifest's field declarations close the
     // body, so tests (and people) can cut a body at `[[manifest.field]]` and keep every
     // other section intact.
@@ -1293,6 +1308,7 @@ impl From<&Header> for WireHeader {
             observation_reach_ceiling_bp,
             segmentation_inputs,
             writer,
+            base_quality_recalibration,
             manifest,
         } = header;
         WireHeader {
@@ -1329,6 +1345,7 @@ impl From<&Header> for WireHeader {
                 created: writer.created,
                 parameters: writer.parameters.clone(),
             },
+            base_quality_recalibration: WireRecalibration::from(base_quality_recalibration),
             manifest: WireManifest {
                 genomic_block_size_bp: manifest.genomic_block_size_bp.get(),
                 block_byte_ceiling: manifest.block_byte_ceiling,
@@ -1415,6 +1432,7 @@ impl WireHeader {
             contigs,
             read_groups,
             segmentation_inputs,
+            base_quality_recalibration: RecalibrationRecord::from(self.base_quality_recalibration),
             writer: WriterProvenance {
                 tool: self.writer.tool,
                 version: self.writer.version,
@@ -1670,6 +1688,12 @@ pub(crate) fn read_groups_for_tests() -> Vec<ReadGroupIdentity> {
     ]
 }
 
+/// The header fixture the header's own tests use, for other modules' tests of one of its sections.
+#[cfg(test)]
+pub(crate) fn a_written_header_for_tests() -> Header {
+    tests::a_written_header()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1680,7 +1704,7 @@ mod tests {
 
     /// A header that says what a real tomato run says, minus the eleven contigs the shape of
     /// these tests does not need.
-    fn a_written_header() -> Header {
+    pub(super) fn a_written_header() -> Header {
         let contigs = vec![
             ContigIdentity {
                 name: "SL4.0ch00".to_string(),
@@ -1703,6 +1727,9 @@ mod tests {
             segmentation_inputs: segmentation_section::segmentation_inputs_for_tests(&contigs),
             contigs,
             read_groups: read_groups_for_tests(),
+            base_quality_recalibration: crate::psp::RecalibrationRecord::stated_for_tests(
+                read_groups_for_tests().len(),
+            ),
             observation_reach_ceiling_bp: Bp(4_000),
             writer: WriterProvenance {
                 tool: "ng".to_string(),
@@ -2072,7 +2099,7 @@ mod tests {
         assert_eq!(&bytes[..4], b"NGP\n");
         let body = body_of(&bytes);
         for expected in [
-            "format-version = \"1.3\"",
+            "format-version = \"1.4\"",
             "sample = \"SRR7279481\"",
             "genomic-block-size-bp = 100000",
             "look-back-window-log = 15",
@@ -2212,7 +2239,7 @@ mod tests {
             .filter(|line| !line.starts_with("repeat-ground"))
             .map(|line| format!("{line}\n"))
             .collect();
-        let an_older_layout = "format-version = \"1.3\"\n\
+        let an_older_layout = "format-version = \"1.4\"\n\
                                sample = 7\n\
                                [segmentation]\n\
                                whatever-1-2-had = true\n";
@@ -2237,7 +2264,7 @@ mod tests {
         let mut written = a_written_header();
         let bytes = written.encode().expect("a valid header encodes");
         let body = body_of(&bytes)
-            .replace("format-version = \"1.3\"", "format-version = \"1.5\"")
+            .replace("format-version = \"1.4\"", "format-version = \"1.5\"")
             .replace("sample = ", "a-key-a-later-minor-added = 4000\nsample = ");
 
         written.format_version = (1, 5);
@@ -2255,9 +2282,9 @@ mod tests {
     fn the_writer_refuses_to_stamp_a_version_it_does_not_produce() {
         let mut header = a_written_header();
         header.format_version = (2, 1);
-        let refused = header.encode().expect_err("this writer produces 1.3");
+        let refused = header.encode().expect_err("this writer produces 1.4");
         assert!(
-            refused.to_string().contains("produces 1.3"),
+            refused.to_string().contains("produces 1.4"),
             "got {refused}"
         );
     }

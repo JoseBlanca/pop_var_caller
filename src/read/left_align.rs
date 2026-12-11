@@ -25,6 +25,7 @@ use crate::bam::alignment_input::cigar_ref_span;
 use crate::read::aligned_read::AlignedRead;
 use crate::read::prepared_read::PreparedRead;
 use crate::read::prepared_read::prepare_passthrough;
+use crate::read::quality_errors::SampleQualityErrors;
 use crate::ref_seq::{EvictableRefSeq, RefSeq};
 use crate::types::ContigId;
 
@@ -92,6 +93,10 @@ pub struct LeftAlignPreparer<R: RefSeq> {
     /// The prior of the repeat-shift check ([`crate::read::shift_check`]), in Phred; `None`
     /// skips the check, and then a read with no indel fetches no reference at all.
     shift_prior: Option<f64>,
+    /// The sample's base-quality recalibration tables, one per read group: each read prepared
+    /// carries its read group's ([`PreparedRead::quality_errors`]). `None` leaves every read on
+    /// the identity table, its stated qualities.
+    quality_errors: Option<std::sync::Arc<SampleQualityErrors>>,
 }
 
 impl<R: RefSeq> LeftAlignPreparer<R> {
@@ -100,7 +105,19 @@ impl<R: RefSeq> LeftAlignPreparer<R> {
         Self {
             reference,
             shift_prior: crate::read::shift_check::shift_prior_phred(),
+            quality_errors: None,
         }
+    }
+
+    /// The same preparer, giving each read its read group's table from `quality_errors`
+    /// (`doc/devel/ng/spec/base_quality_recalibration.md` §3.4).
+    #[must_use]
+    pub fn with_quality_errors(
+        mut self,
+        quality_errors: std::sync::Arc<SampleQualityErrors>,
+    ) -> Self {
+        self.quality_errors = Some(quality_errors);
+        self
     }
 
     /// The same preparer without the repeat-shift check: indels left-aligned, qualities as the
@@ -242,7 +259,20 @@ impl<R: RefSeq + EvictableRefSeq> ReadPreparer for LeftAlignPreparer<R> {
         // raw qualities as `bq_baq` and the read group — is production's `--no-baq` arm, called
         // rather than re-derived, which is what makes the parity fixture exact on every field this
         // step does not itself compute (spec §9, §11).
-        Ok(Some(prepare_passthrough(read)))
+        let mut prepared = prepare_passthrough(read);
+        if let Some(tables) = &self.quality_errors {
+            prepared.quality_errors = tables.of(prepared.read_group);
+            // A base that extends the run read just before it takes the quality its run class
+            // was measured at, before anything converts a quality into an error
+            // (`crate::read::quality_errors`, prototype on branch `context-errors`).
+            let table = std::sync::Arc::clone(&prepared.quality_errors);
+            table.apply_run_extension(
+                &prepared.seq,
+                &mut prepared.bq_baq,
+                prepared.is_reverse_strand,
+            );
+        }
+        Ok(Some(prepared))
     }
 
     /// Release the reference bases already left behind — see the trait method.

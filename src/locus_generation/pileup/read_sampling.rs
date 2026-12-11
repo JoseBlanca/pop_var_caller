@@ -106,6 +106,8 @@ mod tests {
 
     fn read(qname: &str, alignment_start: u32, mate_role: MateRole) -> PreparedRead {
         PreparedRead {
+            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(
+            ),
             differences: Vec::new(),
             chrom_id: 0,
             alignment_start,

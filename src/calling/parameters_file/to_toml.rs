@@ -104,13 +104,13 @@ impl ParametersFile {
             &[
                 "Every number this run scored its reads under, and what each one rests on.",
                 "",
-                "A number that could be fitted carries a `warrant`: fitted_here, borrowed, supplied or defaulted. **If you edit one, change its warrant to \"supplied\" and delete its `observations`** — otherwise this file says a number you typed was measured, and the run that reads it will report it that way. A `supplied` number that still carries `observations` came that way from another run's file, and those counts are that run's.",
+                "A number that could be fitted carries a `warrant`: fitted_here, borrowed, supplied, defaulted or, on the base-quality multiplier alone, recalibrated. **If you edit one, change its warrant to \"supplied\" and delete its `observations`** — otherwise this file says a number you typed was measured, and the run that reads it will report it that way. A `supplied` number that still carries `observations` came that way from another run's file, and those counts are that run's.",
                 "",
                 "A number the fit measured also carries a `standard_error` where it could compute one: how far the number would typically move if the same kind of data were drawn again, on the number's own scale. It comes from how sharply the fit's likelihood falls away from the number, or for a rate counted directly from the spread of the count, and near either end of the number's range it is not the spread of a bell curve. **No `standard_error` is not an error of zero**: it means nothing determined the number — no reads, a stated default — or no error is computed for it. A `supplied` number's `standard_error`, like its `observations`, is that of the fit that first produced it. If you edit a number, delete its `standard_error` with its `observations`.",
                 "",
                 "**Three keys do not take every warrant.** `repeat_tracts.fallback_between_locus_share` and `repeat_tracts.fallback_between_locus_share_with_own_shares` are `fitted_here` only where a stratum row of this file carries a `between_locus_share` for them to be the median of, and `defaulted` only at their built-in 1/11 (0.0909…) and 1/2; `stated_constants.repeat_tract_outlier_weight` is `defaulted` only at the built-in constant. All three take `supplied` freely, which is what you write when you change one. Anything else is refused, and says so.",
                 "",
-                "**What that checking reaches, and what it cannot.** It reaches those three keys and nowhere else. It cannot catch a number you changed that still says `fitted_here` or `borrowed`: nothing in this file can tell your value from a fitted one, so the run will report it as measured, with the old `observations` count still beside it. And on every other key a `defaulted` warrant is checked against nothing — including the inbreeding coefficient, whose built-in number is 0.0. The base-quality multiplier is not one of them: a `defaulted` multiplier is **not** fixed at its built-in 2.0, and the note beside `base_quality_calibration` says what it is instead. A `defaulted` substitution rate is the one to avoid writing by hand, and the reason is worth stating because a note further down looks like it contradicts this: the caller **does** default that number, at the tract and for the cells that need it, but it never writes one as a row here — so a `defaulted` warrant on a row of `substitution_rate_by_stratum` is a claim no build makes.",
+                "**What that checking reaches, and what it cannot.** It reaches those three keys and nowhere else. It cannot catch a number you changed that still says `fitted_here` or `borrowed`: nothing in this file can tell your value from a fitted one, so the run will report it as measured, with the old `observations` count still beside it. And on every other key a `defaulted` warrant is checked against nothing — including the inbreeding coefficient, whose built-in number is 0.0. The base-quality multiplier is checked: under `recalibrated` it is 1, and the note beside `base_quality_calibration` says why. A `defaulted` substitution rate is the one to avoid writing by hand, and the reason is worth stating because a note further down looks like it contradicts this: the caller **does** default that number, at the tract and for the cells that need it, but it never writes one as a row here — so a `defaulted` warrant on a row of `substitution_rate_by_stratum` is a claim no build makes.",
                 "",
                 "The slippage numbers, the prior's two concentrations and the allele length variation rows carry no warrant — they say where they came from another way, and there is nowhere in them to record that you changed one. Note such an edit elsewhere.",
                 "",
@@ -190,9 +190,9 @@ impl ParametersFile {
         note(
             &mut out,
             &[
-                "What each read's own reported error probability is multiplied by, per read group. Above one says the instrument was optimistic and the reads are worse than it claimed; below one says they are better; one leaves the qualities exactly as reported. It is not a multiplier on the Phred score, which moves the other way.",
+                "What each read's error probability is multiplied by, per read group, on top of its base-quality recalibration. **A run writes 1, `recalibrated`, for every read group**: each read was already charged the error its read group's recalibration table gives its stated quality, measured on that read group's own reads before the walk (or the stated quality itself, where the sample has fewer than 15 reads a position or the read group fewer than 100 mismatches counted). The tables, and which read groups kept their stated qualities, are in each psp's header and in the run report, not in this file, so this file does not count the multiplier as fitted from reads.",
                 "",
-                "**A `defaulted` multiplier is not one fixed number**, and the rows below say `not calibrated` where it applies. A read group no error rate could be fitted for is *charged the caller's stated rate of one error in a thousand* rather than taken at the quality it reported — so its multiplier is that stated rate divided by this library's own mean reported error, and rises above one wherever the instrument claimed better than one in a thousand. A library averaging Q36 gets 4.0: every base of it is scored four times likelier to be wrong than the file it came in said. **The exception is a run that fitted nothing at all**, which read nothing to take a mean over and writes the caller's default of 2.0: every read twice as likely to be wrong as the file it came in said.",
+                "Above one says the reads are worse than their charged errors claim; below one, better. It is not a multiplier on the Phred score, which moves the other way. **To apply one, write it as `supplied`**; a `recalibrated` multiplier other than 1 is refused.",
             ],
         );
         one_a_line_with_notes(
@@ -1174,7 +1174,7 @@ fn how_much_was_fitted(file: &ParametersFile) -> Vec<String> {
     let mut note = if what.nothing_was_fitted() {
         vec![
             format!(
-                "**Nothing in this file was fitted from reads** — 0 of its {groups} groups of numbers. Every number here is a constant compiled into this caller or a value somebody handed it, and your reads were all scored under them."
+                "**Nothing in this file was fitted from reads** — 0 of its {groups} groups of numbers. Every number here is a constant compiled into this caller or a value somebody handed it, and your reads were all scored under them, on top of each read group's base-quality recalibration: that was measured on the reads themselves before the walk, and is in the psp headers and the run report rather than here."
             ),
             String::new(),
             format!(
@@ -1207,7 +1207,7 @@ fn how_much_was_fitted(file: &ParametersFile) -> Vec<String> {
         .partition(|group: &GroupOfNumbers| group.states_whose_reads());
     note.push(String::new());
     note.push(format!(
-        "**Whose reads is a second question, and only {} of the {groups} groups answer it.** {} carry a `warrant` on every number: `fitted_here` means it was estimated from that read group's or that sample's own reads; `borrowed` means there was too little of them, so the mean of the sample's other read groups was taken; `supplied` means the run was handed the number rather than fitting it; `defaulted` means nothing could be fitted and nothing was supplied, so a stated constant was used.",
+        "**Whose reads is a second question, and only {} of the {groups} groups answer it.** {} carry a `warrant` on every number: `fitted_here` means it was estimated from that read group's or that sample's own reads; `borrowed` means there was too little of them, so the mean of the sample's other read groups was taken; `supplied` means the run was handed the number rather than fitting it; `defaulted` means nothing could be fitted and nothing was supplied, so a stated constant was used; `recalibrated`, on the base-quality multiplier only, means the multiplier is 1 because each read was already charged its read group's base-quality recalibration table.",
         with_a_warrant.len(),
         a_capitalised_list_of_groups(&with_a_warrant),
     ));
@@ -1942,6 +1942,7 @@ pub(super) fn the_word_for_warrant(warrant: Warrant) -> &'static str {
         Warrant::Borrowed => "borrowed",
         Warrant::Supplied => "supplied",
         Warrant::Defaulted => "defaulted",
+        Warrant::Recalibrated => "recalibrated",
     }
 }
 

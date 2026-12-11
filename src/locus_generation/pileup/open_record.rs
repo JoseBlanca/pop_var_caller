@@ -17,7 +17,7 @@
 
 use smallvec::SmallVec;
 
-use crate::read::prepared_read::phred_to_ln_perr;
+use crate::read::quality_errors::RecalibrationTable;
 use crate::ref_seq::{RefSeq, RefSeqError};
 use crate::types::ChainId;
 use crate::types::{ContigId, GenomeRegion, Position, ReadGroupId};
@@ -1293,7 +1293,7 @@ impl OpenPileupRecord {
             let mapq = u32::from(read.mapq);
             let minted = AlleleSupportStats {
                 num_obs: 1,
-                q_sum: minted_ln_read_error(min_q, read.mq_log_err),
+                q_sum: minted_ln_read_error(&read.quality_errors, min_q, read.mq_log_err),
                 fwd: u32::from(!read.is_reverse_strand),
                 placed_left: u32::from(read_placed_left(
                     u64::from(read.alignment_start),
@@ -2633,7 +2633,11 @@ fn fold_read_into_record(
     );
 
     let base_quality = min_bq_for_read(window_events, bq_fallback);
-    let ln_q = minted_ln_read_error(base_quality, active.read.mq_log_err);
+    let ln_q = minted_ln_read_error(
+        &active.read.quality_errors,
+        base_quality,
+        active.read.mq_log_err,
+    );
     let mapq = u32::from(active.read.mapq);
     let new_contribution = AlleleSupportStats {
         num_obs: 1,
@@ -4014,8 +4018,12 @@ fn min_bq_for_read(window_events: &[ReadEvent], fallback_bq: u8) -> u8 {
 /// column paths agree on one read. §12's test asking for the *scaled* probabilities' mean to come
 /// back as the fitted rate belongs to the read likelihood, which is what applies the scale;
 /// nothing here does.
-pub(crate) fn minted_ln_read_error(base_quality: u8, mq_log_err: f64) -> f64 {
-    phred_to_ln_perr(base_quality).max(mq_log_err)
+pub(crate) fn minted_ln_read_error(
+    quality_errors: &RecalibrationTable,
+    base_quality: u8,
+    mq_log_err: f64,
+) -> f64 {
+    quality_errors.ln_error(base_quality).max(mq_log_err)
 }
 
 /// One read's contribution to the current walker position. The
@@ -4155,7 +4163,7 @@ mod tests {
             (0, -3.0, 0.0),
         ] {
             assert_eq!(
-                minted_ln_read_error(base_quality, mq_log_err),
+                minted_ln_read_error(&RecalibrationTable::identity(), base_quality, mq_log_err),
                 expected,
                 "Phred {base_quality} with mapping-quality log-error {mq_log_err}",
             );
@@ -4198,8 +4206,11 @@ mod tests {
         // Both paths now round to the type's step, so the comparison is between the two
         // rounded values — which is the whole point: it is exact, where comparing two `f64`
         // sums needed a tolerance.
-        let expected =
-            crate::types::SummedLogError::from_nats(minted_ln_read_error(BQ, MQ_LOG_ERR));
+        let expected = crate::types::SummedLogError::from_nats(minted_ln_read_error(
+            &RecalibrationTable::identity(),
+            BQ,
+            MQ_LOG_ERR,
+        ));
 
         // An ordinary column: one read, matching the reference, nothing to reconcile.
         let clean = drive_walker(
@@ -4234,6 +4245,57 @@ mod tests {
             general, expected,
             "the general fold charged the same read differently from the ordinary column",
         );
+    }
+
+    /// **A read's recalibration table decides its charge on both column paths.** The same two
+    /// walks as above, with the read's mapping term made negligible so its base term decides, run
+    /// once with the identity table and once with a table that doubles every error: on the
+    /// ordinary-column path and on the general fold, the doubled read is charged ln 2 more.
+    #[test]
+    fn a_doubled_table_doubles_the_charge_on_both_column_paths() {
+        use crate::locus_generation::pileup::tests::{MockFasta, drive_walker, snp_read};
+        const BQ: u8 = 33;
+        let doubled = std::sync::Arc::new(RecalibrationTable::scaled_identity(2.0));
+        let with_table = |mut read: PreparedRead, table: &std::sync::Arc<RecalibrationTable>| {
+            read.mq_log_err = -20.0;
+            read.quality_errors = std::sync::Arc::clone(table);
+            read
+        };
+        let identity = RecalibrationTable::shared_identity();
+
+        let ordinary = |table| {
+            let read = with_table(snp_read("clean", 1, b"ACGT", &[BQ; 4]), table);
+            drive_walker(vec![read], MockFasta::new("ACGT"))[1]
+                .reference_observation()
+                .q_sum
+                .nats()
+        };
+        let general = |table| {
+            let mut read = with_table(snp_read("deleting", 1, b"AT", &[BQ; 2]), table);
+            read.alignment_end = 4;
+            read.cigar = vec![CigarOp::Match(1), CigarOp::Deletion(2), CigarOp::Match(1)];
+            let loci = drive_walker(vec![read], MockFasta::new("ACGT"));
+            let record = loci
+                .iter()
+                .find(|locus| locus.reference_bases.len() > 1)
+                .expect("the deletion opens a record wider than one base");
+            record
+                .observations
+                .iter()
+                .find(|observed| observed.bases.len() < record.reference_bases.len())
+                .map(|observed| observed.q_sum.nats())
+                .expect("the deleting read shows fewer bases than the record spans")
+        };
+        let step = 1.0 / crate::types::SummedLogError::STEPS_PER_NAT as f64;
+        for (path, identity_charge, doubled_charge) in [
+            ("ordinary column", ordinary(&identity), ordinary(&doubled)),
+            ("general fold", general(&identity), general(&doubled)),
+        ] {
+            assert!(
+                (doubled_charge - identity_charge - std::f64::consts::LN_2).abs() <= step,
+                "{path}: {identity_charge} with the identity, {doubled_charge} doubled",
+            );
+        }
     }
 
     /// **How the general fold picks the quality it hands the mint: the smallest in the
@@ -4955,6 +5017,8 @@ mod tests {
         let contig = "ACGTACGTACGTACGTACGTACGTA"; // 25 bases
         let read =
             |qname: &str, start: u32, end: u32, cigar: Vec<CigarOp>, seq: Vec<u8>| PreparedRead {
+                quality_errors:
+                    crate::read::quality_errors::RecalibrationTable::shared_identity(),
                 differences: Vec::new(),
                 chrom_id: 0,
                 alignment_start: start,
@@ -5120,6 +5184,8 @@ mod tests {
         seq: Vec<u8>,
     ) -> PreparedRead {
         PreparedRead {
+            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(
+            ),
             differences: Vec::new(),
             chrom_id: 0,
             alignment_start: start,

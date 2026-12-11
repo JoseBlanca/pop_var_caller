@@ -169,7 +169,11 @@ supplied file cannot be paired with a run at a different ploidy without saying s
 > table was applied. That is a **fifth warrant state** beside the four of §2, which needs its own
 > spelling in the file, a place in the ranking that decides which warrant survives a merge (ranked
 > with `Fitted`: both are measured on the run's own data), and the spelling test updated. The table
-> itself lives in the psp header and the run report, not in this file.
+> itself lives in the psp header and the run report, not in this file. The file written after
+> recalibration is **format 12**, and a run refuses any earlier format, since its fitted multiplier
+> would count the table's errors twice. (On the `bq-recal` branch alone it was format 11; it became
+> 12 when `bq-recal` merged into `principled`, where format 11 had already added
+> `[population_structure]`.)
 
 **One multiplier on each read's own reported error probability**, per read group, with its warrant
 and the number of observations behind it.

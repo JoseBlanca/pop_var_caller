@@ -351,7 +351,22 @@ mod tests {
     /// carries the section, with one group and the reason (this fixture is below the fit's eight
     /// samples or hundred markers). Checked on the code-quality oracle's real-data files, where the
     /// version line and that section were the only differences, and every VCF record matched.
-    const FITTED_PARAMETERS_MD5: &str = "fd7c944e547d234445dd635a9c6282a7";
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64)**, for
+    /// base-quality recalibration (`base_quality_recalibration.md` §3.4): every library's
+    /// multiplier is now 1, warranted `recalibrated`, with no count or error, where the fit set
+    /// it from its rate; `format_version` is 11; and the file's opening count of fitted groups and
+    /// prose move with the warrant. The fixture is shallower than 15 reads a position, so its
+    /// tables are the identity and the multipliers' change is the whole arithmetic change.
+    /// After it, the change was measured on the real cohorts by `scripts/code_quality_oracle.sh`
+    /// (`doc/devel/reports/implementations/base_quality_recalibration_oracle_2026-12-09.md`), and
+    /// macOS (arm64) writes the same bytes. It was `642e72a3bc3aeb828934025a2972408b`.
+    ///
+    /// **Re-recorded 2026-12-10** when `bq-recal` merged into `principled`: format 12, with both
+    /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
+    /// It was `480ebb0e9d49fb2177ee76750b44f384` on `bq-recal`
+    /// and `fd7c944e547d234445dd635a9c6282a7` on `principled`.
+    const FITTED_PARAMETERS_MD5: &str = "dce7c7201a62749946c87095cd487b8e";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -628,7 +643,19 @@ mod tests {
     /// groups the file gained: only the `##pvcParameters` header line moved, because it carries the
     /// parameters file's checksum; no record changed (checked on the code-quality oracle's real-data
     /// calls).
-    const CALLS_MD5: &str = "d237301333d0457bb4846d5ecfce7152";
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64)**, with the
+    /// fit above: the calls are scored under multipliers of 1 in place of the fitted ones, and
+    /// the `##pvcParameters` md5 moves.
+    /// After it, the change was measured on the real cohorts by `scripts/code_quality_oracle.sh`
+    /// (`doc/devel/reports/implementations/base_quality_recalibration_oracle_2026-12-09.md`), and
+    /// macOS (arm64) writes the same bytes. It was `5d649436c0bdeddb18843a39004f0ba9`.
+    ///
+    /// **Re-recorded 2026-12-10** when `bq-recal` merged into `principled`: format 12, with both
+    /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
+    /// It was `f7a51b9820c76c86859633bca31ce56f` on `bq-recal`
+    /// and `d237301333d0457bb4846d5ecfce7152` on `principled`.
+    const CALLS_MD5: &str = "ec927af0327be6e6db49a68a408be42e";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -832,7 +859,22 @@ mod tests {
     /// carries the section, with one group and the reason (this fixture is below the fit's eight
     /// samples or hundred markers). Checked on the code-quality oracle's real-data files, where the
     /// version line and that section were the only differences, and every VCF record matched.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "81db6a57aacf9893345108f4288e535d";
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64)**, for
+    /// base-quality recalibration (`base_quality_recalibration.md` §3.4): every library's
+    /// multiplier is now 1, warranted `recalibrated`, with no count or error, where the fit set
+    /// it from its rate; `format_version` is 11; and the file's opening count of fitted groups and
+    /// prose move with the warrant. The fixture is shallower than 15 reads a position, so its
+    /// tables are the identity and the multipliers' change is the whole arithmetic change.
+    /// After it, the change was measured on the real cohorts by `scripts/code_quality_oracle.sh`
+    /// (`doc/devel/reports/implementations/base_quality_recalibration_oracle_2026-12-09.md`), and
+    /// macOS (arm64) writes the same bytes. It was `42bea155a69a62f55fd5fb99240fcfca`.
+    ///
+    /// **Re-recorded 2026-12-10** when `bq-recal` merged into `principled`: format 12, with both
+    /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
+    /// It was `e5033c74131440658f9af5a83b8d2cf1` on `bq-recal`
+    /// and `81db6a57aacf9893345108f4288e535d` on `principled`.
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "bd6c6e4e9564c4c671fb3aded1209226";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1094,7 +1136,19 @@ mod tests {
     /// groups the file gained: only the `##pvcParameters` header line moved, because it carries the
     /// parameters file's checksum; no record changed (checked on the code-quality oracle's real-data
     /// calls).
-    const WITH_ERRORS_CALLS_MD5: &str = "db22762bb066f67b0a10b0d5bb95e472";
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64)**, with the
+    /// fit above: the calls are scored under multipliers of 1 in place of the fitted ones, and
+    /// the `##pvcParameters` md5 moves.
+    /// After it, the change was measured on the real cohorts by `scripts/code_quality_oracle.sh`
+    /// (`doc/devel/reports/implementations/base_quality_recalibration_oracle_2026-12-09.md`), and
+    /// macOS (arm64) writes the same bytes. It was `e7762238c1df417cd10f34d09174b9c0`.
+    ///
+    /// **Re-recorded 2026-12-10** when `bq-recal` merged into `principled`: format 12, with both
+    /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
+    /// It was `ecfdddedc3c638762d8c0ac7ffde9d79` on `bq-recal`
+    /// and `db22762bb066f67b0a10b0d5bb95e472` on `principled`.
+    const WITH_ERRORS_CALLS_MD5: &str = "a8a2433be5a88b9f406286b6100f0ad2";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1306,7 +1360,22 @@ mod tests {
     /// carries the section, with one group and the reason (this fixture is below the fit's eight
     /// samples or hundred markers). Checked on the code-quality oracle's real-data files, where the
     /// version line and that section were the only differences, and every VCF record matched.
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "01103a78a1695aa0b8310099952d4db6";
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64)**, for
+    /// base-quality recalibration (`base_quality_recalibration.md` §3.4): every library's
+    /// multiplier is now 1, warranted `recalibrated`, with no count or error, where the fit set
+    /// it from its rate; `format_version` is 11; and the file's opening count of fitted groups and
+    /// prose move with the warrant. The fixture is shallower than 15 reads a position, so its
+    /// tables are the identity and the multipliers' change is the whole arithmetic change.
+    /// After it, the change was measured on the real cohorts by `scripts/code_quality_oracle.sh`
+    /// (`doc/devel/reports/implementations/base_quality_recalibration_oracle_2026-12-09.md`), and
+    /// macOS (arm64) writes the same bytes. It was `26f92f9901bcbf9233daf76e41cae7a2`.
+    ///
+    /// **Re-recorded 2026-12-10** when `bq-recal` merged into `principled`: format 12, with both
+    /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
+    /// It was `7835cdf48d823e5d09772bde322464ec` on `bq-recal`
+    /// and `01103a78a1695aa0b8310099952d4db6` on `principled`.
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "72ff88f6826eddc165e499c033d890a6";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1588,7 +1657,19 @@ mod tests {
     /// groups the file gained: only the `##pvcParameters` header line moved, because it carries the
     /// parameters file's checksum; no record changed (checked on the code-quality oracle's real-data
     /// calls).
-    const OF_21_SAMPLES_CALLS_MD5: &str = "fbb294b9b04c67e96c98704720f364d7";
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64)**, with the
+    /// fit above: the calls are scored under multipliers of 1 in place of the fitted ones, and
+    /// the `##pvcParameters` md5 moves.
+    /// After it, the change was measured on the real cohorts by `scripts/code_quality_oracle.sh`
+    /// (`doc/devel/reports/implementations/base_quality_recalibration_oracle_2026-12-09.md`), and
+    /// macOS (arm64) writes the same bytes. It was `e5719b39328eb678fcf8e7836066e3f2`.
+    ///
+    /// **Re-recorded 2026-12-10** when `bq-recal` merged into `principled`: format 12, with both
+    /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
+    /// It was `30b61df295b3592178aea76e752de745` on `bq-recal`
+    /// and `fbb294b9b04c67e96c98704720f364d7` on `principled`.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "d10769865832589264b9fc1edce8b92d";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).
@@ -1749,18 +1830,27 @@ mod tests {
 
     /// **The fit's standard errors have their recorded checksums** — recorded on arm64 Linux (glibc)
     /// and arm64 macOS; x86_64 not yet compared: the same cohort with sequencing errors in its
-    /// reads, whose file carries a standard error on every library's multiplier.
+    /// reads.
+    ///
+    /// **⚑ Since 2026-12-09 this file carries no error from the fit's matrix.** Until then every
+    /// library's multiplier carried one; now each multiplier is 1, `recalibrated`, with none, and
+    /// the two samples leave the density's and the inbreeding coefficients' errors unwritten. What
+    /// the checksums still pin here is the rest of the fit and the calls on reads with sequencing
+    /// errors; the matrix's errors are pinned by the 21-sample test below.
     #[test]
     fn a_fit_with_standard_errors_writes_the_same_bytes_on_every_platform() {
         let (fitted, called) = one_run_of(a_varying_cohort_with_sequencing_errors_on_disk, THREADS);
-        let multipliers_with_an_error = fitted
+        let recalibrated_multipliers = fitted
             .lines()
-            .filter(|line| line.contains("error_probability_multiplier = { value = "))
-            .filter(|line| line.contains("standard_error = "))
+            .filter(|line| {
+                line.contains(
+                    "error_probability_multiplier = { value = 1.0, warrant = \"recalibrated\" }",
+                )
+            })
             .count();
         assert_eq!(
-            multipliers_with_an_error, 3,
-            "each of the three libraries' multipliers carries the error this test exists to pin:\n\
+            recalibrated_multipliers, 3,
+            "each of the three libraries' multipliers is the recalibration's 1, with no error:\n\
              {fitted}"
         );
         let fitted_md5 = md5_hex(fitted.as_bytes());
@@ -1799,20 +1889,33 @@ mod tests {
     }
 
     /// **The errors computed a sample's block at a time have their recorded checksums too**: 21
-    /// samples, past the 20 at which the fit stops keeping the whole matrix. Every library's
-    /// multiplier carries an error.
+    /// samples, past the 20 at which the fit stops keeping the whole matrix.
+    ///
+    /// Until 2026-12-09 every library's multiplier carried such an error. Since then each
+    /// multiplier is 1, `recalibrated`, with none, and the matrix's errors reach the file through
+    /// the fitted density instead: its fixed non-reference share carries one.
     #[test]
     fn errors_computed_a_block_at_a_time_write_the_same_bytes_on_every_platform() {
         let (fitted, called) = one_run_of(a_cohort_past_the_whole_matrix, THREADS);
         let read_groups = SAMPLES_PAST_THE_WHOLE_MATRIX + 1;
-        let multipliers_with_an_error = fitted
+        let recalibrated_multipliers = fitted
             .lines()
-            .filter(|line| line.contains("error_probability_multiplier = { value = "))
-            .filter(|line| line.contains("standard_error = "))
+            .filter(|line| {
+                line.contains(
+                    "error_probability_multiplier = { value = 1.0, warrant = \"recalibrated\" }",
+                )
+            })
             .count();
         assert_eq!(
-            multipliers_with_an_error, read_groups,
-            "each of the {read_groups} libraries' multipliers carries an error:\n{fitted}"
+            recalibrated_multipliers, read_groups,
+            "each of the {read_groups} libraries' multipliers is the recalibration's 1:\n{fitted}"
+        );
+        assert!(
+            fitted
+                .lines()
+                .any(|line| line.starts_with("fixed_non_reference_share = ")
+                    && line.contains("standard_error = ")),
+            "the fitted density carries an error computed a block at a time:\n{fitted}"
         );
         let fitted_md5 = md5_hex(fitted.as_bytes());
         let calls_md5 = md5_hex(called.as_bytes());

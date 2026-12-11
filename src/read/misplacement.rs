@@ -645,6 +645,7 @@ mod tests {
             seq[i] = if seq[i] == b'A' { b'C' } else { b'A' };
         }
         PreparedRead {
+            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
             differences: Vec::new(),
             chrom_id: 0,
             alignment_start: start,

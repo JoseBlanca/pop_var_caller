@@ -91,6 +91,8 @@ fn a_run(
     per_sample: Vec<SampleWalkTallies>,
 ) -> WrittenCohort {
     WrittenCohort {
+        // No sample's recalibration: the report prints none, as for a run of no sample.
+        recalibration_reports: Vec::new(),
         // The run report says nothing about the coverage histograms — the hidden-duplication
         // filter is their only consumer and it is built on its own plan.
         window_coverage_histograms: Vec::new(),
@@ -1015,6 +1017,11 @@ fn a_stored_sample(
 ) -> StoredSample {
     StoredSample {
         sample_name: name.to_owned(),
+        recalibration: crate::run::recalibration::SampleRecalibrationReport {
+            sample: name.to_owned(),
+            record: crate::psp::RecalibrationRecord::stated_for_tests(1),
+            read_group_names: vec![format!("{name}-lane1")],
+        },
         read: StoredSampleTallies {
             loci_read,
             reads_compared_with_reference,
