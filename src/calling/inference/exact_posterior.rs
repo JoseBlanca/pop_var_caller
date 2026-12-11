@@ -688,5 +688,7 @@ fn tridiagonal_eigen(diagonal: &mut [f64], off: &mut [f64], first_row: &mut [f64
     }
 }
 
+pub(crate) mod groups;
+
 #[cfg(test)]
 mod tests;

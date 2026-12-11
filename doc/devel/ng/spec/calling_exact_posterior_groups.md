@@ -170,7 +170,8 @@ Both are placed at each site from that site's evidence.
 
 ### 5.1 Each group's points
 
-**Placed from the group's evidence alone, with no prior**: the curve `E_g(p)` in `z = logit p`.
+**Placed from the group's evidence alone, under a flat prior on `p`**: the curve `E_g(p)` in
+`z = logit p`.
 Leaving the prior out lets the points cover wherever any ancestral frequency could send the group.
 
 The rule is `calling_exact_posterior.md` §3's, with the group in place of the cohort:
@@ -196,6 +197,11 @@ The rule is `calling_exact_posterior.md` §3's, with the group in place of the c
    with `I_x` the regularised incomplete Beta (`genetics::regularised_incomplete_beta`). `r` up to
    3 covers the straight line times the genotype prior's quadratic.
 
+   **The upper end is integrated as a lower end**, in `q = 1 − p` against `Beta(q; b, a)`, and
+   the polynomial is rewritten in `q`. Written directly as `I_1(…) − I_(1 − p_e)(…)`, it would
+   subtract two numbers close to 1 and lose the digits that matter when the drift Beta's mass near
+   1 is small.
+
 **Why a straight line is enough on an end.** An end matters only where the group's reads are
 consistent with the allele being absent from the group (or fixed in it). There the evidence barely
 changes over an interval a hundredth of a chromosome wide. Where a group's reads show the allele,
@@ -209,8 +215,15 @@ of information. **A pair of groups is kept only above its break-even**, the F_ST
 frequency is better estimated from its own samples than from the cohort (`cohort_groups_prior.md`
 §9.6), and that is about where the drift becomes wider than the evidence. So in a fitted split the
 drift Beta is at least about as wide as the evidence peak, and the evidence's points resolve it.
-The build checks this against a dense grid (§7). It is the assumption most likely to fail at the
-edge of the merge rule.
+
+**Where it is not, the peak's points are cut into pieces.** Below the merge rule, or with deep
+groups, the drift Beta can be narrower than the evidence peak; 24 points spread over the peak's
+± 7σ then sample a narrow Beta too coarsely. Measured against the dense grid, F_ST 0.01 with ten
+reads a sample was off by 2 in 10,000. So the peak interval is cut into `⌈σ / σ_drift⌉` equal
+pieces, at most 8 (`PEAK_PIECES_MAX`), each with its own 24 points, where
+`σ_drift = √(f_g / (p(1 − p)))` is the drift Beta's width in `z` at the peak. A split fitted
+above its break-even gets one piece, as before. With the pieces, every case tried (F_ST 0.003 to
+0.03, 3 to 30 reads) is within 3 in 100,000 of the dense grid.
 
 ### 5.2 The ancestral points
 
@@ -221,10 +234,11 @@ costs no sample evaluation, only a sum over each group's points of the drift Bet
 1. **The two ends**, `[0, p_e]` and `[1 − p_e, 1]`, `p_e = 0.01/(2n)` as today, with four
    Gauss–Jacobi points weighted by the seed's own pile-up. As `p₀ → 0` the drift Beta collapses
    onto 0 and `I_g(p₀)` tends to the group's evidence at 0, a smooth limit.
-2. **The peak**, by Newton's method on `ln Beta(p₀) + Σ_g ln I_g(p₀)`. The derivatives are exact.
-   The drift Beta's derivative in `p₀` needs digamma and trigamma of `p₀·c_g` and `(1 − p₀)·c_g`.
-   pvc has both in the parameter fit (`parameter_estimation/joint/fit/beta_quadrature.rs`), and they
-   move to `genetics.rs`. 24 Gauss–Legendre points over ± 7σ.
+2. **The peak**, by Newton's method on `ln Beta(p₀) + Σ_g ln I_g(p₀)` in `z = logit p₀`. The
+   derivatives are taken by **finite differences**, a step of 10⁻³ in `z` (`ANCESTRAL_STEP`).
+   Exact ones would need digamma and trigamma of `p₀·c_g` and `(1 − p₀)·c_g` inside every
+   `I_g`; the curve is smooth on the scale of the step, and only the peak's position and width
+   come from it, not any weight. 24 Gauss–Legendre points over ± 7σ.
 3. **The rest**: 12 cells in `z`, kept where the integrand reaches 1 in 10¹⁰ of its total at the
    cell's midpoint, or where it does **with any one group's `I_g` left out**, or a neighbouring
    cell's does. Leaving a group out stands in for leaving one sample out. One sample can never move
@@ -262,7 +276,8 @@ frequency, a lot when its F_ST is low and little when it is high.
 **The same bits on every platform and at any thread count**, as in `calling_exact_posterior.md`
 §3:
 
-- every logarithm, exponential, `lgamma`, digamma and incomplete Beta goes through `crate::float`;
+- every logarithm, exponential, `lgamma` and incomplete Beta goes through `crate::float` or the
+  portable functions in `genetics.rs`;
 - groups are taken in their order, samples in row order, points in their order.
 
 ## 7. Cost

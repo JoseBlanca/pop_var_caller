@@ -1,0 +1,523 @@
+use super::*;
+
+// ---------------------------------------------------------------- a cohort drawn by the model
+
+/// SplitMix64: a fixed, portable stream for the drawn cohorts.
+struct Draws(u64);
+
+impl Draws {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn uniform(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+    /// A Beta(a, b) draw, by inverting the incomplete Beta (bisection): slow and exact enough.
+    fn beta(&mut self, a: f64, b: f64) -> f64 {
+        let u = self.uniform();
+        let (mut low, mut high) = (0.0_f64, 1.0_f64);
+        for _ in 0..60 {
+            let mid = 0.5 * (low + high);
+            if regularised_incomplete_beta(mid, a, b) < u {
+                low = mid
+            } else {
+                high = mid
+            }
+        }
+        0.5 * (low + high)
+    }
+}
+
+struct Cohort {
+    likelihoods: Vec<[f64; 3]>,
+    inbreeding: Vec<f64>,
+    shares: Vec<Vec<f64>>,
+}
+
+/// One site: group frequencies drawn around `ancestral` at `fst`, each sample's copies from its
+/// shares, `depth` reads each (alternative reads drawn binomially), error 1%.
+fn draw_site(
+    draws: &mut Draws,
+    ancestral: f64,
+    fst: f64,
+    shares: &[Vec<f64>],
+    inbreeding: &[f64],
+    depth: u32,
+) -> Cohort {
+    let groups = shares[0].len();
+    let c = (1.0 - fst) / fst;
+    let frequencies: Vec<f64> = (0..groups)
+        .map(|_| draws.beta(ancestral * c, (1.0 - ancestral) * c))
+        .collect();
+    let mut likelihoods = Vec::new();
+    for (q, &f) in shares.iter().zip(inbreeding) {
+        let pick = |draws: &mut Draws| {
+            let u = draws.uniform();
+            let mut acc = 0.0;
+            for (g, s) in q.iter().enumerate() {
+                acc += s;
+                if u < acc {
+                    return g;
+                }
+            }
+            groups - 1
+        };
+        let first = draws.uniform() < frequencies[pick(draws)];
+        let second = if draws.uniform() < f {
+            first
+        } else {
+            draws.uniform() < frequencies[pick(draws)]
+        };
+        let copies = u32::from(first) + u32::from(second);
+        let shows = [0.01 / 3.0, 0.5, 1.0 - 0.01 / 3.0][copies as usize];
+        let alternative = (0..depth).filter(|_| draws.uniform() < shows).count() as u32;
+        likelihoods.push(reads(depth, alternative));
+    }
+    Cohort {
+        likelihoods,
+        inbreeding: inbreeding.to_vec(),
+        shares: shares.to_vec(),
+    }
+}
+
+/// Read likelihoods for `depth` reads of which `alternative` show the other base, error 1%.
+fn reads(depth: u32, alternative: u32) -> [f64; 3] {
+    let e: f64 = 0.01 / 3.0;
+    let r = depth - alternative;
+    [
+        float::powi(1.0 - e, r as i32) * float::powi(e, alternative as i32),
+        float::powi(0.5, depth as i32),
+        float::powi(e, r as i32) * float::powi(1.0 - e, alternative as i32),
+    ]
+}
+
+/// `sizes` samples wholly in each group, then `mixed` samples split evenly between groups 0 and 1;
+/// every other sample inbred at 0.9.
+fn layout(sizes: &[usize], mixed: usize) -> (Vec<Vec<f64>>, Vec<f64>) {
+    let groups = sizes.len();
+    let mut shares = Vec::new();
+    for (g, &n) in sizes.iter().enumerate() {
+        for _ in 0..n {
+            let mut q = vec![0.0; groups];
+            q[g] = 1.0;
+            shares.push(q);
+        }
+    }
+    for _ in 0..mixed {
+        let mut q = vec![0.0; groups];
+        q[0] = 0.5;
+        q[1] = 0.5;
+        shares.push(q);
+    }
+    let inbreeding = (0..shares.len())
+        .map(|i| if i % 2 == 0 { 0.9 } else { 0.0 })
+        .collect();
+    (shares, inbreeding)
+}
+
+fn run(cohort: &Cohort, seed: [f64; 2], drift_fst: &[f64]) -> GroupedExactPosteriorScratch {
+    let logs: Vec<Vec<LogProb>> = cohort
+        .likelihoods
+        .iter()
+        .map(|l| l.iter().map(|v| LogProb(float::ln(*v))).collect())
+        .collect();
+    let mut scratch = GroupedExactPosteriorScratch::default();
+    scratch.compute(
+        logs.iter()
+            .zip(&cohort.inbreeding)
+            .zip(&cohort.shares)
+            .map(|((l, &f), q)| GroupedSampleRow {
+                log_likelihoods: l,
+                inbreeding: InbreedingF::try_new(f).unwrap(),
+                shares: q,
+            }),
+        &[0, 1, 2],
+        seed,
+        drift_fst,
+    );
+    scratch
+}
+
+// ---------------------------------------------------------------- the dense-grid reference
+
+/// A grid over [0, 1]: a point mass at 0, `cells` cells evenly spaced in logit between `low` and
+/// `1 − low` represented by their logit midpoints, and a point mass at 1. Returns the nodes and
+/// the cells' edges (for the masses).
+fn grid(cells: usize, low: f64) -> (Vec<f64>, Vec<f64>) {
+    let (z0, z1) = (logit(low), logit(1.0 - low));
+    let edges: Vec<f64> = (0..=cells)
+        .map(|i| expit(z0 + (z1 - z0) * i as f64 / cells as f64))
+        .collect();
+    let mut nodes = vec![0.0];
+    for i in 0..cells {
+        nodes.push(expit(z0 + (z1 - z0) * (i as f64 + 0.5) / cells as f64));
+    }
+    nodes.push(1.0);
+    (nodes, edges)
+}
+
+/// Beta(a, b)'s mass on each node of `grid`: below the first edge to 0, above the last to 1.
+fn masses(edges: &[f64], a: f64, b: f64) -> Vec<f64> {
+    let cdf: Vec<f64> = edges
+        .iter()
+        .map(|&x| regularised_incomplete_beta(x, a, b))
+        .collect();
+    let mut out = vec![cdf[0]];
+    for w in cdf.windows(2) {
+        out.push((w[1] - w[0]).max(0.0));
+    }
+    out.push(1.0 - cdf[cdf.len() - 1]);
+    out
+}
+
+/// Every sample's posterior under the two-level model, on dense grids: the computation of the
+/// spec written out with no points chosen, and the same approximation for mixed samples.
+fn dense_reference(cohort: &Cohort, seed: [f64; 2], drift_fst: &[f64]) -> Vec<[f64; 3]> {
+    let groups = drift_fst.len();
+    let rows = cohort.likelihoods.len();
+    let (outer, outer_edges) = grid(800, 1e-10);
+    let (inner, inner_edges) = grid(3000, 1e-12);
+    let w0 = masses(&outer_edges, seed[1], seed[0]);
+    let m = |row: usize, p: f64| {
+        let g = genotype_prior(p, cohort.inbreeding[row]);
+        let l = cohort.likelihoods[row];
+        (g[0] * l[0] + g[1] * l[1] + g[2] * l[2]).max(1e-300)
+    };
+    // ln m_j at every inner node, and each group's ln E_g.
+    let log_m: Vec<Vec<f64>> = (0..rows)
+        .map(|j| inner.iter().map(|&p| float::ln(m(j, p))).collect())
+        .collect();
+    let log_e: Vec<Vec<f64>> = (0..groups)
+        .map(|g| {
+            (0..inner.len())
+                .map(|k| (0..rows).map(|j| cohort.shares[j][g] * log_m[j][k]).sum())
+                .collect()
+        })
+        .collect();
+    // Drift masses for every outer node: outer × inner, one table a group.
+    let drift: Vec<Vec<Vec<f64>>> = (0..groups)
+        .map(|g| {
+            let c = (1.0 - drift_fst[g]) / drift_fst[g];
+            outer
+                .iter()
+                .map(|&p0| {
+                    if p0 == 0.0 {
+                        let mut v = vec![0.0; inner.len()];
+                        v[0] = 1.0;
+                        v
+                    } else if p0 == 1.0 {
+                        let mut v = vec![0.0; inner.len()];
+                        v[inner.len() - 1] = 1.0;
+                        v
+                    } else {
+                        masses(&inner_edges, p0 * c, (1.0 - p0) * c)
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let log_integral = |g: usize, l: usize, log_e: &[f64]| {
+        let top = log_e.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let s: f64 = drift[g][l]
+            .iter()
+            .zip(log_e)
+            .map(|(w, e)| w * float::exp(e - top))
+            .sum();
+        float::ln(s.max(1e-300)) + top
+    };
+    let li: Vec<Vec<f64>> = (0..groups)
+        .map(|g| {
+            (0..outer.len())
+                .map(|l| log_integral(g, l, &log_e[g]))
+                .collect()
+        })
+        .collect();
+    let mut out = Vec::new();
+    for i in 0..rows {
+        let q = &cohort.shares[i];
+        let f = cohort.inbreeding[i];
+        let home = q.iter().position(|&s| s >= WHOLLY_IN_ONE_GROUP);
+        let prior = if let Some(g) = home {
+            let u: Vec<f64> = (0..outer.len())
+                .map(|l| {
+                    float::ln(w0[l].max(1e-300))
+                        + (0..groups)
+                            .filter(|&h| h != g)
+                            .map(|h| li[h][l])
+                            .sum::<f64>()
+                })
+                .collect();
+            let top = u.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let v: Vec<f64> = (0..inner.len())
+                .map(|k| {
+                    let r: f64 = (0..outer.len())
+                        .map(|l| float::exp(u[l] - top) * drift[g][l][k])
+                        .sum();
+                    float::ln(r.max(1e-300)) + log_e[g][k] - log_m[i][k]
+                })
+                .collect();
+            let vt = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let mut prior = [0.0; 3];
+            for k in 0..inner.len() {
+                let e = float::exp(v[k] - vt);
+                for (s, gp) in prior.iter_mut().zip(genotype_prior(inner[k], f)) {
+                    *s += e * gp;
+                }
+            }
+            prior
+        } else {
+            let own_out: Vec<Vec<f64>> = (0..groups)
+                .map(|g| {
+                    (0..inner.len())
+                        .map(|k| log_e[g][k] - q[g] * log_m[i][k])
+                        .collect()
+                })
+                .collect();
+            let mut omega = Vec::new();
+            let mut moments = Vec::new();
+            for l in 0..outer.len() {
+                let mut total = float::ln(w0[l].max(1e-300));
+                let mut per_group = Vec::new();
+                for g in 0..groups {
+                    let top = own_out[g].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    let (mut z, mut m1, mut m2) = (0.0, 0.0, 0.0);
+                    for k in 0..inner.len() {
+                        let e = drift[g][l][k] * float::exp(own_out[g][k] - top);
+                        z += e;
+                        m1 += e * inner[k];
+                        m2 += e * inner[k] * inner[k];
+                    }
+                    total += float::ln(z.max(1e-300)) + top;
+                    per_group.push((m1 / z, m2 / z));
+                }
+                omega.push(total);
+                moments.push(per_group);
+            }
+            let top = omega.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let (mut t, mut mean, mut square) = (0.0, 0.0, 0.0);
+            for l in 0..outer.len() {
+                let w = float::exp(omega[l] - top);
+                let mut a = 0.0;
+                let mut cross = 0.0;
+                let mut own = 0.0;
+                for g in 0..groups {
+                    a += q[g] * moments[l][g].0;
+                    cross += q[g] * q[g] * moments[l][g].0 * moments[l][g].0;
+                    own += q[g] * q[g] * moments[l][g].1;
+                }
+                t += w;
+                mean += w * a;
+                square += w * (a * a - cross + own);
+            }
+            let (mean, square) = (mean / t, square / t);
+            [
+                (1.0 - f) * (1.0 - 2.0 * mean + square) + f * (1.0 - mean),
+                (1.0 - f) * 2.0 * (mean - square),
+                (1.0 - f) * square + f * mean,
+            ]
+        };
+        let l = cohort.likelihoods[i];
+        let post = [prior[0] * l[0], prior[1] * l[1], prior[2] * l[2]];
+        let s: f64 = post.iter().sum();
+        out.push([post[0] / s, post[1] / s, post[2] / s]);
+    }
+    out
+}
+
+fn largest_difference(
+    scratch: &GroupedExactPosteriorScratch,
+    reference: &[[f64; 3]],
+) -> (f64, usize) {
+    let mut worst = (0.0, 0);
+    for (row, r) in reference.iter().enumerate() {
+        for (a, b) in scratch.posterior(row).iter().zip(r) {
+            if (a - b).abs() > worst.0 {
+                worst = ((a - b).abs(), row);
+            }
+        }
+    }
+    worst
+}
+
+const SEED: [f64; 2] = [0.18, 0.0009];
+
+// ---------------------------------------------------------------- tests
+
+#[test]
+fn each_groups_fst_comes_back_from_the_pairs() {
+    assert_eq!(
+        drift_fst_from_pairs(&[0.3]),
+        vec![0.3, 0.3],
+        "two groups share the pair's value"
+    );
+    let own = [0.1, 0.2, 0.4];
+    let pairs = [
+        (own[0] + own[1]) / 2.0,
+        (own[0] + own[2]) / 2.0,
+        (own[1] + own[2]) / 2.0,
+    ];
+    for (got, want) in drift_fst_from_pairs(&pairs).iter().zip(own) {
+        assert!(
+            (got - want).abs() < 1e-12,
+            "three groups solve exactly: {got} for {want}"
+        );
+    }
+    let own = [0.05, 0.1, 0.2, 0.3];
+    let mut pairs = Vec::new();
+    for g in 0..4 {
+        for h in g + 1..4 {
+            pairs.push((own[g] + own[h]) / 2.0);
+        }
+    }
+    for (got, want) in drift_fst_from_pairs(&pairs).iter().zip(own) {
+        assert!((got - want).abs() < 1e-12, "four groups: {got} for {want}");
+    }
+    assert_eq!(
+        drift_fst_from_pairs(&[0.0004, 0.0004, 0.0004]),
+        vec![0.001; 3],
+        "clamped from below"
+    );
+}
+
+#[test]
+fn the_end_moments_match_a_direct_integral() {
+    let (a, b, e) = (0.03, 2.9, 0.002);
+    let m = end_moments(e, a, b);
+    // ∫₀^e Beta(p; a, b) p^r dp by substituting p = e·t^(1/a), which removes the singularity.
+    let log_beta = lgamma(a) + lgamma(b) - lgamma(a + b);
+    for r in 0..MOMENTS {
+        let n = 400_000;
+        let mut sum = 0.0;
+        for i in 0..n {
+            let t = (i as f64 + 0.5) / n as f64;
+            let p = e * float::powf(t, 1.0 / a);
+            sum += float::powf(1.0 - p, b - 1.0) * float::powi(p, r as i32);
+        }
+        let direct = sum / n as f64 * float::powf(e, a) / a / float::exp(log_beta);
+        assert!(
+            (m[r] - direct).abs() < 1e-6 * direct.max(1e-30),
+            "r = {r}: {} against {direct}",
+            m[r]
+        );
+    }
+}
+
+#[test]
+fn small_cohorts_wholly_in_groups_match_the_dense_grid() {
+    let mut draws = Draws(11);
+    let mut worst = 0.0_f64;
+    for &(fst, depth) in &[(0.05, 3), (0.25, 3), (0.25, 1), (0.8, 3), (0.25, 10)] {
+        let (shares, inbreeding) = layout(&[8, 5, 3], 0);
+        for &ancestral in &[0.002, 0.05, 0.3, 0.7] {
+            let cohort = draw_site(&mut draws, ancestral, fst, &shares, &inbreeding, depth);
+            let fsts = [fst; 3];
+            let got = run(&cohort, SEED, &fsts);
+            let want = dense_reference(&cohort, SEED, &fsts);
+            let (d, row) = largest_difference(&got, &want);
+            assert!(
+                d < 1e-4,
+                "F_ST {fst}, {depth} reads, ancestral {ancestral}: row {row} off by {d}"
+            );
+            worst = worst.max(d);
+        }
+    }
+    eprintln!("largest difference {worst:.2e}");
+}
+
+#[test]
+fn fifty_samples_wholly_in_groups_match_the_dense_grid() {
+    let mut draws = Draws(5);
+    for &(fst, depth) in &[(0.05, 3), (0.25, 3), (0.8, 1)] {
+        let (shares, inbreeding) = layout(&[24, 16, 10], 0);
+        for &ancestral in &[0.01, 0.4] {
+            let cohort = draw_site(&mut draws, ancestral, fst, &shares, &inbreeding, depth);
+            let fsts = [fst; 3];
+            let got = run(&cohort, SEED, &fsts);
+            let want = dense_reference(&cohort, SEED, &fsts);
+            let (d, row) = largest_difference(&got, &want);
+            assert!(
+                d < 1e-4,
+                "F_ST {fst}, {depth} reads, ancestral {ancestral}: row {row} off by {d}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mixed_samples_match_the_same_approximation_on_the_dense_grid() {
+    let mut draws = Draws(23);
+    for &(fst, depth) in &[(0.1, 3), (0.25, 5)] {
+        let (shares, inbreeding) = layout(&[10, 8], 4);
+        for &ancestral in &[0.02, 0.35] {
+            let cohort = draw_site(&mut draws, ancestral, fst, &shares, &inbreeding, depth);
+            let fsts = [fst; 2];
+            let got = run(&cohort, SEED, &fsts);
+            let want = dense_reference(&cohort, SEED, &fsts);
+            let (d, row) = largest_difference(&got, &want);
+            assert!(
+                d < 1e-4,
+                "F_ST {fst}, {depth} reads, ancestral {ancestral}: row {row} off by {d}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_sample_whose_reads_said_nothing_holds_no_copies() {
+    let mut draws = Draws(3);
+    let (shares, inbreeding) = layout(&[6, 6], 2);
+    let mut cohort = draw_site(&mut draws, 0.3, 0.2, &shares, &inbreeding, 4);
+    cohort.likelihoods[0] = [1.0, 1.0, 1.0];
+    cohort.likelihoods[13] = [1.0, 1.0, 1.0];
+    let got = run(&cohort, SEED, &[0.2, 0.2]);
+    assert_eq!(got.expected_copies(0), [0.0, 0.0]);
+    assert_eq!(got.expected_copies(13), [0.0, 0.0]);
+    let p = got.posterior(0);
+    assert!((p.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn a_thousand_samples_give_finite_normalised_posteriors() {
+    let mut draws = Draws(99);
+    let (shares, inbreeding) = layout(&[500, 300, 190], 10);
+    for &ancestral in &[0.001, 0.2] {
+        let cohort = draw_site(&mut draws, ancestral, 0.1, &shares, &inbreeding, 3);
+        let got = run(&cohort, SEED, &[0.1, 0.1, 0.1]);
+        for row in 0..cohort.likelihoods.len() {
+            let p = got.posterior(row);
+            assert!(p.iter().all(|v| v.is_finite() && *v >= 0.0));
+            assert!((p.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+        }
+        let (group_points, ancestral_points) = got.points_used();
+        eprintln!(
+            "ancestral {ancestral}: group points {group_points:?}, ancestral points {ancestral_points}"
+        );
+    }
+}
+
+/// **Groups split more finely than the merge rule keeps** (an F_ST of 0.003 to 0.03 for groups
+/// of 10 to 24 samples at 3 to 30 reads): the drift Beta is then narrower than a group's evidence
+/// peak, and the peak's points are cut into pieces to follow it. Without the pieces, F_ST 0.01 at 10
+/// reads was off by 2 in 10,000.
+#[test]
+fn groups_split_below_the_merge_rule_still_match_the_dense_grid() {
+    let mut draws = Draws(41);
+    for &(fst, depth) in &[(0.01, 10), (0.003, 30), (0.03, 3)] {
+        let (shares, inbreeding) = layout(&[24, 16, 10], 0);
+        for &ancestral in &[0.02, 0.3] {
+            let cohort = draw_site(&mut draws, ancestral, fst, &shares, &inbreeding, depth);
+            let fsts = [fst; 3];
+            let got = run(&cohort, SEED, &fsts);
+            let want = dense_reference(&cohort, SEED, &fsts);
+            let (d, row) = largest_difference(&got, &want);
+            assert!(
+                d < 1e-4,
+                "F_ST {fst}, {depth} reads, ancestral {ancestral}: row {row} off by {d}"
+            );
+        }
+    }
+}
