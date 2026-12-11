@@ -58,9 +58,10 @@ use pop_var_caller::calling::likelihood::ssr_emission::{
 use pop_var_caller::calling::{
     CallingScratch, CandidateAlleles, ContaminationView, FrozenParameters, GenericLocusSample,
     LocusInference, ReadGroupCalibration, ReferenceBesideLocus, RepeatTractProvenance,
-    SsrSampleEvidence,
+    SampleGenotypeCall, SsrSampleEvidence,
 };
 use pop_var_caller::cohort_observation::CohortObservation;
+use pop_var_caller::genetic_groups::GroupMembership;
 use pop_var_caller::cohort_observation::MinAltReads;
 use pop_var_caller::locus_generation::{
     LocusKind, ReadWitness, SampleLocusObservations, SequenceObservation, SsrDetail,
@@ -273,6 +274,21 @@ fn call_under(
     calibration: &[ReadGroupCalibration],
     calling: CallingLoopConfig,
 ) -> LocusInference {
+    call_in_groups(
+        per_sample,
+        calibration,
+        calling,
+        &GroupMembership::whole_cohort(),
+    )
+}
+
+/// The same, with the cohort split into the genetic groups given.
+fn call_in_groups(
+    per_sample: &[SampleLocusObservations],
+    calibration: &[ReadGroupCalibration],
+    calling: CallingLoopConfig,
+    membership: &GroupMembership,
+) -> LocusInference {
     let merged = merge(per_sample);
     let mut selection_scratch = SelectionScratch::new();
     let selection = select_generic(
@@ -293,7 +309,7 @@ fn call_under(
     );
 
     let run = Run::of(per_sample.len(), calibration);
-    let parameters = run.parameters();
+    let parameters = run.parameters().with_group_membership(membership);
     let arm = SummariseConditionLoop::new(StutterSubstitutionEmission, MarginalizedDirichletPrior);
     let config = calling.validate().expect("the shipped configuration");
     let mut scratch: CallingScratch<StutterSubstitutionScratch> = CallingScratch::default();
@@ -744,6 +760,70 @@ fn at_three_reads_a_sample_the_exact_posterior_makes_the_loops_calls() {
     assert!(
         (copies[0] - 3.367_601_1).abs() < 1e-6,
         "further from an even split than the loop's 3.3094: {copies:?}"
+    );
+}
+
+/// **A cohort split into two genetic groups is called by the exact posterior with the groups**
+/// (`calling_exact_posterior_groups.md`): one computation, and each sample's prior comes from
+/// its own group first.
+///
+/// Group 1 is four samples showing only the alternative and group 2 four showing only the
+/// reference, F_ST 0.3 between them. One more sample in each group shows the same two reads, one
+/// of each allele. **Pooled, the two would be called alike**, since nothing else tells them
+/// apart. Split, the one in the alternative-rich group is more confidently heterozygous: its
+/// group says the alternative is common, and the other's group says it is rare, so a
+/// homozygous-reference call takes probability away from the second one's heterozygote.
+#[test]
+fn a_cohort_split_into_two_groups_is_called_by_the_exact_posterior_with_the_groups() {
+    let mut per_sample = vec![sample_locus(vec![showed(b"T", 3)]); 4];
+    per_sample.push(sample_locus(vec![showed(b"A", 1), showed(b"T", 1)]));
+    per_sample.extend(vec![sample_locus(vec![showed(b"A", 3)]); 4]);
+    per_sample.push(sample_locus(vec![showed(b"A", 1), showed(b"T", 1)]));
+    let mut shares = vec![vec![1.0, 0.0]; 5];
+    shares.extend(vec![vec![0.0, 1.0]; 5]);
+    let split = GroupMembership::try_new(2, &shares)
+        .expect("two groups of five")
+        .with_fst_between_groups(&[0.3])
+        .expect("one pair");
+    let calibration = [ReadGroupCalibration::unscaled()];
+
+    let grouped = call_in_groups(
+        &per_sample,
+        &calibration,
+        CallingLoopConfig::DEFAULT,
+        &split,
+    );
+    assert_eq!(grouped.passes, 1, "the exact posterior is one computation");
+    assert!(grouped.converged);
+    for sample in 0..4 {
+        assert_eq!(genotype_of(&grouped, sample), vec![1, 1]);
+        assert_eq!(genotype_of(&grouped, sample + 5), vec![0, 0]);
+    }
+    let copies = grouped.cohort_expected_copies().copies();
+    assert!(
+        (copies[0] + copies[1] - 20.0).abs() < 1e-9,
+        "ten diploid samples hold twenty copies: {copies:?}"
+    );
+
+    let quality = |inference: &LocusInference, sample: usize| {
+        match &inference.per_sample[sample] {
+            SampleGenotypeCall::Called {
+                genotype_quality, ..
+            } => genotype_quality.get(),
+            SampleGenotypeCall::Missing => panic!("sample {sample} was set aside"),
+        }
+    };
+    let pooled = call(&per_sample);
+    assert!(
+        (quality(&pooled, 4) - quality(&pooled, 9)).abs() < 1e-9,
+        "pooled, the two samples with the same reads are called alike"
+    );
+    assert_eq!(genotype_of(&grouped, 4), vec![0, 1]);
+    assert!(
+        quality(&grouped, 4) > quality(&grouped, 9) + 1.0,
+        "split, the group decides: {} against {}",
+        quality(&grouped, 4),
+        quality(&grouped, 9)
     );
 }
 

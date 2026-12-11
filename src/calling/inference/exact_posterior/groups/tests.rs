@@ -1,3 +1,8 @@
+#![allow(
+    clippy::needless_range_loop,
+    reason = "the dense reference reads like the spec's sums, an index a sample, cell or moment"
+)]
+
 use super::*;
 
 // ---------------------------------------------------------------- a cohort drawn by the model
@@ -346,42 +351,6 @@ fn largest_difference(
 const SEED: [f64; 2] = [0.18, 0.0009];
 
 // ---------------------------------------------------------------- tests
-
-#[test]
-fn each_groups_fst_comes_back_from_the_pairs() {
-    assert_eq!(
-        drift_fst_from_pairs(&[0.3]),
-        vec![0.3, 0.3],
-        "two groups share the pair's value"
-    );
-    let own = [0.1, 0.2, 0.4];
-    let pairs = [
-        (own[0] + own[1]) / 2.0,
-        (own[0] + own[2]) / 2.0,
-        (own[1] + own[2]) / 2.0,
-    ];
-    for (got, want) in drift_fst_from_pairs(&pairs).iter().zip(own) {
-        assert!(
-            (got - want).abs() < 1e-12,
-            "three groups solve exactly: {got} for {want}"
-        );
-    }
-    let own = [0.05, 0.1, 0.2, 0.3];
-    let mut pairs = Vec::new();
-    for g in 0..4 {
-        for h in g + 1..4 {
-            pairs.push((own[g] + own[h]) / 2.0);
-        }
-    }
-    for (got, want) in drift_fst_from_pairs(&pairs).iter().zip(own) {
-        assert!((got - want).abs() < 1e-12, "four groups: {got} for {want}");
-    }
-    assert_eq!(
-        drift_fst_from_pairs(&[0.0004, 0.0004, 0.0004]),
-        vec![0.001; 3],
-        "clamped from below"
-    );
-}
 
 #[test]
 fn the_end_moments_match_a_direct_integral() {

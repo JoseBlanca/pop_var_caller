@@ -917,7 +917,9 @@ pub(crate) fn run_frequency_loop<SsrEmissionScratch>(
 /// frequency loop (`doc/devel/ng/spec/calling_exact_posterior.md`).
 ///
 /// It computes every row's posterior over the genotypes at once
-/// ([`exact_posterior`](super::exact_posterior)), then leaves the scratch as the loop would for the
+/// ([`exact_posterior`](super::exact_posterior), or its
+/// [`groups`](super::exact_posterior::groups) where the cohort is split into genetic groups),
+/// then leaves the scratch as the loop would for the
 /// final pass: each row's own expected copies written, and the cohort's summed from them in row
 /// order. **The final pass reads the posteriors** ([`FinalPassScoring::Exact`]) rather than
 /// scoring the samples again.
@@ -952,7 +954,35 @@ pub(crate) fn run_exact_posterior<SsrEmissionScratch>(
         *slot = row[1];
     }
     let row_count = scratch.row_count();
-    {
+    if scratch.group_count() > 1 {
+        // **A cohort split into genetic groups**: the two-level model of
+        // `calling_exact_posterior_groups.md`, written for diploid loci.
+        assert_eq!(ploidy, 2, "the grouped exact posterior is written for diploid loci");
+        let groups = scratch.group_count();
+        let (exact, likelihoods, inbreeding, shares, seed, group_fst) =
+            scratch.grouped_exact_posterior_inputs_mut();
+        assert_eq!(
+            group_fst.len(),
+            groups,
+            "a membership split into {groups} groups reached calling without each group's F_ST"
+        );
+        exact.compute(
+            likelihoods
+                .chunks_exact(genotype_count)
+                .zip(inbreeding)
+                .zip(shares.chunks_exact(groups))
+                .map(|((log_likelihoods, &inbreeding), shares)| {
+                    super::exact_posterior::groups::GroupedSampleRow {
+                        log_likelihoods,
+                        inbreeding,
+                        shares,
+                    }
+                }),
+            &alternative_copies[..genotype_count],
+            [seed[0], seed[1]],
+            group_fst,
+        );
+    } else {
         let (exact, likelihoods, inbreeding, seed) = scratch.exact_posterior_inputs_mut();
         let seed = [seed[0], seed[1]];
         exact.compute(
@@ -2632,20 +2662,9 @@ where
         // **Which computation turns the reads into genotypes**: the exact posterior where it is
         // written for the locus — an ordinary site, two alleles and a table that does not move
         // with a contamination estimate (`calling_exact_posterior.md` §5) — and the frequency
-        // loop everywhere else.
-        //
-        // **The exact posterior is written for one group only, and a split cohort never gets
-        // here with it on**: the run refuses one at the door
-        // (`refuse_a_split_cohort_under_the_exact_posterior`). Falling back to the loop here
-        // instead would let one more sample, the one that splits the cohort, switch every
-        // two-allele site from one computation to the other without a word in the output.
-        assert!(
-            !config.exact_posterior_at_two_allele_sites
-                || parameters.group_membership().is_whole_cohort(),
-            "a cohort split into {} genetic groups reached a locus with the exact posterior on, \
-             which is written for one group; the run should have refused it before calling",
-            parameters.group_membership().group_count()
-        );
+        // loop everywhere else. **A cohort split into genetic groups takes the same branch**,
+        // and the computation reads the groups (`calling_exact_posterior_groups.md`), so one
+        // more sample that splits the cohort changes the prior, never which computation runs.
         let exact = config.exact_posterior_at_two_allele_sites
             && matches!(evidence, LocusEvidence::Generic { .. })
             && candidates.len() == 2

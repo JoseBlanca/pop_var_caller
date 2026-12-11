@@ -66,7 +66,7 @@ use super::callers::{
     DESCRIPTORS_A_RUN_NEEDS_BESIDES_ITS_ALIGNMENT_FILES, MergeParameters,
     call_cohort_from_sources_handing_each_record_over, call_cohort_from_sources_in_rounds,
     reference_path_to_name, refuse_a_catalog_built_on_another_reference,
-    refuse_a_split_cohort_under_the_exact_posterior,
+    refuse_a_split_cohort_that_is_not_diploid,
     refuse_parameters_assembled_for_another_cohort, refuse_two_references_that_are_not_one,
 };
 use super::cohort_merge::observation_cache::{MergeReference, ObservationCache};
@@ -524,7 +524,7 @@ impl PspVariantCaller {
         // (plan step F1). What is left for a run to catch is parameters assembled for one
         // cohort handed to a caller opened over another, which is what this counts.
         refuse_parameters_assembled_for_another_cohort(&parameters, cohort.read_groups())?;
-        refuse_a_split_cohort_under_the_exact_posterior(&parameters, &calling_loop_config)?;
+        refuse_a_split_cohort_that_is_not_diploid(&parameters, &calling_loop_config)?;
         refuse_two_references_that_are_not_one(reference.info(), reference_with_checksums)?;
         // **The reference is opened for reading bases here**, with direct mode's own refusal:
         // a record with an empty allele is padded from it, so a `.fai` alone cannot call.

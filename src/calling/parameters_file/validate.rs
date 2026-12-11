@@ -1195,7 +1195,8 @@ impl ParametersFile {
 
     /// **`[population_structure]` is not in a file stamped before format 11**, and it says one of
     /// two things: `groups = 1` with no rows, or two or more groups with one row for every sample
-    /// of the run, each holding one share a group, each share a fraction, summing to one.
+    /// of the run, each holding one share a group, each share a fraction, summing to one, and
+    /// one F_ST a pair of groups, each a fraction.
     fn the_population_structure_is_shares_of_each_sample(&self) -> Result<(), ParametersFileError> {
         use crate::genetic_groups::membership::SHARES_SUM_TOLERANCE;
         let Some(structure) = &self.population_structure else {
@@ -1262,6 +1263,29 @@ impl ParametersFile {
                     format!("sums to {sum}, and a sample's shares sum to 1"),
                 ));
             }
+        }
+        // **The exact posterior reads each pair's F_ST** for how far each group's frequencies
+        // drift from the ancestral one (`calling_exact_posterior_groups.md` §3), so a split
+        // carries one a pair.
+        let pairs = groups * (groups - 1) / 2;
+        if structure.fst_between_groups.len() != pairs {
+            return Err(refuse(
+                "population_structure.fst_between_groups",
+                format!(
+                    "holds {} values, and {groups} groups have {pairs} pairs, each with its F_ST",
+                    structure.fst_between_groups.len()
+                ),
+            ));
+        }
+        if let Some(fst) = structure
+            .fst_between_groups
+            .iter()
+            .find(|fst| !(0.0..=1.0).contains(*fst))
+        {
+            return Err(refuse(
+                "population_structure.fst_between_groups",
+                format!("holds {fst}, and an F_ST is a fraction in [0, 1]"),
+            ));
         }
         Ok(())
     }
@@ -4075,6 +4099,23 @@ mod tests {
                 .expect("fixture")
                 .by_sample[0]
                 .membership = vec![1.5, -0.5];
+        });
+        assert!(problem.contains("a fraction"), "{problem}");
+        // **A split carries one F_ST a pair**, which the exact posterior reads.
+        let (field, problem) = refused(|file| {
+            file.population_structure
+                .as_mut()
+                .expect("fixture")
+                .fst_between_groups
+                .clear();
+        });
+        assert_eq!(field, "population_structure.fst_between_groups");
+        assert!(problem.contains("1 pairs"), "{problem}");
+        let (_, problem) = refused(|file| {
+            file.population_structure
+                .as_mut()
+                .expect("fixture")
+                .fst_between_groups = vec![1.2];
         });
         assert!(problem.contains("a fraction"), "{problem}");
         // A file stamped 10 that carries the section is refused, at its version first: every

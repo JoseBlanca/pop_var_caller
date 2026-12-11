@@ -41,13 +41,12 @@ use super::{
 };
 use crate::calling::quality::reads_said_nothing;
 use crate::float;
+use crate::genetic_groups::membership::GROUP_FST_RANGE;
 use crate::genetics::{lgamma, regularised_incomplete_beta};
 use crate::types::{InbreedingF, LogProb};
 
 /// A sample whose largest share reaches this is wholly in that group (spec §4.2).
 pub(crate) const WHOLLY_IN_ONE_GROUP: f64 = 0.999;
-/// Each group's F_ST is held inside this range (spec §3).
-pub(crate) const DRIFT_FST_RANGE: (f64, f64) = (0.001, 0.99);
 /// The step, in `z = logit p₀`, of the finite differences the ancestral peak's Newton steps use.
 const ANCESTRAL_STEP: f64 = 1e-3;
 /// The most pieces a group's peak is cut into where the drift Beta is narrower than the evidence.
@@ -145,7 +144,7 @@ impl GroupedExactPosteriorScratch {
     ///
     /// `alternative_copies[g]` is how many alternative copies genotype `g` of the table carries;
     /// `seed` is `[α_ref, α_alt]`; `drift_fst[g]` is group `g`'s F_ST from the ancestral
-    /// population, already inside [`DRIFT_FST_RANGE`].
+    /// population, already inside [`GROUP_FST_RANGE`].
     ///
     /// # Panics
     ///
@@ -177,8 +176,8 @@ impl GroupedExactPosteriorScratch {
         self.drift_concentration.clear();
         for &f in drift_fst {
             assert!(
-                (DRIFT_FST_RANGE.0..=DRIFT_FST_RANGE.1).contains(&f),
-                "a group's F_ST {f} is outside {DRIFT_FST_RANGE:?}"
+                (GROUP_FST_RANGE.0..=GROUP_FST_RANGE.1).contains(&f),
+                "a group's F_ST {f} is outside {GROUP_FST_RANGE:?}"
             );
             self.drift_concentration.push((1.0 - f) / f);
         }
@@ -795,22 +794,26 @@ impl GroupedExactPosteriorScratch {
         log_r.resize(points, 0.0);
         for (k, slot) in log_r.iter_mut().enumerate() {
             let mut sum = 0.0;
-            for t in 0..ancestral {
-                if !joint[t].is_finite() {
+            for (t, (&w, &integral)) in joint.iter().zip(&group.log_integral).enumerate() {
+                if !w.is_finite() {
                     continue;
                 }
-                let u = joint[t] - group.log_integral[t] - largest_u;
+                let u = w - integral - largest_u;
                 sum += float::exp(u + group.log_drift[t * points + k]);
             }
             *slot = largest_u + float::ln(sum.max(f64::MIN_POSITIVE));
         }
         let mut end_r = [0.0; 2 * MOMENTS];
-        for t in 0..ancestral {
-            if !joint[t].is_finite() {
+        for ((&w, &integral), moments) in joint
+            .iter()
+            .zip(&group.log_integral)
+            .zip(&group.end_moments)
+        {
+            if !w.is_finite() {
                 continue;
             }
-            let u = float::exp(joint[t] - group.log_integral[t] - largest_u);
-            for (r, m) in end_r.iter_mut().zip(&group.end_moments[t]) {
+            let u = float::exp(w - integral - largest_u);
+            for (r, m) in end_r.iter_mut().zip(moments) {
                 *r += u * m;
             }
         }
@@ -1000,49 +1003,6 @@ impl GroupedExactPosteriorScratch {
             self.expected_copies[2 * row + 1] = alternative;
         }
     }
-}
-
-/// Each group's F_ST from the ancestral population, from the pairs' F_ST: under the model a pair's
-/// is the mean of its two groups' (spec §3). Two groups take the pair's value; three or more the
-/// least-squares solution. Every value is clamped into [`DRIFT_FST_RANGE`].
-///
-/// `pairs` is in the parameters file's order: `(1, 2), (1, 3), …, (2, 3), …`.
-///
-/// # Panics
-///
-/// When the pair count is not `G·(G − 1)/2` for some `G ≥ 2`.
-pub(crate) fn drift_fst_from_pairs(pairs: &[f64]) -> Vec<f64> {
-    let mut groups = 2;
-    while groups * (groups - 1) / 2 < pairs.len() {
-        groups += 1;
-    }
-    assert_eq!(
-        groups * (groups - 1) / 2,
-        pairs.len(),
-        "{} pairs is no group count's",
-        pairs.len()
-    );
-    let clamp = |f: f64| f.clamp(DRIFT_FST_RANGE.0, DRIFT_FST_RANGE.1);
-    if groups == 2 {
-        return vec![clamp(pairs[0]); 2];
-    }
-    // Normal equations of (f_g + f_h)/2 = F_gh: each row has 1/2 at g and h. AᵀA has
-    // (G − 1)/4 on the diagonal and 1/4 off it; Aᵀy holds each group's pair sum over two.
-    let mut sums = vec![0.0; groups];
-    let mut pair = 0;
-    for g in 0..groups {
-        for h in g + 1..groups {
-            sums[g] += pairs[pair] / 2.0;
-            sums[h] += pairs[pair] / 2.0;
-            pair += 1;
-        }
-    }
-    // (AᵀA) = ((G − 2)·I + J)/4, whose inverse is 4/(G − 2)·(I − J/(2G − 2)).
-    let gf = groups as f64;
-    let total: f64 = sums.iter().sum();
-    sums.iter()
-        .map(|&s| clamp(4.0 / (gf - 2.0) * (s - total / (2.0 * gf - 2.0))))
-        .collect()
 }
 
 /// `ln I_g(p₀)` for one group, and the drift Beta's end moments; with `drift`, the Beta's log

@@ -542,19 +542,27 @@ impl ParametersFile {
     /// them** — why there is one group, the markers, the eigenvalues and the share fit's ending.
     /// `None` leaves the section as the run's membership wrote it.
     ///
-    /// The shares themselves come from the run's parameters, which calling scores under; only
-    /// what a reader needs besides them is taken from `report`. A cohort found to be one group has
+    /// The shares and the pairs' F_ST come from the run's parameters, which calling scores under;
+    /// only what a reader needs besides them is taken from `report`. A cohort found to be one group has
     /// no membership in the run, and its section comes from `report` alone.
     #[must_use]
     pub fn with_population_structure_report(mut self, report: Option<PopulationStructure>) -> Self {
         if let Some(report) = report {
-            let by_sample = self
+            let (by_sample, fst_between_groups) = self
                 .population_structure
                 .take()
-                .map(|structure| structure.by_sample)
+                .map(|structure| (structure.by_sample, structure.fst_between_groups))
                 .unwrap_or_default();
+            // **The pairs' F_ST calling read stays**, like the shares; where the run's
+            // membership holds none, the report's.
+            let fst_between_groups = if fst_between_groups.is_empty() {
+                report.fst_between_groups.clone()
+            } else {
+                fst_between_groups
+            };
             self.population_structure = Some(PopulationStructure {
                 by_sample,
+                fst_between_groups,
                 ..report
             });
         }
@@ -588,6 +596,7 @@ fn population_structure_of(
                 membership: membership.shares_of(at).to_vec(),
             })
             .collect(),
+        fst_between_groups: membership.fst_between_groups().to_vec(),
         ..PopulationStructure::default()
     })
 }

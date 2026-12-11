@@ -305,22 +305,25 @@ pub enum RunError {
         in_the_run: usize,
     },
 
-    /// **The parameters split the cohort into genetic groups, and the exact posterior that
-    /// calls two-allele sites is written for one group only.**
+    /// **The parameters split a cohort that is not diploid into genetic groups, and the exact
+    /// posterior that calls two-allele sites in a split cohort is written for diploids**
+    /// (`calling_exact_posterior_groups.md` §4.2).
     ///
-    /// Refused rather than called with the frequency loop at those sites: the loop would call
-    /// them, but a cohort that one more sample splits would then switch every two-allele site
-    /// from one computation to the other with nothing in the output to say so. The refusal goes
-    /// when the exact posterior is written for several groups (`doc/devel/todo.md`).
+    /// The pre-pass never splits such a cohort (its group fit answers one group, "not
+    /// diploid"), so only a hand-edited file reaches this. Refused rather than called with the
+    /// frequency loop at those sites, which would make the ploidy decide the computation with
+    /// nothing in the output to say so.
     #[error(
-        "the parameters file splits the cohort into {groups} genetic groups, and the exact \
-         posterior this caller uses at two-allele sites is not yet written for more than one \
-         group; to call the cohort as one group, set `groups = 1` in the file's \
+        "the parameters file splits a cohort of ploidy {ploidy} into {groups} genetic groups, \
+         and the exact posterior this caller uses at two-allele sites in a split cohort is \
+         written for diploids; to call the cohort as one group, set `groups = 1` in the file's \
          [population_structure] section and delete its `by_sample` rows"
     )]
-    SplitCohortUnderTheExactPosterior {
+    SplitCohortThatIsNotDiploid {
         /// How many groups the parameters hold.
         groups: usize,
+        /// The run's ploidy.
+        ploidy: u8,
     },
 
     /// A sample's reads are against a different build of the reference's assembly.

@@ -7,12 +7,14 @@ group's frequency drawn around it.** The computation is the exact posterior of
 one. It replaces the refusal of that spec's §5: a split cohort is called, not stopped.
 
 Status: specified 2026-12-11 on the owner's decision, after a Python prototype
-(`benchmarks/group_exact/proto.py`, branch `group-exact`; §8). Not built.
+(`benchmarks/group_exact/proto.py`, branch `group-exact`; §8). Built on branch `group-exact`
+2026-12-11: the computation in `calling::inference::exact_posterior::groups`, called at every
+two-allele ordinary site of a split cohort (§6). Not yet measured on real data.
 
 ## 1. What this adds, and why
 
-**Today a split cohort stops before calling** while the exact posterior is on
-(`RunError::SplitCohortUnderTheExactPosterior`). The two ways out both lose something:
+**Before this, a split cohort stopped before calling** while the exact posterior was on
+(`RunError::SplitCohortUnderTheExactPosterior`, now removed). The two ways out both lost something:
 
 - **Calling the cohort as one group** (`groups = 1` in the parameters file) gives up what the groups
   are for. A sample in a group where the allele is rare gets a prior from the whole cohort, where it
@@ -80,6 +82,13 @@ so each pair's F_ST is the mean of the two groups' own.
 - **Every `f_g` is held inside [0.001, 0.99].** The lower bound keeps `c_g` finite. A pair's F_ST
   is at least its break-even (the merge rule, `cohort_groups_prior.md` §9.6), so a solution below
   0.001 means the pairs disagree with the model, and the run logs the values before clamping.
+
+**Where the values live.** The run's group membership holds each group's `f_g`
+(`GroupMembership::with_fst_between_groups`), solved once when the membership is built: from the
+fit's pairs, rounded to three decimals as the file writes them, so a run that fits and calls in one
+go calls as one that reads the file; or from the file's `fst_between_groups`. **A file that splits
+the cohort must carry one F_ST a pair**, each a fraction, or it is refused when read. The membership
+keeps the pairs as given, and a run writes them back unchanged.
 
 The prototype measured how much an error in `f` costs: at half and at twice the true F_ST, the
 errors at true variants moved by less than 4 in 1,000 (§8).
@@ -263,8 +272,20 @@ Unchanged from `calling_exact_posterior.md` §4:
 - site quality reads the likelihood table and the seed.
 
 **The refusal goes.** `RunError::SplitCohortUnderTheExactPosterior` is removed, and
-`a_split_cohort_is_refused_while_the_exact_posterior_is_on` is replaced by a test that a split
-cohort is called by this model. The rest of `calling_exact_posterior.md` §5 stands:
+`a_split_cohort_is_refused_while_the_exact_posterior_is_on` is replaced by
+`a_split_cohort_is_called_where_it_is_diploid_and_refused_where_it_is_not`. Whether a two-allele
+ordinary site is called exactly does not depend on the groups, so the sample that splits a cohort
+changes the prior and never the computation. `tests/ng_calling_loop_calls_genotypes.rs` calls a
+split cohort through the shipped path
+(`a_cohort_split_into_two_groups_is_called_by_the_exact_posterior_with_the_groups`).
+
+**One narrower refusal replaces it: a split cohort that is not diploid**
+(`RunError::SplitCohortThatIsNotDiploid`). §4.2's moments are a diploid's, and the pre-pass never
+splits a cohort of another ploidy (its group fit answers one group, "not diploid"), so only a
+hand-edited file reaches it. The message gives the same way out, `groups = 1`. With the exact
+posterior off, the loop calls a split cohort at any ploidy.
+
+The rest of `calling_exact_posterior.md` §5 stands:
 
 - a repeat tract, a site with three or more alleles, or a contaminated site is called by the loop;
 - the loop keeps its group prior and its pull of 10 chromosomes towards the cohort
