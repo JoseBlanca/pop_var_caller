@@ -1,6 +1,6 @@
 # Baseline for scripts/code_quality_oracle.sh. Re-record with --record only when an output is meant
 # to change (say in the commit which lines moved and why) or the timing moved for a reason outside
-# the code. Recorded 2026-12-07T18:18Z from bd3d1c77, 5 passes.
+# the code. Recorded 2026-12-11T12:53Z from df79ce33, 5 passes.
 #
 # perf lines: step, then min median max of wall seconds, of peak resident MB, and of instructions
 # retired. They are compared only on the host and thread count below.
@@ -12,87 +12,87 @@ digest in/tomato/regions80.bed e14108bcc245d4a45ce469765f15d7c3
 digest in/hg002/regions50.bed b158882f0f9cd95b6b9a8d291aaef6a7
 digest catalog/S_lycopersicum_chromosomes.4.00.repeats.parquet a60f92fab5d112938ca34b200a14b086
 digest catalog/GCA_000001405.15_GRCh38_no_alt_plus_hs38d1_analysis_set.fna.repeats.parquet eae84ae2e20c2438f377db243f77e414
-digest tomato16/psps/SRS3394594.psp cfeeb18590b738e972d0af71f3c0ce60
-digest tomato16/psps/SRS3394606.psp 69a6eebbc2dd587b9d4a764452b5d4b8
-digest tomato16/psps/SRS3394638.psp 361a2c7cfe164184daa31c51d5e88244
-digest tomato16/psps/SRS3394674.psp dcb487907a5393aa7b7ad60c60fd0973
-digest tomato16/psps/SRS3394687.psp 4688a9df6d8939c9b729b247cbaed912
-digest tomato16/psps/SRS3394705.psp fa3ece30ded369d66908d56aa18eab4e
-digest tomato16/psps/SRS3394706.psp 337cff6db98276751f2c26dd92e747b0
-digest tomato16/psps/SRS3394707.psp f54f13697912c355d8636c8cae720505
-digest tomato16/psps/SRS3394708.psp 38f1a3a7bc205644f1c7dd40718fe949
-digest tomato16/psps/SRS3394709.psp 1f7178a002e803c85ca0f139a87db1b3
-digest tomato16/psps/SRS3394710.psp 3baa9efa2f1b710f12a1339f3746201c
-digest tomato16/psps/SRS3394711.psp 633779b4f4c070c4e0137b584ad0694d
-digest tomato16/psps/SRS3394712.psp abd6f79744f256e7faa62070111ecea9
-digest tomato16/psps/SRS3394712_SRR7279484.psp 356f8d5149dce20219eaf26400447821
-digest tomato16/psps/SRS3394713.psp 580ed9934337292bcafa92f4fd23c7de
-digest tomato16/psps/SRS3394714.psp 549a80913e4bb3d99c4074a19d8830b2
-digest tomato16/parameters.toml 1bcd660af668b411bb163ff790346050
-digest tomato16/from_psps.vcf 62b2e981f4623686a3301b2bf83ba0bd
-digest tomato16/from_psps.windows a412ba1bee39807724d170d1546ea202
+digest tomato16/psps/SRS3394594.psp 3bfa64fc8bc4d99418ce54fcf896c89d
+digest tomato16/psps/SRS3394606.psp 53cdecb0fe4fbd2534b6f96c62e9beb0
+digest tomato16/psps/SRS3394638.psp 2ab1821408502a4c2d56a90225d792bc
+digest tomato16/psps/SRS3394674.psp 6cd0172fa99d3389065979a996a084e3
+digest tomato16/psps/SRS3394687.psp 13bf3596e7ff221257b6e794529709bd
+digest tomato16/psps/SRS3394705.psp 45bb0d3101777d0a3229c50f8e5ac969
+digest tomato16/psps/SRS3394706.psp cb365329bc3fa9da452f535ddbe2e6f8
+digest tomato16/psps/SRS3394707.psp 4cc06707a00f10e88a6f2f53e89154f5
+digest tomato16/psps/SRS3394708.psp 03a0e1b8a711a11260d9141b6b259b47
+digest tomato16/psps/SRS3394709.psp 955d837f1ef69025196d6fbabdb4de47
+digest tomato16/psps/SRS3394710.psp cebadd8e62ef5bc79fb018c7054c74c0
+digest tomato16/psps/SRS3394711.psp 63140e7ec576fe6024aefa5b273d2f12
+digest tomato16/psps/SRS3394712.psp a4c3cfc15e8f4585687e9bc3c15aedd0
+digest tomato16/psps/SRS3394712_SRR7279484.psp b9074eea201556609e2034cdac2c3ed9
+digest tomato16/psps/SRS3394713.psp 8b004413c2fd8ec3068968d886d7e787
+digest tomato16/psps/SRS3394714.psp 75c7f5fdfc5534db089b8bee383ff0c3
+digest tomato16/parameters.toml e2ed3d1224d04a6fd641a1ec1b526809
+digest tomato16/from_psps.vcf 1ae881a0f1c8b3bd55378ca4b06bf3ad
+digest tomato16/from_psps.windows 30ad0640a7455101fd9ec28a1da6e830
 digest tomato16/from_psps.windows.histograms 6be0b6618728cec57065382c6bda2d60
-digest tomato16/from_alignments.vcf 62b2e981f4623686a3301b2bf83ba0bd
-digest tomato16/from_alignments.windows a412ba1bee39807724d170d1546ea202
+digest tomato16/from_alignments.vcf 1ae881a0f1c8b3bd55378ca4b06bf3ad
+digest tomato16/from_alignments.windows 30ad0640a7455101fd9ec28a1da6e830
 digest tomato16/from_alignments.windows.histograms 6be0b6618728cec57065382c6bda2d60
-digest tomato63/from_alignments.vcf 64bccdeb606d3a43fc6d2213cc346d4d
-digest tomato63/from_alignments.windows d2fd7eaeca09c41cf01ee61c4a7a15ec
-digest tomato63/from_alignments.windows.histograms aab025801758692cbec698a8a2419d46
-digest hg002/from_psps.vcf 476e8a5252f588160c991fa3dacad780
-digest hg002/from_psps.windows 5225241ba4a5c2cb9e2872c1fe4b7c3a
-digest hg002/from_psps.windows.histograms 7aeefbaa78664c793631eb7fe2dca4dc
-digest hg002/from_alignments.vcf 476e8a5252f588160c991fa3dacad780
-digest hg002/from_alignments.windows 5225241ba4a5c2cb9e2872c1fe4b7c3a
-digest hg002/from_alignments.windows.histograms 7aeefbaa78664c793631eb7fe2dca4dc
-digest tomato16/refined.vcf 12e9ea95537f8935a89c67c161904e5c
-digest tomato1/from_alignments.vcf fb148cf3fe8124a33dad70a10b8ef75c
-digest hg002/psps/HG002.psp 8be7cd91590bcfd418a9304da0f398aa
-digest hg002/parameters.toml 0b03fd6b9dcf15c5826a6251b42da0dc
-digest tomato3x/psps_b/SRS3394641_SRR7279529.psp 7d11bc996e31f6768879958a6a3f8014
-digest tomato3x/psps_c/SRS3394641_SRR7279529.psp ec2f9a71eddac937b30ee3ae2cceef8a
-digest tomato3x/parameters.toml f21c47ccec9228fdfedae858da69bddc
-digest tomato3x/from_psps.vcf 92ea6e33d2f13e3f4a5b536fc0fb33bb
-digest tomato3x/from_psps.windows cdca32eaf63e6d6dd953a2f25da468e5
+digest tomato63/from_alignments.vcf 5a1e7e79b45b799d8c33a701fdcb4ccf
+digest tomato63/from_alignments.windows e191eb750c874def8f602556534cb758
+digest tomato63/from_alignments.windows.histograms 7e5d27aa1772b5581b802e8e0a4d9d51
+digest hg002/from_psps.vcf 0b4b0366bfd51d95f5dc47a45d309b70
+digest hg002/from_psps.windows 67b813e0370c06830e278cdd680b2547
+digest hg002/from_psps.windows.histograms c1c7517d25ec879ab2180500849438fc
+digest hg002/from_alignments.vcf 0b4b0366bfd51d95f5dc47a45d309b70
+digest hg002/from_alignments.windows 67b813e0370c06830e278cdd680b2547
+digest hg002/from_alignments.windows.histograms c1c7517d25ec879ab2180500849438fc
+digest tomato16/refined.vcf 83ce251770ceac1667cb6edcaeef72c4
+digest tomato1/from_alignments.vcf d1afb31005484163e17bd99dcfcb24eb
+digest hg002/psps/HG002.psp 31af2cc717049b515e539dfe4f124db3
+digest hg002/parameters.toml 646ae911f349aea232aebb1f757f5845
+digest tomato3x/psps_b/SRS3394641_SRR7279529.psp 0a736cd11c12ea51443eb201ba06c1bc
+digest tomato3x/psps_c/SRS3394641_SRR7279529.psp c2eea9a8195e9801651734685d2c2b8b
+digest tomato3x/parameters.toml 0c12e123dea28ab6adb49ad14e9ed50c
+digest tomato3x/from_psps.vcf 6ac46c62eb109534d294735108981b94
+digest tomato3x/from_psps.windows 667e4db919576b8d0611f7bbaf8e8c63
 digest tomato3x/from_psps.windows.histograms f7e61a0482099bc509134c16a8f7643b
-digest tomato3x/from_alignments.vcf 92ea6e33d2f13e3f4a5b536fc0fb33bb
-digest tomato3x/from_alignments.windows cdca32eaf63e6d6dd953a2f25da468e5
+digest tomato3x/from_alignments.vcf 6ac46c62eb109534d294735108981b94
+digest tomato3x/from_alignments.windows 667e4db919576b8d0611f7bbaf8e8c63
 digest tomato3x/from_alignments.windows.histograms f7e61a0482099bc509134c16a8f7643b
-digest tomato3x/from_bam.vcf 92ea6e33d2f13e3f4a5b536fc0fb33bb
-digest tomato3x/from_bam.windows cdca32eaf63e6d6dd953a2f25da468e5
+digest tomato3x/from_bam.vcf 6ac46c62eb109534d294735108981b94
+digest tomato3x/from_bam.windows 667e4db919576b8d0611f7bbaf8e8c63
 digest tomato3x/from_bam.windows.histograms f7e61a0482099bc509134c16a8f7643b
-digest tomato315/from_psps.vcf 800cf56fdeeae487bd8fa63e96912f41
-digest tomato315/from_psps.windows aa8b941175ead72c661f3bf81b74793a
+digest tomato315/from_psps.vcf ae230b8e67a1c44f089e8b62b922e232
+digest tomato315/from_psps.windows d5565952b480adc5d25d8d1cbb4db010
 digest tomato315/from_psps.windows.histograms 66293053f9b6f80982dc1f27bd2bef21
-digest tomato315/from_alignments.vcf 800cf56fdeeae487bd8fa63e96912f41
-digest tomato315/from_alignments.windows aa8b941175ead72c661f3bf81b74793a
+digest tomato315/from_alignments.vcf ae230b8e67a1c44f089e8b62b922e232
+digest tomato315/from_alignments.windows d5565952b480adc5d25d8d1cbb4db010
 digest tomato315/from_alignments.windows.histograms 66293053f9b6f80982dc1f27bd2bef21
-digest tomato315/psps 3a79758026515f154780ca2c3fe8b3da
-digest tomato315/refined.vcf 694498f8d321e23ba50b9437303d13c7
+digest tomato315/psps 6528316644c38bae64427ea4baabedc2
+digest tomato315/refined.vcf 4ba9ddca51e1f797e939130a6753271e
 digest in/tomato3x/regions4.bed 6084e618ceff39a370b4246cc1117327
 digest in/tomato315/region.bed 70e6a42150f317b5569d9bb7de3f6a50
 digest in/tomato3x/reads 142ba378e865bdfe8adafa8882ffda6e
 digest in/tomato315/reads 26fe8876da4d5aa731351fff66fc8283
-perf catalog-tomato 3.990 4.060 4.240 1322.9 1332.2 1333.8 154693137072 154718995743 154726789061
-perf catalog-grch38 15.010 15.470 15.700 3206.6 3515.3 3657.3 588812281047 589024125681 589896581853
-perf tomato16-generate-psps 3.790 3.810 3.840 255.2 268.0 288.3 79696959519 79699995721 79745147104
-perf tomato16-estimate-parameters 36.940 37.820 38.040 31.2 31.5 36.2 3818920527882 3819071021169 3819183057042
-perf tomato16-call-from-psps 1.250 1.260 1.290 93.0 95.9 101.9 20905179578 20916742068 20925473589
-perf tomato16-call-from-alignments 1.760 1.820 1.860 868.8 879.7 886.5 50813234695 50899378869 50919493430
-perf tomato16-call-refined 1.400 1.430 1.470 96.4 101.8 109.1 34970231869 34979742548 34995531260
-perf tomato63-call-from-alignments 5.800 5.880 5.950 3954.4 3972.4 4027.2 266906731608 266996318000 267086812141
-perf tomato1-call-from-alignments 5.680 5.790 5.830 334.1 358.3 362.2 130373150554 130393595099 130409208752
-perf hg002-generate-psps 16.920 17.040 17.130 268.2 290.2 305.9 393692103437 393896005559 393915344918
-perf hg002-estimate-parameters 11.750 11.870 11.940 66.5 67.3 68.8 740668486846 740669352538 740682037930
-perf hg002-call-from-psps 4.310 4.340 4.370 95.5 97.2 98.6 53622671715 53624783355 53626572357
-perf hg002-call-from-alignments 12.550 12.630 12.750 260.1 265.3 267.0 251144345223 251150685536 251164544133
-perf tomato3x-generate-psps 1.800 1.810 1.830 244.2 244.9 245.6 38562862017 38565821702 38568327830
-perf tomato3x-generate-psps-bam 1.720 1.740 1.770 69.5 69.6 71.5 35395659288 35397086659 35399813506
-perf tomato3x-estimate-parameters 7.100 7.230 7.240 37.3 37.3 37.4 630805911307 630810236600 630816623098
-perf tomato3x-call-from-psps 1.170 1.180 1.210 51.7 52.0 52.5 14902745010 14915623762 14927091442
-perf tomato3x-call-from-alignments 1.330 1.340 1.350 219.2 219.2 227.2 19192903103 19196881882 19197374319
-perf tomato3x-call-from-bam 1.230 1.250 1.260 51.7 51.7 51.8 16013868595 16014541266 16014720969
-perf tomato315-generate-psps 8.470 8.470 8.530 52.7 58.5 59.8 138682901028 138720338419 138765557427
-perf tomato315-call-from-psps 2.040 2.060 2.070 353.1 359.6 377.3 62759811519 62781730586 62883058761
-perf tomato315-call-from-alignments 3.470 3.490 3.530 582.4 586.2 589.0 96702481577 96816820682 96882846562
-perf tomato315-call-refined 7.800 7.910 8.030 332.1 344.3 354.5 538899980677 539966433504 541100540692
-perf TOTAL 157.66 159.76 160.61 0 0 0 0 0 0
+perf catalog-tomato 5.950 6.540 6.830 1245.5 1349.5 1434.9 154714418160 154749697266 154985275671
+perf catalog-grch38 23.240 25.190 27.040 3429.7 3476.0 3554.6 589269424716 590117663353 590337076272
+perf tomato16-generate-psps 5.110 5.910 6.380 228.0 285.9 306.1 88022364051 88231251223 88311417110
+perf tomato16-estimate-parameters 58.830 59.000 62.840 33.6 37.7 38.1 3820034055434 3820554488219 3820868975112
+perf tomato16-call-from-psps 1.840 1.860 1.980 91.4 94.2 94.6 21466977997 21484154201 21704539319
+perf tomato16-call-from-alignments 2.340 2.380 2.730 812.2 830.1 846.3 59599137682 59633998912 59707667764
+perf tomato16-call-refined 1.810 1.840 2.180 97.4 99.7 103.1 35655123992 35667228525 35678250804
+perf tomato63-call-from-alignments 10.410 11.120 12.880 3568.1 3634.5 3696.7 341411016522 341655898337 341930059189
+perf tomato1-call-from-alignments 10.810 11.980 13.000 391.6 396.5 419.4 191417638746 191479890744 191547688328
+perf hg002-generate-psps 25.420 29.200 32.020 266.4 270.0 291.2 457812205402 458525268262 458844318902
+perf hg002-estimate-parameters 16.510 16.800 17.030 66.4 66.4 67.0 740789745917 740863829620 741062334506
+perf hg002-call-from-psps 5.350 5.450 6.410 96.3 96.8 97.6 53667751344 53672678773 53674905690
+perf hg002-call-from-alignments 19.420 21.140 21.770 269.5 281.6 284.4 314998526571 315014174577 315059056495
+perf tomato3x-generate-psps 2.130 2.160 2.200 222.8 223.5 226.2 39151810348 39154254415 39387621130
+perf tomato3x-generate-psps-bam 2.040 2.060 2.200 76.0 76.0 76.1 36025096827 36029032757 36032273453
+perf tomato3x-estimate-parameters 9.810 10.040 10.170 37.2 37.3 37.4 630854873596 630869012268 630948184479
+perf tomato3x-call-from-psps 1.730 1.830 1.840 51.8 52.5 52.6 14919464031 14920183972 14922355715
+perf tomato3x-call-from-alignments 1.450 1.480 1.530 209.3 209.4 209.7 19752214242 19752747465 19753370698
+perf tomato3x-call-from-bam 1.380 1.420 1.530 57.7 57.8 58.8 16618934262 16620246558 16623986166
+perf tomato315-generate-psps 11.460 13.340 14.670 57.9 59.9 60.2 154022818091 154119659433 154184239498
+perf tomato315-call-from-psps 2.650 3.160 3.550 366.5 377.0 387.3 66659716210 66735698501 66821888665
+perf tomato315-call-from-alignments 5.310 6.250 6.390 584.6 590.0 593.7 114002572437 114089879366 114228058863
+perf tomato315-call-refined 12.070 12.200 13.290 337.4 351.6 356.6 544700691585 545864684095 549262152159
+perf TOTAL 246.93 254.94 256.91 0 0 0 0 0 0

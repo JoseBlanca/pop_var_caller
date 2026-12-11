@@ -36,7 +36,7 @@ pub mod similarity;
 pub mod thinning;
 
 pub use axes::AxesAboveNoise;
-pub use membership::{GroupMembership, GroupMembershipError};
+pub use membership::{GroupMembership, GroupMembershipError, WHOLE_COHORT};
 pub use separation::GroupPair;
 
 /// **Genotype likelihoods at a set of markers**: for each marker, its pooled allele frequency, and

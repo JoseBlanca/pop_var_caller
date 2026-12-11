@@ -305,6 +305,24 @@ pub enum RunError {
         in_the_run: usize,
     },
 
+    /// **The parameters split the cohort into genetic groups, and the exact posterior that
+    /// calls two-allele sites is written for one group only.**
+    ///
+    /// Refused rather than called with the frequency loop at those sites: the loop would call
+    /// them, but a cohort that one more sample splits would then switch every two-allele site
+    /// from one computation to the other with nothing in the output to say so. The refusal goes
+    /// when the exact posterior is written for several groups (`doc/devel/todo.md`).
+    #[error(
+        "the parameters file splits the cohort into {groups} genetic groups, and the exact \
+         posterior this caller uses at two-allele sites is not yet written for more than one \
+         group; to call the cohort as one group, set `groups = 1` in the file's \
+         [population_structure] section and delete its `by_sample` rows"
+    )]
+    SplitCohortUnderTheExactPosterior {
+        /// How many groups the parameters hold.
+        groups: usize,
+    },
+
     /// A sample's reads are against a different build of the reference's assembly.
     ///
     /// **Its contigs already have the right names and lengths** — a file whose header did not

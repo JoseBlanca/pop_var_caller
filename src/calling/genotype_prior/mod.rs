@@ -80,7 +80,7 @@ pub mod group_cohort;
 pub mod seed_generic;
 pub mod seed_ssr;
 
-pub use crate::genetic_groups::GroupMembership;
+pub use crate::genetic_groups::{GroupMembership, WHOLE_COHORT};
 pub use dirichlet_multinomial::MarginalizedDirichletPrior;
 pub use flank_change::FlankChangePrior;
 pub use seed_generic::{VariantClass, fill_locus_concentration, seed_from_population_moments};
@@ -655,126 +655,12 @@ pub enum SeedRegime {
 /// 3.3e-10 at 5,000 samples — about 3,000 times inside this threshold — and would not reach it
 /// until roughly two million samples, far past the several thousand the caller commits to.
 ///
-/// **Named `pub(crate)` because the same subtraction happens twice**: here, and in the
+/// **Named `pub(crate)` because the same subtraction happens twice**: in the cohort term
+/// ([`group_cohort::fill_group_cohort_term`]), and in the
 /// contaminant frequency the read likelihood leaves each sample out of
 /// (`likelihood::fill_contaminant_allele_frequencies`). One threshold, one measurement behind
 /// it, one place to change it.
 pub(crate) const COUNT_PATH_DESYNC_THRESHOLD: f64 = -1e-6;
-
-/// Fill `out` with what this sample's prior at this locus is worth in chromosomes, before any of
-/// its own reads are looked at: the run's starting concentration plus **what the other samples
-/// showed here**.
-///
-/// ```text
-/// α'_s(a) = seed(a) + max(0, cohort expected copies of a − this sample's own)
-/// ```
-///
-/// ## Why the sample's own copies come off
-///
-/// **Not as a refinement — it is what makes the prior a prior.** The cohort's expected copies are
-/// estimated from every sample including this one. Leave the sample's own contribution in and its
-/// reads arrive twice: once through the read likelihood, and once through the allele frequency
-/// they helped estimate. A genuinely homozygous-variant sample would push the frequency estimate
-/// only to a diluted value and then be told that value made it heterozygous
-/// (`doc/devel/ng/spec/calling_priors.md` §6).
-///
-/// **It is not what fixed the 214 sites of §2.2, and the spec is explicit that it is not.** The
-/// spec's counterfactual runs both ways: with the subtraction in place *and* a reference
-/// concentration of 10, the heterozygous prior comes out an order of magnitude further wrong than
-/// the 22:1 that run actually met — so the subtraction does not repair it — while at a reference
-/// concentration of 1 *without* the subtraction the failure disappears. The starting concentration
-/// is the repair. This is here because using a sample's reads twice is wrong, which needs no
-/// measurement to justify.
-///
-/// ## Both ends of the cohort range, with no branch on the cohort size
-///
-/// **At one sample the cohort term is exactly zero**, because the cohort total and the sample's
-/// own copies are the same number — so `out` is the seed bit for bit, reached by arithmetic and
-/// not by a test of `n`. That is the correct answer rather than a degraded one: **a single genome
-/// carries no information about how common an allele is at a particular locus.** What it does
-/// carry is how variable the genome is on average, which is `θ`, and which the seed already holds.
-///
-/// **At several thousand samples the cohort term swamps the seed** and the prior converges on the
-/// panel's own frequencies. One formula covers both ends (spec §6).
-///
-/// ## The `max(0, ·)`, and the one thing it hides
-///
-/// It absorbs floating-point noise on the difference and nothing else; a materially negative
-/// difference is refused instead, at [`COUNT_PATH_DESYNC_THRESHOLD`]. **It also returns the other
-/// operand on a `NaN`**, which would turn a `NaN` copy count into an allele silently carrying
-/// nothing but its seed — which is why [`CohortAlleleCopies`] and [`SampleAlleleCopies`] check
-/// their entries when they are built rather than leaving it to this loop.
-///
-/// ## Shape and cost
-///
-/// Fills the caller's buffer and **allocates nothing**, so it costs no allocation per sample per
-/// pass. Production's two spellings differ here and only one of them allocates: the STR cohort's
-/// `leave_one_out_alpha` (`d9e7b076:src/ssr/cohort/em.rs`) collects a fresh `Vec`, while the SNP
-/// engine already writes a reused scratch buffer (`d9e7b076:src/var_calling/posterior_engine.rs`),
-/// which is the shape this follows — spec §8 records production lifting exactly these buffers out
-/// of its loop after a profile put the allocator's own self-time at about one cycle in six.
-///
-/// **The three lengths are checked in release, and neither production spelling checks them at
-/// all** — the STR one asserts in debug, the SNP one not at any level. Both can afford that: one
-/// allocates its output, the other sizes its scratch once per locus. Here `out` is the caller's
-/// and is reused across loci, so a short one would leave the previous locus's entries standing in
-/// this locus's prior, which is the silent failure this module refuses everywhere.
-///
-/// The result is a valid [`Concentration`]: every entry is its seed entry plus a finite
-/// non-negative number, so a seed at or above `MIN_ALT_CONCENTRATION` cannot produce one below it.
-///
-/// **The seed arrives as a [`Concentration`] and not as a bare slice, and that is the one thing
-/// here a caller cannot get wrong by omission.** The only ways to obtain one are
-/// [`fill_locus_concentration`] and [`Concentration::new`], so a loop that forgot to fill the
-/// locus's seed and passed its scratch buffer straight in no longer compiles. It used to: a
-/// buffer of zeros is the right length and its entries are legal floats, so every check on this
-/// path passed and the prior's row came back `[NaN, −inf, NaN]`. `Concentration`'s own per-entry
-/// check cannot close that, because it is a `debug_assert!` and release compiles it out.
-pub fn fill_sample_concentration(
-    seed: Concentration<'_>,
-    cohort_copies: CohortAlleleCopies<'_>,
-    own_copies: SampleAlleleCopies<'_>,
-    out: &mut [f64],
-) {
-    let allele_count = seed.allele_count();
-    assert_eq!(
-        cohort_copies.allele_count(),
-        allele_count,
-        "one cohort copy count per allele: the seed covers {allele_count} alleles and the \
-         cohort's copies hold {}",
-        cohort_copies.allele_count()
-    );
-    assert_eq!(
-        own_copies.allele_count(),
-        allele_count,
-        "one own copy count per allele: the seed covers {allele_count} alleles and the sample's \
-         own copies hold {}",
-        own_copies.allele_count()
-    );
-    assert_eq!(
-        out.len(),
-        allele_count,
-        "one output entry per allele: the seed covers {allele_count} alleles and `out` holds {}",
-        out.len()
-    );
-
-    for (allele, (((slot, &seed_a), &cohort_a), &own_a)) in out
-        .iter_mut()
-        .zip(seed.get())
-        .zip(cohort_copies.get())
-        .zip(own_copies.get())
-        .enumerate()
-    {
-        let leave_one_out = cohort_a - own_a;
-        debug_assert!(
-            leave_one_out > COUNT_PATH_DESYNC_THRESHOLD,
-            "the cohort's expected copies of allele {allele} came out materially below this \
-             sample's own ({cohort_a} against {own_a}, difference {leave_one_out}); the sample's \
-             own copies are one addend of the total, so the two count paths have gone out of step"
-        );
-        *slot = seed_a + leave_one_out.max(0.0);
-    }
-}
 
 /// One sample's log-prior over every candidate genotype at one locus — the seam a genotype
 /// prior sits behind.
@@ -1004,7 +890,7 @@ mod tests {
     /// reports is what every shape check below measures against.
     ///
     /// **This is where the empty-seed refusal lives now, and it is the only place it can be
-    /// tested.** [`fill_sample_concentration`] used to make the check itself and had a test of
+    /// tested.** The cohort-term fill used to make the check itself and had a test of
     /// its own; since the seed arrives as a [`Concentration`], `Concentration::new(&[])` panics
     /// while the argument is being evaluated and that function is never entered. The old test
     /// therefore exercised this line under a name that described a call it did not make, so it
@@ -1336,15 +1222,28 @@ mod tests {
         );
     }
 
-    /// Wrap the two copy-count arrays and fill a concentration — the shape every test below uses.
-    fn concentration_from(seed: &[f64], cohort: &[f64], own: &[f64]) -> Vec<f64> {
-        let mut out = vec![f64::NAN; seed.len()];
-        fill_sample_concentration(
-            Concentration::new(seed),
+    /// **Fill a concentration the way calling does for a cohort that is not split**: one group,
+    /// every sample wholly in it, so the group's copies are the cohort's and its chromosomes are
+    /// the copies' total — the shape every test below uses.
+    fn concentration_into(seed: &[f64], cohort: &[f64], own: &[f64], out: &mut [f64]) {
+        let mut term = vec![f64::NAN; seed.len()];
+        group_cohort::fill_group_cohort_term(
+            &[1.0],
+            cohort,
+            &[cohort.iter().sum()],
             CohortAlleleCopies::new(cohort),
             SampleAlleleCopies::new(own),
-            &mut out,
+            own.iter().sum(),
+            group_cohort::POOLED_PULL_CHROMOSOMES,
+            &mut term,
         );
+        group_cohort::fill_sample_concentration_from_term(Concentration::new(seed), &term, out);
+    }
+
+    /// [`concentration_into`] into a new buffer.
+    fn concentration_from(seed: &[f64], cohort: &[f64], own: &[f64]) -> Vec<f64> {
+        let mut out = vec![f64::NAN; seed.len()];
+        concentration_into(seed, cohort, own, &mut out);
         out
     }
 
@@ -1515,24 +1414,19 @@ mod tests {
     /// module refuses everywhere. Neither production spelling checks this at any level; both can
     /// afford not to, one allocating its output and the other sizing its scratch once per locus.
     #[test]
-    #[should_panic(expected = "one output entry per allele")]
+    #[should_panic(expected = "one output entry an allele")]
     fn a_short_output_buffer_is_refused() {
         let seed = [1.0, 1e-3, 1e-3];
         let own = [0.0; 3];
         let cohort = [0.0; 3];
         let mut out = [f64::NAN; 2];
-        fill_sample_concentration(
-            Concentration::new(&seed),
-            CohortAlleleCopies::new(&cohort),
-            SampleAlleleCopies::new(&own),
-            &mut out,
-        );
+        concentration_into(&seed, &cohort, &own, &mut out);
     }
 
     /// **A short cohort count array is refused in release**, for the same reason: `zip` would stop
     /// at the shorter slice and leave the remaining alleles carrying whatever `out` held before.
     #[test]
-    #[should_panic(expected = "one cohort copy count per allele")]
+    #[should_panic(expected = "one pooled count an allele")]
     fn a_short_cohort_count_array_is_refused() {
         let seed = [1.0, 1e-3, 1e-3];
         let own = [0.0; 3];
@@ -1545,7 +1439,7 @@ mod tests {
     /// left this module green in both profiles while the trailing alleles silently carried the
     /// previous locus's entries.
     #[test]
-    #[should_panic(expected = "one own copy count per allele")]
+    #[should_panic(expected = "one own count an allele")]
     fn a_short_own_count_array_is_refused() {
         let seed = [1.0, 1e-3, 1e-3];
         let own = [0.0; 2];

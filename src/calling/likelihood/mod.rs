@@ -813,7 +813,7 @@ pub fn fill_batch_allele_copies(
 /// tomato-sized cohort, and **all of it for a sample alone in its batch**, where an alternative
 /// homozygote would return `q(alt) = 1`.
 ///
-/// The genotype prior faced this exactly and answered it the same way: `fill_sample_concentration`
+/// The genotype prior faced this exactly and answered it the same way: `fill_group_cohort_term`
 /// subtracts a sample's own expected copies before using the cohort's as that sample's prior.
 /// This is that subtraction, one axis over (owner, 2026-08-24; a review found the batch of one).
 ///
@@ -845,7 +845,7 @@ pub fn fill_batch_allele_copies(
 /// row for; and on a batch whose copies sum to something that is not finite. **In debug**, on a
 /// sample holding materially more copies than the batch it is part of — the sample's own copies
 /// are one addend of that sum, so the two count paths have gone out of step, which is
-/// `fill_sample_concentration`'s own check for the same subtraction.
+/// `fill_group_cohort_term`'s own check for the same subtraction.
 #[cfg(test)]
 #[must_use]
 pub fn fill_contaminant_allele_frequencies(
@@ -4498,11 +4498,11 @@ mod tests {
     }
 
     /// A sample that claims more copies than the batch it is one addend of means the two count
-    /// paths have gone out of step — the check `fill_sample_concentration` makes for the same
+    /// paths have gone out of step — the check `fill_group_cohort_term` makes for the same
     /// subtraction, at the same threshold.
     /// **Debug-profile only** — `fill_contaminant_allele_frequencies`' own `# Panics` says so
     /// in as many words (*"**In debug**, on a sample holding materially more copies than the
-    /// batch it is part of"*), mirroring `fill_sample_concentration`'s check for the same
+    /// batch it is part of"*), mirroring `fill_group_cohort_term`'s check for the same
     /// subtraction. See [`rows_out_of_pair_order_are_refused_in_debug`] for why the attribute
     /// is here and what it must never be used for.
     #[test]

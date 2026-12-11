@@ -1,7 +1,7 @@
 //! [`FrozenParameters`]: everything the parameter pre-pass fitted, borrowed once for the whole
 //! run.
 
-use crate::calling::genotype_prior::{GroupMembership, SpectrumSeed};
+use crate::calling::genotype_prior::{GroupMembership, SpectrumSeed, WHOLE_COHORT};
 use crate::calling::likelihood::ssr::RepeatTractOutlierWeight;
 use crate::calling::{ContaminationView, ReadGroupCalibration};
 use crate::misread_context::MisreadTable;
@@ -84,11 +84,11 @@ pub struct FrozenParameters<'a> {
     /// **Each read group's misread table after runs** (`str_context_error_fit.md` §6); a read
     /// group absent from it scores under [`MisreadTable::defaults`].
     misread_tables: &'a BTreeMap<ReadGroupId, MisreadTable>,
-    /// **Each sample's share in each of the cohort's genetic groups**, or `None` for one group
-    /// (`doc/devel/ng/impl_plan/cohort_groups_prior.md` §4). `None` unless a constructor is told
-    /// otherwise ([`Self::with_group_membership`]); with `None` the prior's cohort term is the
-    /// pooled leave-one-out sum, exactly as before groups existed.
-    group_membership: Option<&'a GroupMembership>,
+    /// **Each sample's share in each of the cohort's genetic groups**
+    /// (`doc/devel/ng/impl_plan/cohort_groups_prior.md` §4). One group holding every sample unless
+    /// a constructor is told otherwise ([`Self::with_group_membership`]); the prior's cohort term
+    /// is then the pooled leave-one-out sum.
+    group_membership: &'a GroupMembership,
 }
 
 /// No read group's own misread table: what a view built without one points at.
@@ -315,7 +315,7 @@ impl<'a> FrozenParameters<'a> {
             ploidy,
             repeat_tract_outlier_weight: RepeatTractOutlierWeight::defaulted(),
             misread_tables: &NO_MISREAD_TABLES,
-            group_membership: None,
+            group_membership: &WHOLE_COHORT,
         }
     }
 
@@ -359,32 +359,30 @@ impl<'a> FrozenParameters<'a> {
         self
     }
 
-    /// **Build each sample's prior from its own genetic groups** rather than from the cohort
-    /// pooled — or, with `None`, keep the pooled prior.
+    /// **Build each sample's prior from its own genetic groups**; with
+    /// [`GroupMembership::whole_cohort`], from the cohort pooled.
     ///
     /// # Panics
     ///
     /// When the membership covers a different number of samples than the run has.
     #[must_use]
-    pub fn with_group_membership(mut self, membership: Option<&'a GroupMembership>) -> Self {
-        if let Some(membership) = membership {
-            assert_eq!(
-                membership.sample_count(),
-                self.inbreeding_coefficient_by_sample.len(),
-                "the group membership covers {} samples and the run has {}; it is read by the \
-                 run's own sample index, so the two lists describe different runs",
-                membership.sample_count(),
-                self.inbreeding_coefficient_by_sample.len()
-            );
-        }
+    pub fn with_group_membership(mut self, membership: &'a GroupMembership) -> Self {
+        assert!(
+            membership.covers(self.inbreeding_coefficient_by_sample.len()),
+            "the group membership covers {:?} samples and the run has {}; it is read by the \
+             run's own sample index, so the two lists describe different runs",
+            membership.table_sample_count(),
+            self.inbreeding_coefficient_by_sample.len()
+        );
         self.group_membership = membership;
         self
     }
 
-    /// **Each sample's share in each genetic group**, or `None` where the cohort is one group.
+    /// **Each sample's share in each genetic group**: one group holding every sample where the
+    /// cohort is not split.
     #[inline]
     #[must_use]
-    pub fn group_membership(&self) -> Option<&'a GroupMembership> {
+    pub fn group_membership(&self) -> &'a GroupMembership {
         self.group_membership
     }
 

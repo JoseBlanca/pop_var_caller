@@ -36,7 +36,7 @@ use crate::region_typing::run_parse::RunParse;
 use crate::types::LogProb;
 
 /// **One STR bundle's flank changes, ready to charge** — empty at every other locus, where
-/// [`Self::add_to_prior_row`] does nothing.
+/// [`Self::add_to_prior_row_from_others`] does nothing.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FlankChangePrior {
     /// Each distinct change and the alleles carrying it.
@@ -126,24 +126,10 @@ impl FlankChangePrior {
     }
 
     /// **Add the charge to one sample's prior row**: one log-prior per genotype, in the table's
-    /// order, with `genotype_allele_counts` the table's copies of each allele per genotype.
-    /// `cohort_expected_copies` and `sample_expected_copies` are the calling loop's, so the other
-    /// samples' copies of an allele are the first less the second.
-    pub fn add_to_prior_row(
-        &self,
-        prior_row: &mut [LogProb],
-        genotype_allele_counts: &[u32],
-        cohort_expected_copies: &[f64],
-        sample_expected_copies: &[f64],
-    ) {
-        self.add_given_others(prior_row, genotype_allele_counts, |allele| {
-            (cohort_expected_copies[allele] - sample_expected_copies[allele]).max(0.0)
-        });
-    }
-
-    /// **The same charge, with the other samples' copies of each allele given** rather than
-    /// taken as the cohort's less the sample's own: the cohort term a run with genetic groups
-    /// builds from the groups the sample shares (`group_cohort`).
+    /// order, with `genotype_allele_counts` the table's copies of each allele per genotype and
+    /// `others_copies` the other samples' copies of each allele — the sample's cohort term,
+    /// built from the groups it shares with them (`group_cohort`). Where the cohort is one group
+    /// that is the cohort's copies less the sample's own.
     pub fn add_to_prior_row_from_others(
         &self,
         prior_row: &mut [LogProb],
@@ -279,7 +265,12 @@ mod tests {
     ) -> Vec<f64> {
         let rows = genotype_rows(alleles);
         let mut row = vec![LogProb(0.0); rows.len() / alleles];
-        prior.add_to_prior_row(&mut row, &rows, cohort, sample);
+        let others: Vec<f64> = cohort
+            .iter()
+            .zip(sample)
+            .map(|(c, s)| (c - s).max(0.0))
+            .collect();
+        prior.add_to_prior_row_from_others(&mut row, &rows, &others);
         row.iter().map(|p| p.get()).collect()
     }
 

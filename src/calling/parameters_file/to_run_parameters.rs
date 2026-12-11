@@ -347,25 +347,25 @@ impl ParametersFile {
         )
     }
 
-    /// **Each sample's share in each genetic group, in the run's sample order** — `None` where
-    /// the file has no `[population_structure]` or says `groups = 1`, and every sample is then
-    /// judged against the cohort pooled.
+    /// **Each sample's share in each genetic group, in the run's sample order** — the whole cohort where
+    /// the file has no `[population_structure]` or says `groups = 1`: one group, every sample
+    /// wholly in it, which is the cohort pooled.
     ///
     /// **`validate` has already refused rows that do not cover every sample once, or whose shares
     /// are not a whole sample**, so every lookup below finds its row and the membership builds.
-    fn group_membership(&self, order: &WhereTheFilesRowsBelong) -> Option<GroupMembership> {
-        let structure = self.population_structure.as_ref()?;
+    fn group_membership(&self, order: &WhereTheFilesRowsBelong) -> GroupMembership {
+        let Some(structure) = self.population_structure.as_ref() else {
+            return GroupMembership::whole_cohort();
+        };
         if structure.groups < 2 {
-            return None;
+            return GroupMembership::whole_cohort();
         }
         let mut by_sample = vec![Vec::new(); self.fitted_from.samples.len()];
         for row in &structure.by_sample {
             by_sample[order.sample[row.sample.as_str()]].clone_from(&row.membership);
         }
-        Some(
-            GroupMembership::try_new(structure.groups as usize, &by_sample)
-                .expect("validate refuses a membership table that is not shares of every sample"),
-        )
+        GroupMembership::try_new(structure.groups as usize, &by_sample)
+            .expect("validate refuses a membership table that is not shares of every sample")
     }
 
     /// Each sample's coefficient, its warrant and its count, in the file's own sample order.
@@ -2519,12 +2519,12 @@ mod the_five_states_survive_the_round_trip {
     }
 
     /// **Each sample's shares reach the run in its own sample order**, and one group, or no
-    /// section, reaches it as no membership at all.
+    /// section, reaches it as the whole cohort: one group, every sample wholly in it.
     #[test]
     fn the_group_membership_is_projected_in_the_runs_sample_order() {
         let mut file = a_file_using_every_shape();
         let run = file.to_run_parameters().expect("usable").parameters;
-        let membership = run.group_membership().expect("two groups");
+        let membership = run.group_membership();
         assert_eq!(membership.group_count(), 2);
         for row in &file
             .population_structure
@@ -2540,7 +2540,7 @@ mod the_five_states_survive_the_round_trip {
                 .expect("a declared sample");
             assert_eq!(membership.shares_of(at), row.membership.as_slice());
         }
-        assert!(run.view().group_membership().is_some());
+        assert_eq!(run.view().group_membership().group_count(), 2);
 
         file.population_structure.as_mut().expect("fixture").groups = 1;
         file.population_structure
@@ -2553,7 +2553,7 @@ mod the_five_states_survive_the_round_trip {
                 .expect("usable")
                 .parameters
                 .group_membership()
-                .is_none()
+                .is_whole_cohort()
         );
         file.population_structure = None;
         assert!(
@@ -2561,7 +2561,7 @@ mod the_five_states_survive_the_round_trip {
                 .expect("usable")
                 .parameters
                 .group_membership()
-                .is_none()
+                .is_whole_cohort()
         );
     }
 }

@@ -353,7 +353,7 @@ pub fn seed_from_population_moments(
 /// ## Why it hands back a [`Concentration`] rather than only filling the buffer
 ///
 /// **So that forgetting to call it stops compiling.**
-/// [`fill_sample_concentration`](super::fill_sample_concentration) takes the seed as a
+/// [`fill_sample_concentration_from_term`](super::group_cohort::fill_sample_concentration_from_term) takes the seed as a
 /// `Concentration`, and the only ways to get one are this function and
 /// [`Concentration::new`](super::Concentration::new) — so a calling loop that skipped this step
 /// and passed its raw buffer no longer type-checks.

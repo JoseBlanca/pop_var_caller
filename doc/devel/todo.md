@@ -290,7 +290,12 @@ removing a worktree loses no commit.
 
 - **status:** built into `principled` 2026-12-11 (merge c3863a51): the exact posterior calls every
   two-allele ordinary site without genetic groups or fitted contamination; the loop everywhere else.
-  Accuracy against truth not yet measured on real data
+  Accuracy against truth not yet measured on real data. **Branch `one-group` (2026-12-11):** every
+  run is called with groups, an unsplit cohort as one group; a cohort split into two or more groups
+  is now refused while the exact posterior is on, instead of being called by the loop at two-allele
+  sites (`RunError::SplitCohortUnderTheExactPosterior`; the way out is `groups = 1` in the
+  parameters file). Since `estimate-parameters` fits groups by default, every structured cohort
+  (tomato16, the tomato cohorts) is refused at calling until the exact posterior handles groups
 - **what it is:** given the same seed, calling's loop (a Dirichlet-multinomial whose concentration
   grows by the other samples' expected copies, iterated) and the exact leave-one-out posterior over
   frequencies give different calls.
@@ -309,8 +314,10 @@ removing a worktree loses no commit.
   17 of 328,482 genotypes and 4 records of QUAL ≤ 2.5; tomato315 13 of 242,235; one-sample runs
   unchanged. tomato16 has two genetic groups, so the loop still calls it
 - **next:** an accuracy run against truth (rick, needs the owner's go-ahead); the exact posterior
-  for genetic groups (the oracle's tomato16 falls outside it today), contamination, multi-allelic
-  sites and STR segments
+  for genetic groups — then delete the refusal and its test
+  `a_split_cohort_is_refused_while_the_exact_posterior_is_on` (the oracle's tomato16 falls outside it
+  today, and on `one-group` its calling steps are refused); contamination, multi-allelic sites and
+  STR segments
 
 ## Robustness table: every module against every kind of error
 

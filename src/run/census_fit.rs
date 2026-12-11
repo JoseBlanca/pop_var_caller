@@ -37,7 +37,7 @@ use crate::calling::parameters_file::{
     StutterTailPeriodRow, StutterTailRuleSettings, TractsLeftOutRow,
 };
 use crate::calling::run_parameters::RunParameters;
-use crate::genetic_groups::{GroupFit, GroupOutcome};
+use crate::genetic_groups::{GroupFit, GroupMembership, GroupOutcome};
 use crate::misread_context::MisreadTable;
 use crate::parameter_estimation::calibration::MintedReadErrors;
 use crate::parameter_estimation::joint::census::{
@@ -529,14 +529,15 @@ pub fn parameters_from_the_fit(
     )
     .with_misread_after_runs(misread_after_runs_of(cohort))
     // **Calling builds each sample's prior from the groups it shares with the others**
-    // (`cohort_groups_prior.md` §4); `None` where the cohort is one group, which is today's
-    // pooled prior.
+    // (`cohort_groups_prior.md` §4); where the fit found one group, or did not run, every sample
+    // is wholly in that one, which is the cohort pooled.
     .with_group_membership(
         fit.generic
             .genetic_groups
             .as_ref()
             .and_then(GroupFit::membership)
-            .cloned(),
+            .cloned()
+            .unwrap_or_else(GroupMembership::whole_cohort),
     )
 }
 

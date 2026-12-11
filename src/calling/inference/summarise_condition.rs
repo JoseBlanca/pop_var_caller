@@ -29,7 +29,7 @@ use crate::calling::genotype_prior::group_cohort;
 use crate::calling::genotype_prior::seed_generic::{VariantClass, fill_locus_concentration};
 use crate::calling::genotype_prior::{
     BundlePrior, CohortAlleleCopies, Concentration, GenotypePriorModel, PriorRow,
-    SampleAlleleCopies, fill_sample_concentration, fill_ssr_bundle_seed, fill_ssr_seed,
+    SampleAlleleCopies, fill_ssr_bundle_seed, fill_ssr_seed,
 };
 use crate::calling::likelihood::generic::{
     assemble_genotype_log_likelihood_row, fill_generic_emissions,
@@ -182,7 +182,7 @@ impl PassPrior<'_> {
 ///   `[1.0, 1.0]`, and **both** invariants the three-sample test asserts are still satisfied.
 /// - **the seed must be one entry per allele.** This one is a message, not a catch: with it
 ///   removed, every mis-shaped seed is still refused in release a few lines later, by
-///   [`fill_sample_concentration`] or by [`PriorRow::new`]. It is here so the panic names the
+///   [`group_cohort::fill_sample_concentration_from_term`] or by [`PriorRow::new`]. It is here so the panic names the
 ///   seed rather than the buffer that disagrees with it.
 /// - **the sample's own expected copies must all be finite and non-negative.** Its own
 ///   sentinel makes this necessary: [`CallingScratch::prepare_for_locus`] fills that row with
@@ -200,7 +200,8 @@ impl PassPrior<'_> {
 ///   is entirely `NaN` reaches it as the `−∞` it started from. A `NaN` in any *other*
 ///   genotype is caught by the total-weight check above and by nothing else.
 ///
-/// The remaining shapes are checked by [`fill_sample_concentration`] and [`PriorRow::new`],
+/// The remaining shapes are checked by [`group_cohort::fill_group_cohort_term`] and
+/// [`PriorRow::new`],
 /// which is why they are not repeated here.
 // **`pub(crate)` rather than `pub`**: the chain from here up to `SummariseConditionLoop` is
 // this module's, and the arm is the only thing outside it a run needs. Until the loop's driver
@@ -223,7 +224,7 @@ pub(crate) fn score_one_sample(
         prior_row,
         posterior_row,
         sample_expected_copies,
-        mut groups,
+        groups,
     } = buffers;
 
     let genotype_count = genotypes.genotype_count();
@@ -251,7 +252,7 @@ pub(crate) fn score_one_sample(
     );
     // **These two are checked here because the flat arm reaches neither of the functions that
     // used to check them.** `prior_row`'s width was `PriorRow::new`'s to check and
-    // `sample_expected_copies`' was `fill_sample_concentration`'s, and a flat pass calls
+    // `sample_expected_copies`' was the cohort term's, and a flat pass calls
     // neither — so a mis-shaped buffer made the seeded arm panic in release and made the flat
     // arm return a **wrong posterior in silence**. Measured on a 3-genotype locus given a
     // 2-entry prior row: `[0.199, 0.399, 0.402]` against the right `[0.25, 0.5, 0.25]`, the
@@ -314,34 +315,24 @@ pub(crate) fn score_one_sample(
             // The seed, plus what the other samples showed. The sample's own copies are read
             // here and overwritten at the end, so the read has to come first.
             //
-            // **With genetic groups, the other samples are weighted by the groups this one
-            // shares with them** (`group_cohort`); with one group, today's pooled term, by the
-            // same code as before groups existed.
-            match groups.as_mut() {
-                None => fill_sample_concentration(
-                    Concentration::new(seed_concentration),
-                    CohortAlleleCopies::new(cohort_expected_copies),
-                    SampleAlleleCopies::new(sample_expected_copies),
-                    sample_concentration,
-                ),
-                Some(groups) => {
-                    group_cohort::fill_group_cohort_term(
-                        groups.shares,
-                        groups.group_copies,
-                        groups.group_chromosomes,
-                        cohort_expected_copies,
-                        sample_expected_copies,
-                        f64::from(genotypes.ploidy().get()),
-                        group_cohort::POOLED_PULL_CHROMOSOMES,
-                        groups.term,
-                    );
-                    group_cohort::fill_sample_concentration_from_term(
-                        Concentration::new(seed_concentration),
-                        groups.term,
-                        sample_concentration,
-                    );
-                }
-            }
+            // **The other samples are weighted by the groups this one shares with them**
+            // (`group_cohort`). With one group, every sample wholly in it, that is every other
+            // sample's copies: the cohort pooled.
+            group_cohort::fill_group_cohort_term(
+                groups.shares,
+                groups.group_copies,
+                groups.group_chromosomes,
+                CohortAlleleCopies::new(cohort_expected_copies),
+                SampleAlleleCopies::new(sample_expected_copies),
+                f64::from(genotypes.ploidy().get()),
+                group_cohort::POOLED_PULL_CHROMOSOMES,
+                groups.term,
+            );
+            group_cohort::fill_sample_concentration_from_term(
+                Concentration::new(seed_concentration),
+                groups.term,
+                sample_concentration,
+            );
             // `PriorRow::new` checks the genotype table's three flat views against the
             // concentration, so a mis-shaped table is refused before any implementation is
             // entered. **The flat arm does not go through it**, which is why the copy table's
@@ -357,19 +348,11 @@ pub(crate) fn score_one_sample(
             model.fill_genotype_log_priors(&mut row, inbreeding);
             // At an STR bundle, what its candidates' changes to the bases beside the repeat cost
             // (`FlankChangePrior`); nothing anywhere else.
-            match groups.as_ref() {
-                None => flank_change_prior.add_to_prior_row(
-                    prior_row,
-                    genotypes.genotype_allele_counts(),
-                    cohort_expected_copies,
-                    sample_expected_copies,
-                ),
-                Some(groups) => flank_change_prior.add_to_prior_row_from_others(
-                    prior_row,
-                    genotypes.genotype_allele_counts(),
-                    groups.term,
-                ),
-            }
+            flank_change_prior.add_to_prior_row_from_others(
+                prior_row,
+                genotypes.genotype_allele_counts(),
+                groups.term,
+            );
         }
     }
 
@@ -511,6 +494,10 @@ pub(crate) fn sum_cohort_expected_copies(buffers: CohortSummingBuffers<'_>) {
         sample_count,
         per_sample_expected_copies,
         cohort_expected_copies,
+        group_shares_by_row,
+        chromosomes_a_row,
+        group_copies,
+        group_chromosomes,
     } = buffers;
 
     let allele_count = cohort_expected_copies.len();
@@ -598,6 +585,17 @@ pub(crate) fn sum_cohort_expected_copies(buffers: CohortSummingBuffers<'_>) {
          be finite and at or above zero after summing {sample_count} samples; a NaN here is a \
          sample row the E-step never wrote, since NaN survives every addition: \
          {cohort_expected_copies:?}"
+    );
+
+    // **Each genetic group's copies, in the same step**, so the prior never reads a pooled sum
+    // and a group sum from different passes. With one group, every row wholly in it, the group's
+    // copies are the cohort's.
+    group_cohort::sum_group_copies(
+        group_shares_by_row,
+        per_sample_expected_copies,
+        chromosomes_a_row,
+        group_copies,
+        group_chromosomes,
     );
 }
 
@@ -848,8 +846,6 @@ pub(crate) fn run_frequency_loop<SsrEmissionScratch>(
         );
     }
     sum_cohort_expected_copies(scratch.cohort_summing_buffers_mut());
-    let ploidy = f64::from(genotypes.ploidy().get());
-    scratch.sum_group_copies(ploidy);
 
     let max_passes = config.max_passes.get();
     let mut passes = 0;
@@ -883,7 +879,6 @@ pub(crate) fn run_frequency_loop<SsrEmissionScratch>(
         }
         scratch.advance_cohort_expected_copies();
         sum_cohort_expected_copies(scratch.cohort_summing_buffers_mut());
-        scratch.sum_group_copies(ploidy);
         passes += 1;
 
         // **The samples whose reads said something**, since only they put copies in the sum:
@@ -2463,18 +2458,17 @@ where
                 );
             }
         }
-        // **The genetic groups, where the run holds a membership**: each sample's prior is then
-        // built from the groups it shares with the others (`cohort_groups_prior.md` §4).
-        if let Some(membership) = parameters.group_membership() {
-            assert_eq!(
-                membership.sample_count(),
-                evidence.sample_count(),
-                "the group membership covers {} samples and the locus {}",
-                membership.sample_count(),
-                evidence.sample_count()
-            );
-            scratch.claim_group_shares(membership);
-        }
+        // **The genetic groups**: each sample's prior is built from the groups it shares with
+        // the others (`cohort_groups_prior.md` §4). A cohort that is not split is one group,
+        // every sample wholly in it.
+        let membership = parameters.group_membership();
+        assert!(
+            membership.covers(evidence.sample_count()),
+            "the group membership covers {:?} samples and the locus {}",
+            membership.table_sample_count(),
+            evidence.sample_count()
+        );
+        scratch.claim_group_shares(membership);
         // **Whether this locus's genotype-likelihood table moves as the loop iterates**, which
         // is not the same question as whether the run is contaminated.
         //
@@ -2636,18 +2630,36 @@ where
             scratch,
         );
         // **Which computation turns the reads into genotypes**: the exact posterior where it is
-        // written for the locus — an ordinary site, two alleles, no genetic groups and a table
-        // that does not move with a contamination estimate (`calling_exact_posterior.md` §5) —
-        // and the frequency loop everywhere else.
+        // written for the locus — an ordinary site, two alleles and a table that does not move
+        // with a contamination estimate (`calling_exact_posterior.md` §5) — and the frequency
+        // loop everywhere else.
+        //
+        // **The exact posterior is written for one group only, and a split cohort never gets
+        // here with it on**: the run refuses one at the door
+        // (`refuse_a_split_cohort_under_the_exact_posterior`). Falling back to the loop here
+        // instead would let one more sample, the one that splits the cohort, switch every
+        // two-allele site from one computation to the other without a word in the output.
+        assert!(
+            !config.exact_posterior_at_two_allele_sites
+                || parameters.group_membership().is_whole_cohort(),
+            "a cohort split into {} genetic groups reached a locus with the exact posterior on, \
+             which is written for one group; the run should have refused it before calling",
+            parameters.group_membership().group_count()
+        );
         let exact = config.exact_posterior_at_two_allele_sites
             && matches!(evidence, LocusEvidence::Generic { .. })
             && candidates.len() == 2
-            && parameters.group_membership().is_none()
             && reassembly.is_none();
         let outcome = if exact {
             run_exact_posterior(scratch, &genotypes)
         } else {
-            run_frequency_loop(scratch, &genotypes, &self.prior, config, reassembly.as_ref())
+            run_frequency_loop(
+                scratch,
+                &genotypes,
+                &self.prior,
+                config,
+                reassembly.as_ref(),
+            )
         };
         // **One more assembly against the frequencies the loop settled on**, so that the final
         // pass scores every sample against the same estimate the convergence test just accepted

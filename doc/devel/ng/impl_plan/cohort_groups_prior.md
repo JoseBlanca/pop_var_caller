@@ -129,6 +129,13 @@ chromosomes minus the sample's own, and f_i = f′_i is the pooled leave-one-out
 n_i · f′_i(a) is cohort(a) − own(a), §6's term. The code keeps today's path for G = 1, so the output
 is byte-identical by construction, not by rounding.
 
+*Amended 2026-12-11 (branch `one-group`): the pooled path is gone.* A cohort that is not split is
+called as one group, every sample's share 1 (`GroupMembership::whole_cohort`), through this formula;
+there is no second way to build the prior. The output equals the pooled term up to rounding, not by
+construction: the two weights `w_i` and `1 − w_i` sum to one in exact arithmetic only. The group
+sums are now filled in the same step as the pooled sum (`sum_cohort_expected_copies`), so the two
+cannot be a pass apart.
+
 ### 4.2 Where it goes in the code
 
 - **Scratch.**
@@ -362,11 +369,13 @@ which is `n_i · f′_i(a)`. `c = POOLED_PULL_CHROMOSOMES = 10`.
 - **Scratch** (`calling/scratch.rs`): `claim_group_shares` copies each claimed row's shares after the
   rows are claimed; `sum_group_copies` fills `C_g` and `N_g` right after the pooled sum, in row order,
   at the frequency loop's start and after every pass. `prepare_for_locus` clears both, so a locus
-  that does not claim shares is scored pooled.
+  that does not claim shares is scored pooled. *(2026-12-11: `prepare_for_locus` now sets one group
+  with every row wholly in it, and the pooled sum fills the group sums in the same call.)*
 - **`score_one_sample`**: with groups, the concentration is the seed plus the term
   (`fill_sample_concentration_from_term`), and the flank-change prior at an STR bundle reads the
   same term (`FlankChangePrior::add_to_prior_row_from_others`). Without groups, the code is the one
-  that ran before, untouched, so a one-group run is byte-identical by construction.
+  that ran before, untouched, so a one-group run is byte-identical by construction. *(2026-12-11:
+  no longer — one group goes through the same term, and the pooled functions were removed.)*
 - **The final pass** reads the group sums the loop's last pass left, as it reads the pooled sum.
 - **Pooled, still**: convergence, the VCF's AF, the site quality and the contamination term.
 - **STR loci** go through the same loop and get the same term.

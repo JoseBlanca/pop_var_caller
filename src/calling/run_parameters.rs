@@ -109,10 +109,11 @@ pub struct RunParameters {
     misread_after_runs: BTreeMap<ReadGroupId, Vec<FittedMisreadEntry>>,
     /// The tables those entries make, built once so calling borrows them.
     misread_tables: BTreeMap<ReadGroupId, MisreadTable>,
-    /// **Each sample's share in each genetic group**, or `None` where the cohort is one group —
-    /// a single sample, a cohort with no structure above noise, or a parameters file written
-    /// before groups existed (`doc/devel/ng/impl_plan/cohort_groups_prior.md`).
-    group_membership: Option<GroupMembership>,
+    /// **Each sample's share in each genetic group**: [`GroupMembership::whole_cohort`] where
+    /// the cohort is one group — a single sample, a cohort with no structure above noise, or a
+    /// parameters file written before groups existed
+    /// (`doc/devel/ng/impl_plan/cohort_groups_prior.md`).
+    group_membership: GroupMembership,
 }
 
 impl RunParameters {
@@ -276,7 +277,7 @@ impl RunParameters {
             // [`Self::of_gathered_values`] instead.
             repeat_tract_outlier_weight: RepeatTractOutlierWeight::defaulted(),
             misread_after_runs: BTreeMap::new(),
-            group_membership: None,
+            group_membership: GroupMembership::whole_cohort(),
             misread_tables: BTreeMap::new(),
         }
     }
@@ -371,7 +372,7 @@ impl RunParameters {
             ploidy,
             repeat_tract_outlier_weight,
             misread_after_runs: BTreeMap::new(),
-            group_membership: None,
+            group_membership: GroupMembership::whole_cohort(),
             misread_tables: BTreeMap::new(),
         }
     }
@@ -425,31 +426,29 @@ impl RunParameters {
         self
     }
 
-    /// **Build each sample's prior from its own genetic groups**, or with `None` from the cohort
-    /// pooled.
+    /// **Build each sample's prior from its own genetic groups**; with
+    /// [`GroupMembership::whole_cohort`], from the cohort pooled.
     ///
     /// # Panics
     ///
     /// When the membership covers a different number of samples than the run has.
     #[must_use]
-    pub fn with_group_membership(mut self, membership: Option<GroupMembership>) -> Self {
-        if let Some(membership) = &membership {
-            assert_eq!(
-                membership.sample_count(),
-                self.inbreeding_coefficient_by_sample.len(),
-                "the group membership covers {} samples and the run has {}",
-                membership.sample_count(),
-                self.inbreeding_coefficient_by_sample.len()
-            );
-        }
+    pub fn with_group_membership(mut self, membership: GroupMembership) -> Self {
+        assert!(
+            membership.covers(self.inbreeding_coefficient_by_sample.len()),
+            "the group membership covers {:?} samples and the run has {}",
+            membership.table_sample_count(),
+            self.inbreeding_coefficient_by_sample.len()
+        );
         self.group_membership = membership;
         self
     }
 
-    /// Each sample's share in each genetic group, or `None` where the cohort is one group.
+    /// Each sample's share in each genetic group: one group holding every sample where the
+    /// cohort is not split.
     #[must_use]
-    pub fn group_membership(&self) -> Option<&GroupMembership> {
-        self.group_membership.as_ref()
+    pub fn group_membership(&self) -> &GroupMembership {
+        &self.group_membership
     }
 
     /// Each read group's misread entries, as fitted or defaulted; empty where none were set.
@@ -472,7 +471,7 @@ impl RunParameters {
             )
             .with_repeat_tract_outlier_weight(self.repeat_tract_outlier_weight)
             .with_misread_tables(&self.misread_tables)
-            .with_group_membership(self.group_membership.as_ref())
+            .with_group_membership(&self.group_membership)
         } else {
             FrozenParameters::new(
                 &self.calibration_by_read_group,
@@ -486,7 +485,7 @@ impl RunParameters {
             )
             .with_repeat_tract_outlier_weight(self.repeat_tract_outlier_weight)
             .with_misread_tables(&self.misread_tables)
-            .with_group_membership(self.group_membership.as_ref())
+            .with_group_membership(&self.group_membership)
         }
     }
 
