@@ -313,11 +313,14 @@ removing a worktree loses no commit.
   `doc/devel/ng/spec/calling_exact_posterior.md`. Against the loop on the code-quality oracle: tomato63
   17 of 328,482 genotypes and 4 records of QUAL ≤ 2.5; tomato315 13 of 242,235; one-sample runs
   unchanged. tomato16 has two genetic groups, so the loop still calls it
-- **next:** an accuracy run against truth (rick, needs the owner's go-ahead); the exact posterior
-  for genetic groups — then delete the refusal and its test
-  `a_split_cohort_is_refused_while_the_exact_posterior_is_on` (the oracle's tomato16 falls outside it
-  today, and on `one-group` its calling steps are refused); contamination, multi-allelic sites and
-  STR segments
+- **genetic groups:** two-level (Balding–Nichols) model prototyped 2026-12-11 (branch `group-exact`,
+  `benchmarks/group_exact/proto.py`): at F_ST 0.25 and 3x, 29,521 wrong genotypes at true variants
+  against the loop's 29,349 and one group's 31,223, and 99 false calls at positions with no variant
+  against the loop's 26,829. Spec `doc/devel/ng/spec/calling_exact_posterior_groups.md`, not built
+- **next:** the accuracy run against truth on rick (running 2026-12-11; trio: exact better or equal
+  everywhere); build the group spec — then delete the refusal and its test
+  `a_split_cohort_is_refused_while_the_exact_posterior_is_on`; contamination, multi-allelic sites
+  and STR segments
 
 ## Robustness table: every module against every kind of error
 

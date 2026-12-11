@@ -115,7 +115,7 @@ The exact posterior calls a locus when all of these hold:
 |---|---|
 | an ordinary site (the generic path) | a repeat tract has many alleles and its own seed from allele length variation (`calling_loop_ssr.md`) |
 | exactly two candidate alleles | with three or more, the frequency is a vector of proportions; the points of §3 cover one dimension |
-| the cohort is one genetic group | the group prior weights other samples by shared groups (`cohort_groups_prior.md`); under the exact posterior that becomes one spectrum per group, not built |
+| the cohort is one genetic group | a split cohort needs a frequency per group; specified in [`calling_exact_posterior_groups.md`](calling_exact_posterior_groups.md), not built — until then such a run is refused (below) |
 | no fitted contamination | the contaminant term reads the site's own frequency estimate and moves with the loop (`read_likelihoods.md` §3.6) |
 
 `CallingLoopConfig::exact_posterior_at_two_allele_sites` (on by default) turns it off at every
@@ -129,7 +129,8 @@ split the cohort into two or more groups stops before calling
 `groups = 1` in the parameters file's `[population_structure]`, without its `by_sample` rows.
 Letting the loop call those two-allele sites instead would mean one more sample, the one whose
 arrival splits the cohort, switches every such site from one computation to the other with nothing
-in the output to say so. The refusal goes when the exact posterior is written for several groups;
+in the output to say so. The refusal goes when the exact posterior is written for several groups
+([`calling_exact_posterior_groups.md`](calling_exact_posterior_groups.md), specified 2026-12-11);
 the test `a_split_cohort_is_refused_while_the_exact_posterior_is_on` fails until then, on purpose.
 
 ## 6. Cost
