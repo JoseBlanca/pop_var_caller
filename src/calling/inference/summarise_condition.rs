@@ -918,6 +918,71 @@ pub(crate) fn run_frequency_loop<SsrEmissionScratch>(
     }
 }
 
+/// **The exact leave-one-out posterior at a two-allele ordinary site**, in place of the
+/// frequency loop (`doc/devel/ng/spec/calling_exact_posterior.md`).
+///
+/// It computes every row's posterior over the genotypes at once
+/// ([`exact_posterior`](super::exact_posterior)), then leaves the scratch as the loop would for the
+/// final pass: each row's own expected copies written, and the cohort's summed from them in row
+/// order. **The final pass reads the posteriors** ([`FinalPassScoring::Exact`]) rather than
+/// scoring the samples again.
+///
+/// **The outcome it reports is one pass, converged**, which is the truth about it: there is no
+/// iteration to run out of passes.
+///
+/// # Panics
+///
+/// On a locus that is not two alleles; the rest are the computation's own checks.
+pub(crate) fn run_exact_posterior<SsrEmissionScratch>(
+    scratch: &mut CallingScratch<SsrEmissionScratch>,
+    genotypes: &GenotypeTableView<'_>,
+) -> FrequencyLoopOutcome {
+    assert_eq!(
+        genotypes.allele_count(),
+        2,
+        "the exact posterior is written for two alleles, and this locus has {}",
+        genotypes.allele_count()
+    );
+    let genotype_count = genotypes.genotype_count();
+    let ploidy = usize::from(genotypes.ploidy().get());
+    // Each genotype's copies of the alternative: entry 1 of its two-allele row. A diploid
+    // two-allele table has three genotypes, so this fixed array never runs short of a ploidy
+    // the genotype table builds.
+    let mut alternative_copies = [0_u32; 64];
+    assert!(genotype_count <= alternative_copies.len(), "ploidy {ploidy} is above what this handles");
+    for (slot, row) in alternative_copies
+        .iter_mut()
+        .zip(genotypes.genotype_allele_counts().as_chunks::<2>().0)
+    {
+        *slot = row[1];
+    }
+    let row_count = scratch.row_count();
+    {
+        let (exact, likelihoods, inbreeding, seed) = scratch.exact_posterior_inputs_mut();
+        let seed = [seed[0], seed[1]];
+        exact.compute(
+            likelihoods
+                .chunks_exact(genotype_count)
+                .zip(inbreeding)
+                .map(|(log_likelihoods, &inbreeding)| super::exact_posterior::SampleRow {
+                    log_likelihoods,
+                    inbreeding,
+                }),
+            &alternative_copies[..genotype_count],
+            ploidy,
+            seed,
+        );
+    }
+    for row in 0..row_count {
+        scratch.load_exact_posterior_row(row);
+    }
+    sum_cohort_expected_copies(scratch.cohort_summing_buffers_mut());
+    FrequencyLoopOutcome {
+        passes: 1,
+        converged: true,
+    }
+}
+
 /// **What one pass needs to assemble the genotype-likelihood table again**, for a run where
 /// something is contaminated.
 ///
@@ -1291,12 +1356,55 @@ fn pick_primary_alternative(
               locus carries, all of which the driver has in hand when it calls this; a bundle \
               invented to satisfy the lint would be a type nothing else names"
 )]
+// Test-only since the locus driver names its scoring (`summarise_final_pass_scored_by`); the
+// loop's own tests and the parity probes still call it with a prior model.
+#[cfg(test)]
 pub(crate) fn summarise_final_pass<SsrEmissionScratch>(
     scratch: &mut CallingScratch<SsrEmissionScratch>,
     genotypes: &GenotypeTableView<'_>,
     evidence: &LocusEvidence<'_>,
     parameters: &FrozenParameters<'_>,
     model: &dyn GenotypePriorModel,
+    candidates: CandidateAlleles,
+    outcome: FrequencyLoopOutcome,
+    weakest_provenance: Provenance,
+    repeat_tract: Option<RepeatTractProvenance>,
+) -> LocusInference {
+    summarise_final_pass_scored_by(
+        scratch,
+        genotypes,
+        evidence,
+        parameters,
+        FinalPassScoring::Loop(model),
+        candidates,
+        outcome,
+        weakest_provenance,
+        repeat_tract,
+    )
+}
+
+/// **How the final pass gets each sample's posterior**: by scoring it once more against the
+/// loop's settled cohort, or by reading the exact posterior already computed for every row.
+#[derive(Clone, Copy)]
+pub(crate) enum FinalPassScoring<'a> {
+    /// One more E-step against the loop's cohort copies, under this prior.
+    Loop(&'a dyn GenotypePriorModel),
+    /// The exact leave-one-out posterior, computed for every row before the pass
+    /// ([`run_exact_posterior`]).
+    Exact,
+}
+
+/// [`summarise_final_pass`], with the way each sample's posterior is reached named.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "summarise_final_pass's arguments, with the prior model widened to the scoring"
+)]
+pub(crate) fn summarise_final_pass_scored_by<SsrEmissionScratch>(
+    scratch: &mut CallingScratch<SsrEmissionScratch>,
+    genotypes: &GenotypeTableView<'_>,
+    evidence: &LocusEvidence<'_>,
+    parameters: &FrozenParameters<'_>,
+    scoring: FinalPassScoring<'_>,
     candidates: CandidateAlleles,
     outcome: FrequencyLoopOutcome,
     weakest_provenance: Provenance,
@@ -1378,11 +1486,15 @@ pub(crate) fn summarise_final_pass<SsrEmissionScratch>(
             calls.push(SampleGenotypeCall::Missing);
             continue;
         }
-        score_one_sample(
-            scratch.sample_scoring_buffers_mut(row),
-            genotypes,
-            PassPrior::LeaveOneOut { model, inbreeding },
-        );
+        match scoring {
+            FinalPassScoring::Loop(model) => score_one_sample(
+                scratch.sample_scoring_buffers_mut(row),
+                genotypes,
+                PassPrior::LeaveOneOut { model, inbreeding },
+            ),
+            // The inbreeding coefficient already entered the exact posterior, one per row.
+            FinalPassScoring::Exact => scratch.load_exact_posterior_row(row),
+        }
         let (winner, genotype_quality) = score_best_genotype(scratch.posterior_row());
         // PANIC-FREE: `score_best_genotype` returns an index into the posterior row, which
         // `prepare_for_locus` sized from this same table's genotype count.
@@ -2523,13 +2635,20 @@ where
             },
             scratch,
         );
-        let outcome = run_frequency_loop(
-            scratch,
-            &genotypes,
-            &self.prior,
-            config,
-            reassembly.as_ref(),
-        );
+        // **Which computation turns the reads into genotypes**: the exact posterior where it is
+        // written for the locus — an ordinary site, two alleles, no genetic groups and a table
+        // that does not move with a contamination estimate (`calling_exact_posterior.md` §5) —
+        // and the frequency loop everywhere else.
+        let exact = config.exact_posterior_at_two_allele_sites
+            && matches!(evidence, LocusEvidence::Generic { .. })
+            && candidates.len() == 2
+            && parameters.group_membership().is_none()
+            && reassembly.is_none();
+        let outcome = if exact {
+            run_exact_posterior(scratch, &genotypes)
+        } else {
+            run_frequency_loop(scratch, &genotypes, &self.prior, config, reassembly.as_ref())
+        };
         // **One more assembly against the frequencies the loop settled on**, so that the final
         // pass scores every sample against the same estimate the convergence test just accepted
         // rather than against the one the last pass started from. Where nothing is
@@ -2574,12 +2693,16 @@ where
                 fits.contaminant_term_was_built(),
             )
         });
-        summarise_final_pass(
+        summarise_final_pass_scored_by(
             scratch,
             &genotypes,
             evidence,
             parameters,
-            &self.prior,
+            if exact {
+                FinalPassScoring::Exact
+            } else {
+                FinalPassScoring::Loop(&self.prior)
+            },
             candidates,
             outcome,
             weakest_warrant,

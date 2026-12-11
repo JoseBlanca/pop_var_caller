@@ -308,6 +308,11 @@ pub struct CallingScratch<SsrEmissionScratch> {
     group_chromosomes: Vec<f64>,
     /// One entry an allele: the sample being scored's cohort term from its groups.
     group_cohort_term: Vec<f64>,
+    /// **The exact posterior's working space**, at two-allele ordinary sites
+    /// ([`exact_posterior`](crate::calling::inference::exact_posterior)): the points of the
+    /// frequency integral and every row's answer. Sized by the computation itself, grown to the
+    /// largest locus and never shrunk.
+    exact_posterior: crate::calling::inference::exact_posterior::ExactPosteriorScratch,
     /// How many **rows** the buffers above are sized for. Zero means never prepared.
     ///
     /// **Rows, not the run's samples, and the difference is this type's whole shape**: a
@@ -1393,6 +1398,42 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
                 term: &mut self.group_cohort_term,
             }),
         }
+    }
+
+    /// **What the exact posterior reads and where it writes**: its own working space, every
+    /// row's genotype log-likelihoods (`rows × genotypes`, row-major), every row's inbreeding
+    /// coefficient, and the locus's seed concentration. One bundle, because the four are fields
+    /// of this one scratch.
+    pub(crate) fn exact_posterior_inputs_mut(
+        &mut self,
+    ) -> (
+        &mut crate::calling::inference::exact_posterior::ExactPosteriorScratch,
+        &[LogProb],
+        &[InbreedingF],
+        &[f64],
+    ) {
+        (
+            &mut self.exact_posterior,
+            &self.genotype_likelihoods[..self.row_count * self.genotype_count],
+            &self.inbreeding_coefficient_by_row,
+            &self.seed_concentration,
+        )
+    }
+
+    /// **Hand row `row`'s exact posterior to the buffers the final pass reads**: its genotype
+    /// probabilities into the posterior row, its expected copies into its own copies row.
+    ///
+    /// # Panics
+    ///
+    /// On a locus that is not two alleles, or before the exact posterior ran on this locus.
+    pub(crate) fn load_exact_posterior_row(&mut self, row: usize) {
+        assert_eq!(self.allele_count, 2, "the exact posterior is a two-allele locus's");
+        let posterior = self.exact_posterior.posterior(row);
+        assert_eq!(posterior.len(), self.genotype_count);
+        self.posterior_row[..self.genotype_count].copy_from_slice(posterior);
+        let copies = self.exact_posterior.expected_copies(row);
+        let range = self.allele_row_range(row);
+        self.per_sample_expected_copies[range].copy_from_slice(&copies);
     }
 
     /// The two buffers the **M-step** reads and writes: every sample's own expected allele

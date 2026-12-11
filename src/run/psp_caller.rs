@@ -1872,6 +1872,25 @@ mod tests {
         parameters: RunParameters,
         merge_parameters: MergeParameters,
     ) -> Result<PspVariantCaller, RunError> {
+        open_the_caller_merging_under(
+            cohort,
+            reference,
+            segmentation,
+            parameters,
+            merge_parameters,
+            RunnableCallingLoopConfig::default(),
+        )
+    }
+
+    /// The same, under the given calling-loop settings too.
+    fn open_the_caller_merging_under(
+        cohort: OpenPspCohort,
+        reference: &OpenReference,
+        segmentation: Segmentation,
+        parameters: RunParameters,
+        merge_parameters: MergeParameters,
+        calling_loop: RunnableCallingLoopConfig,
+    ) -> Result<PspVariantCaller, RunError> {
         PspVariantCaller::open(
             cohort,
             StoredCohortInputs {
@@ -1880,10 +1899,25 @@ mod tests {
             },
             segmentation,
             parameters,
-            RunnableCallingLoopConfig::default(),
+            calling_loop,
             CandidateSelectionConfig::default(),
             merge_parameters,
         )
+    }
+
+    /// **The frequency loop at every locus**, for the tests below whose two samples' three
+    /// reads at a variant carry almost no information (each read favours the alternative
+    /// homozygote over the reference one by about 1.5 times). The exact posterior rightly calls
+    /// such a site homozygous reference in both samples, so it writes no record; the loop calls
+    /// it variant through its echo. These tests are about what a written record carries, not
+    /// about whether it is called, so they need the records the loop writes.
+    fn the_loop_at_every_locus() -> RunnableCallingLoopConfig {
+        crate::calling::inference::CallingLoopConfig {
+            exact_posterior_at_two_allele_sites: false,
+            ..crate::calling::inference::CallingLoopConfig::DEFAULT
+        }
+        .validate()
+        .expect("the shipped settings with the loop everywhere")
     }
 
     // -----------------------------------------------------------------
@@ -2926,11 +2960,13 @@ mod tests {
         let handed_over = |gathered: bool| {
             let cohort = OpenPspCohort::open(&paths).expect("the two files agree");
             let parameters = parameters_for(cohort.read_groups());
-            let caller = open_the_caller(
+            let caller = open_the_caller_merging_under(
                 cohort,
                 &reference,
                 Arc::try_unwrap(a_segmentation(ground(false))).expect("one handle"),
                 parameters,
+                MergeParameters::DEFAULT,
+                the_loop_at_every_locus(),
             )
             .expect("the cohort matches the run")
             // Three reads a sample are too few to pass the shipped site-quality gate, and
@@ -3048,12 +3084,13 @@ mod tests {
                 ),
                 ..MergeParameters::DEFAULT
             };
-            let caller = open_the_caller_merging(
+            let caller = open_the_caller_merging_under(
                 cohort,
                 &reference,
                 Arc::try_unwrap(a_segmentation(ground(false))).expect("one handle"),
                 parameters,
                 merge_parameters,
+                the_loop_at_every_locus(),
             )
             .expect("the cohort matches the run")
             .with_settings(CallingSettings {

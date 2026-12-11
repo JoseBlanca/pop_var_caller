@@ -1669,7 +1669,17 @@ mod tests {
     /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
     /// It was `30b61df295b3592178aea76e752de745` on `bq-recal`
     /// and `fbb294b9b04c67e96c98704720f364d7` on `principled`.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "d10769865832589264b9fc1edce8b92d";
+    ///
+    /// **Re-recorded 2026-12-11** for the exact leave-one-out posterior at two-allele ordinary
+    /// sites (`doc/devel/ng/spec/calling_exact_posterior.md`), which replaces the frequency loop
+    /// there: the fit is untouched and the calls move. The same bytes on macOS (arm64) and in the
+    /// Linux container (arm64). Measured first on the code-quality oracle's real-data calls,
+    /// against `principled`: tomato63 (63 accessions, about 3 reads a position) changes 17 of
+    /// 328,482 genotypes and loses 4 records of `QUAL` 2.5 or less; tomato315 (simulated, 315
+    /// samples) changes 13 of 242,235; the one-sample runs (HG002, tomato3x) write the same
+    /// bytes; tomato16 carries two genetic groups, so it keeps the loop and writes the same bytes.
+    /// It was `d10769865832589264b9fc1edce8b92d`.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "e7cdef1c7562125980d1fba56e461440";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).
