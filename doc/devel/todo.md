@@ -288,7 +288,9 @@ removing a worktree loses no commit.
 
 ### 12. Calling's frequency loop against the exact posterior
 
-- **status:** research done 2026-12-10 (branch `freq-loop`); awaiting the owner's decision
+- **status:** built into `principled` 2026-12-11 (merge c3863a51): the exact posterior calls every
+  two-allele ordinary site without genetic groups or fitted contamination; the loop everywhere else.
+  Accuracy against truth not yet measured on real data
 - **what it is:** given the same seed, calling's loop (a Dirichlet-multinomial whose concentration
   grows by the other samples' expected copies, iterated) and the exact leave-one-out posterior over
   frequencies give different calls.
@@ -301,8 +303,14 @@ removing a worktree loses no commit.
   loop's echo — a sample's own reads return to its prior through the other samples (removing it:
   87,445 → 6,460 false, exact 5,395). Cost comparable, linear in samples. Report:
   `doc/devel/reports/freq_loop_2026-12-10.md`
-- **next:** owner decides; recommendation is the exact posterior over ~40 frequencies at two-allele
-  sites. Multi-allelic sites and STR segments need their own design; real-data robustness untested
+- **built:** frequencies placed per site (Gauss–Jacobi ends, a Newton-located peak, 12 scan cells),
+  error ≤ 8e-5 from 5 to 1,000 samples (`gauss_quadrature_2026-12-11.md`, branch `gauss-quad`); spec
+  `doc/devel/ng/spec/calling_exact_posterior.md`. Against the loop on the code-quality oracle: tomato63
+  17 of 328,482 genotypes and 4 records of QUAL ≤ 2.5; tomato315 13 of 242,235; one-sample runs
+  unchanged. tomato16 has two genetic groups, so the loop still calls it
+- **next:** an accuracy run against truth (rick, needs the owner's go-ahead); the exact posterior
+  for genetic groups (the oracle's tomato16 falls outside it today), contamination, multi-allelic
+  sites and STR segments
 
 ## Robustness table: every module against every kind of error
 
