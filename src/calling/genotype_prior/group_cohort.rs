@@ -1,4 +1,4 @@
-//! **The cohort term when the cohort splits into genetic groups**: what the other samples showed
+//! **The cohort term of the genotype prior**: what the other samples showed
 //! at a locus, weighted by the groups each shares with the sample being scored
 //! (`doc/devel/ng/impl_plan/cohort_groups_prior.md` §4, §10).
 //!
@@ -20,12 +20,16 @@
 //! towards the cohort's by `c` chromosomes, held with `n_i` chromosomes' conviction. **No division
 //! by a group's size**, so a group with no other member gives a zero term rather than a `NaN`.
 //!
-//! **With one group the formula is today's**: `Q = 1`, so `n_i = N − m`, `f_i = f_pooled` and the
-//! term is `cohort(a) − e_i(a)`. The caller keeps today's code for a run with no membership, so
-//! such a run is byte-identical by construction, not by rounding.
+//! **With one group the formula is the pooled one**: `Q = 1`, so `n_i = N − m`, `f_i = f_pooled`
+//! and the term is `cohort(a) − e_i(a)`, every other sample's copies. A cohort that is not split
+//! is called as that one group (`genetic_groups::membership`), so this is the only way the
+//! caller builds the cohort term. It equals the pooled term up to rounding: the two weights sum
+//! to one in exact arithmetic, not always in floating point.
 //!
 //! **The sample's own reads are left out of its groups**, as they are left out of the pooled term:
 //! its own copies are taken off each group's in proportion to its share there.
+
+use super::{COUNT_PATH_DESYNC_THRESHOLD, CohortAlleleCopies, SampleAlleleCopies};
 
 /// **How many chromosomes' worth the cohort's pooled frequency pulls a group frequency by**: five
 /// diploid samples. Measured in the research (`doc/devel/reports/cohort_groups_2026-12-08.md`
@@ -76,17 +80,53 @@ pub fn sum_group_copies(
     }
 }
 
-/// **One sample's cohort term with groups**: `term(a)` of the module's formula, written over `out`,
-/// each entry at least zero.
+/// **One sample's cohort term**: `term(a)` of the module's formula, what the other samples showed
+/// at this locus, written over `out`, each entry at least zero. The sample's prior concentration
+/// is the seed plus this ([`fill_sample_concentration_from_term`]).
 ///
 /// `shares` is the sample's share in each group; `group_copies` and `group_chromosomes` are
 /// [`sum_group_copies`]'; `cohort_copies` is the pooled sum the loop keeps, `own_copies` the
 /// sample's own expected copies, `ploidy` its chromosomes, and `pull` the pooled frequency's weight
-/// in chromosomes ([`POOLED_PULL_CHROMOSOMES`]).
+/// in chromosomes ([`POOLED_PULL_CHROMOSOMES`]). **A cohort that is not split is one group**, and
+/// the term is then every other sample's copies, `cohort(a) − own(a)`.
+///
+/// ## Why the sample's own copies come off
+///
+/// **Not as a refinement — it is what makes the prior a prior.** The cohort's expected copies are
+/// estimated from every sample including this one. Leave the sample's own contribution in and its
+/// reads arrive twice: once through the read likelihood, and once through the allele frequency
+/// they helped estimate. A genuinely homozygous-variant sample would push the frequency estimate
+/// only to a diluted value and then be told that value made it heterozygous
+/// (`doc/devel/ng/spec/calling_priors.md` §6). It is not what fixed the 214 sites of that spec's
+/// §2.2 — the starting concentration is — and it needs no measurement to justify: using a
+/// sample's reads twice is wrong.
+///
+/// ## Both ends of the cohort range, with no branch on the cohort size
+///
+/// **At one sample the term is exactly zero**: the sample is the cohort, so the others hold no
+/// chromosomes, both weights are zero, and the concentration is the seed bit for bit, reached by
+/// arithmetic and not by a test of `n`. That is the correct answer rather than a degraded one: a
+/// single genome carries no information about how common an allele is at a particular locus; what
+/// it does carry is how variable the genome is on average, which the seed already holds. **At
+/// several thousand samples the term swamps the seed** and the prior converges on the panel's own
+/// frequencies (spec §6).
+///
+/// ## The `max(0, ·)`, and what it must not hide
+///
+/// It absorbs floating-point noise on the leave-one-out difference and nothing else. A materially
+/// negative pooled difference means the two paths that produce the counts have gone out of step,
+/// and is refused in debug at [`COUNT_PATH_DESYNC_THRESHOLD`]. **`max` also returns the other
+/// operand on a `NaN`**, which would turn a sum nobody wrote into an allele carrying nothing; so a
+/// term that is not finite is refused in release before the clamp. The copy arrays arrive as
+/// [`CohortAlleleCopies`] and [`SampleAlleleCopies`], so the two cannot be swapped at a call site
+/// — swapped, the term would silently vanish.
+///
+/// Fills the caller's buffer and **allocates nothing**; every length is checked in release, since
+/// `out` is reused across loci and a short one would leave the last locus's entries standing.
 ///
 /// # Panics
 ///
-/// When the lengths disagree.
+/// When the lengths disagree, or a term entry is not finite.
 #[allow(
     clippy::too_many_arguments,
     reason = "the sample's shares and copies, the groups' sums, the pooled sum, and the pull"
@@ -95,22 +135,24 @@ pub fn fill_group_cohort_term(
     shares: &[f64],
     group_copies: &[f64],
     group_chromosomes: &[f64],
-    cohort_copies: &[f64],
-    own_copies: &[f64],
+    cohort_copies: CohortAlleleCopies<'_>,
+    own_copies: SampleAlleleCopies<'_>,
     ploidy: f64,
     pull: f64,
     out: &mut [f64],
 ) {
+    let cohort_copies = cohort_copies.get();
+    let own_copies = own_copies.get();
     let groups = shares.len();
     let alleles = out.len();
+    assert_eq!(cohort_copies.len(), alleles, "one pooled count an allele");
+    assert_eq!(own_copies.len(), alleles, "one own count an allele");
     assert_eq!(
         group_chromosomes.len(),
         groups,
         "one chromosome count a group"
     );
     assert_eq!(group_copies.len(), groups * alleles, "groups × alleles");
-    assert_eq!(cohort_copies.len(), alleles, "one pooled count an allele");
-    assert_eq!(own_copies.len(), alleles, "one own count an allele");
     let others: f64 = shares
         .iter()
         .zip(group_chromosomes)
@@ -132,7 +174,25 @@ pub fn fill_group_cohort_term(
             .map(|(g, &q)| q * (group_copies[g * alleles + a] - q * own_copies[a]))
             .sum();
         let from_cohort = cohort_copies[a] - own_copies[a];
-        *slot = (weight * from_groups + pooled_weight * from_cohort).max(0.0);
+        // Written so that a `NaN` passes it and reaches the release check below, which names it.
+        debug_assert!(
+            from_cohort.is_nan() || from_cohort > COUNT_PATH_DESYNC_THRESHOLD,
+            "the cohort's expected copies of allele {a} came out materially below this sample's \
+             own ({} against {}, difference {from_cohort}); the sample's own copies are one addend \
+             of the total, so the two count paths have gone out of step",
+            cohort_copies[a],
+            own_copies[a]
+        );
+        let term = weight * from_groups + pooled_weight * from_cohort;
+        // **Release-held, because `max` would hide what it is checking**: `NaN.max(0.0)` is `0`,
+        // so a group sum or a pooled sum nobody wrote this pass — the scratch's `NaN` sentinel —
+        // would come back as a cohort that carries nothing. The clamp below is for rounding only.
+        assert!(
+            term.is_finite(),
+            "allele {a}'s cohort term is {term}: a group or pooled sum this pass never wrote \
+             (groups {group_copies:?}, chromosomes {group_chromosomes:?}, pooled {cohort_copies:?})"
+        );
+        *slot = term.max(0.0);
     }
 }
 
@@ -191,8 +251,8 @@ mod tests {
             &[1.0],
             &group_copies,
             &chromosomes,
-            &cohort,
-            &copies[2..4],
+            CohortAlleleCopies::new(&cohort),
+            SampleAlleleCopies::new(&copies[2..4]),
             2.0,
             POOLED_PULL_CHROMOSOMES,
             &mut out,
@@ -217,8 +277,8 @@ mod tests {
             &shares[0..2],
             &group_copies,
             &chromosomes,
-            &cohort,
-            &copies[0..2],
+            CohortAlleleCopies::new(&cohort),
+            SampleAlleleCopies::new(&copies[0..2]),
             2.0,
             POOLED_PULL_CHROMOSOMES,
             &mut out,
@@ -247,8 +307,8 @@ mod tests {
             &shares[0..2],
             &group_copies,
             &chromosomes,
-            &[2.0, 2.0],
-            &copies[0..2],
+            CohortAlleleCopies::new(&[2.0, 2.0]),
+            SampleAlleleCopies::new(&copies[0..2]),
             2.0,
             POOLED_PULL_CHROMOSOMES,
             &mut out,

@@ -294,10 +294,9 @@ pub struct CallingScratch<SsrEmissionScratch> {
     ///
     /// [`inference::repeat_tract_parameters`]: super::inference::repeat_tract_parameters
     tract_fits: crate::calling::inference::repeat_tract_parameters::TractScoringFits,
-    /// **The cohort's genetic groups at this locus**: zero where the run holds no membership,
-    /// which is a run judged against the cohort pooled; otherwise how many groups. Set by
-    /// [`claim_group_shares`](Self::claim_group_shares) after the rows are claimed, cleared by
-    /// `prepare_for_locus`.
+    /// **The cohort's genetic groups at this locus**: one after `prepare_for_locus`, every row
+    /// wholly in it, which is the cohort pooled; how many the run's membership holds once
+    /// [`claim_group_shares`](Self::claim_group_shares) has replaced the shares.
     group_count: usize,
     /// `rows × groups`: each row's sample's share in each group.
     group_shares_by_row: Vec<f64>,
@@ -308,6 +307,9 @@ pub struct CallingScratch<SsrEmissionScratch> {
     group_chromosomes: Vec<f64>,
     /// One entry an allele: the sample being scored's cohort term from its groups.
     group_cohort_term: Vec<f64>,
+    /// **The locus's ploidy, as a number of chromosomes**: what one row adds to its groups'
+    /// chromosomes, times its shares. Set by `prepare_for_locus` from the genotype table.
+    chromosomes_a_row: f64,
     /// **The exact posterior's working space**, at two-allele ordinary sites
     /// ([`exact_posterior`](crate::calling::inference::exact_posterior)): the points of the
     /// frequency integral and every row's answer. Sized by the computation itself, grown to the
@@ -490,8 +492,23 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
         // call — so a resize here would be a length nothing yet means.
         self.run_sample_of_each_row.clear();
         self.inbreeding_coefficient_by_row.clear();
-        self.group_count = 0;
-        self.group_shares_by_row.clear();
+        self.chromosomes_a_row = f64::from(genotypes.ploidy().get());
+        // **One group until the membership says otherwise**, every row wholly in it, so a locus
+        // scored without `claim_group_shares` is scored against the cohort pooled by the same
+        // code that scores a split cohort.
+        self.group_count = 1;
+        resize_and_fill(&mut self.group_shares_by_row, row_count, 1.0);
+        resize_and_fill(
+            &mut self.group_copies,
+            allele_count,
+            UNWRITTEN_SCRATCH_VALUE,
+        );
+        resize_and_fill(&mut self.group_chromosomes, 1, UNWRITTEN_SCRATCH_VALUE);
+        resize_and_fill(
+            &mut self.group_cohort_term,
+            allele_count,
+            UNWRITTEN_SCRATCH_VALUE,
+        );
         self.emission_cost = EmissionCost::default();
 
         // **One emission cache per row**, grown and never shrunk. Each sizes itself when it is
@@ -843,7 +860,8 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
     /// **Give every claimed row its sample's shares in the run's genetic groups**, so the prior's
     /// cohort term is built from the groups each sample shares with the others
     /// (`doc/devel/ng/impl_plan/cohort_groups_prior.md` §4). Called once per locus, after every
-    /// row is claimed; a locus that does not call it is scored against the cohort pooled.
+    /// row is claimed; a locus that does not call it keeps the one group every claimed row is
+    /// wholly in, which is the cohort pooled.
     ///
     /// # Panics
     ///
@@ -870,19 +888,19 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
         );
     }
 
-    /// **Sum each group's copies from the rows' current expected copies** — the groups' half of
-    /// the M-step, run right after the pooled sum. Nothing where the locus has no groups.
-    pub(crate) fn sum_group_copies(&mut self, ploidy: f64) {
-        if self.group_count == 0 {
-            return;
-        }
-        crate::calling::genotype_prior::group_cohort::sum_group_copies(
-            &self.group_shares_by_row,
-            &self.per_sample_expected_copies[..self.row_count * self.allele_count],
-            ploidy,
-            &mut self.group_copies,
-            &mut self.group_chromosomes,
-        );
+    /// **Write the cohort's expected copies by hand**, for a test that scores a sample against a
+    /// cohort it describes rather than one a pass summed: the pooled sum and the one group's,
+    /// which are the same numbers, with the group's chromosomes the copies' total.
+    ///
+    /// # Panics
+    ///
+    /// When the locus is split into groups, or `copies` is not one entry an allele.
+    #[cfg(test)]
+    pub(crate) fn set_cohort_expected_copies(&mut self, copies: &[f64]) {
+        assert_eq!(self.group_count, 1, "one group");
+        self.cohort_expected_copies.copy_from_slice(copies);
+        self.group_copies.copy_from_slice(copies);
+        self.group_chromosomes[0] = copies.iter().sum();
     }
 
     /// Which run sample each scratch row holds, in row order.
@@ -1390,13 +1408,13 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
             prior_row: &mut self.prior_row,
             posterior_row: &mut self.posterior_row,
             sample_expected_copies: &mut self.per_sample_expected_copies[allele_row],
-            groups: (self.group_count > 0).then(|| GroupTermBuffers {
+            groups: GroupTermBuffers {
                 shares: &self.group_shares_by_row
                     [sample * self.group_count..(sample + 1) * self.group_count],
                 group_copies: &self.group_copies,
                 group_chromosomes: &self.group_chromosomes,
                 term: &mut self.group_cohort_term,
-            }),
+            },
         }
     }
 
@@ -1427,7 +1445,10 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
     ///
     /// On a locus that is not two alleles, or before the exact posterior ran on this locus.
     pub(crate) fn load_exact_posterior_row(&mut self, row: usize) {
-        assert_eq!(self.allele_count, 2, "the exact posterior is a two-allele locus's");
+        assert_eq!(
+            self.allele_count, 2,
+            "the exact posterior is a two-allele locus's"
+        );
         let posterior = self.exact_posterior.posterior(row);
         assert_eq!(posterior.len(), self.genotype_count);
         self.posterior_row[..self.genotype_count].copy_from_slice(posterior);
@@ -1459,6 +1480,10 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
             sample_count: self.row_count,
             per_sample_expected_copies: &self.per_sample_expected_copies,
             cohort_expected_copies: &mut self.cohort_expected_copies,
+            group_shares_by_row: &self.group_shares_by_row,
+            chromosomes_a_row: self.chromosomes_a_row,
+            group_copies: &mut self.group_copies,
+            group_chromosomes: &mut self.group_chromosomes,
         }
     }
 
@@ -1581,7 +1606,7 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
 /// to hand the scorer a row of the wrong width — the mis-shape its release-held checks exist
 /// for — is to reach past the accessor, which cannot produce one. Nothing in a run should.
 /// The shapes are not this type's to enforce: they are checked where they are used, in
-/// `score_one_sample`, `fill_sample_concentration` and `PriorRow::new`.
+/// `score_one_sample`, `group_cohort::fill_group_cohort_term` and `PriorRow::new`.
 ///
 /// Of the eight buffers, three are read-only — what the locus's setup and the *previous* pass
 /// left — and four are this sample's share of what this pass produces. The eighth is both:
@@ -1619,10 +1644,9 @@ pub(crate) struct SampleScoringBuffers<'a> {
     /// One entry per allele: this sample's own expected allele copies — **read first** as
     /// the leave-one-out term, then **overwritten** with this pass's answer.
     pub sample_expected_copies: &'a mut [f64],
-    /// **The genetic groups, where the run holds a membership**: the cohort term is then built
-    /// from the groups this sample shares with the others rather than from the cohort pooled.
-    /// `None` on a run with one group.
-    pub groups: Option<GroupTermBuffers<'a>>,
+    /// **The genetic groups**: the cohort term is built from the groups this sample shares with
+    /// the others. With one group that is every other sample, the cohort pooled.
+    pub groups: GroupTermBuffers<'a>,
 }
 
 /// What a sample's cohort term needs from its groups
@@ -1748,6 +1772,17 @@ pub(crate) struct CohortSummingBuffers<'a> {
     /// One entry per allele, to fill: the cohort's expected allele copies, the sum of the
     /// rows above.
     pub cohort_expected_copies: &'a mut [f64],
+    /// `rows × groups`: each row's share in each genetic group — `[1]` a row where the cohort
+    /// is one group.
+    pub group_shares_by_row: &'a [f64],
+    /// The locus's ploidy: what one row adds to its groups' chromosomes, times its shares.
+    pub chromosomes_a_row: f64,
+    /// `groups × alleles`, to fill: each group's expected copies, **summed in the same step as
+    /// the cohort's** so that the two cannot be a pass apart. With one group they are the same
+    /// numbers.
+    pub group_copies: &'a mut [f64],
+    /// One entry a group, to fill: its chromosomes.
+    pub group_chromosomes: &'a mut [f64],
 }
 
 /// Resize a scratch buffer and overwrite every entry, including the ones that were already
@@ -1896,22 +1931,26 @@ mod tests {
         scratch
             .sample_expected_copies_mut(1)
             .copy_from_slice(&[0.0, 2.0]);
-        scratch.sum_group_copies(2.0);
+        crate::calling::inference::summarise_condition::sum_cohort_expected_copies(
+            scratch.cohort_summing_buffers_mut(),
+        );
         assert_eq!(scratch.group_copies, [2.0, 0.5, 0.0, 1.5]);
         assert_eq!(scratch.group_chromosomes, [2.5, 1.5]);
         let buffers = scratch.sample_scoring_buffers_mut(1);
-        let groups = buffers.groups.expect("the locus has groups");
+        let groups = buffers.groups;
         assert_eq!(
             groups.shares,
             [0.25, 0.75],
             "run sample 2's shares, in row 1"
         );
 
-        // The next locus, prepared without claiming shares, is scored pooled.
+        // The next locus, prepared without claiming shares, is one group every row is wholly in.
         scratch.prepare_for_locus(2, &alleles, &view);
         scratch.claim_row_for(0, outbred);
         scratch.claim_row_for(2, outbred);
-        assert!(scratch.sample_scoring_buffers_mut(0).groups.is_none());
+        assert_eq!(scratch.group_count, 1);
+        assert_eq!(scratch.sample_scoring_buffers_mut(0).groups.shares, [1.0]);
+        assert_eq!(scratch.sample_scoring_buffers_mut(1).groups.shares, [1.0]);
     }
 
     /// **The buffers a repeat tract's rows are scored from refuse a scratch whose rows were

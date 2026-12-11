@@ -562,19 +562,20 @@ impl ParametersFile {
     }
 }
 
-/// **`[population_structure]` from the membership the run scores under** — `None` where the run
-/// holds none, which is a run judged against the cohort pooled. `samples` is the run's sample
-/// order, which the membership's rows follow.
+/// **`[population_structure]` from the membership the run scores under** — `None` where the
+/// cohort is one group, so a run judged against the cohort pooled writes the file it wrote before
+/// groups existed. `samples` is the run's sample order, which the membership's rows follow.
 fn population_structure_of(
-    membership: Option<&GroupMembership>,
+    membership: &GroupMembership,
     samples: &[SampleReadGroups],
 ) -> Option<PopulationStructure> {
-    let membership = membership?;
-    assert_eq!(
-        membership.sample_count(),
-        samples.len(),
-        "the group membership covers {} samples and the run has {}",
-        membership.sample_count(),
+    if membership.is_whole_cohort() {
+        return None;
+    }
+    assert!(
+        membership.covers(samples.len()),
+        "the group membership covers {:?} samples and the run has {}",
+        membership.table_sample_count(),
         samples.len()
     );
     Some(PopulationStructure {

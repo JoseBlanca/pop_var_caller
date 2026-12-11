@@ -913,9 +913,7 @@ fn a_scratch_prepared_for_more_rows_than_the_locus_can_call_is_refused() {
             *slot = LogProb(value);
         }
     }
-    scratch
-        .cohort_expected_copies_mut()
-        .copy_from_slice(&[2.0, 2.0]);
+    scratch.set_cohort_expected_copies(&[2.0, 2.0]);
     for row in 0..2 {
         scratch
             .sample_expected_copies_mut(row)
@@ -979,9 +977,7 @@ fn rows_claimed_past_the_end_of_the_run_are_refused() {
             .sample_expected_copies_mut(row)
             .copy_from_slice(&[1.0, 1.0]);
     }
-    scratch
-        .cohort_expected_copies_mut()
-        .copy_from_slice(&[3.0, 3.0]);
+    scratch.set_cohort_expected_copies(&[3.0, 3.0]);
     scratch
         .seed_concentration_mut()
         .copy_from_slice(&[1.0, 0.5]);

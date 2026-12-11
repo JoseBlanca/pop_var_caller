@@ -1,4 +1,5 @@
 use super::*;
+use crate::calling::GroupTermBuffers;
 
 /// **Every intermediate of one sample's E-step, on numbers a reader can follow.**
 ///
@@ -32,9 +33,8 @@ fn one_samples_e_step_matches_the_arithmetic_done_by_hand() {
     scratch
         .seed_concentration_mut()
         .copy_from_slice(&[1.0, 0.5]);
-    scratch
-        .cohort_expected_copies_mut()
-        .copy_from_slice(&[3.0, 1.0]);
+    // A cohort of two diploid samples, this one and another carrying `[2, 0]`.
+    scratch.set_cohort_expected_copies(&[3.0, 1.0]);
     scratch
         .sample_expected_copies_mut(0)
         .copy_from_slice(&[1.0, 1.0]);
@@ -101,9 +101,8 @@ fn the_posterior_is_unchanged_by_a_constant_that_would_underflow_the_exponential
     scratch
         .seed_concentration_mut()
         .copy_from_slice(&[1.0, 0.5]);
-    scratch
-        .cohort_expected_copies_mut()
-        .copy_from_slice(&[3.0, 1.0]);
+    // A cohort of two diploid samples, this one and another carrying `[2, 0]`.
+    scratch.set_cohort_expected_copies(&[3.0, 1.0]);
     scratch
         .sample_expected_copies_mut(0)
         .copy_from_slice(&[1.0, 1.0]);
@@ -141,7 +140,7 @@ fn the_posterior_is_unchanged_by_a_constant_that_would_underflow_the_exponential
 /// rather than a special case.
 ///
 /// **What this test cannot do on its own**, and it is worth knowing which test does:
-/// `seed + (x − x) = seed` is a property of [`fill_sample_concentration`], one module
+/// `seed + (x − x) = seed` is a property of the cohort term (`group_cohort`), one module
 /// away, so any wiring that computes `seed + f(cohort, own)` with `f(x, x) = 0` passes
 /// here. Measured: replacing the sample's own copies with the cohort's — which makes
 /// every sample's concentration the bare seed at **every** cohort size, so the cohort's
@@ -161,7 +160,7 @@ fn at_one_sample_the_concentration_comes_back_as_the_seed() {
     let seed = [1.0, 0.000_5, 0.000_5];
     scratch.seed_concentration_mut().copy_from_slice(&seed);
     let own = [1.7, 0.2, 0.1];
-    scratch.cohort_expected_copies_mut().copy_from_slice(&own);
+    scratch.set_cohort_expected_copies(&own);
     scratch.sample_expected_copies_mut(0).copy_from_slice(&own);
     for slot in scratch.sample_genotype_likelihoods_mut(0).iter_mut() {
         *slot = LogProb(-3.0);
@@ -210,9 +209,7 @@ fn every_samples_posterior_is_a_distribution_and_its_copies_sum_to_the_ploidy() 
     scratch
         .seed_concentration_mut()
         .copy_from_slice(&[1.0, 0.000_5, 0.000_5]);
-    scratch
-        .cohort_expected_copies_mut()
-        .copy_from_slice(&[4.4, 1.2, 0.4]);
+    scratch.set_cohort_expected_copies(&[4.4, 1.2, 0.4]);
     let mut first_posterior = Vec::new();
     for sample in 0..3 {
         scratch
@@ -286,6 +283,7 @@ fn a_short_likelihood_row_is_refused() {
     let mut prior_row = vec![LogProb(0.0); 3];
     let mut posterior_row = vec![0.0; 3];
     let mut copies = vec![1.0; 2];
+    let mut group_term = vec![0.0; 2];
 
     score_one_sample(
         SampleScoringBuffers {
@@ -294,7 +292,7 @@ fn a_short_likelihood_row_is_refused() {
             flank_change_prior: &crate::calling::genotype_prior::FlankChangePrior::default(),
             // Consistent with the sample's own `[1.0, 1.0]` below: a cohort total under
             // this sample's own contribution trips a **debug-only** check inside
-            // `fill_sample_concentration`, so a fixture with one would keep passing in
+            // the cohort term, so a fixture with one would keep passing in
             // debug if the length check this test is about were moved or downgraded.
             cohort_expected_copies: &[2.0, 1.0],
             genotype_likelihoods: &likelihoods,
@@ -303,7 +301,12 @@ fn a_short_likelihood_row_is_refused() {
             prior_row: &mut prior_row,
             posterior_row: &mut posterior_row,
             sample_expected_copies: &mut copies,
-            groups: None,
+            groups: GroupTermBuffers {
+                shares: &[1.0],
+                group_copies: &[2.0, 1.0],
+                group_chromosomes: &[4.0],
+                term: &mut group_term,
+            },
         },
         &view,
         PassPrior::LeaveOneOut {
@@ -336,9 +339,7 @@ fn a_row_with_no_usable_score_is_refused() {
     scratch
         .seed_concentration_mut()
         .copy_from_slice(&[1.0, 0.5]);
-    scratch
-        .cohort_expected_copies_mut()
-        .copy_from_slice(&[2.0, 0.0]);
+    scratch.set_cohort_expected_copies(&[2.0, 0.0]);
     scratch
         .sample_expected_copies_mut(0)
         .copy_from_slice(&[2.0, 0.0]);
@@ -380,6 +381,7 @@ fn a_short_posterior_row_is_refused() {
     let mut prior_row = vec![LogProb(0.0); 3];
     let mut posterior_row = vec![0.0; 2];
     let mut copies = vec![1.0; 2];
+    let mut group_term = vec![0.0; 2];
 
     score_one_sample(
         SampleScoringBuffers {
@@ -393,7 +395,12 @@ fn a_short_posterior_row_is_refused() {
             prior_row: &mut prior_row,
             posterior_row: &mut posterior_row,
             sample_expected_copies: &mut copies,
-            groups: None,
+            groups: GroupTermBuffers {
+                shares: &[1.0],
+                group_copies: &[3.0, 1.0],
+                group_chromosomes: &[4.0],
+                term: &mut group_term,
+            },
         },
         &view,
         PassPrior::LeaveOneOut {
@@ -407,7 +414,7 @@ fn a_short_posterior_row_is_refused() {
 ///
 /// This check is the one of the four that buys a *message* rather than a catch: with it
 /// removed, every mis-shaped seed is still refused in release a few lines later, by
-/// `fill_sample_concentration` or by `PriorRow::new` — but the message then names one of
+/// the cohort term or by `PriorRow::new` — but the message then names one of
 /// the buffers that disagrees with the seed rather than the seed itself. The test pins
 /// the ordering, so a later step cannot move the check behind those two without noticing.
 #[test]
@@ -421,6 +428,7 @@ fn a_seed_of_the_wrong_width_is_refused() {
     let mut prior_row = vec![LogProb(0.0); 3];
     let mut posterior_row = vec![0.0; 3];
     let mut copies = vec![1.0; 2];
+    let mut group_term = vec![0.0; 2];
 
     score_one_sample(
         SampleScoringBuffers {
@@ -434,7 +442,12 @@ fn a_seed_of_the_wrong_width_is_refused() {
             prior_row: &mut prior_row,
             posterior_row: &mut posterior_row,
             sample_expected_copies: &mut copies,
-            groups: None,
+            groups: GroupTermBuffers {
+                shares: &[1.0],
+                group_copies: &[2.0, 1.0],
+                group_chromosomes: &[4.0],
+                term: &mut group_term,
+            },
         },
         &view,
         PassPrior::LeaveOneOut {
@@ -467,9 +480,7 @@ fn a_nan_below_the_largest_score_is_refused() {
     scratch
         .seed_concentration_mut()
         .copy_from_slice(&[1.0, 0.5]);
-    scratch
-        .cohort_expected_copies_mut()
-        .copy_from_slice(&[2.0, 0.0]);
+    scratch.set_cohort_expected_copies(&[2.0, 0.0]);
     scratch
         .sample_expected_copies_mut(0)
         .copy_from_slice(&[2.0, 0.0]);
@@ -513,9 +524,7 @@ fn a_sample_whose_own_copies_were_never_written_is_refused() {
     scratch
         .seed_concentration_mut()
         .copy_from_slice(&[1.0, 0.5]);
-    scratch
-        .cohort_expected_copies_mut()
-        .copy_from_slice(&[2.0, 0.0]);
+    scratch.set_cohort_expected_copies(&[2.0, 0.0]);
     for slot in scratch.sample_genotype_likelihoods_mut(0).iter_mut() {
         *slot = LogProb(0.0);
     }
@@ -553,7 +562,7 @@ fn at_one_sample_a_second_pass_reproduces_the_first() {
         .seed_concentration_mut()
         .copy_from_slice(&[1.0, 0.000_5, 0.000_5]);
     let own = [1.7, 0.2, 0.1];
-    scratch.cohort_expected_copies_mut().copy_from_slice(&own);
+    scratch.set_cohort_expected_copies(&own);
     scratch.sample_expected_copies_mut(0).copy_from_slice(&own);
     for (genotype, slot) in scratch
         .sample_genotype_likelihoods_mut(0)
@@ -575,9 +584,7 @@ fn at_one_sample_a_second_pass_reproduces_the_first() {
     let first_copies = scratch.sample_expected_copies(0).to_vec();
 
     // The M-step at one sample: the cohort's copies are that sample's own.
-    scratch
-        .cohort_expected_copies_mut()
-        .copy_from_slice(&first_copies);
+    scratch.set_cohort_expected_copies(&first_copies);
     score_one_sample(
         scratch.sample_scoring_buffers_mut(0),
         &view,
@@ -665,9 +672,7 @@ fn run_passes(
     scratch.prepare_for_locus(order.len(), alleles, view);
     scratch.seed_concentration_mut().copy_from_slice(seed);
 
-    scratch
-        .cohort_expected_copies_mut()
-        .copy_from_slice(starting_cohort);
+    scratch.set_cohort_expected_copies(starting_cohort);
 
     for (index, &sample) in order.iter().enumerate() {
         for (slot, &value) in scratch
@@ -892,10 +897,16 @@ fn the_sum_runs_in_ascending_sample_order() {
     }
 
     let mut cohort = vec![f64::NAN; 2];
+    let mut group_copies = vec![f64::NAN; cohort.len()];
+    let mut group_chromosomes = [f64::NAN];
     sum_cohort_expected_copies(CohortSummingBuffers {
         sample_count: 4,
         per_sample_expected_copies: &table,
         cohort_expected_copies: &mut cohort,
+        group_shares_by_row: &[1.0; 4],
+        chromosomes_a_row: 2.0,
+        group_copies: &mut group_copies,
+        group_chromosomes: &mut group_chromosomes,
     });
 
     assert_eq!(
@@ -992,10 +1003,16 @@ fn a_sample_row_that_was_never_written_is_refused() {
 #[should_panic(expected = "the per-sample copies are samples × alleles")]
 fn a_per_sample_table_of_the_wrong_size_is_refused() {
     let mut cohort = vec![f64::NAN; 2];
+    let mut group_copies = vec![f64::NAN; cohort.len()];
+    let mut group_chromosomes = [f64::NAN];
     sum_cohort_expected_copies(CohortSummingBuffers {
         sample_count: 3,
         per_sample_expected_copies: &[1.0, 1.0, 1.0, 1.0],
         cohort_expected_copies: &mut cohort,
+        group_shares_by_row: &[1.0; 3],
+        chromosomes_a_row: 2.0,
+        group_copies: &mut group_copies,
+        group_chromosomes: &mut group_chromosomes,
     });
 }
 /// **A cohort of no samples is refused, and the size check cannot do it.**
@@ -1008,10 +1025,16 @@ fn a_per_sample_table_of_the_wrong_size_is_refused() {
 #[should_panic(expected = "a sum over none is a run whose sample order went missing")]
 fn a_cohort_of_no_samples_is_refused() {
     let mut cohort = vec![f64::NAN; 2];
+    let mut group_copies = vec![f64::NAN; cohort.len()];
+    let mut group_chromosomes = [f64::NAN];
     sum_cohort_expected_copies(CohortSummingBuffers {
         sample_count: 0,
         per_sample_expected_copies: &[],
         cohort_expected_copies: &mut cohort,
+        group_shares_by_row: &[1.0; 0],
+        chromosomes_a_row: 2.0,
+        group_copies: &mut group_copies,
+        group_chromosomes: &mut group_chromosomes,
     });
 }
 
@@ -1022,10 +1045,16 @@ fn a_cohort_of_no_samples_is_refused() {
 #[should_panic(expected = "a cohort row of no alleles")]
 fn a_locus_of_no_alleles_is_refused() {
     let mut cohort: Vec<f64> = Vec::new();
+    let mut group_copies = vec![f64::NAN; cohort.len()];
+    let mut group_chromosomes = [f64::NAN];
     sum_cohort_expected_copies(CohortSummingBuffers {
         sample_count: 3,
         per_sample_expected_copies: &[],
         cohort_expected_copies: &mut cohort,
+        group_shares_by_row: &[1.0; 3],
+        chromosomes_a_row: 2.0,
+        group_copies: &mut group_copies,
+        group_chromosomes: &mut group_chromosomes,
     });
 }
 
@@ -1038,10 +1067,16 @@ fn a_locus_of_no_alleles_is_refused() {
 #[should_panic(expected = "must be finite and at or above zero")]
 fn an_infinite_total_is_refused() {
     let mut cohort = vec![f64::NAN; 2];
+    let mut group_copies = vec![f64::NAN; cohort.len()];
+    let mut group_chromosomes = [f64::NAN];
     sum_cohort_expected_copies(CohortSummingBuffers {
         sample_count: 2,
         per_sample_expected_copies: &[f64::MAX, 1.0, f64::MAX, 1.0],
         cohort_expected_copies: &mut cohort,
+        group_shares_by_row: &[1.0; 2],
+        chromosomes_a_row: 2.0,
+        group_copies: &mut group_copies,
+        group_chromosomes: &mut group_chromosomes,
     });
 }
 
@@ -1058,10 +1093,16 @@ fn an_infinite_total_is_refused() {
 #[should_panic(expected = "must be finite and at or above zero")]
 fn a_negative_total_is_refused() {
     let mut cohort = vec![f64::NAN; 2];
+    let mut group_copies = vec![f64::NAN; cohort.len()];
+    let mut group_chromosomes = [f64::NAN];
     sum_cohort_expected_copies(CohortSummingBuffers {
         sample_count: 2,
         per_sample_expected_copies: &[-3.0, 1.0, 1.0, 1.0],
         cohort_expected_copies: &mut cohort,
+        group_shares_by_row: &[1.0; 2],
+        chromosomes_a_row: 2.0,
+        group_copies: &mut group_copies,
+        group_chromosomes: &mut group_chromosomes,
     });
 }
 
@@ -1078,10 +1119,16 @@ fn a_negative_total_is_refused() {
 fn the_cohort_of_one_sample_is_that_samples_own_row_bit_for_bit() {
     let own = [0.7_f64, 1.3];
     let mut cohort = vec![f64::NAN; 2];
+    let mut group_copies = vec![f64::NAN; cohort.len()];
+    let mut group_chromosomes = [f64::NAN];
     sum_cohort_expected_copies(CohortSummingBuffers {
         sample_count: 1,
         per_sample_expected_copies: &own,
         cohort_expected_copies: &mut cohort,
+        group_shares_by_row: &[1.0; 1],
+        chromosomes_a_row: 2.0,
+        group_copies: &mut group_copies,
+        group_chromosomes: &mut group_chromosomes,
     });
     assert_eq!(cohort[0].to_bits(), own[0].to_bits());
     assert_eq!(cohort[1].to_bits(), own[1].to_bits());
@@ -1147,10 +1194,16 @@ proptest! {
     ) {
         let table: Vec<f64> = raw[..sample_count * allele_count].to_vec();
         let mut cohort = vec![f64::NAN; allele_count];
+        let mut group_copies = vec![f64::NAN; cohort.len()];
+        let mut group_chromosomes = [f64::NAN];
         sum_cohort_expected_copies(CohortSummingBuffers {
             sample_count,
             per_sample_expected_copies: &table,
             cohort_expected_copies: &mut cohort,
+            group_shares_by_row: &vec![1.0; sample_count],
+            chromosomes_a_row: 2.0,
+            group_copies: &mut group_copies,
+            group_chromosomes: &mut group_chromosomes,
         });
 
         for allele in 0..allele_count {
@@ -1162,7 +1215,15 @@ proptest! {
                 expected.to_bits(),
                 "allele {} over {} samples", allele, sample_count
             );
+            // **With one group the group's copies are the cohort's, bit for bit**: the same
+            // rows in the same order, each times a share of exactly 1.
+            prop_assert_eq!(
+                group_copies[allele].to_bits(),
+                cohort[allele].to_bits(),
+                "one group's copies of allele {} over {} samples", allele, sample_count
+            );
         }
+        prop_assert_eq!(group_chromosomes[0], 2.0 * sample_count as f64);
     }
 }
 /// **The flat first pass runs at a locus whose cohort summary does not exist yet**, which
@@ -1428,6 +1489,7 @@ fn a_prior_row_of_the_wrong_width_is_refused_on_a_flat_pass() {
     let mut prior_row = vec![LogProb(0.0); 2]; // one short
     let mut posterior_row = vec![0.0; 3];
     let mut copies = vec![1.0; 2];
+    let mut group_term = vec![0.0; 2];
 
     score_one_sample(
         SampleScoringBuffers {
@@ -1441,7 +1503,12 @@ fn a_prior_row_of_the_wrong_width_is_refused_on_a_flat_pass() {
             prior_row: &mut prior_row,
             posterior_row: &mut posterior_row,
             sample_expected_copies: &mut copies,
-            groups: None,
+            groups: GroupTermBuffers {
+                shares: &[1.0],
+                group_copies: &[2.0, 1.0],
+                group_chromosomes: &[4.0],
+                term: &mut group_term,
+            },
         },
         &view,
         PassPrior::Flat,
@@ -1450,7 +1517,7 @@ fn a_prior_row_of_the_wrong_width_is_refused_on_a_flat_pass() {
 
 /// **An expected-copies row of the wrong width is refused on the flat arm too.**
 ///
-/// Its width was `fill_sample_concentration`'s to check, and a flat pass never calls it.
+/// Its width was the cohort term's to check, and a flat pass never builds one.
 /// Measured at a 3-allele locus given a 2-entry copies row, the flat arm returned
 /// `[0.667, 0.667]` — a diploid sample carrying 1.33 copies of a genome — with nothing
 /// raised.
@@ -1465,6 +1532,7 @@ fn an_expected_copies_row_of_the_wrong_width_is_refused_on_a_flat_pass() {
     let mut prior_row = vec![LogProb(0.0); 6];
     let mut posterior_row = vec![0.0; 6];
     let mut copies = vec![1.0; 2]; // one short
+    let mut group_term = vec![0.0; 3];
 
     score_one_sample(
         SampleScoringBuffers {
@@ -1478,7 +1546,12 @@ fn an_expected_copies_row_of_the_wrong_width_is_refused_on_a_flat_pass() {
             prior_row: &mut prior_row,
             posterior_row: &mut posterior_row,
             sample_expected_copies: &mut copies,
-            groups: None,
+            groups: GroupTermBuffers {
+                shares: &[1.0],
+                group_copies: &[2.0, 1.0, 1.0],
+                group_chromosomes: &[4.0],
+                term: &mut group_term,
+            },
         },
         &view,
         PassPrior::Flat,

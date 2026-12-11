@@ -7,11 +7,16 @@
 //! each sample, a share in each of `G` groups, summing to one; calling builds each sample's
 //! frequency at a locus from the groups it belongs to.
 //!
-//! **One group is not a value of this type.** A cohort with no structure above noise, a single
-//! sample, or a parameters file written before the groups existed has no membership at all, and
-//! calling then builds today's pooled prior exactly. That absence is spelled `None` wherever a
-//! membership is optional, one named way to say it, so a reader cannot confuse *one group* with
-//! *a table of shares that happens to have one column*.
+//! **A cohort that is not split is one group, and every sample belongs wholly to it**
+//! ([`GroupMembership::whole_cohort`]). A cohort with no structure above noise, a single sample,
+//! or a parameters file written before the groups existed is called with that membership, by the
+//! same code that calls a cohort of several groups: with one group the grouped prior's cohort
+//! term is every other sample's expected copies, which is the pooled term exactly
+//! (`calling::genotype_prior::group_cohort`). So there is no second way to build the prior, and
+//! no `Option` saying which one a run takes.
+//!
+//! **One group holds no table.** Every sample's row is `[1]` whatever the cohort's size, so the
+//! membership fits a run of any size and [`WHOLE_COHORT`] can be one shared value.
 
 /// **How far a sample's shares may sum from one** before they are refused. The fit's own shares
 /// sum to one up to floating-point rounding; a hand-edited file written to four decimals sums to
@@ -21,19 +26,28 @@ pub const SHARES_SUM_TOLERANCE: f64 = 1e-3;
 /// **Each sample's share in each of the cohort's genetic groups**, in the run's sample order.
 ///
 /// Held flat, `sample × group`, because calling reads one sample's row at a time and the
-/// table is at most a few thousand samples by a handful of groups.
+/// table is at most a few thousand samples by a handful of groups. **With one group the table is
+/// empty**: every sample's only share is 1, which needs no row a sample.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroupMembership {
     group_count: usize,
+    /// `sample × group`; empty where `group_count` is one.
     shares: Vec<f64>,
 }
+
+/// **The membership of a cohort that is not split**: one group, every sample wholly in it. What
+/// a run is called with when nothing fitted or supplied a split.
+pub static WHOLE_COHORT: GroupMembership = GroupMembership::whole_cohort();
+
+/// The one share every sample holds where the cohort is one group.
+const WHOLE_SAMPLE: &[f64] = &[1.0];
 
 /// Why a table of shares is not a membership.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum GroupMembershipError {
-    /// Fewer than two groups: one group is the absence of a membership, not a table of it.
-    #[error("{0} groups; one group is no membership at all, and is written as none")]
-    TooFewGroups(usize),
+    /// No group at all: a cohort is at least one.
+    #[error("0 groups, and a cohort is at least one group")]
+    NoGroups,
     /// A run has at least one sample.
     #[error("no samples")]
     NoSamples,
@@ -59,19 +73,29 @@ pub enum GroupMembershipError {
 }
 
 impl GroupMembership {
+    /// **One group, every sample wholly in it**: the cohort pooled. Fits a run of any size.
+    #[must_use]
+    pub const fn whole_cohort() -> Self {
+        Self {
+            group_count: 1,
+            shares: Vec::new(),
+        }
+    }
+
     /// The membership of every sample, one row a sample in the run's order, one share a group.
+    /// **A table of one group is checked like any other and then held as
+    /// [`Self::whole_cohort`]**, since every row of it can only be `[1]`.
     ///
     /// # Errors
     ///
-    /// [`GroupMembershipError`] for fewer than two groups, no samples, a row of the wrong
-    /// length, a share outside `[0, 1]`, or a row that does not sum to one within
-    /// [`SHARES_SUM_TOLERANCE`].
+    /// [`GroupMembershipError`] for no groups, no samples, a row of the wrong length, a share
+    /// outside `[0, 1]`, or a row that does not sum to one within [`SHARES_SUM_TOLERANCE`].
     pub fn try_new(
         group_count: usize,
         shares_by_sample: &[Vec<f64>],
     ) -> Result<Self, GroupMembershipError> {
-        if group_count < 2 {
-            return Err(GroupMembershipError::TooFewGroups(group_count));
+        if group_count == 0 {
+            return Err(GroupMembershipError::NoGroups);
         }
         if shares_by_sample.is_empty() {
             return Err(GroupMembershipError::NoSamples);
@@ -100,31 +124,52 @@ impl GroupMembership {
             }
             shares.extend_from_slice(row);
         }
+        if group_count == 1 {
+            return Ok(Self::whole_cohort());
+        }
         Ok(Self {
             group_count,
             shares,
         })
     }
 
-    /// How many groups the cohort was split into: at least two.
+    /// How many groups the cohort was split into: one where it was not split.
     #[must_use]
     pub fn group_count(&self) -> usize {
         self.group_count
     }
 
-    /// How many samples the table covers.
+    /// Whether the cohort is one group, every sample wholly in it.
     #[must_use]
-    pub fn sample_count(&self) -> usize {
-        self.shares.len() / self.group_count
+    pub fn is_whole_cohort(&self) -> bool {
+        self.group_count == 1
     }
 
-    /// One sample's shares, one a group, summing to one.
+    /// **Whether the membership fits a run of `samples` samples**: always for one group, which
+    /// holds no table; otherwise when the table has exactly one row a sample.
+    #[must_use]
+    pub fn covers(&self, samples: usize) -> bool {
+        self.is_whole_cohort() || self.shares.len() == samples * self.group_count
+    }
+
+    /// How many samples the table names, where there is one: `None` for one group, which fits
+    /// any number.
+    #[must_use]
+    pub fn table_sample_count(&self) -> Option<usize> {
+        (!self.is_whole_cohort()).then(|| self.shares.len() / self.group_count)
+    }
+
+    /// One sample's shares, one a group, summing to one: `[1]` for every sample where the cohort
+    /// is one group.
     ///
     /// # Panics
     ///
-    /// When `sample` is not below [`Self::sample_count`].
+    /// When the cohort is split and `sample` is past the table's last row.
     #[must_use]
     pub fn shares_of(&self, sample: usize) -> &[f64] {
+        if self.is_whole_cohort() {
+            return WHOLE_SAMPLE;
+        }
         &self.shares[sample * self.group_count..(sample + 1) * self.group_count]
     }
 }
@@ -138,15 +183,34 @@ mod tests {
         let membership =
             GroupMembership::try_new(2, &[vec![1.0, 0.0], vec![0.25, 0.75]]).expect("valid");
         assert_eq!(membership.group_count(), 2);
-        assert_eq!(membership.sample_count(), 2);
+        assert_eq!(membership.table_sample_count(), Some(2));
+        assert!(membership.covers(2));
+        assert!(!membership.covers(3));
         assert_eq!(membership.shares_of(1), &[0.25, 0.75]);
     }
 
+    /// **One group is the whole cohort, whatever its size**: every sample's share is 1, a table
+    /// of one group checks like any other and is then held without rows, and no group at all is
+    /// refused.
     #[test]
-    fn one_group_is_not_a_membership() {
+    fn one_group_is_the_whole_cohort() {
+        assert!(WHOLE_COHORT.is_whole_cohort());
+        assert_eq!(WHOLE_COHORT.group_count(), 1);
+        assert_eq!(WHOLE_COHORT.table_sample_count(), None);
+        assert!(WHOLE_COHORT.covers(1) && WHOLE_COHORT.covers(5000));
+        assert_eq!(WHOLE_COHORT.shares_of(0), &[1.0]);
+        assert_eq!(WHOLE_COHORT.shares_of(4999), &[1.0]);
         assert_eq!(
-            GroupMembership::try_new(1, &[vec![1.0]]),
-            Err(GroupMembershipError::TooFewGroups(1))
+            GroupMembership::try_new(1, &[vec![1.0], vec![1.0]]),
+            Ok(GroupMembership::whole_cohort())
+        );
+        assert!(matches!(
+            GroupMembership::try_new(1, &[vec![0.5]]),
+            Err(GroupMembershipError::DoesNotSumToOne { .. })
+        ));
+        assert_eq!(
+            GroupMembership::try_new(0, &[vec![]]),
+            Err(GroupMembershipError::NoGroups)
         );
     }
 
