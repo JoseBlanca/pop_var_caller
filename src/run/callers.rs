@@ -5362,11 +5362,19 @@ mod calling_joined_to_the_merge {
         let (_mu_dir, mu) = sample_showing("mu", "mu.bam", &[]);
         let paths = [zeta, mu];
 
+        // Both under the frequency loop at every locus: the pass cap is the loop's setting, and at
+        // this two-allele site the shipped settings call by the exact posterior, which runs no
+        // passes to cap.
         let at_the_shipped_cap = open_over_calling_with(
             &paths,
             &reference,
             CandidateSelectionConfig::DEFAULT,
-            shipped_calling_loop(),
+            CallingLoopConfig {
+                exact_posterior_at_two_allele_sites: false,
+                ..CallingLoopConfig::DEFAULT
+            }
+            .validate()
+            .expect("the shipped settings with the loop everywhere"),
         )
         .call_cohort(&the_shipped_genotyper())
         .expect("calls");
@@ -5376,6 +5384,7 @@ mod calling_joined_to_the_merge {
             CandidateSelectionConfig::DEFAULT,
             CallingLoopConfig {
                 max_passes: NonZeroU32::new(1).expect("not zero"),
+                exact_posterior_at_two_allele_sites: false,
                 ..CallingLoopConfig::DEFAULT
             }
             .validate()
@@ -5710,6 +5719,41 @@ mod the_sample_order_join {
         );
     }
 
+    /// The same genotype, the same reads' likelihoods, and a quality and posterior equal up to
+    /// the rounding a different summation order leaves.
+    fn same_call_to_rounding(a: &SampleGenotypeCall, b: &SampleGenotypeCall, what: &str) {
+        match (a, b) {
+            (
+                SampleGenotypeCall::Called {
+                    genotype: genotype_a,
+                    genotype_quality: quality_a,
+                    reads_were_uninformative: uninformative_a,
+                    genotype_rows: rows_a,
+                },
+                SampleGenotypeCall::Called {
+                    genotype: genotype_b,
+                    genotype_quality: quality_b,
+                    reads_were_uninformative: uninformative_b,
+                    genotype_rows: rows_b,
+                },
+            ) => {
+                assert_eq!(genotype_a, genotype_b, "{what}");
+                assert_eq!(uninformative_a, uninformative_b, "{what}");
+                assert_eq!(rows_a.log_likelihoods, rows_b.log_likelihoods, "{what}");
+                assert!((quality_a.get() - quality_b.get()).abs() < 1e-4, "{what}: {a:?} {b:?}");
+                assert!(
+                    rows_a
+                        .posteriors
+                        .iter()
+                        .zip(&rows_b.posteriors)
+                        .all(|(x, y)| (x - y).abs() < 1e-12),
+                    "{what}: {a:?} {b:?}"
+                );
+            }
+            _ => assert_eq!(a, b, "{what}"),
+        }
+    }
+
     /// **Swapping the two coefficients swaps the two calls** — the oracle the plan asks for.
     ///
     /// Nothing else about the run moves: the same four files, the same reads, the same order,
@@ -5741,11 +5785,17 @@ mod the_sample_order_join {
             &one_way.called_loci[0].per_sample,
             &the_other.called_loci[0].per_sample,
         );
-        assert_eq!(
-            first[0], second[3],
-            "zeta declared outbred must call exactly as mu does when mu is declared outbred",
+        // **Equal to the last bits of the probabilities, not bitwise**: the exact posterior sums
+        // the other samples' log read probabilities in row order, and swapping which sample is
+        // which moves that order — measured, one posterior entry 3.613226797919948e-6 one way and
+        // 3.6132267979199486e-6 the other. A join that put the evidence on the wrong sample moves
+        // the genotype or its quality by whole units, which this still sees.
+        same_call_to_rounding(
+            &first[0],
+            &second[3],
+            "zeta declared outbred must call as mu does when mu is declared outbred",
         );
-        assert_eq!(first[3], second[0], "and the inbred end likewise",);
+        same_call_to_rounding(&first[3], &second[0], "and the inbred end likewise");
         assert_ne!(
             first[0], first[3],
             "a fixture whose two calls were equal would satisfy the two assertions above \
@@ -5754,8 +5804,9 @@ mod the_sample_order_join {
         // The two samples between them were named by neither declaration, so the swap must
         // leave both alone — including the one the cap set aside, which has no call to move.
         assert_eq!(first[1], second[1], "nu is set aside under both");
-        assert_eq!(
-            first[2], second[2],
+        same_call_to_rounding(
+            &first[2],
+            &second[2],
             "and alpha was not named by either declaration",
         );
     }

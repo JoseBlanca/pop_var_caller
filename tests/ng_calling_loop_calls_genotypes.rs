@@ -264,6 +264,15 @@ fn call_with_calibration(
     per_sample: &[SampleLocusObservations],
     calibration: &[ReadGroupCalibration],
 ) -> LocusInference {
+    call_under(per_sample, calibration, CallingLoopConfig::DEFAULT)
+}
+
+/// The same, under the calling configuration given — the shipped one but for what a test turns.
+fn call_under(
+    per_sample: &[SampleLocusObservations],
+    calibration: &[ReadGroupCalibration],
+    calling: CallingLoopConfig,
+) -> LocusInference {
     let merged = merge(per_sample);
     let mut selection_scratch = SelectionScratch::new();
     let selection = select_generic(
@@ -286,9 +295,7 @@ fn call_with_calibration(
     let run = Run::of(per_sample.len(), calibration);
     let parameters = run.parameters();
     let arm = SummariseConditionLoop::new(StutterSubstitutionEmission, MarginalizedDirichletPrior);
-    let config = CallingLoopConfig::DEFAULT
-        .validate()
-        .expect("the shipped configuration");
+    let config = calling.validate().expect("the shipped configuration");
     let mut scratch: CallingScratch<StutterSubstitutionScratch> = CallingScratch::default();
     arm.call_locus(
         &evidence,
@@ -655,6 +662,10 @@ fn a_locus_with_two_alternatives_is_called_over_all_three_and_the_ids_are_select
 
 /// **The loop iterates at three reads a sample, which is where this project's own cohort sits.**
 ///
+/// The shipped settings call this two-allele site by the exact posterior
+/// (`calling_exact_posterior.md`), so the loop is asked for here by name; the test after this one
+/// calls the same reads under the shipped settings.
+///
 /// Every other fixture here is at twenty reads a sample, where the emission swamps the prior and
 /// the frequency loop settles in a single pass — so nothing else in this file would notice a
 /// convergence rule that never ran. **At three reads the same three genotypes come out and the
@@ -673,7 +684,14 @@ fn at_three_reads_a_sample_the_loop_iterates_and_the_calls_hold() {
         sample_locus(vec![showed(b"A", 2), showed(b"T", 1)]),
         sample_locus(vec![showed(b"A", 3)]),
     ];
-    let inference = call(&per_sample);
+    let inference = call_under(
+        &per_sample,
+        &[ReadGroupCalibration::unscaled()],
+        CallingLoopConfig {
+            exact_posterior_at_two_allele_sites: false,
+            ..CallingLoopConfig::DEFAULT
+        },
+    );
 
     assert_eq!(inference.alleles().len(), 2);
     assert_eq!(genotype_of(&inference, 0), vec![1, 1]);
@@ -689,6 +707,43 @@ fn at_three_reads_a_sample_the_loop_iterates_and_the_calls_hold() {
     assert!(
         (copies[0] - 3.309_384_0).abs() < 1e-6,
         "the prior still moves the cohort at three reads: {copies:?}"
+    );
+}
+
+/// **The same three reads a sample under the shipped settings, which call the site by the exact
+/// posterior**: the same three genotypes, in the single computation the exact posterior is.
+///
+/// The cohort's expected copies land at **3.3676 reference against 2.6324 alternative**, further
+/// from an even split than the loop's 3.3094: each sample's prior here leaves out its own reads,
+/// while the loop's shared estimate counts them, and at three reads that pulls the uncertain
+/// sample's copies towards the frequency its own reads suggest.
+#[test]
+fn at_three_reads_a_sample_the_exact_posterior_makes_the_loops_calls() {
+    let per_sample = vec![
+        sample_locus(vec![showed(b"T", 3)]),
+        sample_locus(vec![showed(b"A", 2), showed(b"T", 1)]),
+        sample_locus(vec![showed(b"A", 3)]),
+    ];
+    let inference = call(&per_sample);
+
+    assert_eq!(inference.alleles().len(), 2);
+    assert_eq!(genotype_of(&inference, 0), vec![1, 1]);
+    assert_eq!(genotype_of(&inference, 1), vec![0, 1]);
+    assert_eq!(genotype_of(&inference, 2), vec![0, 0]);
+    assert_eq!(
+        inference.passes, 1,
+        "the exact posterior is one computation"
+    );
+    assert!(inference.converged);
+
+    let copies = inference.cohort_expected_copies().copies();
+    assert!(
+        (copies[0] + copies[1] - 6.0).abs() < 1e-9,
+        "three diploid samples hold six copies: {copies:?}"
+    );
+    assert!(
+        (copies[0] - 3.367_601_1).abs() < 1e-6,
+        "further from an even split than the loop's 3.3094: {copies:?}"
     );
 }
 

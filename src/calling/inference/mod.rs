@@ -46,6 +46,7 @@
 //! open question sweeps them independently of selection's; what is shared is the type, and
 //! with it the impossibility of a negative share or a floor of zero reads.
 
+pub(crate) mod exact_posterior;
 pub mod repeat_tract_parameters;
 pub mod summarise_condition;
 
@@ -266,6 +267,18 @@ pub struct CallingLoopConfig {
     /// Whether candidate selection runs the STR discovery pre-pass. On by default
     /// ([`DiscoveryConfig::DEFAULT`]).
     pub discovery: DiscoveryConfig,
+    /// Whether an ordinary site with two alleles is called by the **exact leave-one-out
+    /// posterior** ([`exact_posterior`]) rather than the frequency loop.
+    ///
+    /// On by default: with the same seed, the loop makes more errors than the exact posterior
+    /// wherever a cohort has more than one sample and fewer than ten reads a position, through
+    /// its echo — a sample's reads reaching its own prior a second time through the cohort
+    /// (`doc/devel/reports/freq_loop_2026-12-10.md`). **The loop still calls every other locus**:
+    /// repeat tracts, sites with three or more alleles, and every site of a run with genetic
+    /// groups or a fitted contamination, none of which the exact posterior is written for
+    /// (`doc/devel/ng/spec/calling_exact_posterior.md` §5). Off, it calls every locus, which is
+    /// what the loop's own tests and the comparison between the two need.
+    pub exact_posterior_at_two_allele_sites: bool,
 }
 
 impl CallingLoopConfig {
@@ -274,6 +287,7 @@ impl CallingLoopConfig {
         convergence_threshold: DEFAULT_CONVERGENCE_THRESHOLD,
         max_passes: non_zero_default(DEFAULT_MAX_PASSES),
         discovery: DiscoveryConfig::DEFAULT,
+        exact_posterior_at_two_allele_sites: true,
     };
 
     /// Check this configuration once, and hand back the token the loop takes.
