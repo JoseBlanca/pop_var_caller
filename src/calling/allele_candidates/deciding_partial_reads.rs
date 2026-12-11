@@ -303,6 +303,7 @@ fn move_reads_to_their_known_sequence(
             support.mapq_sum = support.mapq_sum.saturating_add(other.mapq_sum);
             support.mapq_sum_sq = support.mapq_sum_sq.saturating_add(other.mapq_sum_sq);
             support.placed_left += other.placed_left;
+            support.misplacement += other.misplacement;
             support.num_low_quality = support
                 .num_low_quality
                 .saturating_add(other.num_low_quality);
@@ -331,6 +332,7 @@ fn add_deciding_reads(
             Some(row) => {
                 row.support.num_reads = row.support.num_reads.saturating_add(partial.num_reads);
                 row.support.q_sum += partial.q_sum;
+                row.support.misplacement += partial.misplacement;
             }
             // Only the read count and the error mass: selection reads nothing else of a row,
             // and a partial read carries nothing else (`PartialObservation::q_sum`).
@@ -340,6 +342,7 @@ fn add_deciding_reads(
                 support: AlleleSupport {
                     num_reads: partial.num_reads,
                     q_sum: partial.q_sum,
+                    misplacement: partial.misplacement,
                     ..AlleleSupport::default()
                 },
             }),
