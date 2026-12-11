@@ -11,8 +11,9 @@
 //! ```
 //!
 //! Columns: sample, read group, mean depth, positions, dropped positions, why the stated qualities
-//! were kept (empty when the table was measured), stated quality, counted bases, mismatches, the
-//! table's error for that quality.
+//! were kept (empty when the table was measured), run class (`all` for the read group's own counts,
+//! `run1` … `run6plus` for the bases that extend a run of that length), stated quality, counted
+//! bases, mismatches, the read group's table's error for that quality.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -30,6 +31,10 @@ use pop_var_caller::ref_seq::WindowedRefSeq;
 use pop_var_caller::reference_info::{ReferenceSource, read_reference_info};
 use pop_var_caller::regions::{ContigBounds, RegionSet};
 use pop_var_caller::types::{ContigId, GenomeRegion, Position};
+
+/// The `run_class` column's value for each run class, in class order; `all` is the read group's
+/// own counts, of which each class's are a subset.
+const RUN_LABELS: [&str; 5] = ["run1", "run2", "run3", "run4_5", "run6plus"];
 
 fn main() -> ExitCode {
     match run() {
@@ -84,7 +89,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut output = std::io::BufWriter::new(std::fs::File::create(out)?);
     writeln!(
         output,
-        "sample\tread_group\tmean_depth\tpositions\tdropped\tkept_stated\tquality\tcounted_bases\tmismatches\ttable_error"
+        "sample\tread_group\tmean_depth\tpositions\tdropped\tkept_stated\trun_class\tquality\tcounted_bases\tmismatches\ttable_error"
     )?;
     for alignment in alignments {
         let read_groups = build_read_groups(std::slice::from_ref(alignment))?;
@@ -121,7 +126,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 started.elapsed().as_secs_f64()
             );
             let outcomes = recalibrate(&tally);
-            for ((read_group, counts), outcome) in tally.read_groups.iter().zip(&outcomes) {
+            for (index, ((read_group, counts), outcome)) in
+                tally.read_groups.iter().zip(&outcomes).enumerate()
+            {
                 let kept = match outcome.stated_qualities_kept {
                     None => String::new(),
                     Some(StatedQualitiesKept::ShallowSample { .. }) => "shallow".to_string(),
@@ -130,25 +137,35 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 };
                 let name = &read_groups.get(*read_group).id;
-                for quality in 0..=255u8 {
-                    let bases = counts.counted_bases[usize::from(quality)];
-                    if bases == 0 {
-                        continue;
+                // The read group's own counts, then each run class's (a subset of them).
+                let mut tallies = vec![("all", counts)];
+                if let Some(classes) = tally.run_extension.get(index) {
+                    for (label, class) in RUN_LABELS.iter().zip(classes) {
+                        tallies.push((*label, class));
                     }
-                    writeln!(
-                        output,
-                        "{}\t{}\t{:.3}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.6e}",
-                        sample.sample,
-                        name,
-                        tally.mean_depth(),
-                        tally.positions,
-                        tally.dropped_positions,
-                        kept,
-                        quality,
-                        bases,
-                        counts.mismatches[usize::from(quality)],
-                        pop_var_caller::float::exp(outcome.table.ln_error(quality)),
-                    )?;
+                }
+                for (label, counts) in tallies {
+                    for quality in 0..=255u8 {
+                        let bases = counts.counted_bases[usize::from(quality)];
+                        if bases == 0 {
+                            continue;
+                        }
+                        writeln!(
+                            output,
+                            "{}\t{}\t{:.3}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.6e}",
+                            sample.sample,
+                            name,
+                            tally.mean_depth(),
+                            tally.positions,
+                            tally.dropped_positions,
+                            kept,
+                            label,
+                            quality,
+                            bases,
+                            counts.mismatches[usize::from(quality)],
+                            pop_var_caller::float::exp(outcome.table.ln_error(quality)),
+                        )?;
+                    }
                 }
             }
         }

@@ -42,7 +42,8 @@ pub use first_pass::{FirstPassError, choose_blocks, measure_sample};
 pub use position::{PositionRead, SampleTally, mate_pair_key, tally_position};
 pub use read_differences::{ReadDifferences, count_read_differences, is_counted_difference};
 pub use table::{
-    QualityTally, ReadGroupRecalibration, StatedQualitiesKept, quality_errors_of, recalibrate,
+    QualityTally, ReadGroupRecalibration, RunClassMeasuredFrom, StatedQualitiesKept,
+    quality_errors_of, recalibrate,
 };
 
 /// The most other differences a read may have for its bases to be counted (spec §1.1). Measured on

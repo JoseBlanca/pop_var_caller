@@ -264,7 +264,7 @@ impl<R: RefSeq + EvictableRefSeq> ReadPreparer for LeftAlignPreparer<R> {
             prepared.quality_errors = tables.of(prepared.read_group);
             // A base that extends the run read just before it takes the quality its run class
             // was measured at, before anything converts a quality into an error
-            // (`crate::read::quality_errors`, prototype on branch `context-errors`).
+            // (`crate::read::quality_errors`; spec `base_quality_recalibration.md` §3.5).
             let table = std::sync::Arc::clone(&prepared.quality_errors);
             table.apply_run_extension(
                 &prepared.seq,

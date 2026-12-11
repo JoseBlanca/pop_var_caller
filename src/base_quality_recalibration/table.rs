@@ -77,6 +77,14 @@ impl QualityTally {
         }
     }
 
+    /// Add `other`'s counts to these, quality by quality.
+    pub fn add_counts(&mut self, other: &QualityTally) {
+        for quality in 0..QUALITY_SLOTS {
+            self.counted_bases[quality] += other.counted_bases[quality];
+            self.mismatches[quality] += other.mismatches[quality];
+        }
+    }
+
     /// Counted bases over every quality above 0. Quality 0 is the walk's mark for a base it
     /// charges nothing; its error is never recalibrated, so its bases do not enter the table.
     #[must_use]
@@ -118,23 +126,44 @@ pub struct ReadGroupRecalibration {
     pub mismatches: u64,
     /// `None` when the table was measured; the reason when the stated qualities were kept.
     pub stated_qualities_kept: Option<StatedQualitiesKept>,
-    /// The counted mismatches among the bases of each [run class](crate::read::quality_errors::run_extension_class); a class
-    /// gets its own errors in `table` when it has [`MIN_GROUP_MISMATCHES`] or more and the read
-    /// group's table was measured.
+    /// The counted mismatches among the read group's bases of each
+    /// [run class](crate::read::quality_errors::run_extension_class).
     pub run_extension_mismatches: [u64; RUN_EXTENSION_CLASSES],
+    /// Where each run class's error came from (see [`recalibrate`]).
+    pub run_extension_measured_from: [RunClassMeasuredFrom; RUN_EXTENSION_CLASSES],
     pub table: RecalibrationTable,
+}
+
+/// **Whose counts a run class's correction was measured on**, for one read group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunClassMeasuredFrom {
+    /// The read group's own: the class has [`MIN_GROUP_MISMATCHES`] or more counted mismatches in
+    /// it.
+    ReadGroup,
+    /// The sample's read groups pooled: the read group's own class is short of
+    /// [`MIN_GROUP_MISMATCHES`] mismatches, the pooled class is not.
+    SampleReadGroupsPooled,
+    /// Neither has enough mismatches; the class's bases are charged the read group's table.
+    NotMeasured,
 }
 
 /// Every read group's outcome from one sample's tally (see the module documentation), in the order
 /// of `tally.read_groups`.
 ///
-/// **Bases that extend a run** (prototype, branch `context-errors`): where the read group's table is
-/// measured, each run class with [`MIN_GROUP_MISMATCHES`] or more counted mismatches gets a table of
-/// its own, made from its bases alone by the same steps, and the read group's table carries it
-/// ([`RecalibrationTable::with_run_extension`]).
+/// **Bases that extend a run** (spec §3.5). Each run class's error is the read group's table times
+/// the class's *correction*: at each stated quality, the class's measured error divided by the
+/// error measured on all the bases of the same counts, each made by steps 3 to 6. The counts are
+/// the read group's own when its class has [`MIN_GROUP_MISMATCHES`] or more mismatches, otherwise
+/// those of all the sample's read groups pooled, otherwise there is no correction. This holds at any
+/// depth and for an identity table too: the correction is a ratio between two rates of the same
+/// reads, which a shallow sample's own heterozygous sites move little (HG002 at 3 reads a position
+/// measured within 10% of 30, `doc/devel/reports/implementations/runclass_shallow_2026-12-11.md`).
+/// Where the read group's table is measured from the same counts, the class's error is its own
+/// measured table, as before.
 #[must_use]
 pub fn recalibrate(tally: &SampleTally) -> Vec<ReadGroupRecalibration> {
     let mean_depth = tally.mean_depth();
+    let pooled = PooledCounts::of(tally);
     tally
         .read_groups
         .iter()
@@ -148,31 +177,118 @@ pub fn recalibrate(tally: &SampleTally) -> Vec<ReadGroupRecalibration> {
             } else {
                 None
             };
-            let classes = tally.run_extension.get(index);
+            let no_classes: [QualityTally; RUN_EXTENSION_CLASSES] = Default::default();
+            let classes = tally.run_extension.get(index).unwrap_or(&no_classes);
             let run_extension_mismatches: [u64; RUN_EXTENSION_CLASSES] =
-                std::array::from_fn(|c| classes.map_or(0, |classes| classes[c].total_mismatches()));
-            let table = match stated_qualities_kept {
+                std::array::from_fn(|c| classes[c].total_mismatches());
+            let group_table = match stated_qualities_kept {
                 Some(_) => RecalibrationTable::identity(),
-                None => {
-                    let class_tables: [Option<RecalibrationTable>; RUN_EXTENSION_CLASSES] =
-                        std::array::from_fn(|c| {
-                            classes
-                                .filter(|_| run_extension_mismatches[c] >= MIN_GROUP_MISMATCHES)
-                                .map(|classes| table_from_tally(&classes[c]))
-                        });
-                    table_from_tally(counts).with_run_extension(&class_tables)
-                }
+                None => table_from_tally(counts),
             };
+            let mut own_all = None;
+            let run_extension_measured_from: [RunClassMeasuredFrom; RUN_EXTENSION_CLASSES] =
+                std::array::from_fn(|c| {
+                    if run_extension_mismatches[c] >= MIN_GROUP_MISMATCHES {
+                        RunClassMeasuredFrom::ReadGroup
+                    } else if pooled.classes[c].total_mismatches() >= MIN_GROUP_MISMATCHES {
+                        RunClassMeasuredFrom::SampleReadGroupsPooled
+                    } else {
+                        RunClassMeasuredFrom::NotMeasured
+                    }
+                });
+            let class_tables: [Option<RecalibrationTable>; RUN_EXTENSION_CLASSES] =
+                std::array::from_fn(|c| match run_extension_measured_from[c] {
+                    // The read group's table is measured from these same counts: the class's
+                    // error is its own measured table.
+                    RunClassMeasuredFrom::ReadGroup if stated_qualities_kept.is_none() => {
+                        Some(table_from_tally(&classes[c]))
+                    }
+                    RunClassMeasuredFrom::ReadGroup => {
+                        let all = own_all.get_or_insert_with(|| table_from_tally(counts));
+                        Some(corrected_table(
+                            &group_table,
+                            &table_from_tally(&classes[c]),
+                            all,
+                        ))
+                    }
+                    RunClassMeasuredFrom::SampleReadGroupsPooled => Some(corrected_table(
+                        &group_table,
+                        &pooled.class_tables[c],
+                        &pooled.all_table,
+                    )),
+                    RunClassMeasuredFrom::NotMeasured => None,
+                });
             ReadGroupRecalibration {
                 read_group: *read_group,
                 counted_bases: counts.total_counted_bases(),
                 mismatches,
                 stated_qualities_kept,
                 run_extension_mismatches,
-                table,
+                run_extension_measured_from,
+                table: group_table.with_run_extension(&class_tables),
             }
         })
         .collect()
+}
+
+/// The counts of all a sample's read groups added together, and the tables measured from them, for
+/// a read group whose own run class is too sparsely counted.
+struct PooledCounts {
+    classes: [QualityTally; RUN_EXTENSION_CLASSES],
+    /// Measured from the pooled counts of every base; the identity when no class is measured.
+    all_table: RecalibrationTable,
+    /// Measured from each pooled class; the identity for a class with too few mismatches.
+    class_tables: [RecalibrationTable; RUN_EXTENSION_CLASSES],
+}
+
+impl PooledCounts {
+    fn of(tally: &SampleTally) -> Self {
+        let mut all = QualityTally::default();
+        let mut classes: [QualityTally; RUN_EXTENSION_CLASSES] = Default::default();
+        for (_, counts) in &tally.read_groups {
+            all.add_counts(counts);
+        }
+        for group_classes in &tally.run_extension {
+            for (pooled, class) in classes.iter_mut().zip(group_classes) {
+                pooled.add_counts(class);
+            }
+        }
+        let measured = |class: &QualityTally| class.total_mismatches() >= MIN_GROUP_MISMATCHES;
+        let any_measured = classes.iter().any(measured);
+        Self {
+            all_table: if any_measured {
+                table_from_tally(&all)
+            } else {
+                RecalibrationTable::identity()
+            },
+            class_tables: std::array::from_fn(|c| {
+                if measured(&classes[c]) {
+                    table_from_tally(&classes[c])
+                } else {
+                    RecalibrationTable::identity()
+                }
+            }),
+            classes,
+        }
+    }
+}
+
+/// **A run class's table**: at each stated quality, `group`'s error times the class's correction,
+/// `class`'s error over `all`'s, where `class` and `all` were measured on the same counts. Capped
+/// as step 6 caps (¾, or the stated error if that is higher); quality 0 keeps error 1.
+fn corrected_table(
+    group: &RecalibrationTable,
+    class: &RecalibrationTable,
+    all: &RecalibrationTable,
+) -> RecalibrationTable {
+    let mut ln_errors = [0.0_f64; QUALITY_SLOTS];
+    for (quality, ln_error) in ln_errors.iter_mut().enumerate().skip(1) {
+        let stated = quality as u8;
+        let corrected = group.ln_error(stated) + class.ln_error(stated) - all.ln_error(stated);
+        let cap = float::ln(MAX_RECALIBRATED_ERROR.max(stated_error(quality)));
+        *ln_error = corrected.min(cap);
+    }
+    RecalibrationTable::from_ln_errors(ln_errors)
 }
 
 /// Phred units per unit of natural log: an error `e` is `-PHRED_PER_LN · ln e` in Phred.
@@ -743,9 +859,105 @@ mod tests {
         assert_eq!(outcome[0].table.run_extended_quality(2, 30), 20);
         assert_eq!(outcome[0].table.run_extended_quality(3, 30), 30);
         assert_eq!(outcome[0].table.run_extended_quality(0, 30), 30);
-        let mut shallow = sample(tally(&[(30, 1_000_000, 1_000)]), 14);
+        assert_eq!(
+            outcome[0].run_extension_measured_from,
+            [
+                RunClassMeasuredFrom::NotMeasured,
+                RunClassMeasuredFrom::NotMeasured,
+                RunClassMeasuredFrom::ReadGroup,
+                RunClassMeasuredFrom::NotMeasured,
+                RunClassMeasuredFrom::NotMeasured,
+            ]
+        );
+    }
+
+    /// In a shallow sample the read group keeps its stated qualities, and a well-counted class is
+    /// charged the stated error times its *correction*, its error over the read group's: here 20
+    /// times (1 in 100 against 1 in 2,000), so quality 30 (1 in 1,000) becomes 1 in 50, quality 17.
+    /// Charging the class's own measured error instead would give quality 20.
+    #[test]
+    fn a_shallow_sample_charges_a_run_class_its_correction_on_the_stated_qualities() {
+        let mut shallow = sample(tally(&[(30, 1_000_000, 500)]), 3);
+        let mut classes: [QualityTally; RUN_EXTENSION_CLASSES] = Default::default();
+        classes[2] = tally(&[(30, 20_000, 199)]);
+        classes[3] = tally(&[(30, 1_000, 99)]);
         shallow.run_extension = vec![classes];
-        assert!(!recalibrate(&shallow)[0].table.has_run_extension());
+        let outcome = recalibrate(&shallow);
+        assert!(matches!(
+            outcome[0].stated_qualities_kept,
+            Some(StatedQualitiesKept::ShallowSample { .. })
+        ));
+        assert_eq!(
+            outcome[0].table.ln_error(30),
+            RecalibrationTable::identity().ln_error(30)
+        );
+        assert_eq!(outcome[0].table.run_extended_quality(2, 30), 17);
+        assert_eq!(outcome[0].table.run_extended_quality(3, 30), 30);
+        assert_eq!(outcome[0].table.run_extended_quality(2, 0), 0);
+    }
+
+    /// A read group whose own class is short of 100 mismatches takes the correction measured on all
+    /// the sample's read groups pooled; with too few pooled, none.
+    #[test]
+    fn a_sparse_read_group_takes_the_correction_of_the_sample_s_read_groups_pooled() {
+        let mut tally_of_two = SampleTally::default();
+        tally_of_two.read_groups = vec![
+            (ReadGroupId(1), tally(&[(30, 1_000_000, 1_000)])),
+            (ReadGroupId(2), tally(&[(30, 100_000, 100)])),
+        ];
+        tally_of_two.positions = 1_000;
+        tally_of_two.depth_sum = 20_000;
+        let mut first: [QualityTally; RUN_EXTENSION_CLASSES] = Default::default();
+        first[2] = tally(&[(30, 20_000, 199)]);
+        first[4] = tally(&[(30, 2_000, 40)]);
+        let mut second: [QualityTally; RUN_EXTENSION_CLASSES] = Default::default();
+        second[2] = tally(&[(30, 2_000, 20)]);
+        second[4] = tally(&[(30, 200, 4)]);
+        tally_of_two.run_extension = vec![first, second];
+        let outcome = recalibrate(&tally_of_two);
+        assert_eq!(
+            outcome[1].run_extension_measured_from[2],
+            RunClassMeasuredFrom::SampleReadGroupsPooled
+        );
+        assert_eq!(
+            outcome[1].run_extension_measured_from[4],
+            RunClassMeasuredFrom::NotMeasured
+        );
+        // Pooled, the class errs about ten times as often as all the bases: quality 30 → 20.
+        assert_eq!(outcome[1].table.run_extended_quality(2, 30), 20);
+        assert_eq!(outcome[1].table.run_extended_quality(4, 30), 30);
+    }
+
+    /// Several hundred read groups, each too sparsely counted for a table or a class of its own,
+    /// all take the sample's pooled correction on their stated qualities.
+    #[test]
+    fn many_sparse_read_groups_share_the_pooled_correction() {
+        let groups = 960u32;
+        let mut many = SampleTally::default();
+        many.read_groups = (0..groups)
+            .map(|id| (ReadGroupId(id), tally(&[(30, 10_000, 10)])))
+            .collect();
+        many.run_extension = (0..groups)
+            .map(|_| {
+                let mut classes: [QualityTally; RUN_EXTENSION_CLASSES] = Default::default();
+                classes[3] = tally(&[(30, 240, 2)]);
+                classes
+            })
+            .collect();
+        many.positions = 1_000;
+        many.depth_sum = 30_000;
+        for outcome in recalibrate(&many) {
+            assert!(matches!(
+                outcome.stated_qualities_kept,
+                Some(StatedQualitiesKept::TooFewMismatches { mismatches: 10 })
+            ));
+            assert_eq!(
+                outcome.run_extension_measured_from[3],
+                RunClassMeasuredFrom::SampleReadGroupsPooled
+            );
+            // Pooled, 1 in 120 against 1 in 1,000: 8.3 times, quality 30 → 20.
+            assert_eq!(outcome.table.run_extended_quality(3, 30), 20);
+        }
     }
 
     #[test]

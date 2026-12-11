@@ -274,7 +274,7 @@ measured.
 For each read group of the sample:
 
 1. **If the sample's mean depth over the blocks (§3.2) is below 15 reads a position**, the table
-   is the identity: every quality keeps its stated error.
+   is the identity: every quality keeps its stated error. Its run classes are still corrected (§3.5).
 2. **If the read group has fewer than 100 counted mismatches in total**, the table is the identity.
 3. Otherwise, **each counted quality keeps its own measured rate, pulled toward a parabola by how
    few mismatches it has** (owner, 2026-12-09; the measurements are in §2.6). In detail:
@@ -356,6 +356,57 @@ quality the ratio of the nearest counted one.
   in the run report. The psp format version moves from 1.3 to 1.4; a 1.3 psp is refused, as with
   earlier bumps. `call-from-alignments` writes no psp: its table goes to the walk and the run report.
 
+### 3.5 Bases that extend a run
+
+Added 2026-12-11 (`doc/devel/reports/implementations/context_errors_2026-12-11.md`, and for
+shallow samples `runclass_shallow_2026-12-11.md`).
+
+**What it corrects.** An Illumina read that has just been sequenced through a run of one base
+misreads the next base as one more base of the run more often than its stated quality says. On
+HG002 at 30 reads a position, a base of stated quality 20 to 24 that extends a run of 4 or 5 is
+wrong about 5 times as often as the read group's bases of the same quality; one that extends a run
+of 1, 0.9 times. Above quality 30 the difference disappears on HG002, but not on every instrument
+(below).
+
+**The classes.** A base *extends a run* when the base read just before it, in the direction the read
+was sequenced, is the same base (left for a forward-strand read, right for a reverse-strand one).
+Its *run class* is the length of the run of identical bases read just before it: 1, 2, 3, 4 to 5,
+or 6 or more. A base that extends no run has no class. The first pass tallies each counted base
+(§3.2) in its read group's tally and, if it has a class, again in that class's tally.
+
+**The correction.** For each read group and class, at each stated quality: the error measured on
+the class's bases divided by the error measured on all the read group's bases, each by steps 3 to
+6 of §3.3. A base of the class is charged its read group's table times the correction, capped as
+in step 6; quality 0 keeps 0. In practice the walk gives the base the highest quality whose error,
+in its read group's table, is at least that product, so every place that converts a quality
+charges it.
+
+**Whose counts.** A correction is measured on:
+
+1. the read group's own counts, when its class has 100 or more counted mismatches;
+2. otherwise, all the sample's read groups pooled, when the pooled class has 100 or more;
+3. otherwise there is none, and the class's bases are charged the read group's table.
+
+**At every depth, the 15-read rule included.** A sample below 15 reads a position keeps its stated
+qualities (§3.3, step 1), and its run classes are still corrected, on the stated qualities. The
+rule exists because a shallow sample's own heterozygous sites, seen in one read, are counted as
+misreads and make the measured rate too high. The correction is a ratio between two rates measured
+on the same reads, so those sites raise both. On HG002 the correction measured at 3 reads a
+position was within 10% of the one at 30 wherever a class had 50 mismatches in a quality band; on
+tomato, libraries at 4 to 8 reads gave the same corrections as libraries at 14 to 29 (both in
+`runclass_shallow_2026-12-11.md` §3).
+
+**Why measured per sample, not a fixed default.** The corrections differ between instruments by
+more than their spread within one. A base of stated quality 20 to 24 extending a run of 4 or 5 has
+a correction of 4.7 on the GIAB trio's HiSeq 2500 reads, 1.2 on tomato's reads and 3.9 on the 1000
+Genomes NovaSeq reads; above quality 30, a run of 6 or more is 1.1, 3.4 and 8.0. Within the 73
+NovaSeq lanes the spread was a factor of 1.1 to 1.35. A fixed default would charge one instrument
+another's errors (report §4).
+
+**What it approximates.** A base that extends a run is more likely to be wrong *toward the run's
+base*; charging it a larger error for every alternative also makes a correct run base slightly
+cheaper to dismiss.
+
 ## 4. Across the range of inputs
 
 - **One sample.** The table needs nothing but the sample's own reads, so one sample is recalibrated
@@ -364,7 +415,13 @@ quality the ratio of the nearest counted one.
   grows with the cohort.
 - **3 reads a position.** Below 15 reads the stated qualities are kept. Nothing was measured below
   15 with the read filter; the decision (§5) rests on the fact that the old scale's factor of about
-  5 comes from reads the filter removes, which are present at every depth.
+  5 comes from reads the filter removes, which are present at every depth. The run classes are
+  corrected at every depth (§3.5); at 3 reads over the first pass's 10 Mb, a read group has
+  several hundred mismatches or more in each class. Below about 1 read a position, or on a small
+  panel, a class may fall short of 100 and is then not corrected.
+- **Many read groups in one sample** (hundreds of lanes). A read group too sparsely counted for a
+  table of its own keeps its stated qualities (§3.3, step 2), and takes the run classes' corrections
+  measured on all the sample's read groups pooled (§3.5).
 - **300 reads a position.** The cap of 30 makes the count behave as it does at 30. To be measured
   (§6).
 - **Small region sets** (a panel, the tomato benchmark's 8 Mb). The first pass covers all the
@@ -387,6 +444,9 @@ All by the owner.
   confirmed 2026-12-09 for the loss of the old scale's factor of 5).
 - **A first pass before the psp is written** (2026-12-09), rather than storing per-quality read
   counts in every psp observation for calling to apply later.
+- **The run class** (§3.5): merged into `principled` on 2026-12-11 (`a83f4491`).
+  Its application below 15 reads, measured on the sample's own reads rather than from a fixed
+  default, is this branch's proposal (`runclass_shallow_2026-12-11.md`), awaiting the owner.
 - **Recalibration is independent of the contamination module and of knowing sequencing batches;
   if a correct recalibration creates more false heterozygous calls, those are for other modules to
   handle** (2026-12-08).

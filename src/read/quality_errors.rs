@@ -5,9 +5,9 @@
 //! is [`crate::base_quality_recalibration`]'s; this module holds only the lookup, so the read
 //! does not depend on the measuring (`doc/devel/ng/spec/base_quality_recalibration.md` §3.4).
 //!
-//! **A base that repeats the base read just before it** (prototype, 2026-12-11, branch
-//! `context-errors`). An Illumina read that has just been sequenced through a run of one base
-//! misreads the next base as one more base of the run far more often than its stated quality says:
+//! **A base that repeats the base read just before it** (spec `base_quality_recalibration.md`
+//! §3.5). An Illumina read that has just been sequenced through a run of one base misreads
+//! the next base as one more base of the run far more often than its stated quality says:
 //! on HG002 at 30x, a base of stated quality 15 to 24 that extends a run of 3 or 4 is wrong 1.5 to
 //! 2.3 times its stated rate, against 0.3 to 0.4 times for a base that does not extend a run. A
 //! table may therefore carry, for each [run class](run_extension_class), the quality whose error
