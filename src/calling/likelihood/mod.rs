@@ -1643,6 +1643,10 @@ pub struct GenericObservation {
     pub mapq_sum: u32,
     /// See [`Self::mapq_sum`].
     pub mapq_sum_sq: u64,
+    /// **How likely these reads are to have been placed here from another copy of the
+    /// sequence** — the row weighs each read by it (spec §2.1, the third term with a per-read
+    /// weight; [`MisplacementSums`](crate::types::MisplacementSums)).
+    pub misplacement: crate::types::MisplacementSums,
 }
 
 impl GenericObservation {
@@ -1670,6 +1674,7 @@ impl GenericObservation {
             fragments: row.support.num_fragments,
             mapq_sum: row.support.mapq_sum,
             mapq_sum_sq: row.support.mapq_sum_sq,
+            misplacement: row.support.misplacement,
         }
     }
 
@@ -2577,6 +2582,7 @@ mod tests {
             allele,
             read_group: ReadGroupId(read_group),
             support: AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads,
                 num_fwd: 7.0,
                 q_sum,
@@ -2636,6 +2642,7 @@ mod tests {
 
     fn ssr_observation(bases: &[u8], witness: ReadWitness, num_obs: u32) -> SequenceObservation {
         SequenceObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
@@ -2691,8 +2698,9 @@ mod tests {
         // read's strand share made the strand test asymmetric. `f32` shares kept it at 32 and
         // saved nothing measurable: a row lives for one locus on one worker. Three eights, plus
         // the two-byte allele id and the two four-byte counts padded out to sixteen.
-        // 56 since the two mapping-quality sums joined it (fix A, 2026-12-05).
-        assert_eq!(std::mem::size_of::<GenericObservation>(), 56);
+        // 56 since the two mapping-quality sums joined it (fix A, 2026-12-05); 80 since the
+        // reads' misplacement sums did (a count and two step sums, 2026-12-11).
+        assert_eq!(std::mem::size_of::<GenericObservation>(), 80);
         assert_eq!(std::mem::align_of::<GenericObservation>(), 8);
         assert!(!std::mem::needs_drop::<GenericObservation>());
     }

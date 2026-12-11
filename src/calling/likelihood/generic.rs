@@ -1008,7 +1008,6 @@ pub fn assemble_genotype_log_likelihood_row(
         );
         // Hoisted out of the genotype loop: every one of these is a property of the observation
         // and of the read group it came from, not of the genotype being scored.
-        let reads = f64::from(observation.num_reads);
         let contamination_fraction = contamination.fraction_of(observation.read_group);
         let from_this_individual = 1.0 - contamination_fraction;
         // The whole of the mixture's second half for this observation: `c · q(o)` does not
@@ -1029,8 +1028,14 @@ pub fn assemble_genotype_log_likelihood_row(
         // sample's other reads at this locus (fix A, `mapping_contrast`). Such a read shows what
         // it shows whatever the genotype, so its term is a constant `m` beside the mixture; at
         // `m = 0`, nearly every observation, the expression is the old one bit for bit.
-        let placed_elsewhere = scratch.mismapped_share_of_supported(at);
-        let placed_here = 1.0 - placed_elsewhere;
+        let contrast_elsewhere = scratch.mismapped_share_of_supported(at);
+        let contrast_here = 1.0 - contrast_elsewhere;
+        // **And each read's own chance of having come from elsewhere**, from its differences
+        // against its columns (`read::misplacement`), pooled in two groups (spec §2.3). Each
+        // group is scored at its geometric mean of `1 − m`. A read from elsewhere shows
+        // `u(o)` whatever the genotype ([`read_from_elsewhere_shows`]).
+        let groups = read_weight_groups(observation);
+        let shown_from_elsewhere = read_from_elsewhere_shows(observation.allele);
         // The same, unscaled — what an indel error is charged (spec §3.5, amended 2026-10-21).
         let minted_error = scratch.minted_error_of_supported(at).min(MAX_CHARGED_ERROR);
 
@@ -1062,12 +1067,19 @@ pub fn assemble_genotype_log_likelihood_row(
                 .filter(|&(&copies, _)| copies > 0)
                 .map(|(&copies, &value)| copy_share[copies as usize] * value)
                 .sum();
-            slot.0 += reads
-                * float::ln(
-                    placed_here
-                        * (from_this_individual * own + from_somebody_else_carrying_this_allele)
-                        + placed_elsewhere,
-                );
+            let this_sample = from_this_individual * own + from_somebody_else_carrying_this_allele;
+            for &(group_reads, ln_placed) in &groups {
+                if group_reads == 0 {
+                    continue;
+                }
+                let placed = float::exp(ln_placed);
+                slot.0 += f64::from(group_reads)
+                    * float::ln(
+                        contrast_here
+                            * (placed * this_sample + (1.0 - placed) * shown_from_elsewhere)
+                            + contrast_elsewhere,
+                    );
+            }
         }
     }
 
@@ -1081,6 +1093,46 @@ pub fn assemble_genotype_log_likelihood_row(
             .all(|value| value.0 <= super::ROW_ROUNDING_ALLOWANCE),
         "a genotype log-likelihood is above zero, which no probability can be: {out:?}"
     );
+}
+
+/// **Whether the per-read weight is in force** — `PVC_READ_WEIGHT=off` scores every read as
+/// belonging here (`m = 0`), so the term can be measured against its absence in one build. An
+/// experiment's switch, not an interface.
+fn read_weight_in_force() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("PVC_READ_WEIGHT").is_ok_and(|v| v == "off" || v == "0"))
+}
+
+/// What a read placed here from elsewhere shows, `u(o)` in spec §2.1: **1 for every allele** — the
+/// read's own allele fully explained, as the mapping-quality contrast takes it
+/// ([`super::mapping_contrast`]) — unless `PVC_READ_WEIGHT_U=reference` asks for the reference
+/// copy's view, `1 − X` for the reference allele and `X/3` for any other, `X` the misplacement
+/// model's divergence (3 in 100). An experiment's switch; spec §2.1 as amended 2026-12-11 says
+/// why the default is 1.
+fn read_from_elsewhere_shows(allele: AlleleId) -> f64 {
+    static REFERENCE_VIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let reference_view = *REFERENCE_VIEW
+        .get_or_init(|| std::env::var("PVC_READ_WEIGHT_U").is_ok_and(|v| v == "reference"));
+    if !reference_view {
+        return 1.0;
+    }
+    let divergence = crate::read::misplacement::DEFAULT_MODEL.divergence;
+    if allele.get() == 0 {
+        1.0 - divergence
+    } else {
+        divergence / 3.0
+    }
+}
+
+/// An observation's reads in the two groups its misplacement sums keep, each as
+/// `(reads, mean ln(1 − m))` ([`MisplacementSums::groups`](crate::types::MisplacementSums::groups));
+/// one group of every read at `m = 0` when the weight is switched off.
+fn read_weight_groups(observation: &super::GenericObservation) -> [(u32, f64); 2] {
+    if read_weight_in_force() {
+        observation.misplacement.groups(observation.num_reads)
+    } else {
+        [(0, 0.0), (observation.num_reads, 0.0)]
+    }
 }
 
 /// Add what the reads that saw only part of the locus are worth — spec §5.3.
@@ -1740,6 +1792,7 @@ mod tests {
     /// split rather than from one that looks like total strand bias.
     fn observation(allele: u16, read_group: u32, num_reads: u32, q_sum: f64) -> GenericObservation {
         GenericObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             allele: AlleleId(allele),
             read_group: ReadGroupId(read_group),
             num_reads,
@@ -1828,6 +1881,90 @@ mod tests {
             };
             4
         ]
+    }
+
+    /// **A read surely placed from elsewhere costs every genotype the same, and one surely placed
+    /// here counts in full** (spec §2.1, amended 2026-12-11). Eighteen reads show the alternative
+    /// and two the reference, at a homozygous-alternative site in a copy another place in the
+    /// genome also holds. Scored as belonging here the two reference reads make the call `0/1`;
+    /// marked as misplaced (`m` within `e⁻³⁰` of one) the row differs between genotypes exactly as
+    /// the eighteen alternative reads alone make it differ.
+    #[test]
+    fn a_read_from_elsewhere_is_neutral_between_genotypes() {
+        let alleles = locus(&[b"A", b"C"]);
+        let table = diploid(2);
+        let het = genotype_carrying(&table, &[1, 1]).get() as usize;
+        let hom_alt = genotype_carrying(&table, &[0, 2]).get() as usize;
+        let error = float::ln(1e-4);
+
+        let placed = [
+            observation(0, 0, 2, 2.0 * error),
+            observation(1, 0, 18, 18.0 * error),
+        ];
+        let scored = row(
+            &GenericSampleEvidence::new(&placed, 0.0, &[]),
+            &alleles,
+            &table,
+            &uncalibrated(),
+        );
+        assert!(scored[het] > scored[hom_alt], "{scored:?}");
+
+        let mut misplaced = placed;
+        misplaced[0].misplacement = crate::types::MisplacementSums {
+            likely_misplaced_reads: 2,
+            likely_misplaced_ln_placed: crate::types::SummedLogError::from_nats(-60.0),
+            other_ln_placed: crate::types::SummedLogError::NONE,
+        };
+        let weighed = row(
+            &GenericSampleEvidence::new(&misplaced, 0.0, &[]),
+            &alleles,
+            &table,
+            &uncalibrated(),
+        );
+        let alternative_only = row(
+            &GenericSampleEvidence::new(&placed[1..], 0.0, &[]),
+            &alleles,
+            &table,
+            &uncalibrated(),
+        );
+        assert!(weighed[hom_alt] > weighed[het], "{weighed:?}");
+        let gap = |r: &[f64]| r[hom_alt] - r[het];
+        assert!(
+            (gap(&weighed) - gap(&alternative_only)).abs() < 1e-9,
+            "{} against {}",
+            gap(&weighed),
+            gap(&alternative_only)
+        );
+    }
+
+    /// **At `m = 0` the weighted row is the unweighted one bit for bit**, so an observation with
+    /// no misplacement scores as it did before the weight existed.
+    #[test]
+    fn reads_surely_placed_here_score_as_before_bit_for_bit() {
+        let alleles = locus(&[b"A", b"C"]);
+        let table = diploid(2);
+        let plain = [observation(0, 0, 7, -40.0), observation(1, 0, 5, -31.0)];
+        let mut zero_sums = plain;
+        zero_sums[1].misplacement = crate::types::MisplacementSums {
+            likely_misplaced_reads: 0,
+            likely_misplaced_ln_placed: crate::types::SummedLogError::NONE,
+            other_ln_placed: crate::types::SummedLogError::NONE,
+        };
+        let a = row(
+            &GenericSampleEvidence::new(&plain, 0.0, &[]),
+            &alleles,
+            &table,
+            &uncalibrated(),
+        );
+        let b = row(
+            &GenericSampleEvidence::new(&zero_sums, 0.0, &[]),
+            &alleles,
+            &table,
+            &uncalibrated(),
+        );
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(x.to_bits(), y.to_bits());
+        }
     }
 
     /// **A hand-computed biallelic diploid case**, every term written out.

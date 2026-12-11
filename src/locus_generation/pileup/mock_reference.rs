@@ -316,6 +316,7 @@ mod tests {
                 // deletion widens the record at position 4 past the reads that
                 // opened it.
                 PreparedRead {
+                    ln_placed: 0.0,
                     quality_errors:
                         crate::read::quality_errors::RecalibrationTable::shared_identity(),
                     differences: Vec::new(),

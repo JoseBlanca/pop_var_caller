@@ -731,6 +731,7 @@ mod tests {
         assert_eq!(
             deleting.pooled_support_for(1),
             crate::cohort_observation::AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: minted.num_obs,
                 num_fwd: f64::from(minted.num_fwd),
                 q_sum: minted.q_sum.nats(),

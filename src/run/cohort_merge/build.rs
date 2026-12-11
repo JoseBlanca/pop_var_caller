@@ -1437,6 +1437,7 @@ impl AlleleSupportTally {
             placed_left: self.sums.placed_left,
             num_low_quality: round_to_u32(self.sums.num_low_quality),
             num_fragments: self.num_fragments,
+            misplacement: self.sums.misplacement.rounded(),
         }
     }
 }
@@ -1474,6 +1475,9 @@ struct SupportSums {
     mapq_sum_sq: f64,
     placed_left: f64,
     num_low_quality: f64,
+    /// The reads' chances of having come from elsewhere. Added whole, like the counts; one
+    /// read's share is not divided but re-classified from its pooled mean ([`share_of_one_read`]).
+    misplacement: crate::types::MisplacementTally,
 }
 
 impl SupportSums {
@@ -1490,6 +1494,11 @@ impl SupportSums {
         self.mapq_sum_sq += sequence.mapq_sum_sq as f64;
         self.placed_left += f64::from(sequence.placed_left);
         self.num_low_quality += f64::from(sequence.num_low_quality);
+        self.misplacement.add(&crate::types::MisplacementTally {
+            likely_misplaced_reads: sequence.misplacement.likely_misplaced_reads,
+            likely_misplaced_ln_placed: sequence.misplacement.likely_misplaced_ln_placed.nats(),
+            other_ln_placed: sequence.misplacement.other_ln_placed.nats(),
+        });
     }
 
     /// **Destructured rather than field-accessed**, so that a sixth sum added to this type
@@ -1502,7 +1511,9 @@ impl SupportSums {
             mapq_sum_sq,
             placed_left,
             num_low_quality,
+            misplacement,
         } = other;
+        self.misplacement.add(&misplacement);
         self.num_fwd += num_fwd;
         self.q_sum += q_sum;
         self.mapq_sum += mapq_sum;
@@ -1522,6 +1533,7 @@ impl SupportSums {
             mapq_sum_sq,
             placed_left,
             num_low_quality,
+            misplacement: _,
         } = self;
         *num_fwd /= reads;
         *mapq_sum /= reads;
@@ -1624,6 +1636,13 @@ fn share_of_one_read(
     share.q_sum =
         weakest_mean_quality.expect("a read's sightings are one non-empty group of the reads seen");
     share.divide_counts_by(reads_behind);
+    // **A read's chance of having come from elsewhere is its own, the same at every sighting**,
+    // but a sighting's sums pool it with the other reads of that sequence. The pooled mean of
+    // `ln(1 − m)` over the sightings stands for the read, which is then one read in one group.
+    let pooled = share.misplacement;
+    share.misplacement = crate::types::MisplacementTally::of_read(
+        (pooled.likely_misplaced_ln_placed + pooled.other_ln_placed) / reads_behind,
+    );
     share
 }
 
@@ -2168,6 +2187,7 @@ mod tests {
     /// at a fixed value rather than varied.
     fn sequence(bases: &[u8]) -> SequenceObservation {
         SequenceObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
@@ -3512,6 +3532,7 @@ mod tests {
         assert_eq!(
             support.pooled_support_for(REFERENCE_ALLELE),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 2,
                 num_fwd: 1.0,
                 q_sum: -5.0,
@@ -3531,6 +3552,7 @@ mod tests {
         assert_eq!(
             support.pooled_support_for(snp),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 4,
                 num_fwd: 3.0,
                 q_sum: -8.0,
@@ -3598,6 +3620,7 @@ mod tests {
         assert_eq!(
             rows[0].support,
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 3,
                 num_fwd: 2.0,
                 q_sum: -9.0,
@@ -3611,6 +3634,7 @@ mod tests {
         assert_eq!(
             rows[1].support,
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 2,
                 num_fwd: 1.0,
                 q_sum: -6.0,
@@ -3624,6 +3648,7 @@ mod tests {
         assert_eq!(
             support.pooled_support_for(snp),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 5,
                 num_fwd: 3.0,
                 q_sum: -15.0,
@@ -4121,6 +4146,7 @@ mod tests {
         assert_eq!(
             support.pooled_support_for(snp),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 3,
                 num_fwd: 2.0,
                 q_sum: -5.0,
@@ -4135,6 +4161,7 @@ mod tests {
         assert_eq!(
             support.pooled_support_for(allele_of(b"ACATA")),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 1,
                 num_fwd: 1.0,
                 q_sum: -3.0,
@@ -4193,6 +4220,7 @@ mod tests {
         assert_eq!(
             support.pooled_support_for(compound),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 1,
                 num_fwd: 2.0 / 3.0,
                 q_sum: -0.5,
@@ -4275,6 +4303,7 @@ mod tests {
         assert_eq!(
             split.pooled_support_for(allele_of(b"ACATC")),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 2,
                 num_fwd: 2.0,
                 q_sum: -1.0,
@@ -4289,6 +4318,7 @@ mod tests {
         assert_eq!(
             split.pooled_support_for(allele_of(b"ACTTC")),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 1,
                 num_fwd: 0.75,
                 q_sum: -6.0,
@@ -4480,6 +4510,7 @@ mod tests {
         assert_eq!(
             observed.per_sample[0].pooled_support_for(compound),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 3,
                 num_fwd: 0.5,
                 q_sum: -6.0,

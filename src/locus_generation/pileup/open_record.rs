@@ -265,6 +265,9 @@ pub(super) struct AlleleSupportStats {
     pub mapq_sum: u32,
     /// Σ mapq² over supporting reads.
     pub mapq_sum_sq: u64,
+    /// The supporting reads' chances of having been placed here from elsewhere, pooled
+    /// ([`MisplacementSums`](crate::types::MisplacementSums)).
+    pub misplacement: crate::types::MisplacementTally,
 }
 
 /// How the reads folded into one finished record witnessed it — the tally
@@ -1304,6 +1307,7 @@ impl OpenPileupRecord {
                 low_quality: u32::from(crate::locus_generation::is_low_base_quality(min_q)),
                 mapq_sum: mapq,
                 mapq_sum_sq: u64::from(mapq) * u64::from(mapq),
+                misplacement: crate::types::MisplacementTally::of_read(read.ln_placed),
             };
             let bases_from = scratch.kept_bases.len();
             scratch.kept_bases.extend_from_slice(&scratch.bases);
@@ -1567,6 +1571,7 @@ impl OpenPileupRecord {
                     low_quality,
                     mapq_sum,
                     mapq_sum_sq,
+                    misplacement,
                 } = observation.support;
                 SequenceObservation {
                     shared_differences: Box::default(),
@@ -1580,6 +1585,7 @@ impl OpenPileupRecord {
                     q_sum: crate::types::SummedLogError::from_nats(q_sum),
                     mapq_sum,
                     mapq_sum_sq,
+                    misplacement: misplacement.rounded(),
                     placed_left,
                     num_low_quality: low_quality,
                     chain_ids: observation.chain_ids,
@@ -2658,6 +2664,7 @@ fn fold_read_into_record(
         low_quality: u32::from(crate::locus_generation::is_low_base_quality(base_quality)),
         mapq_sum: mapq,
         mapq_sum_sq: (mapq as u64) * (mapq as u64),
+        misplacement: crate::types::MisplacementTally::of_read(active.read.ln_placed),
     };
 
     // **One lookup, not two.** This read either is already folded into this record — a
@@ -3882,6 +3889,7 @@ fn add_contribution(support: &mut AlleleSupportStats, c: &AlleleSupportStats) {
     support.low_quality += c.low_quality;
     support.mapq_sum += c.mapq_sum;
     support.mapq_sum_sq += c.mapq_sum_sq;
+    support.misplacement.add(&c.misplacement);
 }
 
 fn subtract_contribution(support: &mut AlleleSupportStats, c: &AlleleSupportStats) {
@@ -3939,6 +3947,7 @@ fn subtract_contribution(support: &mut AlleleSupportStats, c: &AlleleSupportStat
     support.low_quality = support.low_quality.saturating_sub(c.low_quality);
     support.mapq_sum = support.mapq_sum.saturating_sub(c.mapq_sum);
     support.mapq_sum_sq = support.mapq_sum_sq.saturating_sub(c.mapq_sum_sq);
+    support.misplacement.subtract(&c.misplacement);
 }
 
 /// Per-read BQ for an allele's quality contribution: min over
@@ -5017,8 +5026,8 @@ mod tests {
         let contig = "ACGTACGTACGTACGTACGTACGTA"; // 25 bases
         let read =
             |qname: &str, start: u32, end: u32, cigar: Vec<CigarOp>, seq: Vec<u8>| PreparedRead {
-                quality_errors:
-                    crate::read::quality_errors::RecalibrationTable::shared_identity(),
+                ln_placed: 0.0,
+                quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
                 differences: Vec::new(),
                 chrom_id: 0,
                 alignment_start: start,
@@ -5184,8 +5193,8 @@ mod tests {
         seq: Vec<u8>,
     ) -> PreparedRead {
         PreparedRead {
-            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(
-            ),
+            ln_placed: 0.0,
+            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
             differences: Vec::new(),
             chrom_id: 0,
             alignment_start: start,
@@ -6875,6 +6884,7 @@ mod tests {
     #[should_panic(expected = "subtract_contribution underflow")]
     fn subtract_contribution_panics_on_underflow_in_debug() {
         let mut s = AlleleSupportStats {
+            misplacement: crate::types::MisplacementTally::default(),
             num_obs: 1,
             q_sum: 0.0,
             fwd: 1,
@@ -6884,6 +6894,7 @@ mod tests {
             mapq_sum_sq: 0,
         };
         let c = AlleleSupportStats {
+            misplacement: crate::types::MisplacementTally::default(),
             num_obs: 5,
             q_sum: 0.0,
             fwd: 0,
@@ -6932,6 +6943,7 @@ mod tests {
         // the new one. When old == new, the bucket must end up
         // unchanged.
         let mut bucket = AlleleSupportStats {
+            misplacement: crate::types::MisplacementTally::default(),
             num_obs: 7,
             q_sum: -3.0,
             fwd: 4,
@@ -6941,6 +6953,7 @@ mod tests {
             mapq_sum_sq: 0,
         };
         let c = AlleleSupportStats {
+            misplacement: crate::types::MisplacementTally::default(),
             num_obs: 1,
             q_sum: -2.0,
             fwd: 1,

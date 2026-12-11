@@ -2276,6 +2276,7 @@ mod tests {
             },
             reference_bases: bases.clone(),
             observations: vec![SequenceObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
                 shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
@@ -4084,6 +4085,7 @@ mod tests {
         let mut enormous = a_record(0, 500, 1);
         enormous.observations = (0..4_000u32)
             .map(|read| SequenceObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
                 shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
@@ -4566,6 +4568,7 @@ mod tests {
         let mut bulky = a_record(0, start, 1);
         bulky.observations = (0..4u32)
             .map(|read| SequenceObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
                 shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
@@ -4925,6 +4928,7 @@ mod tests {
         let mut wide = a_record(0, start, 1);
         wide.observations = (0..observations)
             .map(|read| SequenceObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
                 shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
@@ -5055,6 +5059,7 @@ mod tests {
         let mut enormous = a_record(0, 500, 1);
         enormous.observations = (0..40_000u32)
             .map(|read| SequenceObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
                 shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
@@ -5698,6 +5703,7 @@ mod tests {
         let mut enormous = a_record(0, 500, 1);
         enormous.observations = (0..2_600u32)
             .map(|read| SequenceObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
                 shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,

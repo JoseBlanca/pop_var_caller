@@ -81,6 +81,7 @@ pub(crate) fn prepare_passthrough(read: AlignedRead) -> PreparedRead {
     let mq_log_err = phred_to_ln_perr(read.mapq);
     let mapq = read.mapq;
     PreparedRead {
+        ln_placed: 0.0,
         differences: Vec::new(),
         chrom_id,
         alignment_start,
@@ -355,6 +356,14 @@ pub struct PreparedRead {
     ///
     /// [`minted_ln_read_error`]: crate::locus_generation::pileup::minted_ln_read_error
     pub quality_errors: std::sync::Arc<RecalibrationTable>,
+    /// **`ln(1 − m)`, where `m` is the chance this read was placed here from another copy of its
+    /// sequence** (`crate::read::misplacement`). Set when the misplacement look-ahead releases
+    /// the read; zero (`m = 0`) before that and wherever the look-ahead does not run. The walk
+    /// pools it into each observation's
+    /// [`MisplacementSums`](crate::types::MisplacementSums), and the SNP/indel likelihood
+    /// weighs the read by it (`read_likelihoods.md` §2.1). It does **not** enter the read's
+    /// error: `mq_log_err` stays the aligner's mapping error.
+    pub ln_placed: f64,
 }
 
 // ---------------------------------------------------------------------
@@ -451,6 +460,7 @@ mod tests {
     /// qualities, a CIGAR consuming 4.
     fn consistent_read() -> PreparedRead {
         PreparedRead {
+            ln_placed: 0.0,
             quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
             differences: Vec::new(),
             chrom_id: 0,

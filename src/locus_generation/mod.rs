@@ -34,7 +34,9 @@ use crate::region_typing::reference_runs::ReferenceRun;
 use crate::region_typing::segment_criteria::{Motif, SsrSegment};
 use crate::region_typing::{BundleMember, RegionKind, TypedRegion};
 use crate::types::ChainId;
-use crate::types::{ContigId, GenomePosition, GenomeRegion, Position, ReadGroupId, SummedLogError};
+use crate::types::{
+    ContigId, GenomePosition, GenomeRegion, MisplacementSums, Position, ReadGroupId, SummedLogError,
+};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
@@ -591,6 +593,12 @@ pub struct SequenceObservation {
     pub mapq_sum: u32,
     /// Σ MAPQ² over the supporting reads (see `mapq_sum`).
     pub mapq_sum_sq: u64,
+    /// **How likely the supporting reads are to have been placed here from another copy of the
+    /// sequence**, pooled into two groups ([`MisplacementSums`]). Kept apart from `q_sum`
+    /// because the likelihood weighs a read by it rather than charging it as a misread
+    /// (`read_likelihoods.md` §2.1, §2.3). [`MisplacementSums::NONE`] on the STR path, which does
+    /// not read it.
+    pub misplacement: MisplacementSums,
     /// How many supporting reads have at least as much of their aligned span left of the locus
     /// as right of it — freebayes' `placedLeft`, decided per read by [`read_placed_left`].
     /// The read-position half of the artifact correction weighs it
@@ -1972,6 +1980,7 @@ mod tests {
     /// fields are irrelevant to the depth derivation, so they are fixed.
     fn obs(bases: &[u8], read_witness: ReadWitness, num_obs: u32) -> SequenceObservation {
         SequenceObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
@@ -2452,6 +2461,7 @@ mod tests {
             region: region(100, 100),
             reference_bases: Box::from(&b"A"[..]),
             observations: vec![SequenceObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
                 shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
@@ -2512,6 +2522,7 @@ mod tests {
     #[test]
     fn same_bases_differ_by_read_witness() {
         let complete = SequenceObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,

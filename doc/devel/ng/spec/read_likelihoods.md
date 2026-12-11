@@ -253,6 +253,47 @@ differently in the two cases:
   carrying an allele this sample does not have is no longer forced to be either an error or
   evidence of heterozygosity, because there is a third explanation with a measured weight.
 
+> **AMENDED 2026-12-11 (owner-approved, branch `read-weight`): on the SNP/indel path the third
+> term also carries reads placed here from another copy of the sequence, each with its own
+> weight.** Every read arrives with `m_r`, the chance it was placed here from elsewhere
+> (`src/read/misplacement.rs`: the aligner's mapping error plus a prior of 1 in 10,000 for a copy
+> the reference lacks, updated by the read's differences that its sample's own columns do not
+> explain). The row is
+>
+> ```text
+> log Lg(g)  =  Σ_reads  log[ (1 − m_r) · this_sample(r | g)  +  m_r · u(r) ]
+> ```
+>
+> where `this_sample(r | g)` is the bracket above (the read's own copies and contamination) with
+> the read's error back to its base error and its mapping error, and `u(r)` is what a read from
+> elsewhere shows. **A read with `m_r = 1` costs every genotype the same, which is what discarding
+> it would do; at `m_r = 0` it counts in full.** Until this amendment `m_r` was folded into the
+> read's error as `max(base error, mapping error, m_r)`, and a misread still favours a
+> heterozygote: at a homozygous-alternative site a reference read at `m = ½` cost `ln(1/6)` under
+> `1/1` and `ln(1/3)` under `0/1`, so a read the model was sure came from elsewhere still argued for
+> the heterozygote by 0.69 natural-log units
+> ([`het_balance_2026-12-11.md`](../../reports/implementations/het_balance_2026-12-11.md) §2.3).
+>
+> **`u(r)` is 1 for every allele**, the value the mapping-quality contrast already uses
+> (`src/calling/likelihood/mapping_contrast.rs`), and the same at one sample and at a thousand.
+> Two other values were considered and are not the default:
+>
+> - *The reference copy's view* — the other copy shows the reference with `1 − X` and a given
+>   other base with `X/3`, `X` the copy's divergence (3 in 100). It makes a misplaced read showing
+>   the reference nearly neutral and leaves a misplaced read showing a variant almost as strong as
+>   a placed one: at `m = 0.9` such a read still favours the heterozygote over `0/0` by 1.9 units,
+>   more than the misread treatment it replaces (0.69). That is the read that makes a false
+>   heterozygote in a segmental duplication, which the misplacement term was built for. Measured
+>   behind `PVC_READ_WEIGHT_U=reference` (the implementation report, §5).
+> - *Other samples' frequency* — the contamination term's `q(o)`. It has the same defect at a
+>   variant only this sample shows, which is where a paralog's difference is, and needs the
+>   frequency loop at every locus. Not built.
+>
+> The row combines the read's weight with the mapping-quality contrast's per-observation `m_A` as
+> two independent chances of having come from elsewhere:
+> `(1 − m_A)·[(1 − m_r)·this_sample + m_r·u] + m_A`. **Everything here is the SNP/indel path's**;
+> the STR path's third term (§4.5) is unchanged, and its observations carry no read weight.
+
 ### 2.2 What each path plugs in
 
 | | SNP/indel path | STR path |
@@ -355,6 +396,23 @@ the sum and sum-of-squares of mapping quality. So mapping error is folded into t
 probability instead, at the moment the observation is minted, which is what production does
 (`d9e7b076:src/pileup/walker/open_record.rs:793`). §10 records the per-read
 mixture as deferred and says what it would cost to enable.
+
+> **AMENDED 2026-12-11: the per-read misplacement weight of §2.1 is pooled by a third rule, and the
+> psp carries what it needs (format 1.5).** `log[(1 − m_r)x + m_r u]` is not additive in `m_r`
+> either, so an observation carries, beside `q_sum`, its reads split at `m = ½` into two groups:
+> the number of reads above it, and `Σ ln(1 − m)` over each group
+> (`MisplacementSums`, `src/types.rs`; the record field `observation-misplacement`). **3. Within
+> each group the reads are scored at the group's geometric mean of `1 − m`.** That is exact where
+> the reads of a group share one `m`, which is the common case at both ends: nearly every read
+> that agrees with its columns has `m` near one in a million, and the reads from one other copy
+> carry about the same differences. Where a group's reads differ, pooling moves the row by the
+> amount the implementation report measures (§4: the pooled row against the row scored read by
+> read). The split at one half is what keeps a pool of twenty placed reads and two misplaced ones
+> from being scored as twenty-two reads each a tenth misplaced. The merge sums the groups when it
+> adds whole sequences; a read composed across records is counted once, in the group its pooled
+> mean `ln(1 − m)` puts it in. Mapping quality itself still enters as before, through the read's
+> error: `m` includes the aligner's mapping error as its prior, so it is counted twice, as a
+> misread and as a chance of being elsewhere, as it was before this amendment.
 
 ### 2.4 Why this is one document and not two
 
@@ -2459,7 +2517,9 @@ anything.
 
 ## 10. Deferred, with a recommended home
 
-- **A per-read mismapping mixture.** The right treatment of a mismapped read is §2.1's third term with
+- **A per-read mismapping mixture.** *Built 2026-12-11 for the read-misplacement probability
+  (§2.1 and §2.3, amended), not for mapping quality alone; the paragraph below is the deferral as
+  written.* The right treatment of a mismapped read is §2.1's third term with
   a per-read weight, not a larger error probability. It cannot be expressed against the current
   evidence (§2.3), and enabling it means either splitting an observation's identity by mapping-quality
   band — which multiplies the table — or carrying per-read mapping quality to the caller. GATK's cap

@@ -1148,7 +1148,15 @@ mod tests {
     /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
     /// It was `ecfdddedc3c638762d8c0ac7ffde9d79` on `bq-recal`
     /// and `db22762bb066f67b0a10b0d5bb95e472` on `principled`.
-    const WITH_ERRORS_CALLS_MD5: &str = "a8a2433be5a88b9f406286b6100f0ad2";
+    ///
+    /// **Re-recorded 2026-12-11** (branch `read-weight`) when each read's misplacement chance
+    /// left its error and became its weight in the likelihood (`read_likelihoods.md` §2.1). No
+    /// genotype moves: the homozygotes' third PL falls by 18 to 33 and the two variant sites'
+    /// QUAL by 9 to 17, because a read that agrees with the reference can no longer argue against
+    /// `1/1` by more than its chance of having come from elsewhere allows. With the weight
+    /// switched off (`PVC_READ_WEIGHT=off`) the old checksum comes back. Recorded in the Linux
+    /// container (arm64). It was `a8a2433be5a88b9f406286b6100f0ad2`.
+    const WITH_ERRORS_CALLS_MD5: &str = "15981de2b77c84483feb1a91dcc14e5a";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1669,7 +1677,14 @@ mod tests {
     /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
     /// It was `30b61df295b3592178aea76e752de745` on `bq-recal`
     /// and `fbb294b9b04c67e96c98704720f364d7` on `principled`.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "d10769865832589264b9fc1edce8b92d";
+    ///
+    /// **Re-recorded 2026-12-11** with the read weight of [`WITH_ERRORS_CALLS_MD5`]'s last note.
+    /// Three genotypes move, all heterozygous calls on 2 variant reads of 20 at GQ 5 and 7
+    /// (chrV:285 in one sample, chrV:377 in two) that become `0/0`; every heterozygote on 10 of 20
+    /// keeps its call. The fixture's reads carry simulated sequencing errors, so those two reads
+    /// carry differences their columns do not explain. With `PVC_READ_WEIGHT=off` the old
+    /// checksum comes back. It was `d10769865832589264b9fc1edce8b92d`.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "fa04c9ae32a14ee444b09c7d41853b42";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

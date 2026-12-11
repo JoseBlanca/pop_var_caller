@@ -563,6 +563,7 @@ impl SsrEvidenceScratch {
             rows.reserve(sample.supported.len() + sample.partials.len());
             for row in &sample.supported {
                 rows.push(SequenceObservation {
+                    misplacement: crate::types::MisplacementSums::NONE,
                     shared_differences: Box::default(),
                     flank_deletion: observation.flank_deletion_of(row.allele),
                     held_flank: None,
@@ -585,6 +586,7 @@ impl SsrEvidenceScratch {
             }
             for partial in &sample.partials {
                 rows.push(SequenceObservation {
+                    misplacement: crate::types::MisplacementSums::NONE,
                     shared_differences: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: partial.held_flank,
@@ -664,6 +666,7 @@ mod tests {
             allele,
             read_group: ReadGroupId(read_group),
             support: AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads,
                 num_fwd: f64::from(num_reads / 2),
                 q_sum,
@@ -1327,6 +1330,7 @@ mod tests {
             right_flank: Box::from(b"TTTAAA".as_slice()),
         };
         let seen = [SequenceObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,

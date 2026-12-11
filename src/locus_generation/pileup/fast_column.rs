@@ -120,6 +120,8 @@ struct PlainContribution {
     /// [`is_low_base_quality`](crate::locus_generation::is_low_base_quality).
     low_quality: bool,
     mapq: u8,
+    /// The read's `ln(1 − m)` ([`PreparedRead::ln_placed`](crate::read::PreparedRead)).
+    ln_placed: f64,
 }
 
 /// One accumulating observation — an allele × read group, which at a one-base record with
@@ -135,6 +137,7 @@ struct PlainObservation {
     low_quality: u32,
     mapq_sum: u32,
     mapq_sum_sq: u64,
+    misplacement: crate::types::MisplacementTally,
     /// **The ids of every read folded here, whether it departed from the reference or
     /// agreed with it** — the owner's ruling of 2026-08-17, whose reasons are on the field
     /// this one fills
@@ -187,6 +190,48 @@ pub(super) enum FastColumn {
     Emitted(SampleLocusObservations),
     /// Not ordinary. Nothing was changed; run the general path.
     Fallback,
+}
+
+/// **A measurement aid, not an interface**: with `PVC_DUMP_READ_WEIGHTS=<path>` set, every
+/// one-base column that at least two reads show a non-reference base at is written to `<path>`,
+/// one line per read — contig index, position, reference base, the read's base, read group, its
+/// `ln` error and its `ln(1 − m)` — so the pooled read weight can be compared with the read-by-read
+/// mixture offline (`read_weight_2026-12-11.md` §4). Unset, it costs one cached check.
+fn dump_read_weights(chrom_id: u32, position: u32, ref_base: u8, reads: &[PlainContribution]) {
+    use std::io::Write;
+    static SINK: std::sync::OnceLock<Option<std::sync::Mutex<std::io::BufWriter<std::fs::File>>>> =
+        std::sync::OnceLock::new();
+    let sink = SINK.get_or_init(|| {
+        let path = std::env::var_os("PVC_DUMP_READ_WEIGHTS")?;
+        let file = std::fs::File::create(path).ok()?;
+        Some(std::sync::Mutex::new(std::io::BufWriter::new(file)))
+    });
+    let Some(sink) = sink else {
+        return;
+    };
+    let showing_another_base = reads
+        .iter()
+        .filter(|read| !read.base.eq_ignore_ascii_case(&ref_base))
+        .count();
+    if showing_another_base < 2 {
+        return;
+    }
+    let Ok(mut out) = sink.lock() else {
+        return;
+    };
+    for read in reads {
+        let _ = writeln!(
+            out,
+            "{chrom_id}\t{position}\t{}\t{}\t{}\t{:.6}\t{:.6e}",
+            ref_base as char,
+            read.base as char,
+            read.read_group.get(),
+            read.ln_q,
+            read.ln_placed
+        );
+    }
+    // Flushed per column so a run that ends without dropping the static loses nothing.
+    let _ = out.flush();
 }
 
 /// Try to answer this column with scalars. See the module note for the predicate and for
@@ -326,6 +371,7 @@ pub(super) fn try_ordinary_column(
             ),
             low_quality: crate::locus_generation::is_low_base_quality(bq),
             mapq,
+            ln_placed: active.read.ln_placed,
         });
     }
     if scratch.reads.is_empty() {
@@ -395,6 +441,7 @@ pub(super) fn try_ordinary_column(
         .first()
         .expect("one base was fetched and the fetch succeeded");
 
+    dump_read_weights(chrom_id, walker_pos, ref_base, &scratch.reads);
     scratch.observations.clear();
     // **The dense table the chain-ordered pass below reads.** One slot per `read_id` between
     // the smallest and largest contributing to this column, which is the column's depth plus
@@ -434,6 +481,7 @@ pub(super) fn try_ordinary_column(
                     low_quality: 0,
                     mapq_sum: 0,
                     mapq_sum_sq: 0,
+                    misplacement: crate::types::MisplacementTally::default(),
                     chain_ids: Vec::new(),
                 });
                 scratch.observations.len() - 1
@@ -448,6 +496,9 @@ pub(super) fn try_ordinary_column(
         observation.low_quality += u32::from(read.low_quality);
         observation.mapq_sum += mapq;
         observation.mapq_sum_sq += u64::from(mapq) * u64::from(mapq);
+        observation
+            .misplacement
+            .add(&crate::types::MisplacementTally::of_read(read.ln_placed));
         if dense {
             // PANIC-FREE: `read_id` is between the first and last of an ascending buffer, and
             // the table was resized to that span.
@@ -525,6 +576,7 @@ pub(super) fn try_ordinary_column(
                 q_sum: SummedLogError::from_nats(o.q_sum),
                 mapq_sum: o.mapq_sum,
                 mapq_sum_sq: o.mapq_sum_sq,
+                misplacement: o.misplacement.rounded(),
                 placed_left: o.placed_left,
                 num_low_quality: o.low_quality,
                 chain_ids: std::mem::take(&mut o.chain_ids),

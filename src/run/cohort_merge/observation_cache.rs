@@ -2216,6 +2216,7 @@ mod tests {
             region,
             reference_bases: vec![b'A'; width].into_boxed_slice(),
             observations: vec![SequenceObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
                 shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
