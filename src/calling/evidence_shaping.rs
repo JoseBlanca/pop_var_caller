@@ -824,6 +824,7 @@ mod tests {
             WitnessedLocusPositions::from_half_open_runs([(0_u16, 3_u16)]).expect("a witness");
         let mut sample = covering(0, vec![merge_row(0, 1, 5, -10.0)]);
         sample.partials.push(PartialObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             held_flank: Some(crate::locus_generation::HeldFlank::Right),
             witnessed_in_locus: witnessed.clone(),
             read_group: ReadGroupId(1),
@@ -1147,6 +1148,7 @@ mod tests {
 
         let mut support = covering(0, vec![merge_row(0, 0, 4, -4.0)]);
         support.partials.push(PartialObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             held_flank: None,
             witnessed_in_locus: WitnessedLocusPositions::from_half_open_runs([(0_u16, 1_u16)])
                 .expect("one witnessed position"),

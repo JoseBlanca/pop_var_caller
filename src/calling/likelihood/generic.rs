@@ -1124,6 +1124,21 @@ fn read_from_elsewhere_shows(allele: AlleleId) -> f64 {
     }
 }
 
+/// [`read_from_elsewhere_shows`] for a partial read: under the reference copy's view, `1 − X`
+/// where the reference allele is compatible with what the read showed and `X/3` where it is not;
+/// 1 otherwise.
+fn partial_from_elsewhere_shows(partial_at: usize, scratch: &super::GenericRowScratch) -> f64 {
+    if read_from_elsewhere_shows(AlleleId(1)) == 1.0 {
+        return 1.0;
+    }
+    let reference = AlleleId(0);
+    read_from_elsewhere_shows(if scratch.is_compatible(partial_at, reference) {
+        reference
+    } else {
+        AlleleId(1)
+    })
+}
+
 /// An observation's reads in the two groups its misplacement sums keep, each as
 /// `(reads, mean ln(1 − m))` ([`MisplacementSums::groups`](crate::types::MisplacementSums::groups));
 /// one group of every read at `m = 0` when the weight is switched off.
@@ -1173,7 +1188,15 @@ fn score_partials(
     let copies_of_the_genome = usize::from(genotypes.ploidy().get());
     let mut log_mixture = [f64::NAN; MAX_PLOIDY_COPIES + 1];
     for (partial_at, partial) in evidence.partials.iter().enumerate() {
-        let reads = f64::from(partial.num_reads);
+        // **Each read's chance of having come from elsewhere**, weighed as a complete read's is
+        // (spec §2.1, amended 2026-12-11): the reads in their two groups, each at its geometric
+        // mean of `1 − m`, a read from elsewhere showing `u` whatever the genotype.
+        let groups = if read_weight_in_force() {
+            partial.misplacement.groups(partial.num_reads)
+        } else {
+            [(0, 0.0), (partial.num_reads, 0.0)]
+        };
+        let shown_from_elsewhere = partial_from_elsewhere_shows(partial_at, scratch);
         let contamination_fraction = contamination.fraction_of(partial.read_group);
         let from_this_individual = 1.0 - contamination_fraction;
         // **The contaminant's half is over the same alleles**: a neighbour's DNA shows what this
@@ -1206,12 +1229,19 @@ fn score_partials(
             .take(copies_of_the_genome + 1)
         {
             let compatible_share = copies as f64 / copies_in_all;
-            *log_term = float::ln(
-                from_this_individual
-                    * (compatible_share * (1.0 - charged_error)
-                        + (1.0 - compatible_share) * charged_error)
-                    + from_somebody_else_carrying_a_compatible_allele,
-            );
+            let this_sample = from_this_individual
+                * (compatible_share * (1.0 - charged_error)
+                    + (1.0 - compatible_share) * charged_error)
+                + from_somebody_else_carrying_a_compatible_allele;
+            *log_term = groups
+                .iter()
+                .filter(|&&(group_reads, _)| group_reads > 0)
+                .map(|&(group_reads, ln_placed)| {
+                    let placed = float::exp(ln_placed);
+                    f64::from(group_reads)
+                        * float::ln(placed * this_sample + (1.0 - placed) * shown_from_elsewhere)
+                })
+                .sum();
         }
 
         for (genotype, slot) in out.iter_mut().enumerate() {
@@ -1225,7 +1255,7 @@ fn score_partials(
                 .map(|(_, &copies)| copies)
                 .sum();
 
-            slot.0 += reads * log_mixture[compatible_copies as usize];
+            slot.0 += log_mixture[compatible_copies as usize];
         }
     }
 }
@@ -3953,6 +3983,7 @@ mod tests {
         q_sum: f64,
     ) -> PartialObservation {
         PartialObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             held_flank: None,
             witnessed_in_locus: WitnessedLocusPositions::from_half_open_runs(runs.iter().copied())
                 .expect("the fixture's runs are a witness"),
@@ -4008,6 +4039,34 @@ mod tests {
         assert_eq!(scored[het], every_copy_compatible(3.0));
         // And the homozygote too, since it also carries a compatible allele at full share.
         assert_eq!(scored[hom_ref], every_copy_compatible(3.0));
+    }
+
+    /// **A partial read from elsewhere is weighed as a complete one is** (spec §2.1, amended
+    /// 2026-12-11). Three reads that showed only the alternative's first two bases separate the
+    /// homozygotes by 21 natural-log units when they surely belong here; marked as surely placed
+    /// from elsewhere (`m` within `e⁻³⁰` of one) they separate them by less than a millionth.
+    #[test]
+    fn a_partial_read_from_elsewhere_is_neutral_between_genotypes() {
+        let alleles = locus(&[b"ACG", b"TTG"]);
+        let table = diploid(2);
+        let hom_ref = genotype_carrying(&table, &[2, 0]).get() as usize;
+        let hom_alt = genotype_carrying(&table, &[0, 2]).get() as usize;
+
+        let placed = [partial(&[(0, 2)], b"TT", 3, -21.0)];
+        let scored = row_with_partials(&[], &placed, &alleles, &table);
+        assert!(scored[hom_alt] - scored[hom_ref] > 20.0, "{scored:?}");
+
+        let mut misplaced = placed.clone();
+        misplaced[0].misplacement = crate::types::MisplacementSums {
+            likely_misplaced_reads: 3,
+            likely_misplaced_ln_placed: crate::types::SummedLogError::from_nats(-90.0),
+            other_ln_placed: crate::types::SummedLogError::NONE,
+        };
+        let weighed = row_with_partials(&[], &misplaced, &alleles, &table);
+        assert!(
+            (weighed[hom_alt] - weighed[hom_ref]).abs() < 1e-6,
+            "{weighed:?}"
+        );
     }
 
     /// **A partial no allele of the genotype can have produced is charged as an error, with no

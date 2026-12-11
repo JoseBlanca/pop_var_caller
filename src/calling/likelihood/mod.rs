@@ -2612,6 +2612,7 @@ mod tests {
     /// equality does not license indexing one with the other.
     fn partial_row(num_reads: u32, q_sum: f64) -> PartialObservation {
         PartialObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             held_flank: None,
             witnessed_in_locus: WitnessedLocusPositions::one_run_from_offset_and_length(2, 5)
                 .expect("a five-position run from offset two is a witness"),

@@ -347,6 +347,12 @@ pub struct PartialObservation {
     /// conventions rather than the type's**: the fields are public and there is no constructor,
     /// so `build.rs`'s `partials_of_sample` is where both hold, and where their tests point.
     pub q_sum: f64,
+    /// **How likely these reads are to have been placed here from another copy of the
+    /// sequence** — the mint's [`MisplacementSums`](crate::types::MisplacementSums), carried
+    /// through as `q_sum` is. A partial read weighs it as a complete one does
+    /// (`read_likelihoods.md` §2.1, amended 2026-12-11); without it a read from elsewhere that saw
+    /// only part of the locus would count in full, since its error no longer carries the chance.
+    pub misplacement: crate::types::MisplacementSums,
     /// **Which border, if any, the reads' sequence may run on past into a longer allele**, though
     /// their witness covers the whole locus. `None` for every partial the merge mints: a read that
     /// ran out inside the locus says so through its witness, and that is the only shape the walk
@@ -495,7 +501,7 @@ impl AlleleSupport {
     /// likelihood must not be a second one.
     fn added_to(self, other: Self) -> Self {
         Self {
-            misplacement: crate::types::MisplacementSums::NONE,
+            misplacement: self.misplacement + other.misplacement,
             num_reads: self.num_reads.saturating_add(other.num_reads),
             num_fwd: self.num_fwd + other.num_fwd,
             q_sum: self.q_sum + other.q_sum,

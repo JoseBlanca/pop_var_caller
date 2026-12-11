@@ -560,6 +560,7 @@ fn reads_that_saw_only_part_of_the_locus_are_in_neither_the_depth_nor_the_total(
     let view = table.view();
     let rows = [observation(0, 0, 2, 1, 1), observation(1, 0, 6, 5, 2)];
     let partials = [PartialObservation {
+        misplacement: crate::types::MisplacementSums::NONE,
         held_flank: None,
         witnessed_in_locus: WitnessedLocusPositions::from_half_open_runs([(0_u16, 1_u16)])
             .expect("one witnessed position"),

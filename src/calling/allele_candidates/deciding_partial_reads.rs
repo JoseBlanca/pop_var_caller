@@ -506,6 +506,7 @@ mod tests {
         }
         .expect("a witness of at least one position");
         PartialObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             witnessed_in_locus: witnessed,
             read_group: ReadGroupId(0),
             bases: Box::from(bases),

@@ -1785,6 +1785,7 @@ fn partials_of_sample(
                 bases: sequence.bases.clone(),
                 num_reads: sequence.num_obs,
                 q_sum: sequence.q_sum.nats(),
+                misplacement: sequence.misplacement,
                 sequence_may_run_on_past: None,
                 held_flank: sequence.held_flank,
             });
@@ -5016,6 +5017,7 @@ mod tests {
         assert_eq!(
             observed.per_sample[0].partials,
             vec![PartialObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
                 held_flank: Some(HeldFlank::Left),
                 witnessed_in_locus: WitnessedLocusPositions::one_run_from_offset_and_length(2, 1)
                     .expect("one position of the locus"),
@@ -5080,6 +5082,7 @@ mod tests {
         assert_eq!(
             sample.partials,
             vec![PartialObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
                 held_flank: None,
                 witnessed_in_locus: WitnessedLocusPositions::one_run_from_offset_and_length(4, 1)
                     .expect("one position of the locus"),
