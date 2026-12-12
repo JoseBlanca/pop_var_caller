@@ -563,6 +563,7 @@ impl SsrEvidenceScratch {
             rows.reserve(sample.supported.len() + sample.partials.len());
             for row in &sample.supported {
                 rows.push(SequenceObservation {
+                    misplacement: crate::types::MisplacementSums::NONE,
                     shared_differences: Box::default(),
                     flank_deletion: observation.flank_deletion_of(row.allele),
                     held_flank: None,
@@ -585,6 +586,7 @@ impl SsrEvidenceScratch {
             }
             for partial in &sample.partials {
                 rows.push(SequenceObservation {
+                    misplacement: crate::types::MisplacementSums::NONE,
                     shared_differences: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: partial.held_flank,
@@ -664,6 +666,7 @@ mod tests {
             allele,
             read_group: ReadGroupId(read_group),
             support: AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads,
                 num_fwd: f64::from(num_reads / 2),
                 q_sum,
@@ -821,6 +824,7 @@ mod tests {
             WitnessedLocusPositions::from_half_open_runs([(0_u16, 3_u16)]).expect("a witness");
         let mut sample = covering(0, vec![merge_row(0, 1, 5, -10.0)]);
         sample.partials.push(PartialObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             held_flank: Some(crate::locus_generation::HeldFlank::Right),
             witnessed_in_locus: witnessed.clone(),
             read_group: ReadGroupId(1),
@@ -1144,6 +1148,7 @@ mod tests {
 
         let mut support = covering(0, vec![merge_row(0, 0, 4, -4.0)]);
         support.partials.push(PartialObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             held_flank: None,
             witnessed_in_locus: WitnessedLocusPositions::from_half_open_runs([(0_u16, 1_u16)])
                 .expect("one witnessed position"),
@@ -1327,6 +1332,7 @@ mod tests {
             right_flank: Box::from(b"TTTAAA".as_slice()),
         };
         let seen = [SequenceObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,

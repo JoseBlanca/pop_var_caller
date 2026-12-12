@@ -1437,6 +1437,7 @@ impl AlleleSupportTally {
             placed_left: self.sums.placed_left,
             num_low_quality: round_to_u32(self.sums.num_low_quality),
             num_fragments: self.num_fragments,
+            misplacement: self.sums.misplacement.rounded(),
         }
     }
 }
@@ -1474,6 +1475,9 @@ struct SupportSums {
     mapq_sum_sq: f64,
     placed_left: f64,
     num_low_quality: f64,
+    /// The reads' chances of having come from elsewhere. Added whole, like the counts; one
+    /// read's share is not divided but re-classified from its pooled mean ([`share_of_one_read`]).
+    misplacement: crate::types::MisplacementTally,
 }
 
 impl SupportSums {
@@ -1490,6 +1494,13 @@ impl SupportSums {
         self.mapq_sum_sq += sequence.mapq_sum_sq as f64;
         self.placed_left += f64::from(sequence.placed_left);
         self.num_low_quality += f64::from(sequence.num_low_quality);
+        self.misplacement.add(&crate::types::MisplacementTally {
+            likely_misplaced_reads: sequence.misplacement.likely_misplaced_reads,
+            likely_misplaced_ln_placed: sequence.misplacement.likely_misplaced_ln_placed.nats(),
+            doubtful_reads: sequence.misplacement.doubtful_reads,
+            doubtful_ln_placed: sequence.misplacement.doubtful_ln_placed.nats(),
+            other_ln_placed: sequence.misplacement.other_ln_placed.nats(),
+        });
     }
 
     /// **Destructured rather than field-accessed**, so that a sixth sum added to this type
@@ -1502,7 +1513,9 @@ impl SupportSums {
             mapq_sum_sq,
             placed_left,
             num_low_quality,
+            misplacement,
         } = other;
+        self.misplacement.add(&misplacement);
         self.num_fwd += num_fwd;
         self.q_sum += q_sum;
         self.mapq_sum += mapq_sum;
@@ -1522,6 +1535,7 @@ impl SupportSums {
             mapq_sum_sq,
             placed_left,
             num_low_quality,
+            misplacement: _,
         } = self;
         *num_fwd /= reads;
         *mapq_sum /= reads;
@@ -1624,6 +1638,23 @@ fn share_of_one_read(
     share.q_sum =
         weakest_mean_quality.expect("a read's sightings are one non-empty group of the reads seen");
     share.divide_counts_by(reads_behind);
+    // **A read's chance of having come from elsewhere is its own, the same at every sighting**,
+    // but a sighting's sums pool it with the other reads of that sequence. It is taken, as the
+    // quality is, from the sighting whose reads were the likeliest to have come from elsewhere:
+    // the sighting that separates this read from the rest — the variant it carries, shared with
+    // few reads — holds its chance nearly undiluted, where a sighting of the reference base pools
+    // it with every read placed here. Pooling over all sightings instead diluted a misplaced
+    // read's chance about 25-fold at a 10x SNP composed across six records, and those reads
+    // counted nearly in full.
+    let weakest_mean_ln_placed = sightings
+        .iter()
+        .map(|sighting| {
+            let sequence =
+                &records[sighting.record as usize].observations[sighting.sequence as usize];
+            sequence.misplacement.total_ln_placed() / f64::from(sequence.num_obs)
+        })
+        .fold(0.0, f64::min);
+    share.misplacement = crate::types::MisplacementTally::of_read(weakest_mean_ln_placed);
     share
 }
 
@@ -1766,6 +1797,7 @@ fn partials_of_sample(
                 bases: sequence.bases.clone(),
                 num_reads: sequence.num_obs,
                 q_sum: sequence.q_sum.nats(),
+                misplacement: sequence.misplacement,
                 sequence_may_run_on_past: None,
                 held_flank: sequence.held_flank,
             });
@@ -2168,6 +2200,7 @@ mod tests {
     /// at a fixed value rather than varied.
     fn sequence(bases: &[u8]) -> SequenceObservation {
         SequenceObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
@@ -3512,6 +3545,7 @@ mod tests {
         assert_eq!(
             support.pooled_support_for(REFERENCE_ALLELE),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 2,
                 num_fwd: 1.0,
                 q_sum: -5.0,
@@ -3531,6 +3565,7 @@ mod tests {
         assert_eq!(
             support.pooled_support_for(snp),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 4,
                 num_fwd: 3.0,
                 q_sum: -8.0,
@@ -3598,6 +3633,7 @@ mod tests {
         assert_eq!(
             rows[0].support,
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 3,
                 num_fwd: 2.0,
                 q_sum: -9.0,
@@ -3611,6 +3647,7 @@ mod tests {
         assert_eq!(
             rows[1].support,
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 2,
                 num_fwd: 1.0,
                 q_sum: -6.0,
@@ -3624,6 +3661,7 @@ mod tests {
         assert_eq!(
             support.pooled_support_for(snp),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 5,
                 num_fwd: 3.0,
                 q_sum: -15.0,
@@ -4121,6 +4159,7 @@ mod tests {
         assert_eq!(
             support.pooled_support_for(snp),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 3,
                 num_fwd: 2.0,
                 q_sum: -5.0,
@@ -4135,6 +4174,7 @@ mod tests {
         assert_eq!(
             support.pooled_support_for(allele_of(b"ACATA")),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 1,
                 num_fwd: 1.0,
                 q_sum: -3.0,
@@ -4193,6 +4233,7 @@ mod tests {
         assert_eq!(
             support.pooled_support_for(compound),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 1,
                 num_fwd: 2.0 / 3.0,
                 q_sum: -0.5,
@@ -4206,6 +4247,41 @@ mod tests {
         assert_eq!(support.reads_composed_across_records, 1);
         assert_eq!(support.reads_removed_as_evidence, 1, "read 9");
         assert_eq!(observed.per_sample[1].reads_composed_across_records, 0);
+    }
+
+    /// **A composed read keeps the chance of having come from elsewhere that its likeliest
+    /// sighting shows**, as its quality keeps the weakest sighting's. Read 7 is the only read
+    /// behind `C` at 14, with `ln(1 − m) = −3` (`m` about 0.95), and one of two reads behind `A`
+    /// at 12, where the two sum to −0.002. Its share is one read at −3, in the likely-misplaced
+    /// group; pooled over the three reads behind both sequences it would be −1.0, a chance of
+    /// about 0.63, which spreads a read surely from elsewhere over the reads placed here.
+    #[test]
+    fn a_composed_reads_misplacement_is_its_likeliest_sightings() {
+        let mut at_12 = shown_by(b"A", &[7, 9], -4.0, 2, 120, 7_200, 0);
+        at_12.misplacement = crate::types::MisplacementSums::NONE.plus_read(-0.002);
+        let mut at_14 = shown_by(b"C", &[7], -0.5, 0, 50, 2_500, 1);
+        at_14.misplacement = crate::types::MisplacementSums::NONE.plus_read(-3.0);
+        let two_records = [
+            record_of(region(12, 12), b"G", vec![at_12]),
+            record_of(region(14, 14), b"A", vec![at_14]),
+        ];
+        let deletion = [member(region(10, 14), b"ACGTA", b"A")];
+        let locus = closed_locus(region(10, 14), &[&two_records, &deletion]);
+
+        let observed = CohortObservation::over(&locus, &no_measurement());
+        let compound = observed
+            .alleles
+            .iter()
+            .position(|allele| &**allele == b"ACATC")
+            .expect("read 7's allele");
+        let misplacement = observed.per_sample[0]
+            .pooled_support_for(compound)
+            .misplacement;
+
+        assert_eq!(
+            misplacement,
+            crate::types::MisplacementSums::NONE.plus_read(-3.0)
+        );
     }
 
     /// **The case the division exists for: one observation's reads split across two
@@ -4275,6 +4351,7 @@ mod tests {
         assert_eq!(
             split.pooled_support_for(allele_of(b"ACATC")),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 2,
                 num_fwd: 2.0,
                 q_sum: -1.0,
@@ -4289,6 +4366,7 @@ mod tests {
         assert_eq!(
             split.pooled_support_for(allele_of(b"ACTTC")),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 1,
                 num_fwd: 0.75,
                 q_sum: -6.0,
@@ -4480,6 +4558,7 @@ mod tests {
         assert_eq!(
             observed.per_sample[0].pooled_support_for(compound),
             AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads: 3,
                 num_fwd: 0.5,
                 q_sum: -6.0,
@@ -4985,6 +5064,7 @@ mod tests {
         assert_eq!(
             observed.per_sample[0].partials,
             vec![PartialObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
                 held_flank: Some(HeldFlank::Left),
                 witnessed_in_locus: WitnessedLocusPositions::one_run_from_offset_and_length(2, 1)
                     .expect("one position of the locus"),
@@ -5049,6 +5129,7 @@ mod tests {
         assert_eq!(
             sample.partials,
             vec![PartialObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
                 held_flank: None,
                 witnessed_in_locus: WitnessedLocusPositions::one_run_from_offset_and_length(4, 1)
                     .expect("one position of the locus"),

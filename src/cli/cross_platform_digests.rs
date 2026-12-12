@@ -665,7 +665,13 @@ mod tests {
     /// names the parameters file's checksum, which moved with its comment; putting the old
     /// comment back reproduces the old checksum exactly. It was `ec927af0327be6e6db49a68a408be42e`. Recorded in the
     /// Linux container (arm64).
-    const CALLS_MD5: &str = "bbb2c13660840d3f20a250b0710c76ee";
+    ///
+    /// **Re-recorded 2026-12-12** when `read-weight` merged into `principled`: each read's
+    /// misplacement chance became its weight in the likelihood (`read_likelihoods.md` §2.1). On
+    /// `read-weight` alone it had moved this checksum to `6c0f8e3e19ffd0f64b974b3a0b4137f4`; the
+    /// value below is both changes together. It was `bbb2c13660840d3f20a250b0710c76ee` on
+    /// `principled`. Recorded in the Linux container (arm64).
+    const CALLS_MD5: &str = "60db97b537f877269f4b2aa117b96298";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -1168,7 +1174,17 @@ mod tests {
     /// names the parameters file's checksum, which moved with its comment; putting the old
     /// comment back reproduces the old checksum exactly. It was `a8a2433be5a88b9f406286b6100f0ad2`. Recorded in the
     /// Linux container (arm64).
-    const WITH_ERRORS_CALLS_MD5: &str = "cf1930b9f66a0863d24748b5643b5d3b";
+    ///
+    /// **Re-recorded 2026-12-12** when `read-weight` merged into `principled`. On `read-weight`
+    /// each read's misplacement chance left its error and became its weight in the likelihood
+    /// (`read_likelihoods.md` §2.1), moving this checksum to `0522f1a4a1f777d40e6fb3a42fc2c6e3`. No
+    /// genotype moves: the homozygotes' third PL falls by 18 to 33 and the two variant sites'
+    /// QUAL by 9 to 17, because a read that agrees with the reference can no longer argue against
+    /// `1/1` by more than its chance of having come from elsewhere allows. With the weight
+    /// switched off (`PVC_READ_WEIGHT=off`) the old checksum comes back. The value below is both
+    /// changes together. It was `cf1930b9f66a0863d24748b5643b5d3b` on `principled`. Recorded in
+    /// the Linux container (arm64).
+    const WITH_ERRORS_CALLS_MD5: &str = "4130f09c3f166215c240cdda3bfde5a9";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1709,7 +1725,17 @@ mod tests {
     /// names the parameters file's checksum, which moved with its comment; putting the old
     /// comment back reproduces the old checksum exactly. It was `e7cdef1c7562125980d1fba56e461440`. Recorded in the
     /// Linux container (arm64).
-    const OF_21_SAMPLES_CALLS_MD5: &str = "c6fe056317725bfef541d784125c5a4e";
+    ///
+    /// **Re-recorded 2026-12-12** when `read-weight` merged into `principled`, with the read
+    /// weight of [`WITH_ERRORS_CALLS_MD5`]'s last note. On `read-weight` alone it moved this
+    /// checksum to `f637cb1af6e286107f79e5ad494a8f24`: three genotypes move, all heterozygous calls
+    /// on 2 variant reads of 20 at GQ 5 and 7 (chrV:285 in one sample, chrV:377 in two) that
+    /// become `0/0`; every heterozygote on 10 of 20 keeps its call. The fixture's reads carry
+    /// simulated sequencing errors, so those two reads carry differences their columns do not
+    /// explain. With `PVC_READ_WEIGHT=off` the old checksum comes back. The value below is both
+    /// changes together. It was `c6fe056317725bfef541d784125c5a4e` on `principled`. Recorded in
+    /// the Linux container (arm64).
+    const OF_21_SAMPLES_CALLS_MD5: &str = "719bf250dfea7b164f7f02ba10d35e14";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

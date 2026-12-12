@@ -1,5 +1,5 @@
 //! **The chance a read was placed here from another copy of its sequence** — a read-level
-//! misplacement probability folded into the error the generic path's mint charges each read.
+//! misplacement probability that the SNP/indel likelihood weighs each read by.
 //!
 //! # The error this models
 //!
@@ -29,15 +29,20 @@
 //!   `((X + e)/e)^k · ((1 − X − e)/(1 − e))^(L − k)` over the read's `L` compared bases, each
 //!   weighted the same way.
 //!
-//! The read's misplacement probability `m = odds / (1 + odds)` then replaces the mapping-quality
-//! error in the mint's `max(base error, mapping error)` where it is the larger, so it reaches
-//! every observation the read makes on the generic path through the one number the psp already
-//! carries per read (`q_sum`): **no format change**. A read is never charged *less* than its
-//! mapping quality says. At `m` near one half the read's error is capped at one half by the
-//! likelihood ([`MAX_CHARGED_ERROR`](crate::calling::likelihood::generic::MAX_CHARGED_ERROR)),
-//! where it no longer favours the allele it shows over one other copy by more than the three-way
-//! spread. Everything is computed in log space, so a read with thousands of unexplained
-//! differences (a long read from a divergent copy) is charged one half, not overflowed.
+//! The read's misplacement probability is `m = odds / (1 + odds)`. The read carries `ln(1 − m)`
+//! ([`PreparedRead::ln_placed`]); the walk pools it into each observation's
+//! [`MisplacementSums`](crate::types::MisplacementSums), which the psp stores beside `q_sum`, and
+//! the likelihood scores a read as `(1 − m) · own(read | g) + m` — **a read that surely came from
+//! elsewhere costs every genotype the same** (`read_likelihoods.md` §2.1, amended 2026-12-11).
+//!
+//! *Until 2026-12-11 `m` replaced the read's mapping error where it was the larger, so it reached
+//! the likelihood as a larger chance of a misread. A misread still favours a heterozygote: a
+//! reference read at a homozygous-alternative site at `m` near one half cost `ln(1/6)` under
+//! `1/1` and `ln(1/3)` under `0/1`, so a read the model was sure came from elsewhere still argued
+//! for the heterozygote by 0.69 natural-log units
+//! (`doc/devel/reports/implementations/het_balance_2026-12-11.md` §2.3).* Everything is computed
+//! in log space, so a read with thousands of unexplained differences (a long read from a
+//! divergent copy) gets `ln(1 − m)` at [`MIN_LN_PLACED`], not an overflow.
 //!
 //! # Assumptions the model makes
 //!
@@ -107,6 +112,10 @@ pub const PLACED_ERROR: f64 = 0.001;
 /// a homozygous variant is given half of it, as the report's toy did.
 pub const COLUMN_HETEROZYGOSITY: f64 = 1e-3;
 
+/// The floor on a read's `ln(1 − m)`: `m` within about 1 in 10¹³ of one. Below it the read's
+/// own term is a vanishing part of its mixture and nothing a genotype changes is visible.
+pub const MIN_LN_PLACED: f64 = -30.0;
+
 /// More reads held back than this and the oldest is released whatever the stream holds: a
 /// pileup of tens of thousands of reads (a centromeric satellite) must not hold the walk, nor
 /// the memory that goes with it.
@@ -148,6 +157,26 @@ impl MisplacementModel {
             -float::ln_1p(float::exp(-ln_odds))
         } else {
             ln_odds - float::ln_1p(float::exp(ln_odds))
+        }
+    }
+
+    /// `ln(1 − P(misplaced))` — the log of the chance the read belongs here — for the same
+    /// arguments as [`ln_misplaced`](Self::ln_misplaced). Never NaN and never above zero; at
+    /// least [`MIN_LN_PLACED`], a read the arithmetic calls certainly misplaced, so that the
+    /// sums an observation carries stay finite.
+    #[must_use]
+    pub fn ln_placed(&self, mapq: u8, k: f64, counted: f64) -> f64 {
+        let ln_odds = self.ln_odds(mapq, k, counted);
+        // ln(1 / (1 + o)), arranged so neither exponential can overflow.
+        let ln_placed = if ln_odds > 0.0 {
+            -ln_odds - float::ln_1p(float::exp(-ln_odds))
+        } else {
+            -float::ln_1p(float::exp(ln_odds))
+        };
+        if ln_placed.is_nan() {
+            MIN_LN_PLACED
+        } else {
+            ln_placed.clamp(MIN_LN_PLACED, 0.0)
         }
     }
 
@@ -214,8 +243,8 @@ struct HeldRead {
 /// complete when its misplacement is decided — see the module documentation.
 ///
 /// Reads go in in stream order ([`hold`](Self::hold)) and come out in the same order
-/// ([`release`](Self::release)), each with its `mq_log_err` replaced by `ln P(misplaced)` when that
-/// is the larger. Nothing else about a read changes. Reads that only fill columns go in through
+/// ([`release`](Self::release)), each with its [`ln_placed`](PreparedRead::ln_placed) set.
+/// Nothing else about a read changes. Reads that only fill columns go in through
 /// [`add_context`](Self::add_context) and never come out.
 pub struct MisplacementLookahead {
     model: MisplacementModel,
@@ -439,8 +468,7 @@ impl MisplacementLookahead {
         }
     }
 
-    /// Release the oldest held read, its mapping error replaced by its misplacement where that
-    /// is the larger.
+    /// Release the oldest held read, its chance of belonging here set.
     pub fn release(&mut self) -> Option<PreparedRead> {
         let HeldRead {
             mut read,
@@ -457,8 +485,19 @@ impl MisplacementLookahead {
             .iter()
             .map(|&position| confirmation_at(table, self.reads_at(position)))
             .sum();
-        let ln_misplaced = self.model.ln_misplaced(read.mapq, unexplained, counted);
-        read.mq_log_err = charged_ln_error(read.mq_log_err, ln_misplaced);
+        let unexplained = if reference_at_homozygous_variant_counts() {
+            unexplained + self.reference_at_homozygous_variants(&differences, &covered, table)
+        } else {
+            unexplained
+        };
+        // **The read's chance of having come from elsewhere travels beside it**, and the
+        // likelihood weighs the read by it (`read_likelihoods.md` §2.1). **Its error keeps that
+        // chance as a floor, up to one in a thousand** ([`error_floor_from_misplacement`]).
+        read.ln_placed = self.model.ln_placed(read.mapq, unexplained, counted);
+        read.mq_log_err = error_floor_from_misplacement(
+            read.mq_log_err,
+            self.model.ln_misplaced(read.mapq, unexplained, counted),
+        );
         // **The read's differences go with it**, for the walk's shared-difference count
         // (`crate::locus_generation::pileup::shared_differences`): they were found here
         // already, and finding them again in the walk would compare every base twice. A read
@@ -492,6 +531,42 @@ impl MisplacementLookahead {
             self.admit(incoming);
         }
         Some(read)
+    }
+
+    /// **The read's reference bases where the other reads of its column show a homozygous
+    /// variant**, each weighted by the chance its column could have confirmed one — the same
+    /// column test read the other way (`het_balance_2026-12-11.md` §7). The column is judged
+    /// without the read itself, so a read is not explained by its own base: two reads from
+    /// another copy among twenty at a homozygous variant each see one of nineteen showing the
+    /// reference, which [`column_calls_homozygous_variant`] calls homozygous.
+    ///
+    /// Only the positions where some read differs from the reference are visited: the
+    /// differences are a sparse map, so this is a range over it, not a pass over every base.
+    fn reference_at_homozygous_variants(
+        &self,
+        differences: &[(u32, u32)],
+        covered: &[u32],
+        table: &[f64],
+    ) -> f64 {
+        let (Some(&first), Some(&last)) = (covered.first(), covered.last()) else {
+            return 0.0;
+        };
+        let mut sum = 0.0;
+        for (&(position, base), &shown) in self.differences.range((first, 0)..=(last, u32::MAX)) {
+            // The read shows a base other than the reference here, or does not cover it.
+            if differences.iter().any(|&(at, _)| at == position)
+                || covered.binary_search(&position).is_err()
+            {
+                continue;
+            }
+            let depth = self.reads_at(position);
+            let others = f64::from(depth.saturating_sub(1));
+            if column_calls_homozygous_variant(f64::from(shown), others) {
+                sum += confirmation_at(table, depth);
+            }
+            let _ = base;
+        }
+        sum
     }
 
     fn forget_before(&mut self, position: u32) {
@@ -532,18 +607,30 @@ impl MisplacementLookahead {
     }
 }
 
-/// The error a read is charged: its mapping error, or its misplacement where that is the larger.
-/// **A NaN misplacement is charged as certain** (ln 1 = 0, which the likelihood caps at one half)
-/// rather than dropped by `f64::max`, which returns the other operand: a read the arithmetic
-/// failed on is not one to trust. [`MisplacementModel::ln_misplaced`] cannot return NaN for the
-/// counts [`MisplacementLookahead`] gives it; this is the second line.
-fn charged_ln_error(mq_log_err: f64, ln_misplaced: f64) -> f64 {
-    debug_assert!(!ln_misplaced.is_nan(), "a NaN misplacement");
-    if ln_misplaced.is_nan() {
-        0.0
+/// The largest chance of having come from elsewhere that a read's error is floored at: one in a
+/// thousand, as a natural log.
+pub const LN_ERROR_FLOOR_CAP: f64 = -6.907_755_278_982_137;
+
+/// **A read's mapping error, floored at its chance of having come from elsewhere, up to one in a
+/// thousand.** Every argument is a natural log; `NaN` in the chance is charged as the cap.
+///
+/// The read's weight carries that chance into the likelihood, but an observation pools its reads'
+/// errors as a geometric mean before the weight is applied (`read_likelihoods.md` §2.3), and one
+/// read whose base and mapping quality claim an error of one in ten million (a recalibrated base
+/// above Q60 at MAPQ 70) then pulls its observation's mean down for every read beside it. Below
+/// the cap the floor is the error the misplacement term charged before the weight existed, and at
+/// 10x on HG002 removing it added about 300 false heterozygous SNPs from two alternative reads in
+/// ten (implementation report `read_weight_2026-12-11.md`, §4). Above the cap the weight alone
+/// carries the chance: charging a likely-misplaced read as a misread as well would bring back the
+/// pull toward the heterozygote that the weight removes.
+#[must_use]
+pub fn error_floor_from_misplacement(mq_log_err: f64, ln_misplaced: f64) -> f64 {
+    let floor = if ln_misplaced.is_nan() {
+        LN_ERROR_FLOOR_CAP
     } else {
-        mq_log_err.max(ln_misplaced)
-    }
+        ln_misplaced.min(LN_ERROR_FLOOR_CAP)
+    };
+    mq_log_err.max(floor)
 }
 
 /// Does a one-column genotyper call this difference — `shown` of `depth` reads — non-reference?
@@ -561,6 +648,35 @@ pub fn column_calls_variant(shown: f64, depth: f64) -> bool {
     let het = float::ln(theta) + depth * float::ln(0.5);
     let hom_alt = float::ln(theta / 2.0) + shown * float::ln(1.0 - e) + other * float::ln(e / 3.0);
     het.max(hom_alt) > hom_ref
+}
+
+/// Does a one-column genotyper, on the same terms as [`column_calls_variant`], call `shown` of
+/// `depth` reads homozygous for the variant they show — the homozygote beating both the
+/// heterozygote and the reference?
+#[must_use]
+pub fn column_calls_homozygous_variant(shown: f64, depth: f64) -> bool {
+    let depth = depth.max(shown);
+    if depth <= 0.0 {
+        return false;
+    }
+    let other = depth - shown;
+    let e = PLACED_ERROR;
+    let theta = COLUMN_HETEROZYGOSITY;
+    let hom_ref =
+        float::ln(1.0 - 1.5 * theta) + shown * float::ln(e / 3.0) + other * float::ln(1.0 - e);
+    let het = float::ln(theta) + depth * float::ln(0.5);
+    let hom_alt = float::ln(theta / 2.0) + shown * float::ln(1.0 - e) + other * float::ln(e / 3.0);
+    hom_alt > het && hom_alt > hom_ref
+}
+
+/// **Whether a read's reference bases at its column's homozygous variants count as unexplained
+/// differences** — `PVC_MISPLACE_REF_AT_HOM=on`. Off by default: an experiment's switch, kept
+/// until it is measured (`read_weight_2026-12-11.md`).
+fn reference_at_homozygous_variant_counts() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("PVC_MISPLACE_REF_AT_HOM").is_ok_and(|v| v == "on" || v == "1")
+    })
 }
 
 /// The chance [`column_calls_variant`] calls a heterozygous variant in a column of `depth`
@@ -645,6 +761,7 @@ mod tests {
             seq[i] = if seq[i] == b'A' { b'C' } else { b'A' };
         }
         PreparedRead {
+            ln_placed: 0.0,
             quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
             differences: Vec::new(),
             chrom_id: 0,
@@ -691,12 +808,12 @@ mod tests {
             lookahead.hold(r, reference).expect("in range");
             while lookahead.oldest_is_ready(false) {
                 let r = lookahead.release().expect("ready");
-                out.push((r.qname.to_string(), r.mq_log_err));
+                out.push((r.qname.to_string(), r.ln_placed));
             }
         }
         while lookahead.oldest_is_ready(true) {
             let r = lookahead.release().expect("held");
-            out.push((r.qname.to_string(), r.mq_log_err));
+            out.push((r.qname.to_string(), r.ln_placed));
         }
         out
     }
@@ -705,11 +822,11 @@ mod tests {
         charges_with_context(Vec::new(), reads, reference)
     }
 
-    /// What a read of `len` clean bases at MAPQ 60 is charged with every column deep: its
-    /// misplacement, which the unseen-copy prior `π` puts above the aligner's 1 in a million
-    /// for a read this short (4.8 in a million at 100 bases).
+    /// `ln(1 − m)` of a read of `len` clean bases at MAPQ 60 with every column deep: `m` is the
+    /// unseen-copy prior `π` and the aligner's 1 in a million, lowered by the agreeing bases
+    /// (4.8 in a million at 100 bases).
     fn clean_charge(len: u32) -> f64 {
-        phred_to_ln_perr(60).max(DEFAULT_MODEL.ln_misplaced(60, 0.0, f64::from(len)))
+        DEFAULT_MODEL.ln_placed(60, 0.0, f64::from(len))
     }
 
     fn of(charges: &[(String, f64)], name: &str) -> f64 {
@@ -752,14 +869,22 @@ mod tests {
         assert!(!clean.is_nan());
     }
 
+    /// **`ln(1 − m)` and `ln m` are the two halves of one probability**, and `ln(1 − m)` stays
+    /// finite and at most zero at both extremes.
     #[test]
-    fn a_nan_misplacement_is_charged_as_certain_not_dropped() {
-        // The release-build arm: the debug assertion stops a debug run first.
-        if !cfg!(debug_assertions) {
-            assert_eq!(charged_ln_error(-6.9, f64::NAN), 0.0);
+    fn the_placed_and_misplaced_chances_add_to_one() {
+        for (k, counted) in [(0.0, 148.0), (3.0, 148.0), (6.0, 148.0), (20.0, 15_000.0)] {
+            let placed = float::exp(DEFAULT_MODEL.ln_placed(60, k, counted));
+            let misplaced = float::exp(DEFAULT_MODEL.ln_misplaced(60, k, counted));
+            assert!(
+                (placed + misplaced - 1.0).abs() < 1e-12,
+                "{k}: {placed} + {misplaced}"
+            );
         }
-        assert_eq!(charged_ln_error(-6.9, -9.0), -6.9);
-        assert_eq!(charged_ln_error(-6.9, -2.0), -2.0);
+        let certain = DEFAULT_MODEL.ln_placed(60, 450.0, 15_000.0);
+        assert_eq!(certain, MIN_LN_PLACED);
+        let clean = DEFAULT_MODEL.ln_placed(60, 0.0, 1_000_000.0);
+        assert!(clean <= 0.0 && clean > -1e-6, "{clean}");
     }
 
     #[test]
@@ -767,6 +892,69 @@ mod tests {
         assert!(!column_calls_variant(1.0, 30.0));
         assert!(column_calls_variant(10.0, 30.0));
         assert!(column_calls_variant(2.0, 2.0));
+    }
+
+    /// **A column calls a homozygous variant with one or two reads of twenty showing the
+    /// reference, and a heterozygote with ten**; the read itself is left out by the caller.
+    /// **A read's error is floored at its chance of having come from elsewhere, up to one in a
+    /// thousand**: one in a million raises an error of one in ten million to one in a million, one
+    /// in ten raises it only to one in a thousand, and an error already above the floor stays.
+    #[test]
+    fn the_error_floor_is_the_misplacement_chance_up_to_one_in_a_thousand() {
+        let ln = |p: f64| p.ln();
+        assert_eq!(error_floor_from_misplacement(ln(1e-7), ln(1e-6)), ln(1e-6));
+        assert_eq!(
+            error_floor_from_misplacement(ln(1e-7), ln(0.1)),
+            LN_ERROR_FLOOR_CAP
+        );
+        assert_eq!(error_floor_from_misplacement(ln(0.01), ln(0.1)), ln(0.01));
+        assert_eq!(
+            error_floor_from_misplacement(ln(1e-7), f64::NAN),
+            LN_ERROR_FLOOR_CAP
+        );
+        assert!((LN_ERROR_FLOOR_CAP - ln(1e-3)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_column_of_nineteen_variant_reads_in_twenty_is_homozygous() {
+        assert!(column_calls_homozygous_variant(19.0, 19.0));
+        assert!(column_calls_homozygous_variant(18.0, 19.0));
+        assert!(!column_calls_homozygous_variant(10.0, 20.0));
+        assert!(!column_calls_homozygous_variant(0.0, 20.0));
+        assert!(!column_calls_homozygous_variant(0.0, 0.0));
+    }
+
+    /// **A read showing the reference where nineteen others show a variant is counted**, once,
+    /// weighted by its column's confirmation chance; a read showing the variant is not.
+    #[test]
+    fn the_reference_at_a_homozygous_variant_counts_against_the_read_showing_it() {
+        let reference = reference();
+        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL);
+        for i in 0..19 {
+            lookahead
+                .hold(read(&reference, &format!("v{i}"), 1, &[50], 60), &reference)
+                .expect("in range");
+        }
+        let stray = read(&reference, "stray", 1, &[], 60);
+        let variant = read(&reference, "variant", 1, &[50], 60);
+        let (stray_differences, stray_covered) =
+            lookahead.compare(&stray, &reference).expect("in range");
+        let (variant_differences, variant_covered) =
+            lookahead.compare(&variant, &reference).expect("in range");
+        lookahead.hold(stray, &reference).expect("in range");
+        let table = confirmation_table();
+        let counted =
+            lookahead.reference_at_homozygous_variants(&stray_differences, &stray_covered, table);
+        assert!(
+            (counted - confirmation_at(table, 20)).abs() < 1e-12,
+            "{counted}"
+        );
+        let not_counted = lookahead.reference_at_homozygous_variants(
+            &variant_differences,
+            &variant_covered,
+            table,
+        );
+        assert_eq!(not_counted, 0.0);
     }
 
     #[test]
@@ -885,7 +1073,7 @@ mod tests {
         let released = lookahead.release().expect("the oldest");
         assert_eq!(&*released.qname, "r0");
         assert_eq!(
-            released.mq_log_err,
+            released.ln_placed,
             clean_charge(100),
             "a clean read is charged as a clean read, its columns 20,001 deep"
         );
@@ -929,7 +1117,7 @@ mod tests {
         let mut charged = Vec::new();
         while lookahead.oldest_is_ready(false) {
             let r = lookahead.release().expect("ready");
-            charged.push((r.qname.to_string(), r.mq_log_err));
+            charged.push((r.qname.to_string(), r.ln_placed));
         }
         // Within a part in ten thousand: at 30 reads a column confirms a heterozygote with a
         // chance just short of one, so r0's compared bases count a hair under 100.
@@ -937,7 +1125,7 @@ mod tests {
             (of(&charged, "r0") - clean_charge(100)).abs() < 1e-4,
             "{charged:?}"
         );
-        assert!(of(&charged, "r4") > clean_charge(100), "{charged:?}");
+        assert!(of(&charged, "r4") < clean_charge(100), "{charged:?}");
     }
 
     /// **A straddling read is charged the same whichever segment streams it**, once the reads
@@ -985,7 +1173,7 @@ mod tests {
         }
         // Without the context the column is short, which is what the stream must not do.
         let bare = charges(vec![s(), s2(), after()], &reference);
-        assert!(of(&bare, "s") > of(&whole, "s"));
+        assert!(of(&bare, "s") < of(&whole, "s"));
     }
 
     /// **The columns never span the stretch between two reads** (the extra memory measured on

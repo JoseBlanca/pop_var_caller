@@ -497,6 +497,268 @@ impl fmt::Display for SummedLogError {
         write!(f, "{} ln", self.nats())
     }
 }
+/// **A sum of `ln(1 − m)` over reads**, `m` each read's chance of having been placed here from
+/// another copy of the sequence — held as whole steps, as [`SummedLogError`] holds a sum of
+/// error logs and for the same reason: adding them is exact and order-independent.
+///
+/// **The step is far finer**, `2⁻³²` of a natural log against `SummedLogError`'s `2⁻¹²`, because
+/// the value is near zero rather than near −7 a read. A read that agrees with its columns has `m`
+/// near one in a million, and that chance matters: it is the floor on how strongly a read can
+/// argue against a genotype, as a read from elsewhere would show what it shows whatever the
+/// genotype. At `SummedLogError`'s step forty such reads sum to a fifth of a step and round to
+/// nothing, and a read with a base quality above 60 then argued for a heterozygote by 16.6
+/// natural-log units where its misplacement chance allows 13.7 (implementation report
+/// `read_weight_2026-12-11.md`, §4). At this step one in a million is about 4,300 steps.
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+pub struct SummedLnPlaced(i64);
+
+impl SummedLnPlaced {
+    /// Steps to one natural log — the step is `1 / STEPS_PER_NAT`.
+    pub const STEPS_PER_NAT: i64 = 1 << 32;
+
+    /// No read with any chance of having come from elsewhere.
+    pub const NONE: Self = Self(0);
+
+    /// The nearest whole step to `nats`; saturating, and a not-a-number sum becomes
+    /// [`NONE`](Self::NONE), as [`SummedLogError::from_nats`] does.
+    #[inline]
+    pub fn from_nats(nats: f64) -> Self {
+        if nats.is_nan() {
+            return Self::NONE;
+        }
+        Self((nats * Self::STEPS_PER_NAT as f64).round() as i64)
+    }
+
+    /// The value in natural logs.
+    #[inline]
+    pub fn nats(self) -> f64 {
+        self.0 as f64 / Self::STEPS_PER_NAT as f64
+    }
+
+    /// The raw step count, as a psp stores it.
+    #[inline]
+    pub fn steps(self) -> i64 {
+        self.0
+    }
+
+    /// A step count read back from a file, unchanged.
+    #[inline]
+    pub fn from_steps(steps: i64) -> Self {
+        Self(steps)
+    }
+}
+
+impl std::ops::Add for SummedLnPlaced {
+    type Output = Self;
+
+    #[inline]
+    fn add(self, other: Self) -> Self {
+        Self(self.0.saturating_add(other.0))
+    }
+}
+
+/// **How likely the reads behind one observation are to have been placed here from another copy
+/// of the sequence**, pooled so that the likelihood can weigh each read by its chance of being
+/// this sample's at this locus (`doc/devel/ng/spec/read_likelihoods.md` §2.1 and §2.3).
+///
+/// Each read carries `m`, its misplacement probability (`crate::read::misplacement`). The
+/// likelihood needs `ln(1 − m)` per read, and pooling reads into one observation can keep only
+/// sums, so the reads are split in three groups and each group's sum is kept:
+///
+/// - **likely misplaced**: reads with `m` above one half — how many, and their summed
+///   `ln(1 − m)`;
+/// - **doubtful**: reads with `m` from one in a thousand to one half — how many, and their sum;
+/// - **placed**: the rest, nearly every read — their sum. Their count is the observation's read
+///   count minus the other two.
+///
+/// The likelihood scores each group at its geometric mean of `1 − m`. A group mixes reads whose
+/// chances differ, and the mean hands each the group's: one read at `m = 0.3` among forty-three at
+/// one in a million made each of the forty-four look three-in-a-thousand misplaced, and under a
+/// genotype the reads contradict that moved the row by 150 natural-log units (implementation
+/// report `read_weight_2026-12-11.md`, §4). The doubtful group keeps such a read apart from the
+/// placed ones; the split at one half keeps a read surely from elsewhere apart from both.
+///
+/// The sums are held as [`SummedLnPlaced`] steps for the reason that type gives: adding them is
+/// exact and order-independent, so a sample's observations read from memory and read back from a
+/// psp give the same likelihood bit for bit.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
+pub struct MisplacementSums {
+    /// Reads whose chance of having come from elsewhere is above one half.
+    pub likely_misplaced_reads: u32,
+    /// `Σ ln(1 − m)` over those reads.
+    pub likely_misplaced_ln_placed: SummedLnPlaced,
+    /// Reads whose chance is from one in a thousand to one half.
+    pub doubtful_reads: u32,
+    /// `Σ ln(1 − m)` over those reads.
+    pub doubtful_ln_placed: SummedLnPlaced,
+    /// `Σ ln(1 − m)` over the other reads, those below one in a thousand.
+    pub other_ln_placed: SummedLnPlaced,
+}
+
+impl MisplacementSums {
+    /// No read with any chance of having come from elsewhere: what an observation carries when the
+    /// misplacement look-ahead did not run (the STR path, tests).
+    pub const NONE: Self = Self {
+        likely_misplaced_reads: 0,
+        likely_misplaced_ln_placed: SummedLnPlaced::NONE,
+        doubtful_reads: 0,
+        doubtful_ln_placed: SummedLnPlaced::NONE,
+        other_ln_placed: SummedLnPlaced::NONE,
+    };
+
+    /// These sums with one more read added, re-rounded — for a path that adds reads to an
+    /// observation already emitted, as `q_sum` is re-rounded there.
+    #[must_use]
+    pub fn plus_read(self, ln_placed: f64) -> Self {
+        let mut tally = MisplacementTally {
+            likely_misplaced_reads: self.likely_misplaced_reads,
+            likely_misplaced_ln_placed: self.likely_misplaced_ln_placed.nats(),
+            doubtful_reads: self.doubtful_reads,
+            doubtful_ln_placed: self.doubtful_ln_placed.nats(),
+            other_ln_placed: self.other_ln_placed.nats(),
+        };
+        tally.add(&MisplacementTally::of_read(ln_placed));
+        tally.rounded()
+    }
+
+    /// Every read's `ln(1 − m)` summed, whatever its group.
+    #[must_use]
+    pub fn total_ln_placed(self) -> f64 {
+        self.likely_misplaced_ln_placed.nats()
+            + self.doubtful_ln_placed.nats()
+            + self.other_ln_placed.nats()
+    }
+
+    /// The three groups of an observation of `reads` reads, each as `(reads, mean ln(1 − m))`:
+    /// likely misplaced, doubtful, placed. A group with no reads has a mean of zero.
+    #[must_use]
+    pub fn groups(self, reads: u32) -> [(u32, f64); 3] {
+        let misplaced = self.likely_misplaced_reads.min(reads);
+        let doubtful = self.doubtful_reads.min(reads - misplaced);
+        let rest = reads - misplaced - doubtful;
+        let mean = |sum: SummedLnPlaced, count: u32| {
+            if count == 0 {
+                0.0
+            } else {
+                (sum.nats() / f64::from(count)).min(0.0)
+            }
+        };
+        [
+            (misplaced, mean(self.likely_misplaced_ln_placed, misplaced)),
+            (doubtful, mean(self.doubtful_ln_placed, doubtful)),
+            (rest, mean(self.other_ln_placed, rest)),
+        ]
+    }
+}
+
+impl std::ops::Add for MisplacementSums {
+    type Output = Self;
+
+    #[inline]
+    fn add(self, other: Self) -> Self {
+        Self {
+            likely_misplaced_reads: self
+                .likely_misplaced_reads
+                .saturating_add(other.likely_misplaced_reads),
+            likely_misplaced_ln_placed: self.likely_misplaced_ln_placed
+                + other.likely_misplaced_ln_placed,
+            doubtful_reads: self.doubtful_reads.saturating_add(other.doubtful_reads),
+            doubtful_ln_placed: self.doubtful_ln_placed + other.doubtful_ln_placed,
+            other_ln_placed: self.other_ln_placed + other.other_ln_placed,
+        }
+    }
+}
+
+impl std::ops::AddAssign for MisplacementSums {
+    #[inline]
+    fn add_assign(&mut self, other: Self) {
+        *self = *self + other;
+    }
+}
+
+impl std::iter::Sum for MisplacementSums {
+    fn sum<I: Iterator<Item = Self>>(terms: I) -> Self {
+        terms.fold(Self::NONE, |running, term| running + term)
+    }
+}
+
+/// [`MisplacementSums`] while the walk is still folding reads: floats, because a read's
+/// contribution is added and later taken off again when it re-folds, and rounded to steps once,
+/// when the observation is emitted ([`rounded`](Self::rounded)), as `q_sum` is.
+#[derive(Copy, Clone, PartialEq, Debug, Default)]
+pub struct MisplacementTally {
+    pub likely_misplaced_reads: u32,
+    pub likely_misplaced_ln_placed: f64,
+    pub doubtful_reads: u32,
+    pub doubtful_ln_placed: f64,
+    pub other_ln_placed: f64,
+}
+
+impl MisplacementTally {
+    /// `ln(1 − m)` below this is `m` above one half.
+    pub const LIKELY_MISPLACED_BELOW: f64 = -std::f64::consts::LN_2;
+    /// `ln(1 − m)` below this is `m` above one in a thousand: `ln(1 − 0.001)`.
+    pub const DOUBTFUL_BELOW: f64 = -0.001_000_500_333_583_5;
+
+    /// One read's share, from its `ln(1 − m)`.
+    #[must_use]
+    pub fn of_read(ln_placed: f64) -> Self {
+        if ln_placed < Self::LIKELY_MISPLACED_BELOW {
+            Self {
+                likely_misplaced_reads: 1,
+                likely_misplaced_ln_placed: ln_placed,
+                ..Self::default()
+            }
+        } else if ln_placed < Self::DOUBTFUL_BELOW {
+            Self {
+                doubtful_reads: 1,
+                doubtful_ln_placed: ln_placed,
+                ..Self::default()
+            }
+        } else {
+            Self {
+                other_ln_placed: ln_placed,
+                ..Self::default()
+            }
+        }
+    }
+
+    pub fn add(&mut self, other: &Self) {
+        self.likely_misplaced_reads += other.likely_misplaced_reads;
+        self.likely_misplaced_ln_placed += other.likely_misplaced_ln_placed;
+        self.doubtful_reads += other.doubtful_reads;
+        self.doubtful_ln_placed += other.doubtful_ln_placed;
+        self.other_ln_placed += other.other_ln_placed;
+    }
+
+    pub fn subtract(&mut self, other: &Self) {
+        debug_assert!(
+            self.likely_misplaced_reads >= other.likely_misplaced_reads
+                && self.doubtful_reads >= other.doubtful_reads,
+            "misplaced-read count underflow"
+        );
+        self.likely_misplaced_reads = self
+            .likely_misplaced_reads
+            .saturating_sub(other.likely_misplaced_reads);
+        self.likely_misplaced_ln_placed -= other.likely_misplaced_ln_placed;
+        self.doubtful_reads = self.doubtful_reads.saturating_sub(other.doubtful_reads);
+        self.doubtful_ln_placed -= other.doubtful_ln_placed;
+        self.other_ln_placed -= other.other_ln_placed;
+    }
+
+    /// The sums as an observation carries them.
+    #[must_use]
+    pub fn rounded(self) -> MisplacementSums {
+        MisplacementSums {
+            likely_misplaced_reads: self.likely_misplaced_reads,
+            likely_misplaced_ln_placed: SummedLnPlaced::from_nats(self.likely_misplaced_ln_placed),
+            doubtful_reads: self.doubtful_reads,
+            doubtful_ln_placed: SummedLnPlaced::from_nats(self.doubtful_ln_placed),
+            other_ln_placed: SummedLnPlaced::from_nats(self.other_ln_placed),
+        }
+    }
+}
+
 /// A fraction of mismatched bases, constrained to `[0, 1]`. Unlike the
 /// unconstrained newtypes above, an out-of-range value is *unrepresentable*:
 /// the field is private and construction goes through the checked

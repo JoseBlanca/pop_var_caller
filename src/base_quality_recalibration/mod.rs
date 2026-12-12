@@ -125,6 +125,7 @@ mod tests {
             qualities[at] = quality;
         }
         PreparedRead {
+            ln_placed: 0.0,
             quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
             differences: Vec::new(),
             chrom_id: 0,

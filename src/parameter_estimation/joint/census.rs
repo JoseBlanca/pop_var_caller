@@ -3433,6 +3433,7 @@ mod tests {
 
     fn observation(bases: &[u8], group: u32, reads: u32) -> SequenceObservation {
         SequenceObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,

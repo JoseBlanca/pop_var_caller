@@ -107,6 +107,7 @@ impl MultiChromRefFetcher for MockFasta {
 pub fn snp_read(qname: &str, alignment_start: u32, seq: &[u8], qual: &[u8]) -> PreparedRead {
     let len = seq.len() as u32;
     PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -288,6 +289,7 @@ fn deletion_record_has_extended_ref_span() {
     // REF "ATTT" (4 bases), DEL allele "A" (anchor only).
     let fa = MockFasta::new("AAAATTTGG");
     let r = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -338,6 +340,7 @@ fn deletion_record_does_not_double_count_ref_reads() {
     // every five-scalar value by ref_span.
     let fa = MockFasta::new("ACGTAC");
     let r1 = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -356,6 +359,7 @@ fn deletion_record_does_not_double_count_ref_reads() {
         mapq: 60,
     };
     let r2 = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -455,6 +459,7 @@ fn refold_after_widen_clears_chain_id_from_old_bucket() {
     // chain-anchored constituent with no observations.
     let fa = MockFasta::new("ACGTAC");
     let r0 = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -473,6 +478,7 @@ fn refold_after_widen_clears_chain_id_from_old_bucket() {
         mapq: 60,
     };
     let r1 = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -491,6 +497,7 @@ fn refold_after_widen_clears_chain_id_from_old_bucket() {
         mapq: 60,
     };
     let r3 = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -538,6 +545,7 @@ fn insertion_record_has_alt_longer_than_ref() {
     // insertion ("XX"), 5 M from pos 2.
     let fa = MockFasta::new("AAAACGT");
     let r = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -688,6 +696,7 @@ fn placed_left_at_an_indel_record_counts_against_its_anchor() {
     // it, so 3 bases right of the anchor is the fewest it can have.)
     let fa = MockFasta::new("ACGTACGTACGT");
     let deletion = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -896,6 +905,7 @@ fn mate_overlap_bq_tie_prefers_first_mate_not_earlier_position() {
     // first-of-pair distinction was ignored.
     let fa = MockFasta::new("ACG");
     let m_first = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -914,6 +924,7 @@ fn mate_overlap_bq_tie_prefers_first_mate_not_earlier_position() {
         mapq: 60,
     };
     let m_second = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -993,6 +1004,7 @@ fn mate_overlap_agree_keeper_carries_summed_bq() {
     // negative mq_log_err so MQ never wins the max.
     let fa = MockFasta::new("A");
     let make = |is_first: bool, bq: u8| PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -1038,6 +1050,7 @@ fn mate_overlap_agree_combined_bq_caps_at_200() {
     // → capped at 200.
     let fa = MockFasta::new("A");
     let make = |is_first: bool, bq: u8| PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -1078,6 +1091,7 @@ fn mate_overlap_disagree_winner_bq_scaled_by_0_8() {
     // less" haircut at htslib/sam.c:5927); the loser is zeroed.
     let fa = MockFasta::new("A");
     let make = |is_first: bool, base: u8, bq: u8| PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -1169,6 +1183,7 @@ fn paired_mate_indel_overlap_yields_single_observation() {
     let fa = MockFasta::new("AAAACGT");
     let cigar = vec![CigarOp::Match(1), CigarOp::Insertion(2), CigarOp::Match(5)];
     let mate_a = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -1606,6 +1621,7 @@ fn a_deletion_position_is_capped_like_every_other_position() {
         .map(|i| snp_read(&format!("ref{i}"), 1, b"ACGTA", &[30; 5]))
         .collect();
     reads.extend((0..300).map(|i| PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -1740,6 +1756,7 @@ fn zero_ref_span_input_is_a_hard_error() {
     // alignment_start must hard-error on admission.
     let fa = MockFasta::new("ACGT");
     let r = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -1791,8 +1808,8 @@ fn two_short_deletions_widening_one_record_past_the_cap_error_with_a_true_messag
             .copied()
             .collect();
         PreparedRead {
-            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(
-            ),
+            ln_placed: 0.0,
+            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
             differences: Vec::new(),
             chrom_id: 0,
             alignment_start: start,
@@ -1844,6 +1861,7 @@ fn open_record_widening_past_max_record_span_errors() {
     let ref_len = (super::DEFAULT_MAX_RECORD_SPAN as usize) + 50;
     let fa = MockFasta::new(&"A".repeat(ref_len));
     let r = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -1883,6 +1901,7 @@ fn admit_rejects_seq_shorter_than_cigar_consumes() {
     // CIGAR consumes 5 read bases (5M), but seq has only 3.
     let fa = MockFasta::new("ACGTA");
     let r = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -1916,6 +1935,7 @@ fn admit_rejects_seq_shorter_than_cigar_consumes() {
 fn admit_rejects_seq_bq_length_mismatch() {
     let fa = MockFasta::new("ACGTA");
     let r = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -1952,6 +1972,7 @@ fn admit_rejects_cigar_consuming_more_read_bases_than_seq_provides() {
     // is OOB. Admit-time check must catch it first.
     let fa = MockFasta::new("ACGTA");
     let r = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -2047,6 +2068,7 @@ fn prepared_read_length_with_insertion_includes_inserted_bases() {
     // match. Confirms the helper sums the I op (read-consuming)
     // and not just the M ops.
     let r = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -2071,6 +2093,7 @@ fn prepared_read_length_with_insertion_includes_inserted_bases() {
 fn prepared_read_length_with_deletion_excludes_deleted_bases() {
     // CIGAR 2M2D2M consumes 4 read bases (D op is reference-only).
     let r = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -2108,6 +2131,7 @@ fn prepared_read_length_seq_bq_mismatch_returns_typed_error() {
 fn prepared_read_length_cigar_seq_mismatch_returns_typed_error() {
     // seq.len = bq_baq.len = 4 but cigar consumes 3 read bases.
     let r = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -2139,6 +2163,7 @@ fn prepared_read_length_checks_seq_bq_before_cigar() {
     // Both invariants violated; the seq/bq check runs first so
     // SeqBqMismatch wins. Locks in the deterministic ordering.
     let r = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -2197,6 +2222,7 @@ fn spliced_ref_bases(from: usize, to: usize) -> Vec<u8> {
 fn spliced_and_deleting_reads(deletion_len: u32) -> Vec<PreparedRead> {
     let deletion_len_usize = deletion_len as usize;
     let spliced = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,
@@ -2214,6 +2240,7 @@ fn spliced_and_deleting_reads(deletion_len: u32) -> Vec<PreparedRead> {
         mapq: 60,
     };
     let deleting = PreparedRead {
+        ln_placed: 0.0,
         quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
         chrom_id: 0,

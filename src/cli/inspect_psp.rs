@@ -44,10 +44,10 @@ use crate::types::{ContigId, GenomePosition, GenomeRegion, Position};
 
 /// The layout of the TSV this writes. **Changes whenever a column is added, removed, renamed or
 /// moved**, so a script reading it can refuse a layout it does not know.
-pub const COLUMNS_VERSION: u32 = 3;
+pub const COLUMNS_VERSION: u32 = 4;
 
 /// The columns, in order. The names are the contract; see the module note.
-pub const COLUMNS: [&str; 24] = [
+pub const COLUMNS: [&str; 29] = [
     "contig",
     "start",
     "end",
@@ -78,6 +78,15 @@ pub const COLUMNS: [&str; 24] = [
     // covers the whole locus and the walk recorded it (an STR segment's or bundle's partials, psp
     // format 2.1); empty elsewhere.
     "held_flank",
+    // Version 4: the reads' chances of having been placed here from another copy of the
+    // sequence (psp format 1.5): how many are likelier from elsewhere than here and their sum of
+    // ln(1 - m), how many are doubtful (m from one in a thousand to one half) and theirs, and the
+    // rest's.
+    "likely_misplaced_reads",
+    "likely_misplaced_ln_placed",
+    "doubtful_reads",
+    "doubtful_ln_placed",
+    "other_ln_placed",
 ];
 
 /// How far before a region's first base the walk starts looking for records that reach into
@@ -240,6 +249,13 @@ fn write_header(out: &mut impl Write, header: &Header) -> io::Result<()> {
         "#q_sum=sum over the observation's reads of the natural log of each read's base-error \
          probability; mapq_mean and mapq_sd are over the same reads"
     )?;
+    writeln!(
+        out,
+        "#likely_misplaced_reads=reads whose chance m of having been placed here from another \
+         copy of the sequence is over one half, doubtful_reads those from one in a thousand to one \
+         half; likely_misplaced_ln_placed, doubtful_ln_placed and other_ln_placed sum ln(1 - m) \
+         over those reads, these and the rest"
+    )?;
     writeln!(out, "{}", COLUMNS.join("\t"))
 }
 
@@ -253,11 +269,11 @@ fn write_record(
     let Some(record) = &streamed.record else {
         // Too large to hold: the head is all there is.
         write_locus_columns(out, header, head, None)?;
-        return writeln!(out, "\ttoo_large_to_hold\t\t\t\t\t\t\t\t\t\t\t");
+        return writeln!(out, "\ttoo_large_to_hold\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t");
     };
     if record.observations.is_empty() {
         write_locus_columns(out, header, head, Some(record))?;
-        return writeln!(out, "\tdecoded\t\t\t\t\t\t\t\t\t\t\t");
+        return writeln!(out, "\tdecoded\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t");
     }
     for observation in &record.observations {
         write_locus_columns(out, header, head, Some(record))?;
@@ -286,7 +302,7 @@ fn write_record(
         );
         writeln!(
             out,
-            "\tdecoded\t{}\t{witness}\t{positions}\t{read_group}\t{}\t{}\t{:.4}\t{}\t{}\t{}\t{}",
+            "\tdecoded\t{}\t{witness}\t{positions}\t{read_group}\t{}\t{}\t{:.4}\t{}\t{}\t{}\t{}\t{}\t{:.6}\t{}\t{:.6}\t{:.6}",
             String::from_utf8_lossy(&observation.bases),
             observation.num_obs,
             observation.num_fwd,
@@ -306,6 +322,11 @@ fn write_record(
                 Some(HeldFlank::Left) => "left",
                 Some(HeldFlank::Right) => "right",
             },
+            observation.misplacement.likely_misplaced_reads,
+            observation.misplacement.likely_misplaced_ln_placed.nats(),
+            observation.misplacement.doubtful_reads,
+            observation.misplacement.doubtful_ln_placed.nats(),
+            observation.misplacement.other_ln_placed.nats(),
         )?;
     }
     Ok(())
@@ -464,7 +485,7 @@ mod tests {
         let text = dump(&zeta, "chr1\t0\t100\n", cohort.directory.path());
 
         assert!(text.contains(&format!("#inspect_psp_columns_version={COLUMNS_VERSION}\n")));
-        assert!(text.contains("#psp_format_version=1.4\n"));
+        assert!(text.contains("#psp_format_version=1.5\n"));
         assert!(text.contains("#sample=zeta\n"));
         let mut lines = text.lines().filter(|line| !line.starts_with('#'));
         assert_eq!(lines.next(), Some(COLUMNS.join("\t").as_str()));
@@ -496,7 +517,7 @@ mod tests {
     fn every_row_has_as_many_columns_as_the_header_names() {
         // The two head-only rows: 12 locus columns, then the rest padded.
         let locus_columns = 12;
-        let padded = "\ttoo_large_to_hold\t\t\t\t\t\t\t\t\t\t\t";
+        let padded = "\ttoo_large_to_hold\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t";
         assert_eq!(locus_columns + padded.matches('\t').count(), COLUMNS.len());
     }
 }

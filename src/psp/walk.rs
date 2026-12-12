@@ -1451,19 +1451,20 @@ mod tests {
         let (block_at, mut generic) = the_only_block(&path_a);
         let (_, bundle) = the_only_block(&path_b);
         // A body ends with its kind tag, its flank deletions, its bundle payload, its held
-        // flanks and its low-quality counts: `0, 0, 0, 0, 0` for the generic record, and for
-        // the bundle `2, 0`, a three-byte payload of two empty flanks and no run, and `0, 0`.
+        // flanks, its low-quality counts, its shared differences and its misplacement sums: all
+        // zero for the generic record, and for the bundle `2, 0`, a three-byte payload of two
+        // empty flanks and no run, and four empty lists.
         assert_eq!(
-            generic[generic.len() - 6..],
-            [0, 0, 0, 0, 0, 0],
+            generic[generic.len() - 7..],
+            [0, 0, 0, 0, 0, 0, 0],
             "the generic record's end"
         );
         assert_eq!(
-            bundle[bundle.len() - 9..],
-            [2, 0, 3, 0, 0, 0, 0, 0, 0],
+            bundle[bundle.len() - 10..],
+            [2, 0, 3, 0, 0, 0, 0, 0, 0, 0],
             "the bundle record's end"
         );
-        let kind_at = generic.len() - 6;
+        let kind_at = generic.len() - 7;
 
         // A tag no kind uses.
         generic[kind_at] = 7;

@@ -256,7 +256,7 @@ const RECORD_BODY_BYTE_COUNT: &str = record_head_field(6);
 /// **The head's eight fields are not here.** They are the part in front of the body
 /// ([`RECORD_HEAD_FIELDS`]); this array is what a reader meets *after* deciding it wants the
 /// record.
-const BODY_FIELDS: [(&str, FieldEncoding); 27] = [
+const BODY_FIELDS: [(&str, FieldEncoding); 28] = [
     ("reference-bases", FieldEncoding::LengthPrefixedBytes),
     ("observation-count", FieldEncoding::Varint),
     // Which observation's reads are derived rather than stored, or the observation count for
@@ -345,6 +345,17 @@ const BODY_FIELDS: [(&str, FieldEncoding); 27] = [
         "observation-shared-differences",
         FieldEncoding::LengthPrefixedBytes,
     ),
+    // **How likely each observation's reads are to have come from another copy of the
+    // sequence** (`SequenceObservation::misplacement`, `read_likelihoods.md` §2.3; added
+    // 2026-12-11, format 1.5), last for the same reason. For each observation whose sums are not
+    // all zero: its index, its likely-misplaced read count and their summed `ln(1 − m)`, its
+    // doubtful read count and their sum, and the other reads' sum — each sum in signed steps of
+    // the summed log-error's step. Empty on most records: a read that agrees with its columns at
+    // mapping quality 60 has `m` near one in a million, below one step.
+    (
+        "observation-misplacement",
+        FieldEncoding::LengthPrefixedBytes,
+    ),
 ];
 
 /// The declared name of one field, by its position in [`BODY_FIELDS`].
@@ -385,6 +396,7 @@ const STR_BUNDLE_PAYLOAD: &str = body_field(23);
 const OBSERVATION_HELD_FLANKS: &str = body_field(24);
 const OBSERVATION_LOW_QUALITY_READS: &str = body_field(25);
 const OBSERVATION_SHARED_DIFFERENCES: &str = body_field(26);
+const OBSERVATION_MISPLACEMENT: &str = body_field(27);
 
 /// The witness as a whole, for the two faults that are about the set rather than about one of
 /// its numbers. Not a declared field: the three `witness-run-*` entries are.
@@ -1098,6 +1110,7 @@ pub fn encode_record_body_reusing(
             mapq_sum,
             mapq_sum_sq,
             placed_left,
+            misplacement: _, // written once per record, after the shared differences
             num_low_quality: _, // written once per record, after the held flanks
             chain_ids,
             flank_deletion: _,     // written once per record, after the kind
@@ -1132,6 +1145,27 @@ pub fn encode_record_body_reusing(
     put_held_flanks(out, observations);
     put_low_quality_reads(out, observations);
     put_shared_differences(out, region.start.get(), observations);
+    put_misplacement(out, observations);
+}
+
+/// The observations' misplacement sums as one length-prefixed field: for each observation whose
+/// sums are not all zero, in observation order, its index, then the likely-misplaced read count
+/// and sum, the doubtful read count and sum, and the other reads' sum, each sum in steps.
+fn put_misplacement(out: &mut Vec<u8>, observations: &[SequenceObservation]) {
+    let mut field: Vec<u8> = Vec::new();
+    for (at, observation) in observations.iter().enumerate() {
+        let sums = observation.misplacement;
+        if sums == crate::types::MisplacementSums::NONE {
+            continue;
+        }
+        put_varint(&mut field, at as u64);
+        put_varint(&mut field, u64::from(sums.likely_misplaced_reads));
+        put_signed_varint(&mut field, sums.likely_misplaced_ln_placed.steps());
+        put_varint(&mut field, u64::from(sums.doubtful_reads));
+        put_signed_varint(&mut field, sums.doubtful_ln_placed.steps());
+        put_signed_varint(&mut field, sums.other_ln_placed.steps());
+    }
+    put_bytes(out, &field);
 }
 
 /// The observations' shared differences as one length-prefixed field: for each observation whose
@@ -1396,6 +1430,8 @@ pub fn decode_record_body(
             mapq_sum,
             mapq_sum_sq,
             placed_left,
+            // Filled after the shared differences, from the record's own list.
+            misplacement: crate::types::MisplacementSums::NONE,
             // Filled after the held flanks, from the record's own list.
             num_low_quality: 0,
             chain_ids,
@@ -1559,6 +1595,50 @@ pub fn decode_record_body(
             ));
         };
         observation.shared_differences = positions.into_boxed_slice();
+    }
+
+    let field = body.read_length_prefixed(OBSERVATION_MISPLACEMENT)?;
+    let mut list = FieldReader::new(field);
+    while list.bytes_left() > 0 {
+        let at = list.read_varint(OBSERVATION_MISPLACEMENT)?;
+        let misplaced = list.read_varint(OBSERVATION_MISPLACEMENT)?;
+        let misplaced_steps = list.read_signed_varint(OBSERVATION_MISPLACEMENT)?;
+        let doubtful = list.read_varint(OBSERVATION_MISPLACEMENT)?;
+        let doubtful_steps = list.read_signed_varint(OBSERVATION_MISPLACEMENT)?;
+        let other_steps = list.read_signed_varint(OBSERVATION_MISPLACEMENT)?;
+        let sums = crate::types::MisplacementSums {
+            likely_misplaced_reads: u32::try_from(misplaced).unwrap_or(u32::MAX),
+            likely_misplaced_ln_placed: crate::types::SummedLnPlaced::from_steps(misplaced_steps),
+            doubtful_reads: u32::try_from(doubtful).unwrap_or(u32::MAX),
+            doubtful_ln_placed: crate::types::SummedLnPlaced::from_steps(doubtful_steps),
+            other_ln_placed: crate::types::SummedLnPlaced::from_steps(other_steps),
+        };
+        // Recorded once, not all zero, with no more likely-misplaced reads than the
+        // observation's, and every sum a log of a probability: zero or below.
+        let observation = usize::try_from(at)
+            .ok()
+            .and_then(|at| observations.get_mut(at))
+            .filter(|observation| {
+                observation.misplacement == crate::types::MisplacementSums::NONE
+                    && sums != crate::types::MisplacementSums::NONE
+                    && misplaced.saturating_add(doubtful) <= u64::from(observation.num_obs)
+                    && misplaced_steps <= 0
+                    && doubtful_steps <= 0
+                    && other_steps <= 0
+            });
+        let Some(observation) = observation else {
+            return Err(body.malformed(
+                OBSERVATION_MISPLACEMENT,
+                format!(
+                    "observation {at} given {misplaced} likely-misplaced and {doubtful} doubtful \
+                     reads and sums of {misplaced_steps}, {doubtful_steps} and {other_steps} \
+                     steps, in a record of \
+                     {declared_observations} observations; sums are recorded once, not all \
+                     zero, at most zero, and count at most the observation's reads"
+                ),
+            ));
+        };
+        observation.misplacement = sums;
     }
 
     for encoding in &layout.unknown_final_encodings {
@@ -2834,6 +2914,7 @@ mod tests {
             reference_bases: b"ACGTACG".to_vec().into_boxed_slice(),
             observations: vec![
                 SequenceObservation {
+                    misplacement: crate::types::MisplacementSums::NONE,
                     shared_differences: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
@@ -2850,6 +2931,7 @@ mod tests {
                     chain_ids: Vec::new(),
                 },
                 SequenceObservation {
+                    misplacement: crate::types::MisplacementSums::NONE,
                     shared_differences: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
@@ -2866,6 +2948,7 @@ mod tests {
                     chain_ids: Vec::new(),
                 },
                 SequenceObservation {
+                    misplacement: crate::types::MisplacementSums::NONE,
                     shared_differences: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
@@ -3037,6 +3120,7 @@ mod tests {
                 0, // observation-held-flanks: none
                 0, // observation-low-quality-reads: none
                 0, // observation-shared-differences: none
+                0, // observation-misplacement: none
             ]
         );
     }
@@ -3155,7 +3239,7 @@ mod tests {
         });
         let mut bytes = Vec::new();
         encode_record_body(&record, &mut bytes);
-        let tail = &bytes[bytes.len() - 24..];
+        let tail = &bytes[bytes.len() - 25..];
         assert_eq!(
             tail,
             [
@@ -3172,6 +3256,7 @@ mod tests {
                 0,    // observation-held-flanks: none
                 0,    // observation-low-quality-reads: none
                 0,    // observation-shared-differences: none
+                0,    // observation-misplacement: none
             ]
             .as_slice()
         );
@@ -3201,14 +3286,14 @@ mod tests {
         let mut bytes = Vec::new();
         encode_record_body(&record, &mut bytes);
         assert_eq!(
-            bytes[bytes.len() - 5..],
-            [0, 0, 0, 0, 0],
-            "no flank deletion, an empty payload, no held flank, no low-quality count and no \
-             shared difference"
+            bytes[bytes.len() - 6..],
+            [0, 0, 0, 0, 0, 0],
+            "no flank deletion, an empty payload, no held flank, no low-quality count, no \
+             shared difference and no misplacement"
         );
 
-        // The payload made one byte long, `A`, before the three empty lists after it.
-        let payload_at = bytes.len() - 4;
+        // The payload made one byte long, `A`, before the four empty lists after it.
+        let payload_at = bytes.len() - 5;
         bytes[payload_at] = 1;
         bytes.insert(payload_at + 1, b'A');
         let refused = decode_record_body(
@@ -3351,9 +3436,9 @@ mod tests {
         assert_eq!(decoded.record, written);
 
         // The body's last bytes are the field: its length, then (1, right) and (2, left) — and
-        // after it the low-quality counts' empty list.
-        let at = bytes.len() - 7;
-        assert_eq!(bytes[at..], [4, 1, 1, 2, 0, 0, 0]);
+        // after it the empty lists of the three fields that follow.
+        let at = bytes.len() - 8;
+        assert_eq!(bytes[at..], [4, 1, 1, 2, 0, 0, 0, 0]);
         // A flank neither left nor right; an observation given one twice; one given to a read
         // that spanned the locus (observation 0 is complete).
         for (byte, value) in [(4, 2), (3, 1), (1, 0)] {
@@ -3389,9 +3474,10 @@ mod tests {
         let decoded = decode(&bytes).expect("what this encoder wrote, this decoder reads");
         assert_eq!(decoded.record, written);
 
-        // The field closes the body: observation 2's list is `2, 1, step +1`.
-        let at = bytes.len() - 3;
-        assert_eq!(bytes[at..], [2, 1, 2]);
+        // The field is the body's last but one: observation 2's list is `2, 1, step +1`, and the
+        // empty misplacement list closes the body.
+        let at = bytes.len() - 4;
+        assert_eq!(bytes[at..], [2, 1, 2, 0]);
         // A step of -1 puts its one position before the record's start, which is still in order
         // on its own; naming observation 1 again is a second list.
         let mut damaged = bytes.clone();
@@ -3406,6 +3492,50 @@ mod tests {
     /// **The low-quality read counts round-trip, and a count that cannot be is refused**: zero
     /// (zeros are not written), more than the observation's reads, or a second count for one
     /// observation.
+    /// **An observation's misplacement sums round-trip, and an impossible one is refused**: more
+    /// likely-misplaced reads than the observation has, a sum above zero, or one observation named
+    /// twice.
+    #[test]
+    fn the_misplacement_sums_round_trip_and_impossible_sums_are_refused() {
+        let mut written = a_rich_record();
+        written.observations[1].misplacement = crate::types::MisplacementSums {
+            likely_misplaced_reads: 1,
+            likely_misplaced_ln_placed: crate::types::SummedLnPlaced::from_steps(-20_000),
+            doubtful_reads: 1,
+            doubtful_ln_placed: crate::types::SummedLnPlaced::from_steps(-100),
+            other_ln_placed: crate::types::SummedLnPlaced::from_steps(-30),
+        };
+        let (bytes, block_starts_at) = a_run_of_records(std::slice::from_ref(&written));
+        let decode = |bytes: &[u8]| {
+            decode_a_record(
+                &mut a_live_set_reader(),
+                bytes,
+                A_CONTIG,
+                OffsetBase::at_block_start(block_starts_at),
+                &RecordLayout::as_this_build_writes_it(),
+            )
+        };
+        let decoded = decode(&bytes).expect("what this encoder wrote, this decoder reads");
+        assert_eq!(decoded.record, written);
+
+        // The field closes the body: its length, observation 1, one likely-misplaced read at
+        // −20,000 steps, one doubtful read at −100, and the rest at −30, the sums zig-zagged.
+        let at = bytes.len() - 10;
+        assert_eq!(bytes[at..], [9, 1, 1, 191, 184, 2, 1, 199, 1, 59]);
+        // Four likely-misplaced reads, which with the doubtful one is more than the three the
+        // observation has; the other reads' sum made +30 steps; observation 0 named instead of 1
+        // is fine, so name observation 3, which does not exist.
+        for (byte, value) in [(2, 4), (9, 60), (1, 3)] {
+            let mut damaged = bytes.clone();
+            damaged[at + byte] = value;
+            let refused = decode(&damaged);
+            assert!(
+                matches!(&refused, Err(error) if format!("{error:?}").contains("observation-misplacement")),
+                "byte {byte} set to {value}: {refused:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_low_quality_counts_round_trip_and_an_impossible_count_is_refused() {
         let mut written = a_rich_record();
@@ -3425,8 +3555,8 @@ mod tests {
         assert_eq!(decoded.record, written);
 
         // The body's last bytes are the field: its length, then (0, 2) and (1, 3).
-        let at = bytes.len() - 6;
-        assert_eq!(bytes[at..], [4, 0, 2, 1, 3, 0]);
+        let at = bytes.len() - 7;
+        assert_eq!(bytes[at..], [4, 0, 2, 1, 3, 0, 0]);
         // Observation 1 has three reads, so four is more than it has; zero is never written; and
         // observation 0 given a second count.
         for (byte, value) in [(4, 4), (4, 0), (3, 0)] {
@@ -3684,6 +3814,7 @@ mod tests {
                 "observation-held-flanks",
                 "observation-low-quality-reads",
                 "observation-shared-differences",
+                "observation-misplacement",
             ]
         );
 
@@ -4461,6 +4592,7 @@ mod tests {
             kind: LocusKind::Generic,
         };
         let cheapest_observation = SequenceObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
@@ -4645,8 +4777,8 @@ mod tests {
         encode_record_body(&record, &mut body);
         // The kind is the byte before the (empty) flank-deletion list, the (empty) bundle
         // payload, the (empty) held-flank list and the (empty) low-quality counts that end every
-        // body.
-        let last = body.len() - 6;
+        // body, and the (empty) misplacement list.
+        let last = body.len() - 7;
         assert_eq!(
             body[last], 0,
             "the fixture's kind is Generic, which is tag 0"
@@ -4735,6 +4867,7 @@ mod tests {
             .prop_map(
                 |(bases, run, group, obs, forward, steps, mapq, mapq_squared, left)| {
                     SequenceObservation {
+                        misplacement: crate::types::MisplacementSums::NONE,
                         shared_differences: Box::default(),
                         flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                         held_flank: None,
@@ -4855,6 +4988,7 @@ mod tests {
         a_position_where_every_read_agreed
             .observations
             .push(SequenceObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
                 shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
@@ -4959,6 +5093,7 @@ mod tests {
         nineteen_reads_varied
             .observations
             .push(SequenceObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
                 shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
@@ -5005,6 +5140,7 @@ mod tests {
     fn a_head_whose_non_reference_count_disagrees_with_its_body_is_refused_either_way() {
         let mut varying = a_rich_record();
         varying.observations.push(SequenceObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
@@ -5282,6 +5418,7 @@ mod tests {
     #[test]
     fn the_head_this_version_writes_is_these_exact_bytes() {
         let observation = |bases: &[u8], num_obs: u32| SequenceObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
@@ -6610,6 +6747,7 @@ mod tests {
         deep.observations.clear();
         for read in 0..300u32 {
             deep.observations.push(SequenceObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
                 shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,

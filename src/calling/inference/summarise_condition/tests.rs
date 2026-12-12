@@ -115,6 +115,7 @@ fn tract_alleles() -> CandidateAlleles {
 /// emission model touches it. Zeroing it here would change no number below.
 fn tract_reads(repeats: u32, reads: u32) -> SequenceObservation {
     SequenceObservation {
+        misplacement: crate::types::MisplacementSums::NONE,
         shared_differences: Box::default(),
         flank_deletion: crate::locus_generation::FlankDeletion::NONE,
         held_flank: None,
@@ -143,6 +144,7 @@ fn tract_reads_that_ran_out(repeats: u32, reads: u32) -> SequenceObservation {
     let bases = tract_bases(repeats);
     let covered = u16::try_from(bases.len()).expect("a short fixture tract");
     SequenceObservation {
+        misplacement: crate::types::MisplacementSums::NONE,
         shared_differences: Box::default(),
         flank_deletion: crate::locus_generation::FlankDeletion::NONE,
         held_flank: None,
@@ -533,6 +535,7 @@ fn observation(
     placed_left_reads: u32,
 ) -> GenericObservation {
     GenericObservation {
+        misplacement: crate::types::MisplacementSums::NONE,
         allele: AlleleId(allele),
         read_group: ReadGroupId(read_group),
         num_reads,

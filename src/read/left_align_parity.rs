@@ -278,6 +278,8 @@ fn assert_same_prepared_read(ours: &PreparedRead, production: &FrozenPreparedRea
         // Filled by the misplacement look-ahead, after preparation; production has none.
         differences: _,
         quality_errors: _,
+        // Set by the misplacement look-ahead, after preparation; production has none.
+        ln_placed: _,
     } = ours;
     let FrozenPreparedRead {
         chrom_id: their_chrom_id,

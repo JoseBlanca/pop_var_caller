@@ -165,6 +165,7 @@ struct ClippedCandidate {
     placed_left: bool,
     low_quality: bool,
     mapq: u8,
+    ln_placed: f64,
 }
 
 /// Working memory for [`add_clipped_snp_evidence`], kept by the walk across loci.
@@ -389,6 +390,7 @@ pub(super) fn add_clipped_snp_evidence<'r, F: RefSeq>(
             ),
             low_quality: is_low_base_quality(quality),
             mapq: read.mapq,
+            ln_placed: read.ln_placed,
         });
     }
     if scratch.candidates.is_empty() {
@@ -472,6 +474,7 @@ fn add_to_locus(locus: &mut SampleLocusObservations, candidate: &ClippedCandidat
                     q_sum: SummedLogError::from_nats(0.0),
                     mapq_sum: 0,
                     mapq_sum_sq: 0,
+                    misplacement: crate::types::MisplacementSums::NONE,
                     placed_left: 0,
                     num_low_quality: 0,
                     chain_ids: Vec::new(),
@@ -489,6 +492,7 @@ fn add_to_locus(locus: &mut SampleLocusObservations, candidate: &ClippedCandidat
     observation.q_sum = SummedLogError::from_nats(observation.q_sum.nats() + candidate.ln_error);
     observation.mapq_sum += mapq;
     observation.mapq_sum_sq += u64::from(mapq) * u64::from(mapq);
+    observation.misplacement = observation.misplacement.plus_read(candidate.ln_placed);
     observation.placed_left += u32::from(candidate.placed_left);
     observation.num_low_quality += u32::from(candidate.low_quality);
     if let Err(slot) = observation.chain_ids.binary_search(&candidate.chain_id) {

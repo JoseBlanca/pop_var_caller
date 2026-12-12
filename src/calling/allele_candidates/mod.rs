@@ -1388,6 +1388,7 @@ pub(super) mod fixtures {
     /// read.
     pub(super) fn partial_of(num_reads: u32) -> PartialObservation {
         PartialObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             held_flank: None,
             witnessed_in_locus: WitnessedLocusPositions::one_run_from_offset_and_length(0, 2)
                 .expect("a two-position witness"),
