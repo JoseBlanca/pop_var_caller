@@ -66,6 +66,31 @@ pub(crate) struct GroupedSampleRow<'a> {
     pub(crate) shares: &'a [f64],
 }
 
+/// One sample's row already arranged by alternative copies, as a diploid locus with more than
+/// two alleles hands it over once its minor alleles are taken together
+/// (`calling_multiallelic_posterior.md` §3.2).
+pub(crate) struct GroupedCopiesRow<'a> {
+    /// Likelihoods of 0, 1 and 2 alternative copies (the minor alleles together), on any common
+    /// scale.
+    pub(crate) likelihood_by_copies: [f64; GENOTYPES],
+    /// The likelihood of two alternative copies identical by descent, on that scale.
+    pub(crate) all_alternative_by_descent: f64,
+    /// Its inbreeding coefficient.
+    pub(crate) inbreeding: f64,
+    /// Whether the sample's reads said nothing here.
+    pub(crate) uninformative: bool,
+    /// Its share in each group, summing to one.
+    pub(crate) shares: &'a [f64],
+}
+
+/// A row's likelihoods by alternative copies, and its all-alternative likelihood under identity
+/// by descent.
+#[derive(Clone, Copy)]
+struct RowLikelihood {
+    by_copies: [f64; GENOTYPES],
+    all_alternative_by_descent: f64,
+}
+
 /// One group's points and everything computed on them at one site.
 #[derive(Default, Debug)]
 struct GroupPoints {
@@ -107,6 +132,9 @@ struct GroupPoints {
 pub(crate) struct GroupedExactPosteriorScratch {
     /// `rows × 3`, by alternative copies: each sample's likelihoods, divided by their largest.
     likelihood: Vec<f64>,
+    /// One entry a row: its likelihood of two alternative copies identical by descent, on the
+    /// same scale; the homozygote's own entry at a two-allele locus.
+    all_alternative_by_descent: Vec<f64>,
     inbreeding: Vec<f64>,
     uninformative: Vec<bool>,
     /// `rows × groups`.
@@ -128,6 +156,9 @@ pub(crate) struct GroupedExactPosteriorScratch {
     posterior: Vec<f64>,
     /// `rows × 2`: expected copies of the reference and the alternative.
     expected_copies: Vec<f64>,
+    /// `rows × 3`: each sample's random-mating genotype prior given every other sample,
+    /// `[E(1 − p)², E 2p(1 − p), E p²]` over its own frequency with its own reads left out.
+    random_mating_prior: Vec<f64>,
     /// The seed's Gauss–Jacobi end rules, which every site of a run shares.
     end_rules: Option<([f64; 2], SeedEndRules)>,
     rows: usize,
@@ -173,20 +204,71 @@ impl GroupedExactPosteriorScratch {
             "a diploid two-allele locus has three genotypes"
         );
         assert!(rows.len() > 0, "a locus is called on at least one sample");
-        self.drift_concentration.clear();
-        for &f in drift_fst {
-            assert!(
-                (GROUP_FST_RANGE.0..=GROUP_FST_RANGE.1).contains(&f),
-                "a group's F_ST {f} is outside {GROUP_FST_RANGE:?}"
-            );
-            self.drift_concentration.push((1.0 - f) / f);
-        }
+        self.set_drift(drift_fst);
         self.load(rows, alternative_copies, group_count);
         for g in 0..group_count {
             self.place_group_points(g);
         }
         self.place_ancestral_points(alpha_ref, alpha_alt);
         self.fill_posteriors(alternative_copies);
+    }
+
+    /// The same computation on rows already arranged by alternative copies, each with its own
+    /// all-alternative likelihood under identity by descent. The answer is
+    /// [`Self::random_mating_prior`] alone: the posterior and expected copies this also writes
+    /// weigh the inbred all-alternative term by the row's last entry, and are not to be read.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::compute`], and on a row whose largest likelihood is not positive and finite.
+    pub(crate) fn compute_from_copies<'a>(
+        &mut self,
+        rows: impl ExactSizeIterator<Item = GroupedCopiesRow<'a>>,
+        seed: [f64; 2],
+        drift_fst: &[f64],
+    ) {
+        let [alpha_ref, alpha_alt] = seed;
+        assert!(
+            alpha_ref.is_finite() && alpha_ref > 0.0 && alpha_alt.is_finite() && alpha_alt > 0.0,
+            "the seed concentration is two positive numbers, got {seed:?}"
+        );
+        let group_count = drift_fst.len();
+        assert!(
+            group_count >= 2,
+            "a split cohort has at least two groups, got {group_count}"
+        );
+        assert!(rows.len() > 0, "a locus is called on at least one sample");
+        self.set_drift(drift_fst);
+        self.clear_rows();
+        for row in rows {
+            let largest = row
+                .likelihood_by_copies
+                .iter()
+                .copied()
+                .fold(row.all_alternative_by_descent, f64::max);
+            assert!(
+                largest > 0.0 && largest.is_finite(),
+                "a row of likelihoods by copies with no positive finite entry"
+            );
+            self.likelihood
+                .extend(row.likelihood_by_copies.iter().map(|l| l / largest));
+            self.all_alternative_by_descent
+                .push(row.all_alternative_by_descent / largest);
+            self.push_row_rest(row.inbreeding, row.uninformative, row.shares, group_count);
+        }
+        self.finish_rows(group_count);
+        for g in 0..group_count {
+            self.place_group_points(g);
+        }
+        self.place_ancestral_points(alpha_ref, alpha_alt);
+        self.fill_posteriors(&[0, 1, 2]);
+    }
+
+    /// Sample `row`'s random-mating genotype prior given every other sample, by alternative
+    /// copies 0, 1, 2. Sums to one.
+    pub(crate) fn random_mating_prior(&self, row: usize) -> [f64; GENOTYPES] {
+        let r = &self.random_mating_prior[row * GENOTYPES..(row + 1) * GENOTYPES];
+        [r[0], r[1], r[2]]
     }
 
     /// Sample `row`'s posterior, in the genotype table's order.
@@ -218,53 +300,45 @@ impl GroupedExactPosteriorScratch {
         )
     }
 
-    fn load<'a>(
-        &mut self,
-        rows: impl Iterator<Item = GroupedSampleRow<'a>>,
-        alternative_copies: &[u32],
-        group_count: usize,
-    ) {
+    fn set_drift(&mut self, drift_fst: &[f64]) {
+        self.drift_concentration.clear();
+        for &f in drift_fst {
+            assert!(
+                (GROUP_FST_RANGE.0..=GROUP_FST_RANGE.1).contains(&f),
+                "a group's F_ST {f} is outside {GROUP_FST_RANGE:?}"
+            );
+            self.drift_concentration.push((1.0 - f) / f);
+        }
+    }
+
+    fn clear_rows(&mut self) {
         self.likelihood.clear();
+        self.all_alternative_by_descent.clear();
         self.inbreeding.clear();
         self.uninformative.clear();
         self.shares.clear();
         self.home.clear();
-        for row in rows {
-            assert_eq!(
-                row.log_likelihoods.len(),
-                GENOTYPES,
-                "one log-likelihood a genotype"
-            );
-            assert_eq!(row.shares.len(), group_count, "one share a group");
-            let largest = row
-                .log_likelihoods
-                .iter()
-                .map(|l| l.get())
-                .fold(f64::NEG_INFINITY, f64::max);
-            assert!(
-                largest.is_finite(),
-                "a genotype log-likelihood row with no finite entry"
-            );
-            let start = self.likelihood.len();
-            self.likelihood.resize(start + GENOTYPES, 0.0);
-            for (genotype, l) in row.log_likelihoods.iter().enumerate() {
-                self.likelihood[start + alternative_copies[genotype] as usize] =
-                    float::exp(l.get() - largest);
-            }
-            self.inbreeding.push(row.inbreeding.get());
-            self.uninformative
-                .push(reads_said_nothing(row.log_likelihoods));
-            self.shares.extend_from_slice(row.shares);
-            let (top, top_share) =
-                row.shares
-                    .iter()
-                    .enumerate()
-                    .fold((0, f64::NEG_INFINITY), |best, (g, &s)| {
-                        if s > best.1 { (g, s) } else { best }
-                    });
-            self.home
-                .push((top_share >= WHOLLY_IN_ONE_GROUP).then_some(top));
-        }
+    }
+
+    /// A row's inbreeding coefficient, whether its reads said nothing, its shares and its home
+    /// group: everything but its likelihoods.
+    fn push_row_rest(&mut self, inbreeding: f64, uninformative: bool, shares: &[f64], group_count: usize) {
+        assert_eq!(shares.len(), group_count, "one share a group");
+        self.inbreeding.push(inbreeding);
+        self.uninformative.push(uninformative);
+        self.shares.extend_from_slice(shares);
+        let (top, top_share) = shares
+            .iter()
+            .enumerate()
+            .fold((0, f64::NEG_INFINITY), |best, (g, &s)| {
+                if s > best.1 { (g, s) } else { best }
+            });
+        self.home
+            .push((top_share >= WHOLLY_IN_ONE_GROUP).then_some(top));
+    }
+
+    /// Each group's members and their shares, once every row is in.
+    fn finish_rows(&mut self, group_count: usize) {
         self.rows = self.inbreeding.len();
         self.groups.resize_with(group_count, GroupPoints::default);
         for (g, group) in self.groups.iter_mut().enumerate() {
@@ -280,9 +354,52 @@ impl GroupedExactPosteriorScratch {
         }
     }
 
-    fn row_likelihood(&self, row: usize) -> [f64; GENOTYPES] {
+    fn load<'a>(
+        &mut self,
+        rows: impl Iterator<Item = GroupedSampleRow<'a>>,
+        alternative_copies: &[u32],
+        group_count: usize,
+    ) {
+        self.clear_rows();
+        for row in rows {
+            assert_eq!(
+                row.log_likelihoods.len(),
+                GENOTYPES,
+                "one log-likelihood a genotype"
+            );
+            let largest = row
+                .log_likelihoods
+                .iter()
+                .map(|l| l.get())
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!(
+                largest.is_finite(),
+                "a genotype log-likelihood row with no finite entry"
+            );
+            let start = self.likelihood.len();
+            self.likelihood.resize(start + GENOTYPES, 0.0);
+            for (genotype, l) in row.log_likelihoods.iter().enumerate() {
+                self.likelihood[start + alternative_copies[genotype] as usize] =
+                    float::exp(l.get() - largest);
+            }
+            self.all_alternative_by_descent
+                .push(self.likelihood[start + GENOTYPES - 1]);
+            self.push_row_rest(
+                row.inbreeding.get(),
+                reads_said_nothing(row.log_likelihoods),
+                row.shares,
+                group_count,
+            );
+        }
+        self.finish_rows(group_count);
+    }
+
+    fn row_likelihood(&self, row: usize) -> RowLikelihood {
         let l = &self.likelihood[row * GENOTYPES..(row + 1) * GENOTYPES];
-        [l[0], l[1], l[2]]
+        RowLikelihood {
+            by_copies: [l[0], l[1], l[2]],
+            all_alternative_by_descent: self.all_alternative_by_descent[row],
+        }
     }
 
     // ------------------------------------------------------------------ each group's points
@@ -759,6 +876,8 @@ impl GroupedExactPosteriorScratch {
         self.posterior.resize(self.rows * GENOTYPES, 0.0);
         self.expected_copies.clear();
         self.expected_copies.resize(self.rows * 2, 0.0);
+        self.random_mating_prior.clear();
+        self.random_mating_prior.resize(self.rows * GENOTYPES, 0.0);
         let ancestral = self.ancestral_frequency.len();
         // W_l: the ancestral weight times every group's I_g, over the kept points.
         let mut joint = std::mem::take(&mut self.work);
@@ -838,6 +957,7 @@ impl GroupedExactPosteriorScratch {
                 .fold(f64::NEG_INFINITY, f64::max);
             let f = self.inbreeding[row];
             let mut prior = [0.0; GENOTYPES];
+            let mut random_mating = [0.0; GENOTYPES];
             for k in 0..points {
                 if !group.log_weight[k].is_finite() {
                     continue;
@@ -845,6 +965,10 @@ impl GroupedExactPosteriorScratch {
                 let e = float::exp(value(k) - reference);
                 let genotype = genotype_prior(group.frequency[k], f);
                 for (slot, gp) in prior.iter_mut().zip(genotype) {
+                    *slot += e * gp;
+                }
+                let genotype = genotype_prior(group.frequency[k], 0.0);
+                for (slot, gp) in random_mating.iter_mut().zip(genotype) {
                     *slot += e * gp;
                 }
             }
@@ -855,11 +979,20 @@ impl GroupedExactPosteriorScratch {
             };
             let (alpha, beta) = line(0, 1);
             add_end(&mut prior, alpha, beta, &end_r[..MOMENTS], f, false);
+            add_end(&mut random_mating, alpha, beta, &end_r[..MOMENTS], 0.0, false);
             let (alpha, beta) = line(3, 2);
             add_end(&mut prior, alpha, beta, &end_r[MOMENTS..], f, true);
-            let likelihood = self.row_likelihood(row);
+            add_end(&mut random_mating, alpha, beta, &end_r[MOMENTS..], 0.0, true);
+            let likelihood = self.row_likelihood(row).by_copies;
             let uninformative = self.uninformative[row];
             self.write_posterior(row, prior, likelihood, uninformative, alternative_copies);
+            let weights: f64 = random_mating.iter().sum();
+            for (slot, value) in self.random_mating_prior[row * GENOTYPES..(row + 1) * GENOTYPES]
+                .iter_mut()
+                .zip(random_mating)
+            {
+                *slot = value / weights;
+            }
         }
         self.work_second = log_r;
         self.groups[g] = taken;
@@ -970,9 +1103,14 @@ impl GroupedExactPosteriorScratch {
             (1.0 - f) * square + f * mean,
         ];
         self.work_second = log_z;
-        let likelihood = self.row_likelihood(row);
+        let likelihood = self.row_likelihood(row).by_copies;
         let uninformative = self.uninformative[row];
         self.write_posterior(row, prior, likelihood, uninformative, alternative_copies);
+        self.random_mating_prior[row * GENOTYPES..(row + 1) * GENOTYPES].copy_from_slice(&[
+            1.0 - 2.0 * mean + square,
+            2.0 * (mean - square),
+            square,
+        ]);
     }
 
     fn write_posterior(
@@ -1131,20 +1269,33 @@ fn genotype_prior(p: f64, f: f64) -> [f64; GENOTYPES] {
     ]
 }
 
-/// `m(p) = Σ_k P(k | p, F) · L(k)` for a diploid sample.
-fn read_probability(l: &[f64; GENOTYPES], f: f64, p: f64) -> f64 {
-    let g = genotype_prior(p, f);
-    g[0] * l[0] + g[1] * l[1] + g[2] * l[2]
+/// `m(p) = Σ_k P(k | p, F) · L(k)` for a diploid sample, the inbred all-alternative term read
+/// at the row's own likelihood under identity by descent. Where that is the homozygote's own
+/// entry (every two-allele locus), the original grouping of the sum is kept, so two-allele sites
+/// keep their bits.
+fn read_probability(row: &RowLikelihood, f: f64, p: f64) -> f64 {
+    let l = &row.by_copies;
+    let by_descent = row.all_alternative_by_descent;
+    if by_descent.to_bits() == l[2].to_bits() {
+        let g = genotype_prior(p, f);
+        g[0] * l[0] + g[1] * l[1] + g[2] * l[2]
+    } else {
+        let g = genotype_prior(p, 0.0);
+        let outbred = g[0] * l[0] + g[1] * l[1] + g[2] * l[2];
+        (1.0 - f) * outbred + f * (l[0] * (1.0 - p) + by_descent * p)
+    }
 }
 
 /// `m(p)` and its first two derivatives in `p`.
-fn read_probability_derivatives(l: &[f64; GENOTYPES], f: f64, p: f64) -> (f64, f64, f64) {
+fn read_probability_derivatives(row: &RowLikelihood, f: f64, p: f64) -> (f64, f64, f64) {
+    let l = &row.by_copies;
+    let by_descent = row.all_alternative_by_descent;
     let q = 1.0 - p;
     let outbred = l[0] * q * q + 2.0 * l[1] * p * q + l[2] * p * p;
     let d1 = 2.0 * ((l[1] - l[0]) * q + (l[2] - l[1]) * p);
     let d2 = 2.0 * (l[2] - 2.0 * l[1] + l[0]);
-    let value = (1.0 - f) * outbred + f * (l[0] * q + l[2] * p);
-    (value, (1.0 - f) * d1 + f * (l[2] - l[0]), (1.0 - f) * d2)
+    let value = (1.0 - f) * outbred + f * (l[0] * q + by_descent * p);
+    (value, (1.0 - f) * d1 + f * (by_descent - l[0]), (1.0 - f) * d2)
 }
 
 #[cfg(test)]

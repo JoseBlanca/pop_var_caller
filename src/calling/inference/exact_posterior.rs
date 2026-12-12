@@ -74,6 +74,11 @@ pub(crate) struct ExactPosteriorScratch {
     likelihood: Vec<f64>,
     /// One entry a row: the sample's inbreeding coefficient.
     inbreeding: Vec<f64>,
+    /// One entry a row: its likelihood of carrying only alternative copies **identical by
+    /// descent**, divided by the same largest. At a two-allele locus it is the all-alternative
+    /// homozygote's own entry; a row collapsed from more alleles carries its own
+    /// (`calling_multiallelic_posterior.md` §3.2).
+    all_alternative_by_descent: Vec<f64>,
     /// One entry a row: whether the sample's reads said nothing here.
     uninformative: Vec<bool>,
     /// One entry a point: its frequency.
@@ -100,6 +105,12 @@ pub(crate) struct ExactPosteriorScratch {
     posterior: Vec<f64>,
     /// `rows × 2`: each sample's expected copies of the reference and the alternative.
     expected_copies: Vec<f64>,
+    /// `rows × (ploidy + 1)`: each sample's **random-mating genotype prior given every other
+    /// sample**, `E[C(m, k) p^k (1 − p)^(m − k)]` over `p` with its own reads left out, by
+    /// alternative copies `k`. What a locus with more alleles builds its own prior from.
+    random_mating_prior: Vec<f64>,
+    /// `0, 1, …, ploidy`: the copies of each entry of a row handed over by copies.
+    copies_in_order: Vec<u32>,
     /// The Gauss–Jacobi end rules for the last seed, which every site of a run shares.
     end_rules: Option<EndRules>,
     ploidy: usize,
@@ -125,6 +136,21 @@ pub(crate) struct SampleRow<'a> {
     pub(crate) log_likelihoods: &'a [LogProb],
     /// Its inbreeding coefficient.
     pub(crate) inbreeding: InbreedingF,
+}
+
+/// One sample's row already arranged by alternative copies: what a locus with more than two
+/// alleles hands over once its minor alleles are taken together
+/// (`calling_multiallelic_posterior.md` §3.2).
+pub(crate) struct CopiesRow<'a> {
+    /// `ploidy + 1` likelihoods, by copies of the alternative (the minor alleles together), on
+    /// any common scale.
+    pub(crate) likelihood_by_copies: &'a [f64],
+    /// The likelihood of carrying only alternative copies identical by descent, on that scale.
+    pub(crate) all_alternative_by_descent: f64,
+    /// Its inbreeding coefficient.
+    pub(crate) inbreeding: f64,
+    /// Whether the sample's reads said nothing here.
+    pub(crate) uninformative: bool,
 }
 
 impl ExactPosteriorScratch {
@@ -164,6 +190,73 @@ impl ExactPosteriorScratch {
         self.fill_posteriors(alternative_copies);
     }
 
+    /// The same computation on rows already arranged by alternative copies, each with its own
+    /// all-alternative likelihood under identity by descent. The answer is
+    /// [`Self::random_mating_prior`] alone: the posterior and expected copies this also writes
+    /// weigh the inbred all-alternative term by the row's last entry, not by its own likelihood
+    /// (kept so two-allele sites keep their bits), and are not to be read.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::compute`], and on a row whose width is not `ploidy + 1` or whose largest
+    /// likelihood is not positive and finite.
+    pub(crate) fn compute_from_copies<'a>(
+        &mut self,
+        rows: impl ExactSizeIterator<Item = CopiesRow<'a>>,
+        ploidy: usize,
+        seed: [f64; 2],
+    ) {
+        let [alpha_ref, alpha_alt] = seed;
+        assert!(
+            alpha_ref.is_finite() && alpha_ref > 0.0 && alpha_alt.is_finite() && alpha_alt > 0.0,
+            "the seed concentration is two positive numbers, got {seed:?}"
+        );
+        assert!(ploidy >= 1, "a ploidy is at least one");
+        assert!(rows.len() > 0, "a locus is called on at least one sample");
+        let width = ploidy + 1;
+        self.ploidy = ploidy;
+        self.likelihood.clear();
+        self.inbreeding.clear();
+        self.uninformative.clear();
+        self.all_alternative_by_descent.clear();
+        for row in rows {
+            assert_eq!(row.likelihood_by_copies.len(), width, "one likelihood a copy count");
+            let largest = row
+                .likelihood_by_copies
+                .iter()
+                .copied()
+                .fold(row.all_alternative_by_descent, f64::max);
+            assert!(
+                largest > 0.0 && largest.is_finite(),
+                "a row of likelihoods by copies with no positive finite entry"
+            );
+            self.likelihood
+                .extend(row.likelihood_by_copies.iter().map(|l| l / largest));
+            self.all_alternative_by_descent
+                .push(row.all_alternative_by_descent / largest);
+            self.inbreeding.push(row.inbreeding);
+            self.uninformative.push(row.uninformative);
+        }
+        self.rows = self.inbreeding.len();
+        self.bernstein_work.resize(width, 0.0);
+        self.bernstein_lower.resize(width, 0.0);
+        self.bernstein_lower2.resize(width, 0.0);
+        let mut copies = std::mem::take(&mut self.copies_in_order);
+        copies.clear();
+        copies.extend(0..width as u32);
+        self.place_points(alpha_ref, alpha_alt);
+        self.fill_posteriors(&copies);
+        self.copies_in_order = copies;
+    }
+
+    /// Sample `row`'s random-mating genotype prior given every other sample, by alternative
+    /// copies `0..=ploidy`: `E[C(m, k) p^k (1 − p)^(m − k)]` with its own reads left out. Sums to
+    /// one.
+    pub(crate) fn random_mating_prior(&self, row: usize) -> &[f64] {
+        let width = self.ploidy + 1;
+        &self.random_mating_prior[row * width..(row + 1) * width]
+    }
+
     /// Sample `row`'s posterior, in the genotype table's order.
     pub(crate) fn posterior(&self, row: usize) -> &[f64] {
         let width = self.ploidy + 1;
@@ -193,6 +286,7 @@ impl ExactPosteriorScratch {
         self.likelihood.clear();
         self.inbreeding.clear();
         self.uninformative.clear();
+        self.all_alternative_by_descent.clear();
         for row in rows {
             assert_eq!(
                 row.log_likelihoods.len(),
@@ -212,6 +306,8 @@ impl ExactPosteriorScratch {
                 let k = alternative_copies[genotype] as usize;
                 self.likelihood[start + k] = float::exp(l.get() - largest);
             }
+            self.all_alternative_by_descent
+                .push(self.likelihood[start + ploidy]);
             self.inbreeding.push(row.inbreeding.get());
             self.uninformative.push(reads_said_nothing(row.log_likelihoods));
         }
@@ -250,7 +346,8 @@ impl ExactPosteriorScratch {
         if f == 0.0 {
             outbred
         } else {
-            (1.0 - f) * outbred + f * (l[0] * (1.0 - p) + l[self.ploidy] * p)
+            (1.0 - f) * outbred
+                + f * (l[0] * (1.0 - p) + self.all_alternative_by_descent[row] * p)
         }
     }
 
@@ -439,8 +536,9 @@ impl ExactPosteriorScratch {
                 };
                 let mut value = outbred;
                 if f != 0.0 {
-                    value = (1.0 - f) * outbred + f * (l[0] * (1.0 - p) + l[m] * p);
-                    d1 = (1.0 - f) * d1 + f * (l[m] - l[0]);
+                    let by_descent = self.all_alternative_by_descent[row];
+                    value = (1.0 - f) * outbred + f * (l[0] * (1.0 - p) + by_descent * p);
+                    d1 = (1.0 - f) * d1 + f * (by_descent - l[0]);
                     d2 *= 1.0 - f;
                 }
                 let value = value.max(READ_PROBABILITY_FLOOR);
@@ -468,8 +566,11 @@ impl ExactPosteriorScratch {
         self.posterior.resize(self.rows * width, 0.0);
         self.expected_copies.clear();
         self.expected_copies.resize(self.rows * 2, 0.0);
+        self.random_mating_prior.clear();
+        self.random_mating_prior.resize(self.rows * width, 0.0);
         self.leave_one_out.resize(points, 0.0);
         let mut by_copies = [0.0_f64; 64];
+        let mut random_mating = [0.0_f64; 64];
         assert!(width <= by_copies.len(), "ploidy {m} is above what this module handles");
         for row in 0..self.rows {
             let mut largest = f64::NEG_INFINITY;
@@ -482,6 +583,7 @@ impl ExactPosteriorScratch {
             }
             let f = self.inbreeding[row];
             by_copies[..width].fill(0.0);
+            random_mating[..width].fill(0.0);
             for t in 0..points {
                 if !self.log_weight[t].is_finite() {
                     continue;
@@ -490,12 +592,21 @@ impl ExactPosteriorScratch {
                 let binomial = &self.binomial[t * width..(t + 1) * width];
                 for k in 0..width {
                     by_copies[k] += e * (1.0 - f) * binomial[k];
+                    random_mating[k] += e * binomial[k];
                 }
                 if f != 0.0 {
                     let p = self.frequency[t];
                     by_copies[0] += e * f * (1.0 - p);
                     by_copies[m] += e * f * p;
                 }
+            }
+            // The binomial terms sum to one at every point, so their total is the weights' total.
+            let weights: f64 = random_mating[..width].iter().sum();
+            for (slot, value) in self.random_mating_prior[row * width..(row + 1) * width]
+                .iter_mut()
+                .zip(&random_mating[..width])
+            {
+                *slot = value / weights;
             }
             let l = &self.likelihood[row * width..(row + 1) * width];
             let mut total = 0.0;
@@ -689,6 +800,7 @@ fn tridiagonal_eigen(diagonal: &mut [f64], off: &mut [f64], first_row: &mut [f64
 }
 
 pub(crate) mod groups;
+pub(crate) mod minor_alleles;
 
 #[cfg(test)]
 mod tests;
