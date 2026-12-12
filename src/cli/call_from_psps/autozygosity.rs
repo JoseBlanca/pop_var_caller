@@ -22,8 +22,8 @@ use crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods;
 use crate::calling::local_inbreeding::model::{
     ChromosomeSites, Clusters, DecisionMeasures, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES,
     GenotypeFrequencySource, LEAST_DECIDED_SHARE, MOST_SWITCHES_PER_MB, SampleInbreeding,
-    evidence_of_inbreeding, fit_not_inbred, fit_sample, frequency_without_sample, judge_sample,
-    segment_model_parameters,
+    evidence_of_inbreeding, fit_not_inbred, fit_sample, frequency_without_sample,
+    frequency_without_sample_from_groups, judge_sample, segment_model_parameters,
 };
 use crate::calling::local_inbreeding::segments::{
     DECLARED, SampleSegments, SegmentsFileError, SegmentsFingerprint, read_segments_file,
@@ -153,6 +153,34 @@ fn clusters_from_environment() -> Result<Clusters, AutozygosityStepError> {
     }
 }
 
+/// **The variable that chooses the frequency the model compares each sample with, for measurement
+/// only**: `cohort` (unset), the cohort's frequency without the sample; `groups`, the frequency of
+/// the sample's own genetic groups without it, pulled towards the cohort's as calling's prior is
+/// (`model::frequency_without_sample_from_groups`). A cohort of one group reads the same either way.
+const FREQUENCIES_VARIABLE: &str = "PVC_AUTOZYGOSITY_FREQUENCIES";
+
+/// What [`FREQUENCIES_VARIABLE`] asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EmissionFrequencies {
+    Cohort,
+    Groups,
+}
+
+/// The frequency the environment asks for.
+///
+/// # Errors
+///
+/// A value that is neither `cohort` nor `groups`.
+pub(super) fn frequencies_from_environment() -> Result<EmissionFrequencies, AutozygosityStepError> {
+    match std::env::var(FREQUENCIES_VARIABLE).ok().as_deref() {
+        None | Some("") | Some("cohort") => Ok(EmissionFrequencies::Cohort),
+        Some("groups") => Ok(EmissionFrequencies::Groups),
+        Some(other) => Err(AutozygosityStepError::UnknownMode {
+            value: format!("{other} (in {FREQUENCIES_VARIABLE})"),
+        }),
+    }
+}
+
 /// Where the first pass writes its emissions: beside the parameters file, removed after the fit.
 pub(super) fn emission_path_beside(parameters: &Path) -> PathBuf {
     let mut name = parameters
@@ -243,6 +271,7 @@ pub(super) fn fit_and_write(
     contig_names: &[String],
     parameters: &Path,
     fingerprint: SegmentsFingerprint,
+    groups: Option<&crate::genetic_groups::GroupMembership>,
 ) -> Result<FitSummary, AutozygosityStepError> {
     let started = Instant::now();
     let samples = sample_names.len();
@@ -276,13 +305,25 @@ pub(super) fn fit_and_write(
     for first in (0..samples).step_by(batch) {
         batches += 1;
         let indices: Vec<usize> = (first..(first + batch).min(samples)).collect();
-        let (headers, likelihoods) = read_samples(emission_path, samples, &indices)?;
+        let read = read_samples(emission_path, samples, &indices)?;
+        let (headers, likelihoods) = (&read.headers, &read.likelihoods);
+        // Each sample's groups, where the file holds each group's copies at every site.
+        let by_groups = groups.filter(|_| read.groups > 1);
+        if let Some(membership) = by_groups {
+            assert_eq!(
+                membership.group_count(),
+                read.groups,
+                "the emission file holds copies for {} groups and the run has {}",
+                read.groups,
+                membership.group_count()
+            );
+        }
         let fitted: Vec<(SampleSegments, AutozygosityRow)> = indices
             .par_iter()
             .zip(likelihoods.par_iter())
             .map(|(&sample, phred)| {
                 let mut chromosomes: Vec<ChromosomeSites> = Vec::new();
-                for (header, &bytes) in headers.iter().zip(phred) {
+                for (site, (header, &bytes)) in headers.iter().zip(phred).enumerate() {
                     // A site where this sample's reads say nothing adds nothing.
                     if bytes == [0, 0, 0] {
                         continue;
@@ -306,11 +347,29 @@ pub(super) fn fit_and_write(
                     }
                     let likelihoods = likelihoods_of(bytes);
                     chromosome.positions.push(header.position);
-                    chromosome.frequencies.push(frequency_without_sample(
-                        f64::from(header.alternative_frequency),
-                        f64::from(header.samples_scored),
-                        likelihoods,
-                    ));
+                    chromosome.frequencies.push(match by_groups {
+                        Some(membership) => {
+                            let copies: Vec<[f64; 2]> = read.group_copies
+                                [site * read.groups..(site + 1) * read.groups]
+                                .iter()
+                                .map(|&[alternative, chromosomes]| {
+                                    [f64::from(alternative), f64::from(chromosomes)]
+                                })
+                                .collect();
+                            frequency_without_sample_from_groups(
+                                f64::from(header.alternative_frequency),
+                                f64::from(header.samples_scored),
+                                &copies,
+                                membership.shares_of(sample),
+                                likelihoods,
+                            )
+                        }
+                        None => frequency_without_sample(
+                            f64::from(header.alternative_frequency),
+                            f64::from(header.samples_scored),
+                            likelihoods,
+                        ),
+                    });
                     chromosome.likelihoods.push(likelihoods);
                 }
                 let result = fit_sample(&chromosomes, source, clusters);
@@ -357,6 +416,9 @@ pub(super) fn fit_and_write(
                     false_heterozygote_rate: result.fit.false_heterozygote_rate,
                     cluster_share: result.realised_cluster_share,
                     genotype_frequencies: match source {
+                        GenotypeFrequencySource::CohortFrequency if by_groups.is_some() => {
+                            "group_frequency"
+                        }
                         GenotypeFrequencySource::CohortFrequency => "cohort_frequency",
                         GenotypeFrequencySource::OwnGenotypeFrequencies => {
                             "own_genotype_frequencies"
@@ -534,6 +596,11 @@ pub(super) fn site_row_of(region: GenomeRegion, site: &TwoAlleleSiteLikelihoods)
             samples_scored: (site.copies_scored / 2.0) as f32,
         },
         likelihood_phred,
+        group_copies: site
+            .group_copies
+            .iter()
+            .map(|&[alternative, chromosomes]| [alternative as f32, chromosomes as f32])
+            .collect(),
     }
 }
 
@@ -555,6 +622,7 @@ mod tests {
                 None,
                 Some([-5.0 - 0.3 * ln_10, -5.0, -5.0 - 0.04 * ln_10]),
             ],
+            group_copies: Vec::new(),
         };
         let region = GenomeRegion {
             contig: ContigId(2),

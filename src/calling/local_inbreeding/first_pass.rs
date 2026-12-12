@@ -18,6 +18,10 @@ pub struct TwoAlleleSiteLikelihoods {
     /// alternative allele, in the run's sample order; `None` where candidate selection ruled the
     /// sample out at this locus.
     pub log_likelihoods: Vec<Option<[f64; 3]>>,
+    /// **Each genetic group's expected copies of the alternative allele and its chromosomes**,
+    /// `[alternative, chromosomes]` a group, where the loop ran with the run's genetic groups
+    /// (`PVC_AUTOZYGOSITY_FREQUENCIES=groups`) and the cohort is split; empty otherwise.
+    pub group_copies: Vec<[f64; 2]>,
 }
 
 /// **The fewest expected copies of the alternative allele a site needs to enter the model.** A

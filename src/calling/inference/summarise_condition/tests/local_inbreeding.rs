@@ -11,7 +11,7 @@ const COEFFICIENTS: [f64; 5] = [0.0, 0.6, 0.3, 0.95, 0.1];
 /// Segments that give each sample its entry of [`COEFFICIENTS`] over the whole of the locus's
 /// contig.
 fn segments_at_the_locus() -> LocalInbreeding {
-    let contig = u32::try_from(locus_region().contig.get()).expect("a small contig index");
+    let contig = locus_region().contig.get();
     LocalInbreeding::Segments(Arc::new(
         COEFFICIENTS
             .iter()

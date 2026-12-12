@@ -27,7 +27,8 @@ fn main() {
         GenotypeFrequencySource::OwnGenotypeFrequencies
     };
     let indices: Vec<usize> = (0..samples).collect();
-    let (headers, likelihoods) = read_samples(path, samples, &indices).expect("read");
+    let read = read_samples(path, samples, &indices).expect("read");
+    let (headers, likelihoods) = (read.headers, read.likelihoods);
     let mut per_sample = std::fs::File::create(&args[3]).expect("per-sample file");
     let mut per_site =
         std::io::BufWriter::new(std::fs::File::create(&args[4]).expect("per-site file"));

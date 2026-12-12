@@ -197,6 +197,29 @@ where `N` is the number of samples the loop scored and `E_j` is sample `j`'s exp
 alternative allele under `p_i` and `F = 0`. It is held inside `[1/(4N), 1 − 1/(4N)]`, so a variant
 only this sample carries still has a heterozygote the model can explain.
 
+**Against the sample's genetic groups, for measurement** (`PVC_AUTOZYGOSITY_FREQUENCIES=groups`,
+2026-12-12; owner's decision pending a measurement). On `principled` a cohort may be split into
+genetic groups, and calling builds each sample's prior from the groups it belongs to
+([`calling_priors.md`](calling_priors.md), `genotype_prior::group_cohort`). The cohort's frequency
+is then wrong for every sample in the same way: inside a block that other groups carry, a sample
+of a group that does not carry it is homozygous for the common allele, which Hardy–Weinberg at the
+cohort's frequency reads as a heterozygote shortfall — the simulation's known failure, outbred
+samples losing true heterozygotes inside other samples' introgressions (report §1). Under the
+switch the first pass runs its loop with the run's groups and writes each group's expected
+alternative copies `C_g` and chromosomes `N_g` beside the site, and sample `j`, with shares `Q_g`,
+reads calling's own group term with itself left out:
+
+```text
+n_j       = Σ_g Q_g · (N_g − 2·Q_g)
+f_groups  = Σ_g Q_g · (C_g − Q_g·E_j) / n_j
+p_i(j)    = w·f_groups + (1 − w)·p_i(without j),   w = n_j / (n_j + 10)
+```
+
+`E_j` is the sample's expected count under its groups' own frequency, and 10 chromosomes is
+calling's pull towards the cohort (`POOLED_PULL_CHROMOSOMES`). A cohort of one group reads exactly
+the cohort frequency either way; a sample alone in its group gets the cohort's. The row's
+`genotype_frequencies` then says `group_frequency`.
+
 The genotype likelihoods do not depend on any prior, so they carry no circularity. The error model
 inside them is the one `estimate-parameters` fitted.
 
@@ -458,8 +481,8 @@ genome-wide coefficients.
 
 **The fitted values** go into the parameters file, as an optional `[autozygosity]` section with one
 row a sample: `autozygous_segment_bp`, `non_autozygous_segment_bp`, `autozygous_share`,
-`false_heterozygote_rate`, `cluster_share`, `genotype_frequencies` (`cohort_frequency` or
-`own_genotype_frequencies`), `sites`, `segments`, and §3.6's `outcome` and measures. Calling does not read it. **The
+`false_heterozygote_rate`, `cluster_share`, `genotype_frequencies` (`cohort_frequency`,
+`group_frequency` or `own_genotype_frequencies`), `sites`, `segments`, and §3.6's `outcome` and measures. Calling does not read it. **The
 section is format 13** (2026-12-12, when the step was merged onto `principled`, whose files were
 format 12): a file stamped 12 that carries it is refused, naming the section, and a format-12 build
 refuses any format-13 file. A run without the step writes no section, but its file is still

@@ -703,6 +703,7 @@ impl PspVariantCaller {
     pub(crate) fn walk_two_allele_snp_sites(
         self,
         prior: &(dyn crate::calling::genotype_prior::GenotypePriorModel + Sync),
+        by_groups: bool,
         on_site: &mut impl FnMut(
             crate::types::GenomeRegion,
             crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods,
@@ -792,6 +793,7 @@ impl PspVariantCaller {
             ),
             inputs,
             prior,
+            by_groups,
             on_site,
         )
     }

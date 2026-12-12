@@ -475,6 +475,7 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
             &first.contig_names,
             &parameters,
             fingerprint,
+            first.groups.as_ref(),
         )?;
         // Kept for diagnosis where asked; otherwise it is scratch.
         if std::env::var_os("PVC_AUTOZYGOSITY_KEEP_EMISSIONS").is_none() {
@@ -535,6 +536,9 @@ struct FirstPassOutcome {
     contig_names: Vec<String>,
     psps: Vec<PathBuf>,
     seconds: f64,
+    /// The run's genetic groups, where the first pass compared each sample with them; `None` where
+    /// it compared each with the whole cohort.
+    groups: Option<crate::genetic_groups::GroupMembership>,
     /// Loci the merge built, and of them the two-allele SNP loci scored.
     loci: u64,
     scored: u64,
@@ -731,6 +735,9 @@ fn run_one_pass(
         .parameters
         .inbreeding_coefficient_by_sample()
         .to_vec();
+    // The autozygosity step's first pass may compare each sample with its genetic groups
+    // (`PVC_AUTOZYGOSITY_FREQUENCIES=groups`); captured for the same reason.
+    let group_membership = numbers.parameters.group_membership().clone();
 
     let digest = ReferenceDigest::of(&with_checksums)
         .map_err(|source| CallingRunError::ReferenceNotDigested { source })?;
@@ -772,8 +779,16 @@ fn run_one_pass(
         .collect();
     match pass {
         Pass::First { emission } => {
-            return first_pass_over(caller, emission, sample_names, contig_names, ploidy, paths)
-                .map(Some);
+            return first_pass_over(
+                caller,
+                emission,
+                sample_names,
+                contig_names,
+                ploidy,
+                paths,
+                group_membership,
+            )
+            .map(Some);
         }
         Pass::Calling {
             with_segments: true,
@@ -932,6 +947,7 @@ fn first_pass_over(
     contig_names: Vec<String>,
     ploidy: crate::types::Ploidy,
     psps: Vec<PathBuf>,
+    group_membership: crate::genetic_groups::GroupMembership,
 ) -> Result<FirstPassOutcome, CallFromPspsCliError> {
     use crate::calling::local_inbreeding::emission_file::EmissionFileWriter;
     use autozygosity::site_row_of;
@@ -942,21 +958,29 @@ fn first_pass_over(
         .into());
     }
     let started = Instant::now();
-    let mut writer = EmissionFileWriter::create(emission, sample_names.len())
+    let groups = (autozygosity::frequencies_from_environment()?
+        == autozygosity::EmissionFrequencies::Groups
+        && group_membership.group_count() > 1)
+        .then_some(group_membership);
+    let group_count = groups
+        .as_ref()
+        .map_or(1, crate::genetic_groups::GroupMembership::group_count);
+    let mut writer = EmissionFileWriter::create(emission, sample_names.len(), group_count)
         .map_err(AutozygosityStepError::from)?;
     // **The writer's refusal is kept here and the walk told only that it stopped**: the walk's
     // error type is the run's, and the emission file's is the step's.
     let mut refused: Option<AutozygosityStepError> = None;
-    let walked =
-        caller.walk_two_allele_snp_sites(&MarginalizedDirichletPrior, &mut |region, site| {
-            match writer.push(site_row_of(region, &site)) {
-                Ok(()) => Ok(()),
-                Err(error) => {
-                    refused = Some(error.into());
-                    Err(crate::run::RunError::FirstPassStopped)
-                }
+    let walked = caller.walk_two_allele_snp_sites(
+        &MarginalizedDirichletPrior,
+        groups.is_some(),
+        &mut |region, site| match writer.push(site_row_of(region, &site)) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                refused = Some(error.into());
+                Err(crate::run::RunError::FirstPassStopped)
             }
-        });
+        },
+    );
     if let Some(error) = refused {
         return Err(error.into());
     }
@@ -968,6 +992,7 @@ fn first_pass_over(
         contig_names,
         psps,
         seconds: started.elapsed().as_secs_f64(),
+        groups,
         loci: counts.loci,
         scored: counts.scored,
     })

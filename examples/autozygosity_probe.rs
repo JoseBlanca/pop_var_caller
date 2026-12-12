@@ -12,7 +12,8 @@ fn main() {
     let path = std::path::Path::new(&args[1]);
     let samples: usize = args[2].parse().expect("a count");
     let sample: usize = args[3].parse().expect("an index");
-    let (headers, likelihoods) = read_samples(path, samples, &[sample]).expect("read");
+    let read = read_samples(path, samples, &[sample]).expect("read");
+    let (headers, likelihoods) = (read.headers, read.likelihoods);
     let mut chromosomes: Vec<ChromosomeSites> = Vec::new();
     for (header, &bytes) in headers.iter().zip(&likelihoods[0]) {
         if bytes == [0, 0, 0] {

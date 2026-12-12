@@ -2828,6 +2828,10 @@ where
 ///
 /// The caller has checked that `candidates` are two alleles of one base each and that some
 /// sample can be called at the locus.
+///
+/// **`by_groups`** runs the loop with the run's genetic groups, as calling's prior builds its
+/// cohort term, and hands back each group's copies; where the cohort is one group it changes
+/// nothing. Off, the loop runs over the cohort as one group whatever the parameters hold.
 pub(crate) fn two_allele_site_likelihoods<SsrEmissionScratch>(
     evidence: &LocusEvidence<'_>,
     parameters: &FrozenParameters<'_>,
@@ -2835,6 +2839,7 @@ pub(crate) fn two_allele_site_likelihoods<SsrEmissionScratch>(
     prior: &dyn GenotypePriorModel,
     config: &RunnableCallingLoopConfig,
     scratch: &mut CallingScratch<SsrEmissionScratch>,
+    by_groups: bool,
 ) -> crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods {
     evidence.assert_matches_locus_and_run(candidates, parameters);
     assert!(
@@ -2855,6 +2860,10 @@ pub(crate) fn two_allele_site_likelihoods<SsrEmissionScratch>(
         if is_callable(evidence, run_sample) {
             scratch.claim_row_for(run_sample, random_mating);
         }
+    }
+    let grouped = by_groups && parameters.group_membership().group_count() > 1;
+    if grouped {
+        scratch.claim_group_shares(parameters.group_membership());
     }
     let contaminated = !parameters.contamination_is_absent();
     if contaminated {
@@ -2901,10 +2910,21 @@ pub(crate) fn two_allele_site_likelihoods<SsrEmissionScratch>(
             row_values[2].get(),
         ]);
     }
+    let group_copies = if grouped {
+        let (copies_by_group, chromosomes) = scratch.group_copies_and_chromosomes();
+        chromosomes
+            .iter()
+            .enumerate()
+            .map(|(group, &chromosomes)| [copies_by_group[group * 2 + 1], chromosomes])
+            .collect()
+    } else {
+        Vec::new()
+    };
     crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods {
         alternative_copies,
         copies_scored,
         log_likelihoods,
+        group_copies,
     }
 }
 
