@@ -100,8 +100,27 @@ def group_share_integrals(L, F, Q, alpha, fsts, z):
 _built_call_site = pg.call_site
 
 
+def _converged(gt_, L_, F_, alpha_, passes=5):
+    return _built_passes(gt_, L_, F_, alpha_, 200)
+
+
+_built_passes = proto.preliminary_copies
+
+
 def call_site(site, alpha, fst, z):
     arms = _built_call_site(site, alpha, fst, z)
+    arms.update(_arms(site, alpha, fst, z))
+    proto.preliminary_copies = _converged  # every preliminary pass run to convergence
+    try:
+        arms["group_shares_converged"] = _built_call_site(site, alpha, fst, z)["group_shares"]
+        arms["group_share_integrals_converged"] = _arms(site, alpha, fst, z)["group_share_integrals"]
+    finally:
+        proto.preliminary_copies = _built_passes
+    return arms
+
+
+def _arms(site, alpha, fst, z):
+    arms = {}
     L, F, Q = site["L"], site["F"], site["Q"]
     gt = proto.Genotypes(3)
     c = proto.preliminary_copies(gt, L, F, alpha)

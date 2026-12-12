@@ -1,15 +1,19 @@
 # Calling a site with three or more alleles: the major allele against the rest
 
 **At an ordinary site with three or more candidate alleles, each sample's genotype probabilities
-come from one leave-one-out integral over a single frequency, with no iteration.** The minor
-alleles are taken together as one allele for that integral, and their shares of it come from the
-other samples' expected copies. This replaces the frequency loop of `calling_em_loop.md` at those
-sites. The two-allele exact posterior (`calling_exact_posterior.md`) does the integral; this spec
-adds the step that turns a site with more alleles into its input, and the step that turns its
-output back into a prior over every genotype.
+come from leave-one-out integrals over one frequency at a time, a fixed number of them, with no
+iteration to convergence.** The minor alleles are taken together as one allele for the integral
+over their total frequency, and each minor allele's share of that total gets an integral of its
+own. This replaces the frequency loop of `calling_em_loop.md` at those sites. The two-allele exact
+posterior (`calling_exact_posterior.md`) does every integral; this spec adds the steps that turn a
+site with more alleles into its inputs, and the step that turns their outputs back into a prior
+over every genotype.
 
 Status: specified 2026-12-12 on the owner's decision after the prototype comparison (§7); share
-rule for split cohorts settled the same day (§3.4, §7.2). Not built. Branch `multiallelic-exact`, prototype `benchmarks/multiallelic_exact/proto.py`.
+rule for split cohorts settled the same day (§3.4, §7.2). Built and checked by the oracle with
+shares taken from the other samples' copies (§9, steps 2–4). **The share step was replaced the same
+day by the share integrals of §3.4** (§7.3), which the Rust module does not have yet (§9, step 5).
+Branch `multiallelic-exact`; prototypes in `benchmarks/multiallelic_exact/`.
 
 ## 1. What this replaces, and why
 
@@ -29,7 +33,7 @@ among them. The prototype measured three versions against the exact integral and
 | version | errors against the truth, 300 samples at 10 reads |
 |---|---|
 | exact integral over both frequencies | 196 |
-| **the minor alleles together, shares from the other samples' copies** (this spec) | 198 |
+| **the minor alleles together, shares from the other samples' copies** (first version) | 198 |
 | calling's frequency loop | 199 |
 | the minor alleles together, frequency split equally | 249 |
 
@@ -38,6 +42,11 @@ sequencing errors) to that of a real one. The proportional version is as accurat
 better at every cohort size and depth measured, has no iteration, and reuses the two-allele
 integral and its genetic groups. The owner's criterion (2026-12-12): take it if its error rate is
 like the loop's; coverage below about 5 reads is left to refinement and imputation.
+
+The oracle then showed the version in that table agreeing with the exact integral partly by
+accident (§9, step 4): its shares could not say that a minor allele might not exist. The shares now
+come from integrals of their own (§3.4), which brings the calls closer to the exact integral's on
+real records and in simulation (§7.3).
 
 ## 2. The idea
 
@@ -55,23 +64,34 @@ Beta(sum of the minor alleles' concentrations, the major allele's concentration)
 are a Dirichlet over the minor alleles' concentrations. That is exact, and it is what makes the
 split clean.
 
-The data couple them, so the method makes two approximations, each in one place:
+The data couple them, so the method takes them in turn, each integral holding the other quantity
+at a value:
 
-1. **For the integral over `u`, every sample's reads are read at fixed shares** `s̄`, the cohort's
-   best estimate. That turns each sample's genotype likelihoods into the three numbers (at ploidy
-   two) the two-allele computation takes: "no minor copy", "one", "two". The integral itself is
-   the two-allele one, with its points, its leave-one-out subtraction and, in a split cohort, its
-   genetic groups, unchanged.
-2. **For sample `i`'s own prior, the shares are a Dirichlet built from the other samples' expected
-   copies**, independent of `u`. So `i`'s prior uses `u`'s leave-one-out moments from the integral
-   times the shares' leave-one-out moments, which have a closed form.
+1. **For the integral over `u`, every sample's reads are read at fixed shares.** That turns each
+   sample's genotype likelihoods into the three numbers (at ploidy two) the two-allele computation
+   takes: "no minor copy", "one", "two". The integral itself is the two-allele one, with its
+   points, its leave-one-out subtraction and, in a split cohort, its genetic groups, unchanged.
+2. **For the integral over a minor allele's share, every sample's reads are read at a fixed `u`**:
+   its own leave-one-out mean of `u` from step 1. That again gives three numbers a sample, and the
+   same two-allele computation runs over the share, with the seed's prior for it.
+3. **Sample `i`'s own prior** uses `u`'s leave-one-out moments times its share's, independent of
+   each other as under the seed.
 
-**A sample's own reads reach its own prior by one path only, and a weak one.** `u`'s integral leaves
-the sample out, as at two alleles, and its own shares leave its copies out. But the fixed shares
-`s̄` of step 1 count every sample's copies, the sample's own included, and the other samples'
-collapsed evidence is read at those shares. So a sample's reads move the weights the others' reads
-get among the minor alleles, and through them, a little, the moments of `u` it is called with. The
-prototype's errors (§7) include this effect; it was not measured on its own.
+The shares are computed twice and `u` twice (§3.4), so that the integral over `u` the samples are
+called with reads the other samples at shares from the share integral, not from the starting
+estimate.
+
+**Why an integral for the share.** A share taken from the other samples' expected copies counts
+thirteen samples each half-likely to carry an allele as "about seven copies", and nothing in it
+says "or the allele is not there". The share's integral weighs that: under a seed that makes a
+minor allele rare a priori, its posterior keeps mass near zero unless the reads are strong. That is
+what the exact integral over both frequencies does (§9, step 4).
+
+**A sample's own reads reach its own prior by one path only, and a weak one.** Every integral leaves
+the sample out, as at two alleles. But the starting shares of §3.1 count every sample's copies, the
+sample's own included, and the first integral over `u` reads the other samples at those shares, so a
+sample's reads move, a little, the `u` its share integral is read at. The prototype's errors (§7)
+include this effect; it was not measured on its own.
 
 ## 3. The steps
 
@@ -90,16 +110,25 @@ repeat 5 times:
 `P(g | p, F)` is the random-mating genotype probability with identity by descent, as in
 `calling_priors.md` §3.2. A sample whose reads said nothing contributes no copies, as in the loop
 (`calling_em_loop.md` §7). Five passes is what the prototype measured; the copies only rank the
-alleles and set the shares, and need not converge.
+alleles and set the starting shares, and need not converge. **Run to convergence (200 passes)
+instead, they change none of the share integrals' counts in §7.3**, on real records and in
+simulation, one group or split (the one-group counts measured with the one-group prototype).
 
 - **The major allele** is the allele with the most copies, `Σ_j c_j(a)`. On a tie, the lower allele
   index: the reference before any alternative.
-- **The fixed shares**, `s̄_b = (α_b + C_b) / Σ_minor (α + C)`, with `C_b = Σ_j c_j(b)`.
+- **The starting shares**, `s̄_b = (α_b + C_b) / Σ_minor (α + C)`, with `C_b = Σ_j c_j(b)`. In a
+  split cohort, for a sample wholly in one group `g` (share at least 0.999, as in
+  `calling_exact_posterior_groups.md` §4.1), `C_b` is the group's own count,
+  `C_g(b) = Σ_j Q_jg · c_j(b)`: every sample's copies weighted by its share `Q_jg` in the group, so
+  an admixed sample counts in each of its groups in proportion. A sample with shares in several
+  groups uses the cohort's `C_b`.
 
 ### 3.2 Each sample's evidence, collapsed
 
 At ploidy `m`, the genotypes with `k` minor copies collapse to one entry. Sample `j`'s collapsed
-likelihood of "`k` minor copies", under random mating at the fixed shares:
+likelihood of "`k` minor copies", under random mating at fixed shares `s̄`: the starting shares of
+§3.1 the first time, the sample's own leave-one-out shares from §3.4 the second. Each row may have
+its own shares.
 
 ```text
 L̃_j(k) = Σ_{g with k minor copies}  [ C(m; counts of g) / C(m, k) ] · Π_b s̄_b^{c_b(g)} · L_j(g)
@@ -146,22 +175,62 @@ where `E_{−i}` is over `u` given every sample but `i`. For a sample with share
 groups the grouped computation already has `E[π]` and `E[π²]`; at ploidy two
 `M(0) = 1 − 2E[π] + E[π²]`, `M(1) = E[π] − E[π²]`, `M(2) = E[π²]`, `E = E[π]`.
 
-### 3.4 Each sample's shares, leaving it out
+### 3.4 Each minor allele's share, from its own integral
 
-Sample `i`'s shares are a Dirichlet over the minor alleles with concentrations
+**The order of the integrals:**
+
+1. The integral over `u` (§3.3), every row collapsed at the starting shares of §3.1: each sample's
+   leave-one-out mean `ū_j = E_{−j}[u]`.
+2. **The share integral** below: each sample's leave-one-out mean share `E_{−j}[s_b]` of every minor
+   allele.
+3. The integral over `u` again, each row collapsed at its own shares from step 2: each sample's
+   leave-one-out moments `M_i(k)`, `E_i` (§3.3), and new `ū_j`.
+4. The share integral again, at the new `ū_j`: each sample's leave-one-out moments of its shares,
+   which with `M_i` and `E_i` make its prior (§3.5).
+
+**The share integral at three alleles.** With minor alleles 1 and 2, let `v` be allele 1's share,
+so allele 2's is `1 − v`. Under the seed `v` is `Beta(α_1, α_2)`, independent of `u` (§2). Sample
+`j`'s probability of its reads at share `v`, with `u` held at `ū_j`, is its genotype likelihoods
+under the frequencies `(1 − ū_j, ū_j v, ū_j (1 − v))`:
 
 ```text
-β_i(b) = α_b + C_b − c_i(b)
+n_j(v) = Σ_g L_j(g) · P(g | 1 − ū_j, ū_j v, ū_j (1 − v); F_j)
 ```
 
-- the seed's own concentration for `b`, plus every other sample's preliminary copies of `b`.
+At ploidy `m` this is a polynomial of degree `m` in `v`, so it is exactly a two-allele row in `v`
+with **identity by descent folded in**: its Bernstein coefficients `n_j = (n_j(0), …, n_j(m))` with
+`n_j(v) = Σ_k C(m, k) v^k (1 − v)^(m − k) n_j(k)`, handed to the two-allele computation as a row
+with `F = 0`. At ploidy two, writing `M` for the major allele and `L(·)` for `L_j(·)`:
 
-In a **split cohort**, for a sample wholly in one group `g` (share at least 0.999, as in
-`calling_exact_posterior_groups.md` §4.1), `C_b` is the group's own count,
-`C_g(b) = Σ_j Q_jg · c_j(b)`: every sample's copies weighted by its share `Q_jg` in the group, so
-an admixed sample counts in each of its groups in proportion. A sample with shares in several groups
-uses the cohort's `C_b`. The fixed shares `s̄` of §3.2 follow the same rule: group `g`'s for the
-samples wholly in it, the cohort's for the others.
+```text
+n(0) = (1 − F) [ (1 − ū)² L(M/M) + 2ū(1 − ū) L(M/2)                      + ū² L(2/2) ]  +  F [ (1 − ū) L(M/M) + ū L(2/2) ]
+n(1) = (1 − F) [ (1 − ū)² L(M/M) + ū(1 − ū) (L(M/1) + L(M/2))            + ū² L(1/2) ]  +  F [ (1 − ū) L(M/M) + ū (L(1/1) + L(2/2)) / 2 ]
+n(2) = (1 − F) [ (1 − ū)² L(M/M) + 2ū(1 − ū) L(M/1)                      + ū² L(1/1) ]  +  F [ (1 − ū) L(M/M) + ū L(1/1) ]
+```
+
+Every coefficient is a sum of likelihoods with non-negative weights, so the row's entries are never
+negative and can be held as log-probabilities. The sample's own `F` is not lost: it is in the row,
+and the integral leaves the sample's own row out of its own moments anyway. The integral returns,
+for every sample, `E_{−i}[v^k (1 − v)^(m − k)]` for `k = 0 … m` (§3.3's moments, in `v`), which are
+the share moments §3.5 needs.
+
+- **One group**: `ExactPosteriorScratch`, seed `Beta(α_1, α_2)`.
+- **A split cohort**: `GroupedExactPosteriorScratch`, the same seed as the ancestral prior, and
+  each group's drift at the **share's own F_ST** below.
+
+**How much a share drifts between groups.** Under Balding–Nichols with three alleles, a group's
+frequencies are `Dirichlet(c · p0)` around the ancestral `p0`, with `c = (1 − F_ST) / F_ST`. By
+the same stick-breaking as §2, the group's minor total is `Beta(c u0, c (1 − u0))` and,
+independently, its share is `Beta(c u0 v0, c u0 (1 − v0))`. **A share drifts like a frequency with
+concentration `c · u0`**, an effective
+
+```text
+F_ST' = 1 / (1 + c · u0)
+```
+
+`u0` is the mean of the samples' `ū_j`. With few minor copies (`u0` small) a share drifts almost
+freely: at `F_ST` 0.3 and a minor total of 5%, `F_ST'` is 0.9, and the groups say little about each
+other's shares. That is why per-group shares were chosen (below); the model now sets how little.
 
 **Why per group** (owner, 2026-12-12): two groups can carry different minor alleles, as
 *S. pimpinellifolium* and *S. lycopersicum* can. Cohort-wide shares split the minor frequency the
@@ -170,35 +239,46 @@ allele only the other group carries. Measured in §7.2: at sites where each grou
 allele, cohort-wide shares make 1.7 times as many wrong calls in the smaller group as per-group
 shares, as many as ignoring the groups altogether.
 
-The moments the prior needs are the Dirichlet-multinomial's, which pvc already computes for the
-loop (`dirichlet_multinomial.rs`): for minor copies `c = (c_b)` summing to `k`,
+**Four or more alleles.** Each minor allele `b` gets the integral above against the rest of the
+minor frequency: its share `v_b`, prior `Beta(α_b, Σ_{c≠b} α_c)`, the other minor alleles
+splitting `1 − v_b` in proportion to their current shares. That gives `E[s_b]` and `E[s_b²]` for
+each; the means are normalised to sum to one (the second moments divided by the same total
+squared), and the cross moments are filled so that each row sums to its mean:
 
 ```text
-D_i(c) = E[ Π_b s_b^{c_b} ] = Γ(B_i) / Γ(B_i + k) · Π_b Γ(β_i(b) + c_b) / Γ(β_i(b)),     B_i = Σ_b β_i(b)
+E[s_b s_c] = (E[s_b] − E[s_b²]) · E[s_c] / Σ_{d≠b} E[s_d]           (then made symmetric)
 ```
+
+At one sample this fill gives the Dirichlet's cross moments exactly. Otherwise it is not exact, and
+it was not measured against an exact referee (§8).
 
 ### 3.5 Sample `i`'s prior and posterior
 
-For a genotype `g` with `k` minor copies, `c_b` of each:
+For a genotype `g` with `k` minor copies, `c_b` of each, and `D_i(c) = E_{−i}[Π_b s_b^{c_b}]` the
+share moments of §3.4's last share integral:
 
 ```text
 prior_i(g) = (1 − F_i) · C(m; counts of g) · M_i(k) · D_i(c)
            + F_i · [g homozygous]  ·  ( 1 − E_i                 if g = M^m
-                                        E_i · β_i(b) / B_i       if g = b^m )
+                                        E_i · E_{−i}[s_b]        if g = b^m )
 
 P(g | every read) ∝ L_i(g) · prior_i(g)
 ```
 
 At ploidy two, the moments in words: the probability of `M/b` is `2(1 − F)·E[u(1 − u)]·E[s_b]`, of
-`b/c` is `2(1 − F)·E[u²]·E[s_b s_c]`, of `b/b` is `(1 − F)·E[u²]·E[s_b²] + F·E[u]·E[s_b]`.
+`b/c` is `2(1 − F)·E[u²]·E[s_b s_c]`, of `b/b` is `(1 − F)·E[u²]·E[s_b²] + F·E[u]·E[s_b]`. At three
+alleles, `E[s_1²]`, `E[s_1 s_2]` and `E[s_2²]` are the share integral's `E[v²]`, `E[v(1 − v)]` and
+`E[(1 − v)²]`.
 
-**At one sample this is the loop's prior exactly.** There are no other samples, so `M_1(k)` and
-`E_1` are the Beta's own moments and `β_1 = α`; a Beta for `u` times an independent Dirichlet for
-the shares is the original Dirichlet, so the product is the Dirichlet-multinomial the loop uses.
+**At one sample this is the loop's prior exactly**, up to the quadrature. There are no other
+samples, so every integral returns its prior's own moments: a Beta for `u` and, independently, a
+Beta for each share (at four or more alleles, with the fill of §3.4, the Dirichlet's moments). A
+Beta for `u` times an independent Dirichlet for the shares is the original Dirichlet, so the
+product is the Dirichlet-multinomial the loop uses.
 
-**A sample whose reads said nothing** has a collapsed row that is the same at every `u`, so it
-changes nothing in the integral; it contributes no preliminary copies, so it changes no share.
-Its own posterior is its prior.
+**A sample whose reads said nothing** has rows that are the same at every `u` and every share, so
+it changes nothing in any integral, and it contributes no preliminary copies, so it changes no
+starting share. Its own posterior is its prior.
 
 ## 4. What leaves the locus
 
@@ -234,13 +314,18 @@ among the loci it leaves to the loop).
 
 ## 6. Cost
 
-Per site: 5 preliminary passes over the samples' genotype rows (as many as a short loop run), one
-pass to collapse the rows, the two-allele integral (about 44 evaluations of every sample's `m_j`),
-and one prior row per sample with `K − 1` `lgamma` pairs for its shares. The loop costs a
-Dirichlet-multinomial row per sample per pass, for typically 3 to 5 passes. So the two should cost
-about the same; measured on the oracle's timing pass after the build.
+Per site: 5 preliminary passes over the samples' genotype rows (as many as a short loop run), two
+passes to collapse the rows, two integrals over `u` and two share integrals for each minor allele
+but one (about 44 evaluations of every sample's row each), and one prior row per sample. At three
+alleles that is four two-allele integrals where the first build ran one. The loop costs a
+Dirichlet-multinomial row per sample per pass, for typically 3 to 5 passes. Three-allele sites are
+3.5 in 100 of tomato63's ordinary-site records (178 of 5,081, §1), so even at several times the loop's cost there
+the run's total moves little; measured on the oracle's timing pass after the build.
 
 ## 7. Measured so far
+
+§7.1 and §7.2 measured the **first version**, shares taken from the other samples' expected copies
+(the Rust module as built in §9 steps 2–4). §7.3 measures the share integrals that replaced it.
 
 ### 7.1 One group
 
@@ -264,7 +349,7 @@ samples moves no genotype probability by more than 1 in a million.
 Errors against the truth, and in brackets the wrong calls that carry an allele the sample does
 not have:
 
-| samples | reads | exact | this spec | frequency loop | equal split |
+| samples | reads | exact | first version | frequency loop | equal split |
 |---|---|---|---|---|---|
 | 1 | 10 | 2 (0) | 2 (0) | 2 (0) | 2 (0) |
 | 10 | 10 | 13 (5) | 13 (5) | 13 (5) | 16 (10) |
@@ -283,9 +368,9 @@ Calls that differ from the exact integral: at 10 reads and above at most 2 in 30
 52.
 
 **Sites with no real variant**, where sequencing errors alone make both minor alleles (1% of reads
-turned into one of them), 40 sites a row. False-allele calls, exact / this spec / loop:
+turned into one of them), 40 sites a row. False-allele calls, exact / first version / loop:
 
-| samples | reads | false-allele calls | calls differing from exact: this spec / loop |
+| samples | reads | false-allele calls | calls differing from exact: first version / loop |
 |---|---|---|---|
 | 10 | 5 | 2 / 2 / 3 | 0 / 1 |
 | 50 | 5 | 2 / 2 / 3 | 0 / 3 |
@@ -327,22 +412,90 @@ group of 10, false-allele calls over both groups in brackets:
 
 The group of 40 changes by at most 9 wrong calls between arms.
 
+### 7.3 The share integrals
+
+Prototypes `benchmarks/multiallelic_exact/share_integral.py` (ddc45681, one group) and
+`group_share_integral.py` (706f92b8, split cohorts, and one group as its special case). **The
+procedure of §3.4 is the grouped prototype's**; with one group it differs from the one-group
+prototype only in reading each sample's share evidence at its own `ū_j` rather than the cohort's
+mean, and it is the closer of the two to the exact integral. "Built" below is the method of §3.4's
+first version, shares from the other samples' copies, as the Rust module has it today.
+
+**Real records**, every three-allele record of the baseline VCFs (default seed, `F` 0, over the
+samples whose reads said something). Calls that differ from the exact three-allele posterior:
+
+| cohort | sites | calls | built | built, converged pass | loop | share integrals |
+|---|---:|---:|---:|---:|---:|---:|
+| tomato315 | 36 | 9,439 | 23 | 38 | 38 | **6** |
+| tomato63 | 153 | 9,333 | 42 | 43 | 45 | **5** |
+
+With the one-group prototype's version (the cohort's mean `ū`): 9 and 8, and the same 9 and 8 with
+its preliminary pass converged. The largest site of §9 step 4,
+`SL4.0ch01:3426878`, agrees with the exact posterior on all 13 samples.
+
+**Simulated, one group**, §7.1's cohort and kinds of site, 300 samples at 3 reads (35,656 calls),
+default seed (`α_alt` 0.0005). Wrong calls against the truth, false-allele calls in brackets, and
+calls differing from the exact integral:
+
+| | exact | built | loop | share integrals |
+|---|---:|---:|---:|---:|
+| wrong | 1,671 (526) | 1,672 (540) | 1,697 (555) | 1,671 (526) |
+| differing from exact | — | 46 | 84 | **0** |
+
+At the site kind with a third allele made only by sequencing errors, false-allele calls: exact 105,
+built 117, loop 122, share integrals 105. In five more runs of the one-group prototype (the fitted
+seed, `α_alt` 0.0054, at 300 samples and 3 reads, 300 and 10, 50 and 5; the default seed at 300 and
+10, 50 and 5), it differs from the exact integral in at most 3 calls a run, the built method in up
+to 35, the loop in up to 59; converging its preliminary pass changes none of these counts.
+
+**Split cohorts**, §7.2's cohort, 40 sites of each kind. Wrong calls against the truth, false-allele
+calls in brackets; no exact referee:
+
+| F_ST | reads | loop with groups | built, per-group shares | share integrals | share integrals, groups ignored |
+|---|---|---:|---:|---:|---:|
+| 0.05 | 3 | 509 (189) | 500 (178) | 507 (174) | 508 (187) |
+| 0.05 | 5 | 292 (80) | 289 (76) | 287 (73) | 304 (91) |
+| 0.05 | 10 | 55 (21) | 58 (23) | 56 (21) | 54 (20) |
+| 0.3 | 3 | 437 (138) | 412 (111) | 425 (114) | 472 (183) |
+| 0.3 | 5 | 233 (88) | 224 (74) | 226 (71) | 273 (123) |
+| 0.3 | 10 | 55 (22) | 55 (20) | 53 (20) | 57 (27) |
+| 0.79 | 3 | 234 (109) | 207 (70) | **198 (52)** | 398 (272) |
+| 0.79 | 5 | 106 (53) | 98 (32) | 96 (30) | 192 (138) |
+| 0.79 | 10 | 20 (13) | 12 (5) | 10 (3) | 33 (25) |
+
+About 10,000 to 10,600 calls a row. **Against the built per-group shares, the share integrals make
+as many wrong calls (within 13 a row, either way) and fewer or as many false-allele calls in every
+row but one** (0.3 at 3 reads: 114 against 111).
+
+**Each group with its own minor allele**, §7.2's sites:
+
+| reads | wrong in the group of 10: loop / built / share integrals | false-allele calls, both groups: loop / built / share integrals |
+|---|---|---|
+| 2 | 94 / 104 / 109 | 143 / 132 / **122** |
+| 3 | 81 / 84 / 86 | 103 / 96 / **82** |
+| 5 | 37 / 32 / 33 | 63 / 52 / **46** |
+| 10 | 9 / 9 / 9 | 9 / 9 / 9 |
+
+The one place the share integrals do worse is the group of 10 at 2–3 reads: 2 to 15 more wrong
+calls than the loop or the built method, the coverage the owner leaves to refinement and imputation
+(§1). **With the preliminary pass converged, no count in either split-cohort table changes.**
+
 ## 8. Not settled
 
-- **A very small group.** Group `g`'s fixed shares `s̄` come from its own copies, so a group of 2
-  samples (tomato16's second) sets them from 4 chromosomes. The Dirichlet of §3.4 carries that
-  uncertainty into the sample's own prior; the fixed shares that read the other samples' evidence
-  do not. The simulated groups had 10 samples or more. To be read in the oracle's tomato16 calls.
-- **Four or more alleles.** The formulas hold at any `K`; only three were measured (the exact
-  reference is affordable only there). 25 of 5,081 tomato63 records have four or more alleles.
+- **A very small group.** Group `g`'s starting shares come from its own copies, so a group of 2
+  samples (tomato16's second) sets them from 4 chromosomes. The share integral carries the
+  uncertainty of a group's share through the drift model, and the starting shares are only read
+  once; but the simulated groups had 10 samples or more. To be read in the oracle's tomato16 calls.
+- **Four or more alleles.** Each share's integral against the rest, and the fill of the cross
+  moments (§3.4), were not measured: the exact reference is affordable only at three alleles, and
+  the grouped prototype was written for three. 25 of 5,081 tomato63 records have four or more
+  alleles.
+- **The share's F_ST' from one `u0`.** Every group's share drifts at the F_ST' of the cohort's mean
+  minor total; a group whose own minor total differs a lot from the cohort's drifts at the wrong
+  rate. Not measured on its own; inside the §7.3 split-cohort figures.
 - **Ploidy above two.** The formulas hold; only diploid was measured.
 - **Repeat tracts.** Several common allele lengths, no single major allele: the premise does not
   hold. They keep the loop.
-
-- **Doubt that a minor allele exists.** The fixed shares take every minor allele the
-  preliminary pass finds as present; only the unconverged pass keeps a weakly supported one's
-  share small (§9, step 4). A share drawn from its own leave-one-out posterior, with mass at zero
-  as the exact posterior has, would carry the doubt by design.
 
 ## 9. Build plan
 
@@ -404,16 +557,21 @@ The group of 40 changes by at most 9 wrong calls between arms.
    happens to carry that doubt.
 
    Over every three-allele record of the baseline VCFs, calls that differ from the exact
-   three-allele posterior (prototype, default seed, `F` 0, over the samples whose reads said
-   something):
+   three-allele posterior (`share_integral.py vcf`, default seed, `F` 0, over the samples whose
+   reads said something):
 
-   | cohort | sites | calls | built (5 passes from the seed) | converged shares | loop |
+   | cohort | sites | calls | built (5 passes from the seed) | built, converged pass | loop |
    |---|---:|---:|---:|---:|---:|
-   | tomato315 | 36 | 9,439 | 23 | 48 | 38 |
-   | tomato63 | 153 | 9,333 | 42 | 46 | 45 |
+   | tomato315 | 36 | 9,439 | 23 | 38 | 38 |
+   | tomato63 | 153 | 9,333 | 42 | 43 | 45 |
 
-   The built method is the closest of the three on both. **Do not "fix" the preliminary pass to
-   converge without measuring again**: it would make the method worse than the loop on
-   tomato315. A method that carried the doubt on purpose (the shares' uncertainty, including
-   that a minor allele is absent) is listed in §8.
-5. **Accuracy on rick**, with the owner's go-ahead: inbreeding_sim and giab_trio.
+   The built method agreed with the exact posterior on tomato315 only through its unconverged
+   preliminary pass. **That led to the share integrals of §3.4**, which carry the doubt on
+   purpose and do not depend on the preliminary pass (§7.3).
+5. **The share integrals in Rust**, in `minor_alleles.rs`: the share-integral rows of §3.4, the
+   order of the four integrals, the share's F_ST' in a split cohort, the cross-moment fill at four
+   or more alleles, and the prior of §3.5 from the share moments in place of the Dirichlet's.
+   Tests: step 2's list, with the fixtures regenerated from `group_share_integral.py` (three
+   alleles, one group and split) and `share_integral.py` (four alleles, one group); and that the
+   preliminary pass's length changes no call on the fixtures. Then the oracle again, as in step 4.
+6. **Accuracy on rick**, with the owner's go-ahead: inbreeding_sim and giab_trio.
