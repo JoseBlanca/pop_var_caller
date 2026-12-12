@@ -339,6 +339,11 @@ The group of 40 changes by at most 9 wrong calls between arms.
 - **Repeat tracts.** Several common allele lengths, no single major allele: the premise does not
   hold. They keep the loop.
 
+- **Doubt that a minor allele exists.** The fixed shares take every minor allele the
+  preliminary pass finds as present; only the unconverged pass keeps a weakly supported one's
+  share small (§9, step 4). A share drawn from its own leave-one-out posterior, with mass at zero
+  as the exact posterior has, would carry the doubt by design.
+
 ## 9. Build plan
 
 1. **Prototype, groups**: done (§7.2); per-group shares chosen.
@@ -389,8 +394,26 @@ The group of 40 changes by at most 9 wrong calls between arms.
    three-allele posterior on the same likelihoods also calls none of the 13 `G/T`**; the loop
    called them through its echo. Refinement moves more because it draws from the posteriors.
 
-   The preliminary pass's five passes from the seed leave a weakly supported minor allele's share
-   short of convergence (at that site, 0.30 against 0.36 under the default seed); that did not
-   decide those calls, but starting from equal frequencies, as the loop's first pass reads the
-   reads alone, would remove it.
+   **The five preliminary passes from the seed do work the method depends on.** At that site,
+   under the default seed (`α` 0.0005 an alternative), they leave `T` 0.14 of the minor
+   frequency; converged, it is 0.36. Given the converged share (equal starting frequencies, or
+   200 passes), the method calls all 13 `G/T`, as the loop did, and the exact posterior none.
+   The reason: **a fixed share cannot say that a minor allele may not exist.** The exact posterior
+   weighs that, and with a seed that makes a second alternative rare a priori and thirteen
+   single reads that look like errors, it decides `T` is probably noise. The unconverged share
+   happens to carry that doubt.
+
+   Over every three-allele record of the baseline VCFs, calls that differ from the exact
+   three-allele posterior (prototype, default seed, `F` 0, over the samples whose reads said
+   something):
+
+   | cohort | sites | calls | built (5 passes from the seed) | converged shares | loop |
+   |---|---:|---:|---:|---:|---:|
+   | tomato315 | 36 | 9,439 | 23 | 48 | 38 |
+   | tomato63 | 153 | 9,333 | 42 | 46 | 45 |
+
+   The built method is the closest of the three on both. **Do not "fix" the preliminary pass to
+   converge without measuring again**: it would make the method worse than the loop on
+   tomato315. A method that carried the doubt on purpose (the shares' uncertainty, including
+   that a minor allele is absent) is listed in §8.
 5. **Accuracy on rick**, with the owner's go-ahead: inbreeding_sim and giab_trio.
