@@ -21,10 +21,10 @@
 #   catalog-tomato, catalog-grch38       repeat-catalog over the whole tomato and human references
 #   tomato16-*                           16 tomato accessions over one 100 kb region: generate-psps,
 #                                        estimate-parameters, then call-from-psps and
-#                                        call-from-alignments with the fitted file set to
-#                                        one genetic group (the fit finds two, which calling
-#                                        refuses while the exact posterior is on), and
-#                                        call-from-psps again with --refine-genotypes
+#                                        call-from-alignments with the fitted file (the fit
+#                                        splits them into two genetic groups, so this is the
+#                                        gate's one split cohort), and call-from-psps again
+#                                        with --refine-genotypes
 #   tomato63-call-from-alignments        all 63 accessions over two regions, --defaults
 #   tomato1-call-from-alignments         one accession over all 80 regions (8 Mb), --defaults
 #   hg002-*                              GIAB HG002 at about 290 reads a position over the first 50
@@ -394,33 +394,17 @@ one_pass() {
   step tomato16-estimate-parameters pvc estimate-parameters $tomato_ref $psps \
     --output tomato16/parameters.toml --threads $threads --force --quiet \
     --log logs/tomato16-estimate-parameters.pvc.log
-  # **Called as one genetic group.** The fit splits these 16 accessions into groups, and a split
-  # cohort is refused at calling while the exact posterior is on (it is written for one group;
-  # `RunError::SplitCohortUnderTheExactPosterior`). So the three calling steps read a copy of the
-  # fitted file set to `groups = 1` without its `by_sample` rows — the way out the refusal names.
-  # The fitted file itself is still among the compared outputs, so the group fit stays checked.
-  # Drop this copy when the exact posterior handles groups.
-  awk '
-    /^\[/ { in_structure = ($0 == "[population_structure]") }
-    in_structure && /^groups = / { print "groups = 1"; next }
-    in_structure && /^by_sample = \[\]$/ { next }
-    in_structure && /^by_sample = \[$/ { skipping = 1; next }
-    skipping { if ($0 == "]") skipping = 0; next }
-    { print }
-  ' tomato16/parameters.toml > tomato16/parameters_one_group.toml
-  grep -q '^groups = 1$' tomato16/parameters_one_group.toml \
-    || die "tomato16's fitted file has no [population_structure] groups line to set to 1"
   NG_WINDOW_COVERAGE_FILE=tomato16/from_psps.windows \
   step tomato16-call-from-psps pvc call-from-psps $tomato_ref $psps \
-    --parameters tomato16/parameters_one_group.toml --threads $threads --output tomato16/from_psps.vcf \
+    --parameters tomato16/parameters.toml --threads $threads --output tomato16/from_psps.vcf \
     --force --quiet --log logs/tomato16-call-from-psps.pvc.log
   NG_WINDOW_COVERAGE_FILE=tomato16/from_alignments.windows \
   step tomato16-call-from-alignments pvc call-from-alignments $tomato_ref $tomato16_alignments \
-    --regions $T/regions1.bed --parameters tomato16/parameters_one_group.toml --threads $threads \
+    --regions $T/regions1.bed --parameters tomato16/parameters.toml --threads $threads \
     --output tomato16/from_alignments.vcf --force --quiet \
     --log logs/tomato16-call-from-alignments.pvc.log
   step tomato16-call-refined pvc call-from-psps $tomato_ref $psps \
-    --parameters tomato16/parameters_one_group.toml --refine-genotypes --threads $threads \
+    --parameters tomato16/parameters.toml --refine-genotypes --threads $threads \
     --output tomato16/refined.vcf --force --quiet --log logs/tomato16-call-refined.pvc.log
 
   NG_WINDOW_COVERAGE_FILE=tomato63/from_alignments.windows \
