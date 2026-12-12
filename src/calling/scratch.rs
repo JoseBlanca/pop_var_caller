@@ -319,6 +319,10 @@ pub struct CallingScratch<SsrEmissionScratch> {
     /// ([`groups`](crate::calling::inference::exact_posterior::groups)).
     grouped_exact_posterior:
         crate::calling::inference::exact_posterior::groups::GroupedExactPosteriorScratch,
+    /// **The same, at ordinary sites with three or more alleles**
+    /// ([`minor_alleles`](crate::calling::inference::exact_posterior::minor_alleles)), split
+    /// into genetic groups or not.
+    minor_alleles: crate::calling::inference::exact_posterior::minor_alleles::MinorAllelesScratch,
     /// One entry a group: its F_ST from the ancestral population, as the run's membership holds
     /// it. Empty where the locus is one group.
     group_fst: Vec<f64>,
@@ -1476,23 +1480,59 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
         )
     }
 
+    /// **What the exact posterior reads at a locus with three or more alleles**: its working
+    /// space, every row's genotype log-likelihoods, inbreeding coefficient and shares
+    /// (`rows × groups`, one share of `1.0` a row where the cohort is not split), the number of
+    /// groups, the locus's seed concentration (one entry an allele), and each group's F_ST.
+    #[allow(
+        clippy::type_complexity,
+        reason = "seven fields of this one scratch, borrowed together"
+    )]
+    pub(crate) fn minor_alleles_inputs_mut(
+        &mut self,
+    ) -> (
+        &mut crate::calling::inference::exact_posterior::minor_alleles::MinorAllelesScratch,
+        &[LogProb],
+        &[InbreedingF],
+        &[f64],
+        usize,
+        &[f64],
+        &[f64],
+    ) {
+        (
+            &mut self.minor_alleles,
+            &self.genotype_likelihoods[..self.row_count * self.genotype_count],
+            &self.inbreeding_coefficient_by_row,
+            &self.group_shares_by_row[..self.row_count * self.group_count],
+            self.group_count,
+            &self.seed_concentration,
+            &self.group_fst,
+        )
+    }
+
     /// How many genetic groups the locus is split into: one where the cohort is not split.
     pub(crate) fn group_count(&self) -> usize {
         self.group_count
     }
 
     /// **Hand row `row`'s exact posterior to the buffers the final pass reads**: its genotype
-    /// probabilities into the posterior row, its expected copies into its own copies row. From
-    /// the grouped computation where the locus is split into genetic groups.
+    /// probabilities into the posterior row, its expected copies of every allele into its own
+    /// copies row. From the minor-alleles computation at a locus with three or more alleles;
+    /// at two, from the grouped computation where the locus is split into genetic groups.
     ///
     /// # Panics
     ///
-    /// On a locus that is not two alleles, or before the exact posterior ran on this locus.
+    /// Before the exact posterior ran on this locus.
     pub(crate) fn load_exact_posterior_row(&mut self, row: usize) {
-        assert_eq!(
-            self.allele_count, 2,
-            "the exact posterior is a two-allele locus's"
-        );
+        if self.allele_count > 2 {
+            let posterior = self.minor_alleles.posterior(row);
+            assert_eq!(posterior.len(), self.genotype_count);
+            self.posterior_row[..self.genotype_count].copy_from_slice(posterior);
+            let range = self.allele_row_range(row);
+            self.per_sample_expected_copies[range]
+                .copy_from_slice(self.minor_alleles.expected_copies(row));
+            return;
+        }
         let (posterior, copies) = if self.group_count > 1 {
             (
                 self.grouped_exact_posterior.posterior(row),

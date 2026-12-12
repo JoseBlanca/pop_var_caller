@@ -315,7 +315,7 @@ pub enum RunError {
     /// nothing in the output to say so.
     #[error(
         "the parameters file splits a cohort of ploidy {ploidy} into {groups} genetic groups, \
-         and the exact posterior this caller uses at two-allele sites in a split cohort is \
+         and the exact posterior this caller uses at ordinary sites in a split cohort is \
          written for diploids; to call the cohort as one group, set `groups = 1` in the file's \
          [population_structure] section and delete its `by_sample` rows"
     )]

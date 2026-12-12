@@ -2318,20 +2318,21 @@ pub(super) fn refuse_parameters_assembled_for_another_cohort(
 }
 
 /// **Refuse a cohort split into genetic groups at a ploidy other than two while the exact
-/// posterior calls two-allele sites**, which in a split cohort it is written for diploids only
-/// ([`RunError::SplitCohortThatIsNotDiploid`]).
+/// posterior calls ordinary sites**, at two alleles or at three or more, which in a split cohort
+/// it is written for diploids only ([`RunError::SplitCohortThatIsNotDiploid`]).
 ///
 /// # Errors
 ///
-/// [`RunError::SplitCohortThatIsNotDiploid`] where the exact posterior is on, the parameters
-/// hold more than one group, and the ploidy is not two.
+/// [`RunError::SplitCohortThatIsNotDiploid`] where either exact-posterior switch is on, the
+/// parameters hold more than one group, and the ploidy is not two.
 pub(super) fn refuse_a_split_cohort_that_is_not_diploid(
     parameters: &RunParameters,
     calling_loop_config: &RunnableCallingLoopConfig,
 ) -> Result<(), RunError> {
     let membership = parameters.group_membership();
     let ploidy = parameters.ploidy().get();
-    if calling_loop_config.exact_posterior_at_two_allele_sites
+    if (calling_loop_config.exact_posterior_at_two_allele_sites
+        || calling_loop_config.minor_alleles_together_at_multi_allele_sites)
         && !membership.is_whole_cohort()
         && ploidy != 2
     {
@@ -3157,8 +3158,21 @@ mod construction_checks {
             "the message names the ploidy and the way out: {message}"
         );
 
+        let multi_allele_only = CallingLoopConfig {
+            exact_posterior_at_two_allele_sites: false,
+            ..CallingLoopConfig::DEFAULT
+        }
+        .validate()
+        .expect("a configuration this caller runs");
+        assert!(
+            refuse_a_split_cohort_that_is_not_diploid(&split_at(4), &multi_allele_only).is_err(),
+            "the exact posterior at sites of three or more alleles is diploid-only in a split \
+             cohort too"
+        );
+
         let loop_only = CallingLoopConfig {
             exact_posterior_at_two_allele_sites: false,
+            minor_alleles_together_at_multi_allele_sites: false,
             ..CallingLoopConfig::DEFAULT
         }
         .validate()

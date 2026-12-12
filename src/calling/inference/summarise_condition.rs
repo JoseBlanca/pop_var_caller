@@ -913,8 +913,8 @@ pub(crate) fn run_frequency_loop<SsrEmissionScratch>(
     }
 }
 
-/// **The exact leave-one-out posterior at a two-allele ordinary site**, in place of the
-/// frequency loop (`doc/devel/ng/spec/calling_exact_posterior.md`).
+/// **The exact leave-one-out posterior at an ordinary site**, in place of the frequency loop
+/// (`doc/devel/ng/spec/calling_exact_posterior.md`).
 ///
 /// It computes every row's posterior over the genotypes at once
 /// ([`exact_posterior`](super::exact_posterior), or its
@@ -927,17 +927,76 @@ pub(crate) fn run_frequency_loop<SsrEmissionScratch>(
 /// **The outcome it reports is one pass, converged**, which is the truth about it: there is no
 /// iteration to run out of passes.
 ///
+/// **At three or more alleles it takes the major allele against the rest**
+/// ([`minor_alleles`](super::exact_posterior::minor_alleles),
+/// `doc/devel/ng/spec/calling_multiallelic_posterior.md`), grouped or not.
+///
 /// # Panics
 ///
-/// On a locus that is not two alleles; the rest are the computation's own checks.
+/// On a locus of fewer than two alleles; the rest are the computation's own checks.
 pub(crate) fn run_exact_posterior<SsrEmissionScratch>(
     scratch: &mut CallingScratch<SsrEmissionScratch>,
     genotypes: &GenotypeTableView<'_>,
 ) -> FrequencyLoopOutcome {
+    if genotypes.allele_count() > 2 {
+        run_minor_alleles_together(scratch, genotypes);
+    } else {
+        run_two_allele_exact_posterior(scratch, genotypes);
+    }
+    for row in 0..scratch.row_count() {
+        scratch.load_exact_posterior_row(row);
+    }
+    sum_cohort_expected_copies(scratch.cohort_summing_buffers_mut());
+    FrequencyLoopOutcome {
+        passes: 1,
+        converged: true,
+    }
+}
+
+/// The exact posterior at a locus of three or more alleles, every row's answer left in the
+/// scratch's minor-alleles computation.
+fn run_minor_alleles_together<SsrEmissionScratch>(
+    scratch: &mut CallingScratch<SsrEmissionScratch>,
+    genotypes: &GenotypeTableView<'_>,
+) {
+    let genotype_count = genotypes.genotype_count();
+    let (exact, likelihoods, inbreeding, shares, groups, seed, group_fst) =
+        scratch.minor_alleles_inputs_mut();
+    if groups > 1 {
+        assert_eq!(
+            group_fst.len(),
+            groups,
+            "a membership split into {groups} groups reached calling without each group's F_ST"
+        );
+    }
+    exact.compute(
+        likelihoods
+            .chunks_exact(genotype_count)
+            .zip(inbreeding)
+            .zip(shares.chunks_exact(groups))
+            .map(|((log_likelihoods, &inbreeding), shares)| {
+                super::exact_posterior::minor_alleles::MultiAlleleRow {
+                    log_likelihoods,
+                    inbreeding,
+                    shares,
+                }
+            }),
+        genotypes,
+        &seed[..genotypes.allele_count()],
+        group_fst,
+    );
+}
+
+/// The exact posterior at a two-allele locus, every row's answer left in the scratch's
+/// two-allele computation, grouped or not.
+fn run_two_allele_exact_posterior<SsrEmissionScratch>(
+    scratch: &mut CallingScratch<SsrEmissionScratch>,
+    genotypes: &GenotypeTableView<'_>,
+) {
     assert_eq!(
         genotypes.allele_count(),
         2,
-        "the exact posterior is written for two alleles, and this locus has {}",
+        "the two-allele exact posterior is written for two alleles, and this locus has {}",
         genotypes.allele_count()
     );
     let genotype_count = genotypes.genotype_count();
@@ -953,7 +1012,6 @@ pub(crate) fn run_exact_posterior<SsrEmissionScratch>(
     {
         *slot = row[1];
     }
-    let row_count = scratch.row_count();
     if scratch.group_count() > 1 {
         // **A cohort split into genetic groups**: the two-level model of
         // `calling_exact_posterior_groups.md`, written for diploid loci.
@@ -997,14 +1055,6 @@ pub(crate) fn run_exact_posterior<SsrEmissionScratch>(
             ploidy,
             seed,
         );
-    }
-    for row in 0..row_count {
-        scratch.load_exact_posterior_row(row);
-    }
-    sum_cohort_expected_copies(scratch.cohort_summing_buffers_mut());
-    FrequencyLoopOutcome {
-        passes: 1,
-        converged: true,
     }
 }
 
@@ -2660,14 +2710,24 @@ where
             scratch,
         );
         // **Which computation turns the reads into genotypes**: the exact posterior where it is
-        // written for the locus — an ordinary site, two alleles and a table that does not move
-        // with a contamination estimate (`calling_exact_posterior.md` §5) — and the frequency
-        // loop everywhere else. **A cohort split into genetic groups takes the same branch**,
-        // and the computation reads the groups (`calling_exact_posterior_groups.md`), so one
-        // more sample that splits the cohort changes the prior, never which computation runs.
-        let exact = config.exact_posterior_at_two_allele_sites
+        // written for the locus — an ordinary site and a table that does not move with a
+        // contamination estimate (`calling_exact_posterior.md` §5), at two alleles under the
+        // first switch and at three or more, the major allele against the rest
+        // (`calling_multiallelic_posterior.md` §5), under the second — and the frequency loop
+        // everywhere else. **A cohort split into genetic groups takes the same branch**, and the
+        // computation reads the groups (`calling_exact_posterior_groups.md`), so one more sample
+        // that splits the cohort changes the prior, never which computation runs.
+        let switched_on = if candidates.len() == 2 {
+            config.exact_posterior_at_two_allele_sites
+        } else {
+            config.minor_alleles_together_at_multi_allele_sites
+        };
+        // Four alleles or more at a ploidy above two keep the loop: the shares' moments are
+        // filled only up to the second (`calling_multiallelic_posterior.md` §3.4).
+        let exact = switched_on
             && matches!(evidence, LocusEvidence::Generic { .. })
-            && candidates.len() == 2
+            && candidates.len() >= 2
+            && (candidates.len() <= 3 || genotypes.ploidy().get() <= 2)
             && reassembly.is_none();
         let outcome = if exact {
             run_exact_posterior(scratch, &genotypes)

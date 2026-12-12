@@ -425,11 +425,12 @@ fn generic_locus(alternatives: usize) -> (CandidateAlleles, Arc<GenotypeTable>) 
 }
 
 /// The shipped settings with the **frequency loop at every locus**, for the tests that pin the
-/// loop's own numbers at a two-allele ordinary site, which the shipped settings call by the
-/// exact posterior.
+/// loop's own numbers at an ordinary site, which the shipped settings call by the exact
+/// posterior at two alleles and at three or more.
 fn the_loop_everywhere() -> RunnableCallingLoopConfig {
     CallingLoopConfig {
         exact_posterior_at_two_allele_sites: false,
+        minor_alleles_together_at_multi_allele_sites: false,
         ..CallingLoopConfig::DEFAULT
     }
     .validate()
@@ -438,12 +439,13 @@ fn the_loop_everywhere() -> RunnableCallingLoopConfig {
 
 /// A configuration that ships, with the pass cap moved.
 ///
-/// **With the loop at every locus**, since the cap is the loop's and a two-allele ordinary site
-/// is otherwise called by the exact posterior, which runs no passes.
+/// **With the loop at every locus**, since the cap is the loop's and an ordinary site is
+/// otherwise called by the exact posterior, which runs no passes.
 fn capped_at(max_passes: u32) -> RunnableCallingLoopConfig {
     CallingLoopConfig {
         max_passes: NonZeroU32::new(max_passes).expect("a cap of at least one pass"),
         exact_posterior_at_two_allele_sites: false,
+        minor_alleles_together_at_multi_allele_sites: false,
         ..CallingLoopConfig::DEFAULT
     }
     .validate()
