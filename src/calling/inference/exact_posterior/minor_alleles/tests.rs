@@ -1,6 +1,7 @@
 use super::*;
 use crate::calling::genotype_table::GenotypeTable;
 use crate::calling::inference::exact_posterior::SampleRow;
+use crate::genetics::lgamma;
 use crate::types::Ploidy;
 
 include!("fixtures.rs");
@@ -263,5 +264,144 @@ fn every_posterior_is_normalised_and_every_sample_carries_its_ploidy_in_copies()
         assert!((total - 1.0).abs() < 1e-12);
         let copies: f64 = scratch.expected_copies(row).iter().sum();
         assert!((copies - 2.0).abs() < 1e-12);
+    }
+}
+
+/// The call, the most probable genotype, of every row.
+fn calls(scratch: &MinorAllelesScratch, rows: usize) -> Vec<usize> {
+    (0..rows)
+        .map(|row| {
+            let posterior = scratch.posterior(row);
+            (0..posterior.len()).fold(0, |best, g| {
+                if posterior[g] > posterior[best] {
+                    g
+                } else {
+                    best
+                }
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn running_the_preliminary_pass_to_convergence_changes_no_call() {
+    // Spec §3.1: the preliminary pass only ranks the alleles and sets the starting shares.
+    let split_shares: Vec<Vec<f64>> = (0..SPLIT_COUNTS.len())
+        .map(|row| match row {
+            0..8 => vec![1.0, 0.0],
+            8..14 => vec![0.0, 1.0],
+            _ => vec![0.5, 0.5],
+        })
+        .collect();
+    let cases: [(Vec<Vec<LogProb>>, usize, Vec<Vec<f64>>, Vec<f64>); 4] = [
+        (
+            REFERENCE_MAJOR_COUNTS
+                .iter()
+                .map(|c| log_likelihoods(c))
+                .collect(),
+            3,
+            vec![vec![1.0]; REFERENCE_MAJOR_COUNTS.len()],
+            vec![],
+        ),
+        (
+            ALTERNATIVE_MAJOR_COUNTS
+                .iter()
+                .map(|c| log_likelihoods(c))
+                .collect(),
+            3,
+            vec![vec![1.0]; ALTERNATIVE_MAJOR_COUNTS.len()],
+            vec![],
+        ),
+        (
+            FOUR_ALLELES_COUNTS
+                .iter()
+                .map(|c| log_likelihoods(c))
+                .collect(),
+            4,
+            vec![vec![1.0]; FOUR_ALLELES_COUNTS.len()],
+            vec![],
+        ),
+        (
+            SPLIT_COUNTS.iter().map(|c| log_likelihoods(c)).collect(),
+            3,
+            split_shares,
+            vec![0.3, 0.3],
+        ),
+    ];
+    for (case, (logs, allele_count, shares, drift_fst)) in cases.iter().enumerate() {
+        let table = GenotypeTable::build(Ploidy::DIPLOID, *allele_count);
+        let mut by_passes = Vec::new();
+        for passes in [PRELIMINARY_PASSES, 200] {
+            let mut scratch = MinorAllelesScratch::default();
+            scratch.compute_with_passes(
+                logs.iter()
+                    .zip(shares)
+                    .enumerate()
+                    .map(|(row, (l, s))| MultiAlleleRow {
+                        log_likelihoods: l,
+                        inbreeding: inbreeding(row),
+                        shares: s,
+                    }),
+                &table.view(),
+                &seed(*allele_count),
+                drift_fst,
+                passes,
+            );
+            by_passes.push(calls(&scratch, logs.len()));
+        }
+        assert_eq!(by_passes[0], by_passes[1], "case {case}");
+    }
+}
+
+#[test]
+fn one_sample_at_ploidy_four_gets_the_dirichlet_multinomial_prior() {
+    // At ploidy four the share rows are written at degree four and the prior reads every moment
+    // of the share up to the fourth (spec §3.4–3.5).
+    let ploidy = Ploidy::try_new(4).unwrap();
+    let table = GenotypeTable::build(ploidy, 3);
+    let view = table.view();
+    let genotype_count = view.genotype_count();
+    let counts = view.genotype_allele_counts();
+    // Any likelihoods: the posterior is the likelihood times the prior.
+    let logs: Vec<LogProb> = (0..genotype_count)
+        .map(|g| LogProb(-0.37 * (g % 5) as f64 - 0.11 * (g % 3) as f64))
+        .collect();
+    let alpha = [1.3, 0.4, 0.25];
+    let total: f64 = alpha.iter().sum();
+    for f in [0.0, 0.6] {
+        let mut scratch = MinorAllelesScratch::default();
+        scratch.compute(
+            std::iter::once(MultiAlleleRow {
+                log_likelihoods: &logs,
+                inbreeding: InbreedingF::try_new(f).unwrap(),
+                shares: &[1.0],
+            }),
+            &view,
+            &alpha,
+            &[],
+        );
+        let mut want: Vec<f64> = (0..genotype_count)
+            .map(|g| {
+                let c = &counts[g * 3..(g + 1) * 3];
+                let mut log_outbred =
+                    view.log_multinomial_coeffs()[g] + lgamma(total) - lgamma(total + 4.0);
+                for a in 0..3 {
+                    log_outbred += lgamma(alpha[a] + f64::from(c[a])) - lgamma(alpha[a]);
+                }
+                let by_descent = (0..3)
+                    .find(|&a| c[a] == 4)
+                    .map_or(0.0, |a| alpha[a] / total);
+                float::exp(logs[g].get()) * ((1.0 - f) * float::exp(log_outbred) + f * by_descent)
+            })
+            .collect();
+        let sum: f64 = want.iter().sum();
+        want.iter_mut().for_each(|w| *w /= sum);
+        let worst = scratch
+            .posterior(0)
+            .iter()
+            .zip(&want)
+            .map(|(got, want)| (got - want).abs())
+            .fold(0.0, f64::max);
+        assert!(worst < 1e-7, "F {f}: largest difference {worst}");
     }
 }

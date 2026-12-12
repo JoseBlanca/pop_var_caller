@@ -2722,9 +2722,12 @@ where
         } else {
             config.minor_alleles_together_at_multi_allele_sites
         };
+        // Four alleles or more at a ploidy above two keep the loop: the shares' moments are
+        // filled only up to the second (`calling_multiallelic_posterior.md` §3.4).
         let exact = switched_on
             && matches!(evidence, LocusEvidence::Generic { .. })
             && candidates.len() >= 2
+            && (candidates.len() <= 3 || genotypes.ploidy().get() <= 2)
             && reassembly.is_none();
         let outcome = if exact {
             run_exact_posterior(scratch, &genotypes)

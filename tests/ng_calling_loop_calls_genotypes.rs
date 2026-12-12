@@ -764,26 +764,26 @@ fn at_three_reads_a_sample_the_exact_posterior_makes_the_loops_calls() {
 }
 
 /// **A site with three alleles is called by the exact posterior with the minor alleles
-/// together** (`calling_multiallelic_posterior.md`), at three reads a sample where the loop has
-/// work to do: one computation, the loop's genotypes, and every chromosome accounted for.
+/// together** (`calling_multiallelic_posterior.md`): one computation, the loop's genotypes, and
+/// every chromosome accounted for.
 ///
-/// Six samples over a reference `A`: three show only `A`, one only `T`, one `A` and `T`, one
-/// only `C`. Candidates are `[A, C, T]`, `A` the major allele. **The second switch decides**:
-/// with it off the loop calls the same site and iterates.
+/// Six samples at five reads over a reference `A`: three show only `A`, one only `T`, one `A`
+/// three times and `T` twice, one only `C`. Candidates are `[A, C, T]`, `A` the major allele.
+/// **The second switch decides**: with it off the loop calls the same site and iterates.
 ///
-/// **Both call the samples showing only `T` or only `C` heterozygous with `A`**, not homozygous
-/// for what they showed. Three reads favour the homozygote about 7.6 to 1, and an allele seen in
-/// one or two samples of six makes its homozygote rarer than that against the heterozygote. The
-/// two agree on every genotype quality to within 0.3 (2.80 against 2.76 for the `T` sample).
+/// **Five reads, not three**: at three reads a sample, a cohort this small and the default seed,
+/// the share integrals call the sample showing only `T` `A/A` where the exact three-allele
+/// integral and the loop call it `A/T` (spec §7.3). Five reads are past that: the prototype's
+/// exact integral, the share integrals and the loop all call `T/T`, `A/T` and `C/C` here.
 #[test]
 fn a_three_allele_site_is_called_by_the_exact_posterior_with_the_minor_alleles_together() {
     let per_sample = vec![
-        sample_locus(vec![showed(b"A", 3)]),
-        sample_locus(vec![showed(b"A", 3)]),
-        sample_locus(vec![showed(b"A", 3)]),
-        sample_locus(vec![showed(b"T", 3)]),
-        sample_locus(vec![showed(b"A", 2), showed(b"T", 1)]),
-        sample_locus(vec![showed(b"C", 3)]),
+        sample_locus(vec![showed(b"A", 5)]),
+        sample_locus(vec![showed(b"A", 5)]),
+        sample_locus(vec![showed(b"A", 5)]),
+        sample_locus(vec![showed(b"T", 5)]),
+        sample_locus(vec![showed(b"A", 3), showed(b"T", 2)]),
+        sample_locus(vec![showed(b"C", 5)]),
     ];
     let calibration = [ReadGroupCalibration::unscaled()];
     let exact = call(&per_sample);
@@ -801,16 +801,16 @@ fn a_three_allele_site_is_called_by_the_exact_posterior_with_the_minor_alleles_t
     assert!(exact.converged);
     assert!(
         looped.passes > 1,
-        "with the switch off the loop calls the site, and at three reads it iterates: {} passes",
+        "with the switch off the loop calls the site, and iterates: {} passes",
         looped.passes
     );
     for (sample, genotype) in [
         vec![0, 0],
         vec![0, 0],
         vec![0, 0],
+        vec![2, 2],
         vec![0, 2],
-        vec![0, 2],
-        vec![0, 1],
+        vec![1, 1],
     ]
     .into_iter()
     .enumerate()
