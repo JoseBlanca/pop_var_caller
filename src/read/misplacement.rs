@@ -490,10 +490,14 @@ impl MisplacementLookahead {
         } else {
             unexplained
         };
-        // **The read's error is left as the aligner and the base qualities set it**; its chance
-        // of having come from elsewhere travels beside it, and the likelihood weighs the read
-        // by it (`read_likelihoods.md` §2.1).
+        // **The read's chance of having come from elsewhere travels beside it**, and the
+        // likelihood weighs the read by it (`read_likelihoods.md` §2.1). **Its error keeps that
+        // chance as a floor, up to one in a thousand** ([`error_floor_from_misplacement`]).
         read.ln_placed = self.model.ln_placed(read.mapq, unexplained, counted);
+        read.mq_log_err = error_floor_from_misplacement(
+            read.mq_log_err,
+            self.model.ln_misplaced(read.mapq, unexplained, counted),
+        );
         // **The read's differences go with it**, for the walk's shared-difference count
         // (`crate::locus_generation::pileup::shared_differences`): they were found here
         // already, and finding them again in the walk would compare every base twice. A read
@@ -601,6 +605,32 @@ impl MisplacementLookahead {
         let shown = self.differences.get(&difference).copied().unwrap_or(0);
         column_calls_variant(f64::from(shown), self.depth_at(difference.0))
     }
+}
+
+/// The largest chance of having come from elsewhere that a read's error is floored at: one in a
+/// thousand, as a natural log.
+pub const LN_ERROR_FLOOR_CAP: f64 = -6.907_755_278_982_137;
+
+/// **A read's mapping error, floored at its chance of having come from elsewhere, up to one in a
+/// thousand.** Every argument is a natural log; `NaN` in the chance is charged as the cap.
+///
+/// The read's weight carries that chance into the likelihood, but an observation pools its reads'
+/// errors as a geometric mean before the weight is applied (`read_likelihoods.md` §2.3), and one
+/// read whose base and mapping quality claim an error of one in ten million (a recalibrated base
+/// above Q60 at MAPQ 70) then pulls its observation's mean down for every read beside it. Below
+/// the cap the floor is the error the misplacement term charged before the weight existed, and at
+/// 10x on HG002 removing it added about 300 false heterozygous SNPs from two alternative reads in
+/// ten (implementation report `read_weight_2026-12-11.md`, §4). Above the cap the weight alone
+/// carries the chance: charging a likely-misplaced read as a misread as well would bring back the
+/// pull toward the heterozygote that the weight removes.
+#[must_use]
+pub fn error_floor_from_misplacement(mq_log_err: f64, ln_misplaced: f64) -> f64 {
+    let floor = if ln_misplaced.is_nan() {
+        LN_ERROR_FLOOR_CAP
+    } else {
+        ln_misplaced.min(LN_ERROR_FLOOR_CAP)
+    };
+    mq_log_err.max(floor)
 }
 
 /// Does a one-column genotyper call this difference — `shown` of `depth` reads — non-reference?
@@ -866,6 +896,25 @@ mod tests {
 
     /// **A column calls a homozygous variant with one or two reads of twenty showing the
     /// reference, and a heterozygote with ten**; the read itself is left out by the caller.
+    /// **A read's error is floored at its chance of having come from elsewhere, up to one in a
+    /// thousand**: one in a million raises an error of one in ten million to one in a million, one
+    /// in ten raises it only to one in a thousand, and an error already above the floor stays.
+    #[test]
+    fn the_error_floor_is_the_misplacement_chance_up_to_one_in_a_thousand() {
+        let ln = |p: f64| p.ln();
+        assert_eq!(error_floor_from_misplacement(ln(1e-7), ln(1e-6)), ln(1e-6));
+        assert_eq!(
+            error_floor_from_misplacement(ln(1e-7), ln(0.1)),
+            LN_ERROR_FLOOR_CAP
+        );
+        assert_eq!(error_floor_from_misplacement(ln(0.01), ln(0.1)), ln(0.01));
+        assert_eq!(
+            error_floor_from_misplacement(ln(1e-7), f64::NAN),
+            LN_ERROR_FLOOR_CAP
+        );
+        assert!((LN_ERROR_FLOOR_CAP - ln(1e-3)).abs() < 1e-12);
+    }
+
     #[test]
     fn a_column_of_nineteen_variant_reads_in_twenty_is_homozygous() {
         assert!(column_calls_homozygous_variant(19.0, 19.0));
