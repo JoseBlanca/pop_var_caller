@@ -405,3 +405,28 @@ fn one_sample_at_ploidy_four_gets_the_dirichlet_multinomial_prior() {
         assert!(worst < 1e-7, "F {f}: largest difference {worst}");
     }
 }
+
+#[test]
+fn a_split_cohort_with_almost_no_minor_copies_holds_the_shares_drift_in_range() {
+    // At F_ST 0.79 and one weak read of each minor allele the share's own F_ST,
+    // `F_ST / (F_ST + (1 − F_ST) u0)`, is above 0.99, outside what the grouped integral takes;
+    // it is held at 0.99 (spec §3.4). The oracle's tomato16 run met this.
+    let mut counts = vec![[10_u32, 0, 0]; 16];
+    counts[3] = [9, 1, 0];
+    counts[12] = [9, 0, 1];
+    let logs: Vec<Vec<LogProb>> = counts.iter().map(|c| log_likelihoods(c)).collect();
+    let shares: Vec<Vec<f64>> = (0..logs.len())
+        .map(|row| {
+            if row < 8 {
+                vec![1.0, 0.0]
+            } else {
+                vec![0.0, 1.0]
+            }
+        })
+        .collect();
+    let scratch = run(&logs, 3, &shares, &[0.79, 0.79]);
+    for row in 0..logs.len() {
+        let total: f64 = scratch.posterior(row).iter().sum();
+        assert!((total - 1.0).abs() < 1e-12, "row {row}");
+    }
+}

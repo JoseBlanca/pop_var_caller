@@ -37,6 +37,7 @@ use super::{CopiesRow, ExactPosteriorScratch};
 use crate::calling::genotype_table::GenotypeTableView;
 use crate::calling::quality::reads_said_nothing;
 use crate::float;
+use crate::genetic_groups::membership::GROUP_FST_RANGE;
 use crate::types::{InbreedingF, LogProb};
 
 /// Passes of the preliminary plug-in posterior. Its copies only pick the major allele and set
@@ -533,8 +534,14 @@ impl MinorAllelesScratch {
         if group_count > 1 {
             let u0 = self.minor_mean.iter().sum::<f64>() / self.rows as f64;
             self.share_fst.clear();
-            self.share_fst
-                .extend(drift_fst.iter().map(|&f| f / (f + (1.0 - f) * u0)));
+            // Held inside the range every group's F_ST is held in: with few minor copies the
+            // share's own runs to one, and at 0.99 the groups already say almost nothing about
+            // each other's shares (spec §3.4).
+            self.share_fst.extend(
+                drift_fst.iter().map(|&f| {
+                    (f / (f + (1.0 - f) * u0)).clamp(GROUP_FST_RANGE.0, GROUP_FST_RANGE.1)
+                }),
+            );
         }
         self.share_mean.clear();
         self.share_mean.resize(self.rows * allele_count, 0.0);

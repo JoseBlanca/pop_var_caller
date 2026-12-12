@@ -29,6 +29,7 @@ model now decides how little.
 5. The prior from those moments, as in `share_integral.py`.
 """
 
+import os
 import sys
 
 import numpy as np
@@ -48,8 +49,13 @@ def share_log_marginals(L, F, Eu, v, vc):
     return out
 
 
+# pvc holds every group's F_ST inside (0.001, 0.99) (`GROUP_FST_RANGE`), the share's too.
+# `SHARE_FST_MAX=1` runs without the cap.
+SHARE_FST_MAX = float(os.environ.get("SHARE_FST_MAX", 0.99))
+
+
 def share_fsts(fsts, u0):
-    return [None if f is None else 1.0 / (1.0 + (1 - f) / f * u0) for f in fsts]
+    return [None if f is None else min(1.0 / (1.0 + (1 - f) / f * u0), SHARE_FST_MAX) for f in fsts]
 
 
 def group_share_integrals(L, F, Q, alpha, fsts, z):
