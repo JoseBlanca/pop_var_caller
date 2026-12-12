@@ -1497,6 +1497,8 @@ impl SupportSums {
         self.misplacement.add(&crate::types::MisplacementTally {
             likely_misplaced_reads: sequence.misplacement.likely_misplaced_reads,
             likely_misplaced_ln_placed: sequence.misplacement.likely_misplaced_ln_placed.nats(),
+            doubtful_reads: sequence.misplacement.doubtful_reads,
+            doubtful_ln_placed: sequence.misplacement.doubtful_ln_placed.nats(),
             other_ln_placed: sequence.misplacement.other_ln_placed.nats(),
         });
     }
@@ -1649,9 +1651,7 @@ fn share_of_one_read(
         .map(|sighting| {
             let sequence =
                 &records[sighting.record as usize].observations[sighting.sequence as usize];
-            (sequence.misplacement.likely_misplaced_ln_placed.nats()
-                + sequence.misplacement.other_ln_placed.nats())
-                / f64::from(sequence.num_obs)
+            sequence.misplacement.total_ln_placed() / f64::from(sequence.num_obs)
         })
         .fold(0.0, f64::min);
     share.misplacement = crate::types::MisplacementTally::of_read(weakest_mean_ln_placed);

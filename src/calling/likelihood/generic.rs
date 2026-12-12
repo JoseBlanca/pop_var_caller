@@ -1031,7 +1031,7 @@ pub fn assemble_genotype_log_likelihood_row(
         let contrast_elsewhere = scratch.mismapped_share_of_supported(at);
         let contrast_here = 1.0 - contrast_elsewhere;
         // **And each read's own chance of having come from elsewhere**, from its differences
-        // against its columns (`read::misplacement`), pooled in two groups (spec §2.3). Each
+        // against its columns (`read::misplacement`), pooled in three groups (spec §2.3). Each
         // group is scored at its geometric mean of `1 − m`. A read from elsewhere shows
         // `u(o)` whatever the genotype ([`read_from_elsewhere_shows`]).
         let groups = read_weight_groups(observation);
@@ -1139,14 +1139,14 @@ fn partial_from_elsewhere_shows(partial_at: usize, scratch: &super::GenericRowSc
     })
 }
 
-/// An observation's reads in the two groups its misplacement sums keep, each as
+/// An observation's reads in the three groups its misplacement sums keep, each as
 /// `(reads, mean ln(1 − m))` ([`MisplacementSums::groups`](crate::types::MisplacementSums::groups));
 /// one group of every read at `m = 0` when the weight is switched off.
-fn read_weight_groups(observation: &super::GenericObservation) -> [(u32, f64); 2] {
+fn read_weight_groups(observation: &super::GenericObservation) -> [(u32, f64); 3] {
     if read_weight_in_force() {
         observation.misplacement.groups(observation.num_reads)
     } else {
-        [(0, 0.0), (observation.num_reads, 0.0)]
+        [(0, 0.0), (0, 0.0), (observation.num_reads, 0.0)]
     }
 }
 
@@ -1189,12 +1189,12 @@ fn score_partials(
     let mut log_mixture = [f64::NAN; MAX_PLOIDY_COPIES + 1];
     for (partial_at, partial) in evidence.partials.iter().enumerate() {
         // **Each read's chance of having come from elsewhere**, weighed as a complete read's is
-        // (spec §2.1, amended 2026-12-11): the reads in their two groups, each at its geometric
+        // (spec §2.1, amended 2026-12-11): the reads in their three groups, each at its geometric
         // mean of `1 − m`, a read from elsewhere showing `u` whatever the genotype.
         let groups = if read_weight_in_force() {
             partial.misplacement.groups(partial.num_reads)
         } else {
-            [(0, 0.0), (partial.num_reads, 0.0)]
+            [(0, 0.0), (0, 0.0), (partial.num_reads, 0.0)]
         };
         let shown_from_elsewhere = partial_from_elsewhere_shows(partial_at, scratch);
         let contamination_fraction = contamination.fraction_of(partial.read_group);
@@ -1942,8 +1942,9 @@ mod tests {
         let mut misplaced = placed;
         misplaced[0].misplacement = crate::types::MisplacementSums {
             likely_misplaced_reads: 2,
-            likely_misplaced_ln_placed: crate::types::SummedLogError::from_nats(-60.0),
-            other_ln_placed: crate::types::SummedLogError::NONE,
+            likely_misplaced_ln_placed: crate::types::SummedLnPlaced::from_nats(-60.0),
+            other_ln_placed: crate::types::SummedLnPlaced::NONE,
+            ..crate::types::MisplacementSums::NONE
         };
         let weighed = row(
             &GenericSampleEvidence::new(&misplaced, 0.0, &[]),
@@ -1977,8 +1978,9 @@ mod tests {
         let mut zero_sums = plain;
         zero_sums[1].misplacement = crate::types::MisplacementSums {
             likely_misplaced_reads: 0,
-            likely_misplaced_ln_placed: crate::types::SummedLogError::NONE,
-            other_ln_placed: crate::types::SummedLogError::NONE,
+            likely_misplaced_ln_placed: crate::types::SummedLnPlaced::NONE,
+            other_ln_placed: crate::types::SummedLnPlaced::NONE,
+            ..crate::types::MisplacementSums::NONE
         };
         let a = row(
             &GenericSampleEvidence::new(&plain, 0.0, &[]),
@@ -4059,8 +4061,9 @@ mod tests {
         let mut misplaced = placed.clone();
         misplaced[0].misplacement = crate::types::MisplacementSums {
             likely_misplaced_reads: 3,
-            likely_misplaced_ln_placed: crate::types::SummedLogError::from_nats(-90.0),
-            other_ln_placed: crate::types::SummedLogError::NONE,
+            likely_misplaced_ln_placed: crate::types::SummedLnPlaced::from_nats(-90.0),
+            other_ln_placed: crate::types::SummedLnPlaced::NONE,
+            ..crate::types::MisplacementSums::NONE
         };
         let weighed = row_with_partials(&[], &misplaced, &alleles, &table);
         assert!(

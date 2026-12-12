@@ -2700,8 +2700,9 @@ mod tests {
         // saved nothing measurable: a row lives for one locus on one worker. Three eights, plus
         // the two-byte allele id and the two four-byte counts padded out to sixteen.
         // 56 since the two mapping-quality sums joined it (fix A, 2026-12-05); 80 since the
-        // reads' misplacement sums did (a count and two step sums, 2026-12-11).
-        assert_eq!(std::mem::size_of::<GenericObservation>(), 80);
+        // reads' misplacement sums did (a count and two step sums, 2026-12-11), and 88 with their
+        // third group (a second count and a third sum).
+        assert_eq!(std::mem::size_of::<GenericObservation>(), 88);
         assert_eq!(std::mem::align_of::<GenericObservation>(), 8);
         assert!(!std::mem::needs_drop::<GenericObservation>());
     }

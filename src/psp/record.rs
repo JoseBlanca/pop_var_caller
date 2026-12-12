@@ -348,9 +348,10 @@ const BODY_FIELDS: [(&str, FieldEncoding); 28] = [
     // **How likely each observation's reads are to have come from another copy of the
     // sequence** (`SequenceObservation::misplacement`, `read_likelihoods.md` §2.3; added
     // 2026-12-11, format 1.5), last for the same reason. For each observation whose sums are not
-    // all zero: its index, its likely-misplaced read count, and the two summed `ln(1 − m)` as
-    // signed steps of the summed log-error's step. Empty on most records: a read that agrees with
-    // its columns at mapping quality 60 has `m` near one in a million, below one step.
+    // all zero: its index, its likely-misplaced read count and their summed `ln(1 − m)`, its
+    // doubtful read count and their sum, and the other reads' sum — each sum in signed steps of
+    // the summed log-error's step. Empty on most records: a read that agrees with its columns at
+    // mapping quality 60 has `m` near one in a million, below one step.
     (
         "observation-misplacement",
         FieldEncoding::LengthPrefixedBytes,
@@ -1148,8 +1149,8 @@ pub fn encode_record_body_reusing(
 }
 
 /// The observations' misplacement sums as one length-prefixed field: for each observation whose
-/// sums are not all zero, in observation order, its index, its likely-misplaced read count and
-/// the two summed `ln(1 − m)` in steps.
+/// sums are not all zero, in observation order, its index, then the likely-misplaced read count
+/// and sum, the doubtful read count and sum, and the other reads' sum, each sum in steps.
 fn put_misplacement(out: &mut Vec<u8>, observations: &[SequenceObservation]) {
     let mut field: Vec<u8> = Vec::new();
     for (at, observation) in observations.iter().enumerate() {
@@ -1160,6 +1161,8 @@ fn put_misplacement(out: &mut Vec<u8>, observations: &[SequenceObservation]) {
         put_varint(&mut field, at as u64);
         put_varint(&mut field, u64::from(sums.likely_misplaced_reads));
         put_signed_varint(&mut field, sums.likely_misplaced_ln_placed.steps());
+        put_varint(&mut field, u64::from(sums.doubtful_reads));
+        put_signed_varint(&mut field, sums.doubtful_ln_placed.steps());
         put_signed_varint(&mut field, sums.other_ln_placed.steps());
     }
     put_bytes(out, &field);
@@ -1600,11 +1603,15 @@ pub fn decode_record_body(
         let at = list.read_varint(OBSERVATION_MISPLACEMENT)?;
         let misplaced = list.read_varint(OBSERVATION_MISPLACEMENT)?;
         let misplaced_steps = list.read_signed_varint(OBSERVATION_MISPLACEMENT)?;
+        let doubtful = list.read_varint(OBSERVATION_MISPLACEMENT)?;
+        let doubtful_steps = list.read_signed_varint(OBSERVATION_MISPLACEMENT)?;
         let other_steps = list.read_signed_varint(OBSERVATION_MISPLACEMENT)?;
         let sums = crate::types::MisplacementSums {
             likely_misplaced_reads: u32::try_from(misplaced).unwrap_or(u32::MAX),
-            likely_misplaced_ln_placed: SummedLogError::from_steps(misplaced_steps),
-            other_ln_placed: SummedLogError::from_steps(other_steps),
+            likely_misplaced_ln_placed: crate::types::SummedLnPlaced::from_steps(misplaced_steps),
+            doubtful_reads: u32::try_from(doubtful).unwrap_or(u32::MAX),
+            doubtful_ln_placed: crate::types::SummedLnPlaced::from_steps(doubtful_steps),
+            other_ln_placed: crate::types::SummedLnPlaced::from_steps(other_steps),
         };
         // Recorded once, not all zero, with no more likely-misplaced reads than the
         // observation's, and every sum a log of a probability: zero or below.
@@ -1614,16 +1621,18 @@ pub fn decode_record_body(
             .filter(|observation| {
                 observation.misplacement == crate::types::MisplacementSums::NONE
                     && sums != crate::types::MisplacementSums::NONE
-                    && misplaced <= u64::from(observation.num_obs)
+                    && misplaced.saturating_add(doubtful) <= u64::from(observation.num_obs)
                     && misplaced_steps <= 0
+                    && doubtful_steps <= 0
                     && other_steps <= 0
             });
         let Some(observation) = observation else {
             return Err(body.malformed(
                 OBSERVATION_MISPLACEMENT,
                 format!(
-                    "observation {at} given {misplaced} likely-misplaced reads and sums of \
-                     {misplaced_steps} and {other_steps} steps, in a record of \
+                    "observation {at} given {misplaced} likely-misplaced and {doubtful} doubtful \
+                     reads and sums of {misplaced_steps}, {doubtful_steps} and {other_steps} \
+                     steps, in a record of \
                      {declared_observations} observations; sums are recorded once, not all \
                      zero, at most zero, and count at most the observation's reads"
                 ),
@@ -3491,8 +3500,10 @@ mod tests {
         let mut written = a_rich_record();
         written.observations[1].misplacement = crate::types::MisplacementSums {
             likely_misplaced_reads: 1,
-            likely_misplaced_ln_placed: SummedLogError::from_steps(-20_000),
-            other_ln_placed: SummedLogError::from_steps(-30),
+            likely_misplaced_ln_placed: crate::types::SummedLnPlaced::from_steps(-20_000),
+            doubtful_reads: 1,
+            doubtful_ln_placed: crate::types::SummedLnPlaced::from_steps(-100),
+            other_ln_placed: crate::types::SummedLnPlaced::from_steps(-30),
         };
         let (bytes, block_starts_at) = a_run_of_records(std::slice::from_ref(&written));
         let decode = |bytes: &[u8]| {
@@ -3507,13 +3518,14 @@ mod tests {
         let decoded = decode(&bytes).expect("what this encoder wrote, this decoder reads");
         assert_eq!(decoded.record, written);
 
-        // The field closes the body: its length, observation 1, one read, −20,000 and −30 steps
-        // zig-zagged.
-        let at = bytes.len() - 7;
-        assert_eq!(bytes[at..], [6, 1, 1, 191, 184, 2, 59]);
-        // Four likely-misplaced reads of three; the other reads' sum made +30 steps; observation 0
-        // named instead of 1 is fine, so name observation 3, which does not exist.
-        for (byte, value) in [(2, 4), (6, 60), (1, 3)] {
+        // The field closes the body: its length, observation 1, one likely-misplaced read at
+        // −20,000 steps, one doubtful read at −100, and the rest at −30, the sums zig-zagged.
+        let at = bytes.len() - 10;
+        assert_eq!(bytes[at..], [9, 1, 1, 191, 184, 2, 1, 199, 1, 59]);
+        // Four likely-misplaced reads, which with the doubtful one is more than the three the
+        // observation has; the other reads' sum made +30 steps; observation 0 named instead of 1
+        // is fine, so name observation 3, which does not exist.
+        for (byte, value) in [(2, 4), (9, 60), (1, 3)] {
             let mut damaged = bytes.clone();
             damaged[at + byte] = value;
             let refused = decode(&damaged);

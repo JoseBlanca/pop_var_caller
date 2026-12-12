@@ -47,7 +47,7 @@ use crate::types::{ContigId, GenomePosition, GenomeRegion, Position};
 pub const COLUMNS_VERSION: u32 = 4;
 
 /// The columns, in order. The names are the contract; see the module note.
-pub const COLUMNS: [&str; 27] = [
+pub const COLUMNS: [&str; 29] = [
     "contig",
     "start",
     "end",
@@ -79,10 +79,13 @@ pub const COLUMNS: [&str; 27] = [
     // format 2.1); empty elsewhere.
     "held_flank",
     // Version 4: the reads' chances of having been placed here from another copy of the
-    // sequence (psp format 1.5): how many are likelier from elsewhere than here, and the sum of
-    // ln(1 - m) over those and over the rest.
+    // sequence (psp format 1.5): how many are likelier from elsewhere than here and their sum of
+    // ln(1 - m), how many are doubtful (m from one in a thousand to one half) and theirs, and the
+    // rest's.
     "likely_misplaced_reads",
     "likely_misplaced_ln_placed",
+    "doubtful_reads",
+    "doubtful_ln_placed",
     "other_ln_placed",
 ];
 
@@ -249,8 +252,9 @@ fn write_header(out: &mut impl Write, header: &Header) -> io::Result<()> {
     writeln!(
         out,
         "#likely_misplaced_reads=reads whose chance m of having been placed here from another \
-         copy of the sequence is over one half; likely_misplaced_ln_placed and other_ln_placed \
-         sum ln(1 - m) over those reads and over the rest"
+         copy of the sequence is over one half, doubtful_reads those from one in a thousand to one \
+         half; likely_misplaced_ln_placed, doubtful_ln_placed and other_ln_placed sum ln(1 - m) \
+         over those reads, these and the rest"
     )?;
     writeln!(out, "{}", COLUMNS.join("\t"))
 }
@@ -265,11 +269,11 @@ fn write_record(
     let Some(record) = &streamed.record else {
         // Too large to hold: the head is all there is.
         write_locus_columns(out, header, head, None)?;
-        return writeln!(out, "\ttoo_large_to_hold\t\t\t\t\t\t\t\t\t\t\t\t\t\t");
+        return writeln!(out, "\ttoo_large_to_hold\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t");
     };
     if record.observations.is_empty() {
         write_locus_columns(out, header, head, Some(record))?;
-        return writeln!(out, "\tdecoded\t\t\t\t\t\t\t\t\t\t\t\t\t\t");
+        return writeln!(out, "\tdecoded\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t");
     }
     for observation in &record.observations {
         write_locus_columns(out, header, head, Some(record))?;
@@ -298,7 +302,7 @@ fn write_record(
         );
         writeln!(
             out,
-            "\tdecoded\t{}\t{witness}\t{positions}\t{read_group}\t{}\t{}\t{:.4}\t{}\t{}\t{}\t{}\t{}\t{:.6}\t{:.6}",
+            "\tdecoded\t{}\t{witness}\t{positions}\t{read_group}\t{}\t{}\t{:.4}\t{}\t{}\t{}\t{}\t{}\t{:.6}\t{}\t{:.6}\t{:.6}",
             String::from_utf8_lossy(&observation.bases),
             observation.num_obs,
             observation.num_fwd,
@@ -320,6 +324,8 @@ fn write_record(
             },
             observation.misplacement.likely_misplaced_reads,
             observation.misplacement.likely_misplaced_ln_placed.nats(),
+            observation.misplacement.doubtful_reads,
+            observation.misplacement.doubtful_ln_placed.nats(),
             observation.misplacement.other_ln_placed.nats(),
         )?;
     }
@@ -511,7 +517,7 @@ mod tests {
     fn every_row_has_as_many_columns_as_the_header_names() {
         // The two head-only rows: 12 locus columns, then the rest padded.
         let locus_columns = 12;
-        let padded = "\ttoo_large_to_hold\t\t\t\t\t\t\t\t\t\t\t\t\t\t";
+        let padded = "\ttoo_large_to_hold\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t";
         assert_eq!(locus_columns + padded.matches('\t').count(), COLUMNS.len());
     }
 }

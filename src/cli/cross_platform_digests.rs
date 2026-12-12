@@ -655,7 +655,7 @@ mod tests {
     /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
     /// It was `f7a51b9820c76c86859633bca31ce56f` on `bq-recal`
     /// and `d237301333d0457bb4846d5ecfce7152` on `principled`.
-    const CALLS_MD5: &str = "ec927af0327be6e6db49a68a408be42e";
+    const CALLS_MD5: &str = "6c0f8e3e19ffd0f64b974b3a0b4137f4";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -1156,7 +1156,7 @@ mod tests {
     /// `1/1` by more than its chance of having come from elsewhere allows. With the weight
     /// switched off (`PVC_READ_WEIGHT=off`) the old checksum comes back. Recorded in the Linux
     /// container (arm64). It was `a8a2433be5a88b9f406286b6100f0ad2`.
-    const WITH_ERRORS_CALLS_MD5: &str = "15981de2b77c84483feb1a91dcc14e5a";
+    const WITH_ERRORS_CALLS_MD5: &str = "0522f1a4a1f777d40e6fb3a42fc2c6e3";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1684,7 +1684,7 @@ mod tests {
     /// keeps its call. The fixture's reads carry simulated sequencing errors, so those two reads
     /// carry differences their columns do not explain. With `PVC_READ_WEIGHT=off` the old
     /// checksum comes back. It was `d10769865832589264b9fc1edce8b92d`.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "fa04c9ae32a14ee444b09c7d41853b42";
+    const OF_21_SAMPLES_CALLS_MD5: &str = "f637cb1af6e286107f79e5ad494a8f24";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).
