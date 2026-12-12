@@ -652,6 +652,12 @@ pub struct ParametersFile {
     /// under the built-in defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub misread_after_runs: Option<MisreadAfterRuns>,
+    /// **Each sample's model of autozygosity along its genome** (`local_autozygosity.md` §4.3) —
+    /// informational: calling reads the segments file beside this one, never this section. Absent
+    /// unless the autozygosity step ran; an older build refuses a file that carries it, as an
+    /// unknown key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autozygosity: Option<Autozygosity>,
     /// How often a read slips a repeat, and what lengths a tract's chromosomes are spread over
     /// (spec §3.7).
     pub repeat_tracts: RepeatTracts,
@@ -1350,6 +1356,57 @@ pub struct RepeatTractsLeftOut {
 pub struct MisreadAfterRuns {
     /// One row per read group and entry of the table.
     pub entries: Vec<MisreadAfterRunRow>,
+}
+
+/// **`[autozygosity]` — each sample's fitted model of autozygosity along its genome**
+/// (`local_autozygosity.md` §3.4, §4.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Autozygosity {
+    /// One row a sample, in the run's sample order.
+    pub by_sample: Vec<AutozygosityRow>,
+}
+
+/// One sample's fitted model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutozygosityRow {
+    /// The sample's name.
+    pub sample: String,
+    /// How long an autozygous segment lasts on average, in bases.
+    pub autozygous_segment_bp: f64,
+    /// How long a non-autozygous segment lasts on average, in bases.
+    pub non_autozygous_segment_bp: f64,
+    /// The share of the sample's sites in the autozygous state, each weighted by the distance it
+    /// stands for.
+    pub autozygous_share: f64,
+    /// The probability a site shows a heterozygote whatever the state.
+    pub false_heterozygote_rate: f64,
+    /// The share of the sample's sites in heterozygous clusters inside autozygous genome (part of
+    /// `autozygous_share`).
+    pub cluster_share: f64,
+    /// `cohort_frequency` or `own_genotype_frequencies`.
+    pub genotype_frequencies: String,
+    /// The biallelic SNP sites the model read.
+    pub sites: u64,
+    /// The segments handed to calling.
+    pub segments: u64,
+    /// **What the per-sample decision found** (spec §3.6): `segments`, `not_inbred`,
+    /// `untrustworthy`, or `declared` (the `[inbreeding]` coefficient the user declared).
+    pub outcome: String,
+    /// The evidence that the sample is inbred anywhere: the Bayesian information criterion's
+    /// difference between the model with no inbred region and the segment model. Above
+    /// `model::LEAST_EVIDENCE_OF_INBREEDING_PER_SITE` a site, with cohort frequencies, the sample
+    /// is inbred.
+    pub evidence_of_inbreeding: f64,
+    /// Reliability: the share of sites whose state is decided (probability ≤ 0.1 or ≥ 0.9).
+    pub decided_share: f64,
+    /// Reliability: expected moves between autozygous and non-autozygous genome per megabase.
+    pub expected_switches_per_mb: f64,
+    /// The segment model's log-likelihood gain over the model with no inbred region, per site.
+    pub likelihood_gain_per_site: f64,
+    /// Reliability: sites per megabase.
+    pub sites_per_mb: f64,
 }
 
 /// Where a base sits after the run a row names.
@@ -2308,6 +2365,7 @@ pub(crate) mod tests {
                     in_stutter_tail: 2,
                 }],
             }),
+            autozygosity: None,
             // **Every entry for read group 1**, since a read group with rows needs all of them;
             // the first fitted with both standard errors, the rest defaulted without, so both
             // shapes of a row are in the file. The single-length entries carry their length twice
@@ -2647,6 +2705,37 @@ pub(crate) mod tests {
         assert_eq!(read, written);
     }
 
+    /// **`[autozygosity]` survives the text**: written by `to_toml` and read back by
+    /// `from_toml` to the same rows. Kept out of [`a_file_using_every_shape`], whose text is the
+    /// checked-in golden file and whose run-parameters round trip has no field for it (calling
+    /// reads the segments file, not this section).
+    #[test]
+    fn the_autozygosity_section_survives_the_text() {
+        let mut file = a_file_using_every_shape();
+        file.autozygosity = Some(Autozygosity {
+            by_sample: vec![AutozygosityRow {
+                sample: "plant_a".to_owned(),
+                autozygous_segment_bp: 812_345.0,
+                non_autozygous_segment_bp: 54_321.0,
+                autozygous_share: 0.875,
+                false_heterozygote_rate: 0.000_125,
+                cluster_share: 0.004_5,
+                genotype_frequencies: "cohort_frequency".to_owned(),
+                sites: 4_321,
+                segments: 17,
+                outcome: "segments".to_owned(),
+                evidence_of_inbreeding: 1_234.5,
+                decided_share: 0.9375,
+                expected_switches_per_mb: 0.5,
+                likelihood_gain_per_site: 0.03125,
+                sites_per_mb: 812.5,
+            }],
+        });
+        let text = file.to_toml();
+        assert!(text.contains("[autozygosity]"));
+        assert_eq!(ParametersFile::from_toml(&text).expect("reads back"), file);
+    }
+
     /// **Every key and every spelling of the emitted file, pinned against a checked-in copy.**
     ///
     /// This is the test that makes the file's names a compatibility surface rather than an
@@ -2657,6 +2746,7 @@ pub(crate) mod tests {
     /// hand-written writer emits one-row-a-line inline tables and carries comments, and its
     /// golden file is `testdata/every_shape_as_written.toml`. What this one holds is the
     /// *names*, which are the same under either writer.
+
     #[test]
     fn the_whole_shape_emits_the_documented_toml() {
         let text = toml::to_string(&a_file_using_every_shape()).expect("serialises");

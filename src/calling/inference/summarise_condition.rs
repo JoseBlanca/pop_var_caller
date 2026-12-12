@@ -1531,7 +1531,14 @@ pub(crate) fn summarise_final_pass_scored_by<SsrEmissionScratch>(
     // there is nothing else to keep in step, and a sample with no row never reaches the
     // scoring at all.
     let mut row = 0_usize;
+    let local_inbreeding = crate::calling::local_inbreeding::active();
     for (run_sample, &inbreeding) in inbreeding_by_sample.iter().enumerate() {
+        let inbreeding = crate::calling::local_inbreeding::inbreeding_at(
+            local_inbreeding.as_deref(),
+            run_sample,
+            evidence.region(),
+            inbreeding,
+        );
         // **The map the table build read, not the predicate it was built from.** Deriving
         // "which samples have rows" a second way and comparing only the two counts would let a
         // *permutation* through — the table filled for one sample and read for another — which
@@ -2530,11 +2537,17 @@ where
         // throw the claims away and leave the locus with none — which the first read of the
         // map then refuses by name, "0 of them were claimed" (measured by swapping the two).
         scratch.prepare_for_locus(callable_sample_count, &candidates, &genotypes);
+        let local_inbreeding = crate::calling::local_inbreeding::active();
         for run_sample in 0..evidence.sample_count() {
             if is_callable(evidence, run_sample) {
                 scratch.claim_row_for(
                     run_sample,
-                    parameters.inbreeding_coefficient_by_sample()[run_sample],
+                    crate::calling::local_inbreeding::inbreeding_at(
+                        local_inbreeding.as_deref(),
+                        run_sample,
+                        evidence.region(),
+                        parameters.inbreeding_coefficient_by_sample()[run_sample],
+                    ),
                 );
             }
         }
@@ -2799,6 +2812,99 @@ where
             weakest_warrant,
             repeat_tract,
         )
+    }
+}
+
+/// **One two-allele SNP site's genotype likelihoods and cohort allele frequency, for the
+/// autozygosity step's first pass** (`doc/devel/ng/spec/local_autozygosity.md` §2): calling's own
+/// read likelihoods under the run's fitted error model — calibration, misread charges and, where
+/// the parameters file fitted any, each read group's contamination drawn from its sequencing
+/// batch's frequencies — and calling's own frequency loop, with every sample's coefficient 0 so
+/// the frequency is the cohort's under random mating.
+///
+/// **What it does not do is everything after the loop**: no genotype is called, no quality is
+/// scored, no record is built. That is the whole of the saving over a calling pass at the sites
+/// it reads; the rest is in which loci reach it (`run::callers::walk_two_allele_snp_sites`).
+///
+/// The caller has checked that `candidates` are two alleles of one base each and that some
+/// sample can be called at the locus.
+pub(crate) fn two_allele_site_likelihoods<SsrEmissionScratch>(
+    evidence: &LocusEvidence<'_>,
+    parameters: &FrozenParameters<'_>,
+    candidates: &CandidateAlleles,
+    prior: &dyn GenotypePriorModel,
+    config: &RunnableCallingLoopConfig,
+    scratch: &mut CallingScratch<SsrEmissionScratch>,
+) -> crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods {
+    evidence.assert_matches_locus_and_run(candidates, parameters);
+    assert!(
+        matches!(evidence, LocusEvidence::Generic { .. }) && candidates.len() == 2,
+        "the first pass reads two-allele SNP sites only; {} is not one",
+        evidence.region()
+    );
+    let table = GenotypeTable::build(parameters.ploidy(), candidates.len());
+    let genotypes = table.view();
+    assert_eq!(
+        genotypes.genotype_count(),
+        3,
+        "the first pass runs at ploidy 2 only, so a two-allele site has three genotypes"
+    );
+    scratch.prepare_for_locus(evidence.callable_sample_count(), candidates, &genotypes);
+    let random_mating = InbreedingF::try_new(0.0).expect("zero is a coefficient");
+    for run_sample in 0..evidence.sample_count() {
+        if is_callable(evidence, run_sample) {
+            scratch.claim_row_for(run_sample, random_mating);
+        }
+    }
+    let contaminated = !parameters.contamination_is_absent();
+    if contaminated {
+        scratch.prepare_contaminant_tables(parameters.batch_count(), parameters.sample_count());
+    }
+    let _ = fill_locus_concentration(
+        parameters.prior_seed(),
+        variant_class_of(candidates),
+        candidates.len(),
+        scratch.seed_concentration_mut(),
+    );
+    fill_generic_locus_emissions(evidence, parameters, candidates, &genotypes, scratch);
+    let reassembly = contaminated.then(|| TableReassembly::of(evidence, parameters));
+    assemble_genotype_likelihood_table(
+        evidence,
+        parameters,
+        &genotypes,
+        if contaminated {
+            ContaminantFrequencies::TheReadsAlone
+        } else {
+            ContaminantFrequencies::NoneFitted
+        },
+        scratch,
+    );
+    let _ = run_frequency_loop(scratch, &genotypes, prior, config, reassembly.as_ref());
+    // The likelihoods against the frequencies the loop settled on, as calling's final pass reads.
+    if let Some(reassembly) = reassembly.as_ref() {
+        reassembly.assemble(
+            &genotypes,
+            ContaminantFrequencies::TheLoopsOwnEstimate,
+            scratch,
+        );
+    }
+    let copies = scratch.cohort_expected_copies();
+    let alternative_copies = copies[1];
+    let copies_scored = copies[0] + copies[1];
+    let mut log_likelihoods = vec![None; evidence.sample_count()];
+    for row in 0..scratch.row_count() {
+        let run_sample = scratch.run_sample_of_each_row()[row];
+        let row_values = scratch.sample_genotype_likelihoods(row);
+        log_likelihoods[run_sample] = Some([
+            row_values[0].get(),
+            row_values[1].get(),
+            row_values[2].get(),
+        ]);
+    }
+    crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods {
+        alternative_copies,
+        copies_scored,
+        log_likelihoods,
     }
 }
 
