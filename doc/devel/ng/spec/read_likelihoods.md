@@ -399,10 +399,14 @@ mixture as deferred and says what it would cost to enable.
 
 > **AMENDED 2026-12-11: the per-read misplacement weight of §2.1 is pooled by a third rule, and the
 > psp carries what it needs (format 1.5).** `log[(1 − m_r)x + m_r u]` is not additive in `m_r`
-> either, so an observation carries, beside `q_sum`, its reads split at `m = ½` into two groups:
-> the number of reads above it, and `Σ ln(1 − m)` over each group
-> (`MisplacementSums`, `src/types.rs`; the record field `observation-misplacement`). **3. Within
-> each group the reads are scored at the group's geometric mean of `1 − m`.** That is exact where
+> either, so an observation carries, beside `q_sum`, its reads split into three groups — likely
+> misplaced (`m > ½`), doubtful (`1/1000 ≤ m ≤ ½`) and placed (the rest) — with the number of
+> reads in the first two and `Σ ln(1 − m)` over each of the three, kept in steps of 2⁻³² of a
+> natural log (`MisplacementSums` and `SummedLnPlaced`, `src/types.rs`; the record field
+> `observation-misplacement`). **3. Within each group the reads are scored at the group's
+> geometric mean of `1 − m`.** The fine step is needed because a placed read's `ln(1 − m)` is
+> about one millionth, which a step of 1/4096 rounds to nothing; the doubtful group is needed
+> because one read at `m = 1/100` among twenty placed ones otherwise raises all twenty. That is exact where
 > the reads of a group share one `m`, which is the common case at both ends: nearly every read
 > that agrees with its columns has `m` near one in a million, and the reads from one other copy
 > carry about the same differences. Where a group's reads differ, pooling moves the row by the
@@ -413,6 +417,14 @@ mixture as deferred and says what it would cost to enable.
 > mean `ln(1 − m)` puts it in. Mapping quality itself still enters as before, through the read's
 > error: `m` includes the aligner's mapping error as its prior, so it is counted twice, as a
 > misread and as a chance of being elsewhere, as it was before this amendment.
+>
+> **The read's error is also floored at `min(m, 1/1000)`** (`error_floor_from_misplacement`,
+> `src/read/misplacement.rs`). Pooling by the geometric mean of the error lets one read whose
+> qualities claim an error of one in ten million lower the error charged to every read in its
+> observation; the floor keeps the error the misplacement term charged before this amendment for
+> every read up to one in a thousand. Above that the weight alone carries the chance, because
+> charging a likely-misplaced read as a misread as well would bring back the pull toward the
+> heterozygote that the weight removes.
 
 ### 2.4 Why this is one document and not two
 
