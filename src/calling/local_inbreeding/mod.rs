@@ -53,6 +53,33 @@ impl LocalInbreeding {
 /// The source in force for this process's calling, if any.
 static ACTIVE: RwLock<Option<Arc<LocalInbreeding>>> = RwLock::new(None);
 
+#[cfg(test)]
+thread_local! {
+    /// **A source seen by this thread alone, ahead of the process's**, so a unit test can call a
+    /// locus under segments without [`install`] reaching every other test running beside it in
+    /// the same process. Calling a locus in a test runs on the test's own thread.
+    static THIS_THREAD: std::cell::RefCell<Option<Arc<LocalInbreeding>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// **Run `body` with `source` in force on this thread only** (tests), cleared afterwards even
+/// when `body` panics.
+#[cfg(test)]
+pub(crate) fn with_source_on_this_thread<T>(
+    source: LocalInbreeding,
+    body: impl FnOnce() -> T,
+) -> T {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            THIS_THREAD.with(|own| *own.borrow_mut() = None);
+        }
+    }
+    THIS_THREAD.with(|own| *own.borrow_mut() = Some(Arc::new(source)));
+    let _clear = Clear;
+    body()
+}
+
 /// **Set, or clear with `None`, what calling uses in place of the genome-wide coefficients.**
 /// A process calls one pass at a time, so a global is enough; it is read once a locus.
 pub fn install(source: Option<LocalInbreeding>) {
@@ -64,6 +91,10 @@ pub fn install(source: Option<LocalInbreeding>) {
 /// The source in force, read once a locus by the calling functions.
 #[must_use]
 pub fn active() -> Option<Arc<LocalInbreeding>> {
+    #[cfg(test)]
+    if let Some(source) = THIS_THREAD.with(|own| own.borrow().clone()) {
+        return Some(source);
+    }
     ACTIVE
         .read()
         .expect("the local-inbreeding lock is never poisoned")
