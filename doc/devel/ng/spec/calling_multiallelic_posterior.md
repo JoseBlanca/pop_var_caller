@@ -8,8 +8,8 @@ sites. The two-allele exact posterior (`calling_exact_posterior.md`) does the in
 adds the step that turns a site with more alleles into its input, and the step that turns its
 output back into a prior over every genotype.
 
-Status: specified 2026-12-12 on the owner's decision after the prototype comparison (§7). Not
-built. Branch `multiallelic-exact`, prototype `benchmarks/multiallelic_exact/proto.py`.
+Status: specified 2026-12-12 on the owner's decision after the prototype comparison (§7); share
+rule for split cohorts settled the same day (§3.4, §7.2). Not built. Branch `multiallelic-exact`, prototype `benchmarks/multiallelic_exact/proto.py`.
 
 ## 1. What this replaces, and why
 
@@ -156,11 +156,19 @@ Sample `i`'s shares are a Dirichlet over the minor alleles with concentrations
 
 - the seed's own concentration for `b`, plus every other sample's preliminary copies of `b`.
 
-In a **split cohort**, for a sample wholly in one group (share at least 0.999, as in
-`calling_exact_posterior_groups.md` §4.1), `C_b` counts that group's samples only: groups carry
-different minor alleles (§8). A sample with shares in several groups uses the cohort's `C_b`.
-The fixed shares `s̄` of §3.2 follow the same rule: per group for that group's wholly-assigned
-samples, the cohort's for the others.
+In a **split cohort**, for a sample wholly in one group `g` (share at least 0.999, as in
+`calling_exact_posterior_groups.md` §4.1), `C_b` is the group's own count,
+`C_g(b) = Σ_j Q_jg · c_j(b)`: every sample's copies weighted by its share `Q_jg` in the group, so
+an admixed sample counts in each of its groups in proportion. A sample with shares in several groups
+uses the cohort's `C_b`. The fixed shares `s̄` of §3.2 follow the same rule: group `g`'s for the
+samples wholly in it, the cohort's for the others.
+
+**Why per group** (owner, 2026-12-12): two groups can carry different minor alleles, as
+*S. pimpinellifolium* and *S. lycopersicum* can. Cohort-wide shares split the minor frequency the
+same way in both, so a sample gets half the prior its own allele deserves and real prior for an
+allele only the other group carries. Measured in §7.2: at sites where each group has its own minor
+allele, cohort-wide shares make 1.7 times as many wrong calls in the smaller group as per-group
+shares, as many as ignoring the groups altogether.
 
 The moments the prior needs are the Dirichlet-multinomial's, which pvc already computes for the
 loop (`dirichlet_multinomial.rs`): for minor copies `c = (c_b)` summing to `k`,
@@ -233,6 +241,8 @@ about the same; measured on the oracle's timing pass after the build.
 
 ## 7. Measured so far
 
+### 7.1 One group
+
 Prototype `benchmarks/multiallelic_exact/proto.py` (commits dbc05842, 2e37c17a), three-allele sites
 only, the cohort as one group. Seed `α_ref = 4.75`, `α_alt = 0.0054` per allele (tomato16's fit,
 split as pvc splits it). Half the samples at `F = 0.99`, half at 0. Four kinds of site, 25 each per
@@ -271,15 +281,57 @@ Calls that differ from the exact integral: at 10 reads and above at most 2 in 30
 (153 sites); tomato315 (about 3 reads a sample), 12 of 9,439 (36 sites). The equal split: 33 and
 52.
 
+**Sites with no real variant**, where sequencing errors alone make both minor alleles (1% of reads
+turned into one of them), 40 sites a row. False-allele calls, exact / this spec / loop:
+
+| samples | reads | false-allele calls | calls differing from exact: this spec / loop |
+|---|---|---|---|
+| 10 | 5 | 2 / 2 / 3 | 0 / 1 |
+| 50 | 5 | 2 / 2 / 3 | 0 / 3 |
+| 300 | 5 | 3 / 3 / 7 | 0 / 4 |
+| 300 | 10 | 2 / 2 / 3 | 0 / 1 |
+
+At 30 reads every count is 0.
+
+### 7.2 A split cohort
+
+`benchmarks/multiallelic_exact/proto_groups.py` (1179caa4): groups of 24, 16 and 10 samples, half
+of each at `F = 0.99`, and three outbred samples admixed half and half between each pair of groups;
+each group's frequencies drawn around the site's ancestral ones (Balding–Nichols with three
+alleles). Five kinds of site, the four of §7.1 and the no-variant one, 40 each. Judged against the
+truth only: an exact grouped integral over two frequencies per group is not affordable. Wrong calls
+of about 10,600 genotypes, false-allele calls in brackets:
+
+| F_ST | reads | loop with groups (pvc today) | per-group shares | cohort-wide shares | groups ignored |
+|---|---|---|---|---|---|
+| 0.05 | 5 | 292 (80) | 289 (76) | 288 (78) | 306 (94) |
+| 0.05 | 10 | 55 (21) | 58 (23) | 56 (21) | 56 (22) |
+| 0.3 | 5 | 233 (88) | 224 (74) | 225 (77) | 269 (121) |
+| 0.3 | 10 | 55 (22) | 55 (20) | 51 (21) | 56 (27) |
+| 0.79 | 5 | 106 (53) | 98 (32) | 104 (39) | 191 (138) |
+| 0.79 | 10 | 20 (13) | 12 (5) | 11 (3) | 32 (25) |
+
+At 30 reads every arm makes 0 or 1. The three admixed samples come out the same under every arm,
+within one call.
+
+**Each group with its own minor allele** (`private_minors.py`): 40 samples at A 70%, b 30%, and 10
+at A 70%, c 30%, half of each inbred, F_ST 0.79 in the integral, 100 sites. Wrong calls in the
+group of 10, false-allele calls over both groups in brackets:
+
+| reads | loop with groups | per-group shares | cohort-wide shares | groups ignored |
+|---|---|---|---|---|
+| 3 | 81 (103) | 84 (96) | 93 (125) | 85 (133) |
+| 5 | 37 (63) | 32 (52) | 55 (80) | 52 (82) |
+| 10 | 9 (9) | 9 (9) | 15 (16) | 15 (17) |
+
+The group of 40 changes by at most 9 wrong calls between arms.
+
 ## 8. Not settled
 
-- **Genetic groups.** The prototype ran one group. Shares per group (§3.4) are a design decision,
-  not a measurement: at F_ST 0.79 (tomato16's two groups) a minor allele can be common in one group
-  and absent from the other, and cohort-wide shares would give it to both. To be measured in the
-  prototype on grouped simulated cohorts before the build, per-group against cohort-wide shares.
-- **Sites with no real variant.** Every simulated site had real alleles. A site where errors alone
-  make two alternative alleles was not simulated; at two alleles, such sites were where the exact
-  posterior removed most false variant calls.
+- **A very small group.** Group `g`'s fixed shares `s̄` come from its own copies, so a group of 2
+  samples (tomato16's second) sets them from 4 chromosomes. The Dirichlet of §3.4 carries that
+  uncertainty into the sample's own prior; the fixed shares that read the other samples' evidence
+  do not. The simulated groups had 10 samples or more. To be read in the oracle's tomato16 calls.
 - **Four or more alleles.** The formulas hold at any `K`; only three were measured (the exact
   reference is affordable only there). 25 of 5,081 tomato63 records have four or more alleles.
 - **Ploidy above two.** The formulas hold; only diploid was measured.
@@ -288,8 +340,7 @@ Calls that differ from the exact integral: at 10 reads and above at most 2 in 30
 
 ## 9. Build plan
 
-1. **Prototype, groups**: per-group against cohort-wide shares, on grouped simulated cohorts, and
-   one simulated kind of site with no real variant (§8). Report; the owner decides the share rule.
+1. **Prototype, groups**: done (§7.2); per-group shares chosen.
 2. **The mathematics**, in `src/calling/inference/exact_posterior/minor_alleles.rs`: the
    preliminary copies, the collapsed rows, the moments the two-allele computations return, the
    shares and the prior. Tests:
