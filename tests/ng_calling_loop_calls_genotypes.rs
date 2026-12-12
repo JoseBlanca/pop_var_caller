@@ -763,6 +763,91 @@ fn at_three_reads_a_sample_the_exact_posterior_makes_the_loops_calls() {
     );
 }
 
+/// **A site with three alleles is called by the exact posterior with the minor alleles
+/// together** (`calling_multiallelic_posterior.md`), at three reads a sample where the loop has
+/// work to do: one computation, the loop's genotypes, and every chromosome accounted for.
+///
+/// Six samples over a reference `A`: three show only `A`, one only `T`, one `A` and `T`, one
+/// only `C`. Candidates are `[A, C, T]`, `A` the major allele. **The second switch decides**:
+/// with it off the loop calls the same site and iterates.
+///
+/// **Both call the samples showing only `T` or only `C` heterozygous with `A`**, not homozygous
+/// for what they showed. Three reads favour the homozygote about 7.6 to 1, and an allele seen in
+/// one or two samples of six makes its homozygote rarer than that against the heterozygote. The
+/// two agree on every genotype quality to within 0.3 (2.80 against 2.76 for the `T` sample).
+#[test]
+fn a_three_allele_site_is_called_by_the_exact_posterior_with_the_minor_alleles_together() {
+    let per_sample = vec![
+        sample_locus(vec![showed(b"A", 3)]),
+        sample_locus(vec![showed(b"A", 3)]),
+        sample_locus(vec![showed(b"A", 3)]),
+        sample_locus(vec![showed(b"T", 3)]),
+        sample_locus(vec![showed(b"A", 2), showed(b"T", 1)]),
+        sample_locus(vec![showed(b"C", 3)]),
+    ];
+    let calibration = [ReadGroupCalibration::unscaled()];
+    let exact = call(&per_sample);
+    let looped = call_under(
+        &per_sample,
+        &calibration,
+        CallingLoopConfig {
+            minor_alleles_together_at_multi_allele_sites: false,
+            ..CallingLoopConfig::DEFAULT
+        },
+    );
+
+    assert_eq!(exact.alleles().len(), 3);
+    assert_eq!(exact.passes, 1, "the exact posterior is one computation");
+    assert!(exact.converged);
+    assert!(
+        looped.passes > 1,
+        "with the switch off the loop calls the site, and at three reads it iterates: {} passes",
+        looped.passes
+    );
+    for (sample, genotype) in [
+        vec![0, 0],
+        vec![0, 0],
+        vec![0, 0],
+        vec![0, 2],
+        vec![0, 2],
+        vec![0, 1],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(genotype_of(&exact, sample), genotype, "sample {sample}");
+        assert_eq!(genotype_of(&looped, sample), genotype, "sample {sample}, loop");
+    }
+    let copies = exact.cohort_expected_copies().copies();
+    assert_eq!(copies.len(), 3, "one entry an allele");
+    assert!(
+        (copies.iter().sum::<f64>() - 12.0).abs() < 1e-9,
+        "six diploid samples hold twelve copies: {copies:?}"
+    );
+
+    // **Split into two groups**, the minor alleles both in the second: the same branch, with
+    // the groups read.
+    let mut shares = vec![vec![1.0, 0.0]; 3];
+    shares.extend(vec![vec![0.0, 1.0]; 3]);
+    let split = GroupMembership::try_new(2, &shares)
+        .expect("two groups of three")
+        .with_fst_between_groups(&[0.3])
+        .expect("one pair");
+    let grouped = call_in_groups(
+        &per_sample,
+        &calibration,
+        CallingLoopConfig::DEFAULT,
+        &split,
+    );
+    assert_eq!(grouped.passes, 1, "the exact posterior is one computation");
+    assert!(grouped.converged);
+    let copies = grouped.cohort_expected_copies().copies();
+    assert!(
+        (copies.iter().sum::<f64>() - 12.0).abs() < 1e-9,
+        "six diploid samples hold twelve copies: {copies:?}"
+    );
+}
+
 /// **A cohort split into two genetic groups is called by the exact posterior with the groups**
 /// (`calling_exact_posterior_groups.md`): one computation, and each sample's prior comes from
 /// its own group first.

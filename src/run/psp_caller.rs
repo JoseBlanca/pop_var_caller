@@ -1916,6 +1916,7 @@ mod tests {
     fn the_loop_at_every_locus() -> RunnableCallingLoopConfig {
         crate::calling::inference::CallingLoopConfig {
             exact_posterior_at_two_allele_sites: false,
+            minor_alleles_together_at_multi_allele_sites: false,
             ..crate::calling::inference::CallingLoopConfig::DEFAULT
         }
         .validate()

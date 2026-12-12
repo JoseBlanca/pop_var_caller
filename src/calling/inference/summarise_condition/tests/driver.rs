@@ -485,8 +485,9 @@ fn emission_evaluations_charge_the_partial_observations_too() {
 
 /// **The same one build at four passes as at two** — which is what "independent of the
 /// pass count" means, and what a single fixture at two passes cannot say. Three samples
-/// over three alleles, each showing one read of each: the loop takes four passes and the
-/// table is still built once.
+/// over three alleles, each showing one read of each: the loop, asked for by name since the
+/// shipped settings call this site by the exact posterior, takes four passes and the table is
+/// still built once.
 ///
 /// This is also the driver's only fixture above two samples and above two alleles.
 #[test]
@@ -519,7 +520,7 @@ fn the_table_is_built_once_at_a_locus_that_takes_four_passes() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &the_loop_everywhere(),
         &mut scratch,
     );
 

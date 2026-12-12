@@ -273,12 +273,26 @@ pub struct CallingLoopConfig {
     /// On by default: with the same seed, the loop makes more errors than the exact posterior
     /// wherever a cohort has more than one sample and fewer than ten reads a position, through
     /// its echo — a sample's reads reaching its own prior a second time through the cohort
-    /// (`doc/devel/reports/freq_loop_2026-12-10.md`). **The loop still calls every other locus**:
-    /// repeat tracts, sites with three or more alleles, and every site of a run with genetic
-    /// groups or a fitted contamination, none of which the exact posterior is written for
-    /// (`doc/devel/ng/spec/calling_exact_posterior.md` §5). Off, it calls every locus, which is
-    /// what the loop's own tests and the comparison between the two need.
+    /// (`doc/devel/reports/freq_loop_2026-12-10.md`). **It covers two-allele ordinary sites in a
+    /// cohort split into genetic groups too** (`calling_exact_posterior_groups.md`), diploid
+    /// only there. **The loop still calls** repeat tracts and every site whose likelihood table
+    /// moves with a fitted contamination (`doc/devel/ng/spec/calling_exact_posterior.md` §5);
+    /// sites with three or more alleles are the next switch's. Off, the loop calls every
+    /// two-allele site, which is what the loop's own tests and the comparison between the two
+    /// need.
     pub exact_posterior_at_two_allele_sites: bool,
+    /// Whether an ordinary site with **three or more alleles** is called by the exact posterior
+    /// with the **minor alleles together** ([`exact_posterior::minor_alleles`]): the major
+    /// allele against the rest, each genetic group's split of the minor-allele frequency read
+    /// from a preliminary pass (`doc/devel/ng/spec/calling_multiallelic_posterior.md`).
+    ///
+    /// On by default, for the reason the first switch is: it makes no more wrong calls than the
+    /// loop on the simulations of that spec's §7, and fewer where a minor allele is private to
+    /// a small group. **The loop still calls** repeat tracts, whose alleles are often several
+    /// common lengths with no single major one, and sites whose table moves with a fitted
+    /// contamination. In a split cohort it is written for diploids only. Off, the loop calls
+    /// every site with three or more alleles.
+    pub minor_alleles_together_at_multi_allele_sites: bool,
 }
 
 impl CallingLoopConfig {
@@ -288,6 +302,7 @@ impl CallingLoopConfig {
         max_passes: non_zero_default(DEFAULT_MAX_PASSES),
         discovery: DiscoveryConfig::DEFAULT,
         exact_posterior_at_two_allele_sites: true,
+        minor_alleles_together_at_multi_allele_sites: true,
     };
 
     /// Check this configuration once, and hand back the token the loop takes.

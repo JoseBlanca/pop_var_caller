@@ -210,7 +210,8 @@ As at two alleles (`calling_exact_posterior.md` §4):
 - **`passes` is 1 and `converged` is true**;
 - **site quality is unchanged**: it reads the likelihood table and the seed, never the posterior.
 
-`ScratchSpace::load_exact_posterior_row` asserts two alleles today; it takes `K` copies a row.
+`CallingScratch::load_exact_posterior_row` takes `K` copies a row, from this computation where the
+locus has three or more alleles.
 
 ## 5. Where it applies
 
@@ -344,15 +345,27 @@ The group of 40 changes by at most 9 wrong calls between arms.
 2. **The mathematics**, in `src/calling/inference/exact_posterior/minor_alleles.rs`: the
    preliminary copies, the collapsed rows, the moments the two-allele computations return, the
    shares and the prior. Tests:
-   - at two alleles, the same posteriors as `ExactPosteriorScratch` to 1e-12;
-   - at one sample, the loop's Dirichlet-multinomial prior to 1e-12;
+   - at two alleles, the same posteriors as `ExactPosteriorScratch` to 1e-11;
+   - at one sample, the loop's Dirichlet-multinomial prior to 1e-7 (measured 5e-9: the
+     quadrature's accuracy, since the integral runs even at one sample);
    - a sample whose reads said nothing changes no other sample's posterior;
    - relabelling the minor alleles relabels the output and changes nothing else;
    - an alternative allele as the major one;
-   - against fixed numbers from the prototype at three and four alleles.
+   - against fixed numbers from the prototype at three and four alleles, and in a split cohort
+     with an admixed sample, to 1e-4 (`benchmarks/multiallelic_exact/fixtures.py`).
+
+   Done.
+
 3. **Wiring**: the branch in `summarise_condition.rs`, the scratch's `K`-wide rows, the second
    switch, the integration test of `tests/ng_calling_loop_calls_genotypes.rs` at a three-allele
    site.
+
+   Done. A split cohort that is not diploid is refused under either switch. The library tests
+   that measure the loop's own passes and costs at three-allele loci ask for the loop by name.
+   The integration test's fixture, at three reads a sample, has one sample showing only `T` and
+   one only `C`; **both methods call them heterozygous with the major allele**, with genotype
+   qualities within 0.3 of each other.
+
 4. **The oracle**: which calls move on tomato16, tomato63, tomato315, and that the one-sample cases
    (hg002, tomato3x) do not move.
 5. **Accuracy on rick**, with the owner's go-ahead: inbreeding_sim and giab_trio.
