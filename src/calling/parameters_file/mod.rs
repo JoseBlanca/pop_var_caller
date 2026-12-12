@@ -288,7 +288,14 @@ use serde::{Deserialize, Serialize};
 /// the multiplier means. **A file of version 11 or older is refused**: its multiplier, about 5 on
 /// tomato, was fitted to cover errors the table now charges, and applying both would count them
 /// twice.
-pub const FORMAT_VERSION: u32 = 12;
+///
+/// **Version 13** adds `[autozygosity]`: each sample's fitted model of autozygosity along its
+/// genome, written only when the windowed inbreeding ran (`doc/devel/ng/spec/local_autozygosity.md`
+/// §4.3). No calling run reads it: calling reads the segments file beside this one. This build
+/// reads a version-12 file, which cannot carry the section; a version-12 build refuses a
+/// version-13 file.
+/// twice.
+pub const FORMAT_VERSION: u32 = 13;
 
 /// **Why a parameters file could not be used.**
 ///
@@ -3545,9 +3552,9 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
     /// Pinned so that bumping it is a deliberate act with a test to change, rather than a literal
     /// somebody edits in a fixture.
     #[test]
-    fn the_format_version_this_build_writes_is_eleven() {
-        assert_eq!(FORMAT_VERSION, 12);
-        assert_eq!(a_file_using_every_shape().format_version, 12);
+    fn the_format_version_this_build_writes_is_thirteen() {
+        assert_eq!(FORMAT_VERSION, 13);
+        assert_eq!(a_file_using_every_shape().format_version, 13);
     }
 
     /// **A version-3 file still parses, with both informational tables absent** — the fixture
@@ -3555,12 +3562,12 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
     /// outlier weight at the 0.20 a build before format 6 recorded — **but a run refuses it at
     /// its `format_version`**, as it refuses a version-11 file: since 2026-12-09 every file
     /// before version 12 carries a multiplier fitted before base-quality recalibration, which
-    /// would count the same errors twice. **A version-13 file is refused** too; and a version-3
+    /// would count the same errors twice. **A version-14 file is refused** too; and a version-3
     /// build's reader, which knows neither table, would refuse a version-4 file rather than
     /// misread it: every table refuses a key it does not know, so the written text of either
     /// table, put in a file whose shape lacks it, is refused naming the key.
     #[test]
-    fn a_file_before_version_twelve_parses_and_is_refused_and_a_version_thirteen_file_is_refused() {
+    fn a_file_before_version_twelve_parses_and_is_refused_and_a_version_fourteen_file_is_refused() {
         let mut version_three = a_file_using_every_shape();
         version_three.format_version = 3;
         version_three.ordinary_site_prior.fitted_density = None;
@@ -3616,10 +3623,10 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
             "{refusal:?}"
         );
 
-        let mut version_thirteen = a_file_using_every_shape();
-        version_thirteen.format_version = 13;
-        let read = ParametersFile::from_toml(&version_thirteen.to_toml())
-            .expect("a version-13 file with this build's keys parses");
+        let mut version_fourteen = a_file_using_every_shape();
+        version_fourteen.format_version = 14;
+        let read = ParametersFile::from_toml(&version_fourteen.to_toml())
+            .expect("a version-14 file with this build's keys parses");
         assert!(matches!(
             read.validate(),
             Err(ParametersFileError::Meaningless { field, .. }) if field == "format_version"

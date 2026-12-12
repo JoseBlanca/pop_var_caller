@@ -179,7 +179,14 @@ their reads; report §11), applied to the emissions only.
 **The allele frequency, and why it is not calling's.** Calling's frequency fit uses the inbreeding
 prior. A model whose input came from that fit would be fed the coefficient it is meant to estimate.
 The first pass runs calling's frequency loop with every coefficient set to 0, so `p_i` is the
-cohort's frequency under random mating, fitted from all samples' likelihoods. **The sample's own
+cohort's frequency under random mating, fitted from all samples' likelihoods. **It runs the loop
+whatever calling itself runs** (2026-12-12): on `principled` calling settles an ordinary site by the
+exact leave-one-out posterior ([`calling_exact_posterior.md`](calling_exact_posterior.md)) rather
+than the loop, but the model needs one point frequency per site at coefficient 0, which is what the
+loop gives, and it is cheaper. So the first pass's likelihoods are calling's to the bit and its
+frequency is the loop's, not the exact posterior's (test
+`the_first_pass_reads_calling_s_likelihoods_and_frequency_at_random_mating`). The loop runs over
+the cohort as one group, whatever genetic groups the parameters file holds. **The sample's own
 contribution is removed** before its emission is computed:
 
 ```text
@@ -452,8 +459,11 @@ genome-wide coefficients.
 **The fitted values** go into the parameters file, as an optional `[autozygosity]` section with one
 row a sample: `autozygous_segment_bp`, `non_autozygous_segment_bp`, `autozygous_share`,
 `false_heterozygote_rate`, `cluster_share`, `genotype_frequencies` (`cohort_frequency` or
-`own_genotype_frequencies`), `sites`, `segments`, and §3.6's `outcome` and measures. Calling does not read it. An older build
-refuses a file that carries it, as an unknown key; the format version is unchanged.
+`own_genotype_frequencies`), `sites`, `segments`, and §3.6's `outcome` and measures. Calling does not read it. **The
+section is format 13** (2026-12-12, when the step was merged onto `principled`, whose files were
+format 12): a file stamped 12 that carries it is refused, naming the section, and a format-12 build
+refuses any format-13 file. A run without the step writes no section, but its file is still
+format 13.
 
 ### 4.4 The fit's cost at genome scale
 
