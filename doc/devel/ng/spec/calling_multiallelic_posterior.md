@@ -12,7 +12,7 @@ over every genotype.
 Status: specified 2026-12-12 on the owner's decision after the prototype comparison (§7); share
 rule for split cohorts settled the same day (§3.4, §7.2). Built and checked by the oracle with
 shares taken from the other samples' copies (§9, steps 2–4). **The share step was replaced the same
-day by the share integrals of §3.4** (§7.3), which the Rust module does not have yet (§9, step 5).
+day by the share integrals of §3.4** (§7.3), built and checked by the oracle the same day (§9, step 5).
 Branch `multiallelic-exact`; prototypes in `benchmarks/multiallelic_exact/`.
 
 ## 1. What this replaces, and why
@@ -232,6 +232,14 @@ F_ST' = 1 / (1 + c · u0)
 freely: at `F_ST` 0.3 and a minor total of 5%, `F_ST'` is 0.9, and the groups say little about each
 other's shares. That is why per-group shares were chosen (below); the model now sets how little.
 
+**`F_ST'` is held inside the range every group's F_ST is held in**, 0.001 to 0.99
+(`GROUP_FST_RANGE`, `calling_exact_posterior_groups.md` §3). It reaches the top often: at `F_ST`
+0.79, at any site whose minor total is under 3.8%, and the oracle's tomato16 run met 0.99998, which
+the grouped integral refuses. At 0.99 the drift concentration is 0.01 and the groups already say
+almost nothing about each other's shares. In the prototype the cap changes no count of §7.3's
+split-cohort tables (F_ST 0.3 and 0.79 at 3 and 5 reads, and each group with its own minor allele
+at 2 to 10 reads).
+
 **Why per group** (owner, 2026-12-12): two groups can carry different minor alleles, as
 *S. pimpinellifolium* and *S. lycopersicum* can. Cohort-wide shares split the minor frequency the
 same way in both, so a sample gets half the prior its own allele deserves and real prior for an
@@ -250,7 +258,15 @@ E[s_b s_c] = (E[s_b] − E[s_b²]) · E[s_c] / Σ_{d≠b} E[s_d]           (then
 ```
 
 At one sample this fill gives the Dirichlet's cross moments exactly. Otherwise it is not exact, and
-it was not measured against an exact referee (§8).
+it was not measured against an exact referee (§8). It reaches second moments only, so **four
+alleles or more at a ploidy above two keep the loop**: a genotype there can carry three minor
+copies.
+
+**At a ploidy other than two** the share rows are written at degree `max(m, 2)` (a polynomial of
+lower degree raised to it), so that the integral's moments reach `E[v²]` even at ploidy one; at
+three alleles the moment `E[v^a (1 − v)^b]` of a genotype with `k = a + b` minor copies is read
+from the integral's prior over the share's copies `R(j)` at degree `M` as
+`Σ_t C(M − k, t) · R(a + t) / C(M, a + t)`.
 
 ### 3.5 Sample `i`'s prior and posterior
 
@@ -448,6 +464,33 @@ seed, `α_alt` 0.0054, at 300 samples and 3 reads, 300 and 10, 50 and 5; the def
 10, 50 and 5), it differs from the exact integral in at most 3 calls a run, the built method in up
 to 35, the loop in up to 59; converging its preliminary pass changes none of these counts.
 
+**Small cohorts**, measured after the Rust build (§9 step 5), §7.1's kinds of site, 40 of each.
+Wrong calls against the truth for the exact integral / the built method / the loop / the share
+integrals, and calls differing from the exact integral for the last three:
+
+| seed | samples | reads | wrong | differing from exact |
+|---|---:|---:|---|---|
+| default (`α_alt` 0.0005) | 6 | 3 | 128 / 114 / 102 / 132 | 35 / 58 / 5 |
+| default | 6 | 5 | 75 / 72 / 65 / 77 | 13 / 20 / 6 |
+| default | 10 | 3 | 147 / 126 / 138 / 150 | 42 / 45 / 5 |
+| default | 10 | 5 | 83 / 74 / 66 / 84 | 15 / 25 / 5 |
+| default | 20 | 3 | 223 / 211 / 209 / 225 | 31 / 56 / 3 |
+| default | 20 | 5 | 111 / 102 / 103 / 111 | 15 / 19 / 0 |
+| fitted (`α_alt` 0.0054) | 6 | 3 | 110 / 96 / 97 / 109 | 22 / 44 / 5 |
+| fitted | 6 | 5 | 67 / 67 / 64 / 67 | 6 / 12 / 0 |
+| fitted | 10 | 3 | 154 / 139 / 143 / 153 | 34 / 42 / 1 |
+| fitted | 10 | 5 | 72 / 71 / 71 / 72 | 3 / 6 / 0 |
+
+About 1,200 calls a row at 6 samples, 2,000 at 10, 3,900 at 20. **The share integrals follow the
+exact integral here too** (at most 6 calls differ). **But in cohorts of 6 to 20 the exact
+integral makes more wrong calls than the loop**: under the default seed up to a quarter more (83
+against 66 at 10 samples and 5 reads); under the fitted seed at 5 reads within 4. Every simulated
+site carries real minor alleles, which the default seed holds rare a priori, and the loop's echo
+(a sample's reads counted twice) happens to push the other way. That reading is not measured
+(§8). One case is in the integration test: six samples at three reads, where the share integrals
+call a sample showing three `T` reads `A/A` and the exact integral `A/T`; at five reads every
+method agrees.
+
 **Split cohorts**, §7.2's cohort, 40 sites of each kind. Wrong calls against the truth, false-allele
 calls in brackets; no exact referee:
 
@@ -493,7 +536,12 @@ calls than the loop or the built method, the coverage the owner leaves to refine
 - **The share's F_ST' from one `u0`.** Every group's share drifts at the F_ST' of the cohort's mean
   minor total; a group whose own minor total differs a lot from the cohort's drifts at the wrong
   rate. Not measured on its own; inside the §7.3 split-cohort figures.
-- **Ploidy above two.** The formulas hold; only diploid was measured.
+- **The seed in small cohorts.** With 6 to 20 samples, the exact integral, and the share integrals
+  with it, make more wrong calls than the loop under the default seed (§7.3). If the cause is the
+  seed holding minor alleles rarer than at sites that passed candidate selection, the remedy is
+  the seed, not this method, and it would hold at two alleles as well. Not measured.
+- **Ploidy above two.** The formulas hold; only diploid was measured, and one sample at ploidy
+  four in the tests. Four alleles or more at a ploidy above two keep the loop.
 - **Repeat tracts.** Several common allele lengths, no single major allele: the premise does not
   hold. They keep the loop.
 
@@ -574,4 +622,39 @@ calls than the loop or the built method, the coverage the owner leaves to refine
    Tests: step 2's list, with the fixtures regenerated from `group_share_integral.py` (three
    alleles, one group and split) and `share_integral.py` (four alleles, one group); and that the
    preliminary pass's length changes no call on the fixtures. Then the oracle again, as in step 4.
+
+   Built (a697c47e). The fixtures come from `spec_shares.py`, the procedure of §3.4 at any
+   allele count, identical to `group_share_integral.py` at three alleles; a 4,800-cell grid
+   moves them by at most 7 in a million. Against them the module is within 1e-4; with the
+   preliminary pass at 200 rounds no call moves; one sample at ploidy four gets the
+   Dirichlet-multinomial prior to 1e-7. Four alleles or more at a ploidy above two are routed
+   to the loop (`summarise_condition.rs`). The integration test moved from three reads a sample
+   to five (§7.3, small cohorts).
+
+   **The oracle** (one pass, `--identity`, d48de869) first stopped on tomato16, a split cohort:
+   the share's F_ST came out at 0.99998, which the grouped integral refuses; it is now held
+   inside the groups' range (§3.4). Then, as in step 4: hg002, tomato3x, tomato1, every psp,
+   both parameters files and both catalogs unchanged; tomato16's and tomato315's two calling
+   routes write the same VCF. Called genotypes that moved against the baseline (the loop) and
+   against the first version:
+
+   | output | against the baseline | against the first version | records |
+   |---|---:|---:|---|
+   | tomato16, from psps | 6 | 3 | 1,780, unchanged |
+   | tomato63, from alignments | 43 | 42 | 5,214 → 5,213 |
+   | tomato315, from psps | 55 | 29 | 769 → 767 |
+   | tomato16, refined | 4 | 5 | unchanged |
+   | tomato315, refined | 440 | 403 | 769 → 767 |
+
+   **pvc's own calls against the exact three-allele posterior** (`tmp/pvc_vs_exact.py`: the
+   prototype's exact integral on each baseline record's likelihoods, default seed, `F` 0, the
+   calls compared by bases):
+
+   | cohort | calls | baseline (the loop) | first version | share integrals |
+   |---|---:|---:|---:|---:|
+   | tomato315 | 9,439 | 40 | 28 | **10** |
+   | tomato63 | 9,278 | 42 | 41 | **8** |
+
+   tomato16 is a split cohort, which the one-group exact integral does not describe; its count
+   is 34 of 537 calls in all three.
 6. **Accuracy on rick**, with the owner's go-ahead: inbreeding_sim and giab_trio.
