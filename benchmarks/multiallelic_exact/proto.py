@@ -178,6 +178,37 @@ def exact3(L, F, alpha):
     return out / out.sum(axis=1, keepdims=True), len(p)
 
 
+# ---------------------------------------------------------------- calling's frequency loop
+
+def frequency_loop(L, F, alpha, threshold=1e-3, max_passes=50):
+    """What pvc runs today at a site with more than two alleles: each sample's prior is the
+    Dirichlet-multinomial at α plus the other samples' expected copies, iterated until the expected
+    copies stop moving (pvc's threshold and pass limit), samples with no reads contributing none."""
+    k = len(alpha)
+    gt = Genotypes(k)
+    copies = np.array([[(a == x) + (b == x) for a, b in gt.pairs] for x in range(k)], dtype=float)
+    has = np.ptp(L, axis=1) > 0
+    informative = max(1, int(has.sum()))
+    post = L / L.sum(axis=1, keepdims=True)
+
+    def step(post):
+        e = (post @ copies.T) * has[:, None]  # (N, k)
+        beta = alpha[None, :] + e.sum(axis=0)[None, :] - e
+        B = beta.sum(axis=1, keepdims=True)
+        Ep = beta / B
+        Epp = np.stack([beta[:, a] * (beta[:, b] + (a == b)) for a, b in gt.pairs], axis=1) / (B * (B + 1))
+        new = L * gt.prior(F, Epp, Ep)
+        return new / new.sum(axis=1, keepdims=True)
+
+    for _ in range(max_passes):
+        new = step(post)
+        moved = np.abs((new - post) @ copies.T * has[:, None]).sum(axis=0).max() / (2 * informative)
+        post = new
+        if moved < threshold:
+            break
+    return step(post)
+
+
 # ---------------------------------------------------------------- major against the rest
 
 def preliminary_copies(gt, L, F, alpha, passes=5):
@@ -275,6 +306,7 @@ def call_site(L, F, alpha):
     out["collapse"] = collapse(Lr, F, ar)[:, back]
     t2 = time.time()
     out["collapse_equal"] = collapse(Lr, F, ar, equal=True)[:, back]
+    out["loop"] = frequency_loop(L, F, alpha)
     return out, dict(exact_seconds=t1 - t0, collapse_seconds=t2 - t1, points=points, major=major)
 
 
@@ -341,13 +373,16 @@ def run_sim(N, depth, seed):
             covered = d > 0
             row = dict(scenario=scenario, **{k: (float(v) if k != "points" and k != "major" else int(v))
                                              for k, v in info.items()})
-            for name in ("collapse", "collapse_equal"):
+            for name in ("collapse", "collapse_equal", "loop"):
                 diff, flip = compare(arms[name], arms["exact"])
                 row[name] = dict(max_diff=float(diff.max()), over_1e3=int((diff > 1e-3).sum()),
                                  over_1e2=int((diff > 1e-2).sum()), call_changes=int(flip.sum()))
+            pairs = genotype_pairs(3)
             for name, post in arms.items():
                 call = post.argmax(axis=1)
                 row.setdefault("wrong", {})[name] = int(((call != truth) & covered).sum())
+                extra = np.array([bool(set(pairs[c]) - set(pairs[t])) for c, t in zip(call, truth)])
+                row.setdefault("false_allele", {})[name] = int((extra & covered).sum())
             row["samples"] = int(covered.sum())
             rows.append(row)
     return rows
@@ -358,12 +393,13 @@ def summarise(rows):
     for scenario in list(SCENARIOS) + ["all"]:
         rs = [r for r in rows if scenario in ("all", r["scenario"])]
         s = dict(sites=len(rs), genotypes=sum(r["samples"] for r in rs))
-        for name in ("collapse", "collapse_equal"):
+        for name in ("collapse", "collapse_equal", "loop"):
             s[name] = dict(max_diff=max(r[name]["max_diff"] for r in rs),
                            over_1e3=sum(r[name]["over_1e3"] for r in rs),
                            over_1e2=sum(r[name]["over_1e2"] for r in rs),
                            call_changes=sum(r[name]["call_changes"] for r in rs))
         s["wrong"] = {k: sum(r["wrong"][k] for r in rs) for k in rs[0]["wrong"]}
+        s["false_allele"] = {k: sum(r["false_allele"][k] for r in rs) for k in rs[0]["false_allele"]}
         s["seconds"] = dict(exact=round(sum(r["exact_seconds"] for r in rs), 1),
                             collapse=round(sum(r["collapse_seconds"] for r in rs), 1))
         out[scenario] = s
@@ -397,7 +433,7 @@ def run_vcf(path, inbreeding):
         informative = np.ptp(L, axis=1) > 0
         row = dict(pos=int(f[1]), major=info["major"], informative=int(informative.sum()),
                    exact_seconds=info["exact_seconds"], points=info["points"])
-        for name in ("collapse", "collapse_equal"):
+        for name in ("collapse", "collapse_equal", "loop"):
             diff, flip = compare(arms[name][informative], arms["exact"][informative])
             row[name] = dict(max_diff=float(diff.max()), over_1e3=int((diff > 1e-3).sum()),
                              over_1e2=int((diff > 1e-2).sum()), call_changes=int(flip.sum()))
@@ -417,14 +453,14 @@ def main():
         for scenario, s in result["summary"].items():
             print(f"{N} samples {depth}x {scenario:17s} sites {s['sites']} genotypes {s['genotypes']}  "
                   + "  ".join(f"{n}: max {s[n]['max_diff']:.2g} >1e-3 {s[n]['over_1e3']} >1e-2 {s[n]['over_1e2']} "
-                              f"calls {s[n]['call_changes']}" for n in ("collapse", "collapse_equal"))
-                  + f"  wrong {s['wrong']}  s {s['seconds']}", flush=True)
+                              f"calls {s[n]['call_changes']}" for n in ("collapse", "collapse_equal", "loop"))
+                  + f"  wrong {s['wrong']}  false_allele {s['false_allele']}  s {s['seconds']}", flush=True)
     else:
         path = sys.argv[2]
         F = float(sys.argv[3]) if len(sys.argv) > 3 else 0.99
         rows = run_vcf(path, F)
         result = dict(vcf=path, inbreeding=F, rows=rows)
-        for n in ("collapse", "collapse_equal"):
+        for n in ("collapse", "collapse_equal", "loop"):
             print(f"{os.path.basename(os.path.dirname(path))} {len(rows)} sites, "
                   f"{sum(r['informative'] for r in rows)} genotypes with reads  {n}: "
                   f"max {max(r[n]['max_diff'] for r in rows):.2g} "
