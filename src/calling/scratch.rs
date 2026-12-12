@@ -315,6 +315,13 @@ pub struct CallingScratch<SsrEmissionScratch> {
     /// frequency integral and every row's answer. Sized by the computation itself, grown to the
     /// largest locus and never shrunk.
     exact_posterior: crate::calling::inference::exact_posterior::ExactPosteriorScratch,
+    /// **The same, for a cohort split into genetic groups**
+    /// ([`groups`](crate::calling::inference::exact_posterior::groups)).
+    grouped_exact_posterior:
+        crate::calling::inference::exact_posterior::groups::GroupedExactPosteriorScratch,
+    /// One entry a group: its F_ST from the ancestral population, as the run's membership holds
+    /// it. Empty where the locus is one group.
+    group_fst: Vec<f64>,
     /// How many **rows** the buffers above are sized for. Zero means never prepared.
     ///
     /// **Rows, not the run's samples, and the difference is this type's whole shape**: a
@@ -497,6 +504,7 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
         // scored without `claim_group_shares` is scored against the cohort pooled by the same
         // code that scores a split cohort.
         self.group_count = 1;
+        self.group_fst.clear();
         resize_and_fill(&mut self.group_shares_by_row, row_count, 1.0);
         resize_and_fill(
             &mut self.group_copies,
@@ -870,6 +878,8 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
         self.assert_rows_claimed();
         let groups = membership.group_count();
         self.group_count = groups;
+        self.group_fst.clear();
+        self.group_fst.extend_from_slice(membership.group_fst());
         self.group_shares_by_row.clear();
         for &run_sample in &self.run_sample_of_each_row {
             self.group_shares_by_row
@@ -1438,8 +1448,42 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
         )
     }
 
+    /// **What the exact posterior reads at a locus split into genetic groups**: its working
+    /// space, every row's genotype log-likelihoods, inbreeding coefficient and shares
+    /// (`rows × groups`), the locus's seed concentration, and each group's F_ST from the
+    /// ancestral population.
+    #[allow(
+        clippy::type_complexity,
+        reason = "six fields of this one scratch, borrowed together"
+    )]
+    pub(crate) fn grouped_exact_posterior_inputs_mut(
+        &mut self,
+    ) -> (
+        &mut crate::calling::inference::exact_posterior::groups::GroupedExactPosteriorScratch,
+        &[LogProb],
+        &[InbreedingF],
+        &[f64],
+        &[f64],
+        &[f64],
+    ) {
+        (
+            &mut self.grouped_exact_posterior,
+            &self.genotype_likelihoods[..self.row_count * self.genotype_count],
+            &self.inbreeding_coefficient_by_row,
+            &self.group_shares_by_row[..self.row_count * self.group_count],
+            &self.seed_concentration,
+            &self.group_fst,
+        )
+    }
+
+    /// How many genetic groups the locus is split into: one where the cohort is not split.
+    pub(crate) fn group_count(&self) -> usize {
+        self.group_count
+    }
+
     /// **Hand row `row`'s exact posterior to the buffers the final pass reads**: its genotype
-    /// probabilities into the posterior row, its expected copies into its own copies row.
+    /// probabilities into the posterior row, its expected copies into its own copies row. From
+    /// the grouped computation where the locus is split into genetic groups.
     ///
     /// # Panics
     ///
@@ -1449,10 +1493,19 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
             self.allele_count, 2,
             "the exact posterior is a two-allele locus's"
         );
-        let posterior = self.exact_posterior.posterior(row);
+        let (posterior, copies) = if self.group_count > 1 {
+            (
+                self.grouped_exact_posterior.posterior(row),
+                self.grouped_exact_posterior.expected_copies(row),
+            )
+        } else {
+            (
+                self.exact_posterior.posterior(row),
+                self.exact_posterior.expected_copies(row),
+            )
+        };
         assert_eq!(posterior.len(), self.genotype_count);
         self.posterior_row[..self.genotype_count].copy_from_slice(posterior);
-        let copies = self.exact_posterior.expected_copies(row);
         let range = self.allele_row_range(row);
         self.per_sample_expected_copies[range].copy_from_slice(&copies);
     }

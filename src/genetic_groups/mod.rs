@@ -427,8 +427,16 @@ pub fn fit_genetic_groups(table: &MarkerLikelihoods, config: &GroupFitConfig) ->
                 .collect()
         })
         .collect();
+    // **Each group's F_ST rounded as the parameters file writes it** (three decimals,
+    // `census_fit.rs`), so a run that fits and calls in one go calls as one that reads the file.
+    let pair_fst: Vec<f64> = pairs
+        .iter()
+        .map(|pair| (pair.fst.clamp(0.0, 1.0) * 1e3).round() / 1e3)
+        .collect();
     let membership = GroupMembership::try_new(groups, &rows)
-        .expect("the EM's shares are fractions summing to one");
+        .expect("the EM's shares are fractions summing to one")
+        .with_fst_between_groups(&pair_fst)
+        .expect("one F_ST a pair of the final groups");
     let inbreeding = inbreeding::inbreeding_against_groups(
         table,
         &fit.shares,

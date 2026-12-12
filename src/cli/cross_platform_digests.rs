@@ -366,7 +366,12 @@ mod tests {
     /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
     /// It was `480ebb0e9d49fb2177ee76750b44f384` on `bq-recal`
     /// and `fd7c944e547d234445dd635a9c6282a7` on `principled`.
-    const FITTED_PARAMETERS_MD5: &str = "dce7c7201a62749946c87095cd487b8e";
+    ///
+    /// **Re-recorded 2026-12-11 for the grouped exact posterior**
+    /// (`calling_exact_posterior_groups.md`): `[population_structure]`'s comment now says calling
+    /// reads `fst_between_groups`. Only the comment moved; putting the old one back reproduces
+    /// the old checksum exactly. It was `dce7c7201a62749946c87095cd487b8e`. Recorded in the Linux container (arm64).
+    const FITTED_PARAMETERS_MD5: &str = "55c2cd5a57e24e735f441c4c0b074c9a";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -655,7 +660,12 @@ mod tests {
     /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
     /// It was `f7a51b9820c76c86859633bca31ce56f` on `bq-recal`
     /// and `d237301333d0457bb4846d5ecfce7152` on `principled`.
-    const CALLS_MD5: &str = "ec927af0327be6e6db49a68a408be42e";
+    ///
+    /// **Re-recorded 2026-12-11 for the grouped exact posterior**: the `##pvcParameters` line
+    /// names the parameters file's checksum, which moved with its comment; putting the old
+    /// comment back reproduces the old checksum exactly. It was `ec927af0327be6e6db49a68a408be42e`. Recorded in the
+    /// Linux container (arm64).
+    const CALLS_MD5: &str = "bbb2c13660840d3f20a250b0710c76ee";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -874,7 +884,12 @@ mod tests {
     /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
     /// It was `e5033c74131440658f9af5a83b8d2cf1` on `bq-recal`
     /// and `81db6a57aacf9893345108f4288e535d` on `principled`.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "bd6c6e4e9564c4c671fb3aded1209226";
+    ///
+    /// **Re-recorded 2026-12-11 for the grouped exact posterior**
+    /// (`calling_exact_posterior_groups.md`): `[population_structure]`'s comment now says calling
+    /// reads `fst_between_groups`. Only the comment moved; putting the old one back reproduces
+    /// the old checksum exactly. It was `bd6c6e4e9564c4c671fb3aded1209226`. Recorded in the Linux container (arm64).
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "85d41bb679c4e38fb11cfa73882f55a1";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1148,7 +1163,12 @@ mod tests {
     /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
     /// It was `ecfdddedc3c638762d8c0ac7ffde9d79` on `bq-recal`
     /// and `db22762bb066f67b0a10b0d5bb95e472` on `principled`.
-    const WITH_ERRORS_CALLS_MD5: &str = "a8a2433be5a88b9f406286b6100f0ad2";
+    ///
+    /// **Re-recorded 2026-12-11 for the grouped exact posterior**: the `##pvcParameters` line
+    /// names the parameters file's checksum, which moved with its comment; putting the old
+    /// comment back reproduces the old checksum exactly. It was `a8a2433be5a88b9f406286b6100f0ad2`. Recorded in the
+    /// Linux container (arm64).
+    const WITH_ERRORS_CALLS_MD5: &str = "cf1930b9f66a0863d24748b5643b5d3b";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1375,7 +1395,12 @@ mod tests {
     /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
     /// It was `7835cdf48d823e5d09772bde322464ec` on `bq-recal`
     /// and `01103a78a1695aa0b8310099952d4db6` on `principled`.
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "72ff88f6826eddc165e499c033d890a6";
+    ///
+    /// **Re-recorded 2026-12-11 for the grouped exact posterior**
+    /// (`calling_exact_posterior_groups.md`): `[population_structure]`'s comment now says calling
+    /// reads `fst_between_groups`. Only the comment moved; putting the old one back reproduces
+    /// the old checksum exactly. It was `72ff88f6826eddc165e499c033d890a6`. Recorded in the Linux container (arm64).
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "6db323ffe6251edfa34f155fedc63ce7";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1679,7 +1704,12 @@ mod tests {
     /// samples) changes 13 of 242,235; the one-sample runs (HG002, tomato3x) write the same
     /// bytes; tomato16 carries two genetic groups, so it keeps the loop and writes the same bytes.
     /// It was `d10769865832589264b9fc1edce8b92d`.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "e7cdef1c7562125980d1fba56e461440";
+    ///
+    /// **Re-recorded 2026-12-11 for the grouped exact posterior**: the `##pvcParameters` line
+    /// names the parameters file's checksum, which moved with its comment; putting the old
+    /// comment back reproduces the old checksum exactly. It was `e7cdef1c7562125980d1fba56e461440`. Recorded in the
+    /// Linux container (arm64).
+    const OF_21_SAMPLES_CALLS_MD5: &str = "c6fe056317725bfef541d784125c5a4e";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

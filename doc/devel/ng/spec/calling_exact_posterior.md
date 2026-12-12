@@ -115,22 +115,22 @@ The exact posterior calls a locus when all of these hold:
 |---|---|
 | an ordinary site (the generic path) | a repeat tract has many alleles and its own seed from allele length variation (`calling_loop_ssr.md`) |
 | exactly two candidate alleles | with three or more, the frequency is a vector of proportions; the points of §3 cover one dimension |
-| the cohort is one genetic group | the group prior weights other samples by shared groups (`cohort_groups_prior.md`); under the exact posterior that becomes one spectrum per group, not built |
+| the cohort is one genetic group | a split cohort needs a frequency per group; specified in [`calling_exact_posterior_groups.md`](calling_exact_posterior_groups.md), not built — until then such a run is refused (below) |
 | no fitted contamination | the contaminant term reads the site's own frequency estimate and moves with the loop (`read_likelihoods.md` §3.6) |
 
 `CallingLoopConfig::exact_posterior_at_two_allele_sites` (on by default) turns it off at every
 locus, which the loop's own tests and any comparison of the two need.
 
-**A cohort split into genetic groups is refused, not handed to the loop** (amended 2026-12-11).
-Every run is called with a group membership, and a cohort that is not split is one group holding
-every sample (`genetic_groups::membership`). While the exact posterior is on, a run whose parameters
-split the cohort into two or more groups stops before calling
-(`RunError::SplitCohortUnderTheExactPosterior`), and the message says how to call it as one group:
-`groups = 1` in the parameters file's `[population_structure]`, without its `by_sample` rows.
-Letting the loop call those two-allele sites instead would mean one more sample, the one whose
-arrival splits the cohort, switches every such site from one computation to the other with nothing
-in the output to say so. The refusal goes when the exact posterior is written for several groups;
-the test `a_split_cohort_is_refused_while_the_exact_posterior_is_on` fails until then, on purpose.
+**A cohort split into genetic groups is called by the same rule, never handed to the loop**
+(amended 2026-12-11, twice). Every run is called with a group membership, and a cohort that is not
+split is one group holding every sample (`genetic_groups::membership`). At a two-allele ordinary
+site of a split cohort, the exact posterior takes the groups into account
+([`calling_exact_posterior_groups.md`](calling_exact_posterior_groups.md)), so one more sample, the
+one whose arrival splits the cohort, changes the prior and never which computation runs. Between
+the first amendment and that build, such a cohort was refused
+(`RunError::SplitCohortUnderTheExactPosterior`, removed). A split cohort that is not diploid is
+still refused (`RunError::SplitCohortThatIsNotDiploid`): the grouped computation is written for
+diploids.
 
 ## 6. Cost
 

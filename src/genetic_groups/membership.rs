@@ -23,6 +23,12 @@
 /// within 5 in 10,000 of it.
 pub const SHARES_SUM_TOLERANCE: f64 = 1e-3;
 
+/// **Each group's F_ST from the ancestral population is held inside this range**
+/// (`calling_exact_posterior_groups.md` §3). The lower bound keeps the drift Beta's concentration
+/// `(1 − f)/f` finite; a pair's F_ST is at least its break-even, so a group solved below it means
+/// the pairs disagree with the model.
+pub const GROUP_FST_RANGE: (f64, f64) = (0.001, 0.99);
+
 /// **Each sample's share in each of the cohort's genetic groups**, in the run's sample order.
 ///
 /// Held flat, `sample × group`, because calling reads one sample's row at a time and the
@@ -33,6 +39,12 @@ pub struct GroupMembership {
     group_count: usize,
     /// `sample × group`; empty where `group_count` is one.
     shares: Vec<f64>,
+    /// Each group's F_ST from the ancestral population, inside [`GROUP_FST_RANGE`]; empty where
+    /// `group_count` is one or no pairs' F_ST was given
+    /// ([`GroupMembership::with_fst_between_groups`]).
+    group_fst: Vec<f64>,
+    /// The pairs' F_ST it was solved from, as given, so a run writes back the file it read.
+    fst_between_groups: Vec<f64>,
 }
 
 /// **The membership of a cohort that is not split**: one group, every sample wholly in it. What
@@ -70,6 +82,16 @@ pub enum GroupMembershipError {
     /// A sample's shares do not add up to the whole sample.
     #[error("sample {sample}'s shares sum to {sum}, not to 1")]
     DoesNotSumToOne { sample: usize, sum: f64 },
+    /// The pairs' F_ST is not one value a pair of groups.
+    #[error("{found} pairs' F_ST for {group_count} groups, which have {expected} pairs")]
+    WrongPairCount {
+        found: usize,
+        group_count: usize,
+        expected: usize,
+    },
+    /// A pair's F_ST outside `[0, 1]`, or not a number.
+    #[error("pair {pair}'s F_ST is {fst}, and an F_ST is a fraction in [0, 1]")]
+    FstNotAFraction { pair: usize, fst: f64 },
 }
 
 impl GroupMembership {
@@ -79,6 +101,8 @@ impl GroupMembership {
         Self {
             group_count: 1,
             shares: Vec::new(),
+            group_fst: Vec::new(),
+            fst_between_groups: Vec::new(),
         }
     }
 
@@ -130,7 +154,67 @@ impl GroupMembership {
         Ok(Self {
             group_count,
             shares,
+            group_fst: Vec::new(),
+            fst_between_groups: Vec::new(),
         })
+    }
+
+    /// **Each group's F_ST from the ancestral population, from each pair's**, which is what the
+    /// exact posterior's drift between groups needs (`calling_exact_posterior_groups.md` §3).
+    /// `pairs` is in the parameters file's order: `(1, 2), (1, 3), …, (2, 3), …`. **A membership
+    /// of one group ignores them**: a fit that merged its groups into one still writes the last
+    /// pair's F_ST.
+    ///
+    /// A group solved outside [`GROUP_FST_RANGE`] is clamped into it, and logged with the value
+    /// before clamping.
+    ///
+    /// # Errors
+    ///
+    /// [`GroupMembershipError`] where the cohort is split and `pairs` is not one fraction a pair.
+    pub fn with_fst_between_groups(mut self, pairs: &[f64]) -> Result<Self, GroupMembershipError> {
+        if self.is_whole_cohort() {
+            return Ok(self);
+        }
+        let expected = self.group_count * (self.group_count - 1) / 2;
+        if pairs.len() != expected {
+            return Err(GroupMembershipError::WrongPairCount {
+                found: pairs.len(),
+                group_count: self.group_count,
+                expected,
+            });
+        }
+        if let Some((pair, &fst)) = pairs
+            .iter()
+            .enumerate()
+            .find(|(_, fst)| !(0.0..=1.0).contains(*fst))
+        {
+            return Err(GroupMembershipError::FstNotAFraction { pair, fst });
+        }
+        let solved = group_fst_from_pairs(self.group_count, pairs);
+        let (low, high) = GROUP_FST_RANGE;
+        if solved.iter().any(|f| !(low..=high).contains(f)) {
+            tracing::info!(
+                "each genetic group's F_ST from the ancestral population, solved from the pairs' \
+                 {pairs:?}, is {solved:?}; held inside [{low}, {high}]"
+            );
+        }
+        self.group_fst = solved.into_iter().map(|f| f.clamp(low, high)).collect();
+        self.fst_between_groups = pairs.to_vec();
+        Ok(self)
+    }
+
+    /// **The pairs' F_ST, as given** to [`Self::with_fst_between_groups`], in the parameters
+    /// file's order: empty where the cohort is one group or none was given.
+    #[must_use]
+    pub fn fst_between_groups(&self) -> &[f64] {
+        &self.fst_between_groups
+    }
+
+    /// **Each group's F_ST from the ancestral population**, inside [`GROUP_FST_RANGE`]: empty
+    /// where the cohort is one group, or where no pairs' F_ST was given.
+    #[must_use]
+    pub fn group_fst(&self) -> &[f64] {
+        &self.group_fst
     }
 
     /// How many groups the cohort was split into: one where it was not split.
@@ -174,9 +258,90 @@ impl GroupMembership {
     }
 }
 
+/// **Each group's F_ST from the pairs'**, unclamped. Under the two-level model a pair's Hudson
+/// F_ST is the mean of its two groups' own, `(f_g + f_h)/2` (`calling_exact_posterior_groups.md`
+/// §3): two groups take the pair's value, three or more the least-squares solution over every
+/// pair.
+fn group_fst_from_pairs(groups: usize, pairs: &[f64]) -> Vec<f64> {
+    if groups == 2 {
+        return vec![pairs[0]; 2];
+    }
+    // Normal equations of (f_g + f_h)/2 = F_gh: each row has 1/2 at g and h. AᵀA has
+    // (G − 1)/4 on the diagonal and 1/4 off it; Aᵀy holds each group's pair sum over two.
+    let mut sums = vec![0.0; groups];
+    let mut pair = 0;
+    for g in 0..groups {
+        for h in g + 1..groups {
+            sums[g] += pairs[pair] / 2.0;
+            sums[h] += pairs[pair] / 2.0;
+            pair += 1;
+        }
+    }
+    // (AᵀA) = ((G − 2)·I + J)/4, whose inverse is 4/(G − 2)·(I − J/(2G − 2)).
+    let gf = groups as f64;
+    let total: f64 = sums.iter().sum();
+    sums.iter()
+        .map(|&s| 4.0 / (gf - 2.0) * (s - total / (2.0 * gf - 2.0)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn split(groups: usize) -> GroupMembership {
+        let mut row = vec![0.0; groups];
+        row[0] = 1.0;
+        GroupMembership::try_new(groups, &[row]).expect("one sample wholly in group 1")
+    }
+
+    /// **Each group's F_ST comes back from the pairs'** where the pairs fit the model exactly:
+    /// two groups share the pair's value, three and four are solved exactly, a value below
+    /// [`GROUP_FST_RANGE`] is held at its edge, and a table that is not one fraction a pair is
+    /// refused. One group ignores the pairs.
+    #[test]
+    fn each_groups_fst_comes_back_from_the_pairs() {
+        let fst = |groups: usize, pairs: &[f64]| {
+            split(groups)
+                .with_fst_between_groups(pairs)
+                .expect("valid")
+                .group_fst()
+                .to_vec()
+        };
+        assert_eq!(fst(2, &[0.3]), vec![0.3, 0.3]);
+        for own in [vec![0.1, 0.2, 0.4], vec![0.05, 0.1, 0.2, 0.3]] {
+            let mut pairs = Vec::new();
+            for g in 0..own.len() {
+                for h in g + 1..own.len() {
+                    pairs.push((own[g] + own[h]) / 2.0);
+                }
+            }
+            for (got, want) in fst(own.len(), &pairs).iter().zip(&own) {
+                assert!((got - want).abs() < 1e-12, "{got} for {want}");
+            }
+        }
+        assert_eq!(fst(3, &[0.0004, 0.0004, 0.0004]), vec![0.001; 3]);
+        assert_eq!(
+            split(3).with_fst_between_groups(&[0.1, 0.2]),
+            Err(GroupMembershipError::WrongPairCount {
+                found: 2,
+                group_count: 3,
+                expected: 3
+            })
+        );
+        assert!(matches!(
+            split(2).with_fst_between_groups(&[f64::NAN]),
+            Err(GroupMembershipError::FstNotAFraction { pair: 0, .. })
+        ));
+        assert!(split(2).group_fst().is_empty(), "none until given");
+        assert!(
+            GroupMembership::whole_cohort()
+                .with_fst_between_groups(&[0.02])
+                .expect("ignored")
+                .group_fst()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn a_membership_holds_each_samples_row_in_order() {

@@ -287,10 +287,15 @@ by_sample = [
   `rounds` and `converged`, how the share fit ended; `merged`, how many times two groups were
   joined as too alike; `inbreeding_against_groups = true`, that each fitted coefficient in
   `[inbreeding]` was measured against the sample's own groups' frequencies (plan §5) rather than
-  taken from the homozygote excess, which pooling the groups inflates; `fst_between_groups`, each pair of the final groups' F_ST, pairs in order
-  (1, 2), (1, 3), …, (2, 3), …, and `break_even_fst`, the F_ST each pair had to reach. Where the
-  groups were merged into one, these two are the last pair's. A calling run that reads the file
-  writes them back unchanged.
+  taken from the homozygote excess, which pooling the groups inflates; and `break_even_fst`, the
+  F_ST each pair had to reach. Where the groups were merged into one, it is the last pair's. A
+  calling run that reads the file writes these back unchanged.
+- **`fst_between_groups` is read by calling** where there are two or more groups (amended
+  2026-12-11): each pair of the final groups' F_ST, pairs in order (1, 2), (1, 3), …, (2, 3), ….
+  The exact posterior solves each group's F_ST from the ancestral population from it
+  (`calling_exact_posterior_groups.md` §3). A split must carry one value a pair, each a fraction in
+  [0, 1], or the file is refused. Where the groups were merged into one, it holds the last pair's
+  and nothing reads it.
 - **Groups are kept apart only where that gives their samples a better prior** (owner, 2026-12-09).
   A group's frequency is estimated from its own samples, so a split trades the pooled frequency's
   bias for the group's noise. The break-even is the F_ST at which the two cost the same, computed

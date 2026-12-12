@@ -295,7 +295,10 @@ removing a worktree loses no commit.
   is now refused while the exact posterior is on, instead of being called by the loop at two-allele
   sites (`RunError::SplitCohortUnderTheExactPosterior`; the way out is `groups = 1` in the
   parameters file). Since `estimate-parameters` fits groups by default, every structured cohort
-  (tomato16, the tomato cohorts) is refused at calling until the exact posterior handles groups
+  (tomato16, the tomato cohorts) is refused at calling until the exact posterior handles groups.
+  **Branch `group-exact` (2026-12-11):** it does — the two-level model is built and wired in, the
+  refusal is gone (only a split cohort that is not diploid is still refused), and a split cohort's
+  parameters file must carry `fst_between_groups`
 - **what it is:** given the same seed, calling's loop (a Dirichlet-multinomial whose concentration
   grows by the other samples' expected copies, iterated) and the exact leave-one-out posterior over
   frequencies give different calls.
@@ -313,11 +316,15 @@ removing a worktree loses no commit.
   `doc/devel/ng/spec/calling_exact_posterior.md`. Against the loop on the code-quality oracle: tomato63
   17 of 328,482 genotypes and 4 records of QUAL ≤ 2.5; tomato315 13 of 242,235; one-sample runs
   unchanged. tomato16 has two genetic groups, so the loop still calls it
-- **next:** an accuracy run against truth (rick, needs the owner's go-ahead); the exact posterior
-  for genetic groups — then delete the refusal and its test
-  `a_split_cohort_is_refused_while_the_exact_posterior_is_on` (the oracle's tomato16 falls outside it
-  today, and on `one-group` its calling steps are refused); contamination, multi-allelic sites and
-  STR segments
+- **genetic groups:** two-level (Balding–Nichols) model prototyped 2026-12-11 (branch `group-exact`,
+  `benchmarks/group_exact/proto.py`): at F_ST 0.25 and 3x, 29,521 wrong genotypes at true variants
+  against the loop's 29,349 and one group's 31,223, and 99 false calls at positions with no variant
+  against the loop's 26,829. Spec `doc/devel/ng/spec/calling_exact_posterior_groups.md`; built on
+  `group-exact`, within 1 in 10,000 of a dense grid in every test, not yet measured on real data
+- **next:** the accuracy run against truth on rick (running 2026-12-11; trio: exact better or equal
+  everywhere; inbreeding simulation: errors at true variants within 0.5%, false variant genotypes
+  down by a third to nine tenths); the oracle and real split cohorts (tomato16) for `group-exact`;
+  contamination, multi-allelic sites and STR segments
 
 ## Robustness table: every module against every kind of error
 

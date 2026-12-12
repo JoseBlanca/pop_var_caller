@@ -366,6 +366,8 @@ impl ParametersFile {
         }
         GroupMembership::try_new(structure.groups as usize, &by_sample)
             .expect("validate refuses a membership table that is not shares of every sample")
+            .with_fst_between_groups(&structure.fst_between_groups)
+            .expect("validate refuses a split with no F_ST a pair of groups")
     }
 
     /// Each sample's coefficient, its warrant and its count, in the file's own sample order.

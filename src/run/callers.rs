@@ -326,7 +326,7 @@ impl AlignedFilesVariantCaller {
         // whole run and opening a thousand files first would only make the message slower.
         refuse_an_empty_cohort(per_sample)?;
         refuse_parameters_assembled_for_another_cohort(&parameters, alignments.read_groups)?;
-        refuse_a_split_cohort_under_the_exact_posterior(&parameters, &calling_loop_config)?;
+        refuse_a_split_cohort_that_is_not_diploid(&parameters, &calling_loop_config)?;
         refuse_without_descriptor_headroom(alignments.read_groups)?;
         // **The locus generator's settings are checked before anything is built with them**,
         // for the reason the three above are checked before a file opens: a run whose depth
@@ -2317,21 +2317,27 @@ pub(super) fn refuse_parameters_assembled_for_another_cohort(
     Ok(())
 }
 
-/// **Refuse a cohort split into genetic groups while the exact posterior calls two-allele
-/// sites**, which it is written for one group only ([`RunError::SplitCohortUnderTheExactPosterior`]).
+/// **Refuse a cohort split into genetic groups at a ploidy other than two while the exact
+/// posterior calls two-allele sites**, which in a split cohort it is written for diploids only
+/// ([`RunError::SplitCohortThatIsNotDiploid`]).
 ///
 /// # Errors
 ///
-/// [`RunError::SplitCohortUnderTheExactPosterior`] where the exact posterior is on and the
-/// parameters hold more than one group.
-pub(super) fn refuse_a_split_cohort_under_the_exact_posterior(
+/// [`RunError::SplitCohortThatIsNotDiploid`] where the exact posterior is on, the parameters
+/// hold more than one group, and the ploidy is not two.
+pub(super) fn refuse_a_split_cohort_that_is_not_diploid(
     parameters: &RunParameters,
     calling_loop_config: &RunnableCallingLoopConfig,
 ) -> Result<(), RunError> {
     let membership = parameters.group_membership();
-    if calling_loop_config.exact_posterior_at_two_allele_sites && !membership.is_whole_cohort() {
-        return Err(RunError::SplitCohortUnderTheExactPosterior {
+    let ploidy = parameters.ploidy().get();
+    if calling_loop_config.exact_posterior_at_two_allele_sites
+        && !membership.is_whole_cohort()
+        && ploidy != 2
+    {
+        return Err(RunError::SplitCohortThatIsNotDiploid {
             groups: membership.group_count(),
+            ploidy,
         });
     }
     Ok(())
@@ -3098,18 +3104,12 @@ mod construction_checks {
         )
     }
 
-    /// **A cohort split into genetic groups is refused while the exact posterior is on**, at the
-    /// door and naming the way out; the same cohort as one group, or with the exact posterior
-    /// off, is not.
-    ///
-    /// **This test is the reminder that the refusal is temporary.** It goes when the exact
-    /// posterior is written for several groups (`doc/devel/todo.md`), and whoever does that work
-    /// will find this test failing and must delete the refusal on purpose. Until then a split
-    /// cohort must not be called by the frequency loop at two-allele sites instead: one more
-    /// sample, the one that splits the cohort, would switch every such site from one
-    /// computation to the other with nothing in the output to say so.
+    /// **A diploid cohort split into genetic groups opens with the exact posterior on**, which
+    /// calls its two-allele sites with the groups (`calling_exact_posterior_groups.md`); **one
+    /// that is not diploid is refused at the door**, naming the way out, since the grouped
+    /// computation is written for diploids. With the exact posterior off, the loop calls either.
     #[test]
-    fn a_split_cohort_is_refused_while_the_exact_posterior_is_on() {
+    fn a_split_cohort_is_called_where_it_is_diploid_and_refused_where_it_is_not() {
         use crate::calling::inference::CallingLoopConfig;
         use crate::genetic_groups::GroupMembership;
 
@@ -3118,35 +3118,45 @@ mod construction_checks {
         let (_b_dir, b) = bam_for("NA12891", "b.bam");
         let paths = [a, b];
         let two = build_read_groups(&paths).expect("read groups");
-        let split = || {
-            parameters_for(&two).with_group_membership(
-                GroupMembership::try_new(2, &[vec![1.0, 0.0], vec![0.3, 0.7]]).expect("two groups"),
+        let membership = || {
+            GroupMembership::try_new(2, &[vec![1.0, 0.0], vec![0.3, 0.7]])
+                .expect("two groups")
+                .with_fst_between_groups(&[0.1])
+                .expect("one pair")
+        };
+        let split_at = |copies: u8| {
+            RunParameters::of_defaults(
+                &two,
+                Ploidy::try_new(copies).expect("a ploidy"),
+                &DeclaredInbreeding::nothing_said(),
             )
+            .with_group_membership(membership())
         };
 
-        let error = open_with(&paths, &reference, reference.info(), split())
-            .expect_err("the shipped configuration calls two-allele sites exactly");
+        assert!(
+            open_with(&paths, &reference, reference.info(), split_at(2)).is_ok(),
+            "a diploid split cohort is what the grouped exact posterior is written for"
+        );
+
+        let shipped = RunnableCallingLoopConfig::default();
+        let error = refuse_a_split_cohort_that_is_not_diploid(&split_at(4), &shipped)
+            .expect_err("the grouped exact posterior is written for diploids");
         assert!(
             matches!(
                 error,
-                RunError::SplitCohortUnderTheExactPosterior { groups: 2 }
+                RunError::SplitCohortThatIsNotDiploid {
+                    groups: 2,
+                    ploidy: 4
+                }
             ),
             "{error:?}"
         );
         let message = error.to_string();
         assert!(
-            message.contains("2 genetic groups") && message.contains("`groups = 1`"),
-            "the message names the groups and the way out: {message}"
+            message.contains("ploidy 4") && message.contains("`groups = 1`"),
+            "the message names the ploidy and the way out: {message}"
         );
 
-        assert!(
-            refuse_a_split_cohort_under_the_exact_posterior(
-                &parameters_for(&two),
-                &RunnableCallingLoopConfig::default(),
-            )
-            .is_ok(),
-            "one group is what the exact posterior is written for"
-        );
         let loop_only = CallingLoopConfig {
             exact_posterior_at_two_allele_sites: false,
             ..CallingLoopConfig::DEFAULT
@@ -3154,8 +3164,8 @@ mod construction_checks {
         .validate()
         .expect("a configuration this caller runs");
         assert!(
-            refuse_a_split_cohort_under_the_exact_posterior(&split(), &loop_only).is_ok(),
-            "with the exact posterior off, the loop calls a split cohort everywhere"
+            refuse_a_split_cohort_that_is_not_diploid(&split_at(4), &loop_only).is_ok(),
+            "with the exact posterior off, the loop calls a split cohort at any ploidy"
         );
     }
 
