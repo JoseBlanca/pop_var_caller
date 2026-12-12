@@ -368,4 +368,29 @@ The group of 40 changes by at most 9 wrong calls between arms.
 
 4. **The oracle**: which calls move on tomato16, tomato63, tomato315, and that the one-sample cases
    (hg002, tomato3x) do not move.
+
+   Done 2026-12-12 (one pass, `--identity`, against the baseline recorded on 3c5f959b). **With the
+   switch off, every output is byte-identical to the baseline**, so every change below comes from
+   sites with three or more candidates. With it on, hg002, tomato3x, tomato1, every psp, both
+   parameters files and both catalogs are unchanged, and each cohort's two calling routes still
+   write the same VCF. Called genotypes that moved:
+
+   | output | moved | of | records |
+   |---|---:|---:|---|
+   | tomato16, from psps | 7 | 27,846 | 1,780, unchanged |
+   | tomato63, from alignments | 5 | 319,270 | 5,214 → 5,212 |
+   | tomato315, from psps | 57 | 204,295 | 769 → 767 |
+   | tomato16, refined | 1 | 28,341 | unchanged |
+   | tomato315, refined | 873 | 240,454 | 769 → 767 |
+
+   The two records tomato63 loses had QUAL 4.0 and 1.7. Most of tomato315's moves are the rarer
+   minor allele's heterozygotes called homozygous for the major allele, at one or two reads a
+   sample. At the largest, `SL4.0ch01:3426878` (13 `G/T` → `G/G`), **the prototype's exact
+   three-allele posterior on the same likelihoods also calls none of the 13 `G/T`**; the loop
+   called them through its echo. Refinement moves more because it draws from the posteriors.
+
+   The preliminary pass's five passes from the seed leave a weakly supported minor allele's share
+   short of convergence (at that site, 0.30 against 0.36 under the default seed); that did not
+   decide those calls, but starting from equal frequencies, as the loop's first pass reads the
+   reads alone, would remove it.
 5. **Accuracy on rick**, with the owner's go-ahead: inbreeding_sim and giab_trio.
