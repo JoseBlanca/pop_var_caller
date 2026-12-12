@@ -317,7 +317,9 @@ SCENARIOS = {
     "two_rare": lambda r: (r.uniform(0.005, 0.05), r.uniform(0.005, 0.05)),
     "two_common": lambda r: (r.uniform(0.1, 0.35), r.uniform(0.1, 0.35)),
     "common_and_noise": lambda r: (r.uniform(0.05, 0.4), 0.0),
+    "noise_only": lambda r: (0.0, 0.0),
 }
+NOISE = 0.01  # share of reads turned into an allele nobody carries, where the site has one
 
 
 def simulate_site(rng, N, depth, F, scenario):
@@ -329,17 +331,25 @@ def simulate_site(rng, N, depth, F, scenario):
     h1 = rng.choice(3, N, p=freq)
     h2 = np.where(ibd, h1, rng.choice(3, N, p=freq))
     d = rng.poisson(depth, N)
+    L, truth, seen = reads_to_likelihoods(rng, h1, h2, d, np.flatnonzero(freq == 0))
+    return L, truth, d, seen
+
+
+def reads_to_likelihoods(rng, h1, h2, d, noise_alleles):
+    """Reads drawn from each sample's two copies, with sequencing errors to any other base and,
+    where some allele has frequency zero, NOISE of the reads turned into one of those alleles.
+    → likelihoods (N, 6), the true genotypes, whether every allele was seen in some read."""
+    N = len(h1)
     counts = np.zeros((N, 4))
-    noise = 0.01 if scenario == "common_and_noise" else 0.0
-    noise_allele = int(np.argmin(freq)) if scenario == "common_and_noise" else None
+    noise = NOISE if len(noise_alleles) else 0.0
     for j in range(N):
         for _ in range(d[j]):
             t = h1[j] if rng.random() < 0.5 else h2[j]
             x = t
             if rng.random() < ERROR:
                 x = rng.choice([b for b in range(4) if b != t])
-            elif noise and t != noise_allele and rng.random() < noise:
-                x = noise_allele
+            elif noise and t not in noise_alleles and rng.random() < noise:
+                x = noise_alleles[0] if len(noise_alleles) == 1 else rng.choice(noise_alleles)
             counts[j, x] += 1
     q = np.full((4, 3), ERROR / 3)
     q[np.arange(3), np.arange(3)] = 1 - ERROR
@@ -348,7 +358,7 @@ def simulate_site(rng, N, depth, F, scenario):
     L = np.exp(logL - logL.max(axis=1, keepdims=True))
     truth = np.array([pairs.index((min(x, y), max(x, y))) for x, y in zip(h1, h2)])
     seen = counts[:, :3].sum(axis=0) > 0
-    return L, truth, d, seen.all()
+    return L, truth, seen.all()
 
 
 def compare(post, ref):
