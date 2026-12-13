@@ -79,7 +79,7 @@
 # and found to be zero, and a zero under any other warrant is a stated number —
 # the inbreeding coefficient a run takes when nobody said is 0.0, `defaulted`.
 # The sections below say which is which where it matters.
-format_version = 13
+format_version = 14
 ploidy = 2
 
 [fitted_from]

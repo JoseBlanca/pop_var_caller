@@ -65,9 +65,9 @@
 use super::to_toml::the_word_for_warrant;
 use super::{
     BetweenLocusShare, ContaminationMeasurement, EvidenceCount, FORMAT_THAT_ADDED_THE_AUTOZYGOSITY,
-    InformationalNumber, LevelSmoothing, MisreadAfterRunRow, MisreadBase, PairedNumber,
-    ParametersFile, ParametersFileError, RepeatTracts, ShareSmoothing, StartOutcome, Warrant,
-    WarrantedValue, between_locus_share_of, concentration_error_of,
+    FORMAT_THAT_ADDED_THE_MISPLACEMENT, InformationalNumber, LevelSmoothing, MisreadAfterRunRow,
+    MisreadBase, PairedNumber, ParametersFile, ParametersFileError, RepeatTracts, ShareSmoothing,
+    StartOutcome, Warrant, WarrantedValue, between_locus_share_of, concentration_error_of,
 };
 use crate::calling::likelihood::ssr::DEFAULT_OUTLIER_WEIGHT;
 use crate::misread_context::RunEntry;
@@ -127,6 +127,7 @@ impl ParametersFile {
         self.every_stated_constant_is_in_range()?;
         self.the_population_structure_is_shares_of_each_sample()?;
         self.the_autozygosity_section_is_not_older_than_its_format()?;
+        self.the_misplacement_section_is_not_older_than_its_format()?;
         Ok(())
     }
 
@@ -1208,6 +1209,22 @@ impl ParametersFile {
                 "autozygosity",
                 "section",
                 FORMAT_THAT_ADDED_THE_AUTOZYGOSITY,
+                self.format_version,
+            ));
+        }
+        Ok(())
+    }
+
+    /// **`[misplacement]` is not in a file stamped before format 14**, which had no such section
+    /// (`read_stray.md` §6).
+    fn the_misplacement_section_is_not_older_than_its_format(
+        &self,
+    ) -> Result<(), ParametersFileError> {
+        if self.misplacement.is_some() && self.format_version < FORMAT_THAT_ADDED_THE_MISPLACEMENT {
+            return Err(newer_than_the_files_format(
+                "misplacement",
+                "section",
+                FORMAT_THAT_ADDED_THE_MISPLACEMENT,
                 self.format_version,
             ));
         }
@@ -2639,11 +2656,11 @@ mod tests {
         }
     }
 
-    /// **This build reads versions 12 and 13.** Every version below 12 — 0, never written;
+    /// **This build reads versions 12 to 14.** Every version below 12 — 0, never written;
     /// 1 and 2, written only by the fit deleted on 2026-10-16; 3 to 11 — is refused naming
     /// `format_version` and saying the file predates base-quality recalibration (2026-12-09),
     /// whose multipliers would count the same errors twice. A version above it is refused as a
-    /// newer build's. The fixture at 13 is accepted, and so is the same file stamped 12.
+    /// newer build's. The fixture at 14 is accepted, and so is the same file stamped 12 or 13.
     #[test]
     fn a_version_this_build_does_not_read_is_refused() {
         for version in 0..12 {
@@ -2656,13 +2673,28 @@ mod tests {
                 "{problem}"
             );
             assert!(problem.contains("count the same errors twice"), "{problem}");
-            assert!(problem.contains("(version 13)"), "{problem}");
+            assert!(problem.contains("(version 14)"), "{problem}");
         }
-        let (field, problem) = refused(|file| file.format_version = 14);
+        let (field, problem) = refused(|file| file.format_version = 15);
         assert_eq!(field, "format_version");
         assert!(problem.contains("written by a newer build"), "{problem}");
+        accepted(|file| file.format_version = 14);
         accepted(|file| file.format_version = 13);
         accepted(|file| file.format_version = 12);
+    }
+
+    /// **`[misplacement]` in a file stamped 13 is refused**, naming the section: format 13 had no
+    /// such section. Stamped 14 it is accepted.
+    #[test]
+    fn the_misplacement_section_is_refused_in_a_file_before_format_fourteen() {
+        let (field, _) = refused(|file| {
+            file.format_version = 13;
+            file.misplacement = Some(super::super::tests_support::a_misplacement_section());
+        });
+        assert_eq!(field, "misplacement");
+        accepted(|file| {
+            file.misplacement = Some(super::super::tests_support::a_misplacement_section());
+        });
     }
 
     /// **`[autozygosity]` in a file stamped 12 is refused**, naming the section: format 12 had no
@@ -3935,7 +3967,7 @@ mod tests {
             refused(|file| file.ordinary_site_prior.reference_concentration = 0.0),
             refused(|file| file.repeat_tracts.fallback_between_locus_share.value = 0.0),
             refused(|file| file.stated_constants.repeat_tract_outlier_weight.value = 2.0),
-            refused(|file| file.format_version = 14),
+            refused(|file| file.format_version = 15),
             refused(|file| {
                 file.snp_indel_fit
                     .as_mut()

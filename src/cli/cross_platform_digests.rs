@@ -376,7 +376,11 @@ mod tests {
     /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
     /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
     /// comes back exactly. It was `62d825eb6e0c479e368ae1d704f3fb3a`. Recorded in the Linux container (arm64).
-    const FITTED_PARAMETERS_MD5: &str = "63cb8cd4c2ea5d61b5b08619afa77f71";
+    ///
+    /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
+    /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
+    /// the old checksum returns exactly. It was `63cb8cd4c2ea5d61b5b08619afa77f71`. Recorded in the Linux container (arm64).
+    const FITTED_PARAMETERS_MD5: &str = "f1e7ca2faa8cfeeb517fa0d01b3ca4cc";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -681,7 +685,11 @@ mod tests {
     /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
     /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
     /// comes back exactly. It was `b07308e4c63e85b681ce9f463985cd90`. Recorded in the Linux container (arm64).
-    const CALLS_MD5: &str = "c101ec1a83b4174094ebc440a00b8021";
+    ///
+    /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
+    /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
+    /// the old checksum returns exactly. It was `c101ec1a83b4174094ebc440a00b8021`. Recorded in the Linux container (arm64).
+    const CALLS_MD5: &str = "0c379540b38b1358ceb63b5e339c23df";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -910,7 +918,11 @@ mod tests {
     /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
     /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
     /// comes back exactly. It was `79d10dc7bf1173ba01222f2a91539258`. Recorded in the Linux container (arm64).
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "66ec0ebebb93aca69c4e8686a561170f";
+    ///
+    /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
+    /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
+    /// the old checksum returns exactly. It was `66ec0ebebb93aca69c4e8686a561170f`. Recorded in the Linux container (arm64).
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "efe4c03ebdc21fb69b8328c0f32b19b5";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1204,7 +1216,11 @@ mod tests {
     /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
     /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
     /// comes back exactly. It was `03020b1bb4e0b531f32c92744493cab2`. Recorded in the Linux container (arm64).
-    const WITH_ERRORS_CALLS_MD5: &str = "a6723a62a5b9d1d338d50dad55003054";
+    ///
+    /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
+    /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
+    /// the old checksum returns exactly. It was `a6723a62a5b9d1d338d50dad55003054`. Recorded in the Linux container (arm64).
+    const WITH_ERRORS_CALLS_MD5: &str = "1af3254ed35a74ec533cc013dc827b03";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1441,7 +1457,11 @@ mod tests {
     /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
     /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
     /// comes back exactly. It was `1f280d75e0611de7699dea1808b3b41c`. Recorded in the Linux container (arm64).
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "18ceb33d6ae60dfe1bd64f6dd343baac";
+    ///
+    /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
+    /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
+    /// the old checksum returns exactly. It was `18ceb33d6ae60dfe1bd64f6dd343baac`. Recorded in the Linux container (arm64).
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "0bf68bb73be820135bb9073611fd754e";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1765,7 +1785,11 @@ mod tests {
     /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
     /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
     /// comes back exactly. It was `1bde4cab2f12c0916de0ad8d762a2301`. Recorded in the Linux container (arm64).
-    const OF_21_SAMPLES_CALLS_MD5: &str = "bd048683ea38140ac23d67ac7eddae1a";
+    ///
+    /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
+    /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
+    /// the old checksum returns exactly. It was `bd048683ea38140ac23d67ac7eddae1a`. Recorded in the Linux container (arm64).
+    const OF_21_SAMPLES_CALLS_MD5: &str = "17e8b3bcd8526509edf1804f6e7ee6a6";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

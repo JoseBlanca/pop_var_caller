@@ -717,6 +717,7 @@ impl ParametersFile {
             misread_after_runs,
             // Informational, and carries no warrant: calling reads the segments file instead.
             autozygosity: _,
+            misplacement: _,
             repeat_tracts,
             stated_constants,
             // Carries no warrant: it is what the run typed, not what a fit found, so there is

@@ -294,13 +294,22 @@ use serde::{Deserialize, Serialize};
 /// §4.3). No calling run reads it: calling reads the segments file beside this one. This build
 /// reads a version-12 file, which cannot carry the section; a version-12 build refuses a
 /// version-13 file.
-/// twice.
-pub const FORMAT_VERSION: u32 = 13;
+///
+/// **Version 14** adds `[misplacement]`: each read group's misplacement table, its floor and its
+/// foreign share without batches (`doc/devel/ng/spec/read_stray.md` §6), written by
+/// `call-from-psps`'s first pass and read by calling. A file without it calls every read group
+/// with its table absent, as before the section existed.
+pub const FORMAT_VERSION: u32 = 14;
 
 /// The format that added `[autozygosity]`, each sample's fitted model of autozygosity along its
 /// genome. **A run that writes the section into an older file raises the file's version to this**:
 /// format 13 differs from 12 only by the section, so the rest of the file is already valid at 13.
 pub const FORMAT_THAT_ADDED_THE_AUTOZYGOSITY: u32 = 13;
+
+/// The format that added `[misplacement]`, each read group's misplacement table. **A run that
+/// writes the section into an older file raises the file's version to this**, as for
+/// `[autozygosity]`.
+pub const FORMAT_THAT_ADDED_THE_MISPLACEMENT: u32 = 14;
 
 /// **Why a parameters file could not be used.**
 ///
@@ -670,6 +679,11 @@ pub struct ParametersFile {
     /// unknown key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autozygosity: Option<Autozygosity>,
+    /// **Each read group's misplacement table** (`read_stray.md` §3, §5, §6) — read by calling
+    /// under `PVC_READ_STRAY=on`. Absent unless `call-from-psps`'s first pass wrote it; then every
+    /// read group's table is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub misplacement: Option<Misplacement>,
     /// How often a read slips a repeat, and what lengths a tract's chromosomes are spread over
     /// (spec §3.7).
     pub repeat_tracts: RepeatTracts,
@@ -1368,6 +1382,63 @@ pub struct RepeatTractsLeftOut {
 pub struct MisreadAfterRuns {
     /// One row per read group and entry of the table.
     pub entries: Vec<MisreadAfterRunRow>,
+}
+
+/// **`[misplacement]` — each read group's misplacement table** (`read_stray.md` §3.2, §5, §6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Misplacement {
+    /// One row a read group, in increasing read-group index.
+    pub read_groups: Vec<MisplacementReadGroupRow>,
+    /// One row a class with an entry, by read group then class.
+    #[serde(default)]
+    pub classes: Vec<MisplacementClassRow>,
+}
+
+/// One read group's shape, how its table was fitted, its floor and its foreign share.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MisplacementReadGroupRow {
+    /// The run's dense read-group index.
+    pub read_group: u32,
+    /// The sample it belongs to.
+    pub sample: String,
+    /// Its highest MAPQ, which defines its top class.
+    pub top_mapq: u8,
+    /// `B`, its fragment-length bound, in bases.
+    pub fragment_bound: u32,
+    /// Whether most of its reads are paired.
+    pub paired: bool,
+    /// `own_reads` (15 reads a position or more), `settled_sites` (shallower, in a cohort), or
+    /// why the table is absent: `shallow_alone`, `no_floor`.
+    pub fitted_from: String,
+    /// The sites the fit read.
+    pub sites: u64,
+    /// `φ`, its rate at the top class; absent where the table is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<f64>,
+    /// `s`, its foreign share without batches; absent where not fitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreign_share: Option<f64>,
+    /// What filled the read group's foreign slot: `floor`, `contamination`, or `none`.
+    pub foreign_share_from: String,
+}
+
+/// One class's entry in a read group's table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MisplacementClassRow {
+    pub read_group: u32,
+    /// The class's MAPQ part: its band (MAPQ / 10), or 26 for the read group's top MAPQ.
+    pub mapq_part: u8,
+    /// `in_place`, `elsewhere` or `unpaired`.
+    pub mate: String,
+    /// `t_k`.
+    pub chance: f64,
+    /// `fitted`, `pooled_over_mates`, `pooled_over_read_groups` or `stated`.
+    pub warrant: String,
+    /// The reads it was measured on.
+    pub reads: f64,
 }
 
 /// **`[autozygosity]` — each sample's fitted model of autozygosity along its genome**
@@ -2378,6 +2449,7 @@ pub(crate) mod tests {
                 }],
             }),
             autozygosity: None,
+            misplacement: None,
             // **Every entry for read group 1**, since a read group with rows needs all of them;
             // the first fitted with both standard errors, the rest defaulted without, so both
             // shapes of a row are in the file. The single-length entries carry their length twice
@@ -2715,6 +2787,19 @@ pub(crate) mod tests {
         let text = toml::to_string(&written).expect("the shape is expressible as TOML");
         let read: ParametersFile = toml::from_str(&text).expect("and parses back");
         assert_eq!(read, written);
+    }
+
+    /// **`[misplacement]` survives the text**: written by `to_toml` and read back by `from_toml`,
+    /// with a read group's absent floor and foreign share left absent.
+    #[test]
+    fn the_misplacement_section_survives_the_text() {
+        let mut file = a_file_using_every_shape();
+        file.misplacement = Some(super::tests_support::a_misplacement_section());
+        let text = file.to_toml();
+        assert!(text.contains("[misplacement]"));
+        let read = ParametersFile::from_toml(&text).expect("the written file parses");
+        assert_eq!(read.misplacement, file.misplacement);
+        read.validate().expect("the section is valid at format 14");
     }
 
     /// **`[autozygosity]` survives the text**: written by `to_toml` and read back by
@@ -3557,9 +3642,9 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
     /// Pinned so that bumping it is a deliberate act with a test to change, rather than a literal
     /// somebody edits in a fixture.
     #[test]
-    fn the_format_version_this_build_writes_is_thirteen() {
-        assert_eq!(FORMAT_VERSION, 13);
-        assert_eq!(a_file_using_every_shape().format_version, 13);
+    fn the_format_version_this_build_writes_is_fourteen() {
+        assert_eq!(FORMAT_VERSION, 14);
+        assert_eq!(a_file_using_every_shape().format_version, 14);
     }
 
     /// **A version-3 file still parses, with both informational tables absent** — the fixture
@@ -3567,12 +3652,12 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
     /// outlier weight at the 0.20 a build before format 6 recorded — **but a run refuses it at
     /// its `format_version`**, as it refuses a version-11 file: since 2026-12-09 every file
     /// before version 12 carries a multiplier fitted before base-quality recalibration, which
-    /// would count the same errors twice. **A version-14 file is refused** too; and a version-3
+    /// would count the same errors twice. **A version-15 file is refused** too; and a version-3
     /// build's reader, which knows neither table, would refuse a version-4 file rather than
     /// misread it: every table refuses a key it does not know, so the written text of either
     /// table, put in a file whose shape lacks it, is refused naming the key.
     #[test]
-    fn a_file_before_version_twelve_parses_and_is_refused_and_a_version_fourteen_file_is_refused() {
+    fn a_file_before_version_twelve_parses_and_is_refused_and_a_version_fifteen_file_is_refused() {
         let mut version_three = a_file_using_every_shape();
         version_three.format_version = 3;
         version_three.ordinary_site_prior.fitted_density = None;
@@ -3628,10 +3713,10 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
             "{refusal:?}"
         );
 
-        let mut version_fourteen = a_file_using_every_shape();
-        version_fourteen.format_version = 14;
-        let read = ParametersFile::from_toml(&version_fourteen.to_toml())
-            .expect("a version-14 file with this build's keys parses");
+        let mut version_fifteen = a_file_using_every_shape();
+        version_fifteen.format_version = 15;
+        let read = ParametersFile::from_toml(&version_fifteen.to_toml())
+            .expect("a version-15 file with this build's keys parses");
         assert!(matches!(
             read.validate(),
             Err(ParametersFileError::Meaningless { field, .. }) if field == "format_version"
@@ -3665,5 +3750,50 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
         without.ordinary_site_prior.fitted_density = None;
         without.duplicated_positions = None;
         assert_eq!(with.what_the_run_fitted(), without.what_the_run_fitted());
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::{Misplacement, MisplacementClassRow, MisplacementReadGroupRow};
+
+    /// A `[misplacement]` section with one fitted read group and one absent.
+    pub(crate) fn a_misplacement_section() -> Misplacement {
+        Misplacement {
+            read_groups: vec![
+                MisplacementReadGroupRow {
+                    read_group: 0,
+                    sample: "plant_a".to_owned(),
+                    top_mapq: 60,
+                    fragment_bound: 612,
+                    paired: true,
+                    fitted_from: "own_reads".to_owned(),
+                    sites: 81_234,
+                    floor: Some(0.000_125),
+                    foreign_share: Some(0.000_375),
+                    foreign_share_from: "floor".to_owned(),
+                },
+                MisplacementReadGroupRow {
+                    read_group: 1,
+                    sample: "plant_b".to_owned(),
+                    top_mapq: 60,
+                    fragment_bound: 1_500,
+                    paired: false,
+                    fitted_from: "shallow_alone".to_owned(),
+                    sites: 0,
+                    floor: None,
+                    foreign_share: None,
+                    foreign_share_from: "none".to_owned(),
+                },
+            ],
+            classes: vec![MisplacementClassRow {
+                read_group: 0,
+                mapq_part: 2,
+                mate: "in_place".to_owned(),
+                chance: 0.052_5,
+                warrant: "fitted".to_owned(),
+                reads: 12_345.0,
+            }],
+        }
     }
 }
