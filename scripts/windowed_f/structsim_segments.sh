@@ -38,12 +38,14 @@ job() {
   cp $P/runs/$d/$c/params_run.toml $D/params.toml
   args=(); while read -r s _; do args+=(--psp $P/runs/$d/psps/$s.psp); done < $P/runs/$d/$c/batches_run.tsv
   frequencies=; [ $arm = az_groups ] && frequencies=groups
+  start=$(date +%s)
   env PVC_AUTOZYGOSITY=estimate-and-call ${frequencies:+PVC_AUTOZYGOSITY_FREQUENCIES=$frequencies} \
     PVC_AUTOZYGOSITY_UNTRUSTWORTHY=not_inbred PVC_AUTOZYGOSITY_KEEP_EMISSIONS=0 \
-    /usr/bin/time -v $PVC call-from-psps --reference $P/sim/reference.fa \
+    $PVC call-from-psps --reference $P/sim/reference.fa \
     --catalog $P/catalog/reference.repeats.parquet "${args[@]}" --parameters $D/params.toml \
     --threads 4 --output $D/calls.vcf.gz --log $D/call.log --tmp-dir $D --force --quiet \
     2> $D/call.time || { log "FAILED call $fst $d $c $arm"; return; }
+  echo "wall_seconds $(( $(date +%s) - start ))" >> $D/call.time
   uv run --quiet --no-project python $SIMDIR/score.py $P/sim $P/sim/reference.fa \
     $D/calls.vcf.gz $D/calls.vcf.gz.score.tsv || { log "FAILED score $fst $d $c $arm"; return; }
   log "done $fst $d $c $arm $(grep -h '^autozygosity: samples by outcome' $D/call.time)"
