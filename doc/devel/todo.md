@@ -236,8 +236,10 @@ removing a worktree loses no commit.
   Settled by measurement: a seed per window is enough (R1), in-sample fits (R2), the first pass must
   also write its dropped candidates and the cache must count never-candidate positions (R3), genome-wide
   F in the fit (R4). **Next:** R5–R7 on rick (20, 63 and 500 samples, F > 0, 30 reads; a 20-cell grid;
-  the grouped-sample saving), waiting for the owner's go-ahead; then the spec's final revision and
-  the owner's approval before any Rust. The build needs `windowed-f`'s first pass.
+  the grouped-sample saving): owner's go-ahead 2026-12-13, queued on rick behind the windowed-inbreeding
+  runs (`benchmarks/sfs_shape/run_r5_r7_rick.sh`, output `~/pop_var_caller-windowed-priors/tmp/sfs_r5_r7/`);
+  then the spec's final revision and the owner's approval before any Rust. The build needs the
+  windowed inbreeding's first pass, now in `principled`.
 
 - **research done 2026-12-08, awaiting the owner: the spectrum's shape** (`doc/devel/reports/sfs_shape_2026-12-08.md`,
   branch `sfs-research`). Nothing built. In brief:
