@@ -7,7 +7,9 @@
 # Reuses principled-ma's reads, catalog and psps (read-only). Per case: a fit with every sample in
 # one sequencing batch (the cohort's design: run.sh), started from principled's fit as run.sh
 # does; then call-from-psps without segments (base) and with them (az); then the scorer.
-# Waits until the suite's smaller groups (run_wp_{depths,trtrio,stutter}.log) have ended.
+# With WAIT_FOR_SUITE=1, waits until the suite's smaller groups (run_wp_{depths,trtrio,stutter}.log)
+# have ended (the first launch, from the windowed-priors worktree). The base arm sets
+# PVC_AUTOZYGOSITY=off: the windowed inbreeding is on by default since c097cbb3.
 #
 # Usage, on rick: W=~/pop_var_caller-windowed-priors bash <this script>
 set -uo pipefail
@@ -20,9 +22,11 @@ export PATH=$HOME/.local/bin:$PATH
 PARALLEL=2
 mkdir -p $TOP
 log() { echo "$(date '+%F %T') $*" >> $TOP/run.log; }
-for g in depths trtrio stutter; do
-  until grep -q "^exit=" ~/run_wp_$g.log 2>/dev/null; do sleep 300; done
-done
+if [ "${WAIT_FOR_SUITE:-0}" = 1 ]; then
+  for g in depths trtrio stutter; do
+    until grep -q "^exit=" ~/run_wp_$g.log 2>/dev/null; do sleep 300; done
+  done
+fi
 log "start $(git -C $W log -1 --format=%h)"
 fit() {
   fst=$1 d=$2 c=$3
@@ -43,8 +47,8 @@ call() {
   [ -s $D/calls.vcf.gz.score.tsv ] && return 0
   cp $F/params.toml $D/params.toml
   args=(); while read -r s _; do args+=(--psp $P/runs/$d/psps/$s.psp); done < $P/runs/$d/$c/batches_run.tsv
-  mode=; [ $arm = az ] && mode=estimate-and-call
-  env ${mode:+PVC_AUTOZYGOSITY=$mode} PVC_AUTOZYGOSITY_UNTRUSTWORTHY=not_inbred PVC_AUTOZYGOSITY_KEEP_EMISSIONS=0 \
+  mode=off; [ $arm = az ] && mode=estimate-and-call
+  env PVC_AUTOZYGOSITY=$mode PVC_AUTOZYGOSITY_UNTRUSTWORTHY=not_inbred PVC_AUTOZYGOSITY_KEEP_EMISSIONS=0 \
     $PVC call-from-psps --reference $P/sim/reference.fa \
     --catalog $P/catalog/reference.repeats.parquet "${args[@]}" --parameters $D/params.toml \
     --threads 4 --output $D/calls.vcf.gz --log $D/call.log --tmp-dir $D --force --quiet \
