@@ -218,7 +218,9 @@ out. The binary on rick predates the fix, so the script raises the copied fits' 
 
 ## 5. What is left before merging into principled
 
-1. rick's accuracy suite with segments on: running on 00ac9324 (§2 base is principled-ma's run of
+1. rick's accuracy suite with segments on: running from 00ac9324, results under
+   `~/pop_var_caller-windowed-priors/benchmark_results/pvc/369f69a6/` (the suite names the last
+   commit that changed the source); the base is principled-ma's run of
    430dccfa). Only the fitted arm can change.
 2. The structured cohort again with contamination fitted (`--sequencing-batches`), to see whether
    fitting contamination removes the contaminated samples' extra false heterozygotes, as it did
