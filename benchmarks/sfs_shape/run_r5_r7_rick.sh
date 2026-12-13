@@ -1,10 +1,10 @@
 #!/bin/bash
-# Windowed-spectrum spec §9 R5–R7 on rick, queued behind the windowed-inbreeding runs.
+# Windowed-spectrum spec §9 R5–R7 on rick, alongside other runs.
 #
-# Waits until the suite groups started by scripts/windowed_f/rick_segments.sh (~/run_wp_{depths,
-# stutter,genome}.log) have each written their `exit=` line and the structured cohort with
-# contamination fitted (structsim_contam.sh) has logged "all done". Then, JOBS single-thread jobs at
-# a time (default 6, so this session stays near 6–8 threads), each under a memory guard:
+# Fills rick up to a load of MAX_LOAD (default 30, the owner's target for rick when it computes)
+# beside whatever else runs: a new single-thread job starts only while the one-minute load is under
+# MAX_LOAD and fewer than JOBS (default 20) of this script's jobs run, and starts are spaced a
+# minute apart so the load average catches up. Each job runs under a memory guard:
 #
 #   R5  simulate + fit_size.py: scenarios neutral and refintro; 20, 63 and 500 samples; 3 and 30
 #       reads a position; every sample outbred (F 0) or a third each at F 0, 0.5 and 0.99 (Fmix).
@@ -15,21 +15,15 @@
 # Genome length: 50 Mb below 500 samples, as the laptop runs; 20 Mb at 500 samples, which still
 # gives at least 15 windows at fit_size.py's largest window and keeps one cohort's likelihoods near
 # 5 GB. Jobs already done are skipped, so the script can be restarted.
-# usage: run_r5_r7_rick.sh <out dir> [jobs]
+# usage: run_r5_r7_rick.sh <out dir> [jobs] [max load]
 set -u
-OUT=$(mkdir -p "$1" && cd "$1" && pwd); JOBS=${2:-6}
+OUT=$(mkdir -p "$1" && cd "$1" && pwd); JOBS=${2:-20}; MAX_LOAD=${3:-30}
 cd "$(dirname "$0")"
 export PATH=$HOME/.local/bin:$PATH
 UVP="uv run --no-project --with numpy --with scipy python"
 UVS="uv run --no-project --with msprime --with numpy --with scipy python"
-CONTAM_LOG=${CONTAM_LOG:-$HOME/pop_var_caller-windowed-priors/tmp/structsim_contam/run.log}
 log() { echo "[$(date '+%F %T')] $*"; }
 
-log "waiting for the windowed-inbreeding runs"
-until grep -q '^exit=' ~/run_wp_depths.log && grep -q '^exit=' ~/run_wp_stutter.log \
-   && grep -q '^exit=' ~/run_wp_genome.log && grep -q 'all done' "$CONTAM_LOG" 2>/dev/null; do
-  sleep 300
-done
 log "start; load $(cut -d' ' -f1-3 /proc/loadavg)"
 
 limit_for() { [ "$1" -ge 500 ] && echo 16 || echo 4; }
@@ -69,7 +63,11 @@ r7() {  # tag
   grep -q "exit=0" "$OUT/r7/$tag.log" && touch "$OUT/r7/$tag.done"
 }
 
-throttle() { while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 10; done; }
+load1() { cut -d' ' -f1 /proc/loadavg | cut -d. -f1; }
+throttle() {
+  while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ] || [ "$(load1)" -ge "$MAX_LOAD" ]; do sleep 20; done
+  sleep 60  # the next start waits for the load average to count this one
+}
 mkdir -p "$OUT/npz" "$OUT/r5" "$OUT/r6" "$OUT/r7"
 
 # R5, smallest cohorts first so the first answers come early
