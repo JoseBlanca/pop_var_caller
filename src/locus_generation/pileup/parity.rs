@@ -292,6 +292,7 @@ fn generate_read(
         is_reverse_strand,
         qname: Arc::from(qname),
         mate_role,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
         adaptor_boundary,
         read_group: PLACEHOLDER_READ_GROUP,
     };
@@ -1225,6 +1226,7 @@ fn a_deletion_anchored_before_its_record_contributes_none_of_the_bases_it_delete
             is_reverse_strand: false,
             qname: Arc::from(qname),
             mate_role: role,
+            mate: crate::read::read_class::MateGeometry::Unpaired,
             adaptor_boundary: None,
             read_group: PLACEHOLDER_READ_GROUP,
         }
@@ -1495,6 +1497,7 @@ fn both_walkers_report_the_same_error_on_the_same_malformed_input() {
             is_reverse_strand: false,
             qname: Arc::from(qname),
             mate_role: MateRole::Solo,
+            mate: crate::read::read_class::MateGeometry::Unpaired,
             adaptor_boundary: None,
             read_group: PLACEHOLDER_READ_GROUP,
         }

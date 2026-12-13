@@ -120,6 +120,7 @@ mod tests {
             is_reverse_strand: false,
             qname: Arc::from(qname),
             mate_role,
+            mate: crate::read::read_class::MateGeometry::Unpaired,
             adaptor_boundary: None,
             read_group: ReadGroupId(0),
         }

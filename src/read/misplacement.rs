@@ -775,6 +775,7 @@ mod tests {
             is_reverse_strand: false,
             qname: Arc::from(name),
             mate_role: MateRole::Solo,
+            mate: crate::read::read_class::MateGeometry::Unpaired,
             adaptor_boundary: None,
             read_group: PLACEHOLDER_READ_GROUP,
         }

@@ -30,6 +30,7 @@ use std::sync::Arc;
 use crate::bam::alignment_input::{FLAG_FIRST_OF_PAIR, FLAG_PAIRED, FLAG_REVERSE_STRAND};
 use crate::read::aligned_read::AlignedRead;
 use crate::read::quality_errors::RecalibrationTable;
+use crate::read::read_class::MateGeometry;
 use crate::types::ReadGroupId;
 // The decoder's, which is where a CIGAR run is built and read back. It sat in
 // `pileup::walker` until 2026-09-12, and the old path was the misleading one: this is
@@ -77,6 +78,12 @@ pub(crate) fn prepare_passthrough(read: AlignedRead) -> PreparedRead {
     let alignment_end = alignment_end_of(alignment_start, &read.cigar);
     let qname = qname_to_arc(&read.qname);
     let mate_role = mate_role_of(read.flag);
+    let mate = MateGeometry::of(
+        read.flag,
+        read.ref_id,
+        read.mate_ref_id,
+        read.template_length,
+    );
     let is_reverse_strand = read.flag & FLAG_REVERSE_STRAND != 0;
     let mq_log_err = phred_to_ln_perr(read.mapq);
     let mapq = read.mapq;
@@ -94,6 +101,7 @@ pub(crate) fn prepare_passthrough(read: AlignedRead) -> PreparedRead {
         is_reverse_strand,
         qname,
         mate_role,
+        mate,
         adaptor_boundary: read.adaptor_boundary,
         read_group: read.read_group,
         quality_errors: RecalibrationTable::shared_identity(),
@@ -303,6 +311,11 @@ pub struct PreparedRead {
     /// as the deterministic tie-breaker on equal-BQ mate-overlap
     /// positions.
     pub mate_role: MateRole,
+    /// **Where the read's mate is**, as the alignment record says: unpaired, mate unmapped, on
+    /// another contig, or on this one with the fragment's length. The read's mate placement, and
+    /// with it its read class, is formed from this and its read group's fragment-length bound
+    /// (`crate::read::read_class`; `doc/devel/ng/spec/read_stray.md` §2).
+    pub mate: MateGeometry,
     /// 1-based reference position of the first read base that lies
     /// inside the mate-pair adaptor. `None` when the boundary cannot
     /// be reliably computed (single-end, mate unmapped, geometry
@@ -361,8 +374,9 @@ pub struct PreparedRead {
     /// the read; zero (`m = 0`) before that and wherever the look-ahead does not run. The walk
     /// pools it into each observation's
     /// [`MisplacementSums`](crate::types::MisplacementSums), and the SNP/indel likelihood
-    /// weighs the read by it (`read_likelihoods.md` §2.1). It does **not** enter the read's
-    /// error: `mq_log_err` stays the aligner's mapping error.
+    /// weighs the read by it (`read_likelihoods.md` §2.1). It also floors the read's
+    /// `mq_log_err` at `min(m, 1/1000)` when the look-ahead releases the read
+    /// (`error_floor_from_misplacement`, `read_likelihoods.md` §2.3).
     pub ln_placed: f64,
 }
 
@@ -474,6 +488,7 @@ mod tests {
             is_reverse_strand: false,
             qname: Arc::from("read1"),
             mate_role: MateRole::Solo,
+            mate: crate::read::read_class::MateGeometry::Unpaired,
             adaptor_boundary: None,
             read_group: PLACEHOLDER_READ_GROUP,
         }
@@ -497,6 +512,7 @@ mod tests {
             qual: vec![30],
             mate_ref_id: None,
             mate_pos: None,
+            template_length: 0,
             adaptor_boundary: None,
             read_group: PLACEHOLDER_READ_GROUP,
         };
@@ -670,5 +686,45 @@ mod tests {
             ours.length().map_err(|error| format!("{error:?}")),
             Err("SeqBqMismatch { seq_len: 4, bq_baq_len: 2 }".to_string()),
         );
+    }
+
+    /// The read carries its mate's geometry from the record: the flag, the mate's contig and the
+    /// template length (`read_stray.md` §2).
+    #[test]
+    fn a_prepared_read_carries_its_mate_s_geometry() {
+        use crate::bam::alignment_input::{FLAG_PAIRED, FLAG_PROPER_PAIR};
+        use crate::read::read_class::MateGeometry;
+        let mut read = aligned_read_for_geometry();
+        read.flag = FLAG_PAIRED | FLAG_PROPER_PAIR;
+        read.mate_ref_id = Some(read.ref_id);
+        read.mate_pos = Some(read.pos + 200);
+        read.template_length = -260;
+        assert_eq!(
+            prepare_passthrough(read.clone()).mate,
+            MateGeometry::MateOnSameContig {
+                fragment_length: 260,
+                proper_pair: true
+            }
+        );
+        read.flag = 0;
+        assert_eq!(prepare_passthrough(read).mate, MateGeometry::Unpaired);
+    }
+
+    fn aligned_read_for_geometry() -> AlignedRead {
+        AlignedRead {
+            qname: b"r".to_vec(),
+            flag: 0,
+            ref_id: 2,
+            pos: 100,
+            mapq: 60,
+            cigar: vec![CigarOp::Match(4)],
+            seq: b"ACGT".to_vec(),
+            qual: vec![30; 4],
+            mate_ref_id: None,
+            mate_pos: None,
+            template_length: 0,
+            adaptor_boundary: None,
+            read_group: crate::types::ReadGroupId(0),
+        }
     }
 }

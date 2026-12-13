@@ -87,6 +87,7 @@ pub const DEFAULT_MIN_READ_LENGTH: u32 = 30;
 // SAM/BAM flag bit constants — used both inside this module and by
 // tests building synthetic records.
 pub const FLAG_PAIRED: u16 = 0x1;
+pub const FLAG_PROPER_PAIR: u16 = 0x2;
 pub const FLAG_UNMAPPED: u16 = 0x4;
 pub const FLAG_MATE_UNMAPPED: u16 = 0x8;
 pub const FLAG_REVERSE_STRAND: u16 = 0x10;

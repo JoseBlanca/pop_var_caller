@@ -24,6 +24,7 @@ use std::collections::VecDeque;
 use super::position::{PositionRead, SampleTally, mate_pair_key, tally_position};
 use super::read_differences::{count_read_differences, read_end_offsets};
 use crate::bam::alignment_input::CigarOp;
+use crate::read::MateRole;
 use crate::read::input::sample_cursor::SampleCursor;
 use crate::read::input::{IngestError, SampleReads, cursor::CursorError};
 use crate::read::prepared_read::prepare_passthrough;
@@ -246,6 +247,14 @@ where
         if end < start || end < block.start.0 || start > block.end.0 {
             continue;
         }
+        // Every read on the block counts toward its read group's shape, whatever its bases do
+        // (`read_stray.md` §3.4).
+        tally.add_mapped_read(
+            read.read_group,
+            read.mapq,
+            read.mate,
+            read.mate_role == MateRole::FirstOfPair,
+        );
         fetch_padded(
             reference,
             block.contig,
@@ -541,6 +550,74 @@ mod tests {
         assert_eq!(counts.mismatches[36], 1);
         assert_eq!(counts.counted_bases[30], 794);
         assert_eq!(counts.mismatches[30], 0);
+    }
+
+    /// Every read on a block counts toward its read group's shape: the highest MAPQ, whether it is
+    /// paired, and its proper pairs' fragments, each once, from the first read of the pair
+    /// (`read_stray.md` §3.4).
+    #[test]
+    fn the_pass_measures_each_read_group_s_top_mapq_pairing_and_fragments() {
+        use crate::bam::alignment_input::{FLAG_FIRST_OF_PAIR, FLAG_PAIRED, FLAG_PROPER_PAIR};
+        use crate::read::ReadFilterConfig;
+        use crate::read::input::test_fixtures::{
+            fixture_reference_bases, fixture_reference_from_its_index, header, indexed_bam,
+            matching_contigs,
+        };
+        use crate::read::read_class::DEFAULT_FRAGMENT_BOUND;
+        use noodles_core::Position as RecordPosition;
+        use noodles_sam::alignment::record::{Flags, MappingQuality};
+        // 16 reads on chr2. Even ones: first of a proper pair whose mate is on chr2, fragment 150
+        // bases. Odd ones: second of a pair whose mate is on chr1. MAPQ 30, but 45 for read 7.
+        let records: Vec<_> = (0..16usize)
+            .map(|i| {
+                let start = 1 + 10 * i;
+                let mut record = fixture_read(&format!("read{i}"), start, &[]);
+                let (flags, mate_contig, tlen) = if i % 2 == 0 {
+                    (FLAG_PAIRED | FLAG_PROPER_PAIR | FLAG_FIRST_OF_PAIR, 1, 150)
+                } else {
+                    (FLAG_PAIRED, 0, 0)
+                };
+                *record.flags_mut() = Flags::from(flags);
+                *record.mate_reference_sequence_id_mut() = Some(mate_contig);
+                *record.mate_alignment_start_mut() =
+                    Some(RecordPosition::try_from(start + 100).unwrap());
+                *record.template_length_mut() = tlen;
+                *record.mapping_quality_mut() = MappingQuality::new(if i == 7 { 45 } else { 30 });
+                record
+            })
+            .collect();
+        let (_reference_dir, reference) = fixture_reference_from_its_index();
+        let (_bam_dir, bam) = indexed_bam(
+            &header(
+                Some("coordinate"),
+                &matching_contigs(),
+                &[("rg1", Some("S1"))],
+            ),
+            &records,
+        );
+        let reads = SampleReads::open_only_sample(&[bam], &reference, ReadFilterConfig::default())
+            .expect("the fixture sample opens");
+        let blocks = choose_blocks(&[region(1, 1, 200)]);
+        let tally = measure_sample(
+            &reads,
+            &[(ReadGroupId(0), "rg")],
+            &blocks,
+            fixture_reference_bases,
+        )
+        .expect("the pass runs");
+
+        let mapping = &tally.mapping[0];
+        assert_eq!(mapping.paired_reads, 16);
+        assert_eq!(mapping.unpaired_reads, 0);
+        assert_eq!(mapping.fragment_lengths.get(&150), Some(&8));
+        assert_eq!(mapping.fragments(), 8);
+        let (group, shape) = tally.shapes()[0];
+        assert_eq!(group, ReadGroupId(0));
+        assert_eq!(shape.top_mapq, 45);
+        assert!(shape.paired);
+        // 8 proper pairs are too few to measure the bound.
+        assert_eq!(shape.fragment_bound, DEFAULT_FRAGMENT_BOUND);
+        assert!(!shape.fragment_bound_measured);
     }
 
     #[test]

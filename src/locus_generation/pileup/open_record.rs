@@ -5040,6 +5040,7 @@ mod tests {
                 is_reverse_strand: false,
                 qname: Arc::from(qname),
                 mate_role: MateRole::Solo,
+                mate: crate::read::read_class::MateGeometry::Unpaired,
                 adaptor_boundary: None,
                 read_group: ReadGroupId(0),
             };
@@ -5207,6 +5208,7 @@ mod tests {
             is_reverse_strand: false,
             qname: std::sync::Arc::from(qname),
             mate_role: MateRole::Solo,
+            mate: crate::read::read_class::MateGeometry::Unpaired,
             adaptor_boundary: None,
             read_group: crate::types::ReadGroupId(0),
         }

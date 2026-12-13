@@ -273,6 +273,7 @@ fn assert_same_prepared_read(ours: &PreparedRead, production: &FrozenPreparedRea
         is_reverse_strand,
         qname,
         mate_role,
+        mate: _,
         adaptor_boundary,
         read_group: _,
         // Filled by the misplacement look-ahead, after preparation; production has none.
@@ -338,6 +339,7 @@ fn read_at(qname: &str, pos: u64, cigar: Vec<CigarOp>, seq: &[u8]) -> AlignedRea
         qual: (0..seq.len()).map(|i| 20 + (i as u8 % 15)).collect(),
         mate_ref_id: None,
         mate_pos: None,
+        template_length: 0,
         adaptor_boundary: None,
         read_group: PLACEHOLDER_READ_GROUP,
     }
