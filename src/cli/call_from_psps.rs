@@ -767,9 +767,10 @@ fn run_one_pass(
         let read_groups = cohort.read_groups();
         let tables = match (&numbers.misplacement, pass) {
             (Some(section), Pass::Calling { .. }) => {
-                let samples: Vec<&str> = read_groups
+                let samples: Vec<(&str, &[crate::types::ReadGroupId])> = read_groups
+                    .read_groups_per_sample()
                     .iter()
-                    .map(|(_, group)| &*group.sample)
+                    .map(|sample| (&*sample.sample, sample.read_groups.as_slice()))
                     .collect();
                 crate::calling::read_stray::ReadStrayParameters::from_section(section, &samples)
                     .map_err(|source| CallFromPspsCliError::ReadStray { source })?

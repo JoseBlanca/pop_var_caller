@@ -2,7 +2,9 @@
 
 **Status:** 2026-12-13, branch `read-stray`. The spec,
 [`read_stray.md`](../spec/read_stray.md), was approved by the owner on 2026-12-13, with its open
-questions settled in its §10. Nothing is built.
+questions settled in its §10. Milestones A to G are built; H (the output check) and I (the first
+measurements) are under way. What was built differently from this plan, and what is not built, is
+in §5.
 
 **What this changes.** Today a read's MAPQ is taken as calibrated and enters its likelihood twice:
 in its error, and in its chance of having been placed here from another copy, discounted for a read
@@ -190,3 +192,31 @@ groups at about 3x; refine_sim's F2 at 1x and 2x.
   at one sample (spec §1.5).
 - Contamination fitted against a sample's genetic group in a shallow cohort (spec §10 Q4).
 - Refitting the windowed inbreeding's segments with the table (spec §3.3).
+
+## 5. As built
+
+**Milestone E.** The row reads each observation's class split from the merge row it came from:
+`GenericObservation` keeps the row's index (`source_row`, 96 bytes now) and the evidence borrows the
+merge rows (`GenericSampleEvidence::with_class_rows`), because the observation is `Copy` with a
+pinned size. Calling's tables live in `calling::read_stray::ReadStrayParameters`, carried by
+`RunParameters` → `FrozenParameters` → `ReadGroupParameters`. **The mode at calling is the psps'**:
+`call-from-psps` takes it from their headers and refuses a cohort that mixes the two;
+`call-from-alignments` follows `PVC_READ_STRAY`, with every table absent because it has no first
+pass. A partial read's aligner share comes from its classes; without classes it is taken as placed.
+
+**Milestone G.** The collector is `calling::misplacement_collector` (it reads calling's site and
+evidence types, and `parameter_estimation` may not import `calling`). `[misplacement]` rows name a
+read group by its sample and its index among that sample's read groups, so the section does not
+depend on the order the psps were named in; the autozygosity fingerprint leaves the section out.
+
+**Not built:**
+
+- the table where the autozygosity step is off (`PVC_AUTOZYGOSITY=off`): there is no first pass, so
+  every table is absent;
+- the genetic group's frequency for the settled-site prior unless the run already asks for it
+  (`PVC_AUTOZYGOSITY_FREQUENCIES=groups`): the grouped loop changes the site's frequency, and with it
+  the autozygosity step's input. Otherwise the prior uses the pooled leave-one-out frequency;
+- the check against hybrids before `s` is taken (spec §5.2);
+- the run report's lines: the table is printed on the terminal, one line a read group, and is in
+  the parameters file.
+

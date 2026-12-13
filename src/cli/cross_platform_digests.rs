@@ -380,7 +380,12 @@ mod tests {
     /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
     /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
     /// the old checksum returns exactly. It was `63cb8cd4c2ea5d61b5b08619afa77f71`. Recorded in the Linux container (arm64).
-    const FITTED_PARAMETERS_MD5: &str = "f1e7ca2faa8cfeeb517fa0d01b3ca4cc";
+    ///
+    /// **Re-recorded 2026-12-13: the read-stray model on by default** (`read_stray.md`): MAPQ
+    /// leaves each read's error and its misplacement weight for the read class's table, so the
+    /// fit's error rates and the calls move. With `PVC_READ_STRAY=off` the old checksum returns
+    /// exactly. It was `f1e7ca2faa8cfeeb517fa0d01b3ca4cc`. Recorded in the Linux container (arm64).
+    const FITTED_PARAMETERS_MD5: &str = "401ed64b77df1b8e7eccb9723e924837";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -689,7 +694,12 @@ mod tests {
     /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
     /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
     /// the old checksum returns exactly. It was `c101ec1a83b4174094ebc440a00b8021`. Recorded in the Linux container (arm64).
-    const CALLS_MD5: &str = "0c379540b38b1358ceb63b5e339c23df";
+    ///
+    /// **Re-recorded 2026-12-13: the read-stray model on by default** (`read_stray.md`): MAPQ
+    /// leaves each read's error and its misplacement weight for the read class's table, so the
+    /// fit's error rates and the calls move. With `PVC_READ_STRAY=off` the old checksum returns
+    /// exactly. It was `0c379540b38b1358ceb63b5e339c23df`. Recorded in the Linux container (arm64).
+    const CALLS_MD5: &str = "82bd0cbf5bb4c88fed0c79f2c08814fe";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -922,7 +932,12 @@ mod tests {
     /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
     /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
     /// the old checksum returns exactly. It was `66ec0ebebb93aca69c4e8686a561170f`. Recorded in the Linux container (arm64).
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "efe4c03ebdc21fb69b8328c0f32b19b5";
+    ///
+    /// **Re-recorded 2026-12-13: the read-stray model on by default** (`read_stray.md`): MAPQ
+    /// leaves each read's error and its misplacement weight for the read class's table, so the
+    /// fit's error rates and the calls move. With `PVC_READ_STRAY=off` the old checksum returns
+    /// exactly. It was `efe4c03ebdc21fb69b8328c0f32b19b5`. Recorded in the Linux container (arm64).
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "37e6b206fa993e95843ec323a4d65575";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1220,7 +1235,12 @@ mod tests {
     /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
     /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
     /// the old checksum returns exactly. It was `a6723a62a5b9d1d338d50dad55003054`. Recorded in the Linux container (arm64).
-    const WITH_ERRORS_CALLS_MD5: &str = "1af3254ed35a74ec533cc013dc827b03";
+    ///
+    /// **Re-recorded 2026-12-13: the read-stray model on by default** (`read_stray.md`): MAPQ
+    /// leaves each read's error and its misplacement weight for the read class's table, so the
+    /// fit's error rates and the calls move. With `PVC_READ_STRAY=off` the old checksum returns
+    /// exactly. It was `1af3254ed35a74ec533cc013dc827b03`. Recorded in the Linux container (arm64).
+    const WITH_ERRORS_CALLS_MD5: &str = "fff74ba03eb7da1ecdd675f5d694567c";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1461,7 +1481,12 @@ mod tests {
     /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
     /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
     /// the old checksum returns exactly. It was `18ceb33d6ae60dfe1bd64f6dd343baac`. Recorded in the Linux container (arm64).
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "0bf68bb73be820135bb9073611fd754e";
+    ///
+    /// **Re-recorded 2026-12-13: the read-stray model on by default** (`read_stray.md`): MAPQ
+    /// leaves each read's error and its misplacement weight for the read class's table, so the
+    /// fit's error rates and the calls move. With `PVC_READ_STRAY=off` the old checksum returns
+    /// exactly. It was `0bf68bb73be820135bb9073611fd754e`. Recorded in the Linux container (arm64).
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "51231153ca2560287b3b4477a2bf43df";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1789,7 +1814,12 @@ mod tests {
     /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
     /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
     /// the old checksum returns exactly. It was `bd048683ea38140ac23d67ac7eddae1a`. Recorded in the Linux container (arm64).
-    const OF_21_SAMPLES_CALLS_MD5: &str = "17e8b3bcd8526509edf1804f6e7ee6a6";
+    ///
+    /// **Re-recorded 2026-12-13: the read-stray model on by default** (`read_stray.md`): MAPQ
+    /// leaves each read's error and its misplacement weight for the read class's table, so the
+    /// fit's error rates and the calls move. With `PVC_READ_STRAY=off` the old checksum returns
+    /// exactly. It was `17e8b3bcd8526509edf1804f6e7ee6a6`. Recorded in the Linux container (arm64).
+    const OF_21_SAMPLES_CALLS_MD5: &str = "abe0f34132b4381866ced84791038275";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

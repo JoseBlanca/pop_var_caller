@@ -1946,8 +1946,8 @@ fn the_word_for_start_outcome(ended: StartOutcome) -> &'static str {
 /// One read group of `[misplacement]`, on one line.
 fn a_misplacement_read_group_row(row: &super::MisplacementReadGroupRow) -> String {
     let mut fields = vec![
-        ("read_group", row.read_group.to_string()),
         ("sample", a_toml_string(&row.sample)),
+        ("read_group", row.read_group.to_string()),
         ("top_mapq", row.top_mapq.to_string()),
         ("fragment_bound", row.fragment_bound.to_string()),
         ("paired", row.paired.to_string()),
@@ -1967,6 +1967,7 @@ fn a_misplacement_read_group_row(row: &super::MisplacementReadGroupRow) -> Strin
 /// One class of `[misplacement]`, on one line.
 fn a_misplacement_class_row(row: &super::MisplacementClassRow) -> String {
     an_inline_table(&[
+        ("sample", a_toml_string(&row.sample)),
         ("read_group", row.read_group.to_string()),
         ("mapq_part", row.mapq_part.to_string()),
         ("mate", a_toml_string(&row.mate)),

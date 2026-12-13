@@ -25,6 +25,8 @@ pub(super) struct MisplacementPlan {
     pub inbreeding: Vec<f64>,
     pub sample_names: Vec<String>,
     pub sample_of_read_group: Vec<usize>,
+    /// Each read group's index among its sample's read groups, in its psp header's order.
+    pub index_in_sample: Vec<u32>,
     pub shapes: Vec<ReadGroupShape>,
     pub contamination_fitted: bool,
 }
@@ -41,6 +43,7 @@ impl MisplacementPlan {
         let read_groups = cohort.read_groups();
         let mut shapes = vec![ReadGroupShape::FALLBACK; read_groups.len()];
         let mut sample_of_read_group = vec![0; read_groups.len()];
+        let mut index_in_sample = vec![0; read_groups.len()];
         let mut routes = Vec::with_capacity(samples);
         for (sample, (header, own)) in cohort
             .headers()
@@ -49,8 +52,9 @@ impl MisplacementPlan {
         {
             let recalibration = &header.base_quality_recalibration;
             routes.push(SampleRoute::of(recalibration.mean_depth, samples));
-            for &read_group in &own.read_groups {
+            for (index, &read_group) in own.read_groups.iter().enumerate() {
                 sample_of_read_group[read_group.get() as usize] = sample;
+                index_in_sample[read_group.get() as usize] = index as u32;
             }
             for row in &recalibration.read_groups {
                 if let Some(&read_group) = own.read_groups.get(row.walk_local_id.get() as usize) {
@@ -63,6 +67,7 @@ impl MisplacementPlan {
             inbreeding: inbreeding.iter().map(|f| f.get()).collect(),
             sample_names: cohort.sample_names().map(str::to_owned).collect(),
             sample_of_read_group,
+            index_in_sample,
             shapes,
             contamination_fitted,
         }
@@ -87,7 +92,10 @@ pub(super) fn section_of(plan: &MisplacementPlan, outcomes: &[ReadGroupOutcome])
     order.sort_by(|one, other| {
         plan.sample_names[one.sample]
             .cmp(&plan.sample_names[other.sample])
-            .then(one.read_group.get().cmp(&other.read_group.get()))
+            .then(
+                plan.index_in_sample[one.read_group.get() as usize]
+                    .cmp(&plan.index_in_sample[other.read_group.get() as usize]),
+            )
     });
     let mut read_groups = Vec::with_capacity(order.len());
     let mut classes = Vec::new();
@@ -105,8 +113,9 @@ pub(super) fn section_of(plan: &MisplacementPlan, outcomes: &[ReadGroupOutcome])
         } else {
             "none"
         };
+        let index = plan.index_in_sample[at];
         read_groups.push(MisplacementReadGroupRow {
-            read_group: outcome.read_group.get(),
+            read_group: index,
             sample: plan.sample_names[outcome.sample].clone(),
             top_mapq: shape.top_mapq,
             fragment_bound: shape.fragment_bound,
@@ -121,7 +130,8 @@ pub(super) fn section_of(plan: &MisplacementPlan, outcomes: &[ReadGroupOutcome])
             for (k, entry) in table.entries.iter().enumerate() {
                 let Some(entry) = entry else { continue };
                 classes.push(MisplacementClassRow {
-                    read_group: outcome.read_group.get(),
+                    sample: plan.sample_names[outcome.sample].clone(),
+                    read_group: index,
                     mapq_part: (k / PLACEMENTS) as u8,
                     mate: ["in_place", "elsewhere", "unpaired"][k % PLACEMENTS].to_owned(),
                     chance: entry.chance,
@@ -166,7 +176,11 @@ pub(super) fn report_lines(section: &Misplacement) -> Vec<String> {
             let classes: Vec<String> = section
                 .classes
                 .iter()
-                .filter(|class| class.read_group == row.read_group && class.warrant != "stated")
+                .filter(|class| {
+                    class.sample == row.sample
+                        && class.read_group == row.read_group
+                        && class.warrant != "stated"
+                })
                 .map(|class| {
                     format!(
                         "{}{}:{:.1}",

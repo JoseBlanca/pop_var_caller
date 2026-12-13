@@ -47,18 +47,10 @@ struct ReadGroupStray {
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum ReadStrayParametersError {
     #[error(
-        "the [misplacement] section names read group {read_group}, and this run has {read_groups}"
+        "the [misplacement] section names read group {read_group} of sample {sample}, which this \
+         run does not have"
     )]
-    UnknownReadGroup { read_group: u32, read_groups: usize },
-    #[error(
-        "the [misplacement] section gives read group {read_group} to sample {section_sample}, and \
-         this run's read group {read_group} belongs to {run_sample}"
-    )]
-    SampleDisagrees {
-        read_group: u32,
-        section_sample: String,
-        run_sample: String,
-    },
+    UnknownReadGroup { sample: String, read_group: u32 },
     #[error(
         "the [misplacement] section holds a class `{mate}` at MAPQ part {mapq_part}, which no read class is"
     )]
@@ -84,37 +76,37 @@ impl ReadStrayParameters {
         }
     }
 
-    /// The tables and shares of a parameters file's `[misplacement]` section, for a run whose read
-    /// group `i` belongs to `sample_of_read_group[i]`.
+    /// The tables and shares of a parameters file's `[misplacement]` section, for a run whose
+    /// samples hold `read_groups_of_each_sample`: each sample's name and its read groups' run ids, in
+    /// its psp header's order. A section's rows name a read group by its sample and its index there.
     ///
     /// # Errors
     ///
-    /// A section that names a read group this run lacks or gives it to another sample, names a
-    /// class no read class is, or holds a chance or a share out of range.
+    /// A section that names a read group this run lacks, names a class no read class is, or holds
+    /// a chance or a share out of range.
     pub fn from_section(
         section: &Misplacement,
-        sample_of_read_group: &[&str],
+        read_groups_of_each_sample: &[(&str, &[ReadGroupId])],
     ) -> Result<Self, ReadStrayParametersError> {
-        let mut out = Self::absent(sample_of_read_group.len());
-        let read_groups = sample_of_read_group.len();
-        let slot = |read_group: u32| {
-            usize::try_from(read_group)
-                .ok()
-                .filter(|&at| at < read_groups)
-                .ok_or(ReadStrayParametersError::UnknownReadGroup {
+        let read_group_count = read_groups_of_each_sample
+            .iter()
+            .map(|(_, groups)| groups.len())
+            .sum();
+        let mut out = Self::absent(read_group_count);
+        let slot = |sample: &str, read_group: u32| {
+            read_groups_of_each_sample
+                .iter()
+                .find(|(name, _)| *name == sample)
+                .and_then(|(_, groups)| groups.get(read_group as usize))
+                .map(|id| id.get() as usize)
+                .filter(|&at| at < read_group_count)
+                .ok_or_else(|| ReadStrayParametersError::UnknownReadGroup {
+                    sample: sample.to_owned(),
                     read_group,
-                    read_groups,
                 })
         };
         for row in &section.read_groups {
-            let at = slot(row.read_group)?;
-            if row.sample != sample_of_read_group[at] {
-                return Err(ReadStrayParametersError::SampleDisagrees {
-                    read_group: row.read_group,
-                    section_sample: row.sample.clone(),
-                    run_sample: sample_of_read_group[at].to_owned(),
-                });
-            }
+            let at = slot(&row.sample, row.read_group)?;
             if let Some(share) = row.foreign_share {
                 if !(0.0..=0.5).contains(&share) {
                     return Err(ReadStrayParametersError::ShareOutOfRange {
@@ -131,7 +123,7 @@ impl ReadStrayParameters {
             }
         }
         for row in &section.classes {
-            let at = slot(row.read_group)?;
+            let at = slot(&row.sample, row.read_group)?;
             let placement = match row.mate.as_str() {
                 "in_place" => 0,
                 "elsewhere" => 1,
@@ -269,8 +261,15 @@ mod tests {
         }
     }
 
-    fn class_row(read_group: u32, mapq_part: u8, mate: &str, chance: f64) -> MisplacementClassRow {
+    fn class_row(
+        sample: &str,
+        read_group: u32,
+        mapq_part: u8,
+        mate: &str,
+        chance: f64,
+    ) -> MisplacementClassRow {
         MisplacementClassRow {
+            sample: sample.to_owned(),
             read_group,
             mapq_part,
             mate: mate.to_owned(),
@@ -295,14 +294,18 @@ mod tests {
         let section = Misplacement {
             read_groups: vec![
                 read_group_row(0, "a", Some(1e-4)),
-                read_group_row(1, "b", None),
+                read_group_row(0, "b", None),
             ],
             classes: vec![
-                class_row(0, 2, "elsewhere", 0.2),
-                class_row(1, 2, "elsewhere", 0.2),
+                class_row("a", 0, 2, "elsewhere", 0.2),
+                class_row("b", 0, 2, "elsewhere", 0.2),
             ],
         };
-        let parameters = ReadStrayParameters::from_section(&section, &["a", "b"]).unwrap();
+        let parameters = ReadStrayParameters::from_section(
+            &section,
+            &[("a", &[ReadGroupId(0)]), ("b", &[ReadGroupId(1)])],
+        )
+        .unwrap();
         let rg0 = ReadGroupId(0);
         let rg1 = ReadGroupId(1);
         let band_two_elsewhere = ReadClassCode(2 * 3 + 1);
@@ -333,19 +336,19 @@ mod tests {
             classes: vec![],
         };
         assert!(matches!(
-            ReadStrayParameters::from_section(&section, &["b"]),
-            Err(ReadStrayParametersError::SampleDisagrees { .. })
+            ReadStrayParameters::from_section(&section, &[("b", &[ReadGroupId(0)])]),
+            Err(ReadStrayParametersError::UnknownReadGroup { .. })
         ));
         assert!(matches!(
-            ReadStrayParameters::from_section(&section, &[]),
+            ReadStrayParameters::from_section(&section, &[("a", &[])]),
             Err(ReadStrayParametersError::UnknownReadGroup { .. })
         ));
         let bad_class = Misplacement {
             read_groups: vec![read_group_row(0, "a", Some(1e-4))],
-            classes: vec![class_row(0, 2, "sideways", 0.2)],
+            classes: vec![class_row("a", 0, 2, "sideways", 0.2)],
         };
         assert!(matches!(
-            ReadStrayParameters::from_section(&bad_class, &["a"]),
+            ReadStrayParameters::from_section(&bad_class, &[("a", &[ReadGroupId(0)])]),
             Err(ReadStrayParametersError::UnknownClass { .. })
         ));
     }

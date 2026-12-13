@@ -1388,9 +1388,9 @@ pub struct MisreadAfterRuns {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Misplacement {
-    /// One row a read group, in increasing read-group index.
+    /// One row a read group, by sample name and then the read group's index in its sample.
     pub read_groups: Vec<MisplacementReadGroupRow>,
-    /// One row a class with an entry, by read group then class.
+    /// One row a class with an entry, in the read groups' order and then by class.
     #[serde(default)]
     pub classes: Vec<MisplacementClassRow>,
 }
@@ -1399,7 +1399,8 @@ pub struct Misplacement {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MisplacementReadGroupRow {
-    /// The run's dense read-group index.
+    /// Its index among its sample's read groups, in the psp header's order: the same whatever
+    /// order the run named the psps in.
     pub read_group: u32,
     /// The sample it belongs to.
     pub sample: String,
@@ -1428,6 +1429,9 @@ pub struct MisplacementReadGroupRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MisplacementClassRow {
+    /// The sample of the read group it belongs to.
+    pub sample: String,
+    /// The read group's index among its sample's read groups.
     pub read_group: u32,
     /// The class's MAPQ part: its band (MAPQ / 10), or 26 for the read group's top MAPQ.
     pub mapq_part: u8,
@@ -3774,7 +3778,7 @@ pub(crate) mod tests_support {
                     foreign_share_from: "floor".to_owned(),
                 },
                 MisplacementReadGroupRow {
-                    read_group: 1,
+                    read_group: 0,
                     sample: "plant_b".to_owned(),
                     top_mapq: 60,
                     fragment_bound: 1_500,
@@ -3787,6 +3791,7 @@ pub(crate) mod tests_support {
                 },
             ],
             classes: vec![MisplacementClassRow {
+                sample: "plant_a".to_owned(),
                 read_group: 0,
                 mapq_part: 2,
                 mate: "in_place".to_owned(),

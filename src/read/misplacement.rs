@@ -250,7 +250,7 @@ pub enum ReadStray {
 
 impl ReadStray {
     /// What a run gets with `PVC_READ_STRAY` unset.
-    pub const DEFAULT: ReadStray = ReadStray::Off;
+    pub const DEFAULT: ReadStray = ReadStray::On;
 
     /// The mode `PVC_READ_STRAY` names (`on` or `off`), or [`Self::DEFAULT`]. Read once a
     /// process.
@@ -1313,7 +1313,8 @@ mod tests {
     #[test]
     fn past_the_hold_cap_the_oldest_is_released() {
         let reference = reference();
-        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL);
+        // Principled's charge, MAPQ included, is what `clean_charge` computes.
+        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL).with_read_stray(ReadStray::Off);
         for i in 0..MAX_HELD_READS {
             lookahead
                 .hold(read(&reference, &format!("r{i}"), 1, &[], 60), &reference)

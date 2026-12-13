@@ -235,8 +235,11 @@ and both throw away the distinction the grain exists for
   slot: `contamination` (then `s` is absent and §3.4 holds the share), `floor`, or neither.
 
 The section is written by `call-from-psps`'s first pass into the run's `--parameters` file, as
-`[autozygosity]` is, with rows in sample-name order so the file's digest does not depend on the
-order the psps were named in. **A missing section means every read group's table is absent**, the
+`[autozygosity]` is. **A row names its read group by its sample and its index among that sample's
+read groups**, in the psp header's order, and rows go in sample-name order, so the section does not
+depend on the order the psps were named in (the run's own read-group numbering does). The
+autozygosity fingerprint leaves the section out, as it leaves out `[autozygosity]`: both are
+written by the same pass. **A missing section means every read group's table is absent**, the
 run's state before this section existed. A run reads formats 12 to 14; a file of an earlier format
 that carries the section is refused, naming it.
 
