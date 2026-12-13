@@ -142,6 +142,15 @@ sample's copy of this locus? The owner's framing (2026-12-13):
   MAPQ can help.
 - **One term, one decision.** Mapping quality and the fitted rate are two inputs to the same
   quantity: each read's chance of being stray. Design them together.
+- **First, where QUAL's overconfidence comes from in easy regions.** §3 shows it outside every
+  difficult region too: QUAL 45 to 60 is wrong 1 time in 44 (49 of 2,146), where mapping is good
+  and qualities are honest. Stray reads may not explain that. Settle whether it lives in the
+  likelihoods or in how QUAL is computed from them before designing the term:
+  - the site prior;
+  - how QUAL is formed (`calling_quality.md`, `src/calling/quality/`);
+  - the penalties subtracted after the fact (ABPEN, SPPEN, BQPEN).
+
+  A stray term can't fix a QUAL formula, and a QUAL fix can't remove the Kind A errors.
 
 **Targets:**
 - the 1,483 homozygous sites called heterozygous;
@@ -173,8 +182,13 @@ These sites have normal depth (§2). So either:
 Find out which, by kind of site. Then say what the filter should do, or what other module should
 own these sites.
 
+**Scope.** Of the 1,946:
+- **study** the 1,328 in segmental duplications (908) and low mappability (420);
+- **report only** the 363 in tandem repeats and homopolymers and the 226 in easy regions. They
+  aren't duplication questions; say what they look like, without designing for them.
+
 **Targets:**
-- the 1,946 confident invented variants;
+- the 1,328 confident invented variants in segmental duplications and low mappability;
 - QUAL calibration in segmental duplications and low mappability (§3).
 
 **Where to start:**
