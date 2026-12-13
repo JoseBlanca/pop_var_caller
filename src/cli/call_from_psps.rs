@@ -440,19 +440,30 @@ impl From<calling_run::RunTailError> for CallFromPspsCliError {
 /// then the rest of §6.2, every file against this run.
 #[allow(
     clippy::print_stderr,
-    reason = "the autozygosity step, built and not adopted, reports on the terminal; adoption moves it into the run's log"
+    reason = "the autozygosity step reports on the terminal; moving it into the run's log is still to do"
 )]
 pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCliError> {
-    // **The autozygosity step, built and not adopted, runs only when its variable is set**
-    // (`doc/devel/ng/spec/local_autozygosity.md`); unset, this is the command as it always was.
-    let Some(mode) = autozygosity::mode_from_environment()? else {
-        return run_one_pass(
+    // **The autozygosity step runs by default wherever it can** — a parameters file and ploidy 2
+    // (`doc/devel/ng/spec/local_autozygosity.md`). `PVC_AUTOZYGOSITY=off`, or a run it cannot
+    // serve by default, is the command as it was before the step existed.
+    let without_segments = || {
+        run_one_pass(
             args,
             Pass::Calling {
                 with_segments: false,
             },
         )
-        .map(|_| ());
+        .map(|_| ())
+    };
+    let mode = match autozygosity::mode_from_environment()? {
+        autozygosity::ModeChoice::Asked(mode) => mode,
+        autozygosity::ModeChoice::Off => return without_segments(),
+        autozygosity::ModeChoice::Default => match args.parameters.as_deref() {
+            Some(parameters) if autozygosity::ploidy_of(parameters)? == 2 => {
+                autozygosity::AutozygosityMode::EstimateAndCall
+            }
+            _ => return without_segments(),
+        },
     };
     let parameters = args
         .parameters
@@ -512,7 +523,6 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
             },
         )
         .map(|_| ());
-        crate::calling::local_inbreeding::install(None);
         result?;
     }
     Ok(())
@@ -546,7 +556,7 @@ struct FirstPassOutcome {
 
 #[allow(
     clippy::print_stderr,
-    reason = "the autozygosity step, built and not adopted, reports on the terminal; adoption moves it into the run's log"
+    reason = "the autozygosity step reports on the terminal; moving it into the run's log is still to do"
 )]
 fn run_one_pass(
     args: &CallFromPspsArgs,
@@ -777,7 +787,7 @@ fn run_one_pass(
         .iter()
         .map(|entry| entry.name.clone())
         .collect();
-    match pass {
+    let caller = match pass {
         Pass::First { emission } => {
             return first_pass_over(
                 caller,
@@ -803,17 +813,22 @@ fn run_one_pass(
                 .parameters
                 .as_deref()
                 .ok_or(AutozygosityStepError::NeedsParametersFile)?;
-            let segments =
-                autozygosity::install_segments(parameters, &paths, &sample_names, &contig_names)?;
+            let (segments, count) = autozygosity::read_segments_for_calling(
+                parameters,
+                &paths,
+                &sample_names,
+                &contig_names,
+            )?;
             eprintln!(
-                "autozygosity: calling with {segments} segments over {} samples",
+                "autozygosity: calling with {count} segments over {} samples",
                 sample_names.len()
             );
+            caller.with_local_inbreeding(segments)
         }
         Pass::Calling {
             with_segments: false,
-        } => {}
-    }
+        } => caller,
+    };
 
     let read_groups = caller.read_groups().clone();
     let metadata = calling_run::header_for(

@@ -588,6 +588,21 @@ impl PspVariantCaller {
         })
     }
 
+    /// **The same caller, calling each sample with its coefficient along its genome**: the
+    /// windowed inbreeding's segments (`doc/devel/ng/spec/local_autozygosity.md`).
+    ///
+    /// # Panics
+    ///
+    /// When the segments cover a different number of samples than the run has.
+    #[must_use]
+    pub fn with_local_inbreeding(
+        mut self,
+        source: crate::calling::local_inbreeding::LocalInbreeding,
+    ) -> Self {
+        self.parameters.set_local_inbreeding(source);
+        self
+    }
+
     /// **The same caller, configured with `settings`** — direct mode's
     /// [`with_settings`](super::callers::AlignedFilesVariantCaller::with_settings).
     #[must_use]

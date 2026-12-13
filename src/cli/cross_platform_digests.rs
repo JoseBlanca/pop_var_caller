@@ -371,7 +371,12 @@ mod tests {
     /// (`calling_exact_posterior_groups.md`): `[population_structure]`'s comment now says calling
     /// reads `fst_between_groups`. Only the comment moved; putting the old one back reproduces
     /// the old checksum exactly. It was `dce7c7201a62749946c87095cd487b8e`. Recorded in the Linux container (arm64).
-    const FITTED_PARAMETERS_MD5: &str = "62d825eb6e0c479e368ae1d704f3fb3a";
+    ///
+    /// **Re-recorded 2026-12-13: the windowed inbreeding is on by default**
+    /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
+    /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
+    /// comes back exactly. It was `62d825eb6e0c479e368ae1d704f3fb3a`. Recorded in the Linux container (arm64).
+    const FITTED_PARAMETERS_MD5: &str = "63cb8cd4c2ea5d61b5b08619afa77f71";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -671,7 +676,12 @@ mod tests {
     /// `read-weight` alone it had moved this checksum to `6c0f8e3e19ffd0f64b974b3a0b4137f4`; the
     /// value below is both changes together. It was `bbb2c13660840d3f20a250b0710c76ee` on
     /// `principled`. Recorded in the Linux container (arm64).
-    const CALLS_MD5: &str = "b07308e4c63e85b681ce9f463985cd90";
+    ///
+    /// **Re-recorded 2026-12-13: the windowed inbreeding is on by default**
+    /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
+    /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
+    /// comes back exactly. It was `b07308e4c63e85b681ce9f463985cd90`. Recorded in the Linux container (arm64).
+    const CALLS_MD5: &str = "c101ec1a83b4174094ebc440a00b8021";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -895,7 +905,12 @@ mod tests {
     /// (`calling_exact_posterior_groups.md`): `[population_structure]`'s comment now says calling
     /// reads `fst_between_groups`. Only the comment moved; putting the old one back reproduces
     /// the old checksum exactly. It was `bd6c6e4e9564c4c671fb3aded1209226`. Recorded in the Linux container (arm64).
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "79d10dc7bf1173ba01222f2a91539258";
+    ///
+    /// **Re-recorded 2026-12-13: the windowed inbreeding is on by default**
+    /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
+    /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
+    /// comes back exactly. It was `79d10dc7bf1173ba01222f2a91539258`. Recorded in the Linux container (arm64).
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "66ec0ebebb93aca69c4e8686a561170f";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1184,7 +1199,12 @@ mod tests {
     /// switched off (`PVC_READ_WEIGHT=off`) the old checksum comes back. The value below is both
     /// changes together. It was `cf1930b9f66a0863d24748b5643b5d3b` on `principled`. Recorded in
     /// the Linux container (arm64).
-    const WITH_ERRORS_CALLS_MD5: &str = "03020b1bb4e0b531f32c92744493cab2";
+    ///
+    /// **Re-recorded 2026-12-13: the windowed inbreeding is on by default**
+    /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
+    /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
+    /// comes back exactly. It was `03020b1bb4e0b531f32c92744493cab2`. Recorded in the Linux container (arm64).
+    const WITH_ERRORS_CALLS_MD5: &str = "a6723a62a5b9d1d338d50dad55003054";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1416,7 +1436,12 @@ mod tests {
     /// (`calling_exact_posterior_groups.md`): `[population_structure]`'s comment now says calling
     /// reads `fst_between_groups`. Only the comment moved; putting the old one back reproduces
     /// the old checksum exactly. It was `72ff88f6826eddc165e499c033d890a6`. Recorded in the Linux container (arm64).
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "1f280d75e0611de7699dea1808b3b41c";
+    ///
+    /// **Re-recorded 2026-12-13: the windowed inbreeding is on by default**
+    /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
+    /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
+    /// comes back exactly. It was `1f280d75e0611de7699dea1808b3b41c`. Recorded in the Linux container (arm64).
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "18ceb33d6ae60dfe1bd64f6dd343baac";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1735,7 +1760,12 @@ mod tests {
     /// explain. With `PVC_READ_WEIGHT=off` the old checksum comes back. The value below is both
     /// changes together. It was `c6fe056317725bfef541d784125c5a4e` on `principled`. Recorded in
     /// the Linux container (arm64).
-    const OF_21_SAMPLES_CALLS_MD5: &str = "1bde4cab2f12c0916de0ad8d762a2301";
+    ///
+    /// **Re-recorded 2026-12-13: the windowed inbreeding is on by default**
+    /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
+    /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
+    /// comes back exactly. It was `1bde4cab2f12c0916de0ad8d762a2301`. Recorded in the Linux container (arm64).
+    const OF_21_SAMPLES_CALLS_MD5: &str = "bd048683ea38140ac23d67ac7eddae1a";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

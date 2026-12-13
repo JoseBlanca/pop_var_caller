@@ -1531,10 +1531,10 @@ pub(crate) fn summarise_final_pass_scored_by<SsrEmissionScratch>(
     // there is nothing else to keep in step, and a sample with no row never reaches the
     // scoring at all.
     let mut row = 0_usize;
-    let local_inbreeding = crate::calling::local_inbreeding::active();
+    let local_inbreeding = parameters.local_inbreeding();
     for (run_sample, &inbreeding) in inbreeding_by_sample.iter().enumerate() {
         let inbreeding = crate::calling::local_inbreeding::inbreeding_at(
-            local_inbreeding.as_deref(),
+            local_inbreeding,
             run_sample,
             evidence.region(),
             inbreeding,
@@ -2537,13 +2537,13 @@ where
         // throw the claims away and leave the locus with none — which the first read of the
         // map then refuses by name, "0 of them were claimed" (measured by swapping the two).
         scratch.prepare_for_locus(callable_sample_count, &candidates, &genotypes);
-        let local_inbreeding = crate::calling::local_inbreeding::active();
+        let local_inbreeding = parameters.local_inbreeding();
         for run_sample in 0..evidence.sample_count() {
             if is_callable(evidence, run_sample) {
                 scratch.claim_row_for(
                     run_sample,
                     crate::calling::local_inbreeding::inbreeding_at(
-                        local_inbreeding.as_deref(),
+                        local_inbreeding,
                         run_sample,
                         evidence.region(),
                         parameters.inbreeding_coefficient_by_sample()[run_sample],

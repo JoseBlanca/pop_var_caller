@@ -1,12 +1,14 @@
 //! **A sample's inbreeding coefficient along its genome** (`doc/devel/ng/spec/local_autozygosity.md`).
 //!
-//! Built, not adopted: nothing here runs unless the environment variable `PVC_AUTOZYGOSITY` is set.
+//! On by default in `call-from-psps` when it is given a parameters file at ploidy 2;
+//! `PVC_AUTOZYGOSITY=off` turns it off.
 //! [`model`] is the two-state model; [`emission_file`] holds what the first pass over the psps
 //! writes; [`segments`] holds what calling reads. The coefficient a locus is called with reaches
-//! calling through [`inbreeding_at`], read at the two places calling reads a sample's coefficient
+//! calling in the run's own parameters (`FrozenParameters::local_inbreeding`) and
+//! [`inbreeding_at`], read at the two places calling reads a sample's coefficient
 //! (the frequency loop's rows and the final pass's leave-one-out prior).
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use crate::types::{GenomeRegion, InbreedingF};
 
@@ -50,59 +52,8 @@ impl LocalInbreeding {
     }
 }
 
-/// The source in force for this process's calling, if any.
-static ACTIVE: RwLock<Option<Arc<LocalInbreeding>>> = RwLock::new(None);
-
-#[cfg(test)]
-thread_local! {
-    /// **A source seen by this thread alone, ahead of the process's**, so a unit test can call a
-    /// locus under segments without [`install`] reaching every other test running beside it in
-    /// the same process. Calling a locus in a test runs on the test's own thread.
-    static THIS_THREAD: std::cell::RefCell<Option<Arc<LocalInbreeding>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// **Run `body` with `source` in force on this thread only** (tests), cleared afterwards even
-/// when `body` panics.
-#[cfg(test)]
-pub(crate) fn with_source_on_this_thread<T>(
-    source: LocalInbreeding,
-    body: impl FnOnce() -> T,
-) -> T {
-    struct Clear;
-    impl Drop for Clear {
-        fn drop(&mut self) {
-            THIS_THREAD.with(|own| *own.borrow_mut() = None);
-        }
-    }
-    THIS_THREAD.with(|own| *own.borrow_mut() = Some(Arc::new(source)));
-    let _clear = Clear;
-    body()
-}
-
-/// **Set, or clear with `None`, what calling uses in place of the genome-wide coefficients.**
-/// A process calls one pass at a time, so a global is enough; it is read once a locus.
-pub fn install(source: Option<LocalInbreeding>) {
-    *ACTIVE
-        .write()
-        .expect("the local-inbreeding lock is never poisoned") = source.map(Arc::new);
-}
-
-/// The source in force, read once a locus by the calling functions.
-#[must_use]
-pub fn active() -> Option<Arc<LocalInbreeding>> {
-    #[cfg(test)]
-    if let Some(source) = THIS_THREAD.with(|own| own.borrow().clone()) {
-        return Some(source);
-    }
-    ACTIVE
-        .read()
-        .expect("the local-inbreeding lock is never poisoned")
-        .clone()
-}
-
-/// **The coefficient `run_sample` is called with at the locus starting `region`**: the active
-/// source's where one is installed, otherwise `genome_wide`, the parameters file's value.
+/// **The coefficient `run_sample` is called with at the locus starting `region`**: the run's
+/// segments' where it has them, otherwise `genome_wide`, the parameters file's value.
 ///
 /// **The per-site coefficient replaces the genome-wide one; it is never applied on top of it**
 /// (owner, 2026-12-06; `local_autozygosity.md` §1). The segment's value is already the mixture
@@ -110,8 +61,8 @@ pub fn active() -> Option<Arc<LocalInbreeding>> {
 /// prior is linear in the coefficient, so the prior it gives is
 /// `Σ_s P(s | other sites) · P(genotype | s)`. Combining it with `genome_wide` — multiplying the
 /// heterozygote branch twice, or taking either the larger or the smaller — would count the
-/// sample's inbreeding twice. `genome_wide` (from `fitted_inbreeding_of`) is read only where no
-/// source is installed, which is the old estimator's path.
+/// sample's inbreeding twice. `genome_wide` (from `fitted_inbreeding_of`) is read only where the
+/// run has no segments, which is the old estimator's path.
 #[inline]
 #[must_use]
 pub fn inbreeding_at(

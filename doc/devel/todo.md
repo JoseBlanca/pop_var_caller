@@ -91,8 +91,9 @@ removing a worktree loses no commit.
 
 ### 4. Inbreeding segments (windowed inbreeding)
 
-- **status:** in progress
-- **branch:** `windowed-priors` (on principled); built on `windowed-f` (laptop worktree
+- **status:** merged into principled (6a38fc0a), **on by default** in `call-from-psps` (owner
+  2026-12-13: on, and decide again if it worsens the calls); `PVC_AUTOZYGOSITY=off` turns it off
+- **branch:** `windowed-priors`, merged; built on `windowed-f` (laptop worktree
   `pop_var_caller-windowed-f`); older measurements on
   `windowed-f-on-error-model`
 - **what it is:** a hidden Markov model per sample along each chromosome; each region inbred (both
@@ -124,8 +125,14 @@ removing a worktree loses no commit.
   3x: +2,902 true heterozygotes for +158 false (+3,002 for +300 with contamination). Group
   frequencies on tomato: no gain, one more sample stopped. Calling 2.6–4.0× slower on small regions.
   Report: `windowed_priors_2026-12-13.md`
-- **next:** owner's go-ahead for rick's accuracy suite with segments on, and structsim with group
-  frequencies as a third arm; then decide the default; then the windowed spectrum (R5–R7 on rick)
+- **rick (2026-12-13):** structured cohort without contamination fitted: at 3x about one true
+  heterozygote gained per false one in inbred and outbred samples; contaminated samples' false
+  heterozygotes nearly double (764 → 1,403 at F_ST 0); group frequencies change nothing (report §4).
+- **next:** the accuracy suite with segments on (running on rick, results under
+  `~/pop_var_caller-windowed-priors/benchmark_results/pvc/369f69a6/`) and the structured cohort
+  with contamination fitted (queued on rick, `tmp/structsim_contam/`); drop the group-frequency
+  switch (recommended, not yet decided); move the step's terminal lines into the run's log; then
+  the windowed spectrum (R5–R7 on rick)
 
 ### 5. Reads from another plant in tomato's homozygous blocks
 

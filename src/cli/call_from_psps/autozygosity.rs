@@ -14,6 +14,7 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
+use crate::calling::local_inbreeding::LocalInbreeding;
 use crate::calling::local_inbreeding::emission_file::{
     EmissionFileError, EmissionFileStats, LARGEST_PHRED, SiteHeader, SiteRow, likelihoods_of,
     read_samples,
@@ -29,14 +30,13 @@ use crate::calling::local_inbreeding::segments::{
     DECLARED, SampleSegments, SegmentsFileError, SegmentsFingerprint, read_segments_file,
     segments_file_text, segments_path_beside,
 };
-use crate::calling::local_inbreeding::{LocalInbreeding, install};
 use crate::calling::parameters_file::{
     Autozygosity, AutozygosityRow, FORMAT_THAT_ADDED_THE_AUTOZYGOSITY, ParametersFile, Warrant,
 };
 use crate::psp::{PspReadError, PspReader};
 use crate::types::GenomeRegion;
 
-/// The environment variable that turns the step on.
+/// The environment variable that chooses the step's mode, or turns it off.
 pub(super) const MODE_VARIABLE: &str = "PVC_AUTOZYGOSITY";
 
 /// **How much memory the fit's batch of samples' likelihoods may take**, in bytes, which sets how
@@ -66,7 +66,7 @@ impl AutozygosityMode {
 #[derive(Debug, thiserror::Error)]
 pub enum AutozygosityStepError {
     #[error(
-        "{MODE_VARIABLE}={value} is not a mode: use estimate, use or estimate-and-call, or unset it"
+        "{MODE_VARIABLE}={value} is not a mode: use estimate, use, estimate-and-call or off, or unset it"
     )]
     UnknownMode { value: String },
     #[error(
@@ -104,21 +104,45 @@ pub enum AutozygosityStepError {
     },
 }
 
-/// The mode the environment asks for, or `None` where the variable is unset or empty.
+/// **What `PVC_AUTOZYGOSITY` says**: a mode asked for by name, `off`, or nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ModeChoice {
+    /// A mode named in the variable. It refuses a run it cannot serve: no parameters file, or a
+    /// ploidy other than 2.
+    Asked(AutozygosityMode),
+    /// `off`: the command as it was before the step existed.
+    Off,
+    /// **Unset or empty: estimate and call, wherever the run can** — a parameters file given
+    /// and ploidy 2. Anywhere else the run calls with the genome-wide coefficients, as it did
+    /// before the step existed (owner, 2026-12-13: on by default).
+    Default,
+}
+
+/// What the environment asks for.
 ///
 /// # Errors
 ///
-/// A value that is not one of the three modes.
-pub(super) fn mode_from_environment() -> Result<Option<AutozygosityMode>, AutozygosityStepError> {
+/// A value that is not `off` or one of the three modes.
+pub(super) fn mode_from_environment() -> Result<ModeChoice, AutozygosityStepError> {
     match std::env::var(MODE_VARIABLE).ok().as_deref() {
-        None | Some("") => Ok(None),
-        Some("estimate") => Ok(Some(AutozygosityMode::Estimate)),
-        Some("use") => Ok(Some(AutozygosityMode::Use)),
-        Some("estimate-and-call") => Ok(Some(AutozygosityMode::EstimateAndCall)),
+        None | Some("") => Ok(ModeChoice::Default),
+        Some("off") => Ok(ModeChoice::Off),
+        Some("estimate") => Ok(ModeChoice::Asked(AutozygosityMode::Estimate)),
+        Some("use") => Ok(ModeChoice::Asked(AutozygosityMode::Use)),
+        Some("estimate-and-call") => Ok(ModeChoice::Asked(AutozygosityMode::EstimateAndCall)),
         Some(other) => Err(AutozygosityStepError::UnknownMode {
             value: other.to_owned(),
         }),
     }
+}
+
+/// **The ploidy a parameters file was fitted at**, which is the run's.
+///
+/// # Errors
+///
+/// When the file cannot be read.
+pub(super) fn ploidy_of(parameters: &Path) -> Result<u8, AutozygosityStepError> {
+    Ok(read_parameters_file(parameters)?.ploidy)
 }
 
 /// **The variable that forces one outcome on every sample, for measurement only**: `segments` or
@@ -218,7 +242,12 @@ fn parameters_digest_of(mut file: ParametersFile) -> u64 {
 /// **The parameters file with the step's `[autozygosity]` section.** A format-12 file (fitted
 /// by an older build) cannot carry the section, so its version is raised to the format that added
 /// it; without that the next read refuses the file.
-fn with_autozygosity(mut file: ParametersFile, rows: Vec<AutozygosityRow>) -> ParametersFile {
+///
+/// **The rows go in sample-name order, not the run's**, so the file a run leaves does not depend on
+/// the order its psps were named in: the VCF header records the file's md5. Rows are looked up by
+/// name.
+fn with_autozygosity(mut file: ParametersFile, mut rows: Vec<AutozygosityRow>) -> ParametersFile {
+    rows.sort_by(|one, other| one.sample.cmp(&other.sample));
     file.autozygosity = Some(Autozygosity { by_sample: rows });
     file.format_version = file.format_version.max(FORMAT_THAT_ADDED_THE_AUTOZYGOSITY);
     file
@@ -550,18 +579,18 @@ pub(super) fn refuse_untrustworthy_samples(
     })
 }
 
-/// **Read the segments beside the parameters file and install them for calling**, refusing a
-/// missing or mismatched file (spec §4.3).
+/// **Read the segments beside the parameters file for calling**, refusing a missing or
+/// mismatched file (spec §4.3). Returns them with their total count of segments.
 ///
 /// # Errors
 ///
 /// Every refusal of [`read_segments_file`], and a parameters file or psp that cannot be read.
-pub(super) fn install_segments(
+pub(super) fn read_segments_for_calling(
     parameters: &Path,
     psps: &[PathBuf],
     sample_names: &[String],
     contig_names: &[String],
-) -> Result<usize, AutozygosityStepError> {
+) -> Result<(LocalInbreeding, usize), AutozygosityStepError> {
     let fingerprint = fingerprint_of(parameters, psps)?;
     let index: HashMap<String, u32> = contig_names
         .iter()
@@ -576,10 +605,10 @@ pub(super) fn install_segments(
     )?;
     refuse_untrustworthy_samples(parameters, &segments)?;
     let total = segments.iter().map(SampleSegments::segment_count).sum();
-    install(Some(LocalInbreeding::Segments(std::sync::Arc::new(
-        segments,
-    ))));
-    Ok(total)
+    Ok((
+        LocalInbreeding::Segments(std::sync::Arc::new(segments)),
+        total,
+    ))
 }
 
 /// **The emission file's row for one site of the first pass**: each sample's likelihoods on the
@@ -663,7 +692,22 @@ mod tests {
             parameters_digest_of(read_back)
         );
 
-        let current = with_autozygosity(a_file_using_every_shape(), vec![row]);
+        let mut second = row.clone();
+        second.sample = "another_plant".to_owned();
+        let current = with_autozygosity(a_file_using_every_shape(), vec![row, second]);
+        let names: Vec<&str> = current
+            .autozygosity
+            .as_ref()
+            .expect("the section is there")
+            .by_sample
+            .iter()
+            .map(|row| row.sample.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["another_plant", "plant_a"],
+            "rows go in sample-name order"
+        );
         assert_eq!(
             current.format_version,
             crate::calling::parameters_file::FORMAT_VERSION

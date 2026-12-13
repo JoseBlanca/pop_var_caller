@@ -1,6 +1,6 @@
 use super::*;
+use crate::calling::local_inbreeding::LocalInbreeding;
 use crate::calling::local_inbreeding::segments::SampleSegments;
-use crate::calling::local_inbreeding::{LocalInbreeding, with_source_on_this_thread};
 use crate::genetic_groups::GroupMembership;
 
 // ---- the windowed inbreeding's per-site coefficient reaches every way a locus is called ----
@@ -74,12 +74,13 @@ fn every_calling_route_takes_the_segments_coefficient_in_place_of_the_genome_wid
             called_sample(&thin),
         ];
         let evidence = LocusEvidence::generic(locus_region(), &per_sample);
+        let segments = segments_at_the_locus();
         for membership in [&whole_cohort, &groups] {
             for (route, config) in [
                 ("exact posterior", RunnableCallingLoopConfig::default()),
                 ("frequency loop", the_loop_everywhere()),
             ] {
-                let call = |inbreeding: &[InbreedingF]| {
+                let call = |inbreeding: &[InbreedingF], local: Option<&LocalInbreeding>| {
                     let parameters = uncontaminated_run(
                         &calibration,
                         inbreeding,
@@ -87,7 +88,8 @@ fn every_calling_route_takes_the_segments_coefficient_in_place_of_the_genome_wid
                         &NO_SUBSTITUTION_RATES,
                         diploid(),
                     )
-                    .with_group_membership(membership);
+                    .with_group_membership(membership)
+                    .with_local_inbreeding(local);
                     shipped_arm().call_locus(
                         &evidence,
                         &parameters,
@@ -101,15 +103,13 @@ fn every_calling_route_takes_the_segments_coefficient_in_place_of_the_genome_wid
                     alternatives + 1,
                     membership.group_count()
                 );
-                let genome_wide = call(&at_the_segments);
-                let outbred_call = call(&outbred_everywhere);
+                let genome_wide = call(&at_the_segments, None);
+                let outbred_call = call(&outbred_everywhere, None);
                 assert_ne!(
                     genome_wide, outbred_call,
                     "{label}: the coefficients must change the call, or the comparison says nothing"
                 );
-                let from_segments = with_source_on_this_thread(segments_at_the_locus(), || {
-                    call(&outbred_everywhere)
-                });
+                let from_segments = call(&outbred_everywhere, Some(&segments));
                 assert_eq!(from_segments, genome_wide, "{label}");
             }
         }

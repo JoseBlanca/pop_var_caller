@@ -1,9 +1,10 @@
 # ng — a sample's inbreeding coefficient along its genome
 
-*Design spec, 2026-12-06. **Built, not adopted**: the code exists on branch `windowed-f`, runs only
-when the environment variable `PVC_AUTOZYGOSITY` is set (§6), and is measured in
-`doc/devel/reports/windowed_inbreeding_2026-12-06.md`. Without the variable, calling uses one
-coefficient per sample, as [`calling_priors.md`](calling_priors.md) §7 describes. The owner set the
+*Design spec, 2026-12-06. **On by default in `call-from-psps` since 2026-12-13** (owner: on by
+default in principled, decided again if it worsens the calls), wherever the run has a parameters
+file and ploidy 2 (§6); `PVC_AUTOZYGOSITY=off` turns it off, and calling then uses one coefficient
+per sample, as [`calling_priors.md`](calling_priors.md) §7 describes. Measured in
+`doc/devel/reports/windowed_inbreeding_2026-12-06.md` and `windowed_priors_2026-12-13.md`. The owner set the
 shape on 2026-12-06: a hidden Markov model over sites rather than fixed windows, marginalised over
 the state path, run on the psps between `estimate-parameters` and calling.*
 
@@ -70,8 +71,8 @@ genome-wide average.
 site the genotype prior is `Σ_s P(s | other sites) · P(genotype | s)`, the autozygous state with
 its own capped coefficient and the non-autozygous state at 0. The coefficient `estimate-parameters`
 fits per sample is not read anywhere on this path, not even for a sample the step finds not inbred
-(it is called at 0 everywhere); it stays the prior when the step is not run (`PVC_AUTOZYGOSITY`
-unset), and is still used by the hidden-duplication filter and the refinement decision (§5). A
+(it is called at 0 everywhere); it stays the prior when the step is not run (`PVC_AUTOZYGOSITY=off`,
+no parameters file, or ploidy other than 2), and is still used by the hidden-duplication filter and the refinement decision (§5). A
 sample whose coefficient the user declared (`estimate-parameters --inbreeding`) is not evaluated and
 keeps the declared value.
 
@@ -510,18 +511,25 @@ a sample), so its effect on placement is not yet measured.
 - **Ploidy above two** is not handled: the model is written for diploids, and a run at another
   ploidy keeps the genome-wide coefficient.
 
-## 6. How it is run while not adopted
+## 6. How it is run
 
 | `PVC_AUTOZYGOSITY` | what `call-from-psps` does |
 |---|---|
-| unset | calls as before, with each sample's genome-wide coefficient |
+| unset (the default) | `estimate-and-call` where the run has `--parameters` and the file's ploidy is 2; anywhere else, calls with each sample's genome-wide coefficient |
+| `off` | calls with each sample's genome-wide coefficient |
 | `estimate` | the first pass, the fit, the segments file, the `[autozygosity]` section; no calls |
 | `use` | calls with the segments file beside `--parameters`, refusing a missing or mismatched one, or one holding an `untrustworthy` sample (§3.6) |
 | `estimate-and-call` | both, in one command; an `untrustworthy` sample stops it right after the fit |
 
-All three need `--parameters`. `PVC_AUTOZYGOSITY_KEEP_EMISSIONS` keeps the first pass's emission
-file for diagnosis (`examples/autozygosity_probe.rs` reads it). Adoption would replace the variable
-with a step of its own between `estimate-parameters` and calling, run by both calling commands.
+The three named modes need `--parameters` and refuse a run without it, or at another ploidy.
+
+**The segments are the run's, not the process's**: `RunParameters` holds them and hands them to
+calling through `FrozenParameters::local_inbreeding`, so two runs in one process (the test suite)
+cannot read each other's. Writing the section rewrites the parameters file in place, with its rows
+in sample-name order so the file, and the md5 the VCF header records of it, does not depend on the
+order the psps were named in. `PVC_AUTOZYGOSITY_KEEP_EMISSIONS` keeps the first pass's emission
+file for diagnosis (`examples/autozygosity_probe.rs` reads it). What is left of adoption: the step's lines still go to the terminal, not the run's log; and it
+is not yet a step of its own run by both calling commands.
 
 ## 7. Open
 
