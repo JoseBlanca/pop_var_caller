@@ -763,6 +763,7 @@ fn header_for(
         observation_reach_ceiling_bp: Bp(u64::from(
             inputs.locus_generator_settings.max_record_span,
         )),
+        read_stray: crate::read::misplacement::ReadStray::from_environment(),
         writer: provenance,
         segmentation_inputs: segmentation.inputs().clone(),
         base_quality_recalibration,

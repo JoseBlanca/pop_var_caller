@@ -25,6 +25,7 @@ use crate::psp::recalibration_section::{
     RecalibrationRecord, WireRecalibration, check_recalibration,
 };
 use crate::psp::segmentation_section::{self, REPEAT_GROUND_KEY, WireSegmentation};
+use crate::read::misplacement::ReadStray;
 use crate::reference_info::format_md5_hex;
 use crate::segmentation_inputs::SegmentationInputs;
 use crate::types::{Bp, ReadGroupId};
@@ -71,6 +72,11 @@ pub struct Header {
     /// nothing refuses on it. `cohort_merge.md` §13 is the consumer; it reads this at
     /// open.
     pub observation_reach_ceiling_bp: Bp,
+    /// **Which misplacement model the walk ran under** (`read_stray.md` §6; format 1.6): under
+    /// [`ReadStray::On`] a reference read at a homozygous-alternative site is charged its
+    /// unexplained differences, so the records' misplacement sums mean something else, and a run
+    /// mixing files of the two kinds can say so. Written as `read-stray = "on"` or `"off"`.
+    pub read_stray: ReadStray,
     /// **The sample's base-quality recalibration**: what the first pass measured for each read
     /// group and the table its reads were charged by when the records were written
     /// ([`crate::psp::recalibration_section`]; format 1.4).
@@ -527,7 +533,14 @@ pub const MAX_HEADER_BODY_BYTES: u64 = (16 * 1024 * 1024) - HEADER_FRAMING_BYTES
 /// copy of the sequence, which the likelihood weighs the reads by (`read_likelihoods.md` §2.1,
 /// §2.3). A 1.4 psp folded that chance into `q_sum` as a larger error, so its reads would be
 /// charged it once there and never weighed by it; it is refused.
-pub const FORMAT_VERSION: (u16, u16) = (1, 5);
+///
+/// **1.6 since 2026-12-13** (branch `read-stray`), when each record body gained
+/// `observation-read-classes`: each observation's reads split by read class, MAPQ class and mate
+/// placement (`read_stray.md` §3.4), and the header's recalibration rows gained each read group's
+/// shape, what its reads were classed against, and the header a `read-stray` key saying which
+/// misplacement model the walk ran under. A 1.5 psp carries no classes, and the read-stray model
+/// reads its reads by class, so it is refused.
+pub const FORMAT_VERSION: (u16, u16) = (1, 6);
 
 /// The largest integer a TOML value can carry: TOML's integer is signed 64-bit.
 ///
@@ -755,8 +768,8 @@ impl Header {
             return Err(written_by_another_pvc(format!(
                 "this pvc reads format {}.{} or a later {}.x; earlier psps lack the chain-id base \
                  read-backed phase needs, type their repeats without their flank window, carry no \
-                 shared differences, charge their reads without a base-quality recalibration, or \
-                 fold a read's misplacement into its error",
+                 shared differences, charge their reads without a base-quality recalibration, \
+                 fold a read's misplacement into its error, or carry no read classes",
                 FORMAT_VERSION.0, FORMAT_VERSION.1, FORMAT_VERSION.0
             )));
         }
@@ -1211,6 +1224,7 @@ struct WireHeader {
     // A bare value, so it must sit with the other top-level scalars, before the first
     // table opens.
     observation_reach_ceiling_bp: u64,
+    read_stray: WireReadStray,
     reference: WireReference,
     #[serde(default)]
     contig: Vec<WireContig>,
@@ -1223,6 +1237,14 @@ struct WireHeader {
     // other section intact.
     segmentation: WireSegmentation,
     manifest: WireManifest,
+}
+
+/// The `read-stray` key's two values; any other is refused as the TOML is read.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum WireReadStray {
+    On,
+    Off,
 }
 
 /// One `[[read-group]]` row: the `@RG ID`, the library, and the walk-local number.
@@ -1313,6 +1335,7 @@ impl From<&Header> for WireHeader {
             contigs,
             read_groups,
             observation_reach_ceiling_bp,
+            read_stray,
             segmentation_inputs,
             writer,
             base_quality_recalibration,
@@ -1322,6 +1345,10 @@ impl From<&Header> for WireHeader {
             format_version: format!("{}.{}", format_version.0, format_version.1),
             sample: sample.clone(),
             observation_reach_ceiling_bp: observation_reach_ceiling_bp.get(),
+            read_stray: match read_stray {
+                ReadStray::On => WireReadStray::On,
+                ReadStray::Off => WireReadStray::Off,
+            },
             reference: WireReference {
                 name: reference.name.clone(),
                 md5: reference.md5.map(format_md5_hex),
@@ -1435,6 +1462,10 @@ impl WireHeader {
             format_version,
             sample: self.sample,
             observation_reach_ceiling_bp: Bp(self.observation_reach_ceiling_bp),
+            read_stray: match self.read_stray {
+                WireReadStray::On => ReadStray::On,
+                WireReadStray::Off => ReadStray::Off,
+            },
             reference,
             contigs,
             read_groups,
@@ -1738,6 +1769,7 @@ mod tests {
                 read_groups_for_tests().len(),
             ),
             observation_reach_ceiling_bp: Bp(4_000),
+            read_stray: ReadStray::Off,
             writer: WriterProvenance {
                 tool: "ng".to_string(),
                 version: "0.1.0".to_string(),
@@ -2106,7 +2138,13 @@ mod tests {
         assert_eq!(&bytes[..4], b"NGP\n");
         let body = body_of(&bytes);
         for expected in [
-            "format-version = \"1.5\"",
+            "format-version = \"1.6\"",
+            "read-stray = \"off\"",
+            // Each read group's shape, in its recalibration row (format 1.6).
+            "top-mapq = 60",
+            "fragment-bound = ",
+            "fragment-bound-measured = false",
+            "paired = true",
             "sample = \"SRR7279481\"",
             "genomic-block-size-bp = 100000",
             "look-back-window-log = 15",
@@ -2246,7 +2284,7 @@ mod tests {
             .filter(|line| !line.starts_with("repeat-ground"))
             .map(|line| format!("{line}\n"))
             .collect();
-        let an_older_layout = "format-version = \"1.5\"\n\
+        let an_older_layout = "format-version = \"1.6\"\n\
                                sample = 7\n\
                                [segmentation]\n\
                                whatever-1-2-had = true\n";
@@ -2271,10 +2309,10 @@ mod tests {
         let mut written = a_written_header();
         let bytes = written.encode().expect("a valid header encodes");
         let body = body_of(&bytes)
-            .replace("format-version = \"1.5\"", "format-version = \"1.6\"")
+            .replace("format-version = \"1.6\"", "format-version = \"1.7\"")
             .replace("sample = ", "a-key-a-later-minor-added = 4000\nsample = ");
 
-        written.format_version = (1, 6);
+        written.format_version = (1, 7);
         let (read_back, _) = decoded(&framed(&body)).expect("a later minor of this major reads");
         assert_eq!(
             read_back, written,
@@ -2289,9 +2327,9 @@ mod tests {
     fn the_writer_refuses_to_stamp_a_version_it_does_not_produce() {
         let mut header = a_written_header();
         header.format_version = (2, 1);
-        let refused = header.encode().expect_err("this writer produces 1.5");
+        let refused = header.encode().expect_err("this writer produces 1.6");
         assert!(
-            refused.to_string().contains("produces 1.5"),
+            refused.to_string().contains("produces 1.6"),
             "got {refused}"
         );
     }
@@ -3104,13 +3142,13 @@ mod tests {
         }
     }
 
-    /// **The record's own fields, and which two of the thirty-six are lists.** A count and
+    /// **The record's own fields, and which two of the thirty-seven are lists.** A count and
     /// the names, so a field changing shape has to be changed here on purpose — the two halves
     /// of the chain-id column are the only counted runs a record carries.
     #[test]
     fn exactly_two_of_the_records_fields_are_lists() {
         let fields = crate::psp::record::record_fields();
-        assert_eq!(fields.len(), 36);
+        assert_eq!(fields.len(), 37);
         let lists: Vec<&str> = fields
             .iter()
             .filter(|field| field.shape() == FieldShape::List)

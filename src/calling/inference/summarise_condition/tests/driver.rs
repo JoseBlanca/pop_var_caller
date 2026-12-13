@@ -445,6 +445,7 @@ fn emission_evaluations_charge_the_partial_observations_too() {
         num_reads: 50,
         q_sum: -100.0,
         sequence_may_run_on_past: None,
+        classes: crate::read::read_class::ReadClassSplit::none(),
     }];
     let per_sample = [GenericLocusSample {
         evidence: GenericSampleEvidence::new(&rows, 0.0, &partials),

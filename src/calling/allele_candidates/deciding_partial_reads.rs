@@ -307,6 +307,7 @@ fn move_reads_to_their_known_sequence(
             support.num_low_quality = support
                 .num_low_quality
                 .saturating_add(other.num_low_quality);
+            kept.classes += &later.classes;
         }
         same
     });
@@ -333,6 +334,7 @@ fn add_deciding_reads(
                 row.support.num_reads = row.support.num_reads.saturating_add(partial.num_reads);
                 row.support.q_sum += partial.q_sum;
                 row.support.misplacement += partial.misplacement;
+                row.classes += &partial.classes;
             }
             // Only the read count and the error mass: selection reads nothing else of a row,
             // and a partial read carries nothing else (`PartialObservation::q_sum`).
@@ -345,6 +347,7 @@ fn add_deciding_reads(
                     misplacement: partial.misplacement,
                     ..AlleleSupport::default()
                 },
+                classes: partial.classes.clone(),
             }),
         }
     }
@@ -517,6 +520,7 @@ mod tests {
             q_sum: -1.0,
             sequence_may_run_on_past: None,
             held_flank: (usize::from(reach) == usize::from(locus_len)).then_some(held),
+            classes: crate::read::read_class::ReadClassSplit::none(),
         }
     }
 

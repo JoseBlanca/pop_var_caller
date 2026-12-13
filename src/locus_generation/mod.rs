@@ -599,6 +599,12 @@ pub struct SequenceObservation {
     /// (`read_likelihoods.md` §2.1, §2.3). [`MisplacementSums::NONE`] on the STR path, which does
     /// not read it.
     pub misplacement: MisplacementSums,
+    /// **The same reads split by read class** (`read_stray.md` §3.4; psp 1.6): per class, how
+    /// many, their MAPQ sum and their pooled misplacement weights. Summed over the classes, the
+    /// reads and the MAPQ sum equal `num_obs` and `mapq_sum`; the weights equal `misplacement`
+    /// to within a step per class ([`ReadClassSplit`](crate::read::read_class::ReadClassSplit)).
+    /// Empty on the STR path, which carries no misplacement weight.
+    pub classes: crate::read::read_class::ReadClassSplit,
     /// How many supporting reads have at least as much of their aligned span left of the locus
     /// as right of it — freebayes' `placedLeft`, decided per read by [`read_placed_left`].
     /// The read-position half of the artifact correction weighs it
@@ -1981,6 +1987,7 @@ mod tests {
     fn obs(bases: &[u8], read_witness: ReadWitness, num_obs: u32) -> SequenceObservation {
         SequenceObservation {
             misplacement: crate::types::MisplacementSums::NONE,
+            classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
@@ -2462,6 +2469,7 @@ mod tests {
             reference_bases: Box::from(&b"A"[..]),
             observations: vec![SequenceObservation {
                 misplacement: crate::types::MisplacementSums::NONE,
+                classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
@@ -2523,6 +2531,7 @@ mod tests {
     fn same_bases_differ_by_read_witness() {
         let complete = SequenceObservation {
             misplacement: crate::types::MisplacementSums::NONE,
+            classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,

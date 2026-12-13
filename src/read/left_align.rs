@@ -26,6 +26,7 @@ use crate::read::aligned_read::AlignedRead;
 use crate::read::prepared_read::PreparedRead;
 use crate::read::prepared_read::prepare_passthrough;
 use crate::read::quality_errors::SampleQualityErrors;
+use crate::read::read_class::ReadClassCode;
 use crate::ref_seq::{EvictableRefSeq, RefSeq};
 use crate::types::ContigId;
 
@@ -262,6 +263,12 @@ impl<R: RefSeq + EvictableRefSeq> ReadPreparer for LeftAlignPreparer<R> {
         let mut prepared = prepare_passthrough(read);
         if let Some(tables) = &self.quality_errors {
             prepared.quality_errors = tables.of(prepared.read_group);
+            // The read's class against its read group's shape (`read_stray.md` §2).
+            prepared.class = ReadClassCode::of_read(
+                prepared.mapq,
+                prepared.mate,
+                tables.shape_of(prepared.read_group),
+            );
             // A base that extends the run read just before it takes the quality its run class
             // was measured at, before anything converts a quality into an error
             // (`crate::read::quality_errors`; spec `base_quality_recalibration.md` §3.5).

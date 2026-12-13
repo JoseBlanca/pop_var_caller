@@ -122,6 +122,7 @@ pub fn snp_read(qname: &str, alignment_start: u32, seq: &[u8], qual: &[u8]) -> P
         qname: Arc::from(qname),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
     }
@@ -304,6 +305,7 @@ fn deletion_record_has_extended_ref_span() {
         qname: Arc::from("r1"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -356,6 +358,7 @@ fn deletion_record_does_not_double_count_ref_reads() {
         qname: Arc::from("r1"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -376,6 +379,7 @@ fn deletion_record_does_not_double_count_ref_reads() {
         qname: Arc::from("r2"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -477,6 +481,7 @@ fn refold_after_widen_clears_chain_id_from_old_bucket() {
         qname: Arc::from("r0"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -497,6 +502,7 @@ fn refold_after_widen_clears_chain_id_from_old_bucket() {
         qname: Arc::from("r1"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -517,6 +523,7 @@ fn refold_after_widen_clears_chain_id_from_old_bucket() {
         qname: Arc::from("r3"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -566,6 +573,7 @@ fn insertion_record_has_alt_longer_than_ref() {
         qname: Arc::from("r1"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -719,6 +727,7 @@ fn placed_left_at_an_indel_record_counts_against_its_anchor() {
         qname: Arc::from("deletion"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
     };
@@ -928,6 +937,7 @@ fn mate_overlap_bq_tie_prefers_first_mate_not_earlier_position() {
         qname: Arc::from("p"),
         mate_role: MateRole::FirstOfPair,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -948,6 +958,7 @@ fn mate_overlap_bq_tie_prefers_first_mate_not_earlier_position() {
         qname: Arc::from("p"),
         mate_role: MateRole::SecondOfPair,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1033,6 +1044,7 @@ fn mate_overlap_agree_keeper_carries_summed_bq() {
             MateRole::SecondOfPair
         },
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1080,6 +1092,7 @@ fn mate_overlap_agree_combined_bq_caps_at_200() {
             MateRole::SecondOfPair
         },
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1122,6 +1135,7 @@ fn mate_overlap_disagree_winner_bq_scaled_by_0_8() {
             MateRole::SecondOfPair
         },
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1211,6 +1225,7 @@ fn paired_mate_indel_overlap_yields_single_observation() {
         qname: Arc::from("p"),
         mate_role: MateRole::FirstOfPair,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1650,6 +1665,7 @@ fn a_deletion_position_is_capped_like_every_other_position() {
         qname: Arc::from(format!("del{i}")),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1786,6 +1802,7 @@ fn zero_ref_span_input_is_a_hard_error() {
         qname: Arc::from("zero"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1843,6 +1860,7 @@ fn two_short_deletions_widening_one_record_past_the_cap_error_with_a_true_messag
             qname: Arc::from(name),
             mate_role: MateRole::Solo,
             mate: crate::read::read_class::MateGeometry::Unpaired,
+            class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
             adaptor_boundary: None,
             read_group: ReadGroupId(0),
             mapq: 60,
@@ -1897,6 +1915,7 @@ fn open_record_widening_past_max_record_span_errors() {
         qname: Arc::from("wide"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1934,6 +1953,7 @@ fn admit_rejects_seq_shorter_than_cigar_consumes() {
         qname: Arc::from("short"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1969,6 +1989,7 @@ fn admit_rejects_seq_bq_length_mismatch() {
         qname: Arc::from("bq_short"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -2007,6 +2028,7 @@ fn admit_rejects_cigar_consuming_more_read_bases_than_seq_provides() {
         qname: Arc::from("cigar_long"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -2104,6 +2126,7 @@ fn prepared_read_length_with_insertion_includes_inserted_bases() {
         qname: Arc::from("r"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -2130,6 +2153,7 @@ fn prepared_read_length_with_deletion_excludes_deleted_bases() {
         qname: Arc::from("r"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -2169,6 +2193,7 @@ fn prepared_read_length_cigar_seq_mismatch_returns_typed_error() {
         qname: Arc::from("r"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -2202,6 +2227,7 @@ fn prepared_read_length_checks_seq_bq_before_cigar() {
         qname: Arc::from("r"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -2262,6 +2288,7 @@ fn spliced_and_deleting_reads(deletion_len: u32) -> Vec<PreparedRead> {
         qname: Arc::from("spliced"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
         mapq: 60,
@@ -2289,6 +2316,7 @@ fn spliced_and_deleting_reads(deletion_len: u32) -> Vec<PreparedRead> {
         qname: Arc::from("deleting"),
         mate_role: MateRole::Solo,
         mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
         mapq: 60,

@@ -16,6 +16,10 @@
 //!
 //! [[base-quality-recalibration.read-group]]
 //! walk-local-id = 0
+//! top-mapq = 60
+//! fragment-bound = 812
+//! fragment-bound-measured = true
+//! paired = true
 //!
 //! [[base-quality-recalibration.read-group.quality]]
 //! stated = 14
@@ -29,10 +33,16 @@
 //! table charged that quality. Those are the qualities the sample's reads carry; the table's values at
 //! other qualities follow from these by the rules of spec §3.3 and are not repeated. `stated-qualities-kept` is present, as `shallow-sample` or
 //! `too-few-mismatches`, where the table is the identity.
+//!
+//! **Each read group's row also carries its shape** (psp format 1.6, `read_stray.md` §3.4): the
+//! highest MAPQ and the fragment-length bound the first pass measured, and whether its reads are
+//! paired. It is what the read group's reads were classed against when the walk split each
+//! observation by read class, recorded here because the same first pass measured it.
 
 use serde::{Deserialize, Serialize};
 
 use super::header::BrokenRule;
+use crate::read::read_class::ReadGroupShape;
 use crate::types::ReadGroupId;
 
 /// The stated qualities the header records, 0 to 93: SAM's range of base qualities.
@@ -60,6 +70,8 @@ pub struct ReadGroupRecalibrationRecord {
     pub stated_qualities_kept: Option<StatedQualitiesKeptReason>,
     /// One row for each stated quality with counted bases, in increasing quality.
     pub qualities: Vec<QualityRecalibrationRecord>,
+    /// What the read group's reads were classed against ([`ReadGroupShape`]).
+    pub shape: ReadGroupShape,
 }
 
 /// One stated quality of one read group: what the first pass counted, and the error charged.
@@ -101,6 +113,10 @@ struct WireReadGroupRecalibration {
     walk_local_id: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     stated_qualities_kept: Option<StatedQualitiesKeptReason>,
+    top_mapq: u8,
+    fragment_bound: u32,
+    fragment_bound_measured: bool,
+    paired: bool,
     #[serde(default)]
     quality: Vec<WireQuality>,
 }
@@ -132,6 +148,10 @@ impl From<&RecalibrationRecord> for WireRecalibration {
                 .map(|group| WireReadGroupRecalibration {
                     walk_local_id: group.walk_local_id.get(),
                     stated_qualities_kept: group.stated_qualities_kept,
+                    top_mapq: group.shape.top_mapq,
+                    fragment_bound: group.shape.fragment_bound,
+                    fragment_bound_measured: group.shape.fragment_bound_measured,
+                    paired: group.shape.paired,
                     quality: group
                         .qualities
                         .iter()
@@ -160,6 +180,12 @@ impl From<WireRecalibration> for RecalibrationRecord {
                 .map(|group| ReadGroupRecalibrationRecord {
                     walk_local_id: ReadGroupId(group.walk_local_id),
                     stated_qualities_kept: group.stated_qualities_kept,
+                    shape: ReadGroupShape {
+                        top_mapq: group.top_mapq,
+                        fragment_bound: group.fragment_bound,
+                        fragment_bound_measured: group.fragment_bound_measured,
+                        paired: group.paired,
+                    },
                     qualities: group
                         .quality
                         .into_iter()
@@ -214,6 +240,12 @@ pub(super) fn check_recalibration(
     }
     for (index, group) in record.read_groups.iter().enumerate() {
         let at = format!("{AT}.read-group[{index}]");
+        if group.shape.fragment_bound == 0 {
+            return Err(BrokenRule::new(
+                format!("{at}.fragment-bound"),
+                "is 0; a fragment-length bound is a length of at least one base".to_string(),
+            ));
+        }
         if group.walk_local_id.get() as usize != index {
             return Err(BrokenRule::new(
                 format!("{at}.walk-local-id"),
@@ -288,6 +320,7 @@ impl RecalibrationRecord {
                         mismatches: 1,
                         error: 0.001,
                     }],
+                    shape: ReadGroupShape::FALLBACK,
                 })
                 .collect(),
         }

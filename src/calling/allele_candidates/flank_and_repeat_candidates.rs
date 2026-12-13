@@ -563,6 +563,7 @@ mod tests {
             q_sum: -1.0,
             sequence_may_run_on_past: None,
             held_flank: (reach == locus_len).then_some(held),
+            classes: crate::read::read_class::ReadClassSplit::none(),
         }
     }
 

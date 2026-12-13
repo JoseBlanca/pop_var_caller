@@ -2592,6 +2592,7 @@ mod tests {
                 num_low_quality: 0,
                 num_fragments: num_reads,
             },
+            classes: crate::read::read_class::ReadClassSplit::none(),
         }
     }
 
@@ -2621,6 +2622,7 @@ mod tests {
             num_reads,
             q_sum,
             sequence_may_run_on_past: None,
+            classes: crate::read::read_class::ReadClassSplit::none(),
         }
     }
 
@@ -2644,6 +2646,7 @@ mod tests {
     fn ssr_observation(bases: &[u8], witness: ReadWitness, num_obs: u32) -> SequenceObservation {
         SequenceObservation {
             misplacement: crate::types::MisplacementSums::NONE,
+            classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,

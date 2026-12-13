@@ -214,6 +214,7 @@ mod tests {
     fn observation(bases: &[u8], chains: &[u64]) -> SequenceObservation {
         SequenceObservation {
             misplacement: crate::types::MisplacementSums::NONE,
+            classes: crate::read::read_class::ReadClassSplit::none(),
             bases: bases.into(),
             read_witness: ReadWitness::Complete,
             read_group: ReadGroupId(0),

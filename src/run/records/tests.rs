@@ -392,6 +392,7 @@ fn row_from_group(
             mapq_sum,
             ..AlleleSupport::default()
         },
+        classes: crate::read::read_class::ReadClassSplit::none(),
     }
 }
 
@@ -600,6 +601,7 @@ fn a_read_that_stopped_inside_the_locus_is_in_dp_and_in_no_ad_slot() {
         num_reads: 5,
         q_sum: -5.0,
         sequence_may_run_on_past: None,
+        classes: crate::read::read_class::ReadClassSplit::none(),
     }];
     let observation = observed(&[b"A", b"C"], vec![sample]);
     let (remap, unmatched) = selected(&observation);
@@ -916,6 +918,7 @@ fn the_three_kinds_of_unexplained_read_are_added_together() {
         num_reads: 5,
         q_sum: -5.0,
         sequence_may_run_on_past: None,
+        classes: crate::read::read_class::ReadClassSplit::none(),
     }];
     let observation = observed(&[b"A", b"C", b"G"], vec![sample]);
     let (remap, unmatched) = selected(&observation);
@@ -1524,6 +1527,7 @@ fn partial_over(
         num_reads: 1,
         q_sum: -1.0,
         sequence_may_run_on_past: mark,
+        classes: crate::read::read_class::ReadClassSplit::none(),
     }
 }
 

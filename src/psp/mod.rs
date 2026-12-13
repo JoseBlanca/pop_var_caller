@@ -889,6 +889,7 @@ mod tests {
                 crate::psp::header::read_groups_for_tests().len(),
             ),
             observation_reach_ceiling_bp: crate::types::Bp(4_000),
+            read_stray: crate::read::misplacement::ReadStray::Off,
             writer: WriterProvenance {
                 tool: "ng".to_string(),
                 version: "0.1.0".to_string(),

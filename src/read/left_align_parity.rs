@@ -274,6 +274,7 @@ fn assert_same_prepared_read(ours: &PreparedRead, production: &FrozenPreparedRea
         qname,
         mate_role,
         mate: _,
+        class: _,
         adaptor_boundary,
         read_group: _,
         // Filled by the misplacement look-ahead, after preparation; production has none.

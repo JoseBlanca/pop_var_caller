@@ -762,6 +762,7 @@ pub(crate) mod tests_support {
                 crate::psp::header::read_groups_for_tests().len(),
             ),
             observation_reach_ceiling_bp: Bp(4_000),
+            read_stray: crate::read::misplacement::ReadStray::Off,
             writer: WriterProvenance {
                 tool: "ng".to_string(),
                 version: "0.1.0".to_string(),
@@ -798,6 +799,7 @@ pub(crate) mod tests_support {
             reference_bases: bases.clone(),
             observations: vec![SequenceObservation {
                 misplacement: crate::types::MisplacementSums::NONE,
+                classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,

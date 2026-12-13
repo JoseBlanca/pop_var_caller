@@ -18,7 +18,10 @@
 
 use std::collections::BTreeMap;
 
+use smallvec::SmallVec;
+
 use crate::bam::alignment_input::{FLAG_MATE_UNMAPPED, FLAG_PAIRED, FLAG_PROPER_PAIR};
+use crate::types::{MisplacementSums, MisplacementTally};
 
 /// **The fragment-length bound a read group gets when it has too few proper pairs to measure
 /// one** (`read_stray.md` §6), in bases. Soft: a fixed number standing for a short-insert library.
@@ -190,6 +193,78 @@ pub struct ReadGroupShape {
     pub paired: bool,
 }
 
+impl ReadGroupShape {
+    /// **The shape a read group gets where none was measured**: reads prepared outside a walk
+    /// (tests, the first pass itself) and read groups the first pass met no read of. A top MAPQ of
+    /// 60, BWA's and minimap2's; the default fragment-length bound; paired.
+    pub const FALLBACK: ReadGroupShape = ReadGroupShape {
+        top_mapq: 60,
+        fragment_bound: DEFAULT_FRAGMENT_BOUND,
+        fragment_bound_measured: false,
+        paired: true,
+    };
+}
+
+/// **A read class as one byte**, the way an observation stores it (`read_stray.md` §3.4).
+///
+/// The MAPQ part is the band `b` for [`MapqClass::Band`] (0 to 25: MAPQ 254 is in band 25) and 26
+/// for [`MapqClass::Top`]; the code is `3 · part + placement`
+/// ([`MatePlacement::index`]), so 0 to 80, and codes sort by MAPQ class first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ReadClassCode(pub u8);
+
+impl ReadClassCode {
+    /// The MAPQ part [`MapqClass::Top`] takes.
+    const TOP_PART: u8 = 26;
+
+    /// How many codes there are: 0 to `COUNT − 1`.
+    pub const COUNT: usize = (Self::TOP_PART as usize + 1) * MatePlacement::COUNT;
+
+    /// The code of a read group's top class with the mate in place, the class whose stated value
+    /// is kept (`read_stray.md` §3.2): what a read prepared without a shape gets at MAPQ 60.
+    pub const TOP_IN_PLACE: ReadClassCode = ReadClassCode(Self::TOP_PART * 3);
+
+    /// The code of a read group's top class, unpaired: what a test read with no mate and the top
+    /// MAPQ gets.
+    pub const TOP_UNPAIRED: ReadClassCode = ReadClassCode(Self::TOP_PART * 3 + 2);
+
+    /// `class` as a code.
+    #[must_use]
+    pub fn of(class: ReadClass) -> Self {
+        let part = match class.mapq {
+            MapqClass::Band(band) => band.min(Self::TOP_PART - 1),
+            MapqClass::Top => Self::TOP_PART,
+        };
+        ReadClassCode(part * 3 + class.mate.index() as u8)
+    }
+
+    /// The class this code stands for; `None` for a byte no class encodes (81 and above).
+    #[must_use]
+    pub fn class(self) -> Option<ReadClass> {
+        if usize::from(self.0) >= Self::COUNT {
+            return None;
+        }
+        let part = self.0 / 3;
+        let mapq = if part == Self::TOP_PART {
+            MapqClass::Top
+        } else {
+            MapqClass::Band(part)
+        };
+        let mate = match self.0 % 3 {
+            0 => MatePlacement::InPlace,
+            1 => MatePlacement::Elsewhere,
+            _ => MatePlacement::Unpaired,
+        };
+        Some(ReadClass { mapq, mate })
+    }
+
+    /// The code of a read at `mapq` with `mate` in a read group of `shape`.
+    #[must_use]
+    pub fn of_read(mapq: u8, mate: MateGeometry, shape: ReadGroupShape) -> Self {
+        Self::of(ReadClass::of(mapq, mate, shape))
+    }
+}
+
 /// **One read group's counts on the first pass**, from which its [`ReadGroupShape`] is read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MappingTally {
@@ -265,6 +340,284 @@ fn quantile_of(counts: &BTreeMap<u32, u64>, total: u64, quantile: f64) -> u32 {
         .next_back()
         .copied()
         .unwrap_or(DEFAULT_FRAGMENT_BOUND)
+}
+
+// ---------------------------------------------------------------------
+// An observation's reads by class
+// ---------------------------------------------------------------------
+
+/// **One read class's share of an observation**: how many of its reads are of that class, their
+/// summed MAPQ, and their misplacement weights pooled as the observation's are
+/// (`read_stray.md` §3.4).
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub struct ClassReads {
+    pub class: ReadClassCode,
+    /// Reads of this class.
+    pub reads: u32,
+    /// Their summed stated MAPQ: the class's mean MAPQ, where the table is absent, is
+    /// `mapq_sum / reads`.
+    pub mapq_sum: u32,
+    /// Their `ln(1 − m)` pooled in the three groups of [`MisplacementSums`].
+    pub misplacement: MisplacementSums,
+}
+
+/// **An observation's reads split by read class** (`read_stray.md` §3.4; psp 1.6), sorted by
+/// class code with one entry per class present. Most observations hold one class, which is kept
+/// inline.
+///
+/// It sits beside the observation's own totals rather than replacing them: summed over its
+/// classes, the reads and the MAPQ sum equal the observation's exactly. The misplacement sums
+/// equal it to within one step of [`SummedLnPlaced`] per class and group, because each class is
+/// rounded from its own float sum, as the observation is from its whole one.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
+pub struct ReadClassSplit {
+    entries: SmallVec<[ClassReads; 1]>,
+}
+
+impl ReadClassSplit {
+    /// No reads: an observation built where no class was recorded (the STR path, tests).
+    #[must_use]
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// `entries` as a split: sorted by class, entries of one class added together, classes with
+    /// no reads dropped.
+    #[must_use]
+    pub fn from_entries(entries: impl IntoIterator<Item = ClassReads>) -> Self {
+        let mut split = Self::default();
+        for entry in entries {
+            split.add_entry(entry);
+        }
+        split
+    }
+
+    /// One read's split: `reads` reads of `class` at summed MAPQ `mapq_sum` and pooled weights
+    /// `misplacement`.
+    #[must_use]
+    pub fn of_class(
+        class: ReadClassCode,
+        reads: u32,
+        mapq_sum: u32,
+        misplacement: MisplacementSums,
+    ) -> Self {
+        Self::from_entries([ClassReads {
+            class,
+            reads,
+            mapq_sum,
+            misplacement,
+        }])
+    }
+
+    /// The classes present, in increasing code.
+    pub fn iter(&self) -> impl Iterator<Item = &ClassReads> {
+        self.entries.iter()
+    }
+
+    /// How many classes are present.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The reads summed over every class.
+    #[must_use]
+    pub fn reads(&self) -> u32 {
+        self.entries
+            .iter()
+            .fold(0u32, |sum, entry| sum.saturating_add(entry.reads))
+    }
+
+    /// The MAPQ summed over every class.
+    #[must_use]
+    pub fn mapq_sum(&self) -> u32 {
+        self.entries
+            .iter()
+            .fold(0u32, |sum, entry| sum.saturating_add(entry.mapq_sum))
+    }
+
+    /// The misplacement sums added over every class.
+    #[must_use]
+    pub fn misplacement(&self) -> MisplacementSums {
+        self.entries.iter().map(|entry| entry.misplacement).sum()
+    }
+
+    /// This split with one more read, of `class` at `mapq` with `ln_placed`, re-rounded — for a
+    /// path that adds reads to an observation already emitted, as
+    /// [`MisplacementSums::plus_read`] does.
+    #[must_use]
+    pub fn plus_read(mut self, class: ReadClassCode, mapq: u8, ln_placed: f64) -> Self {
+        match self
+            .entries
+            .binary_search_by_key(&class, |entry| entry.class)
+        {
+            Ok(at) => {
+                let entry = &mut self.entries[at];
+                entry.reads = entry.reads.saturating_add(1);
+                entry.mapq_sum = entry.mapq_sum.saturating_add(u32::from(mapq));
+                entry.misplacement = entry.misplacement.plus_read(ln_placed);
+            }
+            Err(at) => self.entries.insert(
+                at,
+                ClassReads {
+                    class,
+                    reads: 1,
+                    mapq_sum: u32::from(mapq),
+                    misplacement: MisplacementSums::NONE.plus_read(ln_placed),
+                },
+            ),
+        }
+        self
+    }
+
+    /// **The split thinned to `kept` reads in all**, for a pooled observation thinned to a read
+    /// cap: each class keeps its share of `kept`, rounded so the classes still sum to `kept`
+    /// exactly (largest remainder, ties to the lower class code), and each class's MAPQ sum and
+    /// weights are scaled by the share of its own reads it kept. A class left with no reads is
+    /// dropped.
+    #[must_use]
+    pub fn scaled_to(&self, kept: u32) -> Self {
+        let total = self.reads();
+        if total == 0 || kept >= total {
+            return self.clone();
+        }
+        let fraction = f64::from(kept) / f64::from(total);
+        let mut shares: SmallVec<[(u32, f64); 4]> = self
+            .entries
+            .iter()
+            .map(|entry| {
+                let exact = f64::from(entry.reads) * fraction;
+                (exact.floor() as u32, exact - exact.floor())
+            })
+            .collect();
+        let floors: u32 = shares.iter().map(|&(floor, _)| floor).sum();
+        let mut order: SmallVec<[usize; 4]> = (0..shares.len()).collect();
+        order.sort_by(|&a, &b| shares[b].1.total_cmp(&shares[a].1).then(a.cmp(&b)));
+        for &at in order.iter().take(kept.saturating_sub(floors) as usize) {
+            shares[at].0 += 1;
+        }
+        Self::from_entries(
+            self.entries
+                .iter()
+                .zip(&shares)
+                .map(|(entry, &(reads, _))| {
+                    let own = f64::from(reads) / f64::from(entry.reads);
+                    ClassReads {
+                        class: entry.class,
+                        reads,
+                        mapq_sum: (f64::from(entry.mapq_sum) * own).round() as u32,
+                        misplacement: entry.misplacement.scaled(own, reads),
+                    }
+                }),
+        )
+    }
+
+    fn add_entry(&mut self, entry: ClassReads) {
+        if entry.reads == 0 {
+            return;
+        }
+        match self
+            .entries
+            .binary_search_by_key(&entry.class, |held| held.class)
+        {
+            Ok(at) => {
+                let held = &mut self.entries[at];
+                held.reads = held.reads.saturating_add(entry.reads);
+                held.mapq_sum = held.mapq_sum.saturating_add(entry.mapq_sum);
+                held.misplacement += entry.misplacement;
+            }
+            Err(at) => self.entries.insert(at, entry),
+        }
+    }
+}
+
+impl std::ops::AddAssign<&ReadClassSplit> for ReadClassSplit {
+    fn add_assign(&mut self, other: &ReadClassSplit) {
+        for entry in &other.entries {
+            self.add_entry(*entry);
+        }
+    }
+}
+
+impl std::ops::Add<&ReadClassSplit> for ReadClassSplit {
+    type Output = ReadClassSplit;
+
+    fn add(mut self, other: &ReadClassSplit) -> ReadClassSplit {
+        self += other;
+        self
+    }
+}
+
+impl<'a> std::iter::Sum<&'a ReadClassSplit> for ReadClassSplit {
+    fn sum<I: Iterator<Item = &'a ReadClassSplit>>(terms: I) -> Self {
+        terms.fold(ReadClassSplit::default(), |running, term| running + term)
+    }
+}
+
+/// One class's share while the walk is still folding reads: floats for the weights, as
+/// [`MisplacementTally`] keeps them.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct ClassTally {
+    pub class: ReadClassCode,
+    pub reads: u32,
+    pub mapq_sum: u32,
+    pub misplacement: MisplacementTally,
+}
+
+/// **[`ReadClassSplit`] while the walk is still folding reads**, rounded once when the
+/// observation is emitted ([`rounded`](Self::rounded)), as the observation's own
+/// [`MisplacementTally`] is.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct ReadClassTally {
+    entries: SmallVec<[ClassTally; 1]>,
+}
+
+impl ReadClassTally {
+    /// Add `reads` reads of `class` with summed MAPQ `mapq_sum` and weights `misplacement`.
+    pub fn add(
+        &mut self,
+        class: ReadClassCode,
+        reads: u32,
+        mapq_sum: u32,
+        misplacement: &MisplacementTally,
+    ) {
+        match self
+            .entries
+            .binary_search_by_key(&class, |entry| entry.class)
+        {
+            Ok(at) => {
+                let entry = &mut self.entries[at];
+                entry.reads += reads;
+                entry.mapq_sum += mapq_sum;
+                entry.misplacement.add(misplacement);
+            }
+            Err(at) => self.entries.insert(
+                at,
+                ClassTally {
+                    class,
+                    reads,
+                    mapq_sum,
+                    misplacement: *misplacement,
+                },
+            ),
+        }
+    }
+
+    /// The split as an observation carries it; a class with no reads is dropped.
+    #[must_use]
+    pub fn rounded(&self) -> ReadClassSplit {
+        ReadClassSplit::from_entries(self.entries.iter().map(|entry| ClassReads {
+            class: entry.class,
+            reads: entry.reads,
+            mapq_sum: entry.mapq_sum,
+            misplacement: entry.misplacement.rounded(),
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -415,6 +768,148 @@ mod tests {
         assert!(!shape.paired);
         assert_eq!(shape.top_mapq, 37);
         assert_eq!(shape.fragment_bound, DEFAULT_FRAGMENT_BOUND);
+    }
+
+    #[test]
+    fn every_class_has_one_code_and_the_code_gives_the_class_back() {
+        let mut seen = std::collections::HashSet::new();
+        for part in 0..=26u8 {
+            for mate in [
+                MatePlacement::InPlace,
+                MatePlacement::Elsewhere,
+                MatePlacement::Unpaired,
+            ] {
+                let mapq = if part == 26 {
+                    MapqClass::Top
+                } else {
+                    MapqClass::Band(part)
+                };
+                let class = ReadClass { mapq, mate };
+                let code = ReadClassCode::of(class);
+                assert!(usize::from(code.0) < ReadClassCode::COUNT);
+                assert!(seen.insert(code));
+                assert_eq!(code.class(), Some(class));
+            }
+        }
+        assert_eq!(seen.len(), ReadClassCode::COUNT);
+        assert_eq!(ReadClassCode(81).class(), None);
+        assert_eq!(
+            ReadClassCode::of_read(60, MateGeometry::Unpaired, ReadGroupShape::FALLBACK),
+            ReadClassCode::of(ReadClass {
+                mapq: MapqClass::Top,
+                mate: MatePlacement::Unpaired
+            })
+        );
+        assert_eq!(
+            ReadClassCode::TOP_IN_PLACE.class(),
+            Some(ReadClass {
+                mapq: MapqClass::Top,
+                mate: MatePlacement::InPlace
+            })
+        );
+        // MAPQ 254 below a top of 255 would be band 25, the last before the top's part.
+        assert_eq!(MapqClass::of(254, 255), MapqClass::Band(25));
+    }
+
+    /// A well-placed read's `ln(1 − m)`, `−2^−20`: a whole number of steps, so a sum of them
+    /// rounds the same whether it is rounded once or read by read.
+    const WELL_PLACED: f64 = -1.0 / 1_048_576.0;
+
+    /// Three reads of two classes, one of them likely misplaced, added one at a time.
+    fn a_split_of_three_reads() -> ReadClassSplit {
+        let low = ReadClassCode(3);
+        ReadClassSplit::none()
+            .plus_read(ReadClassCode::TOP_IN_PLACE, 60, WELL_PLACED)
+            .plus_read(low, 12, -2.0)
+            .plus_read(ReadClassCode::TOP_IN_PLACE, 60, WELL_PLACED)
+    }
+
+    #[test]
+    fn a_split_keeps_its_classes_in_code_order_and_its_totals_are_the_reads() {
+        let split = a_split_of_three_reads();
+        let classes: Vec<(u8, u32, u32)> = split
+            .iter()
+            .map(|entry| (entry.class.0, entry.reads, entry.mapq_sum))
+            .collect();
+        assert_eq!(classes, vec![(3, 1, 12), (78, 2, 120)]);
+        assert_eq!((split.reads(), split.mapq_sum()), (3, 132));
+        assert_eq!(split.misplacement().likely_misplaced_reads, 1);
+
+        // Adding merges a class both sides hold and inserts one only the other side holds.
+        let mut sum = split.clone();
+        sum += &ReadClassSplit::of_class(ReadClassCode(0), 4, 0, MisplacementSums::NONE);
+        sum += &split;
+        let classes: Vec<(u8, u32)> = sum
+            .iter()
+            .map(|entry| (entry.class.0, entry.reads))
+            .collect();
+        assert_eq!(classes, vec![(0, 4), (3, 2), (78, 4)]);
+        assert_eq!(
+            sum,
+            [&split, &split].into_iter().sum::<ReadClassSplit>()
+                + &ReadClassSplit::of_class(ReadClassCode(0), 4, 0, MisplacementSums::NONE)
+        );
+        // An empty split adds nothing, and a class of no reads is not kept.
+        assert_eq!(split.clone() + &ReadClassSplit::none(), split);
+        assert!(
+            ReadClassSplit::of_class(ReadClassCode(0), 0, 0, MisplacementSums::NONE).is_empty()
+        );
+    }
+
+    #[test]
+    fn a_split_thinned_to_a_cap_still_sums_to_the_reads_kept() {
+        let split = ReadClassSplit::from_entries([
+            ClassReads {
+                class: ReadClassCode(0),
+                reads: 5,
+                mapq_sum: 10,
+                misplacement: MisplacementSums::NONE,
+            },
+            ClassReads {
+                class: ReadClassCode(9),
+                reads: 5,
+                mapq_sum: 150,
+                misplacement: MisplacementSums::NONE,
+            },
+            ClassReads {
+                class: ReadClassCode(78),
+                reads: 5,
+                mapq_sum: 300,
+                misplacement: MisplacementSums::NONE,
+            },
+        ]);
+        for kept in 0..=15 {
+            let thinned = split.scaled_to(kept);
+            assert_eq!(thinned.reads(), kept, "kept {kept}");
+            for entry in thinned.iter() {
+                assert!(entry.reads > 0, "a class with no reads is dropped");
+            }
+        }
+        // Seven of fifteen: two and a third each, so each keeps two and the remaining one goes to
+        // the lowest code; each class's MAPQ sum keeps its own mean.
+        let seven: Vec<(u8, u32, u32)> = split
+            .scaled_to(7)
+            .iter()
+            .map(|entry| (entry.class.0, entry.reads, entry.mapq_sum))
+            .collect();
+        assert_eq!(seven, vec![(0, 3, 6), (9, 2, 60), (78, 2, 120)]);
+        assert_eq!(
+            split.scaled_to(20),
+            split,
+            "a cap above the reads keeps them all"
+        );
+    }
+
+    #[test]
+    fn a_tally_rounds_to_the_split_of_the_same_reads() {
+        let mut tally = ReadClassTally::default();
+        tally.add(ReadClassCode::TOP_IN_PLACE, 2, 120, &{
+            let mut two = MisplacementTally::of_read(WELL_PLACED);
+            two.add(&MisplacementTally::of_read(WELL_PLACED));
+            two
+        });
+        tally.add(ReadClassCode(3), 1, 12, &MisplacementTally::of_read(-2.0));
+        assert_eq!(tally.rounded(), a_split_of_three_reads());
     }
 
     #[test]
