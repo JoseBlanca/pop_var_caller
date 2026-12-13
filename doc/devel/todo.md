@@ -344,7 +344,7 @@ removing a worktree loses no commit.
 
 ### 13. Reads placed here from elsewhere: a misplacement table per read group
 
-- **status:** in progress — spec approved 2026-12-13; milestones A (spec amendments, b645f455) and B (read class, f11a9a13) done; C next
+- **status:** in progress — spec approved 2026-12-13; milestones A, B and C done (C: PVC_READ_STRAY mode, off by default until E); D next
 - **branch:** `read-stray` (laptop worktree `pop_var_caller-read-stray`), from principled
 - **what it is:** each read's chance of having been placed here from another copy the reference
   holds, measured per read group by MAPQ class and mate placement, instead of the aligner's MAPQ
