@@ -271,6 +271,45 @@ sample judged not inbred was called at 0:
 - the STR simulation, the whole genome and the structured cohort with contamination fitted, still
   running on the old binary, measure the same thing and need the same reading.
 
+## 4c. rick: the structured cohort with contamination fitted, after the fix (2026-12-13)
+
+Binary 40f57f73 (49181a75's fix: a sample found not inbred is called at its fitted coefficient).
+Each case refitted with every sample in one sequencing batch (`--sequencing-batches`, started from
+principled's fit), then called with the step off (base) and on (segments), samples the rule calls
+untrustworthy called as not inbred (none were). Script `scripts/windowed_f/rick_rerun_fix.sh` →
+`structsim_contam.sh`; results `~/pop_var_caller-principled-wp/tmp/structsim_contam/` on rick.
+18 cases, none failed.
+
+The 48-sample cohort. True heterozygotes found and false heterozygotes (hom-alt or ref called het),
+base → segments, both with contamination fitted:
+
+| F_ST | depth | inbred: found | inbred: false | outbred: found | outbred: false | contaminated: false |
+|---|---|---|---|---|---|---|
+| 0 | 3x | 1,923 → 2,151 | 165 → 265 | 20,081 → 20,080 | 1,737 → 1,734 | 590 → 197 |
+| 0 | 10x | 2,992 → 3,004 | 27 → 28 | 28,590 → 28,590 | 104 → 103 | 141 → 38 |
+| 0.05 | 3x | 510 → 638 | 55 → 109 | 19,241 → 19,251 | 1,716 → 1,716 | 507 → 172 |
+| 0.05 | 10x | 950 → 954 | 18 → 8 | 27,447 → 27,447 | 86 → 84 | 87 → 31 |
+| 0.25 | 3x | 243 → 295 | 71 → 96 | 15,064 → 15,076 | 1,268 → 1,274 | 430 → 222 |
+| 0.25 | 10x | 420 → 426 | 21 → 20 | 21,668 → 21,667 | 98 → 98 | 131 → 62 |
+
+At 30x every class is within 4 calls of the base, except contaminated false heterozygotes (17 → 8
+at F_ST 0, 14 → 6 at 0.05, 11 → 7 at 0.25). Admixed samples change by at most 6 calls anywhere.
+
+What this shows:
+
+- **With contamination fitted, segments cut the contaminated samples' false heterozygotes** to a
+  third or half (590 → 197 at F_ST 0, 3x). Without it (§4) they nearly doubled (764 → 1,403). The
+  contamination fit is what made segments safe for these samples, as it was for SRS3394709.
+- **Inbred samples at 3x gain about two true heterozygotes per false one** (F_ST 0: +228 true,
+  +100 false; 0.05: +128, +54; 0.25: +52, +25). At 10x the changes are a dozen calls or fewer.
+- **Outbred and admixed samples are unchanged** within a dozen calls: after the fix they are called
+  at their fitted coefficient, like the base. Before it (§4) the outbred samples moved by +248 true
+  and +231 false heterozygotes at F_ST 0, 3x.
+
+Fitting contamination itself (base without it, §4, against base with it, here) raises the inbred
+samples' false heterozygotes at 3x (123 → 165 at F_ST 0, 18 → 71 at 0.25) and lowers the
+contaminated ones' (764 → 590). That is the contamination fit's effect, not the step's.
+
 ## 5. What is left before merging into principled
 
 1. rick's accuracy suite with segments on: running from 00ac9324, results under
