@@ -22,6 +22,6 @@ with open(sys.argv[2]) as fh:
 for s in samples:
     rows = truth[s]
     az = sum(1 for r in rows if r[2] > 0.5)
-    print(f"sample\t{s}\t{0.99 * az / max(1, len(rows)):.6f}\t{len(rows)}")
+    print(f"sample\t{s}\t{0.99 * az / max(1, len(rows)):.6f}\t{len(rows)}\tsegments")
     for c, a, f in rows:
         print(f"{c}\t{a}\t{f:.6f}")
