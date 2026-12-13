@@ -759,7 +759,9 @@ reads it and nothing writes it.
 Four things about the number that a reader will otherwise get wrong:
 
 - **It is genome-wide.** One value per sample, applied at every locus. A locus in a region of
-  unusual ancestry gets the sample's average. Accepted, not modelled.
+  unusual ancestry gets the sample's average. Accepted, not modelled. *(2026-12-06: a per-site
+  coefficient from a two-state model of autozygosity along each chromosome is built but not
+  adopted, behind `PVC_AUTOZYGOSITY`; [`local_autozygosity.md`](local_autozygosity.md).)*
 - **What the prior needs is the homozygote excess measured against the frequencies it actually
   uses, and those are pooled over the whole panel.** §6 builds every concentration from the cohort's
   expected allele copies, with no notion of subpopulation. A panel drawn from several subpopulations

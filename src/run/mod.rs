@@ -123,6 +123,12 @@ use crate::types::{GenomePosition, GenomeRegion};
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    /// **The autozygosity step's first pass stopped because what it hands its sites to
+    /// refused one** — the emission file would not take it. The refusal itself is reported by
+    /// the step, which holds it.
+    #[error("the autozygosity step's first pass stopped: its emission file refused a site")]
+    FirstPassStopped,
+
     /// The run's segments could not be read out of the repeat catalog.
     ///
     /// **The path is carried here because the catalog's own error often does not have it**:

@@ -3,6 +3,7 @@
 
 use crate::calling::genotype_prior::{GroupMembership, SpectrumSeed, WHOLE_COHORT};
 use crate::calling::likelihood::ssr::RepeatTractOutlierWeight;
+use crate::calling::local_inbreeding::LocalInbreeding;
 use crate::calling::{ContaminationView, ReadGroupCalibration};
 use crate::misread_context::MisreadTable;
 use crate::parameter_estimation::Estimate;
@@ -89,6 +90,10 @@ pub struct FrozenParameters<'a> {
     /// a constructor is told otherwise ([`Self::with_group_membership`]); the prior's cohort term
     /// is then the pooled leave-one-out sum.
     group_membership: &'a GroupMembership,
+    /// **Each sample's coefficient along its genome, where the windowed inbreeding ran**; calling
+    /// takes it in place of [`Self::inbreeding_coefficient_by_sample`]. `None` unless a
+    /// constructor is told otherwise ([`Self::with_local_inbreeding`]).
+    local_inbreeding: Option<&'a LocalInbreeding>,
 }
 
 /// No read group's own misread table: what a view built without one points at.
@@ -316,6 +321,7 @@ impl<'a> FrozenParameters<'a> {
             repeat_tract_outlier_weight: RepeatTractOutlierWeight::defaulted(),
             misread_tables: &NO_MISREAD_TABLES,
             group_membership: &WHOLE_COHORT,
+            local_inbreeding: None,
         }
     }
 
@@ -384,6 +390,24 @@ impl<'a> FrozenParameters<'a> {
     #[must_use]
     pub fn group_membership(&self) -> &'a GroupMembership {
         self.group_membership
+    }
+
+    /// **Call with each sample's coefficient along its genome**, or with the genome-wide ones
+    /// where `None`; what [`RunParameters::view`] passes on.
+    ///
+    /// [`RunParameters::view`]: super::run_parameters::RunParameters::view
+    #[inline]
+    #[must_use]
+    pub fn with_local_inbreeding(mut self, source: Option<&'a LocalInbreeding>) -> Self {
+        self.local_inbreeding = source;
+        self
+    }
+
+    /// **Each sample's coefficient along its genome**, where the windowed inbreeding ran.
+    #[inline]
+    #[must_use]
+    pub fn local_inbreeding(&self) -> Option<&'a LocalInbreeding> {
+        self.local_inbreeding
     }
 
     /// **The misread table a read group's reads are scored under at repeat tracts**: its own,

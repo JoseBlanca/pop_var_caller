@@ -91,8 +91,10 @@ removing a worktree loses no commit.
 
 ### 4. Inbreeding segments (windowed inbreeding)
 
-- **status:** in progress
-- **branch:** `windowed-f` (laptop worktree `pop_var_caller-windowed-f`); older measurements on
+- **status:** merged into principled (6a38fc0a), **on by default** in `call-from-psps` (owner
+  2026-12-13: on, and decide again if it worsens the calls); `PVC_AUTOZYGOSITY=off` turns it off
+- **branch:** `windowed-priors`, merged; built on `windowed-f` (laptop worktree
+  `pop_var_caller-windowed-f`); older measurements on
   `windowed-f-on-error-model`
 - **what it is:** a hidden Markov model per sample along each chromosome; each region inbred (both
   copies identical) or not inbred (two independent copies); the genotype prior mixes the two by the
@@ -115,8 +117,22 @@ removing a worktree loses no commit.
   heterozygous calls: 235 false at the simulation's autozygous sites without segments (48 on
   windowed-f), 2,449 more in tomato1's homozygous blocks, 38,125 more outside blocks in tomato2.
   Tables: worktree `tmp/m/tables.md`.
-- **next:** find why em-next2 raises SRS3394709's switches; decide whether the extra heterozygous
-  calls of em-next2 on tomato are contamination (topic 5) before merging either branch
+- **merged onto principled (2026-12-13):** branch `windowed-priors` (laptop worktree
+  `pop_var_caller-windowed-priors`; bf9743d8 merge, 07824958, 1bb062d3 format 13, 369f69a6 group
+  switch off). Tests pass; oracle byte-identical with the feature off. SRS3394709 at 3x: stopped
+  without contamination (45.7 switches/Mb), trusted with it (2.77). Simulation 3x, 50 samples: true
+  heterozygotes in blocks 25,441 → 39,285 (true segments 39,416); outbred samples lose none. tomato1
+  3x: +2,902 true heterozygotes for +158 false (+3,002 for +300 with contamination). Group
+  frequencies on tomato: no gain, one more sample stopped. Calling 2.6–4.0× slower on small regions.
+  Report: `windowed_priors_2026-12-13.md`
+- **rick (2026-12-13):** structured cohort without contamination fitted: at 3x about one true
+  heterozygote gained per false one in inbred and outbred samples; contaminated samples' false
+  heterozygotes nearly double (764 → 1,403 at F_ST 0); group frequencies change nothing (report §4).
+- **next:** the accuracy suite with segments on (running on rick, results under
+  `~/pop_var_caller-windowed-priors/benchmark_results/pvc/369f69a6/`) and the structured cohort
+  with contamination fitted (queued on rick, `tmp/structsim_contam/`); drop the group-frequency
+  switch (recommended, not yet decided); move the step's terminal lines into the run's log; then
+  the windowed spectrum (R5–R7 on rick)
 
 ### 5. Reads from another plant in tomato's homozygous blocks
 

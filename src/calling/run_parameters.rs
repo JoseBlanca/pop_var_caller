@@ -53,6 +53,7 @@ use std::collections::BTreeMap;
 use super::genotype_prior::seed_generic::seed_from_population_moments;
 use super::genotype_prior::{GroupMembership, SpectrumSeed};
 use super::likelihood::ssr::RepeatTractOutlierWeight;
+use super::local_inbreeding::LocalInbreeding;
 use super::{ContaminationView, FrozenParameters, ReadGroupCalibration};
 use crate::misread_context::{ENTRY_COUNT, MisreadTable};
 use crate::parameter_estimation::Estimate;
@@ -114,6 +115,11 @@ pub struct RunParameters {
     /// parameters file written before groups existed
     /// (`doc/devel/ng/impl_plan/cohort_groups_prior.md`).
     group_membership: GroupMembership,
+    /// **Each sample's coefficient along its genome, where the windowed inbreeding ran**
+    /// (`doc/devel/ng/spec/local_autozygosity.md`): calling takes it in place of
+    /// [`Self::inbreeding_coefficient_by_sample`]. `None` otherwise. Owned by the run, not by a
+    /// global, so two runs in one process (the test suite) cannot read each other's.
+    local_inbreeding: Option<LocalInbreeding>,
 }
 
 impl RunParameters {
@@ -278,6 +284,7 @@ impl RunParameters {
             repeat_tract_outlier_weight: RepeatTractOutlierWeight::defaulted(),
             misread_after_runs: BTreeMap::new(),
             group_membership: GroupMembership::whole_cohort(),
+            local_inbreeding: None,
             misread_tables: BTreeMap::new(),
         }
     }
@@ -373,6 +380,7 @@ impl RunParameters {
             repeat_tract_outlier_weight,
             misread_after_runs: BTreeMap::new(),
             group_membership: GroupMembership::whole_cohort(),
+            local_inbreeding: None,
             misread_tables: BTreeMap::new(),
         }
     }
@@ -444,6 +452,25 @@ impl RunParameters {
         self
     }
 
+    /// **Call with each sample's coefficient along its genome** in place of the genome-wide one.
+    ///
+    /// # Panics
+    ///
+    /// When the segments cover a different number of samples than the run has.
+    pub fn set_local_inbreeding(&mut self, source: LocalInbreeding) {
+        if let LocalInbreeding::Segments(samples) = &source {
+            assert_eq!(
+                samples.len(),
+                self.inbreeding_coefficient_by_sample.len(),
+                "the segments cover {} samples and the run has {}; they are read by the run's own \
+                 sample index, so the two lists describe different runs",
+                samples.len(),
+                self.inbreeding_coefficient_by_sample.len()
+            );
+        }
+        self.local_inbreeding = Some(source);
+    }
+
     /// Each sample's share in each genetic group: one group holding every sample where the
     /// cohort is not split.
     #[must_use]
@@ -472,6 +499,7 @@ impl RunParameters {
             .with_repeat_tract_outlier_weight(self.repeat_tract_outlier_weight)
             .with_misread_tables(&self.misread_tables)
             .with_group_membership(&self.group_membership)
+            .with_local_inbreeding(self.local_inbreeding.as_ref())
         } else {
             FrozenParameters::new(
                 &self.calibration_by_read_group,
@@ -486,6 +514,7 @@ impl RunParameters {
             .with_repeat_tract_outlier_weight(self.repeat_tract_outlier_weight)
             .with_misread_tables(&self.misread_tables)
             .with_group_membership(&self.group_membership)
+            .with_local_inbreeding(self.local_inbreeding.as_ref())
         }
     }
 

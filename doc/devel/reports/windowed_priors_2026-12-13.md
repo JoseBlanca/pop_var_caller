@@ -1,0 +1,237 @@
+# Windowed inbreeding on principled: merge, checks and laptop measurements (2026-12-13)
+
+This report covers step 1 of `doc/devel/handoff_2026-12-12_windowed_priors.md`, and the work the
+owner approved after it (items a–d): the windowed inbreeding (branch `windowed-f`) merged into
+principled on branch `windowed-priors`, the tests and the identity check, the meeting points of the
+handoff's §3, and a re-measurement on the laptop. Nothing ran on rick. Nothing is pushed or merged
+into main.
+
+Branch `windowed-priors`, laptop worktree `../pop_var_caller-windowed-priors`:
+
+| commit | what |
+|---|---|
+| bf9743d8 | merge of `windowed-f` into principled |
+| 07824958 | test: every calling route takes the segments' coefficient |
+| 1bb062d3 | parameters file format 13, spec notes |
+| 369f69a6 | comparison with each sample's genetic groups, behind a switch, off by default |
+
+## 1. The merge
+
+One file conflicted: `src/parameter_estimation/joint/fit.rs`, where both branches had changed the
+same re-export line. The resolution keeps both names
+(`fitted_inbreeding_of`, `fitted_inbreeding_with_groups`).
+
+One test then failed. The first-pass parity test compared the first pass's allele frequency with the
+frequency calling uses; principled's calling now uses the exact posterior, which gives a slightly
+different frequency (2.3209 against 2.3177 allele copies in the test). The first pass deliberately
+keeps the frequency loop, so the test now compares it with calling run in loop mode
+(`first_pass.rs`).
+
+**Tests:** the whole suite passes (`cargo test --lib --tests`, in the container).
+
+**Identity check:** `scripts/code_quality_oracle.sh --identity` against a baseline recorded on
+principled: every output byte-identical with the feature off.
+
+## 2. The §3 meeting points
+
+| | point | what was done | recommendation |
+|---|---|---|---|
+| 1 | first pass keeps the frequency loop | the loop is still in principled (contaminated sites, STRs use it); spec says the first pass runs it whatever calling runs | keep |
+| 2 | genetic groups in the first pass | built behind `PVC_AUTOZYGOSITY_FREQUENCIES=groups`, off; measured in §4 | leave off; the tomato numbers show no gain |
+| 3 | every exact-posterior route reads the segments | all routes read `inbreeding_coefficient_by_row`, filled at the one place the merge patches; new test covers 2 and 3 alleles × whole cohort and two groups × exact posterior and loop | done |
+| 4 | parameters file format | format 13 for the `[autozygosity]` section; a format-12 file with the section is refused; six cross-platform md5s re-pinned | done |
+| 5 | one-sample rule | `judge_sample` and its test kept unchanged | keep |
+| 6 | default | — | keep off until rick's accuracy suite has run it |
+
+## 3. Laptop measurements
+
+All runs on the laptop, one at a time, 6 threads. "Segments" means the windowed inbreeding on
+(`estimate-and-call`); "base" means the per-sample coefficient as in principled. Every figure is from
+the binary of 369f69a6.
+
+### 3.1 Which samples are trusted
+
+A sample is stopped when its segments are not trustworthy: more than 5 expected switches a megabase,
+or fewer than 0.75 of sites decided.
+
+| cohort | contamination | stopped |
+|---|---|---|
+| tomato1, about 3x | not fitted | SRS3394697 (25.9 switches/Mb), SRS3394709 (45.7) |
+| tomato1, about 3x | fitted | SRS3394697 |
+| tomato1, full depth | not fitted | SRS3394697 (29.4), SRS3394709 |
+| tomato1, full depth | fitted | SRS3394697 |
+| tomato2 | not fitted | SRS1839242, SRS1839272 |
+| tomato2 | fitted | SRS1839242 |
+| HG002 chr20, 10x and 30x | — | none; judged not inbred |
+| simulation | — | none; 10 of 10 outbred samples judged not inbred |
+
+**SRS3394709, the sample that blocked windowed-f-en2:** with each read group's contamination fitted
+it gets 2.77 switches a megabase and 0.979 of sites decided, and is trusted (windowed-f: 2.6). The
+fit finds 2 of its 61 read groups contaminated, the largest at 0.015. Without contamination it is
+stopped, as on windowed-f-en2.
+
+### 3.2 tomato1 at about 3x, scored against full depth
+
+Truth is the full-depth run with every coefficient at 0; stopped samples are left out.
+
+| | runs | true hets found, base → segments | hom-alt called het | 0/0 called het |
+|---|---|---|---|---|
+| contamination not fitted | 61 | 24,468 → 27,370 (+2,902) | 383 → 466 | 299 → 374 |
+| contamination fitted | 62 | 24,888 → 27,890 (+3,002) | 522 → 752 | 291 → 361 |
+
+So segments find about 2,900–3,000 more true heterozygotes for 158 (not fitted) to 300 (fitted)
+more false ones. windowed-f measured +3,311 for +224.
+
+### 3.3 tomato2, contamination fitted
+
+Counts of heterozygous calls inside the samples' known homozygous and heterozygous blocks.
+
+| | base | segments |
+|---|---|---|
+| SRS1839220 + SRS1839258, hom blocks | 2,701 | 64 |
+| 58 samples, hom blocks | 8,801 | 4,109 |
+| SRS1839250, het blocks | 17,138 | 15,729 |
+| 58 samples, het blocks | 71,408 | 69,910 |
+| outside blocks | 185,083 | 175,898 |
+
+Segments remove more than half the heterozygous calls in homozygous blocks and lose 2% of them in
+heterozygous blocks.
+
+### 3.4 HG002 chr20
+
+Not inbred at 10x and at 30x; the segments run writes the same VCF as base (0 differing lines out of
+113,000 and 121,000 records).
+
+### 3.5 Simulation
+
+windowed-f's simulated cohorts (10 and 50 samples; 3x, 10x, 30x). The fit found one genetic group in
+every case. Third column: true segments given to the caller.
+
+True heterozygotes found inside inbred samples' non-autozygous blocks, of 77,952 (50 samples) and
+17,450 (10 samples):
+
+| cohort, depth | base | segments | true segments |
+|---|---|---|---|
+| 50, 3x | 25,441 | 39,285 | 39,416 |
+| 50, 10x | 43,558 | 44,876 | 44,883 |
+| 50, 30x | 67,411 | 67,424 | 67,424 |
+| 10, 3x | 5,402 | 7,550 | 7,607 |
+| 10, 10x | 13,894 | 14,338 | 14,338 |
+
+Other classes at 50 samples, 3x:
+
+| | base | segments | true segments |
+|---|---|---|---|
+| hybrid samples, true hets found (of 27,366) | 14,985 | 16,721 | 16,824 |
+| mixed samples, true hets found (of 21,870) | 11,409 | 13,186 | 13,301 |
+| outbred samples, true hets found (of 43,803) | 26,605 | 26,738 | 26,740 |
+| hybrids' autozygous blocks, false hets | 371 | 13 | 12 |
+| inbred samples' blocks, false hets | 2,027 | 4,313 | 4,345 |
+
+The estimated segments recover 99.7% of what the true segments recover at 3x. Outbred samples no
+longer lose heterozygotes (windowed-f lost 847 at this point). With every coefficient at 0, the same
+blocks give 48,626 true hets, at the cost of 19,897 false hets in autozygous regions.
+
+The full table is in the worktree, `tmp/measure/sim_table.md`.
+
+### 3.6 Genetic-group frequencies (the switch of meeting point 2)
+
+tomato1 splits into 3 groups and tomato2 into 2; the simulation into 1, so the switch was not
+tested there.
+
+- tomato1 at 3x, same 61 runs: true hets 27,762 → 28,075 (+313) for hom-alt called het 743 → 854
+  and 0/0 called het 351 → 408.
+- It stops one more sample (SRS3394705 at 3x, SRS3394701 at full depth) and judges SRS3394640 not
+  inbred.
+- tomato2: outside blocks 176,739 against 175,898 for whole-cohort frequencies; blocks about the
+  same.
+
+So, on tomato, group frequencies cost about as many false heterozygotes as they gain true ones, and
+stop more samples. A cohort with strongly separated groups (rick's structsim) is where they could
+help; that needs a run on rick.
+
+### 3.7 Cost
+
+| case | calling wall time, base → segments | peak memory |
+|---|---|---|
+| tomato1 3x | 45 → 164 s | 0.45–0.52 GB → 0.8–1.1 GB |
+| tomato1 full depth | 42 → 121 s | |
+| tomato2 | 71 → 283 s | |
+| HG002 chr20 30x | 12.6 → 25.2 s | |
+
+The first pass and the model fit cost 2.6–4.0 times calling's wall time on these small regions.
+
+## 4. rick: the structured cohort (owner's go-ahead 2026-12-13)
+
+The cohort of `benchmarks/cohort_groups/structured_sim/`: 48 samples in three groups (24, 16 and 10)
+over 3 Mb of SL4.0ch01, at F_ST 0, 0.05 and 0.25, depths 3x, 10x and 30x, and a 10-sample subset.
+Classes:
+
+- inbred lines (`inb`), F drawn 0.95 to 0.99 in 1 Mb segments;
+- outbred (`out`);
+- admixed outbred (`adm`);
+- contaminated (`con`): inbred lines whose library holds 2–5% of another sample's reads.
+
+Arms: main (165dbe91) and principled (430dccfa) at their defaults, run overnight by
+principled-ma's script; principled with segments; and principled with segments and group
+frequencies. The two segments arms reuse principled's reads, psps and fits, which this branch does
+not change. Those fits declare no sequencing batches, so **contamination is not fitted**: the
+condition under which tomato1 stopped SRS3394709.
+
+**Decisions:** no sample was judged untrustworthy. Of the 48, 22 to 24 were judged not inbred and
+24 to 26 got segments.
+
+The 48-sample cohort at 3x: true heterozygotes found, and false heterozygotes (hom-alt or ref called
+het), principled → segments.
+
+| F_ST | class | true hets | found | false hets |
+|---|---|---|---|---|
+| 0 | inbred | 3,072 | 1,914 → 2,144 | 123 → 226 |
+| 0 | outbred | 29,382 | 20,087 → 20,335 | 1,699 → 1,930 |
+| 0 | contaminated | 0 | — | 764 → 1,403 |
+| 0.25 | inbred | 440 | 241 → 295 | 18 → 43 |
+| 0.25 | outbred | 22,282 | 15,007 → 15,221 | 1,178 → 1,350 |
+| 0.25 | contaminated | 586 | 345 → 399 | 562 → 1,060 |
+
+So at 3x, without contamination fitted, segments gain about one true heterozygote for each false one
+in inbred and outbred samples (F_ST 0: +478 true, +334 false). In contaminated samples the false
+ones nearly double (+639 at F_ST 0, +498 at F_ST 0.25). At 10x the changes shrink to a few dozen,
+except in contaminated samples (1,072 → 1,272 false at F_ST 0). At 30x the arms are within a few
+calls of each other.
+
+Outbred samples change too, although every one is judged not inbred. The cause is that the
+not-inbred state calls at inbreeding 0, where principled uses each sample's fitted coefficient.
+
+**Group frequencies** change almost nothing. The fit found 2 groups at F_ST 0.05 and 3 at 0.25 in
+the 48-sample cohort (1 in every 10-sample cohort). Across those six cases the group arm differs from
+the cohort arm by at most 3 true heterozygotes. The one larger difference is worse: contaminated
+samples at F_ST 0.25, 10x, 885 → 1,114 false heterozygotes. **Recommendation: drop the group switch.**
+Neither tomato nor a cohort with F_ST 0.25 between groups shows a gain.
+
+The full table, every case and both cohort sizes: worktree `tmp/rick/structsim_table.md`, made by
+`scripts/windowed_f/structsim_table.sh`.
+
+**A bug this found, fixed in ac87dc94:** run on a format-12 parameters file (fitted by an older
+build), the step wrote `[autozygosity]` and left `format_version = 12`, and the next read refused the
+file. The step now raises the version to 13, and the parameters fingerprint leaves the version
+out. The binary on rick predates the fix, so the script raises the copied fits' version itself.
+
+## 5. What is left before merging into principled
+
+1. rick's accuracy suite with segments on: running from 00ac9324, results under
+   `~/pop_var_caller-windowed-priors/benchmark_results/pvc/369f69a6/` (the suite names the last
+   commit that changed the source); the base is principled-ma's run of
+   430dccfa. Only the fitted arm can change.
+2. The structured cohort again with contamination fitted (`--sequencing-batches`), to see whether
+   fitting contamination removes the contaminated samples' extra false heterozygotes, as it did
+   for SRS3394709.
+3. Decide the default (§2, point 6) from those numbers.
+3. Then the windowed spectrum: R5–R7 on rick (go-ahead), R9, then items A–F of the handoff.
+
+## Scripts
+
+- `scripts/windowed_f/queue_principled.sh` — the measurement driver for this report.
+- `scripts/windowed_f/decision_principled.py` — recomputes each sample's decision from the
+  `[autozygosity]` rows.
+- `scripts/windowed_f/true_segments.py` — sample line now carries the outcome field of the
+  segments file.

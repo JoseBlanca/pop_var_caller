@@ -1338,8 +1338,11 @@ mod tests {
         .expect("the file moves");
         make_the_read_groups_score_differently(&parameters);
 
-        let from_alignments = called_from_alignments_under(&cohort, &output, &parameters);
+        // **psp mode first**: its windowed inbreeding (on by default) adds `[autozygosity]` to the
+        // parameters file, and the VCF header records the file's md5; called second, direct mode
+        // reads the same file and the two headers can be compared whole.
         let from_psps = called_from_psps_under(&cohort, &output, &["one", "two"], &parameters);
+        let from_alignments = called_from_alignments_under(&cohort, &output, &parameters);
 
         the_records_are_where_the_fixture_varies(&from_alignments);
         assert_eq!(

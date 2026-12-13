@@ -639,6 +639,22 @@ impl ParametersFile {
             );
         }
 
+        // **Calling does not read this one**: it reads the segments file written beside this file.
+        if let Some(autozygosity) = &self.autozygosity {
+            section(&mut out, "autozygosity");
+            note(
+                &mut out,
+                &[
+                    "Each sample's model of autozygosity along its genome (doc/devel/ng/spec/local_autozygosity.md). At every site a sample is either autozygous — its two copies one ancestral copy, called with the coefficient 0.99 — or not — two independent copies, called with the coefficient 0. `autozygous_segment_bp` and `non_autozygous_segment_bp` are how long each state lasts on average; `autozygous_share` is the share of the sample's sites in the autozygous state, `cluster_share` the part of it in short heterozygous clusters (misplaced reads, collapsed paralogs) that calling treats as autozygous, and `false_heterozygote_rate` how often a site shows a heterozygote whatever the state. `outcome` is what the per-sample decision found, in two steps. First, is the sample inbred anywhere: `evidence_of_inbreeding` compares the segment model with the model in which no region is inbred (twice the log-likelihood gain, less the extra parameters' Bayesian information criterion charge), and at or below its threshold the sample is `not_inbred`, called at 0 everywhere. Second, for an inbred sample, can its segments be trusted: the expected switches per megabase and the share of sites whose state is decided; `segments` if so, and `untrustworthy` if not, which stops the run before calling. `declared` is a sample whose coefficient the user stated, which is not evaluated. `likelihood_gain_per_site` is the gain over the model with no inbred region, per site. Calling reads the coefficients from the segments file beside this one, not from here.",
+                ],
+            );
+            one_a_line(
+                &mut out,
+                "by_sample",
+                autozygosity.by_sample.iter().map(an_autozygosity_row),
+            );
+        }
+
         section(&mut out, "repeat_tracts");
         let tracts = &self.repeat_tracts;
         // Built rather than written out so the loci threshold it states is the one the fit uses.
@@ -1902,6 +1918,48 @@ fn the_word_for_start_outcome(ended: StartOutcome) -> &'static str {
         StartOutcome::AtThePassLimit => "at_the_pass_limit",
         StartOutcome::AgreedWithAnEarlierStart => "agreed_with_an_earlier_start",
     }
+}
+
+/// One row of `[autozygosity]`, on one line.
+fn an_autozygosity_row(row: &super::AutozygosityRow) -> String {
+    an_inline_table(&[
+        ("sample", a_toml_string(&row.sample)),
+        (
+            "autozygous_segment_bp",
+            format!("{:.0}", row.autozygous_segment_bp),
+        ),
+        (
+            "non_autozygous_segment_bp",
+            format!("{:.0}", row.non_autozygous_segment_bp),
+        ),
+        ("autozygous_share", format!("{:.6}", row.autozygous_share)),
+        (
+            "false_heterozygote_rate",
+            format!("{:.6e}", row.false_heterozygote_rate),
+        ),
+        ("cluster_share", format!("{:.6}", row.cluster_share)),
+        (
+            "genotype_frequencies",
+            a_toml_string(&row.genotype_frequencies),
+        ),
+        ("sites", a_toml_integer(row.sites)),
+        ("segments", a_toml_integer(row.segments)),
+        ("outcome", a_toml_string(&row.outcome)),
+        (
+            "evidence_of_inbreeding",
+            format!("{:?}", row.evidence_of_inbreeding),
+        ),
+        ("decided_share", format!("{:?}", row.decided_share)),
+        (
+            "expected_switches_per_mb",
+            format!("{:?}", row.expected_switches_per_mb),
+        ),
+        (
+            "likelihood_gain_per_site",
+            format!("{:?}", row.likelihood_gain_per_site),
+        ),
+        ("sites_per_mb", format!("{:?}", row.sites_per_mb)),
+    ])
 }
 
 /// One row of `[misread_after_runs]`, on one line; a missing standard error or longest length

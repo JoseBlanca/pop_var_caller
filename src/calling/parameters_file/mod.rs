@@ -288,7 +288,19 @@ use serde::{Deserialize, Serialize};
 /// the multiplier means. **A file of version 11 or older is refused**: its multiplier, about 5 on
 /// tomato, was fitted to cover errors the table now charges, and applying both would count them
 /// twice.
-pub const FORMAT_VERSION: u32 = 12;
+///
+/// **Version 13** adds `[autozygosity]`: each sample's fitted model of autozygosity along its
+/// genome, written only when the windowed inbreeding ran (`doc/devel/ng/spec/local_autozygosity.md`
+/// §4.3). No calling run reads it: calling reads the segments file beside this one. This build
+/// reads a version-12 file, which cannot carry the section; a version-12 build refuses a
+/// version-13 file.
+/// twice.
+pub const FORMAT_VERSION: u32 = 13;
+
+/// The format that added `[autozygosity]`, each sample's fitted model of autozygosity along its
+/// genome. **A run that writes the section into an older file raises the file's version to this**:
+/// format 13 differs from 12 only by the section, so the rest of the file is already valid at 13.
+pub const FORMAT_THAT_ADDED_THE_AUTOZYGOSITY: u32 = 13;
 
 /// **Why a parameters file could not be used.**
 ///
@@ -652,6 +664,12 @@ pub struct ParametersFile {
     /// under the built-in defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub misread_after_runs: Option<MisreadAfterRuns>,
+    /// **Each sample's model of autozygosity along its genome** (`local_autozygosity.md` §4.3) —
+    /// informational: calling reads the segments file beside this one, never this section. Absent
+    /// unless the autozygosity step ran; an older build refuses a file that carries it, as an
+    /// unknown key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autozygosity: Option<Autozygosity>,
     /// How often a read slips a repeat, and what lengths a tract's chromosomes are spread over
     /// (spec §3.7).
     pub repeat_tracts: RepeatTracts,
@@ -1350,6 +1368,57 @@ pub struct RepeatTractsLeftOut {
 pub struct MisreadAfterRuns {
     /// One row per read group and entry of the table.
     pub entries: Vec<MisreadAfterRunRow>,
+}
+
+/// **`[autozygosity]` — each sample's fitted model of autozygosity along its genome**
+/// (`local_autozygosity.md` §3.4, §4.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Autozygosity {
+    /// One row a sample, in the run's sample order.
+    pub by_sample: Vec<AutozygosityRow>,
+}
+
+/// One sample's fitted model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutozygosityRow {
+    /// The sample's name.
+    pub sample: String,
+    /// How long an autozygous segment lasts on average, in bases.
+    pub autozygous_segment_bp: f64,
+    /// How long a non-autozygous segment lasts on average, in bases.
+    pub non_autozygous_segment_bp: f64,
+    /// The share of the sample's sites in the autozygous state, each weighted by the distance it
+    /// stands for.
+    pub autozygous_share: f64,
+    /// The probability a site shows a heterozygote whatever the state.
+    pub false_heterozygote_rate: f64,
+    /// The share of the sample's sites in heterozygous clusters inside autozygous genome (part of
+    /// `autozygous_share`).
+    pub cluster_share: f64,
+    /// `cohort_frequency` or `own_genotype_frequencies`.
+    pub genotype_frequencies: String,
+    /// The biallelic SNP sites the model read.
+    pub sites: u64,
+    /// The segments handed to calling.
+    pub segments: u64,
+    /// **What the per-sample decision found** (spec §3.6): `segments`, `not_inbred`,
+    /// `untrustworthy`, or `declared` (the `[inbreeding]` coefficient the user declared).
+    pub outcome: String,
+    /// The evidence that the sample is inbred anywhere: the Bayesian information criterion's
+    /// difference between the model with no inbred region and the segment model. Above
+    /// `model::LEAST_EVIDENCE_OF_INBREEDING_PER_SITE` a site, with cohort frequencies, the sample
+    /// is inbred.
+    pub evidence_of_inbreeding: f64,
+    /// Reliability: the share of sites whose state is decided (probability ≤ 0.1 or ≥ 0.9).
+    pub decided_share: f64,
+    /// Reliability: expected moves between autozygous and non-autozygous genome per megabase.
+    pub expected_switches_per_mb: f64,
+    /// The segment model's log-likelihood gain over the model with no inbred region, per site.
+    pub likelihood_gain_per_site: f64,
+    /// Reliability: sites per megabase.
+    pub sites_per_mb: f64,
 }
 
 /// Where a base sits after the run a row names.
@@ -2308,6 +2377,7 @@ pub(crate) mod tests {
                     in_stutter_tail: 2,
                 }],
             }),
+            autozygosity: None,
             // **Every entry for read group 1**, since a read group with rows needs all of them;
             // the first fitted with both standard errors, the rest defaulted without, so both
             // shapes of a row are in the file. The single-length entries carry their length twice
@@ -2647,6 +2717,37 @@ pub(crate) mod tests {
         assert_eq!(read, written);
     }
 
+    /// **`[autozygosity]` survives the text**: written by `to_toml` and read back by
+    /// `from_toml` to the same rows. Kept out of [`a_file_using_every_shape`], whose text is the
+    /// checked-in golden file and whose run-parameters round trip has no field for it (calling
+    /// reads the segments file, not this section).
+    #[test]
+    fn the_autozygosity_section_survives_the_text() {
+        let mut file = a_file_using_every_shape();
+        file.autozygosity = Some(Autozygosity {
+            by_sample: vec![AutozygosityRow {
+                sample: "plant_a".to_owned(),
+                autozygous_segment_bp: 812_345.0,
+                non_autozygous_segment_bp: 54_321.0,
+                autozygous_share: 0.875,
+                false_heterozygote_rate: 0.000_125,
+                cluster_share: 0.004_5,
+                genotype_frequencies: "cohort_frequency".to_owned(),
+                sites: 4_321,
+                segments: 17,
+                outcome: "segments".to_owned(),
+                evidence_of_inbreeding: 1_234.5,
+                decided_share: 0.9375,
+                expected_switches_per_mb: 0.5,
+                likelihood_gain_per_site: 0.03125,
+                sites_per_mb: 812.5,
+            }],
+        });
+        let text = file.to_toml();
+        assert!(text.contains("[autozygosity]"));
+        assert_eq!(ParametersFile::from_toml(&text).expect("reads back"), file);
+    }
+
     /// **Every key and every spelling of the emitted file, pinned against a checked-in copy.**
     ///
     /// This is the test that makes the file's names a compatibility surface rather than an
@@ -2657,6 +2758,7 @@ pub(crate) mod tests {
     /// hand-written writer emits one-row-a-line inline tables and carries comments, and its
     /// golden file is `testdata/every_shape_as_written.toml`. What this one holds is the
     /// *names*, which are the same under either writer.
+
     #[test]
     fn the_whole_shape_emits_the_documented_toml() {
         let text = toml::to_string(&a_file_using_every_shape()).expect("serialises");
@@ -3455,9 +3557,9 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
     /// Pinned so that bumping it is a deliberate act with a test to change, rather than a literal
     /// somebody edits in a fixture.
     #[test]
-    fn the_format_version_this_build_writes_is_eleven() {
-        assert_eq!(FORMAT_VERSION, 12);
-        assert_eq!(a_file_using_every_shape().format_version, 12);
+    fn the_format_version_this_build_writes_is_thirteen() {
+        assert_eq!(FORMAT_VERSION, 13);
+        assert_eq!(a_file_using_every_shape().format_version, 13);
     }
 
     /// **A version-3 file still parses, with both informational tables absent** — the fixture
@@ -3465,12 +3567,12 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
     /// outlier weight at the 0.20 a build before format 6 recorded — **but a run refuses it at
     /// its `format_version`**, as it refuses a version-11 file: since 2026-12-09 every file
     /// before version 12 carries a multiplier fitted before base-quality recalibration, which
-    /// would count the same errors twice. **A version-13 file is refused** too; and a version-3
+    /// would count the same errors twice. **A version-14 file is refused** too; and a version-3
     /// build's reader, which knows neither table, would refuse a version-4 file rather than
     /// misread it: every table refuses a key it does not know, so the written text of either
     /// table, put in a file whose shape lacks it, is refused naming the key.
     #[test]
-    fn a_file_before_version_twelve_parses_and_is_refused_and_a_version_thirteen_file_is_refused() {
+    fn a_file_before_version_twelve_parses_and_is_refused_and_a_version_fourteen_file_is_refused() {
         let mut version_three = a_file_using_every_shape();
         version_three.format_version = 3;
         version_three.ordinary_site_prior.fitted_density = None;
@@ -3526,10 +3628,10 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
             "{refusal:?}"
         );
 
-        let mut version_thirteen = a_file_using_every_shape();
-        version_thirteen.format_version = 13;
-        let read = ParametersFile::from_toml(&version_thirteen.to_toml())
-            .expect("a version-13 file with this build's keys parses");
+        let mut version_fourteen = a_file_using_every_shape();
+        version_fourteen.format_version = 14;
+        let read = ParametersFile::from_toml(&version_fourteen.to_toml())
+            .expect("a version-14 file with this build's keys parses");
         assert!(matches!(
             read.validate(),
             Err(ParametersFileError::Meaningless { field, .. }) if field == "format_version"
