@@ -297,6 +297,11 @@ use serde::{Deserialize, Serialize};
 /// twice.
 pub const FORMAT_VERSION: u32 = 13;
 
+/// The format that added `[autozygosity]`, each sample's fitted model of autozygosity along its
+/// genome. **A run that writes the section into an older file raises the file's version to this**:
+/// format 13 differs from 12 only by the section, so the rest of the file is already valid at 13.
+pub const FORMAT_THAT_ADDED_THE_AUTOZYGOSITY: u32 = 13;
+
 /// **Why a parameters file could not be used.**
 ///
 /// **It lives here rather than in the reader**, because it is the module's answer and not one

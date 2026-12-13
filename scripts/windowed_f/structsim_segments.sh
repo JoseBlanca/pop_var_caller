@@ -15,7 +15,7 @@
 #
 # Usage, on rick, from this worktree: scripts/windowed_f/structsim_segments.sh
 set -uo pipefail
-W=$(cd "$(dirname "$0")/../.." && pwd)
+W=${W:-$(cd "$(dirname "$0")/../.." && pwd)}
 SRC=$HOME/pop_var_caller-principled-ma/tmp/structsim
 TOP=$W/tmp/structsim_segments
 PVC=$W/target-container/release/pvc
@@ -36,6 +36,9 @@ job() {
     log "skip $fst $d $c az_groups: one group"; return
   fi
   cp $P/runs/$d/$c/params_run.toml $D/params.toml
+  # 430dccfa wrote format 12; the binary at 00ac9324 adds [autozygosity] without raising the
+  # version (fixed after), so raise it here: format 13 differs from 12 only by that section.
+  sed -i "s/^format_version = 12\$/format_version = 13/" $D/params.toml
   args=(); while read -r s _; do args+=(--psp $P/runs/$d/psps/$s.psp); done < $P/runs/$d/$c/batches_run.tsv
   frequencies=; [ $arm = az_groups ] && frequencies=groups
   start=$(date +%s)

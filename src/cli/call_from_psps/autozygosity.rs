@@ -30,7 +30,9 @@ use crate::calling::local_inbreeding::segments::{
     segments_file_text, segments_path_beside,
 };
 use crate::calling::local_inbreeding::{LocalInbreeding, install};
-use crate::calling::parameters_file::{Autozygosity, AutozygosityRow, ParametersFile, Warrant};
+use crate::calling::parameters_file::{
+    Autozygosity, AutozygosityRow, FORMAT_THAT_ADDED_THE_AUTOZYGOSITY, ParametersFile, Warrant,
+};
 use crate::psp::{PspReadError, PspReader};
 use crate::types::GenomeRegion;
 
@@ -203,6 +205,25 @@ fn read_parameters_file(path: &Path) -> Result<ParametersFile, AutozygosityStepE
     })
 }
 
+/// **The parameters file's fingerprint: its text as this build writes it, without
+/// `[autozygosity]` and at this build's format version.** The version is left out because
+/// writing the section raises a format-12 file to 13 ([`with_autozygosity`]), which must not make
+/// the segments fitted from that file look stale.
+fn parameters_digest_of(mut file: ParametersFile) -> u64 {
+    file.autozygosity = None;
+    file.format_version = crate::calling::parameters_file::FORMAT_VERSION;
+    xxhash_rust::xxh3::xxh3_64(file.to_toml().as_bytes())
+}
+
+/// **The parameters file with the step's `[autozygosity]` section.** A format-12 file (fitted
+/// by an older build) cannot carry the section, so its version is raised to the format that added
+/// it; without that the next read refuses the file.
+fn with_autozygosity(mut file: ParametersFile, rows: Vec<AutozygosityRow>) -> ParametersFile {
+    file.autozygosity = Some(Autozygosity { by_sample: rows });
+    file.format_version = file.format_version.max(FORMAT_THAT_ADDED_THE_AUTOZYGOSITY);
+    file
+}
+
 /// **The fingerprints of this run's parameters file and psps** (spec §4.3): the parameters
 /// file's text as this build writes it, without `[autozygosity]`; and each psp's sample name and
 /// footer, in the run's order.
@@ -214,9 +235,7 @@ pub(super) fn fingerprint_of(
     parameters: &Path,
     psps: &[PathBuf],
 ) -> Result<SegmentsFingerprint, AutozygosityStepError> {
-    let mut file = read_parameters_file(parameters)?;
-    file.autozygosity = None;
-    let parameters_digest = xxhash_rust::xxh3::xxh3_64(file.to_toml().as_bytes());
+    let parameters_digest = parameters_digest_of(read_parameters_file(parameters)?);
     let mut identity = Vec::new();
     for path in psps {
         let reader = PspReader::open(path).map_err(|source| AutozygosityStepError::Psp {
@@ -447,9 +466,8 @@ pub(super) fn fit_and_write(
     let text = segments_file_text(fingerprint, &segments, contig_names);
     write_replacing(&segments_path, text.as_bytes())?;
 
-    let mut file = read_parameters_file(parameters)?;
     let total_segments = rows.iter().map(|row| row.segments).sum();
-    file.autozygosity = Some(Autozygosity { by_sample: rows });
+    let file = with_autozygosity(read_parameters_file(parameters)?, rows);
     write_replacing(parameters, file.to_toml().as_bytes())?;
     let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     for sample in &segments {
@@ -607,7 +625,50 @@ pub(super) fn site_row_of(region: GenomeRegion, site: &TwoAlleleSiteLikelihoods)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::calling::parameters_file::tests::a_file_using_every_shape;
     use crate::types::{ContigId, Position};
+
+    /// **A format-12 file, as an older build fits it, takes the section, reads back, and keeps
+    /// its fingerprint.** Found on rick (2026-12-13): the step wrote `[autozygosity]` into a
+    /// format-12 file without raising its version, and the next read refused the file.
+    #[test]
+    fn writing_the_section_into_a_format_twelve_file_raises_it_to_thirteen() {
+        let mut older = a_file_using_every_shape();
+        older.format_version = 12;
+        let older_text = older.to_toml();
+        let before = ParametersFile::from_toml(&older_text).expect("a format-12 file reads");
+        let row = AutozygosityRow {
+            sample: "plant_a".to_owned(),
+            autozygous_segment_bp: 812_345.0,
+            non_autozygous_segment_bp: 54_321.0,
+            autozygous_share: 0.875,
+            false_heterozygote_rate: 0.000_125,
+            cluster_share: 0.004_5,
+            genotype_frequencies: "cohort_frequency".to_owned(),
+            sites: 4_321,
+            segments: 17,
+            outcome: "segments".to_owned(),
+            evidence_of_inbreeding: 1_234.5,
+            decided_share: 0.937_5,
+            expected_switches_per_mb: 0.5,
+            likelihood_gain_per_site: 0.031_25,
+            sites_per_mb: 812.5,
+        };
+        let after = with_autozygosity(before.clone(), vec![row.clone()]);
+        assert_eq!(after.format_version, FORMAT_THAT_ADDED_THE_AUTOZYGOSITY);
+        let read_back = ParametersFile::from_toml(&after.to_toml()).expect("the new file reads");
+        assert_eq!(read_back, after);
+        assert_eq!(
+            parameters_digest_of(before),
+            parameters_digest_of(read_back)
+        );
+
+        let current = with_autozygosity(a_file_using_every_shape(), vec![row]);
+        assert_eq!(
+            current.format_version,
+            crate::calling::parameters_file::FORMAT_VERSION
+        );
+    }
 
     /// **A site's row: Phred against each sample's best genotype, the frequency the loop
     /// settled on, and nothing for a sample selection ruled out.**

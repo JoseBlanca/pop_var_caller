@@ -64,10 +64,10 @@
 
 use super::to_toml::the_word_for_warrant;
 use super::{
-    BetweenLocusShare, ContaminationMeasurement, EvidenceCount, InformationalNumber,
-    LevelSmoothing, MisreadAfterRunRow, MisreadBase, PairedNumber, ParametersFile,
-    ParametersFileError, RepeatTracts, ShareSmoothing, StartOutcome, Warrant, WarrantedValue,
-    between_locus_share_of, concentration_error_of,
+    BetweenLocusShare, ContaminationMeasurement, EvidenceCount, FORMAT_THAT_ADDED_THE_AUTOZYGOSITY,
+    InformationalNumber, LevelSmoothing, MisreadAfterRunRow, MisreadBase, PairedNumber,
+    ParametersFile, ParametersFileError, RepeatTracts, ShareSmoothing, StartOutcome, Warrant,
+    WarrantedValue, between_locus_share_of, concentration_error_of,
 };
 use crate::calling::likelihood::ssr::DEFAULT_OUTLIER_WEIGHT;
 use crate::misread_context::RunEntry;
@@ -1770,10 +1770,6 @@ const FORMAT_THAT_ADDED_THE_SNP_INDEL_FIT: u32 = 10;
 
 /// The format that added `[population_structure]`, each sample's share in each genetic group.
 const FORMAT_THAT_ADDED_THE_POPULATION_STRUCTURE: u32 = 11;
-
-/// The format that added `[autozygosity]`, each sample's fitted model of autozygosity along its
-/// genome.
-const FORMAT_THAT_ADDED_THE_AUTOZYGOSITY: u32 = 13;
 
 /// The format that gave the tract ladder's second rung its own stated between-locus share,
 /// `repeat_tracts.fallback_between_locus_share_with_own_shares`.
