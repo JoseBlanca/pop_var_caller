@@ -44,6 +44,7 @@ use std::time::Instant;
 use clap::Args;
 
 mod autozygosity;
+mod misplacement;
 pub use autozygosity::AutozygosityStepError;
 use thiserror::Error;
 
@@ -485,6 +486,14 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
             },
         )?
         .expect("the first pass returns its outcome");
+        // **The misplacement tables go into the parameters file first**, so the calling pass
+        // reads them with the rest (`read_stray.md` §3.3). The fingerprint leaves them out.
+        if let Some(section) = first.misplacement.clone() {
+            for line in misplacement::report_lines(&section) {
+                eprintln!("{line}");
+            }
+            misplacement::write_into(&parameters, section)?;
+        }
         let fingerprint = autozygosity::fingerprint_of(&parameters, &first.psps)?;
         let summary = autozygosity::fit_and_write(
             &emission,
@@ -559,6 +568,8 @@ struct FirstPassOutcome {
     /// Loci the merge built, and of them the two-allele SNP loci scored.
     loci: u64,
     scored: u64,
+    /// The misplacement fit's section, where the cohort was walked under the read-stray model.
+    misplacement: Option<crate::calling::parameters_file::Misplacement>,
 }
 
 #[allow(
@@ -748,11 +759,11 @@ fn run_one_pass(
     // **Scored under the read-stray model where the psps were walked under it** (`read_stray.md`
     // §3.1): with the parameters file's tables on the calling pass, and with every table absent on
     // the first pass, which is where the tables are fitted (§3.3).
-    if cohort
+    let read_stray_on = cohort
         .read_stray()
         .map_err(|source| CallFromPspsCliError::Run { source })?
-        == crate::read::misplacement::ReadStray::On
-    {
+        == crate::read::misplacement::ReadStray::On;
+    if read_stray_on {
         let read_groups = cohort.read_groups();
         let tables = match (&numbers.misplacement, pass) {
             (Some(section), Pass::Calling { .. }) => {
@@ -777,6 +788,15 @@ fn run_one_pass(
     // The autozygosity step's first pass may compare each sample with its genetic groups
     // (`PVC_AUTOZYGOSITY_FREQUENCIES=groups`); captured for the same reason.
     let group_membership = numbers.parameters.group_membership().clone();
+    // **The misplacement fit's plan**, on the first pass of a cohort walked under the read-stray
+    // model (`read_stray.md` §3.3), built before the cohort moves into the caller.
+    let misplacement_plan = (read_stray_on && matches!(pass, Pass::First { .. })).then(|| {
+        misplacement::MisplacementPlan::of(
+            &cohort,
+            &inbreeding_by_sample,
+            !numbers.parameters.view().contamination_is_absent(),
+        )
+    });
 
     let digest = ReferenceDigest::of(&with_checksums)
         .map_err(|source| CallingRunError::ReferenceNotDigested { source })?;
@@ -826,6 +846,7 @@ fn run_one_pass(
                 ploidy,
                 paths,
                 group_membership,
+                misplacement_plan,
             )
             .map(Some);
         }
@@ -992,6 +1013,7 @@ fn first_pass_over(
     ploidy: crate::types::Ploidy,
     psps: Vec<PathBuf>,
     group_membership: crate::genetic_groups::GroupMembership,
+    misplacement_plan: Option<misplacement::MisplacementPlan>,
 ) -> Result<FirstPassOutcome, CallFromPspsCliError> {
     use crate::calling::local_inbreeding::emission_file::EmissionFileWriter;
     use autozygosity::site_row_of;
@@ -1014,14 +1036,27 @@ fn first_pass_over(
     // **The writer's refusal is kept here and the walk told only that it stopped**: the walk's
     // error type is the run's, and the emission file's is the step's.
     let mut refused: Option<AutozygosityStepError> = None;
+    let mut collector = misplacement_plan.as_ref().map(|plan| {
+        plan.collector(match &groups {
+            Some(membership) => (0..sample_names.len())
+                .map(|sample| membership.shares_of(sample).to_vec())
+                .collect(),
+            None => Vec::new(),
+        })
+    });
     let walked = caller.walk_two_allele_snp_sites(
         &MarginalizedDirichletPrior,
         groups.is_some(),
-        &mut |region, site| match writer.push(site_row_of(region, &site)) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                refused = Some(error.into());
-                Err(crate::run::RunError::FirstPassStopped)
+        &mut |region, site| {
+            if let Some(collector) = collector.as_mut() {
+                collector.offer(region.contig.get(), region.start.get(), &site);
+            }
+            match writer.push(site_row_of(region, &site)) {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    refused = Some(error.into());
+                    Err(crate::run::RunError::FirstPassStopped)
+                }
             }
         },
     );
@@ -1030,7 +1065,12 @@ fn first_pass_over(
     }
     let counts = walked.map_err(|source| CallFromPspsCliError::Run { source })?;
     let stats = writer.finish().map_err(AutozygosityStepError::from)?;
+    let misplacement = misplacement_plan.zip(collector).map(|(plan, collector)| {
+        let outcomes = collector.finish(&plan.shapes, plan.contamination_fitted);
+        misplacement::section_of(&plan, &outcomes)
+    });
     Ok(FirstPassOutcome {
+        misplacement,
         emission: stats,
         sample_names,
         contig_names,

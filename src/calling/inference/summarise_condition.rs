@@ -2933,6 +2933,7 @@ pub(crate) fn two_allele_site_likelihoods<SsrEmissionScratch>(
         copies_scored,
         log_likelihoods,
         group_copies,
+        class_reads: Vec::new(),
     }
 }
 

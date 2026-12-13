@@ -217,7 +217,7 @@ pub(super) fn emission_path_beside(parameters: &Path) -> PathBuf {
     parameters.with_file_name(name)
 }
 
-fn read_parameters_file(path: &Path) -> Result<ParametersFile, AutozygosityStepError> {
+pub(super) fn read_parameters_file(path: &Path) -> Result<ParametersFile, AutozygosityStepError> {
     let text = std::fs::read_to_string(path).map_err(|source| AutozygosityStepError::Io {
         action: "reading",
         path: path.to_path_buf(),
@@ -235,6 +235,8 @@ fn read_parameters_file(path: &Path) -> Result<ParametersFile, AutozygosityStepE
 /// the segments fitted from that file look stale.
 fn parameters_digest_of(mut file: ParametersFile) -> u64 {
     file.autozygosity = None;
+    // Fitted in the same pass, and written before the fingerprint is taken (`read_stray.md` §3.3).
+    file.misplacement = None;
     file.format_version = crate::calling::parameters_file::FORMAT_VERSION;
     xxhash_rust::xxh3::xxh3_64(file.to_toml().as_bytes())
 }
@@ -522,7 +524,7 @@ pub(super) fn fit_and_write(
 }
 
 /// Write `bytes` to `path` through a temporary file beside it, so a reader never sees half a file.
-fn write_replacing(path: &Path, bytes: &[u8]) -> Result<(), AutozygosityStepError> {
+pub(super) fn write_replacing(path: &Path, bytes: &[u8]) -> Result<(), AutozygosityStepError> {
     let mut temporary = path.as_os_str().to_os_string();
     temporary.push(".partial");
     let temporary = PathBuf::from(temporary);
@@ -728,6 +730,7 @@ mod tests {
                 Some([-5.0 - 0.3 * ln_10, -5.0, -5.0 - 0.04 * ln_10]),
             ],
             group_copies: Vec::new(),
+            class_reads: Vec::new(),
         };
         let region = GenomeRegion {
             contig: ContigId(2),

@@ -22,6 +22,14 @@ pub struct TwoAlleleSiteLikelihoods {
     /// `[alternative, chromosomes]` a group, where the loop ran with the run's genetic groups
     /// (`PVC_AUTOZYGOSITY_FREQUENCIES=groups`) and the cohort is split; empty otherwise.
     pub group_copies: Vec<[f64; 2]>,
+    /// **Each sample's reads by read group and class**, in the run's sample order, where the run
+    /// scores under the read-stray model (`read_stray.md` §3.3); empty otherwise.
+    pub class_reads: Vec<
+        Vec<(
+            crate::types::ReadGroupId,
+            crate::parameter_estimation::misplacement_table::ClassReads,
+        )>,
+    >,
 }
 
 /// **The fewest expected copies of the alternative allele a site needs to enter the model.** A

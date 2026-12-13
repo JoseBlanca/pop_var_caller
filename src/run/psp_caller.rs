@@ -230,6 +230,11 @@ impl OpenPspCohort {
         self.psps.len()
     }
 
+    /// Each psp's header, in the run's sample order.
+    pub fn headers(&self) -> impl Iterator<Item = &crate::psp::Header> {
+        self.psps.iter().map(PspReader::header)
+    }
+
     /// The individuals, in the run's sample order.
     pub fn sample_names(&self) -> impl Iterator<Item = &str> {
         self.psps.iter().map(|psp| psp.header().sample.as_str())
