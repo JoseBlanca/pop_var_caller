@@ -109,6 +109,9 @@ pub enum SitePrior {
 pub struct FitSite {
     pub prior: SitePrior,
     pub reads: Vec<ClassReads>,
+    /// How many sites this one stands for: 1, or more where the sites were sampled
+    /// ([`SiteSample`]).
+    pub weight: f64,
 }
 
 /// **One class's fitted rate**, with the reads it rests on.
@@ -151,7 +154,7 @@ pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
     let mut reads = vec![0.0; CLASSES];
     for site in sites {
         for r in &site.reads {
-            reads[r.class] += f64::from(r.reference + r.alternative);
+            reads[r.class] += site.weight * f64::from(r.reference + r.alternative);
         }
     }
     let mut last = f64::NEG_INFINITY;
@@ -186,13 +189,14 @@ pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
             let joint = [0, 1, 2].map(|g| ln_l[g] + ln_prior[g]);
             let top = joint.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             let total = top + float::ln(joint.iter().map(|&j| float::exp(j - top)).sum::<f64>());
-            ln_likelihood += total;
+            ln_likelihood += site.weight * total;
             let posterior = joint.map(|j| float::exp(j - total));
             if matches!(site.prior, SitePrior::Shared) {
                 for (sum, p) in sums.genotypes.iter_mut().zip(posterior) {
-                    *sum += p;
+                    *sum += site.weight * p;
                 }
             }
+            let posterior = posterior.map(|p| site.weight * p);
             // The expected misplaced reads, by genotype and allele.
             for r in &site.reads {
                 let p = read_probabilities(r, rate[r.class], share[r.class], stray);
@@ -475,6 +479,212 @@ pub fn foreign_share(floor: f64, expected_reference_in_foreign: f64) -> f64 {
     (floor / expected_reference_in_foreign.max(1e-12)).clamp(0.0, 0.5)
 }
 
+/// **The mean depth from which a sample's table is learned from its own reads** (spec §3.3): the
+/// threshold the base-quality recalibration uses.
+pub const MIN_MEAN_DEPTH_FOR_OWN_READS: f64 = 15.0;
+
+/// **The sites kept per read group and tier** for a deep sample's fit ([`SiteSample`]). The
+/// prototype's 50,610 sites of the low-mappability stratum gave every class within 0.2 Phred of
+/// the fit on all of them.
+pub const SITES_KEPT_PER_TIER: usize = 50_000;
+
+/// **Where a sample's tables come from** (spec §3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleRoute {
+    /// 15 reads a position or more: every biallelic SNP site, the genotype weights fitted.
+    OwnReads,
+    /// Shallower, in a cohort: the sites the other samples of its genetic group settle.
+    SettledSites,
+    /// Shallower and alone: no table.
+    ShallowAlone,
+}
+
+impl SampleRoute {
+    /// The route of a sample of `mean_depth` in a run of `samples`.
+    #[must_use]
+    pub fn of(mean_depth: f64, samples: usize) -> Self {
+        if mean_depth >= MIN_MEAN_DEPTH_FOR_OWN_READS {
+            SampleRoute::OwnReads
+        } else if samples > 1 {
+            SampleRoute::SettledSites
+        } else {
+            SampleRoute::ShallowAlone
+        }
+    }
+
+    /// The parameters file's word for it.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            SampleRoute::OwnReads => "own_reads",
+            SampleRoute::SettledSites => "settled_sites",
+            SampleRoute::ShallowAlone => "shallow_alone",
+        }
+    }
+}
+
+/// **A deep sample's sites, sampled to a bound**: two tiers, sites with a read below the top MAPQ
+/// and sites without, each holding at most [`SITES_KEPT_PER_TIER`]. A site is kept when its key's
+/// hash is below its tier's cutoff; when a tier overflows its cutoff halves and the sites above
+/// it go. Every kept site stands for `2⁶⁴ / cutoff` sites of its tier, so the fit sees the
+/// whole genome's proportions, and the reads below the top MAPQ, which are the thin classes, are
+/// kept more often than the rest.
+#[derive(Debug, Clone)]
+pub struct SiteSample {
+    tiers: [Tier; 2],
+}
+
+#[derive(Debug, Clone)]
+struct Tier {
+    /// Keys below this are kept; `None` while every site is.
+    cutoff: Option<u64>,
+    sites: Vec<(u64, FitSite)>,
+}
+
+impl Default for SiteSample {
+    fn default() -> Self {
+        let tier = || Tier {
+            cutoff: None,
+            sites: Vec::new(),
+        };
+        SiteSample {
+            tiers: [tier(), tier()],
+        }
+    }
+}
+
+impl SiteSample {
+    /// Offer a site, keyed by `key` (a hash of its position, the same in every run).
+    pub fn offer(&mut self, key: u64, site: FitSite) {
+        let below_top = site
+            .reads
+            .iter()
+            .any(|r| r.class / PLACEMENTS != TOP_MAPQ_PART);
+        let tier = &mut self.tiers[usize::from(below_top)];
+        if tier.cutoff.is_some_and(|cutoff| key >= cutoff) {
+            return;
+        }
+        tier.sites.push((key, site));
+        while tier.sites.len() > SITES_KEPT_PER_TIER {
+            let cutoff = tier.cutoff.map_or(1u64 << 63, |c| c / 2);
+            tier.cutoff = Some(cutoff);
+            tier.sites.retain(|(key, _)| *key < cutoff);
+        }
+    }
+
+    /// The kept sites, each weighted by how many it stands for.
+    #[must_use]
+    pub fn into_sites(self) -> Vec<FitSite> {
+        let mut out = Vec::new();
+        for tier in self.tiers {
+            let weight = tier
+                .cutoff
+                .map_or(1.0, |cutoff| TWO_TO_THE_64 / cutoff as f64);
+            out.extend(tier.sites.into_iter().map(|(_, mut site)| {
+                site.weight = weight;
+                site
+            }));
+        }
+        out
+    }
+}
+
+/// 2⁶⁴, written out: `powi` is refused crate-wide (`clippy.toml`).
+const TWO_TO_THE_64: f64 = 18_446_744_073_709_551_616.0;
+
+/// **A shallow sample's counts at its settled alternative homozygotes** (spec §3.3): per class,
+/// its reads, those showing the reference, and the reads' summed `e/3`. The genotype is settled,
+/// so a class's rate has a closed form and no site needs keeping:
+/// `E[reference] = Σ e/3 + m · (n − Σ e/3)`.
+#[derive(Debug, Clone)]
+pub struct SettledTally {
+    reads: Vec<f64>,
+    reference: Vec<f64>,
+    error_thirds: Vec<f64>,
+    /// Settled sites counted.
+    pub sites: u64,
+    /// Settled sites set aside by the 20 % rule.
+    pub set_aside: u64,
+}
+
+impl Default for SettledTally {
+    fn default() -> Self {
+        SettledTally {
+            reads: vec![0.0; CLASSES],
+            reference: vec![0.0; CLASSES],
+            error_thirds: vec![0.0; CLASSES],
+            sites: 0,
+            set_aside: 0,
+        }
+    }
+}
+
+impl SettledTally {
+    /// Count a site settled on `prior` (RR, RA, AA). Only alternative homozygotes measure the rate
+    /// without knowing what a misplaced read shows elsewhere; anything else is not counted.
+    pub fn add(&mut self, prior: [f64; 3], reads: &[ClassReads]) {
+        if prior[2] < SETTLED_PRIOR || reads.is_empty() {
+            return;
+        }
+        if !settled_site_teaches(prior, reads) {
+            self.set_aside += 1;
+            return;
+        }
+        self.sites += 1;
+        for r in reads {
+            let n = f64::from(r.reference + r.alternative);
+            self.reads[r.class] += n;
+            self.reference[r.class] += f64::from(r.reference);
+            self.error_thirds[r.class] += n * r.error / 3.0;
+        }
+    }
+
+    /// The rates, in a [`ReadGroupFit`]'s shape.
+    #[must_use]
+    pub fn fit(&self) -> ReadGroupFit {
+        let classes = (0..CLASSES)
+            .map(|k| {
+                let n = self.reads[k];
+                let room = n - self.error_thirds[k];
+                let rate = if n > 0.0 && room > 0.0 {
+                    ((self.reference[k] - self.error_thirds[k]) / room).clamp(0.0, RATE_BOUNDS.1)
+                } else {
+                    0.0
+                };
+                ClassFit {
+                    reads: n,
+                    misplaced: rate * n,
+                    rate,
+                }
+            })
+            .collect();
+        ReadGroupFit {
+            classes,
+            heterozygote_alternative_share: vec![0.5; CLASSES],
+            stray_alternative: [0.5, 0.5],
+            genotype_weights: [0.0, 0.0, 1.0],
+            sites: self.sites as usize,
+            rounds: 0,
+            ln_likelihood: 0.0,
+        }
+    }
+}
+
+/// **The prior a sample's genotype has at a site from the rest of its genetic group**: Hardy–
+/// Weinberg proportions at the group's leave-one-out frequency `p` of the alternative allele, with
+/// the sample's inbreeding coefficient `f`.
+#[must_use]
+pub fn group_prior(p: f64, f: f64) -> [f64; 3] {
+    let p = p.clamp(0.0, 1.0);
+    let f = f.clamp(0.0, 1.0);
+    let q = 1.0 - p;
+    [
+        f * q + (1.0 - f) * q * q,
+        (1.0 - f) * 2.0 * p * q,
+        f * p + (1.0 - f) * p * p,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -582,10 +792,90 @@ mod tests {
             out.push(FitSite {
                 prior: SitePrior::Shared,
                 reads,
+                weight: 1.0,
             });
             genotypes.push(g);
         }
         (out, genotypes)
+    }
+
+    /// **A tier that overflows halves its cutoff**, and the kept sites stand for the ones dropped.
+    #[test]
+    fn a_site_sample_keeps_a_bounded_share_and_weights_it() {
+        let mut sample = SiteSample::default();
+        let site = |class| FitSite {
+            prior: SitePrior::Shared,
+            reads: vec![ClassReads {
+                class,
+                reference: 1,
+                alternative: 1,
+                error: 1e-3,
+            }],
+            weight: 1.0,
+        };
+        let top = class_index(TOP_MAPQ_PART, IN_PLACE);
+        let offered = 3 * SITES_KEPT_PER_TIER as u64;
+        for i in 0..offered {
+            sample.offer(splitmix64(i), site(top));
+        }
+        sample.offer(splitmix64(u64::MAX), site(class_index(2, IN_PLACE)));
+        let sites = sample.into_sites();
+        let total: f64 = sites.iter().map(|s| s.weight).sum();
+        // The plain tier stands for about the 150,000 offered; the other tier holds its one site.
+        assert!(
+            (total - 1.0 - offered as f64).abs() < 0.02 * offered as f64,
+            "{total}"
+        );
+        assert!(sites.len() <= SITES_KEPT_PER_TIER + 1);
+    }
+
+    /// **A settled tally's rate is the reference reads beyond the base errors**, per class.
+    #[test]
+    fn the_settled_rate_is_the_reference_excess_over_the_errors() {
+        let mut tally = SettledTally::default();
+        let aa = [0.0005, 0.0005, 0.999];
+        let k = class_index(3, IN_PLACE);
+        // 1,000 sites of three reads: 60 reference reads in all, at an error of 3 in 1,000.
+        for i in 0..1_000 {
+            let reference = u32::from(i < 60);
+            tally.add(
+                aa,
+                &[ClassReads {
+                    class: k,
+                    reference,
+                    alternative: 3 - reference,
+                    error: 3e-3,
+                }],
+            );
+        }
+        let fit = tally.fit();
+        let expected = (60.0 - 3.0) / (3_000.0 - 3.0);
+        assert!((fit.classes[k].rate - expected).abs() < 1e-12);
+        assert_eq!(tally.sites, 1_000);
+        // A site not settled on AA is not counted.
+        tally.add(
+            [0.999, 0.0005, 0.0005],
+            &[ClassReads {
+                class: k,
+                reference: 3,
+                alternative: 0,
+                error: 3e-3,
+            }],
+        );
+        assert_eq!(tally.sites, 1_000);
+    }
+
+    #[test]
+    fn the_group_prior_is_hardy_weinberg_with_inbreeding() {
+        let [rr, ra, aa] = group_prior(0.9, 0.0);
+        assert!(
+            (rr - 0.01).abs() < 1e-12 && (ra - 0.18).abs() < 1e-12 && (aa - 0.81).abs() < 1e-12
+        );
+        let [_, ra, aa] = group_prior(0.9995, 1.0);
+        assert!(ra == 0.0 && (aa - 0.9995).abs() < 1e-12);
+        assert_eq!(SampleRoute::of(30.0, 1), SampleRoute::OwnReads);
+        assert_eq!(SampleRoute::of(3.0, 60), SampleRoute::SettledSites);
+        assert_eq!(SampleRoute::of(3.0, 1), SampleRoute::ShallowAlone);
     }
 
     fn phred(rate: f64) -> f64 {

@@ -66,6 +66,7 @@ fn main() -> ExitCode {
             .or_insert_with(|| FitSite {
                 prior: SitePrior::Shared,
                 reads: Vec::new(),
+                weight: 1.0,
             })
             .reads
             .push(ClassReads {
