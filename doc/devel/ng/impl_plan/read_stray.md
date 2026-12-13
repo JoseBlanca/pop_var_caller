@@ -97,8 +97,14 @@ Each milestone ends with its tests passing and a pause for the owner. Tests run 
 - `ln_odds` split into the stated MAPQ term and `d_r` (π_d with the other differences, and the
   reference at homozygous variants), combined as `1 − (1 − a)(1 − d)`.
 - The walk: error from the base alone; `d_r` without the MAPQ term; the floor from `d_r` alone.
-- `PVC_MISPLACE_REF_AT_HOM` on by default (spec §4), its `off` kept for the measurements.
+- `PVC_MISPLACE_REF_AT_HOM` on under the new mode (spec §4), its `off` kept for the measurements.
 - `PVC_READ_STRAY=off` keeps all of today's walk.
+- *Built 2026-12-13:* **the new mode is off by default until milestone E.** Until calling forms
+  `a_r` from the class, the new walk leaves MAPQ out of the likelihood altogether, so every
+  commit between C and E keeps principled's outputs by default; `PVC_READ_STRAY=on` runs the new
+  walk for development. Milestone E makes it the default. The type is `ReadStray`
+  (`src/read/misplacement.rs`), read once a process; the look-ahead takes its mode at
+  construction, so tests set either.
 - Tests: `off` gives today's `ln_placed` and error for a sample of reads to the bit; under the
   default, the error of a read at MAPQ 20 with base quality 30 is the base error.
 
@@ -122,6 +128,8 @@ Each milestone ends with its tests passing and a pause for the owner. Tests run 
 - `m_r` per class from the table where fitted and the stated value where absent (decision 3);
   `m_A` zero where the read group's table is fitted.
 - `s` in the row where no batches are declared and `s` is fitted; `c` unchanged where they are.
+- `ReadStray::DEFAULT` becomes `On`; the cross-platform checksums are re-pinned, and the old
+  ones must still hold under `PVC_READ_STRAY=off`.
 - Spec §9 tests 1, 2, 3 and 5.
 - Measured and reported: calling time on HG002 at 30x over one chromosome, against principled.
 
