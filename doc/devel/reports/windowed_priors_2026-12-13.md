@@ -161,11 +161,69 @@ help; that needs a run on rick.
 
 The first pass and the model fit cost 2.6–4.0 times calling's wall time on these small regions.
 
-## 4. What is left before merging into principled
+## 4. rick: the structured cohort (owner's go-ahead 2026-12-13)
 
-1. Run rick's accuracy suite with segments on (needs the owner's go-ahead), and structsim with the
-   group switch as a third arm.
-2. Decide the default (§2, point 6) from those numbers.
+The cohort of `benchmarks/cohort_groups/structured_sim/`: 48 samples in three groups (24, 16 and 10)
+over 3 Mb of SL4.0ch01, at F_ST 0, 0.05 and 0.25, depths 3x, 10x and 30x, and a 10-sample subset.
+Classes:
+
+- inbred lines (`inb`), F drawn 0.95 to 0.99 in 1 Mb segments;
+- outbred (`out`);
+- admixed outbred (`adm`);
+- contaminated (`con`): inbred lines whose library holds 2–5% of another sample's reads.
+
+Arms: main (165dbe91) and principled (430dccfa) at their defaults, run overnight by
+principled-ma's script; principled with segments; and principled with segments and group
+frequencies. The two segments arms reuse principled's reads, psps and fits, which this branch does
+not change. Those fits declare no sequencing batches, so **contamination is not fitted**: the
+condition under which tomato1 stopped SRS3394709.
+
+**Decisions:** no sample was judged untrustworthy. Of the 48, 22 to 24 were judged not inbred and
+24 to 26 got segments.
+
+The 48-sample cohort at 3x: true heterozygotes found, and false heterozygotes (hom-alt or ref called
+het), principled → segments.
+
+| F_ST | class | true hets | found | false hets |
+|---|---|---|---|---|
+| 0 | inbred | 3,072 | 1,914 → 2,144 | 123 → 226 |
+| 0 | outbred | 29,382 | 20,087 → 20,335 | 1,699 → 1,930 |
+| 0 | contaminated | 0 | — | 764 → 1,403 |
+| 0.25 | inbred | 440 | 241 → 295 | 18 → 43 |
+| 0.25 | outbred | 22,282 | 15,007 → 15,221 | 1,178 → 1,350 |
+| 0.25 | contaminated | 586 | 345 → 399 | 562 → 1,060 |
+
+So at 3x, without contamination fitted, segments gain about one true heterozygote for each false one
+in inbred and outbred samples (F_ST 0: +478 true, +334 false). In contaminated samples the false
+ones nearly double (+639 at F_ST 0, +498 at F_ST 0.25). At 10x the changes shrink to a few dozen,
+except in contaminated samples (1,072 → 1,272 false at F_ST 0). At 30x the arms are within a few
+calls of each other.
+
+Outbred samples change too, although every one is judged not inbred. The cause is that the
+not-inbred state calls at inbreeding 0, where principled uses each sample's fitted coefficient.
+
+**Group frequencies** change almost nothing. The fit found 2 groups at F_ST 0.05 and 3 at 0.25 in
+the 48-sample cohort (1 in every 10-sample cohort). Across those six cases the group arm differs from
+the cohort arm by at most 3 true heterozygotes. The one larger difference is worse: contaminated
+samples at F_ST 0.25, 10x, 885 → 1,114 false heterozygotes. **Recommendation: drop the group switch.**
+Neither tomato nor a cohort with F_ST 0.25 between groups shows a gain.
+
+The full table, every case and both cohort sizes: worktree `tmp/rick/structsim_table.md`, made by
+`scripts/windowed_f/structsim_table.sh`.
+
+**A bug this found, fixed in ac87dc94:** run on a format-12 parameters file (fitted by an older
+build), the step wrote `[autozygosity]` and left `format_version = 12`, and the next read refused the
+file. The step now raises the version to 13, and the parameters fingerprint leaves the version
+out. The binary on rick predates the fix, so the script raises the copied fits' version itself.
+
+## 5. What is left before merging into principled
+
+1. rick's accuracy suite with segments on: running on 00ac9324 (§2 base is principled-ma's run of
+   430dccfa). Only the fitted arm can change.
+2. The structured cohort again with contamination fitted (`--sequencing-batches`), to see whether
+   fitting contamination removes the contaminated samples' extra false heterozygotes, as it did
+   for SRS3394709.
+3. Decide the default (§2, point 6) from those numbers.
 3. Then the windowed spectrum: R5–R7 on rick (go-ahead), R9, then items A–F of the handoff.
 
 ## Scripts
