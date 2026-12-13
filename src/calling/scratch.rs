@@ -1515,6 +1515,14 @@ impl<SsrEmissionScratch> CallingScratch<SsrEmissionScratch> {
         self.group_count
     }
 
+    /// **Each genetic group's expected copies of each allele (`groups × alleles`, group-major)
+    /// and its chromosomes**, as the frequency loop's last M-step summed them, in the same step as
+    /// [`Self::cohort_expected_copies`].
+    pub(crate) fn group_copies_and_chromosomes(&self) -> (&[f64], &[f64]) {
+        self.assert_prepared();
+        (&self.group_copies, &self.group_chromosomes)
+    }
+
     /// **Hand row `row`'s exact posterior to the buffers the final pass reads**: its genotype
     /// probabilities into the posterior row, its expected copies of every allele into its own
     /// copies row. From the minor-alleles computation at a locus with three or more alleles;

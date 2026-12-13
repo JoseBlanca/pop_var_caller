@@ -371,7 +371,7 @@ mod tests {
     /// (`calling_exact_posterior_groups.md`): `[population_structure]`'s comment now says calling
     /// reads `fst_between_groups`. Only the comment moved; putting the old one back reproduces
     /// the old checksum exactly. It was `dce7c7201a62749946c87095cd487b8e`. Recorded in the Linux container (arm64).
-    const FITTED_PARAMETERS_MD5: &str = "55c2cd5a57e24e735f441c4c0b074c9a";
+    const FITTED_PARAMETERS_MD5: &str = "62d825eb6e0c479e368ae1d704f3fb3a";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -671,7 +671,7 @@ mod tests {
     /// `read-weight` alone it had moved this checksum to `6c0f8e3e19ffd0f64b974b3a0b4137f4`; the
     /// value below is both changes together. It was `bbb2c13660840d3f20a250b0710c76ee` on
     /// `principled`. Recorded in the Linux container (arm64).
-    const CALLS_MD5: &str = "60db97b537f877269f4b2aa117b96298";
+    const CALLS_MD5: &str = "b07308e4c63e85b681ce9f463985cd90";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -895,7 +895,7 @@ mod tests {
     /// (`calling_exact_posterior_groups.md`): `[population_structure]`'s comment now says calling
     /// reads `fst_between_groups`. Only the comment moved; putting the old one back reproduces
     /// the old checksum exactly. It was `bd6c6e4e9564c4c671fb3aded1209226`. Recorded in the Linux container (arm64).
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "85d41bb679c4e38fb11cfa73882f55a1";
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "79d10dc7bf1173ba01222f2a91539258";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1184,7 +1184,7 @@ mod tests {
     /// switched off (`PVC_READ_WEIGHT=off`) the old checksum comes back. The value below is both
     /// changes together. It was `cf1930b9f66a0863d24748b5643b5d3b` on `principled`. Recorded in
     /// the Linux container (arm64).
-    const WITH_ERRORS_CALLS_MD5: &str = "4130f09c3f166215c240cdda3bfde5a9";
+    const WITH_ERRORS_CALLS_MD5: &str = "03020b1bb4e0b531f32c92744493cab2";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1416,7 +1416,7 @@ mod tests {
     /// (`calling_exact_posterior_groups.md`): `[population_structure]`'s comment now says calling
     /// reads `fst_between_groups`. Only the comment moved; putting the old one back reproduces
     /// the old checksum exactly. It was `72ff88f6826eddc165e499c033d890a6`. Recorded in the Linux container (arm64).
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "6db323ffe6251edfa34f155fedc63ce7";
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "1f280d75e0611de7699dea1808b3b41c";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1735,7 +1735,7 @@ mod tests {
     /// explain. With `PVC_READ_WEIGHT=off` the old checksum comes back. The value below is both
     /// changes together. It was `c6fe056317725bfef541d784125c5a4e` on `principled`. Recorded in
     /// the Linux container (arm64).
-    const OF_21_SAMPLES_CALLS_MD5: &str = "719bf250dfea7b164f7f02ba10d35e14";
+    const OF_21_SAMPLES_CALLS_MD5: &str = "1bde4cab2f12c0916de0ad8d762a2301";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

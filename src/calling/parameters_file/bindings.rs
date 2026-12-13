@@ -715,6 +715,8 @@ impl ParametersFile {
             // Informational too: which tracts the fit left out, and nothing a run reads.
             repeat_tracts_left_out: _,
             misread_after_runs,
+            // Informational, and carries no warrant: calling reads the segments file instead.
+            autozygosity: _,
             repeat_tracts,
             stated_constants,
             // Carries no warrant: it is what the run typed, not what a fit found, so there is

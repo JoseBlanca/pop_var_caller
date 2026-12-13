@@ -174,6 +174,11 @@ supplied file cannot be paired with a run at a different ploidy without saying s
 > would count the table's errors twice. (On the `bq-recal` branch alone it was format 11; it became
 > 12 when `bq-recal` merged into `principled`, where format 11 had already added
 > `[population_structure]`.)
+>
+> **Amended 2026-12-12.** **Format 13** adds an optional `[autozygosity]` section, each sample's
+> fitted model of autozygosity along its genome, written only when the windowed inbreeding runs
+> ([`local_autozygosity.md`](local_autozygosity.md) §4.3). No calling run reads it. A run reads
+> format 12 and 13; a format-12 file carrying the section is refused, naming it.
 
 **One multiplier on each read's own reported error probability**, per read group, with its warrant
 and the number of observations behind it.

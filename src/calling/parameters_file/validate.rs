@@ -64,10 +64,10 @@
 
 use super::to_toml::the_word_for_warrant;
 use super::{
-    BetweenLocusShare, ContaminationMeasurement, EvidenceCount, InformationalNumber,
-    LevelSmoothing, MisreadAfterRunRow, MisreadBase, PairedNumber, ParametersFile,
-    ParametersFileError, RepeatTracts, ShareSmoothing, StartOutcome, Warrant, WarrantedValue,
-    between_locus_share_of, concentration_error_of,
+    BetweenLocusShare, ContaminationMeasurement, EvidenceCount, FORMAT_THAT_ADDED_THE_AUTOZYGOSITY,
+    InformationalNumber, LevelSmoothing, MisreadAfterRunRow, MisreadBase, PairedNumber,
+    ParametersFile, ParametersFileError, RepeatTracts, ShareSmoothing, StartOutcome, Warrant,
+    WarrantedValue, between_locus_share_of, concentration_error_of,
 };
 use crate::calling::likelihood::ssr::DEFAULT_OUTLIER_WEIGHT;
 use crate::misread_context::RunEntry;
@@ -126,6 +126,7 @@ impl ParametersFile {
         self.every_read_group_has_a_stutter_multiplier()?;
         self.every_stated_constant_is_in_range()?;
         self.the_population_structure_is_shares_of_each_sample()?;
+        self.the_autozygosity_section_is_not_older_than_its_format()?;
         Ok(())
     }
 
@@ -1197,6 +1198,22 @@ impl ParametersFile {
     /// two things: `groups = 1` with no rows, or two or more groups with one row for every sample
     /// of the run, each holding one share a group, each share a fraction, summing to one, and
     /// one F_ST a pair of groups, each a fraction.
+    /// **`[autozygosity]` is not in a file stamped before format 13**, which had no such section
+    /// (`local_autozygosity.md` §4.3). Calling does not read it, so nothing else is checked here.
+    fn the_autozygosity_section_is_not_older_than_its_format(
+        &self,
+    ) -> Result<(), ParametersFileError> {
+        if self.autozygosity.is_some() && self.format_version < FORMAT_THAT_ADDED_THE_AUTOZYGOSITY {
+            return Err(newer_than_the_files_format(
+                "autozygosity",
+                "section",
+                FORMAT_THAT_ADDED_THE_AUTOZYGOSITY,
+                self.format_version,
+            ));
+        }
+        Ok(())
+    }
+
     fn the_population_structure_is_shares_of_each_sample(&self) -> Result<(), ParametersFileError> {
         use crate::genetic_groups::membership::SHARES_SUM_TOLERANCE;
         let Some(structure) = &self.population_structure else {
@@ -2622,14 +2639,14 @@ mod tests {
         }
     }
 
-    /// **This build reads version 12 and no other.** Every version below it — 0, never written;
+    /// **This build reads versions 12 and 13.** Every version below 12 — 0, never written;
     /// 1 and 2, written only by the fit deleted on 2026-10-16; 3 to 11 — is refused naming
     /// `format_version` and saying the file predates base-quality recalibration (2026-12-09),
     /// whose multipliers would count the same errors twice. A version above it is refused as a
-    /// newer build's. The fixture at 12 is accepted.
+    /// newer build's. The fixture at 13 is accepted, and so is the same file stamped 12.
     #[test]
     fn a_version_this_build_does_not_read_is_refused() {
-        for version in 0..super::super::FORMAT_VERSION {
+        for version in 0..12 {
             let (field, problem) = refused(|file| file.format_version = version);
             assert_eq!(field, "format_version");
             assert!(
@@ -2639,12 +2656,47 @@ mod tests {
                 "{problem}"
             );
             assert!(problem.contains("count the same errors twice"), "{problem}");
-            assert!(problem.contains("(version 12)"), "{problem}");
+            assert!(problem.contains("(version 13)"), "{problem}");
         }
-        let (field, problem) = refused(|file| file.format_version = 13);
+        let (field, problem) = refused(|file| file.format_version = 14);
         assert_eq!(field, "format_version");
         assert!(problem.contains("written by a newer build"), "{problem}");
+        accepted(|file| file.format_version = 13);
         accepted(|file| file.format_version = 12);
+    }
+
+    /// **`[autozygosity]` in a file stamped 12 is refused**, naming the section: format 12 had no
+    /// such section. Stamped 13 it is accepted.
+    #[test]
+    fn the_autozygosity_section_is_refused_in_a_file_before_format_thirteen() {
+        use crate::calling::parameters_file::{Autozygosity, AutozygosityRow};
+        let section = || {
+            Some(Autozygosity {
+                by_sample: vec![AutozygosityRow {
+                    sample: "plant_a".to_owned(),
+                    autozygous_segment_bp: 812_345.0,
+                    non_autozygous_segment_bp: 54_321.0,
+                    autozygous_share: 0.875,
+                    false_heterozygote_rate: 0.000_125,
+                    cluster_share: 0.004_5,
+                    genotype_frequencies: "cohort_frequency".to_owned(),
+                    sites: 4_321,
+                    segments: 17,
+                    outcome: "segments".to_owned(),
+                    evidence_of_inbreeding: 1_234.5,
+                    decided_share: 0.9375,
+                    expected_switches_per_mb: 0.5,
+                    likelihood_gain_per_site: 0.031_25,
+                    sites_per_mb: 812.5,
+                }],
+            })
+        };
+        let (field, _) = refused(|file| {
+            file.format_version = 12;
+            file.autozygosity = section();
+        });
+        assert_eq!(field, "autozygosity");
+        accepted(|file| file.autozygosity = section());
     }
 
     /// **`[snp_indel_fit]` refuses a number a fit cannot start from, a doubled row, and a read
@@ -3883,7 +3935,7 @@ mod tests {
             refused(|file| file.ordinary_site_prior.reference_concentration = 0.0),
             refused(|file| file.repeat_tracts.fallback_between_locus_share.value = 0.0),
             refused(|file| file.stated_constants.repeat_tract_outlier_weight.value = 2.0),
-            refused(|file| file.format_version = 13),
+            refused(|file| file.format_version = 14),
             refused(|file| {
                 file.snp_indel_fit
                     .as_mut()

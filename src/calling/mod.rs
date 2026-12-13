@@ -104,6 +104,7 @@ pub mod run_parameters;
 
 mod candidate_alleles;
 mod frozen_parameters;
+pub mod local_inbreeding;
 mod locus_evidence;
 mod locus_inference;
 mod scratch;
