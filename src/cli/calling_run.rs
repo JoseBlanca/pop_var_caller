@@ -1527,6 +1527,9 @@ pub fn where_the_calls_went(output: &Path) -> String {
 /// the numbers came from (`ParametersFile::of_run`'s own note says the same of the inbreeding
 /// warrants).
 pub struct TheRunsNumbers {
+    /// The parameters file's `[misplacement]` section, where it has one: each read group's
+    /// table, which calling scores with where the psps were walked under the read-stray model.
+    pub misplacement: Option<crate::calling::parameters_file::Misplacement>,
     /// What every locus is scored against.
     pub parameters: RunParameters,
     /// How many reads stood behind each read group's base-quality multiplier, in the run's dense
@@ -1647,6 +1650,7 @@ pub fn run_parameters(
             repeat_tracts_left_out: None,
             snp_indel_fit: None,
             population_structure: None,
+            misplacement: None,
         });
     };
     let text =
@@ -1711,6 +1715,7 @@ pub fn run_parameters(
         repeat_tracts_left_out: file.repeat_tracts_left_out.clone(),
         snp_indel_fit: file.snp_indel_fit.clone(),
         population_structure: file.population_structure.clone(),
+        misplacement: file.misplacement.clone(),
     })
 }
 

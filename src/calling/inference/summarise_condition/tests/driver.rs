@@ -108,12 +108,21 @@ fn the_shipped_settings_call_a_two_allele_site_by_the_exact_posterior() {
         &mut scratch,
     );
 
-    assert_eq!(called(&inference, 0).0.alleles(), [AlleleId(1), AlleleId(1)]);
-    assert_eq!(called(&inference, 1).0.alleles(), [AlleleId(0), AlleleId(0)]);
+    assert_eq!(
+        called(&inference, 0).0.alleles(),
+        [AlleleId(1), AlleleId(1)]
+    );
+    assert_eq!(
+        called(&inference, 1).0.alleles(),
+        [AlleleId(0), AlleleId(0)]
+    );
     assert!(inference.converged);
     assert_eq!(inference.passes, 1, "the exact posterior runs no iteration");
     let total: f64 = inference.cohort_expected_copies().copies().iter().sum();
-    assert!((total - 4.0).abs() < 1e-12, "two diploid samples, four chromosomes: {total}");
+    assert!(
+        (total - 4.0).abs() < 1e-12,
+        "two diploid samples, four chromosomes: {total}"
+    );
     assert_eq!(scratch.emission_cost().emission_builds, 1);
     assert_eq!(scratch.emission_cost().table_assemblies, 1);
 }
@@ -587,10 +596,15 @@ fn call_locus_calls_a_cohort_of_one() {
         &mut scratch,
     );
     assert_eq!(called(&exact, 0).0, called(&inference, 0).0);
-    let (loop_copies, exact_copies) =
-        (inference.cohort_expected_copies().copies(), exact.cohort_expected_copies().copies());
+    let (loop_copies, exact_copies) = (
+        inference.cohort_expected_copies().copies(),
+        exact.cohort_expected_copies().copies(),
+    );
     assert!(
-        loop_copies.iter().zip(exact_copies).all(|(a, b)| (a - b).abs() < 1e-5),
+        loop_copies
+            .iter()
+            .zip(exact_copies)
+            .all(|(a, b)| (a - b).abs() < 1e-5),
         "one sample: the loop's copies {loop_copies:?} and the exact posterior's {exact_copies:?}"
     );
 

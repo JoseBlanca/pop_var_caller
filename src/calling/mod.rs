@@ -100,6 +100,7 @@ pub mod inference;
 pub mod likelihood;
 pub mod parameters_file;
 pub mod quality;
+pub mod read_stray;
 pub mod run_parameters;
 
 mod candidate_alleles;

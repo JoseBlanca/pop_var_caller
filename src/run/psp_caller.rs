@@ -66,8 +66,8 @@ use super::callers::{
     DESCRIPTORS_A_RUN_NEEDS_BESIDES_ITS_ALIGNMENT_FILES, MergeParameters,
     call_cohort_from_sources_handing_each_record_over, call_cohort_from_sources_in_rounds,
     reference_path_to_name, refuse_a_catalog_built_on_another_reference,
-    refuse_a_split_cohort_that_is_not_diploid,
-    refuse_parameters_assembled_for_another_cohort, refuse_two_references_that_are_not_one,
+    refuse_a_split_cohort_that_is_not_diploid, refuse_parameters_assembled_for_another_cohort,
+    refuse_two_references_that_are_not_one,
 };
 use super::cohort_merge::observation_cache::{MergeReference, ObservationCache};
 use super::psp_prefetch::{DEFAULT_PSP_PREFETCH_BUDGET_BYTES, PspPrefetch};
@@ -258,6 +258,40 @@ impl OpenPspCohort {
     #[must_use]
     pub fn read_groups(&self) -> &ReadGroups {
         &self.read_groups
+    }
+
+    /// **The misplacement model every psp was walked under**, which decides how calling scores
+    /// their reads (`read_stray.md` §3.4).
+    ///
+    /// # Errors
+    ///
+    /// [`RunError::MixedReadStray`] where the files disagree.
+    pub fn read_stray(&self) -> Result<crate::read::misplacement::ReadStray, RunError> {
+        use crate::read::misplacement::ReadStray;
+        let on: Vec<&Path> = self
+            .psps
+            .iter()
+            .zip(&self.paths)
+            .filter(|(psp, _)| psp.header().read_stray == ReadStray::On)
+            .map(|(_, path)| path.as_path())
+            .collect();
+        let off: Vec<&Path> = self
+            .psps
+            .iter()
+            .zip(&self.paths)
+            .filter(|(psp, _)| psp.header().read_stray == ReadStray::Off)
+            .map(|(_, path)| path.as_path())
+            .collect();
+        match (on.first(), off.first()) {
+            (Some(an_on), Some(an_off)) => Err(RunError::MixedReadStray {
+                on: on.len(),
+                off: off.len(),
+                an_on: an_on.display().to_string(),
+                an_off: an_off.display().to_string(),
+            }),
+            (Some(_), None) => Ok(ReadStray::On),
+            _ => Ok(ReadStray::Off),
+        }
     }
 
     #[cfg(test)]

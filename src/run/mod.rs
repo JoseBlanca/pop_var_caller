@@ -123,6 +123,21 @@ use crate::types::{GenomePosition, GenomeRegion};
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    /// **The cohort's psps were walked under different misplacement models**: some carry each
+    /// read's MAPQ in its misplacement weight and error, and the others leave it to calling's
+    /// table (`read_stray.md` §3.4). Their reads cannot be scored together.
+    #[error(
+        "the psps were written under different misplacement models: {on} under read-stray `on` \
+         (for example {an_on}) and {off} under `off` (for example {an_off}); write them again \
+         under one"
+    )]
+    MixedReadStray {
+        on: usize,
+        off: usize,
+        an_on: String,
+        an_off: String,
+    },
+
     /// **The autozygosity step's first pass stopped because what it hands its sites to
     /// refused one** — the emission file would not take it. The refusal itself is reported by
     /// the step, which holds it.

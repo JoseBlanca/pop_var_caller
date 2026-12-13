@@ -493,7 +493,10 @@ fn the_shared_differences_round_trip_and_a_sample_past_the_entry_is_refused() {
         .next()
         .expect("one entry")
         .expect_err("sample 2 of an entry holding two");
-    assert!(format!("{refused:?}").contains("shared_differences"), "{refused:?}");
+    assert!(
+        format!("{refused:?}").contains("shared_differences"),
+        "{refused:?}"
+    );
 }
 
 #[test]

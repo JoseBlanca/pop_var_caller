@@ -357,6 +357,13 @@ pub enum CallFromPspsCliError {
     /// The autozygosity step (`PVC_AUTOZYGOSITY`) was refused, or failed.
     #[error(transparent)]
     Autozygosity(#[from] AutozygosityStepError),
+    /// The parameters file's `[misplacement]` section does not fit this run.
+    #[error("the parameters file's [misplacement] section does not fit this run")]
+    ReadStray {
+        /// What did not fit.
+        #[source]
+        source: crate::calling::read_stray::ReadStrayParametersError,
+    },
     /// The run itself was refused, or stopped.
     #[error("the run stopped")]
     Run {
@@ -730,7 +737,7 @@ fn run_one_pass(
         &log,
     );
 
-    let numbers = calling_run::run_parameters(
+    let mut numbers = calling_run::run_parameters(
         args.parameters.as_deref(),
         args.calling.ploidy,
         cohort.read_groups(),
@@ -738,6 +745,28 @@ fn run_one_pass(
         asked_ploidy,
         segmentation.inputs().repeat_tract_criteria(),
     )?;
+    // **Scored under the read-stray model where the psps were walked under it** (`read_stray.md`
+    // §3.1): with the parameters file's tables on the calling pass, and with every table absent on
+    // the first pass, which is where the tables are fitted (§3.3).
+    if cohort
+        .read_stray()
+        .map_err(|source| CallFromPspsCliError::Run { source })?
+        == crate::read::misplacement::ReadStray::On
+    {
+        let read_groups = cohort.read_groups();
+        let tables = match (&numbers.misplacement, pass) {
+            (Some(section), Pass::Calling { .. }) => {
+                let samples: Vec<&str> = read_groups
+                    .iter()
+                    .map(|(_, group)| &*group.sample)
+                    .collect();
+                crate::calling::read_stray::ReadStrayParameters::from_section(section, &samples)
+                    .map_err(|source| CallFromPspsCliError::ReadStray { source })?
+            }
+            _ => crate::calling::read_stray::ReadStrayParameters::absent(read_groups.len()),
+        };
+        numbers.parameters.set_read_stray(tables);
+    }
     let ploidy = numbers.parameters.ploidy();
     // **Captured before the parameters move into the caller.** The filter reads one coefficient
     // a sample, in the run's sample order, and the caller consumes the parameters it lives on.

@@ -224,6 +224,7 @@ mod tests {
 
     fn observation(allele: u16, read_group: u32, mapqs: &[u32]) -> GenericObservation {
         GenericObservation {
+            source_row: crate::calling::likelihood::GenericObservation::NO_SOURCE_ROW,
             misplacement: crate::types::MisplacementSums::NONE,
             allele: AlleleId(allele),
             read_group: ReadGroupId(read_group),

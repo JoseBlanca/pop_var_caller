@@ -375,6 +375,7 @@ impl GenericEvidenceScratch {
                         leftover.unmatched_q_sum,
                         &observation.per_sample[merge_entry].partials,
                     )
+                    .with_class_rows(&observation.per_sample[merge_entry].supported)
                 }
                 // **A sample that covered nothing, and this is not a special case**: an empty
                 // sum is zero, so every genotype scores alike and the prior decides alone

@@ -586,7 +586,7 @@ pub fn run_call_from_alignments(
     let read_groups = build_read_groups(&args.alignments)
         .map_err(|source| CallFromAlignmentsCliError::ReadGroups { source })?;
     say_what_this_run_does(args, &read_groups, &analysed, &log);
-    let numbers = calling_run::run_parameters(
+    let mut numbers = calling_run::run_parameters(
         args.parameters.as_deref(),
         args.calling.ploidy,
         &read_groups,
@@ -594,6 +594,18 @@ pub fn run_call_from_alignments(
         asked_ploidy,
         segmentation.inputs().repeat_tract_criteria(),
     )?;
+    // **Under the read-stray model, every table absent**: the walk below runs under the mode the
+    // environment names, and this command has no first pass to fit a table in, so each read's
+    // aligner share is its stated MAPQ and no foreign share is taken (`read_stray.md` §3.1, §3.3).
+    if crate::read::misplacement::ReadStray::from_environment()
+        == crate::read::misplacement::ReadStray::On
+    {
+        numbers
+            .parameters
+            .set_read_stray(crate::calling::read_stray::ReadStrayParameters::absent(
+                read_groups.len(),
+            ));
+    }
     // **The run's ploidy is the parameters', not the flag's.** A supplied file states the
     // ploidy its numbers were fitted at, and the records' `GT` has to be enumerated at the same
     // one the model scored at; `run_parameters` has already refused a flag that disagrees with

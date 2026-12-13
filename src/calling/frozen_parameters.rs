@@ -4,6 +4,7 @@
 use crate::calling::genotype_prior::{GroupMembership, SpectrumSeed, WHOLE_COHORT};
 use crate::calling::likelihood::ssr::RepeatTractOutlierWeight;
 use crate::calling::local_inbreeding::LocalInbreeding;
+use crate::calling::read_stray::ReadStrayParameters;
 use crate::calling::{ContaminationView, ReadGroupCalibration};
 use crate::misread_context::MisreadTable;
 use crate::parameter_estimation::Estimate;
@@ -94,6 +95,10 @@ pub struct FrozenParameters<'a> {
     /// takes it in place of [`Self::inbreeding_coefficient_by_sample`]. `None` unless a
     /// constructor is told otherwise ([`Self::with_local_inbreeding`]).
     local_inbreeding: Option<&'a LocalInbreeding>,
+    /// **Each read group's misplacement table and foreign share**, where the run scores under
+    /// the read-stray model (`read_stray.md`). `None` unless a constructor is told otherwise
+    /// ([`Self::with_read_stray`]).
+    read_stray: Option<&'a ReadStrayParameters>,
 }
 
 /// No read group's own misread table: what a view built without one points at.
@@ -322,6 +327,7 @@ impl<'a> FrozenParameters<'a> {
             misread_tables: &NO_MISREAD_TABLES,
             group_membership: &WHOLE_COHORT,
             local_inbreeding: None,
+            read_stray: None,
         }
     }
 
@@ -401,6 +407,25 @@ impl<'a> FrozenParameters<'a> {
     pub fn with_local_inbreeding(mut self, source: Option<&'a LocalInbreeding>) -> Self {
         self.local_inbreeding = source;
         self
+    }
+
+    /// **Score under the read-stray model** with these tables, or as principled where `None`;
+    /// what [`RunParameters::view`] passes on.
+    ///
+    /// [`RunParameters::view`]: super::run_parameters::RunParameters::view
+    #[inline]
+    #[must_use]
+    pub fn with_read_stray(mut self, source: Option<&'a ReadStrayParameters>) -> Self {
+        self.read_stray = source;
+        self
+    }
+
+    /// **Each read group's misplacement table and foreign share**, where the run scores under
+    /// the read-stray model.
+    #[inline]
+    #[must_use]
+    pub fn read_stray(&self) -> Option<&'a ReadStrayParameters> {
+        self.read_stray
     }
 
     /// **Each sample's coefficient along its genome**, where the windowed inbreeding ran.

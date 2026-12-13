@@ -1005,7 +1005,10 @@ fn run_two_allele_exact_posterior<SsrEmissionScratch>(
     // two-allele table has three genotypes, so this fixed array never runs short of a ploidy
     // the genotype table builds.
     let mut alternative_copies = [0_u32; 64];
-    assert!(genotype_count <= alternative_copies.len(), "ploidy {ploidy} is above what this handles");
+    assert!(
+        genotype_count <= alternative_copies.len(),
+        "ploidy {ploidy} is above what this handles"
+    );
     for (slot, row) in alternative_copies
         .iter_mut()
         .zip(genotypes.genotype_allele_counts().as_chunks::<2>().0)
@@ -1015,7 +1018,10 @@ fn run_two_allele_exact_posterior<SsrEmissionScratch>(
     if scratch.group_count() > 1 {
         // **A cohort split into genetic groups**: the two-level model of
         // `calling_exact_posterior_groups.md`, written for diploid loci.
-        assert_eq!(ploidy, 2, "the grouped exact posterior is written for diploid loci");
+        assert_eq!(
+            ploidy, 2,
+            "the grouped exact posterior is written for diploid loci"
+        );
         let groups = scratch.group_count();
         let (exact, likelihoods, inbreeding, shares, seed, group_fst) =
             scratch.grouped_exact_posterior_inputs_mut();
@@ -1047,10 +1053,12 @@ fn run_two_allele_exact_posterior<SsrEmissionScratch>(
             likelihoods
                 .chunks_exact(genotype_count)
                 .zip(inbreeding)
-                .map(|(log_likelihoods, &inbreeding)| super::exact_posterior::SampleRow {
-                    log_likelihoods,
-                    inbreeding,
-                }),
+                .map(
+                    |(log_likelihoods, &inbreeding)| super::exact_posterior::SampleRow {
+                        log_likelihoods,
+                        inbreeding,
+                    },
+                ),
             &alternative_copies[..genotype_count],
             ploidy,
             seed,
@@ -2418,7 +2426,7 @@ fn assemble_genotype_likelihood_table<SsrEmissionScratch>(
         assemble_genotype_log_likelihood_row(
             &sample,
             genotypes,
-            ReadGroupParameters::new(calibration, mixture),
+            ReadGroupParameters::new(calibration, mixture).with_read_stray(parameters.read_stray()),
             WrongReadChargeTable::over(buffers.wrong_read_charges, genotypes),
             buffers.row_scratch,
             buffers.genotype_likelihoods,
