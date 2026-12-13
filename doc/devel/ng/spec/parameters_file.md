@@ -221,6 +221,25 @@ on a flowcell and not in a tube. A per-sample row would have to pick one fractio
 and both throw away the distinction the grain exists for
 (`run_report.rs`, since removed).
 
+### 3.4a Per read group — the misplacement table (`[misplacement]`, format 14)
+
+*Added 2026-12-13 ([`read_stray.md`](read_stray.md) §3, §5, §6).* For each read group:
+
+- **the table**: for each read class (MAPQ class and mate placement, `read_stray.md` §2), the chance
+  `t_k` that a read of that class was placed here from another copy, with its warrant and the reads
+  and settled sites it was measured on. A class that is not measured is **absent** and calling
+  uses the stated MAPQ for it; a class that borrowed a pooled rate (`read_stray.md` §3.2) says
+  which pool;
+- **the floor** `φ`, absent where the table is;
+- **the foreign share without batches** `s`, with which estimator filled the read group's foreign
+  slot: `contamination` (then `s` is absent and §3.4 holds the share), `floor`, or neither.
+
+The section is written by `call-from-psps`'s first pass into the run's `--parameters` file, as
+`[autozygosity]` is, with rows in sample-name order so the file's digest does not depend on the
+order the psps were named in. **A missing section means every read group's table is absent**, the
+run's state before this section existed. A run reads formats 12 to 14; a file of an earlier format
+that carries the section is refused, naming it.
+
 ### 3.5 Per sample — the inbreeding coefficient
 
 One number a sample, in the run's sample order. The fit keys them by sample *name*; the file writes

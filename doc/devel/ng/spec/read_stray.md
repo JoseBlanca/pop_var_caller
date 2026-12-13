@@ -202,7 +202,7 @@ windowed inbreeding already makes before calling (`local_autozygosity.md` §2; o
 every sample's observations, and, where the cohort is split, each genetic group's expected copies
 of the alternative allele. The table is written into the run's parameters file as a
 `[misplacement]` section, as that step writes `[autozygosity]` (§6). The pass runs wherever the run
-has a parameters file, whether or not the windowed inbreeding is on.
+has a parameters file at ploidy 2, whether or not the windowed inbreeding is on.
 
 *Amended 2026-12-13, while planning.* The first version of this spec put the fit in the parameter
 pre-pass (`estimate-parameters`). That command reads only each psp's census: about 2 million
@@ -394,6 +394,8 @@ Same shape as the other sections (`parameters_file.md` §3.3).
 
 ## 8. Across the range
 
+- **Ploidy other than 2.** The fit's genotypes are diploid, so every table is absent and the
+  stated MAPQ is used, as for a shallow sample alone.
 - **One sample, deep.** The table and the floor come from its own reads. HG002 at 30x is the test.
 - **One sample, shallow.** No table (stated MAPQ) and no foreign share. MAPQ leaves the read's error
   in every case, so this sample's low-MAPQ reads count for more than today until a table exists.

@@ -294,6 +294,30 @@ differently in the two cases:
 > `(1 − m_A)·[(1 − m_r)·this_sample + m_r·u] + m_A`. **Everything here is the SNP/indel path's**;
 > the STR path's third term (§4.5) is unchanged, and its observations carry no read weight.
 
+> **AMENDED 2026-12-13 (owner-approved, branch `read-stray`; [`read_stray.md`](read_stray.md)):
+> MAPQ enters the row once, as a measured chance of misplacement, and a foreign share without
+> batches sits beside contamination.** The row becomes
+>
+> ```text
+> log Lg(g)  =  Σ_reads  log[ (1 − m_r) · ((1 − f) · own(r | g) + f · v(r))  +  m_r · u ]
+>
+> m_r  =  1 − (1 − a_r) · (1 − d_r)
+> a_r  =  t_k, the read group's misplacement table at the read's class k, where fitted;
+>         10^(−MAPQ/10) at the class's mean MAPQ where the table is absent
+> d_r  =  π_d updated by the read's other differences and by its reference bases at its
+>         sample's homozygous variants (src/read/misplacement.rs)
+> f, v =  c, q(o) where batches are declared and contamination fitted (§3.6);
+>         s, u where no batches are declared and the floor gives s (read_stray.md §5)
+> ```
+>
+> - **The read's own error is its base error alone.** MAPQ leaves it: it is in `a_r`. Before, it
+>   was counted twice, in the error and in `m_r`.
+> - **`a_r` is not discounted by the read's matches**, because the table measured what reads of
+>   that class actually do, matches included. Only `d_r` is updated by the read's differences.
+> - **The mapping-quality contrast's `m_A` is zero where the read group's table is fitted.** Its
+>   prior is the stated MAPQ, which `a_r` replaces. Where the table is absent it runs as before.
+> - **`PVC_READ_STRAY=off`** restores the row of the 2026-12-11 amendment above, to the bit.
+
 ### 2.2 What each path plugs in
 
 | | SNP/indel path | STR path |
@@ -425,6 +449,17 @@ mixture as deferred and says what it would cost to enable.
 > every read up to one in a thousand. Above that the weight alone carries the chance, because
 > charging a likely-misplaced read as a misread as well would bring back the pull toward the
 > heterozygote that the weight removes.
+
+> **AMENDED 2026-12-13 ([`read_stray.md`](read_stray.md) §3.4; psp format 1.6): the groups are
+> kept per read class.** A read class is a MAPQ class (20–29, 30–39, 40–49, 50–59, 60 up to one
+> below the read group's top MAPQ, and the top MAPQ) with the mate's placement (in place,
+> elsewhere, unpaired). Each observation keeps, for each class its reads fall in, their number,
+> the sum of their MAPQ, and the three groups above for `d_r`. `a_r` is formed at calling, because
+> the table is fitted after the psp is written; the row multiplies each group's `1 − d` by the
+> class's `1 − a`. MAPQ no longer enters the read's error, so the double count the paragraph above
+> names is gone, and the floor of the next paragraph is taken from `d_r` alone. A pooled group is
+> exact where its reads share one `d` and one MAPQ; a class spans ten MAPQ values, and where the
+> table is absent its stated value is taken at the class's mean.
 
 ### 2.4 Why this is one document and not two
 
@@ -1202,6 +1237,15 @@ insertion-or-deletion alternative — averaged over the census sites, and freeba
 read-group constants ([`Contamination.h`](../../../../freebayes/src/Contamination.h)). **ng follows
 neither**, and the correction block above says why: those are what a caller does when it has no
 per-locus frequency, and this caller has one.
+
+> **AMENDED 2026-12-13 ([`read_stray.md`](read_stray.md) §5): one foreign share per read group,
+> filled by one of two estimators.** Where batches are declared (`--sequencing-batches`), this
+> section's fit fills it as before. Where they are not, a share `s` is read off the read group's
+> floor: the share of its reads at the top MAPQ class that disagree with their site's genotype,
+> less its misread rate. Such a read shows `u = 1`, not `q(o)`. `s` is absent, not a fitted zero,
+> where the contamination fit has run (no read is counted twice), below the depth where it cannot
+> be told from heterozygosity, and in a shallow sample of a cohort, where the floor also holds the
+> sample's own differences from its group.
 
 ### 3.7 Positions that are not the kind of position the model assumes — and why the repair is not here
 
