@@ -163,13 +163,19 @@ fi
 # paragraph above describes for `RUSTFLAGS`, in a second family of names, and
 # the fix is the same one.
 #
+# **`PVC_*` is forwarded too, added 2026-12-13.** pvc reads its measurement
+# switches from the environment (`PVC_AUTOZYGOSITY`, `PVC_POP_STRUCTURE`, ...),
+# and the benchmark suite runs pvc inside this container, so
+# `PVC_AUTOZYGOSITY=estimate-and-call benchmarks/suite/run_suite.sh` would
+# otherwise measure the default and label it as the switch.
+#
 # `compgen -e` lists exported names only, so shell-local variables cannot leak
 # in. Indirect expansion `${!name}` reads each one's value.
 FORWARDED_ENV=()
 while read -r forwarded_name; do
     case "$forwarded_name" in
         CARGO_TARGET_DIR | CARGO_HOME | RUSTUP_HOME | HOME) continue ;;
-        CARGO_* | NG_* | RUSTFLAGS | RUSTDOCFLAGS | RUSTC_WRAPPER | RUST_BACKTRACE | RUST_LOG)
+        CARGO_* | NG_* | PVC_* | RUSTFLAGS | RUSTDOCFLAGS | RUSTC_WRAPPER | RUST_BACKTRACE | RUST_LOG)
             FORWARDED_ENV+=(-e "$forwarded_name=${!forwarded_name}")
             ;;
     esac
