@@ -257,8 +257,11 @@ one the recalibration uses:
   or more. Within single BioProjects, 6 to 2,600 sites per Mb were near-fixed, depending on the
   project (phase-1 report §3.9).
 
-**Sites the fit sets aside.** Any site where the reads disagreeing with the settled genotype are
-20% or more of the read group's reads is left out. A misplacement rate does not produce such a
+**Sites the fit sets aside.** Any site where two or more reads disagree with the settled genotype
+and they are 20% or more of the read group's reads is left out. *(Amended 2026-12-13, while
+building: the rule first had no count. At three reads a site, one misplaced read is a third of
+the site, so every site that showed misplacement was set aside, and planted 3x rates were fitted
+as zero.)* A misplacement rate does not produce such a
 share; a hidden duplication or a wrong settled genotype does. In the deep-sample fit the EM does
 this on its own (§1.2); for settled sites it is an explicit rule.
 
