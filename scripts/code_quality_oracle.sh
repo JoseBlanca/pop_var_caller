@@ -394,7 +394,11 @@ one_pass() {
   step tomato16-estimate-parameters pvc estimate-parameters $tomato_ref $psps \
     --output tomato16/parameters.toml --threads $threads --force --quiet \
     --log logs/tomato16-estimate-parameters.pvc.log
-  NG_WINDOW_COVERAGE_FILE=tomato16/from_psps.windows \
+  # **The two routes are compared with the windowed inbreeding off**: it runs in call-from-psps
+  # only (on by default since 2026-12-13, `local_autozygosity.md` §6), so with it on the routes
+  # differ by design, and it rewrites the parameters file the other steps read. The default run
+  # is pinned by tomato16-call-with-segments below, on its own copy of the file.
+  PVC_AUTOZYGOSITY=off NG_WINDOW_COVERAGE_FILE=tomato16/from_psps.windows \
   step tomato16-call-from-psps pvc call-from-psps $tomato_ref $psps \
     --parameters tomato16/parameters.toml --threads $threads --output tomato16/from_psps.vcf \
     --force --quiet --log logs/tomato16-call-from-psps.pvc.log
@@ -406,6 +410,11 @@ one_pass() {
   step tomato16-call-refined pvc call-from-psps $tomato_ref $psps \
     --parameters tomato16/parameters.toml --refine-genotypes --threads $threads \
     --output tomato16/refined.vcf --force --quiet --log logs/tomato16-call-refined.pvc.log
+  cp tomato16/parameters.toml tomato16/with_segments.parameters.toml
+  step tomato16-call-with-segments pvc call-from-psps $tomato_ref $psps \
+    --parameters tomato16/with_segments.parameters.toml --threads $threads \
+    --output tomato16/with_segments.vcf --force --quiet \
+    --log logs/tomato16-call-with-segments.pvc.log
 
   NG_WINDOW_COVERAGE_FILE=tomato63/from_alignments.windows \
   step tomato63-call-from-alignments pvc call-from-alignments $tomato_ref $tomato63_alignments \
@@ -545,6 +554,10 @@ artefacts() {
   done
   echo "psps tomato315/psps"
   echo "vcf tomato315/refined.vcf"
+  # The windowed inbreeding's default run (2026-12-13), last so the lines above keep their places.
+  echo "vcf tomato16/with_segments.vcf"
+  echo "file tomato16/with_segments.parameters.toml"
+  echo "file tomato16/with_segments.parameters.toml.autozygosity_segments.tsv"
 }
 
 # digests OUT [KEEP_DIR] — one `digest NAME MD5` line per output, and the slice the run walked; with
