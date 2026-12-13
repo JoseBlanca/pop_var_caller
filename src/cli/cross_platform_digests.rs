@@ -376,7 +376,13 @@ mod tests {
     /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
     /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
     /// comes back exactly. It was `62d825eb6e0c479e368ae1d704f3fb3a`. Recorded in the Linux container (arm64).
-    const FITTED_PARAMETERS_MD5: &str = "63cb8cd4c2ea5d61b5b08619afa77f71";
+    ///
+    /// **Re-recorded 2026-12-13: a sample found not inbred is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised), not at 0. Every sample here is found not inbred,
+    /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
+    /// the `[autozygosity]` comment now says a `not_inbred` sample takes its genome-wide coefficient.
+    /// It was `63cb8cd4c2ea5d61b5b08619afa77f71`. Recorded in the Linux container (arm64).
+    const FITTED_PARAMETERS_MD5: &str = "8be368b1d78e34d4f8b07497bd6dfd57";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -681,7 +687,13 @@ mod tests {
     /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
     /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
     /// comes back exactly. It was `b07308e4c63e85b681ce9f463985cd90`. Recorded in the Linux container (arm64).
-    const CALLS_MD5: &str = "c101ec1a83b4174094ebc440a00b8021";
+    ///
+    /// **Re-recorded 2026-12-13: a sample found not inbred is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised), not at 0. Every sample here is found not inbred,
+    /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
+    /// the VCF header records the parameters file's new md5.
+    /// It was `c101ec1a83b4174094ebc440a00b8021`. Recorded in the Linux container (arm64).
+    const CALLS_MD5: &str = "1052ceba68738fd8eca057374d36ca42";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -910,7 +922,13 @@ mod tests {
     /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
     /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
     /// comes back exactly. It was `79d10dc7bf1173ba01222f2a91539258`. Recorded in the Linux container (arm64).
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "66ec0ebebb93aca69c4e8686a561170f";
+    ///
+    /// **Re-recorded 2026-12-13: a sample found not inbred is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised), not at 0. Every sample here is found not inbred,
+    /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
+    /// the `[autozygosity]` comment now says a `not_inbred` sample takes its genome-wide coefficient.
+    /// It was `66ec0ebebb93aca69c4e8686a561170f`. Recorded in the Linux container (arm64).
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "b15a46a66de669e008751b34273c722f";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1204,7 +1222,13 @@ mod tests {
     /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
     /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
     /// comes back exactly. It was `03020b1bb4e0b531f32c92744493cab2`. Recorded in the Linux container (arm64).
-    const WITH_ERRORS_CALLS_MD5: &str = "a6723a62a5b9d1d338d50dad55003054";
+    ///
+    /// **Re-recorded 2026-12-13: a sample found not inbred is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised), not at 0. Every sample here is found not inbred,
+    /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
+    /// the VCF header records the parameters file's new md5.
+    /// It was `a6723a62a5b9d1d338d50dad55003054`. Recorded in the Linux container (arm64).
+    const WITH_ERRORS_CALLS_MD5: &str = "e60f7a5f3139fcadf2b4ca6ba5105cc1";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1441,7 +1465,13 @@ mod tests {
     /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
     /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
     /// comes back exactly. It was `1f280d75e0611de7699dea1808b3b41c`. Recorded in the Linux container (arm64).
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "18ceb33d6ae60dfe1bd64f6dd343baac";
+    ///
+    /// **Re-recorded 2026-12-13: a sample found not inbred is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised), not at 0. Every sample here is found not inbred,
+    /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
+    /// the `[autozygosity]` comment now says a `not_inbred` sample takes its genome-wide coefficient.
+    /// It was `18ceb33d6ae60dfe1bd64f6dd343baac`. Recorded in the Linux container (arm64).
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "17c98ccf64b62c4fed1265e832c0ed5d";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1765,7 +1795,13 @@ mod tests {
     /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
     /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
     /// comes back exactly. It was `1bde4cab2f12c0916de0ad8d762a2301`. Recorded in the Linux container (arm64).
-    const OF_21_SAMPLES_CALLS_MD5: &str = "bd048683ea38140ac23d67ac7eddae1a";
+    ///
+    /// **Re-recorded 2026-12-13: a sample found not inbred is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised), not at 0. Every sample here is found not inbred,
+    /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
+    /// the VCF header records the parameters file's new md5.
+    /// It was `bd048683ea38140ac23d67ac7eddae1a`. Recorded in the Linux container (arm64).
+    const OF_21_SAMPLES_CALLS_MD5: &str = "a332c795ad8b1da77cd507a59ab19a89";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

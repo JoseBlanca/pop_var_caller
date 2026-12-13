@@ -17,8 +17,8 @@
 //! the same contig, and the last one to the contig's end. A locus before a contig's first segment
 //! takes the first segment's value; a contig with no segment takes the sample's genome-wide
 //! mixture. `<outcome>` is `segments`, `not_inbred`, `untrustworthy` or `declared` (spec §3.6):
-//! only `segments` has segment lines; a `not_inbred` sample is called at 0 everywhere, a `declared`
-//! one at the parameters file's value, and calling refuses a file holding an `untrustworthy` one.
+//! only `segments` has segment lines; a `not_inbred` or `declared` sample is called at the
+//! parameters file's genome-wide value, and calling refuses a file holding an `untrustworthy` one.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -28,7 +28,8 @@ use super::model::{AutozygosityFit, ChromosomeSites, SampleAutozygosity};
 /// The outcome word of a sample whose coefficient the user declared: it takes the parameters
 /// file's `[inbreeding]` value and was not evaluated.
 pub const DECLARED: &str = "declared";
-/// The outcome word of a sample with no inbred region: coefficient 0 everywhere.
+/// The outcome word of a sample with no inbred region: the parameters file's genome-wide
+/// coefficient everywhere, as when the step is not run (owner, 2026-12-13).
 pub const NOT_INBRED: &str = "not_inbred";
 /// The outcome word of an inbred sample whose segments cannot be trusted: calling refuses it.
 pub const UNTRUSTWORTHY: &str = "untrustworthy";
@@ -142,6 +143,12 @@ impl SampleSegments {
     #[must_use]
     pub fn is_declared(&self) -> bool {
         self.outcome == DECLARED
+    }
+
+    /// Whether the decision found no inbred region in the sample.
+    #[must_use]
+    pub fn is_not_inbred(&self) -> bool {
+        self.outcome == NOT_INBRED
     }
 
     /// Whether the sample is inbred and its segments could not be trusted.

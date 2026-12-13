@@ -14,6 +14,14 @@ with nothing fitted (§3.2); contamination comes from the parameters file's fit,
 (§3.2); and each sample is judged in two steps — inbred anywhere, then trustworthy — with no
 fallback to a single coefficient (§3.6).*
 
+*Revised 2026-12-13 (owner's decision; report `windowed_priors_2026-12-13.md` §4b): a sample the
+decision finds **not inbred** is called at its fitted genome-wide coefficient, as when the step is
+not run, instead of at 0. Called at 0, the accuracy suite's simulated cohort whose inbreeding acts
+site by site, with no runs (F 0.25 to 0.75), was judged not inbred throughout and lost what the
+fitted coefficient held: at 3x, homozygotes called heterozygous 1,659 → 8,917. Excess homozygosity
+without runs is real in a structured cohort scored against the whole cohort's frequencies (the
+Wahlund effect). Inside a `segments` sample the non-autozygous state stays at 0.*
+
 *Reads on: [`calling_priors.md`](calling_priors.md) §3.2 (the inbreeding branch of the genotype
 prior) and §7 (where the coefficient comes from); [`parameter_prepass_generic.md`](parameter_prepass_generic.md)
 §6.1, the runs-of-homozygosity model this replaces at calling time;
@@ -70,8 +78,8 @@ genome-wide average.
 **It replaces the sample's genome-wide coefficient; it is never applied on top of it.** At each
 site the genotype prior is `Σ_s P(s | other sites) · P(genotype | s)`, the autozygous state with
 its own capped coefficient and the non-autozygous state at 0. The coefficient `estimate-parameters`
-fits per sample is not read anywhere on this path, not even for a sample the step finds not inbred
-(it is called at 0 everywhere); it stays the prior when the step is not run (`PVC_AUTOZYGOSITY=off`,
+fits per sample is not read for a sample with segments. It stays the prior for a sample the step
+finds not inbred (§3.6, revised 2026-12-13) and when the step is not run (`PVC_AUTOZYGOSITY=off`,
 no parameters file, or ploidy other than 2), and is still used by the hidden-duplication filter and the refinement decision (§5). A
 sample whose coefficient the user declared (`estimate-parameters --inbreeding`) is not evaluated and
 keeps the declared value.
@@ -351,7 +359,7 @@ quantities; leaving out the emission at `i` is the only change from the usual po
 
 | | what the model does |
 |---|---|
-| one sample (fewer than 5) | the sample's own genotype frequencies replace the cohort's (§3.2), and the decision (§3.6) finds the sample **not inbred**: called at 0 everywhere, as today. The segments are still fitted and recorded. **Why**: HG002 alone comes out about a quarter autozygous with 0.19 a site of evidence, inside the simulated inbred lines' range, because against frequencies that are the same along the whole genome any stretch where both copies carry the population's common haplotype looks inbred (report §12) |
+| one sample (fewer than 5) | the sample's own genotype frequencies replace the cohort's (§3.2), and the decision (§3.6) finds the sample **not inbred**: called at its genome-wide coefficient, as today. The segments are still fitted and recorded. **Why**: HG002 alone comes out about a quarter autozygous with 0.19 a site of evidence, inside the simulated inbred lines' range, because against frequencies that are the same along the whole genome any stretch where both copies carry the population's common haplotype looks inbred (report §12) |
 | thousands of samples | each sample's model is fitted alone; the first pass writes three bytes a sample a site, and the fit reads them in batches sized to a memory budget (§4) |
 | about 3 reads a position | likelihoods, not calls (§3.2); state probabilities stay uncertain where sites are thin, and the coefficient falls back towards the sample's mixture |
 | hundreds of reads | likelihoods are sharp; a misplaced read pile that looks heterozygous inside an autozygous segment is taken by the cluster state when it is short (§3.3), and costs the autozygous state a factor of about 100 per site otherwise |
@@ -374,7 +382,8 @@ the Bayesian information criterion: twice the log-likelihood gain, less `ln(site
 parameter the segment model fits (the two segment lengths and the cluster's length and spacing).
 That difference, **divided by the sites the model read, must exceed 0.02**
 (`model::LEAST_EVIDENCE_OF_INBREEDING_PER_SITE`). Below it the sample is **not inbred**: no
-segments, coefficient 0 everywhere, and the run goes on.
+segments, called at its fitted genome-wide coefficient everywhere (revised 2026-12-13; at 0 before),
+and the run goes on.
 
 - *Per site*, because what lifts a sample with no inbred region above zero grows with the genome:
   in a structured cohort an outbred sample is pulled towards the inbred state inside every block
@@ -471,8 +480,8 @@ sample<TAB><name><TAB><genome-wide mixture><TAB><segment count><TAB><outcome>
   offsets and lengths, block count, block-index checksum), in the run's order.
 - **The genome-wide mixture** is the coefficient at the sample's realised autozygous share, used on a
   contig where the sample has no segment; 0 for a sample with no segments.
-- **`outcome`** is §3.6's: only a `segments` sample has segment lines. A `not_inbred` sample is
-  called at 0 everywhere and a `declared` one at its `[inbreeding]` value.
+- **`outcome`** is §3.6's: only a `segments` sample has segment lines. A `not_inbred` or `declared`
+  sample is called at its `[inbreeding]` value everywhere.
 
 **Calling refuses**, naming the file and the cause, a segments file that is missing, carries either
 digest other than the run's, lacks a block for one of the run's samples, names a contig the

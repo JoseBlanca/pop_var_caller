@@ -847,7 +847,8 @@ pub fn fit_sample(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SampleInbreeding {
     /// The segments do not explain the sample's sites clearly better than two independent copies
-    /// everywhere: every region is called not inbred, coefficient 0.
+    /// everywhere: the sample is called at its fitted genome-wide coefficient, as when the step
+    /// is not run (owner, 2026-12-13).
     NotInbred,
     /// The sample is inbred somewhere and its segments can be trusted: calling uses them.
     Segments,

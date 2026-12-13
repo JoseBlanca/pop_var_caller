@@ -29,8 +29,8 @@ pub enum LocalInbreeding {
 
 impl LocalInbreeding {
     /// The coefficient sample `run_sample` is called with at `region`, which starts the locus;
-    /// `genome_wide` is the parameters file's value, which a sample whose coefficient was declared takes;
-    /// a sample with no inbred region has no segment and takes its mixture, 0.
+    /// `genome_wide` is the parameters file's value, which a sample whose coefficient was declared
+    /// takes, and so does a sample the decision found not inbred (spec §3.6).
     #[must_use]
     pub fn coefficient(
         &self,
@@ -42,7 +42,7 @@ impl LocalInbreeding {
             Self::Constant(coefficient) => *coefficient,
             Self::Segments(samples) => {
                 let sample = &samples[run_sample];
-                if sample.is_declared() {
+                if sample.is_declared() || sample.is_not_inbred() {
                     return genome_wide;
                 }
                 let value = sample.coefficient_at(region.contig.get(), region.start.get());
@@ -53,7 +53,8 @@ impl LocalInbreeding {
 }
 
 /// **The coefficient `run_sample` is called with at the locus starting `region`**: the run's
-/// segments' where it has them, otherwise `genome_wide`, the parameters file's value.
+/// segments' where it has them, otherwise `genome_wide`, the parameters file's value (also for a
+/// sample the step found not inbred or whose coefficient was declared).
 ///
 /// **The per-site coefficient replaces the genome-wide one; it is never applied on top of it**
 /// (owner, 2026-12-06; `local_autozygosity.md` §1). The segment's value is already the mixture
@@ -62,7 +63,7 @@ impl LocalInbreeding {
 /// `Σ_s P(s | other sites) · P(genotype | s)`. Combining it with `genome_wide` — multiplying the
 /// heterozygote branch twice, or taking either the larger or the smaller — would count the
 /// sample's inbreeding twice. `genome_wide` (from `fitted_inbreeding_of`) is read only where the
-/// run has no segments, which is the old estimator's path.
+/// sample has no segments: the run has none, or the sample was found not inbred or declared.
 #[inline]
 #[must_use]
 pub fn inbreeding_at(
@@ -139,10 +140,12 @@ mod tests {
         }
     }
 
-    /// **A sample with no inbred region is called at 0 everywhere**, whatever the parameters file
-    /// fitted for it: the not-inbred state is two independent copies (owner, 2026-12-07).
+    /// **A sample with no inbred region is called at its fitted genome-wide coefficient**, as when
+    /// the step is not run (owner, 2026-12-13). Called at 0 instead, `inbreeding_sim`'s samples
+    /// whose inbreeding acts site by site, with no runs (F 0.25 to 0.75), lost what the fitted
+    /// coefficient held: at 3x, homozygotes called heterozygous 1,659 → 8,917.
     #[test]
-    fn a_not_inbred_sample_is_called_at_zero_whatever_its_fitted_coefficient() {
+    fn a_not_inbred_sample_is_called_at_its_fitted_coefficient() {
         let source = LocalInbreeding::Segments(Arc::new(vec![SampleSegments::without_segments(
             "plant",
             segments::NOT_INBRED,
@@ -151,7 +154,7 @@ mod tests {
             let genome_wide_f = InbreedingF::try_new(genome_wide).expect("a coefficient");
             assert_eq!(
                 inbreeding_at(Some(&source), 0, region(5), genome_wide_f).get(),
-                0.0
+                genome_wide
             );
         }
     }
