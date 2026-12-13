@@ -48,7 +48,7 @@ impl SampleRecalibration {
     /// The tables as the walk applies them, one per read group.
     #[must_use]
     pub fn quality_errors(&self) -> Arc<SampleQualityErrors> {
-        Arc::new(quality_errors_of(&self.outcomes))
+        Arc::new(quality_errors_of(&self.outcomes).with_shapes(self.read_group_shapes()))
     }
 
     /// **The record a psp header and a run report carry**: the sample's depth and, per read group
@@ -58,9 +58,14 @@ impl SampleRecalibration {
     pub fn record(&self) -> RecalibrationRecord {
         let mut outcomes: Vec<&ReadGroupRecalibration> = self.outcomes.iter().collect();
         outcomes.sort_by_key(|outcome| outcome.read_group);
+        let shapes = self.read_group_shapes();
         let read_groups = outcomes
             .into_iter()
             .map(|outcome| {
+                let shape = shapes
+                    .iter()
+                    .find(|(group, _)| *group == outcome.read_group)
+                    .map_or(ReadGroupShape::FALLBACK, |(_, shape)| *shape);
                 let qualities = self
                     .tally
                     .read_groups
@@ -89,6 +94,7 @@ impl SampleRecalibration {
                         }
                     }),
                     qualities,
+                    shape,
                 }
             })
             .collect();

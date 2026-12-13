@@ -122,6 +122,8 @@ struct PlainContribution {
     mapq: u8,
     /// The read's `ln(1 − m)` ([`PreparedRead::ln_placed`](crate::read::PreparedRead)).
     ln_placed: f64,
+    /// The read's class (`read_stray.md` §2).
+    class: crate::read::read_class::ReadClassCode,
 }
 
 /// One accumulating observation — an allele × read group, which at a one-base record with
@@ -138,6 +140,8 @@ struct PlainObservation {
     mapq_sum: u32,
     mapq_sum_sq: u64,
     misplacement: crate::types::MisplacementTally,
+    /// The same reads by read class (`read_stray.md` §3.4).
+    classes: crate::read::read_class::ReadClassTally,
     /// **The ids of every read folded here, whether it departed from the reference or
     /// agreed with it** — the owner's ruling of 2026-08-17, whose reasons are on the field
     /// this one fills
@@ -372,6 +376,7 @@ pub(super) fn try_ordinary_column(
             low_quality: crate::locus_generation::is_low_base_quality(bq),
             mapq,
             ln_placed: active.read.ln_placed,
+            class: active.read.class,
         });
     }
     if scratch.reads.is_empty() {
@@ -482,6 +487,7 @@ pub(super) fn try_ordinary_column(
                     mapq_sum: 0,
                     mapq_sum_sq: 0,
                     misplacement: crate::types::MisplacementTally::default(),
+                    classes: crate::read::read_class::ReadClassTally::default(),
                     chain_ids: Vec::new(),
                 });
                 scratch.observations.len() - 1
@@ -496,9 +502,11 @@ pub(super) fn try_ordinary_column(
         observation.low_quality += u32::from(read.low_quality);
         observation.mapq_sum += mapq;
         observation.mapq_sum_sq += u64::from(mapq) * u64::from(mapq);
+        let read_misplacement = crate::types::MisplacementTally::of_read(read.ln_placed);
+        observation.misplacement.add(&read_misplacement);
         observation
-            .misplacement
-            .add(&crate::types::MisplacementTally::of_read(read.ln_placed));
+            .classes
+            .add(read.class, 1, mapq, &read_misplacement);
         if dense {
             // PANIC-FREE: `read_id` is between the first and last of an ascending buffer, and
             // the table was resized to that span.
@@ -577,6 +585,7 @@ pub(super) fn try_ordinary_column(
                 mapq_sum: o.mapq_sum,
                 mapq_sum_sq: o.mapq_sum_sq,
                 misplacement: o.misplacement.rounded(),
+                classes: o.classes.rounded(),
                 placed_left: o.placed_left,
                 num_low_quality: o.low_quality,
                 chain_ids: std::mem::take(&mut o.chain_ids),

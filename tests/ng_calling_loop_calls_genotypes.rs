@@ -119,6 +119,7 @@ fn showed(bases: &[u8], reads: u32) -> SequenceObservation {
 fn showed_from(bases: &[u8], reads: u32, read_group: ReadGroupId) -> SequenceObservation {
     SequenceObservation {
         misplacement: pop_var_caller::types::MisplacementSums::NONE,
+        classes: pop_var_caller::read::read_class::ReadClassSplit::none(),
         shared_differences: Box::default(),
         flank_deletion: pop_var_caller::locus_generation::FlankDeletion::NONE,
         held_flank: None,
@@ -1048,6 +1049,7 @@ fn tract_repeat_counts() -> Vec<NonZeroU32> {
 fn tract_reads(repeats: u32, reads: u32) -> SequenceObservation {
     SequenceObservation {
         misplacement: pop_var_caller::types::MisplacementSums::NONE,
+        classes: pop_var_caller::read::read_class::ReadClassSplit::none(),
         shared_differences: Box::default(),
         flank_deletion: pop_var_caller::locus_generation::FlankDeletion::NONE,
         held_flank: None,

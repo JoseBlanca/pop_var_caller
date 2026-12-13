@@ -138,6 +138,7 @@ pub(super) fn tally<'a>(
             |((bases, read_witness, read_group, flank_deletion, held_flank), support)| {
                 SequenceObservation {
                     misplacement: crate::types::MisplacementSums::NONE,
+                    classes: crate::read::read_class::ReadClassSplit::none(),
                     shared_differences: Box::default(),
                     bases,
                     read_witness,

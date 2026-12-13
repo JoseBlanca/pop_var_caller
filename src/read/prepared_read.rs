@@ -30,7 +30,7 @@ use std::sync::Arc;
 use crate::bam::alignment_input::{FLAG_FIRST_OF_PAIR, FLAG_PAIRED, FLAG_REVERSE_STRAND};
 use crate::read::aligned_read::AlignedRead;
 use crate::read::quality_errors::RecalibrationTable;
-use crate::read::read_class::MateGeometry;
+use crate::read::read_class::{MateGeometry, ReadClassCode, ReadGroupShape};
 use crate::types::ReadGroupId;
 // The decoder's, which is where a CIGAR run is built and read back. It sat in
 // `pileup::walker` until 2026-09-12, and the old path was the misleading one: this is
@@ -102,6 +102,7 @@ pub(crate) fn prepare_passthrough(read: AlignedRead) -> PreparedRead {
         qname,
         mate_role,
         mate,
+        class: ReadClassCode::of_read(read.mapq, mate, ReadGroupShape::FALLBACK),
         adaptor_boundary: read.adaptor_boundary,
         read_group: read.read_group,
         quality_errors: RecalibrationTable::shared_identity(),
@@ -316,6 +317,10 @@ pub struct PreparedRead {
     /// with it its read class, is formed from this and its read group's fragment-length bound
     /// (`crate::read::read_class`; `doc/devel/ng/spec/read_stray.md` §2).
     pub mate: MateGeometry,
+    /// **The read's class**: its MAPQ class and mate placement against its read group's shape
+    /// (`crate::read::read_class`; `read_stray.md` §2). Set by the preparer from the shape the
+    /// first pass measured; [`ReadGroupShape::FALLBACK`] where there is none.
+    pub class: ReadClassCode,
     /// 1-based reference position of the first read base that lies
     /// inside the mate-pair adaptor. `None` when the boundary cannot
     /// be reliably computed (single-end, mate unmapped, geometry
@@ -489,6 +494,7 @@ mod tests {
             qname: Arc::from("read1"),
             mate_role: MateRole::Solo,
             mate: crate::read::read_class::MateGeometry::Unpaired,
+            class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
             adaptor_boundary: None,
             read_group: PLACEHOLDER_READ_GROUP,
         }

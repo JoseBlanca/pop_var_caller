@@ -564,6 +564,7 @@ impl SsrEvidenceScratch {
             for row in &sample.supported {
                 rows.push(SequenceObservation {
                     misplacement: crate::types::MisplacementSums::NONE,
+                    classes: crate::read::read_class::ReadClassSplit::none(),
                     shared_differences: Box::default(),
                     flank_deletion: observation.flank_deletion_of(row.allele),
                     held_flank: None,
@@ -587,6 +588,7 @@ impl SsrEvidenceScratch {
             for partial in &sample.partials {
                 rows.push(SequenceObservation {
                     misplacement: crate::types::MisplacementSums::NONE,
+                    classes: crate::read::read_class::ReadClassSplit::none(),
                     shared_differences: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: partial.held_flank,
@@ -676,6 +678,7 @@ mod tests {
                 num_low_quality: 0,
                 num_fragments: num_reads,
             },
+            classes: crate::read::read_class::ReadClassSplit::none(),
         }
     }
 
@@ -832,6 +835,7 @@ mod tests {
             num_reads: 3,
             q_sum: -6.0,
             sequence_may_run_on_past: None,
+            classes: crate::read::read_class::ReadClassSplit::none(),
         });
         let observation = merged_tract(2, vec![sample]);
         let detail = ssr_detail();
@@ -1157,6 +1161,7 @@ mod tests {
             num_reads: 3,
             q_sum: -9.0,
             sequence_may_run_on_past: None,
+            classes: crate::read::read_class::ReadClassSplit::none(),
         });
         let observation = merged_locus(2, vec![support]);
         let selection = selection_of(&[Some(0), Some(1)], vec![leftover(0.0, 0)]);
@@ -1333,6 +1338,7 @@ mod tests {
         };
         let seen = [SequenceObservation {
             misplacement: crate::types::MisplacementSums::NONE,
+            classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,

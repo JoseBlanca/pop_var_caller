@@ -380,6 +380,7 @@ where
                 num_reads: row.support.num_reads,
                 q_sum: row.support.q_sum,
                 misplacement: row.support.misplacement,
+                classes: row.classes.clone(),
                 sequence_may_run_on_past: Some(border),
             });
             moved = true;

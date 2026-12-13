@@ -106,6 +106,7 @@ pub(super) mod fixtures {
             reference_bases: Box::from(reference_bases),
             observations: vec![SequenceObservation {
                 misplacement: crate::types::MisplacementSums::NONE,
+                classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,

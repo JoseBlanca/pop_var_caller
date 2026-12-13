@@ -727,6 +727,7 @@ impl AlleleTable {
                                 allele,
                                 read_group,
                                 tally: AlleleSupportTally::default(),
+                                classes: crate::read::read_class::ReadClassSplit::none(),
                             });
                             tally.len() - 1
                         }
@@ -734,6 +735,7 @@ impl AlleleTable {
                     match backing {
                         AlleleBacking::OneSequence(sequence) => {
                             tally[entry].tally.add_whole(sequence);
+                            tally[entry].classes += &sequence.classes;
                             if !sequence.shared_differences.is_empty()
                                 && !shared.iter().any(|held| held.allele == allele)
                             {
@@ -760,9 +762,9 @@ impl AlleleTable {
                         }
                         AlleleBacking::OneRead { records, sightings } => {
                             composed_across_records = composed_across_records.saturating_add(1);
-                            tally[entry]
-                                .tally
-                                .add_one_reads_share(share_of_one_read(sample, records, sightings));
+                            let share = share_of_one_read(sample, records, sightings);
+                            tally[entry].classes += &class_of_one_read(records, sightings, &share);
+                            tally[entry].tally.add_one_reads_share(share);
                             if capture_on {
                                 captured.push(ReadAllele {
                                     read: sightings[0].read,
@@ -824,6 +826,7 @@ impl AlleleTable {
                                 allele: held.allele,
                                 read_group: held.read_group,
                                 support: held.tally.finish(),
+                                classes: held.classes.clone(),
                             }),
                     );
                     rows
@@ -1392,11 +1395,13 @@ struct AlleleSupportTally {
 /// cannot index a `Vec`. What the scratch buffer keeps is the allocation, not the addressing:
 /// it is cleared and refilled per sample, and found by scanning, which at an ordinary locus
 /// means looking at one or two entries.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct AlleleGroupTally {
     allele: usize,
     read_group: ReadGroupId,
     tally: AlleleSupportTally,
+    /// The same reads by read class ([`SupportedAllele::classes`]).
+    classes: crate::read::read_class::ReadClassSplit,
 }
 
 impl AlleleSupportTally {
@@ -1658,6 +1663,53 @@ fn share_of_one_read(
     share
 }
 
+/// **The class of a read composed across records**, as a split of one read
+/// (`read_stray.md` §3.4). A read's class is its own, the same at every sighting, but a
+/// sighting's split pools it with the other reads of that sequence: it is the sole class of the
+/// first sighting that has one, and otherwise the class holding the most reads at the sighting
+/// [`share_of_one_read`] took the read's misplacement chance from, ties to the lower code. Its
+/// MAPQ sum is the read's share's, rounded, and its misplacement sums are the share's.
+fn class_of_one_read(
+    records: &[SampleLocusObservations],
+    sightings: &[ReadSighting],
+    share: &SupportSums,
+) -> crate::read::read_class::ReadClassSplit {
+    use crate::read::read_class::ReadClassSplit;
+    let sequence_of = |sighting: &ReadSighting| {
+        &records[sighting.record as usize].observations[sighting.sequence as usize]
+    };
+    let sole = sightings.iter().find_map(|sighting| {
+        let mut classes = sequence_of(sighting).classes.iter();
+        match (classes.next(), classes.next()) {
+            (Some(entry), None) => Some(entry.class),
+            _ => None,
+        }
+    });
+    let class = sole.or_else(|| {
+        let likeliest_misplaced = sightings.iter().min_by(|a, b| {
+            let mean = |sighting: &ReadSighting| {
+                let sequence = sequence_of(sighting);
+                sequence.misplacement.total_ln_placed() / f64::from(sequence.num_obs)
+            };
+            mean(a).total_cmp(&mean(b))
+        })?;
+        sequence_of(likeliest_misplaced)
+            .classes
+            .iter()
+            .max_by(|a, b| a.reads.cmp(&b.reads).then(b.class.cmp(&a.class)))
+            .map(|entry| entry.class)
+    });
+    match class {
+        Some(class) => ReadClassSplit::of_class(
+            class,
+            1,
+            round_to_u32(share.mapq_sum),
+            share.misplacement.rounded(),
+        ),
+        None => ReadClassSplit::none(),
+    }
+}
+
 /// Round a divided count back to a whole one.
 ///
 /// **Not a repair**: Rust's float-to-integer `as` has saturated rather than wrapped since
@@ -1798,6 +1850,7 @@ fn partials_of_sample(
                 num_reads: sequence.num_obs,
                 q_sum: sequence.q_sum.nats(),
                 misplacement: sequence.misplacement,
+                classes: sequence.classes.clone(),
                 sequence_may_run_on_past: None,
                 held_flank: sequence.held_flank,
             });
@@ -2201,6 +2254,7 @@ mod tests {
     fn sequence(bases: &[u8]) -> SequenceObservation {
         SequenceObservation {
             misplacement: crate::types::MisplacementSums::NONE,
+            classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
@@ -5073,6 +5127,7 @@ mod tests {
                 num_reads: 3,
                 q_sum: -18.5,
                 sequence_may_run_on_past: None,
+                classes: crate::read::read_class::ReadClassSplit::none(),
             }],
             "the run is 2..3 of the locus, not 0..1 of the record",
         );
@@ -5138,6 +5193,7 @@ mod tests {
                 num_reads: 1,
                 q_sum: 0.0,
                 sequence_may_run_on_past: None,
+                classes: crate::read::read_class::ReadClassSplit::none(),
             }],
             "the record at 14 is four bases into the locus at 10",
         );

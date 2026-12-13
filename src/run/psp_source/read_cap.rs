@@ -39,6 +39,7 @@
 
 use crate::locus_generation::{SampleLocusObservations, SequenceObservation};
 use crate::psp::{Header, ParameterValue};
+use crate::read::misplacement::ReadStray;
 use crate::run::gatherer::MAX_READS_PER_POSITION_KEY;
 use crate::splitmix::splitmix64;
 use crate::types::SummedLogError;
@@ -137,6 +138,16 @@ fn scale(observation: &mut SequenceObservation, fraction: f64) {
     observation.q_sum = SummedLogError::from_nats(observation.q_sum.nats() * exact);
     observation.mapq_sum = (f64::from(observation.mapq_sum) * exact).round() as u32;
     observation.mapq_sum_sq = (observation.mapq_sum_sq as f64 * exact).round() as u64;
+    // The misplacement sums are scaled only under the read-stray model, which is the one that
+    // reads them per class: scaling them under the default would move its output, which keeps
+    // the unscaled sums it has always been given (`read_stray.md` §3.4).
+    if ReadStray::from_environment() == ReadStray::On {
+        observation.misplacement = observation.misplacement.scaled(exact, kept);
+    }
+    // Each class keeps its own share of the kept reads, rounded so the classes still sum to
+    // `kept`; its MAPQ sum is rounded on its own, so it can differ from the scaled total by a
+    // read's worth.
+    observation.classes = observation.classes.scaled_to(kept);
     observation.num_obs = kept;
 }
 
@@ -150,6 +161,7 @@ mod tests {
         let reads = (ids.end - ids.start) as u32;
         SequenceObservation {
             misplacement: crate::types::MisplacementSums::NONE,
+            classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
@@ -216,6 +228,47 @@ mod tests {
             );
             assert!(kept.num_fwd <= kept.num_obs && kept.placed_left <= kept.num_obs);
         }
+    }
+
+    /// **An observation's read classes are thinned with it**, and still hold exactly its kept
+    /// reads.
+    #[test]
+    fn the_read_classes_are_thinned_to_the_reads_kept() {
+        use crate::read::read_class::{ClassReads, ReadClassCode, ReadClassSplit};
+        let mut held = observation(0, b"A", 0..3_000);
+        held.classes = ReadClassSplit::from_entries([
+            ClassReads {
+                class: ReadClassCode(3),
+                reads: 1_000,
+                mapq_sum: 60_000,
+                misplacement: crate::types::MisplacementSums::NONE,
+            },
+            ClassReads {
+                class: ReadClassCode::TOP_IN_PLACE,
+                reads: 2_000,
+                mapq_sum: 120_000,
+                misplacement: crate::types::MisplacementSums::NONE,
+            },
+        ]);
+        let mut thinned = record(vec![held]);
+        thin_to_read_cap(&mut thinned, 1_000);
+        let kept = &thinned.observations[0];
+        assert_eq!(kept.classes.reads(), kept.num_obs);
+        let low = kept
+            .classes
+            .iter()
+            .next()
+            .expect("the low class keeps reads");
+        let share = f64::from(low.reads) / f64::from(kept.num_obs);
+        assert!(
+            (share - 1.0 / 3.0).abs() < 0.01,
+            "the low class is {share} of the kept reads"
+        );
+        assert_eq!(
+            low.mapq_sum,
+            60 * low.reads,
+            "its mean mapping quality holds"
+        );
     }
 
     /// **Neighbouring positions keep the same reads**, which is what lets a later step chain a

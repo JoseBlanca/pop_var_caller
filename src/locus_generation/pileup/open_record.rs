@@ -60,6 +60,8 @@ struct ClipCandidate {
     /// clip, and the error a folded read's must be at least as bad as.
     minted: AlleleSupportStats,
     read_group: ReadGroupId,
+    /// The read's class (`read_stray.md` §2).
+    class: crate::read::read_class::ReadClassCode,
 }
 
 /// Working memory for [`OpenPileupRecord::add_clip_evidence`], kept by the walk across loci.
@@ -518,6 +520,9 @@ pub(super) struct ObservationKey {
 pub(super) struct KeyedObservation {
     pub key: ObservationKey,
     pub support: AlleleSupportStats,
+    /// The same reads by read class (`read_stray.md` §3.4), built beside `support` from each
+    /// read's contribution.
+    pub classes: crate::read::read_class::ReadClassTally,
     /// **The chain ids of every read in this observation** — the reads that agreed with the
     /// reference included (the owner's ruling of 2026-08-17).
     ///
@@ -802,6 +807,10 @@ struct FoldedReadState {
     /// counterpart of `aligned_end_exclusive`, compared against
     /// [`OpenPileupRecord::evidence_start`].
     aligned_start: u32,
+    /// The read's class (`read_stray.md` §2): which entry of its observation's
+    /// [`ReadClassSplit`](crate::read::read_class::ReadClassSplit) its contribution goes to. A
+    /// fact about the read, so a widen does not change it.
+    class: crate::read::read_class::ReadClassCode,
 }
 
 impl OpenPileupRecord {
@@ -1028,6 +1037,7 @@ impl OpenPileupRecord {
                             read_group,
                         },
                         support: AlleleSupportStats::default(),
+                        classes: crate::read::read_class::ReadClassTally::default(),
                         chain_ids: Vec::new(),
                     });
                     // Pushed in the same step as the observation it describes, so the two
@@ -1038,6 +1048,12 @@ impl OpenPileupRecord {
                 }
             };
             add_contribution(&mut observation.support, &state.contribution);
+            observation.classes.add(
+                state.class,
+                state.contribution.num_obs,
+                state.contribution.mapq_sum,
+                &state.contribution.misplacement,
+            );
             // **Every read folded here is named, whether it departed from the reference or
             // agreed with it** — the owner's ruling of 2026-08-17, and the whole of the
             // change: what a read's id is now used for is to say that it *was here*, and a
@@ -1321,6 +1337,7 @@ impl OpenPileupRecord {
                 min_q,
                 minted,
                 read_group: read.read_group,
+                class: read.class,
             });
         }
         if scratch.candidates.is_empty() {
@@ -1407,6 +1424,7 @@ impl OpenPileupRecord {
                         witnessed,
                         aligned_end_exclusive: u32::MAX,
                         aligned_start: 1,
+                        class: candidate.class,
                     },
                 );
             }
@@ -1573,7 +1591,16 @@ impl OpenPileupRecord {
                     mapq_sum_sq,
                     misplacement,
                 } = observation.support;
+                let classes = observation.classes.rounded();
+                debug_assert!(
+                    classes.reads() == num_obs && classes.mapq_sum() == mapq_sum,
+                    "an observation's classes hold {} reads at MAPQ sum {}, against {num_obs} and \
+                     {mapq_sum}",
+                    classes.reads(),
+                    classes.mapq_sum(),
+                );
                 SequenceObservation {
+                    classes,
                     shared_differences: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
@@ -2706,6 +2733,7 @@ fn fold_read_into_record(
         witnessed,
         aligned_end_exclusive: active.read.alignment_end.saturating_add(1),
         aligned_start: active.read.alignment_start,
+        class: active.read.class,
     };
     folded_reads.store_at(slot, active.read_id, state);
 }
@@ -2802,6 +2830,7 @@ fn refold_live_reads(
             witnessed: _,
             aligned_end_exclusive: _,
             aligned_start: _,
+            class: _,
         } = folded_reads
             .get(read_id)
             .expect("the id came from this record's own fold state");
@@ -2886,6 +2915,7 @@ fn refold_live_reads(
             read_group: _,
             aligned_end_exclusive: _,
             aligned_start: _,
+            class: _,
         } = state;
         *allele_index = new_index;
     }
@@ -4403,6 +4433,7 @@ mod tests {
                         .expect("one run of one position"),
                     aligned_end_exclusive: 2,
                     aligned_start: 1,
+                    class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
                 },
             );
         }
@@ -5041,6 +5072,7 @@ mod tests {
                 qname: Arc::from(qname),
                 mate_role: MateRole::Solo,
                 mate: crate::read::read_class::MateGeometry::Unpaired,
+                class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
                 adaptor_boundary: None,
                 read_group: ReadGroupId(0),
             };
@@ -5209,6 +5241,7 @@ mod tests {
             qname: std::sync::Arc::from(qname),
             mate_role: MateRole::Solo,
             mate: crate::read::read_class::MateGeometry::Unpaired,
+            class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
             adaptor_boundary: None,
             read_group: crate::types::ReadGroupId(0),
         }

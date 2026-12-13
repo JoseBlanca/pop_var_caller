@@ -3994,6 +3994,7 @@ mod tests {
             num_reads,
             q_sum,
             sequence_may_run_on_past: None,
+            classes: crate::read::read_class::ReadClassSplit::none(),
         }
     }
 

@@ -621,6 +621,24 @@ impl MisplacementSums {
         tally.rounded()
     }
 
+    /// **These sums thinned to `fraction` of their reads**, for an observation thinned to a read
+    /// cap that keeps `kept` reads in all: each group's count scaled and rounded, never above
+    /// `kept` together, and each group's sum scaled by the same fraction, so its mean is unchanged.
+    #[must_use]
+    pub fn scaled(self, fraction: f64, kept: u32) -> Self {
+        let count = |value: u32| (f64::from(value) * fraction).round() as u32;
+        let sum = |value: SummedLnPlaced| SummedLnPlaced::from_nats(value.nats() * fraction);
+        let likely_misplaced_reads = count(self.likely_misplaced_reads).min(kept);
+        let doubtful_reads = count(self.doubtful_reads).min(kept - likely_misplaced_reads);
+        Self {
+            likely_misplaced_reads,
+            likely_misplaced_ln_placed: sum(self.likely_misplaced_ln_placed),
+            doubtful_reads,
+            doubtful_ln_placed: sum(self.doubtful_ln_placed),
+            other_ln_placed: sum(self.other_ln_placed),
+        }
+    }
+
     /// Every read's `ln(1 − m)` summed, whatever its group.
     #[must_use]
     pub fn total_ln_placed(self) -> f64 {
