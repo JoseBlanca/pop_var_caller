@@ -342,6 +342,22 @@ removing a worktree loses no commit.
   down by a third to nine tenths); the oracle and real split cohorts (tomato16) for `group-exact`;
   contamination, multi-allelic sites and STR segments
 
+### 13. Reads placed here from elsewhere: a misplacement table per read group
+
+- **status:** in progress — spec approved 2026-12-13, plan written, milestone A next
+- **branch:** `read-stray` (laptop worktree `pop_var_caller-read-stray`), from principled
+- **what it is:** each read's chance of having been placed here from another copy the reference
+  holds, measured per read group by MAPQ class and mate placement, instead of the aligner's MAPQ
+  taken as calibrated; MAPQ leaves the read's error. The share flat across MAPQ (the floor) fills
+  the contamination slot where no batches are declared. Fitted in `call-from-psps`'s first pass.
+- **measured:** HG002 30x, at 50,589 sites with reads below MAPQ 60, confident wrong calls 6,807 →
+  5,509 with a table fitted without the truth; at 3x the table needs genotypes settled by the other
+  samples. Tomato: the rate belongs to the read group (13 BioProjects). Report
+  `read_stray_phase1_2026-12-13.md`; spec `doc/devel/ng/spec/read_stray.md`; plan
+  `doc/devel/ng/impl_plan/read_stray.md`
+- **rejected:** a per-site "stray copy" told apart by the reads' signs (reference bias makes true
+  heterozygotes look the same); a catalog of the reference's duplications
+
 ## Robustness table: every module against every kind of error
 
 Each step of pvc has to stay right under every kind of error in the data, not only the module built

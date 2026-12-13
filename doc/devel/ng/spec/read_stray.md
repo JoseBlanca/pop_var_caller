@@ -196,10 +196,28 @@ than the aligner does.
 
 ### 3.3 Where it is fitted
 
-**In the parameter pre-pass, from the psps**, per read group, alongside the other per-read-group
-numbers (`parameters_file.md` §3.3–§3.4). Not in the recalibration's first pass. That pass runs
-before the psp is written, one sample at a time, so it cannot see the other samples a shallow
-sample depends on.
+**In `call-from-psps`'s first pass**, per read group. That is the walk over the psps that the
+windowed inbreeding already makes before calling (`local_autozygosity.md` §2; on by default since
+2026-12-13). It goes through calling's own merge, holds every two-allele SNP site of the cohort with
+every sample's observations, and, where the cohort is split, each genetic group's expected copies
+of the alternative allele. The table is written into the run's parameters file as a
+`[misplacement]` section, as that step writes `[autozygosity]` (§6). The pass runs wherever the run
+has a parameters file, whether or not the windowed inbreeding is on.
+
+*Amended 2026-12-13, while planning.* The first version of this spec put the fit in the parameter
+pre-pass (`estimate-parameters`). That command reads only each psp's census: about 2 million
+positions chosen alike in every sample (`parameter_prepass_census_sites.md` §5). A sample has a few
+thousand variant sites among them, against the 110,000 the prototype fitted on, and a class holding
+a few reads in 100 would have tens of reads. Widening the census for this would duplicate what the
+first pass already reads.
+
+*Not in the recalibration's first pass either.* That pass runs before the psp is written, one
+sample at a time, so it cannot see the other samples a shallow sample depends on.
+
+**In the first build, the first pass's own likelihoods use the stated values** (every table
+absent), and so do the windowed inbreeding's segments, which are fitted from them. The table then
+applies to calling. Fitting the segments again with the table is a later change, if the
+measurements ask for it.
 
 **The model** (prototype `tmp/rs/em_fit.py`, phase-1 report §3.8) is fitted at biallelic SNP sites
 of the sample:
@@ -221,7 +239,7 @@ one the recalibration uses:
 | the sample | genotype prior at a site | sites `t_k` is learned from |
 |---|---|---|
 | mean depth 15 or more | the run's site prior | every biallelic SNP site of the sample |
-| below 15, in a cohort | the leave-one-out allele frequency of the sample's genetic group (`[population_structure]`, `parameters_file.md` §3.5a) | settled sites only: prior for one genotype ≥ 0.999 |
+| below 15, in a cohort | the leave-one-out allele frequency of the sample's genetic group: the first pass's group copies with the sample's own expected copies taken out (`frequency_without_sample_from_groups`, `src/calling/local_inbreeding/model.rs`) | settled sites only: prior for one genotype ≥ 0.999 |
 | below 15, alone | — | none: the table is absent |
 
 - **Deep samples learn from their own reads.** On HG002 at 30x this recovers the truth within
@@ -257,10 +275,16 @@ grows as MAPQ falls (phase-1 report §3.9).
 `mapq_sum_sq`, `src/calling/likelihood/mod.rs:1596-1650`). It keeps their read weights in three
 pooled groups (`MisplacementSums`, `src/types.rs:585-596`).
 
-**Decision:** each observation's reads are split by read class, and each class keeps its read count
-and its `MisplacementSums` for `d_r`. Since the table is fitted after the walk, `a_r` is formed at
-calling from the class, and `m_r` with it. Most observations hold one class. The split is stored
-sparsely, so an observation pays only for the classes it has.
+**Decision:** each observation's reads are split by read class, and each class keeps its read
+count, the sum of its reads' MAPQ, and its `MisplacementSums` for `d_r`. Since the table is fitted
+after the walk, `a_r` is formed at calling from the class, and `m_r` with it. Where the table is
+absent, `a_r` is the stated value at the class's mean MAPQ. Most observations hold one class. The
+split is stored sparsely, so an observation pays only for the classes it has.
+
+**The walk writes the read error and `d_r` without MAPQ.** The error is summed into each
+observation's `q_sum` as the psp is written, so it cannot wait for the table. Likewise `d_r`'s
+misplacement weight no longer carries the MAPQ term, and the error floor of §3.1 is taken from
+`d_r` alone, since `a_r` is not known yet.
 
 The header gains, per read group:
 
@@ -343,7 +367,7 @@ batch-based fit runs (§10 Q4).
 
 | number | grain | fitted by | when not identified | soft? |
 |---|---|---|---|---|
-| `t_k`, the misplacement table | read group | parameter pre-pass, EM of §3.3 | absent: stated MAPQ | — |
+| `t_k`, the misplacement table | read group | `call-from-psps`'s first pass, EM of §3.3 | absent: stated MAPQ | — |
 | `h_k`, a heterozygote's alternative share per class | read group | the same EM | 0.5 | used only by the fit |
 | `φ`, the floor | read group | the same EM, top class | absent | — |
 | `s`, foreign share without batches | read group | §5.2 | absent | `E[1 − p]` at one sample |
@@ -388,8 +412,12 @@ Same shape as the other sections (`parameters_file.md` §3.3).
 
 **Unit tests:**
 
-1. With every table absent, `m_A` as now and the error's MAPQ term kept, the row equals today's to
-   the bit.
+1. **Today's outputs can be restored.** A psp written and called with `PVC_READ_STRAY=off` keeps
+   MAPQ in the read's error and in the misplacement weight as now, and skips `a_r`, the table and
+   `s`. Its outputs equal principled's to the bit: the oracle's checksums under `off` are the old
+   ones. With the variable unset, every table absent, and a class whose reads share one MAPQ, the
+   row equals one built read by read with `a_r` at that MAPQ, to the tolerance of
+   `read_likelihoods.md` §2.3.
 2. A read's MAPQ enters once: with a fitted table, the error has no MAPQ term and `m_A = 0`.
 3. A pooled observation split by class equals its reads scored one by one, to the tolerance of
    `read_likelihoods.md` §2.3.
@@ -448,6 +476,8 @@ Settled 2026-12-13; the owner delegated them. Each names the measurement that wo
 | mapping-quality contrast | `src/calling/likelihood/mapping_contrast.rs` | off where a table is fitted |
 | mate position | `src/read/aligned_read.rs:158-168` | read into the class |
 | first pass | `src/base_quality_recalibration/` | also measures `B` and the top MAPQ |
-| genetic groups | `src/parameter_estimation/joint/genetic_groups.rs` | supplies the leave-one-out group frequency |
+| the fit's sites | `call-from-psps`'s first pass: `src/cli/call_from_psps/autozygosity.rs`, `src/calling/local_inbreeding/first_pass.rs` | also keeps each sample's reads by class at two-allele SNP sites |
+| genetic groups | `TwoAlleleSiteLikelihoods::group_copies`, `frequency_without_sample_from_groups` (`local_inbreeding/model.rs`) | supplies the leave-one-out group frequency |
+| writing a section into `--parameters` | `with_autozygosity`, `write_replacing` (`autozygosity.rs`) | the same for `[misplacement]` |
 | contamination fit | `src/parameter_estimation/joint/contamination.rs`, `fit.rs:2178` | unchanged; `s` fills the other branch |
 | prototypes | `tmp/rs/em_fit.py`, `em_extract.py`, `tomato_*.py` | the EM and the floor rule, to port |
