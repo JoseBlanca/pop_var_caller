@@ -256,10 +256,20 @@ against the whole cohort's frequencies, shows it (the Wahlund effect). The fitte
 absorbed that; the not-inbred state throws it away. The outbred samples' changes in the structured
 cohort (§4) have the same cause.
 
-**Proposed fix (owner's decision):** a sample judged not inbred is called at its fitted genome-wide
-coefficient, as principled did before the merge, instead of at 0. Its calls then return to the base
-exactly. Samples with segments are unchanged. The F = 1 group and the trio show that path is
-not harmful.
+**Fixed in 49181a75 (owner's decision, 2026-12-13):** a sample judged not inbred is called at its
+fitted genome-wide coefficient, as principled did before the merge, instead of at 0. Samples with
+segments are unchanged; their non-autozygous state stays at 0. Checked: in the cross-platform
+fixtures, where every sample is found not inbred, the VCF records are byte-identical to a run with
+the step off; the oracle's records do not change.
+
+**What this does to the other rick results.** They were made before the fix. In them, every
+sample judged not inbred was called at 0:
+- the trio and the human panel and chromosome 20 (every sample not inbred): after the fix their
+  calls are the base's exactly, so the small 5x gains in the trio (above) go too;
+- the structured cohort (§4): its outbred samples' changes (+248 true, +231 false heterozygotes
+  at F_ST 0, 3x) go; the inbred and contaminated samples, which have segments, are unchanged;
+- the STR simulation, the whole genome and the structured cohort with contamination fitted, still
+  running on the old binary, measure the same thing and need the same reading.
 
 ## 5. What is left before merging into principled
 
