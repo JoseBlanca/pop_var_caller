@@ -128,6 +128,10 @@ removing a worktree loses no commit.
 - **rick (2026-12-13):** structured cohort without contamination fitted: at 3x about one true
   heterozygote gained per false one in inbred and outbred samples; contaminated samples' false
   heterozygotes nearly double (764 → 1,403 at F_ST 0); group frequencies change nothing (report §4).
+  Accuracy suite: human chr20 and panel unchanged; trio small gains at 5x; **`inbreeding_sim` worse**:
+  its F acts site by site with no runs, so the F 0.25–0.75 samples are judged not inbred and called
+  at 0 instead of their fitted F (3x homozygotes called het 1,659 → 8,917). Proposed: call a
+  not-inbred sample at its fitted F (report §4b), awaiting the owner.
 - **next:** the accuracy suite with segments on (running on rick, results under
   `~/pop_var_caller-windowed-priors/benchmark_results/pvc/369f69a6/`) and the structured cohort
   with contamination fitted (queued on rick, `tmp/structsim_contam/`); drop the group-frequency

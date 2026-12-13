@@ -216,6 +216,51 @@ build), the step wrote `[autozygosity]` and left `format_version = 12`, and the 
 file. The step now raises the version to 13, and the parameters fingerprint leaves the version
 out. The binary on rick predates the fix, so the script raises the copied fits' version itself.
 
+## 4b. rick: the accuracy suite with segments on (2026-12-13)
+
+Base: principled-ma's run of 430dccfa. Only the fitted arm (`pvc (fitted)`) can change. Results:
+`~/pop_var_caller-windowed-priors/benchmark_results/pvc/369f69a6/results.tsv` on rick.
+
+- **Human chromosome 20 and the human panel:** no accuracy figure changes. Only time and memory
+  differ.
+- **Trio and tandem repeats:** changes only at 5x, all small gains (trio SNP Mendelian errors 66 → 54;
+  HG004 SNP false 28 → 24, missed 89 → 83).
+- **Simulated inbreeding (`inbreeding_sim`): worse in every inbred group at every depth below 30x.**
+
+That benchmark has 50 samples, 10 each at F = 0, 0.25, 0.5, 0.75 and 1. Its inbreeding **acts site by
+site, with no runs of homozygosity** (the benchmark's own description). The segment model finds no
+runs in the F = 0.25, 0.5 and 0.75 samples, judges all 30 not inbred, and calls them at
+inbreeding 0. Principled called them at their fitted coefficient. The F = 1 samples get segments
+(coefficient 0.99) and do not change.
+
+Homozygotes called heterozygous, principled → segments:
+
+| depth | F 0 | F 0.25 | F 0.5 | F 0.75 | F 1 |
+|---|---|---|---|---|---|
+| 3x | 1,081 → 1,147 | 484 → 1,889 | 39 → 2,572 | 35 → 3,291 | 20 → 18 |
+| 5x | 375 → 399 | 156 → 677 | 46 → 915 | 54 → 1,234 | 15 → 15 |
+| 10x | 63 → 65 | 41 → 67 | 29 → 80 | 34 → 118 | 3 → 3 |
+| 15x | 21 → 21 | 13 → 19 | 8 → 27 | 4 → 40 | 0 → 0 |
+| 30x | 5 → 5 | 0 → 7 | 0 → 3 | 1 → 8 | 0 → 0 |
+
+Fewer true heterozygotes are called homozygous (3x, all samples: 13,211 → 10,854), but less than
+the other error grows: at 3x the two errors together go from 14,870 to 19,771. The segments arm's
+calls for these 30 samples match `pvc (defaults)`, which takes F = 0 for every sample (3x, F 0.75:
+3,291 against 3,321 homozygotes called het).
+
+**This is the design doing what spec §3.6 says** ("not inbred: no segments, coefficient 0
+everywhere"; §1: the fitted coefficient "is not read anywhere on this path, not even for a sample the
+step finds not inbred"). The simulation is unrealistic for selfing or sib-mating, which make runs.
+But excess homozygosity that acts site by site is real: a sample from a structured population, scored
+against the whole cohort's frequencies, shows it (the Wahlund effect). The fitted coefficient
+absorbed that; the not-inbred state throws it away. The outbred samples' changes in the structured
+cohort (§4) have the same cause.
+
+**Proposed fix (owner's decision):** a sample judged not inbred is called at its fitted genome-wide
+coefficient, as principled did before the merge, instead of at 0. Its calls then return to the base
+exactly. Samples with segments are unchanged. The F = 1 group and the trio show that path is
+not harmful.
+
 ## 5. What is left before merging into principled
 
 1. rick's accuracy suite with segments on: running from 00ac9324, results under
