@@ -1,0 +1,453 @@
+# ng — reads that did not come from this sample's copies of this locus
+
+*Spec, revised 2026-12-13, branch `read-stray`. Approved by the owner on 2026-12-13, with the
+open questions settled in §10. It replaces the draft of the same day built around a per-site "stray copy",
+which the measurements rejected (§1.3; the draft is kept as `tmp/rs/read_stray_draft1_stray_copy.md`).
+Amends [`read_likelihoods.md`](read_likelihoods.md) §2.1–§2.3 (the third term) and §3.6
+(contamination), [`parameters_file.md`](parameters_file.md) §3.3–§3.4, and
+[`psp_file_format.md`](psp_file_format.md). Measurements behind it:
+[`../../reports/implementations/read_stray_phase1_2026-12-13.md`](../../reports/implementations/read_stray_phase1_2026-12-13.md),
+called *the phase-1 report* below.*
+
+## 1. What this is
+
+### 1.1 The problem
+
+A read at a locus can come from somewhere other than this sample's own two copies of the locus:
+
+| where the read came from | what the aligner says | how often, measured |
+|---|---|---|
+| **another copy the reference holds** (a gene family, a segmental duplication) | a low mapping quality (MAPQ) | rises steeply as MAPQ falls; §1.2 |
+| **another individual's DNA** (contamination) | an ordinary MAPQ | the same share at every MAPQ |
+| **a copy the sample carries and the reference lacks** (a hidden duplication) | an ordinary MAPQ | a few sites, each with a large share of reads |
+
+pvc uses MAPQ today, but far below what it is worth. A read's MAPQ enters its error as
+`max(base error, 10^(−MAPQ/10))` (`minted_ln_read_error`,
+`src/locus_generation/pileup/open_record.rs:4030-4036`). It also enters the read weight's chance of
+being misplaced, discounted about 90-fold for a read without other differences
+(`src/read/misplacement.rs:183-191`). Both take the aligner's number as calibrated. It is not.
+
+### 1.2 What was measured
+
+**The aligner overstates its confidence, and by how much depends on the read group.** On HG002 at
+30x (novoalign, MAPQ up to 70), a read's chance of showing the other allele at a homozygous site,
+by stated MAPQ (phase-1 report §3.7):
+
+| stated MAPQ | 20–29 | 30–39 | 40–49 | 50–59 | 60–69 | 70 |
+|---|---:|---:|---:|---:|---:|---:|
+| observed, Phred | 14.4 | 20.7 | 25.6 | 27.7 | 31.4 | 34.0 |
+| mate elsewhere, Phred | 8.1 | 16.5 | 14.5 | 16.0 | 19.5 | 27.3 |
+
+On tomato at about 3x (minimap2, MAPQ up to 60), after each CRAM's own rate at MAPQ 60 is
+subtracted, the excess at MAPQ 20–29 ranges from 30 to 300 per 1,000 reads across 13 BioProjects.
+Within a project, CRAMs differ too, and a CRAM's rate repeats across two independent halves of the
+sites: Spearman correlation 0.37 to 0.81 (phase-1 report §3.9). **So the rate belongs to the read
+group**, and has to be measured on its own reads.
+
+**A rate measured on the sample's own reads improves calls.** On HG002 at 30x, the 50,589 sites
+with reads below MAPQ 60 and a truth genotype were called with the stated MAPQ and with a table
+fitted without the truth (phase-1 report §3.8). Confident wrong calls fell from 6,807 to 5,509, and
+confident right calls rose from 38,051 to 38,789. True heterozygotes made homozygous rose from 8 to 20.
+
+**The fit recovers the truth.** The fitted rates match those measured with the GIAB truth within
+about 1 Phred in 11 of 12 classes, once the 3 in 100 truth homozygous sites whose reference reads
+are 20% or more of the site are set aside. Those look like hidden duplications, and the fit sets
+them aside on its own by calling them heterozygous.
+
+### 1.3 What was rejected, and why
+
+- **A per-site "stray copy" told apart by the reads' signs** (mate placement, other differences,
+  MAPQ). Measured truth-free on 11,128 unbalanced HG002 sites, it removed about as many true
+  heterozygotes as wrong calls, and made 1,322 true heterozygotes confidently wrong (phase-1 report
+  §3.6). The reason is **reference bias**. In duplicated sequence, a true heterozygote's
+  alternative reads map worse than its reference reads (the minority allele is the alternative at
+  91 in 100 of them). So a true heterozygote shows the same signature as misplaced reads: an
+  unbalanced allele on lower-MAPQ reads.
+- **A catalog of the reference's duplications.** What is a duplication depends on what the mapper
+  can tell apart: the same read is ambiguous without its mate and placed with it (owner,
+  2026-12-13). MAPQ is the mapper's own statement of that, so MAPQ is the signal.
+
+### 1.4 Goals
+
+1. **Each read's chance of being misplaced comes from a table measured on its read group**, by MAPQ
+   class and mate placement, instead of from the aligner's number taken as calibrated.
+2. **The share that is the same at every MAPQ is kept apart from the share that grows as MAPQ
+   falls.** The first is the sample's (contamination, its own genotype differences from its group);
+   the second is the mapper's (misplacement).
+3. **At every depth and cohort size, the table is either measured or written as absent**, and an
+   absent table leaves the stated MAPQ in force.
+4. **Contamination is covered without sequencing batches**, and no read is counted twice where the
+   batch-based contamination fit also runs (§5).
+
+**Measures of success:**
+
+- QUAL and GQ calibration by region (observed against claimed Phred, `tmp/rs/calib.py`);
+- the 1,483 homozygous-alternative sites called heterozygous where DeepVariant is right or silent;
+- SNPs missed at DeepVariant's false count;
+- the contaminated libraries of the structured simulation without batches (440 false heterozygotes
+  today; 11 with batches).
+
+### 1.5 Non-goals
+
+- **Telling a reference-biased true heterozygote from misplaced reads at one sample.** Measured
+  (§1.3), they look the same in that sample's reads. This design gives each read an honest weight;
+  it does not settle those sites. A cohort can, because a copy's difference recurs in every sample
+  at a similar share and a real allele does not. That is the hidden-duplication filter's ground
+  (`hidden_paralog_filter.md`).
+- **Hidden duplications.** The same filter's subject. They appear here only as sites the fit must
+  not learn from (§3.3).
+- **The QUAL formula, the site prior and the artifact penalties.** The phase-1 report finds the
+  overconfidence in the likelihoods (§3 there).
+- **The STR path.** Its third term (`read_likelihoods.md` §4.5) is untouched.
+
+## 2. Vocabulary
+
+- **MAPQ class.** A read's stated MAPQ in a band: 20–29, 30–39, 40–49, 50–59, 60 up to one below the
+  read group's highest MAPQ, and the highest MAPQ itself. The highest value is a class of its own
+  because aligners give it to reads they consider unique (novoalign 70, BWA and minimap2 60), and
+  it behaves differently from its neighbours in both aligners measured. Reads below 20 are dropped
+  by the read filter, as now.
+- **Mate placement.** *In place*: the read is paired, its mate is mapped on the same contig, and the
+  fragment is 1 to `B` bases long, where `B` is the read group's fragment-length bound (§6).
+  *Elsewhere*: any other paired read. *Unpaired*: a read from a single-end library.
+- **Read class.** A MAPQ class and a mate placement together.
+- **Misplacement table.** Per read group, for each read class, the chance `t_k` that a read of class
+  `k` was placed here from another copy the reference holds.
+- **The floor.** Per read group, the share of its reads that disagree with their site's genotype at
+  the top MAPQ class: misreads, contamination and, in a cohort, the sample's own genotype
+  differences from its group. It is the same at every MAPQ. The table holds only what rises above
+  it.
+- **Settled site.** A site whose genotype for this sample is near certain *before this read group's
+  reads are counted*: from the sample's own other read groups when they are deep, or from the other
+  samples of its genetic group (§3.3).
+- **Absent.** Not measured. The stated value is used in its place, and the parameters file says so
+  (`parameters_file.md` §5).
+- Terms from the rest of pvc as before: the **read weight** `m_r`, the **third term** with `u = 1`, an
+  **observation** (the walk's pooling of reads that show the same allele in one read group), the
+  **psp** (`read_likelihoods.md` §2.1–§2.3).
+
+## 3. The misplacement table
+
+### 3.1 How a read is weighed
+
+A read keeps the read weight's form (`read_likelihoods.md` §2.1 as amended 2026-12-11;
+`src/calling/likelihood/generic.rs:1076-1081`):
+
+```text
+row term of read r  =  (1 − m_r) · this_sample(r | g)  +  m_r · u,        u = 1
+
+m_r  =  1 − (1 − a_r) · (1 − d_r)
+a_r  =  t_k                 the read group's table at the read's class k, if measured
+     =  10^(−MAPQ_r/10)     the stated value, if the table is absent
+d_r  =  as today            a copy the aligner could not see: π_d with the read's other
+                            differences (misplacement.rs:183-208), and the reference base at
+                            its sample's homozygous variants (§4)
+```
+
+`a_r` is no longer discounted by the read's matches: the table measured what a read of that class
+actually does, matches included.
+
+**The whole row, today and after.** Today a read scores (`read_likelihoods.md` §2.1, §3.6;
+`generic.rs:1011-1021`, `1070-1081`):
+
+```text
+today:  (1 − m_A) · [ (1 − m_r) · ((1 − c) · own + c · q(o))  +  m_r · u ]  +  m_A
+        m_r from 10^(−MAPQ/10) and π_d, both discounted by the read's matches; MAPQ also in own's error
+        c only with --sequencing-batches; m_A from the mapping-quality contrast
+```
+
+After this spec:
+
+```text
+after:  (1 − m_r) · ((1 − f) · own + f · v(o))  +  m_r · u
+        m_r = 1 − (1 − a_r)(1 − d_r)      a_r from the read group's table (§3.2); d_r as today plus §4
+        f, v(o) = c, q(o) with batches;   s, u without (§5)
+        own's error: base error only;      m_A = 0 where the table is fitted (§7)
+```
+
+So the term keeps its two slots. One is a share that is the same for every read of the read group
+(foreign reads). The other is a chance per read that grows as MAPQ falls (misplaced reads). What
+changes is where each number comes from.
+
+**MAPQ leaves the read's error.** The error becomes the base error alone, from the recalibrated
+table (`base_quality_recalibration.md` §3.4), floored as now at `min(m_r, 1/1000)`
+(`misplacement.rs:610-634`). Otherwise MAPQ would count twice, once as an error and once as `a_r`.
+
+### 3.2 What the table holds
+
+For each read group, one value per read class, `t_k`, with:
+
+- its warrant: `fitted`, or `absent` with the stated value used;
+- the reads and the settled sites it was measured on.
+
+The top MAPQ class with the mate in place keeps its stated value: the floor is measured there
+(§3.3, §5), so it cannot also be read as misplacement.
+
+**Classes are pooled when too thin.** A class with fewer than 100 reads at settled sites borrows
+the rate of the read group's mate-placement total at its MAPQ class, then the sample's read groups
+pooled. If those fall short too, it is absent. This is the same order of fallbacks the run-class
+correction uses (`base_quality_recalibration.md` §3.5).
+
+**The table never claims a read is better placed than the aligner says.** Where the fit gives
+`t_k < 10^(−MAPQ_mid/10)` at the class's middle MAPQ, the stated value is kept. On HG002 at 30x
+every fitted class was above its stated value. On tomato, the classes that came out below it were
+within counting noise of zero excess. The rule stops a thin class from claiming better placement
+than the aligner does.
+
+### 3.3 Where it is fitted
+
+**In the parameter pre-pass, from the psps**, per read group, alongside the other per-read-group
+numbers (`parameters_file.md` §3.3–§3.4). Not in the recalibration's first pass. That pass runs
+before the psp is written, one sample at a time, so it cannot see the other samples a shallow
+sample depends on.
+
+**The model** (prototype `tmp/rs/em_fit.py`, phase-1 report §3.8) is fitted at biallelic SNP sites
+of the sample:
+
+- Each site's genotype is unknown, with a prior (below).
+- A read of class `k` is misplaced with chance `t_k`. Otherwise it shows its genotype's allele,
+  with its base error.
+- A heterozygote shows its alternative allele with a chance `h_k` per class, which lets reference
+  bias grow as MAPQ falls.
+- A misplaced read shows the reference base at a homozygous-alternative site. That is what makes
+  `t_k` measurable there: the other copy usually carries the reference base where this sample's
+  own copy has changed. At a reference-homozygous site, and in a heterozygote, the base a misplaced
+  read shows is fitted, one number each.
+- The fit is EM over the sites.
+
+**Which sites the table is learned from, by depth.** One rule decides, and the threshold is the
+one the recalibration uses:
+
+| the sample | genotype prior at a site | sites `t_k` is learned from |
+|---|---|---|
+| mean depth 15 or more | the run's site prior | every biallelic SNP site of the sample |
+| below 15, in a cohort | the leave-one-out allele frequency of the sample's genetic group (`[population_structure]`, `parameters_file.md` §3.5a) | settled sites only: prior for one genotype ≥ 0.999 |
+| below 15, alone | — | none: the table is absent |
+
+- **Deep samples learn from their own reads.** On HG002 at 30x this recovers the truth within
+  about 1 Phred (§1.2).
+- **Shallow samples cannot.** At about 3 reads a site, one stray reference read is explained
+  almost as well by calling the site heterozygous. The 3x fit put almost no misplacement on reads
+  with the mate in place: 25 to 35 Phred, against a truth of 13 to 19. Restarting from the 30x
+  values and constraining the shape did not change that (phase-1 report §3.8).
+- **With genotypes known from outside, 3 reads are enough.** With the 30x fit's genotypes fixed,
+  the 3x reads recovered the in-place rates within about 1 Phred at five of the six MAPQ classes.
+- **Uninformed sites must not feed the table.** Learning from them too put 23.8 Phred at MAPQ 70,
+  against 39.1.
+- **In a diverse cohort, settled sites come from the genetic group, not the whole cohort.** In the
+  2,176-sample tomato cohort, a 1 Mb region held one biallelic SNP with a fitted frequency of 0.95
+  or more. Within single BioProjects, 6 to 2,600 sites per Mb were near-fixed, depending on the
+  project (phase-1 report §3.9).
+
+**Sites the fit sets aside.** Any site where the reads disagreeing with the settled genotype are
+20% or more of the read group's reads is left out. A misplacement rate does not produce such a
+share; a hidden duplication or a wrong settled genotype does. In the deep-sample fit the EM does
+this on its own (§1.2); for settled sites it is an explicit rule.
+
+**The floor is removed before `t_k` is read off.** The table's top class (MAPQ maximum, mate in
+place) measures the read group's floor `φ`. Every other class's `t_k` is its fitted rate minus
+`φ`, and not below the stated value (§3.2). Measured on tomato: at a project's near-fixed sites, a
+CRAM's own MAPQ-60 reads show the reference 4 to 46 times per 1,000, because accessions differ from
+their group at some of them. That share is the same at every MAPQ, and the excess above it is what
+grows as MAPQ falls (phase-1 report §3.9).
+
+### 3.4 What the psp carries
+
+**Today** an observation keeps its reads' MAPQ only as a sum and a sum of squares (`mapq_sum`,
+`mapq_sum_sq`, `src/calling/likelihood/mod.rs:1596-1650`). It keeps their read weights in three
+pooled groups (`MisplacementSums`, `src/types.rs:585-596`).
+
+**Decision:** each observation's reads are split by read class, and each class keeps its read count
+and its `MisplacementSums` for `d_r`. Since the table is fitted after the walk, `a_r` is formed at
+calling from the class, and `m_r` with it. Most observations hold one class. The split is stored
+sparsely, so an observation pays only for the classes it has.
+
+The header gains, per read group:
+
+- its highest MAPQ, which defines the top class;
+- its fragment-length bound `B`;
+- whether the read group is paired.
+
+The psp format moves from 1.5 (`src/psp/header.rs:530`) to 1.6, and a 1.5 psp is refused, as with
+earlier bumps.
+
+*Rejected:* exact MAPQ per observation. It would cost more than the classes and add nothing the
+fit can measure: at 3x, a class of ten MAPQ values already holds only a few hundred reads per read
+group over 10 Mb.
+
+## 4. Reference bases at homozygous variants
+
+**Decision: on**, counted as `PVC_MISPLACE_REF_AT_HOM=on` counts it today (`misplacement.rs:536-570`),
+inside `d_r`. Measured on HG002 at 30x (phase-1 report §4):
+
+- it turns 210 of the 1,483 homozygous-alternative sites called heterozygous to `1/1`;
+- it costs 11 true heterozygotes;
+- QUAL and GQ calibration do not change.
+
+It is depth-aware already: each counted base is weighted by the chance a column of that depth
+could confirm a homozygous variant (`confirmation_at`). Its effect at about 3x is unmeasured (§9,
+test 6).
+
+## 5. The floor, and contamination without batches
+
+### 5.1 One slot per read group
+
+Each read group has one foreign share and one estimator that fills it:
+
+| | batches declared (`--sequencing-batches`) | no batches (the default) |
+|---|---|---|
+| estimator | the contamination fit, unchanged (`src/parameter_estimation/joint/fit.rs:2178-2207`) | §5.2 |
+| what a foreign read shows | the batch's frequency of the allele, `q(o)` (`read_likelihoods.md` §3.6) | `u = 1` |
+| row | `(1 − c) · own + c · q(o)`, as now | `(1 − s) · own + s · u` |
+
+**No read counts twice.** Where the contamination fit has run, `s` is absent for that read group,
+not added to `c`. The misplacement table measures only what rises above the floor (§3.3), so a
+foreign read, which shows up at every MAPQ, is never read as misplaced.
+
+### 5.2 The share from the floor
+
+At a deep sample's homozygous-alternative sites, its reads at the top class showing the reference
+base are:
+
+```text
+φ  =  misread rate into the reference base  +  s · E[1 − p]  +  hidden duplications
+```
+
+- **The misread rate** comes from the read group's recalibrated table, so it is known.
+- **Hidden duplications** are kept out by the 20% rule of §3.3. On HG002 at MAPQ 60, the sites over
+  10% hold 9 in 100 of the reference reads at homozygous-alternative calls. Single stray reads hold
+  80 in 100 (phase-1 report §3.5).
+- **`E[1 − p]`** is the chance the contaminant lacks a variant this sample carries on both copies.
+  In a cohort it is the cohort's frequency. At one sample it is the site prior's expectation,
+  `α_ref / (α_ref + α_alt + 2)`, about a third at the stated human prior. Soft: a neutral spectrum
+  stands in for the contaminant's population.
+
+**What one sample can see.** HG002, which has no known contamination, has `φ` of 0.11 to 0.15 per
+1,000 at MAPQ 70. A 2% contaminant would add about 6 per 1,000, so a share well under 1% is visible
+at one sample at 30x. At 3x the same sites hold a tenth of the reads, so the share is about three
+times less precise; a 2% contaminant is still far above the floor. Neither depth was measured with
+a contaminated sample; the structured simulation is the test (§9).
+
+**Kept from the contamination fit:**
+
+- the estimate is made jointly with the genotypes;
+- the check against hybrids applies: a share is reported only if a heterozygote excess does not
+  explain the same reads as well (`doc/user/methods.md`, "Contamination");
+- below the depth where the share can be told from heterozygosity, `s` is absent, not a fitted zero.
+
+**In a shallow cohort sample, `φ` mixes contamination with the sample's own differences from its
+group** (§3.3). The two cannot be told apart from the floor alone. There `s` is absent unless the
+batch-based fit runs (§10 Q4).
+
+## 6. Where each number is fitted
+
+| number | grain | fitted by | when not identified | soft? |
+|---|---|---|---|---|
+| `t_k`, the misplacement table | read group | parameter pre-pass, EM of §3.3 | absent: stated MAPQ | — |
+| `h_k`, a heterozygote's alternative share per class | read group | the same EM | 0.5 | used only by the fit |
+| `φ`, the floor | read group | the same EM, top class | absent | — |
+| `s`, foreign share without batches | read group | §5.2 | absent | `E[1 − p]` at one sample |
+| `B`, the fragment-length bound | read group | recalibration's first pass: the 99.9th percentile of proper pairs' fragment lengths | 1,500 bases | yes |
+| `π_d`, copies the aligner could not see | sample | as today | `1 × 10⁻⁴` | yes |
+
+**The parameters file gains** a `[misplacement]` section: per read group, the table by class with
+each entry's warrant and read count; the floor; the foreign share and which estimator filled it.
+Same shape as the other sections (`parameters_file.md` §3.3).
+
+## 7. Boundaries with the other modules
+
+- **The mapping-quality contrast** (`src/calling/likelihood/mapping_contrast.rs`) gives a minority
+  allele's reads a chance `m_A` of being from elsewhere when they map well below the majority's.
+  Its prior is the aligner's `10^(−MAPQ/10)`, which `a_r` now replaces. Leaving it unchanged would
+  count MAPQ twice. **Decision for the first build:** where the read group's table is fitted, `m_A`
+  is zero. Where the table is absent, it runs as now. §10 Q1 says what
+  would add a contrast built on `a_r`.
+- **The hidden-duplication filter** (`hidden_paralog_filter.md`) judges a locus across the cohort.
+  It is where a reference-biased heterozygote is told from a recurring copy (§1.5).
+- **Base-quality recalibration** (`base_quality_recalibration.md`) is unchanged, apart from its
+  first pass also measuring `B` and each read group's highest MAPQ.
+- **Contamination** with batches is unchanged (§5.1).
+
+## 8. Across the range
+
+- **One sample, deep.** The table and the floor come from its own reads. HG002 at 30x is the test.
+- **One sample, shallow.** No table (stated MAPQ) and no foreign share. MAPQ leaves the read's error
+  in every case, so this sample's low-MAPQ reads count for more than today until a table exists.
+  §10 Q2 gives the reason and the check.
+- **A cohort, shallow samples.** Each read group's table is learned at sites its genetic group
+  settles. This depends on the groups: without them, a diverse cohort settles too few sites and the
+  table is absent.
+- **Thousands of samples.** Everything is per read group and fitted from that read group's reads,
+  so cost grows linearly. The fit is small: the prototype, in Python, fitted 2.7 million reads at
+  110,000 sites within the few minutes each run took (not timed separately).
+- **300 reads a position.** The deep-sample fit applies. The risk is the one this caller already
+  carries (`read_likelihoods.md` §3.8): a misfitted rate multiplied over 300 reads. HG002 at 300x is
+  the test.
+
+## 9. How we know it works
+
+**Unit tests:**
+
+1. With every table absent, `m_A` as now and the error's MAPQ term kept, the row equals today's to
+   the bit.
+2. A read's MAPQ enters once: with a fitted table, the error has no MAPQ term and `m_A = 0`.
+3. A pooled observation split by class equals its reads scored one by one, to the tolerance of
+   `read_likelihoods.md` §2.3.
+4. The EM recovers a planted table from simulated reads at 30x, and at 3x with settled sites; at 3x
+   without them, it reports the table absent.
+5. Where batches are declared and contamination fitted, `s` is absent (no double count).
+6. At three reads a position, a true heterozygote's lone reference read gets a reference-at-homozygous
+   count no larger than `confirmation_at` at depth 3, and the call keeps `0/1`.
+
+**Measurements**, each against principled at the same depth and regions:
+
+| data | depths | what must move | what must not |
+|---|---|---|---|
+| HG002, the handoff's sites plus random windows | 5x, 10x, 15x, 30x; 300x on chromosomes 1–22 | calibration in low-mappability and segmental-duplication regions; the 1,483 | true heterozygotes lost; SNPs missed at DeepVariant's false count |
+| HG002 downsampled to 3x, as one sample | 3x | nothing beyond what §8 states: the table absent | — |
+| structured simulation, no batches | 3x, 10x, 30x | the 5 contaminated libraries' false heterozygotes | clean libraries' calls; their `s` (absent or 0) |
+| tomato, within genetic groups | about 3x | tables fitted; each read group's table repeats across halves of its settled sites | calls inside heterozygous stretches |
+| refine_sim F2 | 1x, 2x | nothing: no foreign share fitted on hybrids | — |
+
+## 10. Decisions on the questions the first draft left open
+
+Settled 2026-12-13; the owner delegated them. Each names the measurement that would reopen it.
+
+- **Q1. A mapping-quality contrast built on `a_r`: not in the first build.** Where a table is
+  fitted, `m_A` is zero (§7). The contrast could add one thing a table cannot: a site whose reads
+  all map worse than their class's average. Whether that exists in practice is measured on HG002 at
+  30x by running the first build with the contrast on and off. It is reopened only if the contrast
+  removes confident wrong calls that the table leaves.
+- **Q2. A shallow sample alone: MAPQ leaves the read's error there too.** One rule everywhere: the
+  error is the base error, and MAPQ enters as `a_r`, at its stated value when the table is absent.
+  The two treatments are close in size. A read at MAPQ 20 today has an error of 1 in 100; after,
+  its own error is its base error, and 1 in 100 of its weight goes to `u = 1`. What differs is that
+  `a_r` is no longer discounted for a read without other differences, so such reads count for
+  somewhat less than today. HG002 downsampled to 3x, as one sample, is the check (§9). If its
+  calibration worsens, read groups without a table go back to today's error and discount, and
+  nothing else changes.
+- **Q3. The allele-balance penalty is unchanged.** Its share of the calibration gain is measured
+  again once the table is in. A penalty that the table makes redundant is a separate change.
+- **Q4. A shallow cohort without batches: `s` is absent in this build.** The floor there mixes
+  contamination with the sample's own differences from its group, and nothing in this design tells
+  them apart. Fitting contamination against the sample's genetic group, as if the group were a
+  batch, is a separate topic. The structured simulation at 3x without batches measures what is
+  left uncovered.
+- **Q5. Read length and insert size are not class keys.** Each read group has its own table. A
+  cohort with read groups too thin for their own table is what would reopen it; the pooling of
+  §3.2 covers thin classes until then.
+
+## 11. Reuse map
+
+| what | existing code | change |
+|---|---|---|
+| read weight | `src/read/misplacement.rs` (`ln_odds`, the look-ahead) | `a_r` moves to calling; `d_r` keeps its form and gains §4 |
+| read error | `minted_ln_read_error`, `open_record.rs:4030-4036` | base error alone |
+| pooled weights | `MisplacementSums`, `src/types.rs:585-596` | split by read class |
+| the row | `src/calling/likelihood/generic.rs` (`assemble_genotype_log_likelihood_row`) | forms `m_r` from the class and the table |
+| mapping-quality contrast | `src/calling/likelihood/mapping_contrast.rs` | off where a table is fitted |
+| mate position | `src/read/aligned_read.rs:158-168` | read into the class |
+| first pass | `src/base_quality_recalibration/` | also measures `B` and the top MAPQ |
+| genetic groups | `src/parameter_estimation/joint/genetic_groups.rs` | supplies the leave-one-out group frequency |
+| contamination fit | `src/parameter_estimation/joint/contamination.rs`, `fit.rs:2178` | unchanged; `s` fills the other branch |
+| prototypes | `tmp/rs/em_fit.py`, `em_extract.py`, `tomato_*.py` | the EM and the floor rule, to port |
