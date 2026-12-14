@@ -30,7 +30,8 @@ pub enum LocalInbreeding {
 impl LocalInbreeding {
     /// The coefficient sample `run_sample` is called with at `region`, which starts the locus;
     /// `genome_wide` is the parameters file's value, which a sample whose coefficient was declared
-    /// takes, and so does a sample the decision found not inbred (spec §3.6).
+    /// takes, and so does a sample the decision found not inbred or whose segments it could not
+    /// trust (spec §3.6).
     #[must_use]
     pub fn coefficient(
         &self,
@@ -42,7 +43,7 @@ impl LocalInbreeding {
             Self::Constant(coefficient) => *coefficient,
             Self::Segments(samples) => {
                 let sample = &samples[run_sample];
-                if sample.is_declared() || sample.is_not_inbred() {
+                if sample.is_declared() || sample.is_not_inbred() || sample.is_untrustworthy() {
                     return genome_wide;
                 }
                 let value = sample.coefficient_at(region.contig.get(), region.start.get());
@@ -54,7 +55,7 @@ impl LocalInbreeding {
 
 /// **The coefficient `run_sample` is called with at the locus starting `region`**: the run's
 /// segments' where it has them, otherwise `genome_wide`, the parameters file's value (also for a
-/// sample the step found not inbred or whose coefficient was declared).
+/// sample the step found not inbred or untrustworthy, or whose coefficient was declared).
 ///
 /// **The per-site coefficient replaces the genome-wide one; it is never applied on top of it**
 /// (owner, 2026-12-06; `local_autozygosity.md` §1). The segment's value is already the mixture
@@ -140,22 +141,27 @@ mod tests {
         }
     }
 
-    /// **A sample with no inbred region is called at its fitted genome-wide coefficient**, as when
-    /// the step is not run (owner, 2026-12-13). Called at 0 instead, `inbreeding_sim`'s samples
-    /// whose inbreeding acts site by site, with no runs (F 0.25 to 0.75), lost what the fitted
-    /// coefficient held: at 3x, homozygotes called heterozygous 1,659 → 8,917.
+    /// **A sample with no inbred region, or whose segments cannot be trusted, is called at its
+    /// fitted genome-wide coefficient**, as when the step is not run (owner, 2026-12-13 and
+    /// 2026-12-14). Called at 0 instead, `inbreeding_sim`'s samples whose inbreeding acts site by
+    /// site, with no runs (F 0.25 to 0.75), lost what the fitted coefficient held: at 3x,
+    /// homozygotes called heterozygous 1,659 → 8,917. Its F 0.5 and 0.75 samples are the
+    /// untrustworthy ones, which stopped the run before 2026-12-14.
     #[test]
-    fn a_not_inbred_sample_is_called_at_its_fitted_coefficient() {
-        let source = LocalInbreeding::Segments(Arc::new(vec![SampleSegments::without_segments(
-            "plant",
-            segments::NOT_INBRED,
-        )]));
-        for genome_wide in [0.0, 0.42, 0.99] {
-            let genome_wide_f = InbreedingF::try_new(genome_wide).expect("a coefficient");
-            assert_eq!(
-                inbreeding_at(Some(&source), 0, region(5), genome_wide_f).get(),
-                genome_wide
-            );
+    fn a_not_inbred_or_untrustworthy_sample_is_called_at_its_fitted_coefficient() {
+        for outcome in [segments::NOT_INBRED, segments::UNTRUSTWORTHY] {
+            let source =
+                LocalInbreeding::Segments(Arc::new(vec![SampleSegments::without_segments(
+                    "plant", outcome,
+                )]));
+            for genome_wide in [0.0, 0.42, 0.99] {
+                let genome_wide_f = InbreedingF::try_new(genome_wide).expect("a coefficient");
+                assert_eq!(
+                    inbreeding_at(Some(&source), 0, region(5), genome_wide_f).get(),
+                    genome_wide,
+                    "{outcome}"
+                );
+            }
         }
     }
 }

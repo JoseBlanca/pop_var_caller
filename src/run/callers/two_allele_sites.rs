@@ -47,7 +47,6 @@ pub(crate) fn walk_two_allele_snp_sites<Source>(
     mut cache: ObservationCache<Source>,
     inputs: CohortCallingInputs<'_>,
     prior: &(dyn GenotypePriorModel + Sync),
-    by_groups: bool,
     on_site: &mut impl FnMut(GenomeRegion, TwoAlleleSiteLikelihoods) -> Result<(), RunError>,
 ) -> Result<TwoAlleleWalkCounts, RunError>
 where
@@ -117,7 +116,6 @@ where
             prior,
             context.calling_loop_config,
             &mut worker.scratch,
-            by_groups,
         );
         LocusSeen::Scored(region, site)
     };

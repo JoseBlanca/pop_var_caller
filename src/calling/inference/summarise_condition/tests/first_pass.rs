@@ -77,7 +77,6 @@ fn the_first_pass_reads_calling_s_likelihoods_and_frequency_at_random_mating() {
             &MarginalizedDirichletPrior,
             &RunnableCallingLoopConfig::default(),
             &mut scratch,
-            false,
         );
         let copies = called_by_the_loop.cohort_expected_copies().copies();
         assert_eq!(site.alternative_copies, copies[1]);
@@ -130,7 +129,6 @@ fn a_fitted_contamination_fraction_moves_the_first_pass_s_likelihoods() {
             &MarginalizedDirichletPrior,
             &RunnableCallingLoopConfig::default(),
             &mut scratch,
-            false,
         );
         let row = site.log_likelihoods[2].expect("every sample is callable here");
         row[2] - row[1]
@@ -179,7 +177,6 @@ fn a_ruled_out_sample_has_no_first_pass_row() {
         &MarginalizedDirichletPrior,
         &RunnableCallingLoopConfig::default(),
         &mut scratch,
-        false,
     );
     assert!(site.log_likelihoods[0].is_some());
     assert!(site.log_likelihoods[1].is_some());
@@ -187,12 +184,11 @@ fn a_ruled_out_sample_has_no_first_pass_row() {
     assert!((site.copies_scored - 4.0).abs() < 1e-9);
 }
 
-/// **With the run's genetic groups, the first pass's frequency is calling's own loop run with
-/// those groups**, each group's copies add up to the cohort's, and the likelihood rows, which no
-/// prior reaches, do not move. **A cohort of one group reads the same with the switch on or off**,
-/// to the bit, and hands back no group copies.
+/// **The first pass compares each sample with the cohort as one group, whatever genetic groups the
+/// parameters hold** (owner, 2026-12-14: the switch to the groups' frequency changed nothing on
+/// the structured cohort and was dropped). A split cohort reads the same as one group, to the bit.
 #[test]
-fn the_first_pass_with_groups_reads_calling_s_grouped_loop() {
+fn the_first_pass_reads_the_cohort_as_one_group_whatever_the_groups() {
     use crate::genetic_groups::GroupMembership;
     let (alleles, _) = generic_locus(1);
     let reference = [observation(0, 0, 8, 4, 4)];
@@ -232,7 +228,7 @@ fn the_first_pass_with_groups_reads_calling_s_grouped_loop() {
         )
         .with_group_membership(membership)
     };
-    let first_pass = |parameters: &FrozenParameters<'_>, by_groups| {
+    let first_pass = |parameters: &FrozenParameters<'_>| {
         two_allele_site_likelihoods(
             &evidence,
             parameters,
@@ -240,39 +236,7 @@ fn the_first_pass_with_groups_reads_calling_s_grouped_loop() {
             &MarginalizedDirichletPrior,
             &RunnableCallingLoopConfig::default(),
             &mut worker_scratch(),
-            by_groups,
         )
     };
-
-    let split = run(&groups);
-    let grouped = first_pass(&split, true);
-    let pooled = first_pass(&split, false);
-    let called = shipped_arm().call_locus(
-        &evidence,
-        &split,
-        alleles.clone(),
-        &the_loop_everywhere(),
-        &mut worker_scratch(),
-    );
-    let copies = called.cohort_expected_copies().copies();
-    assert_eq!(grouped.alternative_copies, copies[1]);
-    assert_eq!(grouped.log_likelihoods, pooled.log_likelihoods);
-    assert_ne!(
-        grouped.alternative_copies, pooled.alternative_copies,
-        "the groups move the loop's frequency, or this test compares nothing"
-    );
-    assert_eq!(grouped.group_copies.len(), 2);
-    let alternative_sum: f64 = grouped.group_copies.iter().map(|[copies, _]| copies).sum();
-    let chromosome_sum: f64 = grouped
-        .group_copies
-        .iter()
-        .map(|[_, chromosomes]| chromosomes)
-        .sum();
-    assert!((alternative_sum - grouped.alternative_copies).abs() < 1e-9);
-    assert!((chromosome_sum - grouped.copies_scored).abs() < 1e-9);
-    assert!(pooled.group_copies.is_empty());
-
-    let one_group = run(&whole_cohort);
-    assert_eq!(first_pass(&one_group, true), first_pass(&one_group, false));
-    assert!(first_pass(&one_group, true).group_copies.is_empty());
+    assert_eq!(first_pass(&run(&groups)), first_pass(&run(&whole_cohort)));
 }

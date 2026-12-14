@@ -17,8 +17,8 @@
 //! the same contig, and the last one to the contig's end. A locus before a contig's first segment
 //! takes the first segment's value; a contig with no segment takes the sample's genome-wide
 //! mixture. `<outcome>` is `segments`, `not_inbred`, `untrustworthy` or `declared` (spec §3.6):
-//! only `segments` has segment lines; a `not_inbred` or `declared` sample is called at the
-//! parameters file's genome-wide value, and calling refuses a file holding an `untrustworthy` one.
+//! only `segments` has segment lines; every other sample is called at the parameters file's
+//! genome-wide value, and calling names the `untrustworthy` ones in its log (owner, 2026-12-14).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -31,7 +31,8 @@ pub const DECLARED: &str = "declared";
 /// The outcome word of a sample with no inbred region: the parameters file's genome-wide
 /// coefficient everywhere, as when the step is not run (owner, 2026-12-13).
 pub const NOT_INBRED: &str = "not_inbred";
-/// The outcome word of an inbred sample whose segments cannot be trusted: calling refuses it.
+/// The outcome word of an inbred sample whose segments cannot be trusted: the parameters file's
+/// genome-wide coefficient everywhere, the sample named in the log (owner, 2026-12-14).
 pub const UNTRUSTWORTHY: &str = "untrustworthy";
 
 /// The format line every segments file starts with.

@@ -5,16 +5,12 @@
 //! compressed with zstd:
 //!
 //! ```text
-//!   magic       8 bytes  "PVCAZEM3"
+//!   magic       8 bytes  "PVCAZEM4"
 //!   samples     u32
-//!   groups      u32: the genetic groups the first pass compared samples with; 1 for the cohort
 //!   chunks      repeated:
 //!     sites                 u32
 //!     site table length     u64, then the site table, compressed: per site contig u32,
 //!                           position u64, alternative frequency f32, samples scored f32
-//!     group table           only where groups > 1: length u64, then, compressed, per site and
-//!                           group the group's expected alternative copies f32 and chromosomes
-//!                           f32
 //!     slice lengths         u32 per sample
 //!     slices                per sample, its sites' likelihoods, three bytes a site, compressed
 //!                           on its own
@@ -32,7 +28,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 8] = b"PVCAZEM3";
+const MAGIC: &[u8; 8] = b"PVCAZEM4";
 
 /// **Sites a chunk holds.** At 63 samples a chunk is about 0.8 MB before compression, small enough
 /// to hold one at a time and large enough that the per-chunk header is noise.
@@ -65,9 +61,6 @@ pub struct SiteRow {
     pub header: SiteHeader,
     /// One entry a sample of the run, in the run's order.
     pub likelihood_phred: Vec<[u8; 3]>,
-    /// Each genetic group's `[expected alternative copies, chromosomes]`, one entry a group, where
-    /// the file holds more than one group; empty otherwise.
-    pub group_copies: Vec<[f32; 2]>,
 }
 
 /// The linear likelihoods of three Phred bytes, the best 1.
@@ -110,19 +103,17 @@ pub struct EmissionFileWriter {
     path: PathBuf,
     out: BufWriter<File>,
     samples: usize,
-    groups: usize,
     pending: Vec<SiteRow>,
     stats: EmissionFileStats,
 }
 
 impl EmissionFileWriter {
-    /// Create the file for a run of `samples` samples compared with `groups` genetic groups (1: the
-    /// cohort as one).
+    /// Create the file for a run of `samples` samples.
     ///
     /// # Errors
     ///
     /// When the file cannot be created or written.
-    pub fn create(path: &Path, samples: usize, groups: usize) -> Result<Self, EmissionFileError> {
+    pub fn create(path: &Path, samples: usize) -> Result<Self, EmissionFileError> {
         let io = |action| {
             move |source| EmissionFileError::Io {
                 action,
@@ -134,17 +125,14 @@ impl EmissionFileWriter {
         out.write_all(MAGIC).map_err(io("writing"))?;
         out.write_all(&(samples as u32).to_le_bytes())
             .map_err(io("writing"))?;
-        out.write_all(&(groups.max(1) as u32).to_le_bytes())
-            .map_err(io("writing"))?;
         Ok(Self {
             path: path.to_path_buf(),
             out,
             samples,
-            groups: groups.max(1),
             pending: Vec::with_capacity(SITES_PER_CHUNK),
             stats: EmissionFileStats {
                 sites: 0,
-                bytes: (MAGIC.len() + 8) as u64,
+                bytes: (MAGIC.len() + 4) as u64,
             },
         })
     }
@@ -163,11 +151,6 @@ impl EmissionFileWriter {
             row.likelihood_phred.len(),
             self.samples,
             "a site row holds one entry a sample of the run"
-        );
-        assert_eq!(
-            row.group_copies.len(),
-            if self.groups > 1 { self.groups } else { 0 },
-            "a site row holds one entry a group where the file holds more than one group"
         );
         self.pending.push(row);
         if self.pending.len() == SITES_PER_CHUNK {
@@ -196,18 +179,6 @@ impl EmissionFileWriter {
             sites.extend_from_slice(&row.header.samples_scored.to_le_bytes());
         }
         let sites = compress(&sites)?;
-        let group_table = if self.groups > 1 {
-            let mut raw = Vec::with_capacity(n * self.groups * 8);
-            for row in &self.pending {
-                for [copies, chromosomes] in &row.group_copies {
-                    raw.extend_from_slice(&copies.to_le_bytes());
-                    raw.extend_from_slice(&chromosomes.to_le_bytes());
-                }
-            }
-            Some(compress(&raw)?)
-        } else {
-            None
-        };
         let mut slices = Vec::with_capacity(self.samples);
         let mut raw = Vec::with_capacity(n * 3);
         for sample in 0..self.samples {
@@ -223,10 +194,6 @@ impl EmissionFileWriter {
         chunk.extend_from_slice(&(n as u32).to_le_bytes());
         chunk.extend_from_slice(&(sites.len() as u64).to_le_bytes());
         chunk.extend_from_slice(&sites);
-        if let Some(table) = &group_table {
-            chunk.extend_from_slice(&(table.len() as u64).to_le_bytes());
-            chunk.extend_from_slice(table);
-        }
         for slice in &slices {
             chunk.extend_from_slice(&(slice.len() as u32).to_le_bytes());
         }
@@ -262,16 +229,11 @@ impl EmissionFileWriter {
     }
 }
 
-/// **What a read of an emission file returns**: the sites, each group's copies at them, and one
-/// vector of likelihood bytes for each sample asked for.
+/// **What a read of an emission file returns**: the sites, and one vector of likelihood bytes for
+/// each sample asked for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SitesAndLikelihoods {
     pub headers: Vec<SiteHeader>,
-    /// The genetic groups the file holds copies for; 1 where it holds none.
-    pub groups: usize,
-    /// `[expected alternative copies, chromosomes]`, `sites × groups`, site-major, where `groups`
-    /// is above 1; empty otherwise.
-    pub group_copies: Vec<[f32; 2]>,
     /// One vector a sample asked for, in the order asked, each one entry a site.
     pub likelihoods: Vec<Vec<[u8; 3]>>,
 }
@@ -315,9 +277,6 @@ pub fn read_samples(
             expected: run_samples,
         });
     }
-    input.read_exact(&mut word).map_err(io)?;
-    let groups = (u32::from_le_bytes(word) as usize).max(1);
-    let mut group_copies: Vec<[f32; 2]> = Vec::new();
     let mut headers = Vec::new();
     let mut likelihoods: Vec<Vec<[u8; 3]>> = vec![Vec::new(); samples.len()];
     let mut wanted: Vec<(usize, usize)> = samples
@@ -357,22 +316,6 @@ pub fn read_samples(
                 samples_scored: f32::from_le_bytes(field(16, 20).try_into().unwrap_or_default()),
             });
         }
-        if groups > 1 {
-            input.read_exact(&mut length).map_err(io)?;
-            compressed.resize(u64::from_le_bytes(length) as usize, 0);
-            input.read_exact(&mut compressed).map_err(io)?;
-            let raw = zstd::stream::decode_all(compressed.as_slice()).map_err(io)?;
-            if raw.len() != n * groups * 8 {
-                return Err(malformed());
-            }
-            for pair in raw.as_chunks::<8>().0 {
-                let (copies, chromosomes) = pair.split_at(4);
-                group_copies.push([
-                    f32::from_le_bytes(copies.try_into().unwrap_or_default()),
-                    f32::from_le_bytes(chromosomes.try_into().unwrap_or_default()),
-                ]);
-            }
-        }
         for slot in &mut lengths {
             input.read_exact(&mut word).map_err(io)?;
             *slot = u32::from_le_bytes(word);
@@ -400,8 +343,6 @@ pub fn read_samples(
     }
     Ok(SitesAndLikelihoods {
         headers,
-        groups,
-        group_copies,
         likelihoods,
     })
 }
@@ -410,9 +351,9 @@ pub fn read_samples(
 mod tests {
     use super::*;
 
-    /// Write `sites` rows for `samples` samples and `groups` groups.
-    fn written(path: &Path, samples: usize, groups: usize, sites: usize) {
-        let mut writer = EmissionFileWriter::create(path, samples, groups).expect("created");
+    /// Write `sites` rows for `samples` samples.
+    fn written(path: &Path, samples: usize, sites: usize) {
+        let mut writer = EmissionFileWriter::create(path, samples).expect("created");
         for site in 0..sites {
             writer
                 .push(SiteRow {
@@ -425,13 +366,6 @@ mod tests {
                     likelihood_phred: (0..samples)
                         .map(|sample| [sample as u8, (site % 200) as u8, 255])
                         .collect(),
-                    group_copies: if groups > 1 {
-                        (0..groups)
-                            .map(|group| [(site % 7) as f32 + group as f32, 2.0 * groups as f32])
-                            .collect()
-                    } else {
-                        Vec::new()
-                    },
                 })
                 .expect("pushed");
         }
@@ -446,11 +380,9 @@ mod tests {
         let path = dir.path().join("emissions.bin");
         let samples = 3;
         let sites = SITES_PER_CHUNK + 17;
-        written(&path, samples, 1, sites);
+        written(&path, samples, sites);
         let read = read_samples(&path, samples, &[2, 0]).expect("read");
         assert_eq!(read.headers.len(), sites);
-        assert_eq!(read.groups, 1);
-        assert!(read.group_copies.is_empty());
         assert_eq!(
             read.headers[sites - 1].position,
             1 + (sites as u64 - 1) * 10
@@ -464,32 +396,5 @@ mod tests {
             read_samples(&path, 4, &[0]),
             Err(EmissionFileError::SampleCount { .. })
         ));
-    }
-
-    /// **Each group's copies survive the file beside the likelihoods**, across a chunk boundary,
-    /// site-major, and the likelihoods read as they do without groups.
-    #[test]
-    fn group_copies_survive_a_round_trip_across_chunks() {
-        let dir = tempfile::tempdir().expect("a temporary directory");
-        let path = dir.path().join("emissions.bin");
-        let (samples, groups) = (4, 3);
-        let sites = SITES_PER_CHUNK + 9;
-        written(&path, samples, groups, sites);
-        let read = read_samples(&path, samples, &[3, 1]).expect("read");
-        assert_eq!(read.groups, groups);
-        assert_eq!(read.group_copies.len(), sites * groups);
-        for site in [0, 6, SITES_PER_CHUNK + 8] {
-            for group in 0..groups {
-                assert_eq!(
-                    read.group_copies[site * groups + group],
-                    [(site % 7) as f32 + group as f32, 6.0]
-                );
-            }
-        }
-        assert_eq!(
-            read.likelihoods[0][SITES_PER_CHUNK + 2],
-            [3, ((SITES_PER_CHUNK + 2) % 200) as u8, 255]
-        );
-        assert_eq!(read.likelihoods[1][4], [1, 4, 255]);
     }
 }

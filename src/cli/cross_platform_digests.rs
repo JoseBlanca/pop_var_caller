@@ -382,7 +382,12 @@ mod tests {
     /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
     /// the `[autozygosity]` comment now says a `not_inbred` sample takes its genome-wide coefficient.
     /// It was `63cb8cd4c2ea5d61b5b08619afa77f71`. Recorded in the Linux container (arm64).
-    const FITTED_PARAMETERS_MD5: &str = "8be368b1d78e34d4f8b07497bd6dfd57";
+    ///
+    /// **Re-recorded 2026-12-14: an untrustworthy sample is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised) instead of stopping the run; only the
+    /// `[autozygosity]` comment changed, and with the old comment the old checksum comes back
+    /// exactly. It was `8be368b1d78e34d4f8b07497bd6dfd57`. Recorded in the Linux container (arm64).
+    const FITTED_PARAMETERS_MD5: &str = "f95ee0bbdcc295e91e7450538352aae6";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -693,7 +698,12 @@ mod tests {
     /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
     /// the VCF header records the parameters file's new md5.
     /// It was `c101ec1a83b4174094ebc440a00b8021`. Recorded in the Linux container (arm64).
-    const CALLS_MD5: &str = "1052ceba68738fd8eca057374d36ca42";
+    ///
+    /// **Re-recorded 2026-12-14: an untrustworthy sample is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised) instead of stopping the run; only the
+    /// `[autozygosity]` comment changed, and with the old comment the old checksum comes back
+    /// exactly. It was `1052ceba68738fd8eca057374d36ca42`. Recorded in the Linux container (arm64).
+    const CALLS_MD5: &str = "53f512cc4a9ed545573335fa5ebe947b";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -928,7 +938,12 @@ mod tests {
     /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
     /// the `[autozygosity]` comment now says a `not_inbred` sample takes its genome-wide coefficient.
     /// It was `66ec0ebebb93aca69c4e8686a561170f`. Recorded in the Linux container (arm64).
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "b15a46a66de669e008751b34273c722f";
+    ///
+    /// **Re-recorded 2026-12-14: an untrustworthy sample is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised) instead of stopping the run; only the
+    /// `[autozygosity]` comment changed, and with the old comment the old checksum comes back
+    /// exactly. It was `b15a46a66de669e008751b34273c722f`. Recorded in the Linux container (arm64).
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "14f11939b4acec4880b3bdbddb7f4240";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1228,7 +1243,12 @@ mod tests {
     /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
     /// the VCF header records the parameters file's new md5.
     /// It was `a6723a62a5b9d1d338d50dad55003054`. Recorded in the Linux container (arm64).
-    const WITH_ERRORS_CALLS_MD5: &str = "e60f7a5f3139fcadf2b4ca6ba5105cc1";
+    ///
+    /// **Re-recorded 2026-12-14: an untrustworthy sample is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised) instead of stopping the run; only the
+    /// `[autozygosity]` comment changed, and with the old comment the old checksum comes back
+    /// exactly. It was `e60f7a5f3139fcadf2b4ca6ba5105cc1`. Recorded in the Linux container (arm64).
+    const WITH_ERRORS_CALLS_MD5: &str = "27d0d6f412a7e08b6479c03da06c764b";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1471,7 +1491,12 @@ mod tests {
     /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
     /// the `[autozygosity]` comment now says a `not_inbred` sample takes its genome-wide coefficient.
     /// It was `18ceb33d6ae60dfe1bd64f6dd343baac`. Recorded in the Linux container (arm64).
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "17c98ccf64b62c4fed1265e832c0ed5d";
+    ///
+    /// **Re-recorded 2026-12-14: an untrustworthy sample is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised) instead of stopping the run; only the
+    /// `[autozygosity]` comment changed, and with the old comment the old checksum comes back
+    /// exactly. It was `17c98ccf64b62c4fed1265e832c0ed5d`. Recorded in the Linux container (arm64).
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "00efae14bc4c067e6d5b3f90892b7a52";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1801,7 +1826,12 @@ mod tests {
     /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
     /// the VCF header records the parameters file's new md5.
     /// It was `bd048683ea38140ac23d67ac7eddae1a`. Recorded in the Linux container (arm64).
-    const OF_21_SAMPLES_CALLS_MD5: &str = "a332c795ad8b1da77cd507a59ab19a89";
+    ///
+    /// **Re-recorded 2026-12-14: an untrustworthy sample is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised) instead of stopping the run; only the
+    /// `[autozygosity]` comment changed, and with the old comment the old checksum comes back
+    /// exactly. It was `a332c795ad8b1da77cd507a59ab19a89`. Recorded in the Linux container (arm64).
+    const OF_21_SAMPLES_CALLS_MD5: &str = "d2aa19338623bfca4e6cba1c27a7b70f";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

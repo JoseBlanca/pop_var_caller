@@ -136,10 +136,10 @@ removing a worktree loses no commit.
   depth (report §4d); structured cohort with contamination fitted: contaminated false hets cut to a
   third–half, inbred 3x about two true per false gained, outbred unchanged (report §4c). The default
   stops the run when a sample is untrustworthy: `inbreeding_sim` 3x stopped on its 20 F 0.5/0.75
-  samples. Owner to decide: call them at fitted F with a log line (recommended).
-- **next:** owner's decisions on the untrustworthy default and on dropping the group-frequency
-  switch (both recommended, not yet decided); move the step's terminal lines into the run's log;
-  then the windowed spectrum (R5–R7 running on rick)
+  samples. Owner (2026-12-14): untrustworthy samples are now called at fitted F and named in the
+  log; the group-frequency switch is dropped.
+- **next:** move the step's terminal lines into the run's log; then the windowed spectrum (R5–R7
+  running on rick)
 
 ### 5. Reads from another plant in tomato's homozygous blocks
 

@@ -66,8 +66,8 @@ use super::callers::{
     DESCRIPTORS_A_RUN_NEEDS_BESIDES_ITS_ALIGNMENT_FILES, MergeParameters,
     call_cohort_from_sources_handing_each_record_over, call_cohort_from_sources_in_rounds,
     reference_path_to_name, refuse_a_catalog_built_on_another_reference,
-    refuse_a_split_cohort_that_is_not_diploid,
-    refuse_parameters_assembled_for_another_cohort, refuse_two_references_that_are_not_one,
+    refuse_a_split_cohort_that_is_not_diploid, refuse_parameters_assembled_for_another_cohort,
+    refuse_two_references_that_are_not_one,
 };
 use super::cohort_merge::observation_cache::{MergeReference, ObservationCache};
 use super::psp_prefetch::{DEFAULT_PSP_PREFETCH_BUDGET_BYTES, PspPrefetch};
@@ -718,7 +718,6 @@ impl PspVariantCaller {
     pub(crate) fn walk_two_allele_snp_sites(
         self,
         prior: &(dyn crate::calling::genotype_prior::GenotypePriorModel + Sync),
-        by_groups: bool,
         on_site: &mut impl FnMut(
             crate::types::GenomeRegion,
             crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods,
@@ -808,7 +807,6 @@ impl PspVariantCaller {
             ),
             inputs,
             prior,
-            by_groups,
             on_site,
         )
     }

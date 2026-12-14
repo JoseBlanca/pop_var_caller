@@ -852,8 +852,8 @@ pub enum SampleInbreeding {
     NotInbred,
     /// The sample is inbred somewhere and its segments can be trusted: calling uses them.
     Segments,
-    /// The sample is inbred somewhere, and its segments cannot be trusted: the run stops before
-    /// calling.
+    /// The sample is inbred somewhere, and its segments cannot be trusted: it is called at its
+    /// genome-wide coefficient, as a sample found not inbred is, and named in the log.
     Untrustworthy,
 }
 
@@ -1300,78 +1300,6 @@ pub fn frequency_without_sample(frequency: f64, samples_scored: f64, likelihoods
     without.clamp(floor, 1.0 - floor)
 }
 
-/// **The alternative allele's frequency for one sample from its genetic groups, the sample left
-/// out** — the windowed inbreeding's emission frequency under `PVC_AUTOZYGOSITY_FREQUENCIES=groups`,
-/// built as calling's group cohort term builds a sample's prior
-/// ([`group_cohort`](crate::calling::genotype_prior::group_cohort)):
-///
-/// ```text
-/// E          the sample's expected alternative copies, at random mating, under its groups'
-///            frequency Σ_g Q_g·C_g / Σ_g Q_g·N_g
-/// n          Σ_g Q_g · (N_g − 2·Q_g)                 chromosomes of the others, through its groups
-/// f_groups   Σ_g Q_g · (C_g − Q_g·E) / n
-/// f          w·f_groups + (1 − w)·f_pooled,  w = n / (n + POOLED_PULL_CHROMOSOMES)
-/// ```
-///
-/// where `Q_g` is the sample's share in group `g`, and `C_g` and `N_g` the group's expected
-/// alternative copies and chromosomes as the first pass's loop left them. `f_pooled` is
-/// [`frequency_without_sample`]'s cohort frequency without the sample, and the result is held in
-/// the same interval. **Where the sample's groups hold no other chromosome**, `n` is 0 and the
-/// pooled frequency is returned.
-///
-/// # Panics
-///
-/// When `shares` and `group_copies` are not one entry a group.
-#[must_use]
-pub fn frequency_without_sample_from_groups(
-    pooled_frequency: f64,
-    samples_scored: f64,
-    group_copies: &[[f64; 2]],
-    shares: &[f64],
-    likelihoods: [f64; 3],
-) -> f64 {
-    assert_eq!(
-        group_copies.len(),
-        shares.len(),
-        "one share and one group's copies a group"
-    );
-    let pooled = frequency_without_sample(pooled_frequency, samples_scored, likelihoods);
-    let (mut copies, mut chromosomes) = (0.0, 0.0);
-    for (&[group_copies, group_chromosomes], &share) in group_copies.iter().zip(shares) {
-        copies += share * group_copies;
-        chromosomes += share * group_chromosomes;
-    }
-    if chromosomes <= 0.0 {
-        return pooled;
-    }
-    let p = (copies / chromosomes).clamp(0.0, 1.0);
-    let q = 1.0 - p;
-    let weights = [
-        likelihoods[0] * q * q,
-        likelihoods[1] * 2.0 * p * q,
-        likelihoods[2] * p * p,
-    ];
-    let total = weights[0] + weights[1] + weights[2];
-    let expected_alternative = if total > 0.0 {
-        (weights[1] + 2.0 * weights[2]) / total
-    } else {
-        2.0 * p
-    };
-    let (mut others_copies, mut others) = (0.0, 0.0);
-    for (&[group_copies, group_chromosomes], &share) in group_copies.iter().zip(shares) {
-        others_copies += share * (group_copies - share * expected_alternative);
-        others += share * (group_chromosomes - 2.0 * share);
-    }
-    if others <= 0.0 {
-        return pooled;
-    }
-    let from_groups = (others_copies / others).clamp(0.0, 1.0);
-    let pull = crate::calling::genotype_prior::group_cohort::POOLED_PULL_CHROMOSOMES;
-    let weight = others / (others + pull);
-    let floor = 1.0 / (4.0 * samples_scored.max(1.0));
-    (weight * from_groups + (1.0 - weight) * pooled).clamp(floor, 1.0 - floor)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1567,7 +1495,7 @@ mod tests {
     }
 
     /// **The two steps in order**: no evidence of inbreeding is not inbred whatever the segments
-    /// look like; evidence with untrustworthy segments stops the run.
+    /// look like; evidence with segments that cannot be trusted is untrustworthy.
     #[test]
     fn a_sample_is_judged_inbred_first_and_trustworthy_second() {
         let measures = |evidence: f64, switches: f64, decided: f64| DecisionMeasures {
@@ -1643,67 +1571,6 @@ mod tests {
         assert_eq!(thinned.frequencies, vec![1.0, 4.0, 7.0, 10.0]);
         assert_eq!(thinned.likelihoods[2], [7.0, 1.0, 1.0]);
         assert_eq!(thinned.contig, 4);
-    }
-
-    /// **With one group holding every sample, the group frequency is the pooled one**: the
-    /// sample's group is the cohort, so its frequency from the groups is the cohort's without it.
-    #[test]
-    fn one_group_gives_the_pooled_frequency_without_the_sample() {
-        for (frequency, likelihoods) in [
-            (0.05, [1e-30, 1.0, 1e-30]),
-            (0.3, [1.0, 0.2, 1e-3]),
-            (0.7, [1e-3, 0.4, 1.0]),
-        ] {
-            let samples = 20.0;
-            let copies = [[2.0 * samples * frequency, 2.0 * samples]];
-            let pooled = frequency_without_sample(frequency, samples, likelihoods);
-            let grouped = frequency_without_sample_from_groups(
-                frequency,
-                samples,
-                &copies,
-                &[1.0],
-                likelihoods,
-            );
-            assert!(
-                (grouped - pooled).abs() < 1e-12,
-                "{frequency}: {grouped} against {pooled}"
-            );
-        }
-    }
-
-    /// **Two groups move a sample towards its own group's frequency**: an allele at 0.8 in one
-    /// group of ten and absent from the other ten reads common to the first group's samples and
-    /// rare to the second's (about 0.65 and 0.15, each pulled towards the cohort by ten chromosomes), the
-    /// pooled 0.4 between them; a sample split evenly sits between the
-    /// two.
-    #[test]
-    fn two_groups_move_each_sample_towards_its_own_group() {
-        let copies = [[16.0, 20.0], [0.0, 20.0]];
-        let flat = [1.0, 1.0, 1.0];
-        let in_the_first =
-            frequency_without_sample_from_groups(0.4, 20.0, &copies, &[1.0, 0.0], flat);
-        let in_the_second =
-            frequency_without_sample_from_groups(0.4, 20.0, &copies, &[0.0, 1.0], flat);
-        let between = frequency_without_sample_from_groups(0.4, 20.0, &copies, &[0.5, 0.5], flat);
-        assert!(in_the_first > 0.6, "{in_the_first}");
-        assert!(in_the_second < 0.2, "{in_the_second}");
-        assert!(
-            in_the_second < between && between < in_the_first,
-            "{between}"
-        );
-        let floor = 1.0 / 80.0;
-        assert!(in_the_second >= floor);
-    }
-
-    /// **A sample alone in its group gets the cohort's frequency**: its group holds no other
-    /// chromosome, so there is nothing of the group's own to read.
-    #[test]
-    fn a_sample_alone_in_its_group_gets_the_pooled_frequency() {
-        let copies = [[1.0, 2.0], [6.0, 38.0]];
-        let likelihoods = [0.1, 1.0, 0.1];
-        let alone =
-            frequency_without_sample_from_groups(0.175, 20.0, &copies, &[1.0, 0.0], likelihoods);
-        assert_eq!(alone, frequency_without_sample(0.175, 20.0, likelihoods));
     }
 
     #[test]

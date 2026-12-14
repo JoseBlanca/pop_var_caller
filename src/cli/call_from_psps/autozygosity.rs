@@ -23,8 +23,8 @@ use crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods;
 use crate::calling::local_inbreeding::model::{
     ChromosomeSites, Clusters, DecisionMeasures, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES,
     GenotypeFrequencySource, LEAST_DECIDED_SHARE, MOST_SWITCHES_PER_MB, SampleInbreeding,
-    evidence_of_inbreeding, fit_not_inbred, fit_sample, frequency_without_sample,
-    frequency_without_sample_from_groups, judge_sample, segment_model_parameters,
+    evidence_of_inbreeding, fit_not_inbred, fit_sample, frequency_without_sample, judge_sample,
+    segment_model_parameters,
 };
 use crate::calling::local_inbreeding::segments::{
     DECLARED, SampleSegments, SegmentsFileError, SegmentsFingerprint, read_segments_file,
@@ -89,13 +89,6 @@ pub enum AutozygosityStepError {
         #[source]
         source: std::io::Error,
     },
-    #[error(
-        "the inbreeding along the genome of {count} sample(s) could not be trusted, so nothing was \
-         called:\n{listing}\nTheir segments switch between inbred and not inbred too often, or leave \
-         too many sites undecided, to be called with. Consider disabling the inbreeding module: \
-         estimate the parameters again with `--inbreeding 0`."
-    )]
-    UntrustworthySegments { count: usize, listing: String },
     #[error("opening the psp {path} to fingerprint it: {source}")]
     Psp {
         path: PathBuf,
@@ -160,11 +153,6 @@ fn forced_outcome_from_environment() -> Result<Option<SampleInbreeding>, Autozyg
     }
 }
 
-/// **The variable that calls the samples the rule would stop as not inbred, for measurement
-/// only**: `not_inbred`. Their rows then say `not_inbred`; `expected_switches_per_mb` and
-/// `decided_share` show which they were.
-const UNTRUSTWORTHY_VARIABLE: &str = "PVC_AUTOZYGOSITY_UNTRUSTWORTHY";
-
 /// **The variable that leaves the heterozygous-cluster state out, for measurement only**: `off`;
 /// unset, the model holds it (spec §3.3).
 const CLUSTERS_VARIABLE: &str = "PVC_AUTOZYGOSITY_CLUSTERS";
@@ -175,34 +163,6 @@ fn clusters_from_environment() -> Result<Clusters, AutozygosityStepError> {
         Some("off") => Ok(Clusters::Absent),
         Some(other) => Err(AutozygosityStepError::UnknownMode {
             value: format!("{other} (in {CLUSTERS_VARIABLE})"),
-        }),
-    }
-}
-
-/// **The variable that chooses the frequency the model compares each sample with, for measurement
-/// only**: `cohort` (unset), the cohort's frequency without the sample; `groups`, the frequency of
-/// the sample's own genetic groups without it, pulled towards the cohort's as calling's prior is
-/// (`model::frequency_without_sample_from_groups`). A cohort of one group reads the same either way.
-const FREQUENCIES_VARIABLE: &str = "PVC_AUTOZYGOSITY_FREQUENCIES";
-
-/// What [`FREQUENCIES_VARIABLE`] asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum EmissionFrequencies {
-    Cohort,
-    Groups,
-}
-
-/// The frequency the environment asks for.
-///
-/// # Errors
-///
-/// A value that is neither `cohort` nor `groups`.
-pub(super) fn frequencies_from_environment() -> Result<EmissionFrequencies, AutozygosityStepError> {
-    match std::env::var(FREQUENCIES_VARIABLE).ok().as_deref() {
-        None | Some("") | Some("cohort") => Ok(EmissionFrequencies::Cohort),
-        Some("groups") => Ok(EmissionFrequencies::Groups),
-        Some(other) => Err(AutozygosityStepError::UnknownMode {
-            value: format!("{other} (in {FREQUENCIES_VARIABLE})"),
         }),
     }
 }
@@ -296,8 +256,8 @@ pub(super) fn fingerprint_of(
 pub(super) struct FitSummary {
     /// How many samples ended at each outcome, as `word count` pairs.
     pub outcomes: String,
-    /// The refusal calling will make, where some sample is untrustworthy.
-    pub untrustworthy: Option<AutozygosityStepError>,
+    /// The log lines naming the samples whose segments cannot be trusted, where there are any.
+    pub untrustworthy: Option<String>,
     pub emission: EmissionFileStats,
     pub segments_path: PathBuf,
     pub segments_bytes: u64,
@@ -319,7 +279,6 @@ pub(super) fn fit_and_write(
     contig_names: &[String],
     parameters: &Path,
     fingerprint: SegmentsFingerprint,
-    groups: Option<&crate::genetic_groups::GroupMembership>,
 ) -> Result<FitSummary, AutozygosityStepError> {
     let started = Instant::now();
     let samples = sample_names.len();
@@ -334,8 +293,6 @@ pub(super) fn fit_and_write(
     let mut rows: Vec<AutozygosityRow> = Vec::with_capacity(samples);
     let mut batches = 0;
     let forced_outcome = forced_outcome_from_environment()?;
-    let untrustworthy_as_not_inbred =
-        std::env::var(UNTRUSTWORTHY_VARIABLE).is_ok_and(|value| value == "not_inbred");
     // **A sample whose coefficient the user declared is not evaluated**: it keeps the declared
     // value (`estimate-parameters --inbreeding`; `supplied` in the parameters file).
     let declared: Vec<bool> = {
@@ -355,23 +312,12 @@ pub(super) fn fit_and_write(
         let indices: Vec<usize> = (first..(first + batch).min(samples)).collect();
         let read = read_samples(emission_path, samples, &indices)?;
         let (headers, likelihoods) = (&read.headers, &read.likelihoods);
-        // Each sample's groups, where the file holds each group's copies at every site.
-        let by_groups = groups.filter(|_| read.groups > 1);
-        if let Some(membership) = by_groups {
-            assert_eq!(
-                membership.group_count(),
-                read.groups,
-                "the emission file holds copies for {} groups and the run has {}",
-                read.groups,
-                membership.group_count()
-            );
-        }
         let fitted: Vec<(SampleSegments, AutozygosityRow)> = indices
             .par_iter()
             .zip(likelihoods.par_iter())
             .map(|(&sample, phred)| {
                 let mut chromosomes: Vec<ChromosomeSites> = Vec::new();
-                for (site, (header, &bytes)) in headers.iter().zip(phred).enumerate() {
+                for (header, &bytes) in headers.iter().zip(phred) {
                     // A site where this sample's reads say nothing adds nothing.
                     if bytes == [0, 0, 0] {
                         continue;
@@ -395,29 +341,11 @@ pub(super) fn fit_and_write(
                     }
                     let likelihoods = likelihoods_of(bytes);
                     chromosome.positions.push(header.position);
-                    chromosome.frequencies.push(match by_groups {
-                        Some(membership) => {
-                            let copies: Vec<[f64; 2]> = read.group_copies
-                                [site * read.groups..(site + 1) * read.groups]
-                                .iter()
-                                .map(|&[alternative, chromosomes]| {
-                                    [f64::from(alternative), f64::from(chromosomes)]
-                                })
-                                .collect();
-                            frequency_without_sample_from_groups(
-                                f64::from(header.alternative_frequency),
-                                f64::from(header.samples_scored),
-                                &copies,
-                                membership.shares_of(sample),
-                                likelihoods,
-                            )
-                        }
-                        None => frequency_without_sample(
-                            f64::from(header.alternative_frequency),
-                            f64::from(header.samples_scored),
-                            likelihoods,
-                        ),
-                    });
+                    chromosome.frequencies.push(frequency_without_sample(
+                        f64::from(header.alternative_frequency),
+                        f64::from(header.samples_scored),
+                        likelihoods,
+                    ));
                     chromosome.likelihoods.push(likelihoods);
                 }
                 let result = fit_sample(&chromosomes, source, clusters);
@@ -434,20 +362,13 @@ pub(super) fn fit_and_write(
                 );
                 let name = &sample_names[sample];
                 let outcome = forced_outcome.unwrap_or_else(|| {
-                    let judged = judge_sample(&DecisionMeasures {
+                    judge_sample(&DecisionMeasures {
                         evidence_of_inbreeding: evidence,
                         sites: site_count,
                         expected_switches_per_mb: result.expected_switches_per_mb,
                         decided_share: result.decided_share,
                         source,
-                    });
-                    // For measurement only: the samples the rule would stop, called not inbred so
-                    // the rest of the cohort can be called.
-                    if judged == SampleInbreeding::Untrustworthy && untrustworthy_as_not_inbred {
-                        SampleInbreeding::NotInbred
-                    } else {
-                        judged
-                    }
+                    })
                 });
                 let sample_segments = if declared[sample] {
                     SampleSegments::without_segments(name, DECLARED)
@@ -464,9 +385,6 @@ pub(super) fn fit_and_write(
                     false_heterozygote_rate: result.fit.false_heterozygote_rate,
                     cluster_share: result.realised_cluster_share,
                     genotype_frequencies: match source {
-                        GenotypeFrequencySource::CohortFrequency if by_groups.is_some() => {
-                            "group_frequency"
-                        }
                         GenotypeFrequencySource::CohortFrequency => "cohort_frequency",
                         GenotypeFrequencySource::OwnGenotypeFrequencies => {
                             "own_genotype_frequencies"
@@ -507,7 +425,7 @@ pub(super) fn fit_and_write(
         .map(|(word, count)| format!("{word} {count}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let untrustworthy = refuse_untrustworthy_samples(parameters, &segments).err();
+    let untrustworthy = untrustworthy_samples_listing(parameters, &segments)?;
 
     Ok(FitSummary {
         emission,
@@ -538,23 +456,24 @@ fn write_replacing(path: &Path, bytes: &[u8]) -> Result<(), AutozygosityStepErro
     })
 }
 
-/// **Refuse to call a cohort holding an inbred sample whose segments cannot be trusted** (spec
-/// §3.6), naming every such sample with the numbers that ruled it out.
+/// **The log lines naming every inbred sample whose segments cannot be trusted** (spec §3.6),
+/// with the numbers that ruled each out; `None` where there is none. Such a sample is called at
+/// its genome-wide coefficient, as a sample found not inbred is.
 ///
 /// # Errors
 ///
-/// [`AutozygosityStepError::UntrustworthySegments`], or a parameters file that cannot be read.
-pub(super) fn refuse_untrustworthy_samples(
+/// A parameters file that cannot be read.
+pub(super) fn untrustworthy_samples_listing(
     parameters: &Path,
     segments: &[SampleSegments],
-) -> Result<(), AutozygosityStepError> {
+) -> Result<Option<String>, AutozygosityStepError> {
     let untrustworthy: Vec<&str> = segments
         .iter()
         .filter(|sample| sample.is_untrustworthy())
         .map(|sample| sample.sample.as_str())
         .collect();
     if untrustworthy.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let file = read_parameters_file(parameters)?;
     let rows = file
@@ -573,10 +492,11 @@ pub(super) fn refuse_untrustworthy_samples(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    Err(AutozygosityStepError::UntrustworthySegments {
-        count: untrustworthy.len(),
-        listing,
-    })
+    Ok(Some(format!(
+        "autozygosity: the inbreeding along the genome of {} sample(s) could not be trusted; \
+         they are called at their genome-wide coefficient:\n{listing}",
+        untrustworthy.len()
+    )))
 }
 
 /// **Read the segments beside the parameters file for calling**, refusing a missing or
@@ -603,7 +523,9 @@ pub(super) fn read_segments_for_calling(
         sample_names,
         &index,
     )?;
-    refuse_untrustworthy_samples(parameters, &segments)?;
+    if let Some(listing) = untrustworthy_samples_listing(parameters, &segments)? {
+        eprintln!("{listing}");
+    }
     let total = segments.iter().map(SampleSegments::segment_count).sum();
     Ok((
         LocalInbreeding::Segments(std::sync::Arc::new(segments)),
@@ -643,11 +565,6 @@ pub(super) fn site_row_of(region: GenomeRegion, site: &TwoAlleleSiteLikelihoods)
             samples_scored: (site.copies_scored / 2.0) as f32,
         },
         likelihood_phred,
-        group_copies: site
-            .group_copies
-            .iter()
-            .map(|&[alternative, chromosomes]| [alternative as f32, chromosomes as f32])
-            .collect(),
     }
 }
 
@@ -727,7 +644,6 @@ mod tests {
                 None,
                 Some([-5.0 - 0.3 * ln_10, -5.0, -5.0 - 0.04 * ln_10]),
             ],
-            group_copies: Vec::new(),
         };
         let region = GenomeRegion {
             contig: ContigId(2),

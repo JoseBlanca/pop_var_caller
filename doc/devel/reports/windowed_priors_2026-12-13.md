@@ -341,9 +341,10 @@ log is an open decision (§5).
    inbreeding simulation after the fix (§4d). The whole genome and the STR simulation were stopped
    on the old binary and not rerun; after the fix their samples, all found not inbred, are called
    as the base calls them.
-2. Owner's decision: when a sample is untrustworthy, stop the run (the current default) or call it
-   at its fitted coefficient and list it in the log (recommended; §4d).
-3. Owner's decision: drop the genetic-group frequency switch (recommended; §3.6, §4).
+2. Done (owner, 2026-12-14): an untrustworthy sample is called at its fitted coefficient and named
+   in the log, instead of stopping the run (§4d); `PVC_AUTOZYGOSITY_UNTRUSTWORTHY` is gone.
+3. Done (owner, 2026-12-14): the genetic-group frequency switch (`PVC_AUTOZYGOSITY_FREQUENCIES`)
+   is dropped (§3.6, §4); the first pass always compares each sample with the cohort.
 4. Move the step's terminal lines into the run's log.
 5. Then the windowed spectrum: R5–R7 running on rick, then R8, R9 and items A–F of the handoff.
 

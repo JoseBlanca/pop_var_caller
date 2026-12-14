@@ -44,8 +44,8 @@ mod cost;
 mod driver;
 mod final_pass;
 mod first_pass;
-mod local_inbreeding;
 mod frequency_loop;
+mod local_inbreeding;
 mod repeat_tract;
 
 /// The repeat unit every repeat tract in this file is built on — **a dinucleotide**, so that

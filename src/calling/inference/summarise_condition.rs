@@ -1005,7 +1005,10 @@ fn run_two_allele_exact_posterior<SsrEmissionScratch>(
     // two-allele table has three genotypes, so this fixed array never runs short of a ploidy
     // the genotype table builds.
     let mut alternative_copies = [0_u32; 64];
-    assert!(genotype_count <= alternative_copies.len(), "ploidy {ploidy} is above what this handles");
+    assert!(
+        genotype_count <= alternative_copies.len(),
+        "ploidy {ploidy} is above what this handles"
+    );
     for (slot, row) in alternative_copies
         .iter_mut()
         .zip(genotypes.genotype_allele_counts().as_chunks::<2>().0)
@@ -1015,7 +1018,10 @@ fn run_two_allele_exact_posterior<SsrEmissionScratch>(
     if scratch.group_count() > 1 {
         // **A cohort split into genetic groups**: the two-level model of
         // `calling_exact_posterior_groups.md`, written for diploid loci.
-        assert_eq!(ploidy, 2, "the grouped exact posterior is written for diploid loci");
+        assert_eq!(
+            ploidy, 2,
+            "the grouped exact posterior is written for diploid loci"
+        );
         let groups = scratch.group_count();
         let (exact, likelihoods, inbreeding, shares, seed, group_fst) =
             scratch.grouped_exact_posterior_inputs_mut();
@@ -1047,10 +1053,12 @@ fn run_two_allele_exact_posterior<SsrEmissionScratch>(
             likelihoods
                 .chunks_exact(genotype_count)
                 .zip(inbreeding)
-                .map(|(log_likelihoods, &inbreeding)| super::exact_posterior::SampleRow {
-                    log_likelihoods,
-                    inbreeding,
-                }),
+                .map(
+                    |(log_likelihoods, &inbreeding)| super::exact_posterior::SampleRow {
+                        log_likelihoods,
+                        inbreeding,
+                    },
+                ),
             &alternative_copies[..genotype_count],
             ploidy,
             seed,
@@ -2829,9 +2837,8 @@ where
 /// The caller has checked that `candidates` are two alleles of one base each and that some
 /// sample can be called at the locus.
 ///
-/// **`by_groups`** runs the loop with the run's genetic groups, as calling's prior builds its
-/// cohort term, and hands back each group's copies; where the cohort is one group it changes
-/// nothing. Off, the loop runs over the cohort as one group whatever the parameters hold.
+/// **The loop runs over the cohort as one group**, whatever genetic groups the parameters hold:
+/// the model compares each sample with the cohort's frequency (`local_autozygosity.md` §2).
 pub(crate) fn two_allele_site_likelihoods<SsrEmissionScratch>(
     evidence: &LocusEvidence<'_>,
     parameters: &FrozenParameters<'_>,
@@ -2839,7 +2846,6 @@ pub(crate) fn two_allele_site_likelihoods<SsrEmissionScratch>(
     prior: &dyn GenotypePriorModel,
     config: &RunnableCallingLoopConfig,
     scratch: &mut CallingScratch<SsrEmissionScratch>,
-    by_groups: bool,
 ) -> crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods {
     evidence.assert_matches_locus_and_run(candidates, parameters);
     assert!(
@@ -2860,10 +2866,6 @@ pub(crate) fn two_allele_site_likelihoods<SsrEmissionScratch>(
         if is_callable(evidence, run_sample) {
             scratch.claim_row_for(run_sample, random_mating);
         }
-    }
-    let grouped = by_groups && parameters.group_membership().group_count() > 1;
-    if grouped {
-        scratch.claim_group_shares(parameters.group_membership());
     }
     let contaminated = !parameters.contamination_is_absent();
     if contaminated {
@@ -2910,21 +2912,10 @@ pub(crate) fn two_allele_site_likelihoods<SsrEmissionScratch>(
             row_values[2].get(),
         ]);
     }
-    let group_copies = if grouped {
-        let (copies_by_group, chromosomes) = scratch.group_copies_and_chromosomes();
-        chromosomes
-            .iter()
-            .enumerate()
-            .map(|(group, &chromosomes)| [copies_by_group[group * 2 + 1], chromosomes])
-            .collect()
-    } else {
-        Vec::new()
-    };
     crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods {
         alternative_copies,
         copies_scored,
         log_likelihoods,
-        group_copies,
     }
 }
 

@@ -22,6 +22,14 @@ fitted coefficient held: at 3x, homozygotes called heterozygous 1,659 → 8,917.
 without runs is real in a structured cohort scored against the whole cohort's frequencies (the
 Wahlund effect). Inside a `segments` sample the non-autozygous state stays at 0.*
 
+*Revised 2026-12-14 (owner's decisions; report `windowed_priors_2026-12-13.md` §4d): a sample
+whose segments cannot be trusted (`untrustworthy`, §3.6) is **called at its fitted genome-wide
+coefficient and named in the log**, instead of stopping the run. The same simulated cohort's F 0.5
+and 0.75 samples, all 20 of them, were untrustworthy, so the run stopped before calling anything.
+**The comparison with the sample's genetic groups' frequency (`PVC_AUTOZYGOSITY_FREQUENCIES=groups`)
+is dropped**: on the structured cohort it changed nothing (report §4). The first pass always
+compares each sample with the cohort as one group.*
+
 *Reads on: [`calling_priors.md`](calling_priors.md) §3.2 (the inbreeding branch of the genotype
 prior) and §7 (where the coefficient comes from); [`parameter_prepass_generic.md`](parameter_prepass_generic.md)
 §6.1, the runs-of-homozygosity model this replaces at calling time;
@@ -206,29 +214,6 @@ where `N` is the number of samples the loop scored and `E_j` is sample `j`'s exp
 alternative allele under `p_i` and `F = 0`. It is held inside `[1/(4N), 1 − 1/(4N)]`, so a variant
 only this sample carries still has a heterozygote the model can explain.
 
-**Against the sample's genetic groups, for measurement** (`PVC_AUTOZYGOSITY_FREQUENCIES=groups`,
-2026-12-12; owner's decision pending a measurement). On `principled` a cohort may be split into
-genetic groups, and calling builds each sample's prior from the groups it belongs to
-([`calling_priors.md`](calling_priors.md), `genotype_prior::group_cohort`). The cohort's frequency
-is then wrong for every sample in the same way: inside a block that other groups carry, a sample
-of a group that does not carry it is homozygous for the common allele, which Hardy–Weinberg at the
-cohort's frequency reads as a heterozygote shortfall — the simulation's known failure, outbred
-samples losing true heterozygotes inside other samples' introgressions (report §1). Under the
-switch the first pass runs its loop with the run's groups and writes each group's expected
-alternative copies `C_g` and chromosomes `N_g` beside the site, and sample `j`, with shares `Q_g`,
-reads calling's own group term with itself left out:
-
-```text
-n_j       = Σ_g Q_g · (N_g − 2·Q_g)
-f_groups  = Σ_g Q_g · (C_g − Q_g·E_j) / n_j
-p_i(j)    = w·f_groups + (1 − w)·p_i(without j),   w = n_j / (n_j + 10)
-```
-
-`E_j` is the sample's expected count under its groups' own frequency, and 10 chromosomes is
-calling's pull towards the cohort (`POOLED_PULL_CHROMOSOMES`). A cohort of one group reads exactly
-the cohort frequency either way; a sample alone in its group gets the cohort's. The row's
-`genotype_frequencies` then says `group_frequency`.
-
 The genotype likelihoods do not depend on any prior, so they carry no circularity. The error model
 inside them is the one `estimate-parameters` fitted.
 
@@ -406,17 +391,17 @@ Five switches a megabase is segments of 200 kb on average, against the hundreds 
 megabases that autozygous segments last in the plants this is for. Under 0.85 decided, simulated
 states are right at 83 sites in 100 (report §3.4).
 
-**A sample that fails step two stops the run before calling.** One message lists every such sample
-with its two numbers and suggests disabling the module (`--inbreeding 0`). An estimate-only run
-(`PVC_AUTOZYGOSITY=estimate`) writes everything and prints the same message as a warning.
+**A sample that fails step two is called at its genome-wide coefficient** (`[inbreeding]`), as a
+`not_inbred` sample is (revised 2026-12-14; until then it stopped the run). The log names every such
+sample with its two numbers, when calling reads the segments, or after the fit in an estimate-only
+run (`PVC_AUTOZYGOSITY=estimate`).
 
 **What the output says.** Each sample's block in the segments file and its `[autozygosity]` row
 carry `outcome`: `segments`, `not_inbred`, `untrustworthy` or `declared`. The row also carries
 `evidence_of_inbreeding` (the criterion's difference, not divided), `decided_share`,
 `expected_switches_per_mb`, `likelihood_gain_per_site` (over the not-inbred model) and
 `sites_per_mb`. For measurement only: `PVC_AUTOZYGOSITY_PRIOR=segments` or `=not_inbred` forces one
-outcome on every sample, and `PVC_AUTOZYGOSITY_UNTRUSTWORTHY=not_inbred` calls the samples the rule
-would stop as not inbred.
+outcome on every sample.
 
 ## 4. Storage and memory
 
@@ -485,14 +470,14 @@ sample<TAB><name><TAB><genome-wide mixture><TAB><segment count><TAB><outcome>
 
 **Calling refuses**, naming the file and the cause, a segments file that is missing, carries either
 digest other than the run's, lacks a block for one of the run's samples, names a contig the
-reference does not have, or holds a coefficient outside `[0, 1)` (design principle 3); and a file
-holding an `untrustworthy` sample, listing every such sample (§3.6). It does not fall back to the
-genome-wide coefficients.
+reference does not have, or holds a coefficient outside `[0, 1)` (design principle 3). It does not
+fall back to the genome-wide coefficients. An `untrustworthy` sample in the file is not a refusal:
+it is called at its genome-wide coefficient and named in the log (§3.6).
 
 **The fitted values** go into the parameters file, as an optional `[autozygosity]` section with one
 row a sample: `autozygous_segment_bp`, `non_autozygous_segment_bp`, `autozygous_share`,
-`false_heterozygote_rate`, `cluster_share`, `genotype_frequencies` (`cohort_frequency`,
-`group_frequency` or `own_genotype_frequencies`), `sites`, `segments`, and §3.6's `outcome` and measures. Calling does not read it. **The
+`false_heterozygote_rate`, `cluster_share`, `genotype_frequencies` (`cohort_frequency` or
+`own_genotype_frequencies`), `sites`, `segments`, and §3.6's `outcome` and measures. Calling does not read it. **The
 section is format 13** (2026-12-12, when the step was merged onto `principled`, whose files were
 format 12): a file stamped 12 that carries it is refused, naming the section, and a format-12 build
 refuses any format-13 file. A run without the step writes no section, but its file is still
@@ -527,8 +512,8 @@ a sample), so its effect on placement is not yet measured.
 | unset (the default) | `estimate-and-call` where the run has `--parameters` and the file's ploidy is 2; anywhere else, calls with each sample's genome-wide coefficient |
 | `off` | calls with each sample's genome-wide coefficient |
 | `estimate` | the first pass, the fit, the segments file, the `[autozygosity]` section; no calls |
-| `use` | calls with the segments file beside `--parameters`, refusing a missing or mismatched one, or one holding an `untrustworthy` sample (§3.6) |
-| `estimate-and-call` | both, in one command; an `untrustworthy` sample stops it right after the fit |
+| `use` | calls with the segments file beside `--parameters`, refusing a missing or mismatched one; an `untrustworthy` sample is called at its genome-wide coefficient (§3.6) |
+| `estimate-and-call` | both, in one command |
 
 The three named modes need `--parameters` and refuse a run without it, or at another ploidy.
 
