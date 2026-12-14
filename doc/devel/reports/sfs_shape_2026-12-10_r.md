@@ -132,3 +132,56 @@ in F is 0.12 to 0.15 on outbred samples and 0.06 to 0.08 on hybrids.
 
 **Consequence for the design:** the spectrum fit can use each sample's genome-wide F. The spectrum
 step then does not depend on the segment model's output, only on the first pass.
+
+## R5 — window size across the range of cohorts (partial, 2026-12-14)
+
+**12 of 24 cohorts finished on rick; the rest are running** (20 samples at 30 reads: 3 left; 63
+samples at 30 reads: 4; 500 samples: 1 at 3 reads, 4 at 30 reads). Script
+`benchmarks/sfs_shape/run_r5_r7_rick.sh` and `run_r5_rerun_rick.sh`; results
+`~/pop_var_caller-windowed-priors/tmp/sfs_r5_r7/r5/` on rick; tables by
+`summarize_fit_size.py`. Genome 50 Mb at 20 and 63 samples, 5 Mb at 500 samples (20 Mb ran out of
+the memory guard). F0: every sample outbred; Fmix: a third each at F 0, 0.5 and 0.99. Each window
+size holds n truly variable sites in its fitting half; 20 windows a size, fewer where the genome
+holds fewer (500 samples: 7 to 8 windows of 2,500, 3 to 4 of 5,000).
+
+The measure is the gap of the window's own 4-number theoretical fit to the genome-wide fit of the
+same form, in wrong plus false genotypes per 1,000 true non-reference genotypes on the calling half:
+the mean over windows, and the worst window. Positive is the window fit worse.
+
+| cohort | genome-wide fit: wrong per 1,000 | n = 50: mean, worst | n = 250 | n = 500 | n = 1,000 | n = 5,000 |
+|---|---|---|---|---|---|---|
+| neutral, 20, 3 reads, F0 | 245–260 | +16.4, +332 | +0.0, +3.8 | +0.2, +2.1 | +0.1, +1.5 | −0.0, +0.4 |
+| neutral, 20, 3 reads, Fmix | 181–199 | −1.6, +7.3 | +0.2, +2.5 | −0.3, +1.4 | +0.2, +1.3 | +0.0, +0.3 |
+| refintro, 20, 3 reads, F0 | 191–213 | −1.9, +5.0 | +3.0, +51 | +3.0, +54 | +0.2, +2.5 | −0.0, +0.5 |
+| refintro, 20, 3 reads, Fmix | 137–157 | +0.8, +5.1 | −0.1, +4.0 | +1.4, +34 | +0.8, +17 | +0.0, +0.3 |
+| refintro, 20, 30 reads, F0 | 0.0 | 0, 0 | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+| neutral, 63, 3 reads, F0 | 224–233 | −0.3, +1.9 | −0.0, +0.7 | −0.0, +0.7 | +0.0, +0.8 | −0.0, +0.1 |
+| neutral, 63, 3 reads, Fmix | 162–180 | −0.8, +1.9 | +0.0, +1.6 | +0.1, +0.3 | +0.0, +0.4 | +0.0, +0.1 |
+| refintro, 63, 3 reads, F0 | 187–190 | +0.6, +13.9 | −0.0, +0.7 | −0.0, +0.2 | +0.0, +0.5 | −0.0, +0.1 |
+| refintro, 63, 3 reads, Fmix | 129–143 | +0.5, +4.8 | −0.0, +0.3 | +0.0, +0.3 | +0.0, +0.3 | +0.0, +0.1 |
+| neutral, 500, 3 reads, F0 | 217–227 | −0.0, +0.4 | −0.0, +0.2 | −0.0, +0.1 | +0.0, +0.1 | +0.0, +0.0 |
+| neutral, 500, 3 reads, Fmix | 160–165 | −0.0, +0.0 | −0.0, +0.0 | −0.0, +0.1 | −0.0, +0.1 | +0.0, +0.0 |
+| refintro, 500, 3 reads, F0 | 165–179 | −0.0, +0.0 | −0.0, +0.0 | +0.0, +0.1 | −0.0, +0.0 | −0.0, +0.0 |
+
+What the finished cohorts show so far:
+
+- **At 20 samples, small windows can go badly wrong.** One window in 20 of 50 sites is worse by 332
+  per 1,000 (neutral, F0), and at 250 to 500 sites single windows still cost 34 to 54 per 1,000 in
+  refintro. Each of these worst windows is one the script calls *coarse*: its fitting half holds
+  few rows standing for many positions. From 1,000 sites up, no window at 20 samples is worse by
+  more than 17, and from 2,500 by more than 1.5.
+- **At 63 and 500 samples every size from 250 up is within 1 per 1,000 of the genome-wide fit**,
+  worst window included; at 500 samples even 50 sites are.
+- **No window fit beats the genome-wide fit by more than 2 per 1,000 on average**, in any finished
+  cohort, refintro included (the best mean is −1.9, refintro at 20 samples, 50 sites). In these
+  simulations a window's own spectrum buys nothing measurable over the genome-wide one; what the
+  window size decides is how much a bad window can cost.
+- **At 30 reads the spectrum does not matter**: refintro at 20 samples makes no error with either fit.
+
+Not yet in: 30 reads at 63 and 500 samples, and F > 0 at 500 samples beyond one cohort. The spec's
+choice of 500 expected variable sites holds at 63 and 500 samples; at 20 samples it leaves single
+windows 34 to 54 per 1,000 worse, which argues for a larger floor where the cohort is small.
+
+The column `visible≥2/variable` in the script's output counts positions where at least two samples
+show a non-reference read, weighted by the positions a sampled invariant row stands for; at 500
+samples sequencing errors alone put it above 100, so it is not a share.
