@@ -165,11 +165,15 @@ the mean over windows, and the worst window. Positive is the window fit worse.
 
 What the finished cohorts show so far:
 
-- **At 20 samples, small windows can go badly wrong.** One window in 20 of 50 sites is worse by 332
-  per 1,000 (neutral, F0), and at 250 to 500 sites single windows still cost 34 to 54 per 1,000 in
-  refintro. Each of these worst windows is one the script calls *coarse*: its fitting half holds
-  few rows standing for many positions. From 1,000 sites up, no window at 20 samples is worse by
-  more than 17, and from 2,500 by more than 1.5.
+- **At 20 samples, the worst windows each come down to one false call.** The window worse by 332
+  per 1,000 (neutral, F0, 50 sites) and the refintro windows worse by 17 to 54 (250 to 1,000 sites)
+  each hold a single false variant call at a sampled invariant row, which stands for 100 positions
+  and so counts as 100 false calls; the script flags such a window *coarse*. In every one of them the
+  window fit makes fewer errors at true variants than the genome-wide fit (53 against 62, 443 against
+  446, 844 against 850). So the tail is real but measured from one event: a small window's fit puts
+  a little more weight on rare variants, which calls an occasional variant where there is none and
+  rescues a few true ones. Without those rows, no window at 20 samples is worse by more than about 5
+  per 1,000 at any size, and from 2,500 sites by more than 1.5.
 - **At 63 and 500 samples every size from 250 up is within 1 per 1,000 of the genome-wide fit**,
   worst window included; at 500 samples even 50 sites are.
 - **No window fit beats the genome-wide fit by more than 2 per 1,000 on average**, in any finished
@@ -179,8 +183,9 @@ What the finished cohorts show so far:
 - **At 30 reads the spectrum does not matter**: refintro at 20 samples makes no error with either fit.
 
 Not yet in: 30 reads at 63 and 500 samples, and F > 0 at 500 samples beyond one cohort. The spec's
-choice of 500 expected variable sites holds at 63 and 500 samples; at 20 samples it leaves single
-windows 34 to 54 per 1,000 worse, which argues for a larger floor where the cohort is small.
+choice of 500 expected variable sites holds at 63 and 500 samples. At 20 samples its cost is a few
+false calls at invariant positions per window, worth measuring with more invariant rows (the script
+keeps one in 100) before the floor is changed.
 
 The column `visible≥2/variable` in the script's output counts positions where at least two samples
 show a non-reference read, weighted by the positions a sampled invariant row stands for; at 500
