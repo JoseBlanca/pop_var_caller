@@ -6,8 +6,7 @@
 use crate::float;
 use crate::parameter_estimation::misplacement_table::{
     CLASSES, ClassReads, FitSite, MisplacementTable, ReadGroupFit, SampleRoute, SettledTally,
-    SitePrior, SiteSample, fit_read_group, foreign_share, group_prior, own_reads_site_teaches,
-    table_of,
+    SitePrior, SiteSample, fit_own_reads, foreign_share, group_prior, table_of,
 };
 use crate::types::ReadGroupId;
 
@@ -245,10 +244,7 @@ impl FirstPassCollector {
                     }
                     for_each_read_group(reads, |read_group, reads| {
                         let at = read_group.get() as usize;
-                        if let Some(sampled) = self.sampled[at]
-                            .as_mut()
-                            .filter(|_| own_reads_site_teaches(reads))
-                        {
+                        if let Some(sampled) = self.sampled[at].as_mut() {
                             self.sampled_sites[at] += 1;
                             sampled.offer(
                                 key,
@@ -305,15 +301,18 @@ impl FirstPassCollector {
             .into_iter()
             .zip(tallies)
             .zip(&sampled_sites)
-            .map(|((sampled, tally), &offered)| match (sampled, tally) {
-                (Some(sampled), _) => {
-                    let sites = sampled.into_sites();
-                    dump_fit_sites(&sites);
-                    Some((fit_read_group(&sites), offered))
-                }
-                (None, Some(tally)) => Some((tally.fit(), tally.sites)),
-                (None, None) => None,
-            })
+            .zip(shapes)
+            .map(
+                |(((sampled, tally), &offered), shape)| match (sampled, tally) {
+                    (Some(sampled), _) => {
+                        let sites = sampled.into_sites();
+                        dump_fit_sites(&sites);
+                        Some((fit_own_reads(&sites, shape.top_mapq), offered))
+                    }
+                    (None, Some(tally)) => Some((tally.fit(), tally.sites)),
+                    (None, None) => None,
+                },
+            )
             .collect();
         let samples = routes.len();
         (0..sample_of_read_group.len())

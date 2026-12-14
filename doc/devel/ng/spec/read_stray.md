@@ -363,6 +363,37 @@ this on its own (§1.2); for settled sites it is an explicit rule.
 > up to half the sites, true heterozygotes among them. The rule's cost: on the windows the MAPQ
 > 20–29 class is fitted at 17.2 Phred against a truth near 13.9.
 
+> **AMENDED 2026-12-14, second time (owner-approved to build and test): the set-aside test is
+> against the fit, not a fixed share.** The 5 % bound cut contamination out along with
+> duplications. A sample with 10 % of another person's reads shows the reference in about 3 to 5 %
+> of the reads at its AA sites, and the 5 % rule set aside the upper half of those sites, so the
+> foreign share stopped rising past 5 % contamination. The rule now asks whether the site's
+> reference reads are improbable under the rates already fitted (`site_improbable_under_aa`): a
+> site is left out when it has two or more reference reads, under 20 % of the site, and the
+> Poisson chance of that many from the fitted rates plus a third of the sequencing error is below
+> 1 in 1,000. The fit is then redone without those sites, up to 5 rounds, until the set stops
+> changing (`fit_own_reads`). Contamination raises every AA site's reference share a little and
+> the fitted rate follows it; a duplication raises a few sites' share a lot and they stay out.
+>
+> Measured on HG002 at 30x with HG003 reads mixed in, same pipeline, 50 random 1-Mb windows. The
+> expected rise in the foreign share is about 3 × c × 0.14, where 0.14 is HG003's reference share
+> at HG002's AA sites:
+>
+> | HG003 reads | expected s | s, 5 % rule | s, fit-based rule |
+> |---|---|---|---|
+> | 0 % | — | 6.5e-4 | 7.5e-4 |
+> | 2 % | 8.5e-3 | 8.0e-3 | 1.05e-2 |
+> | 5 % | 2.1e-2 | 1.32e-2 | 2.38e-2 |
+> | 10 % | 4.3e-2 | 1.36e-2 | 4.31e-2 |
+>
+> The cost is on the duplication side. The top class is fitted at 36.2 Phred on the windows
+> (36.9 with the 5 % rule) and 31.9 Phred on the 63 Mb (35.0).
+>
+> **Open, not settled by this amendment:** with s fitted correctly at 10 % contamination, 1,687
+> true SNPs go uncalled on the windows against 297 with the model off. Most of the extra are true
+> heterozygotes whose uncorrected quality falls to 15 to 70 and then the fixed Phred penalties of
+> `artifact_correction.rs` (allele balance, strand and read position) take it to 0.
+
 **The floor is removed before `t_k` is read off.** The table's top class (MAPQ maximum, mate in
 place) measures the read group's floor `φ`. Every other class's `t_k` is its fitted rate minus
 `φ`, and not below the stated value (§3.2). Measured on tomato: at a project's near-fixed sites, a

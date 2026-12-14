@@ -346,26 +346,90 @@ pub fn settled_site_teaches(prior: [f64; 3], reads: &[ClassReads]) -> bool {
     total > 0.0 && (disagreeing < 2.0 || disagreeing < SET_ASIDE_SHARE * total)
 }
 
-/// **Whether a deep sample's site may teach its own fit** (spec §3.3, amended 2026-12-14): not if it
-/// looks homozygous for the alternative yet two or more of its reads, and from
-/// [`OWN_READS_SET_ASIDE_FROM`] up to [`SET_ASIDE_SHARE`] of them, show the reference. Such a site is
-/// a copy the reference lacks more often than misplacement: at MAPQ 70 one read in about 10,000 is
-/// misplaced, so two in 40 almost never are. At 20 % or more the fit already calls the site
-/// heterozygous, and the AA genotype alone teaches the rates. Measured on HG002 30x: without the
-/// rule the top class's rate was 34.7 Phred over 50 random 1-Mb windows and 30.0 over 63 Mb rich in
-/// duplications; with it, 36.9 and 35.0 (truth 38 to 40).
+/// **A deep sample's fit, with the sites its own rates find improbable set aside** (spec §3.3,
+/// amended 2026-12-14). Fit on every site; set aside each site that looks homozygous for the
+/// alternative (reference reads under [`SET_ASIDE_SHARE`] of it) yet holds two or more reference
+/// reads, a count whose chance under the fitted rates is below [`SET_ASIDE_TAIL`]
+/// ([`site_improbable_under_aa`]); refit, judging every site afresh against the new fit, until the
+/// sites kept stop changing, at most [`SET_ASIDE_ROUNDS`] times.
+///
+/// **The test is against the fit, not a fixed share**, so it separates the two things a fixed share
+/// cannot. A copy the reference lacks puts reference reads at a site far above the read group's
+/// rates, and is set aside. Contamination raises the rates themselves, and the sites showing it
+/// stay. Measured on HG002 30x mixed with HG003: a fixed 5 % share set aside the contaminated
+/// sites, and the foreign share stopped near 1.4 % whatever the contamination.
 #[must_use]
-pub fn own_reads_site_teaches(reads: &[ClassReads]) -> bool {
+pub fn fit_own_reads(sites: &[FitSite], top_mapq: u8) -> ReadGroupFit {
+    let mut fit = fit_read_group(sites);
+    let mut kept_before = sites.len();
+    for _ in 0..SET_ASIDE_ROUNDS {
+        let kept: Vec<FitSite> = sites
+            .iter()
+            .filter(|site| !site_improbable_under_aa(&site.reads, &fit, top_mapq))
+            .cloned()
+            .collect();
+        if kept.len() == kept_before {
+            break;
+        }
+        kept_before = kept.len();
+        fit = fit_read_group(&kept);
+    }
+    fit
+}
+
+/// **Whether a site that looks homozygous for the alternative shows more reference reads than
+/// `fit` allows**: two or more, under [`SET_ASIDE_SHARE`] of its reads, and the chance of that many
+/// or more below [`SET_ASIDE_TAIL`]. The count expected at an AA site is each read's class rate
+/// plus a third of its base error, summed; a class the fit holds fewer than [`MIN_CLASS_READS`]
+/// reads of counts at its stated chance. The tail is Poisson in that sum.
+#[must_use]
+pub fn site_improbable_under_aa(reads: &[ClassReads], fit: &ReadGroupFit, top_mapq: u8) -> bool {
     let reference: u32 = reads.iter().map(|r| r.reference).sum();
     let alternative: u32 = reads.iter().map(|r| r.alternative).sum();
     let total = f64::from(reference + alternative);
-    let share = f64::from(reference) / total.max(1.0);
-    !(reference >= 2 && (OWN_READS_SET_ASIDE_FROM..SET_ASIDE_SHARE).contains(&share))
+    if reference < 2 || f64::from(reference) >= SET_ASIDE_SHARE * total {
+        return false;
+    }
+    let expected: f64 = reads
+        .iter()
+        .map(|r| {
+            let class = fit.classes[r.class];
+            let rate = if class.reads >= MIN_CLASS_READS {
+                class.rate
+            } else {
+                stated_chance(r.class / PLACEMENTS, top_mapq)
+            };
+            f64::from(r.reference + r.alternative) * (rate + r.error / 3.0)
+        })
+        .sum();
+    poisson_at_least(reference, expected) < SET_ASIDE_TAIL
 }
 
-/// The share of a deep sample's reads showing the reference from which a site that otherwise
-/// looks homozygous for the alternative is set aside ([`own_reads_site_teaches`]).
-pub const OWN_READS_SET_ASIDE_FROM: f64 = 0.05;
+/// `P(X ≥ k)` for `X` Poisson with mean `mean`, summed from `k` up: the terms fall fast where the
+/// mean is far below `k`, which is the only case the set-aside asks about.
+fn poisson_at_least(k: u32, mean: f64) -> f64 {
+    if mean <= 0.0 {
+        return if k == 0 { 1.0 } else { 0.0 };
+    }
+    let ln_mean = float::ln(mean);
+    let mut total = 0.0;
+    for i in k..k + 200 {
+        let term = float::exp(
+            -mean + f64::from(i) * ln_mean - crate::genetics::lgamma(f64::from(i) + 1.0),
+        );
+        total += term;
+        if term < total * 1e-12 {
+            break;
+        }
+    }
+    total.min(1.0)
+}
+
+/// A site's reference reads are set aside when their chance under the fit is below this.
+pub const SET_ASIDE_TAIL: f64 = 1e-3;
+
+/// At most this many refits in [`fit_own_reads`].
+pub const SET_ASIDE_ROUNDS: usize = 5;
 
 /// A genotype is settled at a site when the other samples give it this prior or more (spec §3.3).
 pub const SETTLED_PRIOR: f64 = 0.999;
