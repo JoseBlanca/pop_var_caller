@@ -816,6 +816,14 @@ pub fn evidence_for_output(
                 &counts,
                 low_base_quality_weight,
             );
+            crate::calling::quality::artifact_correction::dump_artifact_odds(
+                observation.region.contig.get() as usize,
+                observation.region.start.get(),
+                locus.uncorrected_site_quality(),
+                &counts,
+                low_base_quality_weight > 0.0,
+                quality,
+            );
             (quality, Some(penalties))
         }
         // **A locus that gave the two tests nothing to weigh keeps its baseline**, and the

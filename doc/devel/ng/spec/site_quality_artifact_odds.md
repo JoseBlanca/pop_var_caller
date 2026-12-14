@@ -1,6 +1,8 @@
 # The artifact tests as odds, not subtractions
 
-**Status: PROPOSED, 2026-12-14. Awaiting the owner.** Nothing here is built. It would replace the
+**Status: BUILT BEHIND A RESEARCH SWITCH AND MEASURED, 2026-12-14. Not adopted: it does worse
+than the penalties where there is no contamination.** Plan step 1 is built (`PVC_ARTIFACT_ODDS=on`)
+and scored on the laptop; see §9. Steps 4–5 are not built. It would replace the
 way [`calling_quality.md`](calling_quality.md) §6 applies its three artifact tests: the questions
 the tests ask stay, and how their answer changes the site quality does not.
 
@@ -347,3 +349,48 @@ done is done by the odds: `STRAND_PENALTY_WEIGHT`, `BIAS_RAMP_NO_POWER_BELOW`,
 `PVC_ARTIFACT_PENALTIES`. `ALLELE_BALANCE_SKIPPED_AT_OR_ABOVE` (the test is skipped when the
 genotypes expect 90 % or more variant reads) may also go: a homozygous-variant sample with two
 reference reads in 30 favours the real explanation without it. That is checked in the same runs.
+
+## 9. Measured (2026-12-14)
+
+HG002 30x, read-stray on. Every site that reached the correction was dumped with its uncorrected
+quality and its four Bayes factors (`PVC_ARTIFACT_DUMP`), and scored offline against GIAB v4.2.1 by
+position: *false* is a site written at no truth variant, *dropped* a truth SNP whose site was not
+written. The penalties' column is read from the same runs' VCFs under today's penalties. The odds
+use one combined kind (every shape free at once), rate 0.01, with the homozygous guard.
+
+| run | penalties: false / dropped | odds: false / dropped |
+|---|---|---|
+| 50 windows, no HG003 | 358 / 32 | 422 / 30 |
+| 2 % HG003 | 335 / 183 | 409 / 31 |
+| 5 % HG003 | 322 / 485 | 391 / 28 |
+| 10 % HG003 | 315 / 1,141 | 403 / 27 |
+| 63 Mb rich in duplications, no HG003 | 4,093 / 753 | 7,511 / 212 |
+
+**Contamination: the odds fix what they were built for.** At 10 % they drop 27 true SNPs where the
+penalties drop 1,141.
+
+**Without contamination they write more false sites, and on the duplication-rich regions far
+more**: 3,418 more there, for 541 fewer dropped. No setting tried closes that gap:
+
+- separate kinds (as §2.2), a combined kind, or both; rates from 0.001 to 0.1;
+- a minimum site quality from 1 to 12;
+- rates fitted by the alternation of §3.4, over the run or per band of uncorrected quality. Per
+  band the fit is not identified at low quality: where the shape says little, the rate runs to
+  its bound (up to 0.9).
+
+**Why, as far as measured.** The false sites the penalties remove and the odds keep have a median
+uncorrected quality of 15 to 21 and 4 to 16 variant reads, with several mild anomalies at once
+(median log Bayes factors 2.6 for allele balance, 1.2 for strand, 2.8 for low base quality, on the
+windows). At that depth the reads cannot say much against a real variant, and the odds say so. The
+penalties remove them anyway: a tail charged at full weight, summed over three tests and subtracted
+from a small quality, is stricter than the evidence. Without contamination most such sites are
+false, so the strictness pays; with contamination many are true heterozygotes, and it does not.
+
+**Two claims of this document were wrong:**
+
+- §8: the homozygous guard is needed. Without it, under 10 % contamination, homozygous-variant
+  sites with about 10 % reference reads (median uncorrected quality 450) were taken for
+  allele-balance artifacts: 1,421 true SNPs dropped.
+- §2: a site with a normal shape does not keep its quality whatever it is. The corrected quality
+  cannot exceed what the shape rules out: at 30 reads with four kinds at 0.01, about 20. A site at
+  316 was written at 16.5.
