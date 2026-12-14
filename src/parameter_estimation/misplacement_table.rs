@@ -19,8 +19,12 @@
 //!
 //! A misplaced read shows the reference base at an alternative homozygote because the other copy
 //! usually carries the reference base where this sample's copy has changed. That is what makes
-//! `m_k` measurable: its reads at AA sites showing the reference beyond their base errors.
-//! `v_RR` and `v_RA` are fitted, one number each. The fit is EM over the sites, the genotype
+//! `m_k` measurable: its reads at AA sites showing the reference beyond their base errors, and
+//! **only there is it learned**: each round counts a class's misplaced reads under AA and divides
+//! by the reads AA holds (spec §3.3, amended 2026-12-14). In a heterozygote `m_k` and `h_k` trade
+//! against each other, and an RR site was found because alternative reads were seen; learned
+//! from all three, the top class came out 3 in 1,000 on HG002 30x against a truth near 1 in
+//! 10,000. `v_RR` and `v_RA` are fitted, one number each. The fit is EM over the sites, the genotype
 //! weights shared over sites ([`SitePrior::Shared`]) or given per site by the other samples
 //! ([`SitePrior::Settled`]).
 //!
@@ -117,7 +121,8 @@ pub struct FitSite {
 /// **One class's fitted rate**, with the reads it rests on.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ClassFit {
-    /// Reads of the class at the fit's sites.
+    /// Reads of the class the AA genotype holds at the fit's sites: each site's reads times its AA
+    /// posterior, the reads `m_k` is learned from.
     pub reads: f64,
     /// Of those, how many the fit expects were misplaced.
     pub misplaced: f64,
@@ -151,20 +156,19 @@ pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
     let mut share = vec![0.5; CLASSES];
     let mut stray = [0.5, 0.5];
     let mut weights = [0.2, 0.5, 0.3];
-    let mut reads = vec![0.0; CLASSES];
-    for site in sites {
-        for r in &site.reads {
-            reads[r.class] += site.weight * f64::from(r.reference + r.alternative);
-        }
-    }
     let mut last = f64::NEG_INFINITY;
     let mut rounds = 0;
     let mut ln_likelihood = f64::NEG_INFINITY;
     let mut misplaced = vec![0.0; CLASSES];
+    // **`m_k` is taught by the AA genotype alone** (spec §3.3, amended 2026-12-14): misplaced reads
+    // counted under AA, over the reads AA holds. In a heterozygote `m_k` and `h_k` trade against
+    // each other; at RR the site was found because alternative reads were seen.
+    let mut aa_reads = vec![0.0; CLASSES];
     for round in 0..MAX_ROUNDS {
         rounds = round + 1;
         let mut sums = Sums::default();
         misplaced.iter_mut().for_each(|m| *m = 0.0);
+        aa_reads.iter_mut().for_each(|m| *m = 0.0);
         let mut het_alt = vec![0.0; CLASSES];
         let mut het_own = vec![0.0; CLASSES];
         ln_likelihood = 0.0;
@@ -207,7 +211,10 @@ pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
                     let tau_alt = m * s.alternative / p[g].alternative;
                     let n_ref = posterior[g] * f64::from(r.reference);
                     let n_alt = posterior[g] * f64::from(r.alternative);
-                    misplaced[r.class] += n_ref * tau_ref + n_alt * tau_alt;
+                    if g == 2 {
+                        misplaced[r.class] += n_ref * tau_ref + n_alt * tau_alt;
+                        aa_reads[r.class] += n_ref + n_alt;
+                    }
                     if g < 2 {
                         sums.stray_alternative[g] += n_alt * tau_alt;
                         sums.stray_reads[g] += n_ref * tau_ref + n_alt * tau_alt;
@@ -220,8 +227,8 @@ pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
             }
         }
         for k in 0..CLASSES {
-            if reads[k] > 0.0 {
-                rate[k] = (misplaced[k] / reads[k]).clamp(RATE_BOUNDS.0, RATE_BOUNDS.1);
+            if aa_reads[k] > 0.0 {
+                rate[k] = (misplaced[k] / aa_reads[k]).clamp(RATE_BOUNDS.0, RATE_BOUNDS.1);
             }
             if het_own[k] > 0.0 {
                 share[k] = (het_alt[k] / het_own[k]).clamp(0.05, 0.95);
@@ -243,9 +250,9 @@ pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
     }
     let classes = (0..CLASSES)
         .map(|k| ClassFit {
-            reads: reads[k],
+            reads: aa_reads[k],
             misplaced: misplaced[k],
-            rate: if reads[k] > 0.0 { rate[k] } else { 0.0 },
+            rate: if aa_reads[k] > 0.0 { rate[k] } else { 0.0 },
         })
         .collect();
     ReadGroupFit {

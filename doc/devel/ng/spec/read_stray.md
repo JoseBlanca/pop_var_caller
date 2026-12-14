@@ -233,6 +233,31 @@ of the sample:
   read shows is fitted, one number each.
 - The fit is EM over the sites.
 
+> **AMENDED 2026-12-14 (owner-approved): `t_k` is learned from the homozygous-alternative genotype
+> only.** Each round counts a class's expected misplaced reads under the AA genotype alone, and
+> divides by the reads the AA genotype holds in that class (each site's reads weighted by its AA
+> posterior). The other two genotypes still take part in the EM, so a site's genotype stays
+> uncertain, but they no longer teach `t_k`:
+>
+> - **In a heterozygote, misplacement and the het's own alternative share are one quantity.** A
+>   misplaced read showing the alternative with chance `v_RA` and a placed read showing it with
+>   `h_k` give the same read distribution for many pairs of values, so the fit cannot tell them
+>   apart, and `t_k` drifts.
+> - **At a reference homozygote the site exists only because alternative reads were seen.** The
+>   first pass scores two-allele sites, which are sites where some read disagreed with the
+>   reference, so misplaced reads showing the alternative are over-represented there. `v_RR` went
+>   to 1 and pulled `t_k` up.
+>
+> Measured on HG002 at 30x (`novoalign`), 50 random 1-Mb windows, one read group. As built, the fit
+> gave the top class (MAPQ 70, mate in place) 3.07 in 1,000 (25.1 Phred). Counted from AA only it
+> gives 3.4 in 10,000 (34.7). The phase-1 truth at MAPQ 70 was 38 to 40 Phred (§1.2). Calls in the
+> windows' confident regions, SNPs, against GIAB v4.2.1: model off 108 false, 289 missed, 156 wrong
+> genotypes; on as built 31, 1,090, 45; on with this rule 65, 396, 98. Over the full 63 Mb, which
+> adds the neighbourhoods of the baseline's false calls, the as-built floor was 7 in 1,000 and the
+> foreign share 2 in 100, so a duplication-rich region set the table for the whole genome.
+>
+> The 20 % set-aside rule for settled sites (below) is unchanged.
+
 **Which sites the table is learned from, by depth.** One rule decides, and the threshold is the
 one the recalibration uses:
 
