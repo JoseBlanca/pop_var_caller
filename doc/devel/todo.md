@@ -138,8 +138,8 @@ removing a worktree loses no commit.
   stops the run when a sample is untrustworthy: `inbreeding_sim` 3x stopped on its 20 F 0.5/0.75
   samples. Owner (2026-12-14): untrustworthy samples are now called at fitted F and named in the
   log; the group-frequency switch is dropped.
-- **next:** move the step's terminal lines into the run's log; then the windowed spectrum (R5–R7
-  running on rick)
+- **next:** the windowed spectrum (R5–R7 running on rick). The step's lines are in the run's log
+  (2026-12-14).
 
 ### 5. Reads from another plant in tomato's homozygous blocks
 

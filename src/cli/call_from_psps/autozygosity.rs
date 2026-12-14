@@ -524,7 +524,7 @@ pub(super) fn read_segments_for_calling(
         &index,
     )?;
     if let Some(listing) = untrustworthy_samples_listing(parameters, &segments)? {
-        eprintln!("{listing}");
+        tracing::warn!("{listing}");
     }
     let total = segments.iter().map(SampleSegments::segment_count).sum();
     Ok((

@@ -345,7 +345,7 @@ log is an open decision (§5).
    in the log, instead of stopping the run (§4d); `PVC_AUTOZYGOSITY_UNTRUSTWORTHY` is gone.
 3. Done (owner, 2026-12-14): the genetic-group frequency switch (`PVC_AUTOZYGOSITY_FREQUENCIES`)
    is dropped (§3.6, §4); the first pass always compares each sample with the cohort.
-4. Move the step's terminal lines into the run's log.
+4. Done (2026-12-14): the step's lines go into the run's log; one command writes one log.
 5. Then the windowed spectrum: R5–R7 running on rick, then R8, R9 and items A–F of the handoff.
 
 ## Scripts

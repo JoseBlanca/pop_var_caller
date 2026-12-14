@@ -438,10 +438,6 @@ impl From<calling_run::RunTailError> for CallFromPspsCliError {
 /// width and the locus-span bound; then the cohort's checks of §6.2 across its files, as it is
 /// opened; then `--regions` against the ground the psps were written over; then the reference;
 /// then the rest of §6.2, every file against this run.
-#[allow(
-    clippy::print_stderr,
-    reason = "the autozygosity step reports on the terminal; moving it into the run's log is still to do"
-)]
 pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCliError> {
     // **The autozygosity step runs by default wherever it can** — a parameters file and ploidy 2
     // (`doc/devel/ng/spec/local_autozygosity.md`). `PVC_AUTOZYGOSITY=off`, or a run it cannot
@@ -451,6 +447,7 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
             args,
             Pass::Calling {
                 with_segments: false,
+                log_of_the_first_pass: None,
             },
         )
         .map(|_| ())
@@ -469,12 +466,14 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         .parameters
         .clone()
         .ok_or(AutozygosityStepError::NeedsParametersFile)?;
+    let mut log_of_the_first_pass = None;
     if mode.estimates() {
         let emission = autozygosity::emission_path_beside(&parameters);
         let first = run_one_pass(
             args,
             Pass::First {
                 emission: &emission,
+                then_calls: mode.calls(),
             },
         )?
         .expect("the first pass returns its outcome");
@@ -491,7 +490,7 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         if std::env::var_os("PVC_AUTOZYGOSITY_KEEP_EMISSIONS").is_none() {
             let _ = std::fs::remove_file(&emission);
         }
-        eprintln!(
+        tracing::info!(
             "autozygosity: first pass {:.1} s over {} loci, {} two-allele SNP loci scored, {} sites kept, \
              emission file {} bytes; fit {:.1} s in {} batch(es); {} segments, segments file {} \
              ({} bytes)",
@@ -506,36 +505,48 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
             summary.segments_path.display(),
             summary.segments_bytes,
         );
-        eprintln!("autozygosity: samples by outcome: {}", summary.outcomes);
+        tracing::info!("autozygosity: samples by outcome: {}", summary.outcomes);
         // Where the run calls, the calling pass names them as it reads the segments.
-        if let Some(listing) = summary.untrustworthy {
-            if !mode.calls() {
-                eprintln!("{listing}");
-            }
+        if let Some(listing) = summary.untrustworthy
+            && !mode.calls()
+        {
+            tracing::warn!("{listing}");
         }
+        log_of_the_first_pass = Some(first.run_log);
     }
     if mode.calls() {
-        let result = run_one_pass(
+        run_one_pass(
             args,
             Pass::Calling {
                 with_segments: true,
+                log_of_the_first_pass: log_of_the_first_pass.as_ref(),
             },
-        )
-        .map(|_| ());
-        result?;
+        )?;
     }
     Ok(())
 }
 
 /// **Which pass a run of the command makes.**
+///
+/// **Both passes of one command write one log, the run's** (`--log`, or `pvc_calls.log` beside
+/// the output): the first pass opens it and says what the run does, and the calling pass after it
+/// writes into the same file rather than opening it again.
 #[derive(Clone, Copy)]
 enum Pass<'a> {
     /// The calls, with each sample's genome-wide coefficient, or its segments where
-    /// `with_segments` (the segments file beside `--parameters`).
-    Calling { with_segments: bool },
+    /// `with_segments` (the segments file beside `--parameters`). `log_of_the_first_pass` is the
+    /// run's log where the first pass of the same command opened it.
+    Calling {
+        with_segments: bool,
+        log_of_the_first_pass: Option<&'a run_output::RunLog>,
+    },
     /// The autozygosity step's first pass: every coefficient 0, no VCF, the biallelic SNP sites'
-    /// likelihoods written to `emission`.
-    First { emission: &'a Path },
+    /// likelihoods written to `emission`. `then_calls` where the command calls after it, so the
+    /// output is judged before the pass rather than after it.
+    First {
+        emission: &'a Path,
+        then_calls: bool,
+    },
 }
 
 /// What the first pass hands the fit.
@@ -545,15 +556,13 @@ struct FirstPassOutcome {
     contig_names: Vec<String>,
     psps: Vec<PathBuf>,
     seconds: f64,
+    /// The run's log, which the calling pass writes into after the step.
+    run_log: run_output::RunLog,
     /// Loci the merge built, and of them the two-allele SNP loci scored.
     loci: u64,
     scored: u64,
 }
 
-#[allow(
-    clippy::print_stderr,
-    reason = "the autozygosity step reports on the terminal; moving it into the run's log is still to do"
-)]
 fn run_one_pass(
     args: &CallFromPspsArgs,
     pass: Pass<'_>,
@@ -587,8 +596,18 @@ fn run_one_pass(
         calling_run::candidate_selection_for(args.advanced.max_generic_alleles)?;
     calling_run::refuse_an_output_that_cannot_be_written(&args.output)?;
     calling_run::refuse_a_tmp_dir_that_is_not_a_directory(args.calling.tmp_dir.as_deref())?;
-    let first_pass = matches!(pass, Pass::First { .. });
-    if !first_pass
+    let (first_pass, writes_the_output, reused_log) = match pass {
+        Pass::First { then_calls, .. } => (true, then_calls, None),
+        Pass::Calling {
+            log_of_the_first_pass,
+            ..
+        } => (false, true, log_of_the_first_pass),
+    };
+    // **Judged before the first pass where the command calls after it**: refused after the step,
+    // the run would have walked every psp for nothing. Not where the calling pass follows it, which
+    // writes over nothing the first pass made.
+    if writes_the_output
+        && reused_log.is_none()
         && !is_standard_output(&args.output)
         && args.output.exists()
         && !args.calling.force
@@ -610,19 +629,15 @@ fn run_one_pass(
     // **The log opens once the command line has been judged**, so a typing mistake leaves no log
     // behind, and before the reference is read, so everything that takes time is in it.
     let started = Instant::now();
-    let log = match pass {
-        Pass::First { emission } => {
-            let mut name = emission.as_os_str().to_os_string();
-            name.push(".log");
-            PathBuf::from(name)
-        }
-        Pass::Calling { .. } => args
-            .calling
-            .log
-            .clone()
-            .unwrap_or_else(|| run_output::beside(&args.output, "pvc_calls.log")),
+    let log = args
+        .calling
+        .log
+        .clone()
+        .unwrap_or_else(|| run_output::beside(&args.output, "pvc_calls.log"));
+    let run_log = match reused_log {
+        Some(opened) => opened.clone(),
+        None => run_output::open_log(&log, args.calling.force)?,
     };
-    let run_log = run_output::open_log(&log, args.calling.force || first_pass)?;
 
     // **The cohort is opened first, because the cohort is what says what ground there is** (spec
     // §5.3): the analysed regions come from the headers, and the files have already been forced to
@@ -717,14 +732,17 @@ fn run_one_pass(
         }
     };
     let satellite_bases_on_the_generic_path = segmentation.satellite_bases_on_the_generic_path();
-    say_what_this_run_does(
-        args,
-        &paths,
-        cohort.read_groups(),
-        &analysed,
-        &what_the_psps_cover,
-        &log,
-    );
+    // Said once a command: the calling pass after the first pass has said it already.
+    if reused_log.is_none() {
+        say_what_this_run_does(
+            args,
+            &paths,
+            cohort.read_groups(),
+            &analysed,
+            &what_the_psps_cover,
+            &log,
+        );
+    }
 
     let numbers = calling_run::run_parameters(
         args.parameters.as_deref(),
@@ -750,8 +768,12 @@ fn run_one_pass(
         segmentation.inputs().repeat_tract_criteria(),
     );
     // **The numbers go into the log before a read is decoded**, so a run that stops part-way has
-    // already recorded what it was scoring with (`doc/devel/ng/spec/command_line.md` §7.3).
-    run_log.record_parameters(&parameters_file.to_toml());
+    // already recorded what it was scoring with (`doc/devel/ng/spec/command_line.md` §7.3). Not
+    // by the first pass, which scores every sample at coefficient 0: the block is the calls'
+    // numbers, with the step's `[autozygosity]` section.
+    if !first_pass {
+        run_log.record_parameters(&parameters_file.to_toml());
+    }
 
     let caller = PspVariantCaller::open(
         cohort,
@@ -781,12 +803,21 @@ fn run_one_pass(
         .map(|entry| entry.name.clone())
         .collect();
     let caller = match pass {
-        Pass::First { emission } => {
-            return first_pass_over(caller, emission, sample_names, contig_names, ploidy, paths)
-                .map(Some);
+        Pass::First { emission, .. } => {
+            return first_pass_over(
+                caller,
+                emission,
+                sample_names,
+                contig_names,
+                ploidy,
+                paths,
+                run_log,
+            )
+            .map(Some);
         }
         Pass::Calling {
             with_segments: true,
+            ..
         } => {
             if ploidy.get() != 2 {
                 return Err(AutozygosityStepError::NotDiploid {
@@ -804,7 +835,7 @@ fn run_one_pass(
                 &sample_names,
                 &contig_names,
             )?;
-            eprintln!(
+            tracing::info!(
                 "autozygosity: calling with {count} segments over {} samples",
                 sample_names.len()
             );
@@ -812,6 +843,7 @@ fn run_one_pass(
         }
         Pass::Calling {
             with_segments: false,
+            ..
         } => caller,
     };
 
@@ -947,6 +979,7 @@ fn first_pass_over(
     contig_names: Vec<String>,
     ploidy: crate::types::Ploidy,
     psps: Vec<PathBuf>,
+    run_log: run_output::RunLog,
 ) -> Result<FirstPassOutcome, CallFromPspsCliError> {
     use crate::calling::local_inbreeding::emission_file::EmissionFileWriter;
     use autozygosity::site_row_of;
@@ -983,6 +1016,7 @@ fn first_pass_over(
         contig_names,
         psps,
         seconds: started.elapsed().as_secs_f64(),
+        run_log,
         loci: counts.loci,
         scored: counts.scored,
     })

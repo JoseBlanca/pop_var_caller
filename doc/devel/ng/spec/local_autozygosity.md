@@ -522,8 +522,16 @@ calling through `FrozenParameters::local_inbreeding`, so two runs in one process
 cannot read each other's. Writing the section rewrites the parameters file in place, with its rows
 in sample-name order so the file, and the md5 the VCF header records of it, does not depend on the
 order the psps were named in. `PVC_AUTOZYGOSITY_KEEP_EMISSIONS` keeps the first pass's emission
-file for diagnosis (`examples/autozygosity_probe.rs` reads it). What is left of adoption: the step's lines still go to the terminal, not the run's log; and it
-is not yet a step of its own run by both calling commands.
+file for diagnosis (`examples/autozygosity_probe.rs` reads it).
+
+**One command, one log** (2026-12-14). The first pass opens the run's log (`--log`, or
+`pvc_calls.log` beside the output) and says what the run does; the step's lines are ordinary log
+events (`info`, and `warn` for the untrustworthy samples), so they reach the terminal unless
+`--quiet`; the calling pass writes into the same file, and its parameters block, with the step's
+`[autozygosity]` section, is the log's only one, since the first pass scores at coefficient 0 and
+records none. Where the command calls after the step, the output is judged before the first pass,
+so an output already there is refused before the psps are walked. What is left of adoption: the
+step is not yet one of its own, run by both calling commands.
 
 ## 7. Open
 
