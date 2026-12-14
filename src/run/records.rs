@@ -821,7 +821,7 @@ pub fn evidence_for_output(
                 observation.region.start.get(),
                 locus.uncorrected_site_quality(),
                 &counts,
-                low_base_quality_weight > 0.0,
+                low_base_quality_weight,
                 quality,
             );
             (quality, Some(penalties))

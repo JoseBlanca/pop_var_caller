@@ -1205,18 +1205,20 @@ fn artifact_prior_rates() -> [f64; 4] {
 }
 
 /// **Research aid**: with `PVC_ARTIFACT_DUMP=<path>`, one line per site the correction reached:
-/// contig index, start, baseline, corrected quality, and the four log Bayes factors (`NA` where
-/// a kind does not apply), for fitting the prior rates offline (plan step 2). Written whichever
+/// contig index, start, baseline, corrected quality, the four log Bayes factors (`NA` where a
+/// kind does not apply), the variant and total reads, today's three penalties as the run would
+/// charge them, and the variant reads the called genotypes expect, for fitting the prior rates offline (plan step 2). Written whichever
 /// way the correction ran, so one run gives the factors and both qualities can be compared.
 pub fn dump_artifact_odds(
     contig: usize,
     start: u64,
     baseline: Phred,
     counts: &ArtifactTestCounts,
-    low_base_quality_on: bool,
+    low_base_quality_weight: f64,
     corrected: Phred,
 ) {
     use std::io::Write as _;
+    let low_base_quality_on = low_base_quality_weight > 0.0;
     static DUMP: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> =
         std::sync::OnceLock::new();
     let Some(file) = DUMP
@@ -1232,7 +1234,7 @@ pub fn dump_artifact_odds(
     let factors = score_artifact_bayes_factors(counts, low_base_quality_on);
     let field = |f: Option<f64>| f.map_or("NA".to_owned(), |v| format!("{v:.4}"));
     let line = format!(
-        "{contig}\t{start}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        "{contig}\t{start}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
         baseline.get(),
         corrected.get(),
         field(factors[0]),
@@ -1241,6 +1243,10 @@ pub fn dump_artifact_odds(
         field(factors[3]),
         counts.alternative_reads,
         counts.total_reads,
+        allele_balance_penalty(counts).get(),
+        strand_and_read_position_penalty(counts).get(),
+        low_base_quality_penalty(counts, low_base_quality_weight).get(),
+        counts.genotype_expected_alternative_reads,
     );
     let _ = file
         .lock()
