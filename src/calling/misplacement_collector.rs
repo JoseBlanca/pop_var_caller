@@ -6,7 +6,8 @@
 use crate::float;
 use crate::parameter_estimation::misplacement_table::{
     CLASSES, ClassReads, FitSite, MisplacementTable, ReadGroupFit, SampleRoute, SettledTally,
-    SitePrior, SiteSample, fit_read_group, foreign_share, group_prior, table_of,
+    SitePrior, SiteSample, fit_read_group, foreign_share, group_prior, own_reads_site_teaches,
+    table_of,
 };
 use crate::types::ReadGroupId;
 
@@ -244,7 +245,10 @@ impl FirstPassCollector {
                     }
                     for_each_read_group(reads, |read_group, reads| {
                         let at = read_group.get() as usize;
-                        if let Some(sampled) = self.sampled[at].as_mut() {
+                        if let Some(sampled) = self.sampled[at]
+                            .as_mut()
+                            .filter(|_| own_reads_site_teaches(reads))
+                        {
                             self.sampled_sites[at] += 1;
                             sampled.offer(
                                 key,

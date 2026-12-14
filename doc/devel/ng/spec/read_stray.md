@@ -173,6 +173,55 @@ changes is where each number comes from.
 table (`base_quality_recalibration.md` §3.4), floored as now at `min(m_r, 1/1000)`
 (`misplacement.rs:610-634`). Otherwise MAPQ would count twice, once as an error and once as `a_r`.
 
+> **AMENDED 2026-12-14 (owner-approved): what a read from elsewhere shows.** `u = 1` scored a read
+> from elsewhere as showing whichever allele it showed with certainty. That is the same as saying
+> the other copy, or the foreign DNA, carries every allele at once. Under the read-stray model it
+> is replaced in both slots:
+>
+> - **Misplaced reads share the other copy's base at the site.** With chance `1 − δ` the other
+>   copy carries the reference here, and every misplaced read shows the reference. With chance `δ`
+>   it carries a variant, and every misplaced read shows a variant. `δ` is the misplacement model's
+>   divergence between copies, 3 in 100 (`src/read/misplacement.rs`). Per genotype the sample's row
+>   is the mixture of the two:
+>
+>   ```text
+>   L(g) = (1 − δ) · Π_r [ (1 − m_r)·this_sample(r|g) + m_r·[o_r = ref] ]
+>        +      δ  · Π_r [ (1 − m_r)·this_sample(r|g) + m_r·[o_r ≠ ref] ]
+>   ```
+>
+>   This keeps what `u = 1` was chosen for in the 2026-12-11 amendment
+>   (`read_likelihoods.md` §2.1). In a duplication where the other copy differs, every misplaced
+>   read carries the variant and they are explained together, for one factor of `δ`. A true
+>   heterozygote whose variant reads are well placed is no longer explained away read by read: a
+>   misplaced-variant explanation now costs `δ` once. The rejected per-read alternative (the
+>   reference copy's view, `X/3` per read) treated the reads as independent, and so left a
+>   duplication's variant reads almost as strong as placed ones. A partial read counts as showing
+>   the reference when the reference is compatible with it, and a variant when a variant is.
+>   The mixture is per sample. In a cohort the other copy is the same for every sample, so this
+>   counts `δ` once a sample rather than once a site.
+> - **A foreign read shows a variant with the contaminant's frequency `q`, and the reference with
+>   `1 − q`.** Without batches the contaminant's frequency at the site is not fitted, so `q` is a
+>   constant, 1 in 3, the value measured below. A frequency per site (the cohort's, left one out)
+>   would be the better value and is not built. With batches the contamination term's `q(o)`
+>   applies as before.
+>
+> Measured on HG002 at 30x with the table learned from AA sites only and the §3.3 set-aside rule.
+> Errors are SNPs, false calls plus missed, against GIAB v4.2.1:
+>
+> | | 50 random 1-Mb windows | 63 Mb including the neighbourhoods of the baseline's false calls |
+> |---|---|---|
+> | model off | 397 | 14,014 |
+> | `u = 1` | 409 | 10,942 |
+> | foreign `q` only | 398 | 11,081 |
+> | site mixture only | 404 | 11,108 |
+> | both | 394 | 11,338 |
+>
+> The two change little in number: each trades false calls for missed ones about one for one.
+> They are adopted because they are the model `s` and `t_k` were fitted under. The fit reads a
+> foreign read at an AA site as showing the reference with `E[1 − p]`, not 1, and it measures
+> misplaced reads at AA sites as showing the reference. The site mixture scores each row twice; on
+> one sample at 63 Mb the calling step took 16 s either way.
+
 ### 3.2 What the table holds
 
 For each read group, one value per read class, `t_k`, with:
@@ -289,6 +338,30 @@ the site, so every site that showed misplacement was set aside, and planted 3x r
 as zero.)* A misplacement rate does not produce such a
 share; a hidden duplication or a wrong settled genotype does. In the deep-sample fit the EM does
 this on its own (§1.2); for settled sites it is an explicit rule.
+
+> **AMENDED 2026-12-14 (owner-approved): the deep-sample fit has an explicit rule too.** The EM
+> does not set these sites aside on its own once `t_k` is learned from AA sites only. A site with
+> 20 % or more reference reads goes to the heterozygote and teaches nothing anyway. A site with a
+> few reference reads stays AA and puts them all into `t_k`. So a deep sample's site is left out
+> when it looks homozygous for the alternative and **two or more of its reads, from 5 % up to
+> 20 % of them, show the reference** (`own_reads_site_teaches`). At MAPQ 70 about one read in
+> 10,000 is misplaced, so two in 40 almost never are. That is a copy the reference lacks.
+>
+> Measured on HG002 at 30x, the top class's rate (MAPQ 70, mate in place), against a phase-1
+> truth of 38 to 40 Phred:
+>
+> | rule | 50 random 1-Mb windows | 63 Mb, duplication-rich |
+> |---|---|---|
+> | none | 34.7 | 30.0 |
+> | 2 or more reference reads at MAPQ 70, under 20 % | 36.4 | 32.6 |
+> | **2 or more reference reads, 5 % to 20 %** | **36.9** | **35.0** |
+> | 2 or more reference reads, 10 % to 20 % | 34.9 | 31.9 |
+>
+> The fit still reads more misplacement where duplications are dense, by about 2 Phred at the top
+> class. Some of that is real: there, MAPQ-70 reads are misplaced more often. A fourth site state,
+> a hidden duplication with a free reference share, was tried and rejected: over the 63 Mb it took
+> up to half the sites, true heterozygotes among them. The rule's cost: on the windows the MAPQ
+> 20–29 class is fitted at 17.2 Phred against a truth near 13.9.
 
 **The floor is removed before `t_k` is read off.** The table's top class (MAPQ maximum, mate in
 place) measures the read group's floor `φ`. Every other class's `t_k` is its fitted rate minus

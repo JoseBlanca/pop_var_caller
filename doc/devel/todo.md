@@ -344,7 +344,13 @@ removing a worktree loses no commit.
 
 ### 13. Reads placed here from elsewhere: a misplacement table per read group
 
-- **status:** in progress — spec approved 2026-12-13; milestones A, B and C done (C: PVC_READ_STRAY mode, off by default until E); D next
+- **status:** in progress. Built and on by default; first measurements done 2026-12-14 on HG002
+  30x (rick psp, scored on the laptop). The as-built fit inflated the table (floor 7 in 1,000 over
+  63 Mb): fixed by learning it from AA sites only and setting aside AA-looking sites with 2+
+  reference reads at 5-20 %. Reads from elsewhere now share the other copy's base per site
+  (δ 0.03) and a foreign read shows a variant with 1/3. SNP false+missed: 50 random 1-Mb
+  windows off 397 -> on 394; 63 Mb (biased to the baseline's false calls) 14,014 -> 11,338.
+  Next: whole-genome HG002 30x off/on on rick (awaits owner)
 - **branch:** `read-stray` (laptop worktree `pop_var_caller-read-stray`), from principled
 - **what it is:** each read's chance of having been placed here from another copy the reference
   holds, measured per read group by MAPQ class and mate placement, instead of the aligner's MAPQ

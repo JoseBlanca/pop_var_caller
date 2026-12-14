@@ -346,6 +346,27 @@ pub fn settled_site_teaches(prior: [f64; 3], reads: &[ClassReads]) -> bool {
     total > 0.0 && (disagreeing < 2.0 || disagreeing < SET_ASIDE_SHARE * total)
 }
 
+/// **Whether a deep sample's site may teach its own fit** (spec §3.3, amended 2026-12-14): not if it
+/// looks homozygous for the alternative yet two or more of its reads, and from
+/// [`OWN_READS_SET_ASIDE_FROM`] up to [`SET_ASIDE_SHARE`] of them, show the reference. Such a site is
+/// a copy the reference lacks more often than misplacement: at MAPQ 70 one read in about 10,000 is
+/// misplaced, so two in 40 almost never are. At 20 % or more the fit already calls the site
+/// heterozygous, and the AA genotype alone teaches the rates. Measured on HG002 30x: without the
+/// rule the top class's rate was 34.7 Phred over 50 random 1-Mb windows and 30.0 over 63 Mb rich in
+/// duplications; with it, 36.9 and 35.0 (truth 38 to 40).
+#[must_use]
+pub fn own_reads_site_teaches(reads: &[ClassReads]) -> bool {
+    let reference: u32 = reads.iter().map(|r| r.reference).sum();
+    let alternative: u32 = reads.iter().map(|r| r.alternative).sum();
+    let total = f64::from(reference + alternative);
+    let share = f64::from(reference) / total.max(1.0);
+    !(reference >= 2 && (OWN_READS_SET_ASIDE_FROM..SET_ASIDE_SHARE).contains(&share))
+}
+
+/// The share of a deep sample's reads showing the reference from which a site that otherwise
+/// looks homozygous for the alternative is set aside ([`own_reads_site_teaches`]).
+pub const OWN_READS_SET_ASIDE_FROM: f64 = 0.05;
+
 /// A genotype is settled at a site when the other samples give it this prior or more (spec §3.3).
 pub const SETTLED_PRIOR: f64 = 0.999;
 

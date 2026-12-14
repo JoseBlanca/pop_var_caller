@@ -908,8 +908,11 @@ pub fn assemble_genotype_log_likelihood_row(
     scratch: &super::GenericRowScratch,
     out: &mut [LogProb],
 ) {
-    let divergence = match (read_groups.read_stray(), elsewhere_site_divergence()) {
-        (Some(_), Some(divergence)) => divergence,
+    let divergence = match read_groups
+        .read_stray()
+        .and_then(crate::calling::read_stray::ReadStrayParameters::site_divergence)
+    {
+        Some(divergence) => divergence,
         _ => {
             return assemble_row_with(
                 evidence,
@@ -922,9 +925,9 @@ pub fn assemble_genotype_log_likelihood_row(
             );
         }
     };
-    // Research (PVC_READ_STRAY_SITE=<δ>): the reads from elsewhere at a site share the other
-    // copy's base. With chance 1 − δ it is the reference, with δ the variant; the two rows are
-    // mixed per genotype.
+    // **The reads placed here from elsewhere share the other copy's base** (`read_stray.md` §3.1,
+    // amended 2026-12-14): with chance 1 − δ it is the reference and every such read shows it,
+    // with δ a variant. The two rows are mixed per genotype.
     assemble_row_with(
         evidence,
         genotypes,
@@ -957,10 +960,11 @@ pub fn assemble_genotype_log_likelihood_row(
     }
 }
 
-/// What reads placed here from elsewhere show (research switch `PVC_READ_STRAY_SITE`).
+/// What reads placed here from elsewhere show, under the read-stray model (`read_stray.md` §3.1).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Elsewhere {
-    /// `u = 1` for every allele, as built.
+    /// `u = 1` for every allele: the row without the read-stray model, or with the site mixture
+    /// switched off.
     Uniform,
     /// The other copy carries the reference here: such a read shows the reference.
     ShowsReference,
@@ -979,32 +983,10 @@ impl Elsewhere {
     }
 }
 
-/// `PVC_READ_STRAY_SITE=<δ>`: the chance the other copy differs at a site. Research only.
-fn elsewhere_site_divergence() -> Option<f64> {
-    static VALUE: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
-    *VALUE.get_or_init(|| {
-        std::env::var("PVC_READ_STRAY_SITE")
-            .ok()
-            .and_then(|v| v.parse::<f64>().ok())
-            .filter(|v| *v > 0.0 && *v < 1.0)
-    })
-}
-
-/// `PVC_READ_STRAY_FOREIGN_Q=<q>`: a foreign read shows a variant with `q` and the reference with
-/// `1 − q`, in place of `u = 1`. Research only.
-fn foreign_variant_frequency() -> Option<f64> {
-    static VALUE: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
-    *VALUE.get_or_init(|| {
-        std::env::var("PVC_READ_STRAY_FOREIGN_Q")
-            .ok()
-            .and_then(|v| v.parse::<f64>().ok())
-            .filter(|v| *v >= 0.0 && *v <= 1.0)
-    })
-}
-
-/// What a foreign read showing the reference (or not) scores, `uniform` as built.
-fn foreign_shows(allele_is_reference: bool, uniform: f64) -> f64 {
-    match foreign_variant_frequency() {
+/// What a foreign read showing the reference (or a variant) scores: `1 − q` (or `q`), or `uniform`
+/// where `q` is `None`.
+fn foreign_shows(q: Option<f64>, allele_is_reference: bool, uniform: f64) -> f64 {
+    match q {
         None => uniform,
         Some(q) if allele_is_reference => 1.0 - q,
         Some(q) => q,
@@ -1185,7 +1167,13 @@ fn assemble_row_with(
         let shown_from_elsewhere = read_from_elsewhere_shows(observation.allele);
         let is_reference = observation.allele.get() == 0;
         let misplaced_shows = elsewhere.shows(is_reference, shown_from_elsewhere);
-        let foreign_shown = foreign_shows(is_reference, shown_from_elsewhere);
+        let foreign_shown = foreign_shows(
+            stray.and_then(
+                crate::calling::read_stray::ReadStrayParameters::foreign_variant_frequency,
+            ),
+            is_reference,
+            shown_from_elsewhere,
+        );
         // The same, unscaled — what an indel error is charged (spec §3.5, amended 2026-10-21).
         let minted_error = scratch.minted_error_of_supported(at).min(MAX_CHARGED_ERROR);
 
@@ -1431,7 +1419,13 @@ fn score_partials(
                 (1..allele_count).any(|a| scratch.is_compatible(partial_at, AlleleId(a as u16))),
             )),
         };
-        let foreign_shown = foreign_shows(reference_compatible, shown_from_elsewhere);
+        let foreign_shown = foreign_shows(
+            stray.and_then(
+                crate::calling::read_stray::ReadStrayParameters::foreign_variant_frequency,
+            ),
+            reference_compatible,
+            shown_from_elsewhere,
+        );
         let contamination_fraction = contamination.fraction_of(partial.read_group);
         let from_this_individual = 1.0 - contamination_fraction;
         // **The contaminant's half is over the same alleles**: a neighbour's DNA shows what this
@@ -5142,7 +5136,7 @@ mod tests {
                 &alleles,
                 &table,
                 ContaminationMixture::uncontaminated(),
-                &ReadStrayParameters::absent(4),
+                &ReadStrayParameters::absent(4).with_uniform_elsewhere(),
             );
             // With classes: one class each, its reads at MAPQ 20.
             let rows: Vec<SupportedAllele> = bare
@@ -5165,7 +5159,7 @@ mod tests {
                 &alleles,
                 &table,
                 ContaminationMixture::uncontaminated(),
-                &ReadStrayParameters::absent(4),
+                &ReadStrayParameters::absent(4).with_uniform_elsewhere(),
             );
             // The misplacement sums round each read to a step of 2⁻³² nats, and a read the genotype
             // cannot explain magnifies that about a hundredfold (its term is near `1 − m`).
@@ -5216,14 +5210,15 @@ mod tests {
                 &fitted(&[
                     (ReadClassCode::TOP_IN_PLACE, top_chance),
                     (BAND_ONE_IN_PLACE, band_one_chance),
-                ]),
+                ])
+                .with_uniform_elsewhere(),
             );
             let without_table = stray_row(
                 &evidence,
                 &alleles,
                 &table,
                 ContaminationMixture::uncontaminated(),
-                &ReadStrayParameters::absent(4),
+                &ReadStrayParameters::absent(4).with_uniform_elsewhere(),
             );
 
             let mut one_mapq = [
@@ -5245,6 +5240,103 @@ mod tests {
             assert!(
                 !close(&without_table, &with_table, 1e-6),
                 "the contrast should move the row where the table is absent: {without_table:?}"
+            );
+        }
+
+        /// **The site mixture, where nothing is misplaced, is the row without it**: with every
+        /// class's chance zero both branches are the same row, and `(1 − δ)·x + δ·x = x`.
+        #[test]
+        fn with_no_misplacement_the_site_mixture_leaves_the_row_alone() {
+            let alleles = locus(&[b"A", b"C"]);
+            let table = diploid(2);
+            let reads = linked(&[
+                at_mapq(observation(0, 0, 8, -24.0), 60),
+                at_mapq(observation(1, 0, 2, -6.0), 60),
+            ]);
+            let rows: Vec<SupportedAllele> = reads
+                .iter()
+                .map(|observation| {
+                    merge_row(
+                        observation,
+                        ReadClassSplit::of_class(
+                            ReadClassCode::TOP_IN_PLACE,
+                            observation.num_reads,
+                            observation.mapq_sum,
+                            MisplacementSums::NONE,
+                        ),
+                    )
+                })
+                .collect();
+            let evidence = GenericSampleEvidence::new(&reads, 0.0, &[]).with_class_rows(&rows);
+            let none_misplaced = fitted(&[(ReadClassCode::TOP_IN_PLACE, 0.0)]);
+            let mixed = stray_row(
+                &evidence,
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &none_misplaced,
+            );
+            let uniform = stray_row(
+                &evidence,
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &none_misplaced.clone().with_uniform_elsewhere(),
+            );
+            assert!(
+                close(&mixed, &uniform, 1e-12),
+                "{mixed:?} against {uniform:?}"
+            );
+        }
+
+        /// **Two well-placed variant reads are no longer explained away read by read.** Under
+        /// `u = 1` each variant read at `0/0` costs about `ln t`; under the site mixture a
+        /// misplaced-variant explanation costs `δ` once, so `0/0` sits further below `0/1`.
+        #[test]
+        fn the_site_mixture_keeps_a_heterozygote_with_two_well_placed_variant_reads() {
+            let alleles = locus(&[b"A", b"C"]);
+            let table = diploid(2);
+            let reads = linked(&[
+                at_mapq(observation(0, 0, 8, -80.0), 60),
+                at_mapq(observation(1, 0, 2, -20.0), 60),
+            ]);
+            let rows: Vec<SupportedAllele> = reads
+                .iter()
+                .map(|observation| {
+                    merge_row(
+                        observation,
+                        ReadClassSplit::of_class(
+                            ReadClassCode::TOP_IN_PLACE,
+                            observation.num_reads,
+                            observation.mapq_sum,
+                            MisplacementSums::NONE,
+                        ),
+                    )
+                })
+                .collect();
+            let evidence = GenericSampleEvidence::new(&reads, 0.0, &[]).with_class_rows(&rows);
+            let tables = fitted(&[(ReadClassCode::TOP_IN_PLACE, 1e-3)]);
+            let mixed = stray_row(
+                &evidence,
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &tables,
+            );
+            let uniform = stray_row(
+                &evidence,
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &tables.clone().with_uniform_elsewhere(),
+            );
+            // Genotype order: 0/0, 0/1, 1/1.
+            let gap = |row: &[f64]| row[1] - row[0];
+            assert!(
+                gap(&mixed) > gap(&uniform) + 2.0,
+                "0/1 over 0/0: {} with the site mixture, {} at u = 1",
+                gap(&mixed),
+                gap(&uniform)
             );
         }
 

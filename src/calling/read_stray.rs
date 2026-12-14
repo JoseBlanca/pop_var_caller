@@ -31,6 +31,11 @@ pub const UNCLASSED: ReadClassCode = ReadClassCode(u8::MAX);
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReadStrayParameters {
     read_groups: Vec<ReadGroupStray>,
+    /// `δ`, the chance the other copy carries a variant at a site; `None` scores reads placed here
+    /// from elsewhere at `u = 1` (spec §3.1, amended 2026-12-14).
+    site_divergence: Option<f64>,
+    /// `q`, the chance a foreign read shows a variant; `None` scores it at `u = 1`.
+    foreign_variant_frequency: Option<f64>,
 }
 
 /// One read group's part of [`ReadStrayParameters`].
@@ -65,6 +70,32 @@ pub enum ReadStrayParametersError {
     ShareOutOfRange { read_group: u32, share: f64 },
 }
 
+/// `δ` by default: the misplacement model's divergence between copies (3 in 100).
+/// `PVC_READ_STRAY_SITE=off` gives `u = 1`, and `=<δ>` another value; for measurement, not an
+/// interface.
+fn default_site_divergence() -> Option<f64> {
+    match std::env::var("PVC_READ_STRAY_SITE") {
+        Ok(v) if v == "off" => None,
+        Ok(v) => v.parse::<f64>().ok().filter(|v| *v > 0.0 && *v < 1.0),
+        Err(_) => Some(crate::read::misplacement::DEFAULT_MODEL.divergence),
+    }
+}
+
+/// **`q` by default, where no batches are declared: 1 in 3.** Not fitted: without batches the
+/// contaminant's frequency at the site is unknown, and 1 in 3 is the value measured (spec §3.1,
+/// amended 2026-12-14). `PVC_READ_STRAY_FOREIGN_Q=off` gives `u = 1`, and `=<q>` another value;
+/// for measurement, not an interface.
+fn default_foreign_variant_frequency() -> Option<f64> {
+    match std::env::var("PVC_READ_STRAY_FOREIGN_Q") {
+        Ok(v) if v == "off" => None,
+        Ok(v) => v.parse::<f64>().ok().filter(|v| (0.0..=1.0).contains(v)),
+        Err(_) => Some(FOREIGN_VARIANT_FREQUENCY),
+    }
+}
+
+/// [`default_foreign_variant_frequency`]'s value.
+pub const FOREIGN_VARIANT_FREQUENCY: f64 = 1.0 / 3.0;
+
 impl ReadStrayParameters {
     /// Every table and every foreign share absent: each read's aligner share at its stated MAPQ,
     /// and no foreign share. What the first pass scores with, and what a run without a
@@ -73,7 +104,30 @@ impl ReadStrayParameters {
     pub fn absent(read_group_count: usize) -> Self {
         Self {
             read_groups: vec![ReadGroupStray::default(); read_group_count],
+            site_divergence: default_site_divergence(),
+            foreign_variant_frequency: default_foreign_variant_frequency(),
         }
+    }
+
+    /// The same tables with reads from elsewhere scored at `u = 1` in both slots, as before the
+    /// 2026-12-14 amendment: for tests that check the tables' plumbing against that row.
+    #[must_use]
+    pub fn with_uniform_elsewhere(mut self) -> Self {
+        self.site_divergence = None;
+        self.foreign_variant_frequency = None;
+        self
+    }
+
+    /// `δ`, the chance the other copy carries a variant at a site, or `None` for `u = 1`.
+    #[must_use]
+    pub fn site_divergence(&self) -> Option<f64> {
+        self.site_divergence
+    }
+
+    /// `q`, the chance a foreign read shows a variant, or `None` for `u = 1`.
+    #[must_use]
+    pub fn foreign_variant_frequency(&self) -> Option<f64> {
+        self.foreign_variant_frequency
     }
 
     /// The tables and shares of a parameters file's `[misplacement]` section, for a run whose
