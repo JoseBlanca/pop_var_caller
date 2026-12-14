@@ -176,6 +176,16 @@ impl ReadStrayParameters {
                 out.read_groups[at].ln_placed_by_class = Some(vec![None; ReadClassCode::COUNT]);
             }
         }
+        let shares: Vec<f64> = out
+            .read_groups
+            .iter()
+            .filter_map(|group| group.foreign_share)
+            .collect();
+        if !shares.is_empty() {
+            crate::calling::quality::artifact_correction::record_run_foreign_share(
+                shares.iter().sum::<f64>() / shares.len() as f64,
+            );
+        }
         for row in &section.classes {
             let at = slot(&row.sample, row.read_group)?;
             let placement = match row.mate.as_str() {

@@ -933,11 +933,12 @@ pub fn correct_site_quality(
         low_base_quality: (low_base_quality_weight > 0.0 && !every_penalty_switched_off())
             .then(|| low_base_quality_penalty(counts, low_base_quality_weight)),
     };
-    let charged = f64::from(penalties.allele_balance.get())
+    let charged = (f64::from(penalties.allele_balance.get())
         + f64::from(penalties.strand_and_read_position.get())
         + penalties
             .low_base_quality
-            .map_or(0.0, |penalty| f64::from(penalty.get()));
+            .map_or(0.0, |penalty| f64::from(penalty.get())))
+        * penalty_weight_for_contamination();
     let corrected = (f64::from(baseline.get()) - charged).max(0.0);
     (
         Phred::try_new(corrected as f32)
@@ -1252,6 +1253,42 @@ pub fn dump_artifact_odds(
         .lock()
         .expect("the dump's lock")
         .write_all(line.as_bytes());
+}
+
+/// **The foreign share up to which the penalties are charged in full** under
+/// `PVC_PENALTY_CONTAMINATION_SCALE=on`; above it they are scaled by this over the share. Chosen on
+/// HG002 30x with HG003 mixed in (spec `site_quality_artifact_odds.md` §10): it leaves the clean
+/// runs alone, the duplication-rich 63 Mb included, whose share duplications raise to 0.0019.
+pub const PENALTY_FULL_UP_TO_FOREIGN_SHARE: f64 = 0.003;
+
+/// The run's foreign share, read-stray's fit, as `f64` bits; `NaN` until one is recorded.
+static RUN_FOREIGN_SHARE: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0x7ff8_0000_0000_0000);
+
+/// **Records the run's foreign share** for the research switch below: the mean over the read
+/// groups that have one. One number for the run, so a cohort's samples are not told apart; the
+/// switch is measured on one sample only.
+pub fn record_run_foreign_share(share: f64) {
+    RUN_FOREIGN_SHARE.store(share.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// **Research switch, not an interface**: with `PVC_PENALTY_CONTAMINATION_SCALE=on`, the three
+/// penalties are multiplied by `min(1, PENALTY_FULL_UP_TO_FOREIGN_SHARE / s)`, `s` the run's
+/// fitted foreign share. The read-stray likelihood already lowers the quality of sites that
+/// contamination could explain; full penalties on top remove true heterozygotes. One otherwise.
+fn penalty_weight_for_contamination() -> f64 {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON
+        .get_or_init(|| std::env::var("PVC_PENALTY_CONTAMINATION_SCALE").is_ok_and(|v| v == "on"))
+    {
+        return 1.0;
+    }
+    let share = f64::from_bits(RUN_FOREIGN_SHARE.load(std::sync::atomic::Ordering::Relaxed));
+    if share.is_nan() || share <= PENALTY_FULL_UP_TO_FOREIGN_SHARE {
+        1.0
+    } else {
+        PENALTY_FULL_UP_TO_FOREIGN_SHARE / share
+    }
 }
 
 /// **Research switch, not an interface**: `PVC_ARTIFACT_PENALTIES=off` charges none of the three
