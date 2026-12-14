@@ -66,6 +66,41 @@ pub fn class_reads_of(
     out
 }
 
+/// **Research aid, not a feature**: with `PVC_MISPLACEMENT_DUMP=<path>` set, the deep-sample fit's
+/// input sites are appended to that file as TSV (site, weight, prior, class, reference reads,
+/// alternative reads, base error), one line a class at a site, so fit variants can be tried
+/// outside the caller. Unset, nothing is written. A write that fails is reported and ignored.
+fn dump_fit_sites(sites: &[FitSite]) {
+    use std::io::Write as _;
+    let Some(path) = std::env::var_os("PVC_MISPLACEMENT_DUMP") else {
+        return;
+    };
+    let written = (|| -> std::io::Result<()> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?;
+        let mut out = std::io::BufWriter::new(file);
+        for (at, site) in sites.iter().enumerate() {
+            let prior = match site.prior {
+                SitePrior::Shared => "shared".to_owned(),
+                SitePrior::Settled([rr, ra, aa]) => format!("{rr},{ra},{aa}"),
+            };
+            for r in &site.reads {
+                writeln!(
+                    out,
+                    "{at}\t{}\t{prior}\t{}\t{}\t{}\t{:e}",
+                    site.weight, r.class, r.reference, r.alternative, r.error
+                )?;
+            }
+        }
+        out.flush()
+    })();
+    if let Err(error) = written {
+        tracing::warn!("PVC_MISPLACEMENT_DUMP: {error}");
+    }
+}
+
 /// **A sample's genotype is taken as the alternative homozygote, for `E[1 − p]`, when its own
 /// reads give it this share of the likelihood or more.**
 const HOMOZYGOUS_ALTERNATIVE_SHARE: f64 = 0.999;
@@ -267,7 +302,11 @@ impl FirstPassCollector {
             .zip(tallies)
             .zip(&sampled_sites)
             .map(|((sampled, tally), &offered)| match (sampled, tally) {
-                (Some(sampled), _) => Some((fit_read_group(&sampled.into_sites()), offered)),
+                (Some(sampled), _) => {
+                    let sites = sampled.into_sites();
+                    dump_fit_sites(&sites);
+                    Some((fit_read_group(&sites), offered))
+                }
                 (None, Some(tally)) => Some((tally.fit(), tally.sites)),
                 (None, None) => None,
             })

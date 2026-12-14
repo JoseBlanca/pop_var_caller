@@ -908,6 +908,119 @@ pub fn assemble_genotype_log_likelihood_row(
     scratch: &super::GenericRowScratch,
     out: &mut [LogProb],
 ) {
+    let divergence = match (read_groups.read_stray(), elsewhere_site_divergence()) {
+        (Some(_), Some(divergence)) => divergence,
+        _ => {
+            return assemble_row_with(
+                evidence,
+                genotypes,
+                read_groups,
+                wrong_read_charges,
+                scratch,
+                Elsewhere::Uniform,
+                out,
+            );
+        }
+    };
+    // Research (PVC_READ_STRAY_SITE=<δ>): the reads from elsewhere at a site share the other
+    // copy's base. With chance 1 − δ it is the reference, with δ the variant; the two rows are
+    // mixed per genotype.
+    assemble_row_with(
+        evidence,
+        genotypes,
+        read_groups,
+        wrong_read_charges,
+        scratch,
+        Elsewhere::ShowsReference,
+        out,
+    );
+    let mut variant = vec![LogProb(0.0); out.len()];
+    assemble_row_with(
+        evidence,
+        genotypes,
+        read_groups,
+        wrong_read_charges,
+        scratch,
+        Elsewhere::ShowsVariant,
+        &mut variant,
+    );
+    let (ln_same, ln_differs) = (float::ln(1.0 - divergence), float::ln(divergence));
+    for (slot, other) in out.iter_mut().zip(&variant) {
+        let a = ln_same + slot.0;
+        let b = ln_differs + other.0;
+        let top = a.max(b);
+        slot.0 = if top == f64::NEG_INFINITY {
+            top
+        } else {
+            top + float::ln(float::exp(a - top) + float::exp(b - top))
+        };
+    }
+}
+
+/// What reads placed here from elsewhere show (research switch `PVC_READ_STRAY_SITE`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Elsewhere {
+    /// `u = 1` for every allele, as built.
+    Uniform,
+    /// The other copy carries the reference here: such a read shows the reference.
+    ShowsReference,
+    /// The other copy carries a variant here: such a read shows a variant.
+    ShowsVariant,
+}
+
+impl Elsewhere {
+    /// What a misplaced read showing `allele` scores; `uniform` is the as-built value.
+    fn shows(self, allele_is_reference: bool, uniform: f64) -> f64 {
+        match self {
+            Self::Uniform => uniform,
+            Self::ShowsReference => f64::from(u8::from(allele_is_reference)),
+            Self::ShowsVariant => f64::from(u8::from(!allele_is_reference)),
+        }
+    }
+}
+
+/// `PVC_READ_STRAY_SITE=<δ>`: the chance the other copy differs at a site. Research only.
+fn elsewhere_site_divergence() -> Option<f64> {
+    static VALUE: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| {
+        std::env::var("PVC_READ_STRAY_SITE")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| *v > 0.0 && *v < 1.0)
+    })
+}
+
+/// `PVC_READ_STRAY_FOREIGN_Q=<q>`: a foreign read shows a variant with `q` and the reference with
+/// `1 − q`, in place of `u = 1`. Research only.
+fn foreign_variant_frequency() -> Option<f64> {
+    static VALUE: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| {
+        std::env::var("PVC_READ_STRAY_FOREIGN_Q")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| *v >= 0.0 && *v <= 1.0)
+    })
+}
+
+/// What a foreign read showing the reference (or not) scores, `uniform` as built.
+fn foreign_shows(allele_is_reference: bool, uniform: f64) -> f64 {
+    match foreign_variant_frequency() {
+        None => uniform,
+        Some(q) if allele_is_reference => 1.0 - q,
+        Some(q) => q,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_row_with(
+    evidence: &super::GenericSampleEvidence<'_>,
+    genotypes: &GenotypeTableView<'_>,
+    read_groups: super::ReadGroupParameters<'_>,
+    wrong_read_charges: WrongReadChargeTable<'_>,
+    scratch: &super::GenericRowScratch,
+    elsewhere: Elsewhere,
+    out: &mut [LogProb],
+) {
     let contamination = read_groups.contamination();
     let genotype_count = genotypes.genotype_count();
     let allele_count = genotypes.allele_count();
@@ -1070,6 +1183,9 @@ pub fn assemble_genotype_log_likelihood_row(
             None
         };
         let shown_from_elsewhere = read_from_elsewhere_shows(observation.allele);
+        let is_reference = observation.allele.get() == 0;
+        let misplaced_shows = elsewhere.shows(is_reference, shown_from_elsewhere);
+        let foreign_shown = foreign_shows(is_reference, shown_from_elsewhere);
         // The same, unscaled — what an indel error is charged (spec §3.5, amended 2026-10-21).
         let minted_error = scratch.minted_error_of_supported(at).min(MAX_CHARGED_ERROR);
 
@@ -1103,7 +1219,7 @@ pub fn assemble_genotype_log_likelihood_row(
                 .sum();
             let this_sample = match foreign_share {
                 None => from_this_individual * own + from_somebody_else_carrying_this_allele,
-                Some(share) => (1.0 - share) * own + share * shown_from_elsewhere,
+                Some(share) => (1.0 - share) * own + share * foreign_shown,
             };
             for &(group_reads, ln_placed) in &groups {
                 if group_reads == 0 {
@@ -1112,15 +1228,14 @@ pub fn assemble_genotype_log_likelihood_row(
                 let placed = float::exp(ln_placed);
                 slot.0 += f64::from(group_reads)
                     * float::ln(
-                        contrast_here
-                            * (placed * this_sample + (1.0 - placed) * shown_from_elsewhere)
+                        contrast_here * (placed * this_sample + (1.0 - placed) * misplaced_shows)
                             + contrast_elsewhere,
                     );
             }
         }
     }
 
-    score_partials(evidence, genotypes, read_groups, scratch, out);
+    score_partials(evidence, genotypes, read_groups, scratch, elsewhere, out);
 
     // **Every row value is the logarithm of a probability, so none may be above zero** — up to
     // rounding. Positive values were how the 2026-10-31 likelihood defect showed itself, in
@@ -1268,6 +1383,7 @@ fn score_partials(
     genotypes: &GenotypeTableView<'_>,
     read_groups: super::ReadGroupParameters<'_>,
     scratch: &super::GenericRowScratch,
+    elsewhere: Elsewhere,
     out: &mut [LogProb],
 ) {
     let contamination = read_groups.contamination();
@@ -1307,6 +1423,15 @@ fn score_partials(
             None
         };
         let shown_from_elsewhere = partial_from_elsewhere_shows(partial_at, scratch);
+        let reference_compatible = scratch.is_compatible(partial_at, AlleleId(0));
+        let misplaced_shows = match elsewhere {
+            Elsewhere::Uniform => shown_from_elsewhere,
+            Elsewhere::ShowsReference => f64::from(u8::from(reference_compatible)),
+            Elsewhere::ShowsVariant => f64::from(u8::from(
+                (1..allele_count).any(|a| scratch.is_compatible(partial_at, AlleleId(a as u16))),
+            )),
+        };
+        let foreign_shown = foreign_shows(reference_compatible, shown_from_elsewhere);
         let contamination_fraction = contamination.fraction_of(partial.read_group);
         let from_this_individual = 1.0 - contamination_fraction;
         // **The contaminant's half is over the same alleles**: a neighbour's DNA shows what this
@@ -1345,7 +1470,7 @@ fn score_partials(
                 None => {
                     from_this_individual * own + from_somebody_else_carrying_a_compatible_allele
                 }
-                Some(share) => (1.0 - share) * own + share * shown_from_elsewhere,
+                Some(share) => (1.0 - share) * own + share * foreign_shown,
             };
             *log_term = groups
                 .iter()
@@ -1353,7 +1478,7 @@ fn score_partials(
                 .map(|&(group_reads, ln_placed)| {
                     let placed = float::exp(ln_placed);
                     f64::from(group_reads)
-                        * float::ln(placed * this_sample + (1.0 - placed) * shown_from_elsewhere)
+                        * float::ln(placed * this_sample + (1.0 - placed) * misplaced_shows)
                 })
                 .sum();
         }
