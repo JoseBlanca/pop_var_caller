@@ -242,10 +242,11 @@ removing a worktree loses no commit.
   genome-wide blend, read by calling as a seed per window; off below 5 samples and under 3 reads.
   Settled by measurement: a seed per window is enough (R1), in-sample fits (R2), the first pass must
   also write its dropped candidates and the cache must count never-candidate positions (R3), genome-wide
-  F in the fit (R4). **Next:** R5–R7 on rick (20, 63 and 500 samples, F > 0, 30 reads; a 20-cell grid;
-  the grouped-sample saving): owner's go-ahead 2026-12-13, running on rick beside the windowed-inbreeding
-  runs, filling rick to a load of 30 (`benchmarks/sfs_shape/run_r5_r7_rick.sh`, output `~/pop_var_caller-windowed-priors/tmp/sfs_r5_r7/`);
-  then the spec's final revision and the owner's approval before any Rust. The build needs the
+  F in the fit (R4). **2026-12-14:** R5 at 20 of 24 cohorts (no window beats the genome-wide spectrum
+  by more than 2 per 1,000; at 30 reads no errors either way), R6 settled (20 cells cost 2–5 per 1,000:
+  keep 122), R7 at 3 reads (grouping 2.4–3× faster). **Left:** R5's four 500-sample 30-read cohorts
+  (running on rick, `~/pop_var_caller-windowed-priors/tmp/sfs_r5_r7/`), R7 at 30 reads, the R8 report
+  with a build-or-drop recommendation; then the spec's final revision and the owner's approval before any Rust. The build needs the
   windowed inbreeding's first pass, now in `principled`.
 
 - **research done 2026-12-08, awaiting the owner: the spectrum's shape** (`doc/devel/reports/sfs_shape_2026-12-08.md`,
