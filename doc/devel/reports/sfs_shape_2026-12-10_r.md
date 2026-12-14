@@ -172,8 +172,9 @@ What the finished cohorts show so far:
   window fit makes fewer errors at true variants than the genome-wide fit (53 against 62, 443 against
   446, 844 against 850). So the tail is real but measured from one event: a small window's fit puts
   a little more weight on rare variants, which calls an occasional variant where there is none and
-  rescues a few true ones. Without those rows, no window at 20 samples is worse by more than about 5
-  per 1,000 at any size, and from 2,500 sites by more than 1.5.
+  rescues a few true ones. Leaving the flagged windows out, the worst window at 20 samples and 3
+  reads is worse by up to 11 per 1,000 at 50 to 100 sites, by at most 4 from 250 sites, and by at
+  most 2.5 from 1,000.
 - **At 63 and 500 samples every size from 250 up is within 1 per 1,000 of the genome-wide fit**,
   worst window included; at 500 samples even 50 sites are.
 - **No window fit beats the genome-wide fit by more than 2 per 1,000 on average**, in any finished
