@@ -912,13 +912,17 @@ pub fn correct_site_quality(
     low_base_quality_weight: f64,
 ) -> (Phred, ArtifactPenalties) {
     let penalties = ArtifactPenalties {
-        allele_balance: if allele_balance_penalty_switched_off() {
+        allele_balance: if allele_balance_penalty_switched_off() || every_penalty_switched_off() {
             NO_PENALTY
         } else {
             allele_balance_penalty(counts)
         },
-        strand_and_read_position: strand_and_read_position_penalty(counts),
-        low_base_quality: (low_base_quality_weight > 0.0)
+        strand_and_read_position: if every_penalty_switched_off() {
+            NO_PENALTY
+        } else {
+            strand_and_read_position_penalty(counts)
+        },
+        low_base_quality: (low_base_quality_weight > 0.0 && !every_penalty_switched_off())
             .then(|| low_base_quality_penalty(counts, low_base_quality_weight)),
     };
     let charged = f64::from(penalties.allele_balance.get())
@@ -932,6 +936,13 @@ pub fn correct_site_quality(
             .expect("a difference of two finite non-negative Phreds, floored at zero"),
         penalties,
     )
+}
+
+/// **Research switch, not an interface**: `PVC_ARTIFACT_PENALTIES=off` charges none of the three
+/// penalties, to measure what all three cost beside the read-stray likelihood.
+fn every_penalty_switched_off() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var("PVC_ARTIFACT_PENALTIES").is_ok_and(|v| v == "off"))
 }
 
 /// **Research switch, not an interface**: `PVC_ALLELE_BALANCE_PENALTY=off` charges no
