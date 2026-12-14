@@ -132,11 +132,14 @@ removing a worktree loses no commit.
   its F acts site by site with no runs, so the F 0.25–0.75 samples are judged not inbred and called
   at 0 instead of their fitted F (3x homozygotes called het 1,659 → 8,917). Fixed 49181a75 (owner):
   a not-inbred sample is called at its fitted F (report §4b); the rick runs predate the fix.
-- **next:** the accuracy suite with segments on (running on rick, results under
-  `~/pop_var_caller-windowed-priors/benchmark_results/pvc/369f69a6/`) and the structured cohort
-  with contamination fitted (queued on rick, `tmp/structsim_contam/`); drop the group-frequency
-  switch (recommended, not yet decided); move the step's terminal lines into the run's log; then
-  the windowed spectrum (R5–R7 on rick)
+  After the fix (rick, 2026-12-14): `inbreeding_sim` matches principled 430dccfa exactly at every
+  depth (report §4d); structured cohort with contamination fitted: contaminated false hets cut to a
+  third–half, inbred 3x about two true per false gained, outbred unchanged (report §4c). The default
+  stops the run when a sample is untrustworthy: `inbreeding_sim` 3x stopped on its 20 F 0.5/0.75
+  samples. Owner to decide: call them at fitted F with a log line (recommended).
+- **next:** owner's decisions on the untrustworthy default and on dropping the group-frequency
+  switch (both recommended, not yet decided); move the step's terminal lines into the run's log;
+  then the windowed spectrum (R5–R7 running on rick)
 
 ### 5. Reads from another plant in tomato's homozygous blocks
 

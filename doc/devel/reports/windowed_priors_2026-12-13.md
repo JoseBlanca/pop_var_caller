@@ -310,17 +310,42 @@ Fitting contamination itself (base without it, §4, against base with it, here) 
 samples' false heterozygotes at 3x (123 → 165 at F_ST 0, 18 → 71 at 0.25) and lowers the
 contaminated ones' (764 → 590). That is the contamination fit's effect, not the step's.
 
+## 4d. rick: the inbreeding simulation after the fix (2026-12-14)
+
+Binary 40f57f73, `run_suite.sh --only inbreeding_sim --caller pvc --threads 8`, with
+`PVC_AUTOZYGOSITY_UNTRUSTWORTHY=not_inbred` as in §4b. Results
+`~/pop_var_caller-principled-wp/benchmark_results/pvc/49181a75/` on rick. Every depth (3x, 5x,
+10x, 15x, 30x) was called and scored afresh; the run's exit status 2 and its 252 failed steps are
+the input-fingerprint refusals of the simulated reads and alignments, which were copied from
+another worktree and are reused as they stand.
+
+**The `pvc (fitted)` arm matches principled before the merge (430dccfa) exactly**, at every depth
+and in every F class: homozygotes called heterozygous, heterozygotes called homozygous, false
+variant genotypes and non-reference concordance are the same numbers (3x, all samples: 1,659,
+13,211, 115 and 0.84616 in both). The F 0.25–0.75 samples, found not inbred, are now called at
+their fitted coefficient, as principled called them; the harm of §4b (1,659 → 8,917 homozygotes
+called heterozygous at 3x) is gone. The F 1.00 samples, which have segments, also give the same
+numbers.
+
+**Without `PVC_AUTOZYGOSITY_UNTRUSTWORTHY=not_inbred` the run does not call at all.** A first
+rerun with the default stopped at 3x before calling: all 20 of the F 0.5 and F 0.75 samples were
+judged untrustworthy (19 to 30 state switches a megabase, 0.40 to 0.61 of their sites decided),
+because inbreeding planted site by site has no runs for the segment model to find. The default
+stops the run when any sample is untrustworthy; the suite then skipped the other depths. Whether
+that default should instead call such samples at their fitted coefficient and list them in the
+log is an open decision (§5).
+
 ## 5. What is left before merging into principled
 
-1. rick's accuracy suite with segments on: running from 00ac9324, results under
-   `~/pop_var_caller-windowed-priors/benchmark_results/pvc/369f69a6/` (the suite names the last
-   commit that changed the source); the base is principled-ma's run of
-   430dccfa. Only the fitted arm can change.
-2. The structured cohort again with contamination fitted (`--sequencing-batches`), to see whether
-   fitting contamination removes the contaminated samples' extra false heterozygotes, as it did
-   for SRS3394709.
-3. Decide the default (§2, point 6) from those numbers.
-3. Then the windowed spectrum: R5–R7 on rick (go-ahead), R9, then items A–F of the handoff.
+1. Done: the accuracy suite (§4b), the structured cohort with contamination fitted (§4c) and the
+   inbreeding simulation after the fix (§4d). The whole genome and the STR simulation were stopped
+   on the old binary and not rerun; after the fix their samples, all found not inbred, are called
+   as the base calls them.
+2. Owner's decision: when a sample is untrustworthy, stop the run (the current default) or call it
+   at its fitted coefficient and list it in the log (recommended; §4d).
+3. Owner's decision: drop the genetic-group frequency switch (recommended; §3.6, §4).
+4. Move the step's terminal lines into the run's log.
+5. Then the windowed spectrum: R5–R7 running on rick, then R8, R9 and items A–F of the handoff.
 
 ## Scripts
 
