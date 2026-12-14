@@ -133,10 +133,10 @@ in F is 0.12 to 0.15 on outbred samples and 0.06 to 0.08 on hybrids.
 **Consequence for the design:** the spectrum fit can use each sample's genome-wide F. The spectrum
 step then does not depend on the segment model's output, only on the first pass.
 
-## R5 — window size across the range of cohorts (partial, 2026-12-14)
+## R5 — window size across the range of cohorts (20 of 24, 2026-12-14)
 
-**12 of 24 cohorts finished on rick; the rest are running** (20 samples at 30 reads: 3 left; 63
-samples at 30 reads: 4; 500 samples: 1 at 3 reads, 4 at 30 reads). Script
+**20 of 24 cohorts finished on rick; the four with 500 samples at 30 reads are running** (two
+expected tonight, two tomorrow morning). Script
 `benchmarks/sfs_shape/run_r5_r7_rick.sh` and `run_r5_rerun_rick.sh`; results
 `~/pop_var_caller-windowed-priors/tmp/sfs_r5_r7/r5/` on rick; tables by
 `summarize_fit_size.py`. Genome 50 Mb at 20 and 63 samples, 5 Mb at 500 samples (20 Mb ran out of
@@ -154,7 +154,6 @@ the mean over windows, and the worst window. Positive is the window fit worse.
 | neutral, 20, 3 reads, Fmix | 181–199 | −1.6, +7.3 | +0.2, +2.5 | −0.3, +1.4 | +0.2, +1.3 | +0.0, +0.3 |
 | refintro, 20, 3 reads, F0 | 191–213 | −1.9, +5.0 | +3.0, +51 | +3.0, +54 | +0.2, +2.5 | −0.0, +0.5 |
 | refintro, 20, 3 reads, Fmix | 137–157 | +0.8, +5.1 | −0.1, +4.0 | +1.4, +34 | +0.8, +17 | +0.0, +0.3 |
-| refintro, 20, 30 reads, F0 | 0.0 | 0, 0 | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
 | neutral, 63, 3 reads, F0 | 224–233 | −0.3, +1.9 | −0.0, +0.7 | −0.0, +0.7 | +0.0, +0.8 | −0.0, +0.1 |
 | neutral, 63, 3 reads, Fmix | 162–180 | −0.8, +1.9 | +0.0, +1.6 | +0.1, +0.3 | +0.0, +0.4 | +0.0, +0.1 |
 | refintro, 63, 3 reads, F0 | 187–190 | +0.6, +13.9 | −0.0, +0.7 | −0.0, +0.2 | +0.0, +0.5 | −0.0, +0.1 |
@@ -162,6 +161,8 @@ the mean over windows, and the worst window. Positive is the window fit worse.
 | neutral, 500, 3 reads, F0 | 217–227 | −0.0, +0.4 | −0.0, +0.2 | −0.0, +0.1 | +0.0, +0.1 | +0.0, +0.0 |
 | neutral, 500, 3 reads, Fmix | 160–165 | −0.0, +0.0 | −0.0, +0.0 | −0.0, +0.1 | −0.0, +0.1 | +0.0, +0.0 |
 | refintro, 500, 3 reads, F0 | 165–179 | −0.0, +0.0 | −0.0, +0.0 | +0.0, +0.1 | −0.0, +0.0 | −0.0, +0.0 |
+| refintro, 500, 3 reads, Fmix | 105–130 | −0.0, +0.0 | +0.0, +0.2 | −0.0, +0.1 | −0.0, +0.0 | −0.0, +0.0 |
+| 30 reads: 20 and 63 samples, neutral and refintro, F0 and Fmix (8 cohorts) | 0.0 | 0, 0 | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
 
 What the finished cohorts show so far:
 
@@ -181,9 +182,10 @@ What the finished cohorts show so far:
   cohort, refintro included (the best mean is −1.9, refintro at 20 samples, 50 sites). In these
   simulations a window's own spectrum buys nothing measurable over the genome-wide one; what the
   window size decides is how much a bad window can cost.
-- **At 30 reads the spectrum does not matter**: refintro at 20 samples makes no error with either fit.
+- **At 30 reads the spectrum does not matter**: none of the eight cohorts at 20 and 63 samples
+  makes a single wrong genotype on the calling half with either fit, at any window size.
 
-Not yet in: 30 reads at 63 and 500 samples, and F > 0 at 500 samples beyond one cohort. The spec's
+Not yet in: 500 samples at 30 reads. The spec's
 choice of 500 expected variable sites holds at 63 and 500 samples. At 20 samples its cost is a few
 false calls at invariant positions per window, worth measuring with more invariant rows (the script
 keeps one in 100) before the floor is changed.
@@ -191,3 +193,46 @@ keeps one in 100) before the floor is changed.
 The column `visible≥2/variable` in the script's output counts positions where at least two samples
 show a non-reference read, weighted by the positions a sampled invariant row stands for; at 500
 samples sequencing errors alone put it above 100, so it is not a share.
+
+## R6 — is a grid of 20 cells enough? (2026-12-14)
+
+**No: 20 cells cost 2 to 5 wrong genotypes per 1,000 genome-wide, against the spec's bar of 1.**
+`seed_vs_grid.py` with `SFS_CELLS=18` (18 interior cells, 20 in all) and with the full 120 interior
+cells, at 3 reads and F 0, windows of 500 variable sites; results
+`~/pop_var_caller-windowed-priors/tmp/sfs_r5_r7/r6/` on rick, tables by `summarize_seed_vs_grid.py`.
+The table gives the genome-wide spectrum used as the full grid by calling's exact posterior: wrong
+genotypes plus false variant calls, per 1,000 true non-reference genotypes on the calling half.
+
+| cohort | 120 cells: wrong + false | 20 cells: wrong + false | difference | −log p(true genotype), 120 / 20 |
+|---|---|---|---|---|
+| neutral, 63, 3 reads | 212.0 + 19.4 | 210.7 + 22.7 | +2.0 | 0.504 / 0.509 |
+| refintro, 63, 3 reads | 158.2 + 13.8 | 157.4 + 16.4 | +1.9 | 0.379 / 0.383 |
+| neutral, 500, 3 reads | 208.1 + 17.9 | 206.6 + 24.0 | +4.6 | 0.477 / 0.484 |
+| refintro, 500, 3 reads | 132.8 + 12.2 | 132.3 + 15.6 | +2.9 | 0.303 / 0.308 |
+
+The coarse grid misses one to two fewer true variants per 1,000 and makes three to six more false
+calls, and it is worse at 500 samples than at 63, as expected: its first interior cell lies far
+above 1/(2N), so it cannot hold the rare-variant mass a large cohort has. The probability given to
+the true genotype is lower at every cohort, so calibration is worse too. **Keep the 122-cell grid**;
+§8's factor of 6 is not available, and the cost has to come from grouping (R7).
+
+The same runs repeat R1 at 63 and 500 samples. A window's own blend on the full grid is within 0.2
+per 1,000 of the genome-wide blend in mean, worst window +1.5 to +3.4; the seed's Beta is within 0.5
+of the full grid. Both agree with R1 and R5.
+
+## R7 — does grouping samples by identical likelihoods save what §8 claims? (2026-12-14, 3 reads)
+
+**Yes at 3 reads: 2.4 to 3 times faster, identical matrix.** `cost_probe.py` on 20,000 rows of the
+500-sample cohorts builds the site-by-cell matrix per sample and once per distinct (Phred triple, F)
+at each site, raised to its count.
+
+| cohort | distinct patterns per site, of 500 samples | per sample | grouped | largest difference |
+|---|---|---|---|---|
+| neutral, 500, 3 reads, F0 | 37 | 28.7 s | 9.4 s | 5.5 × 10⁻¹¹ |
+| neutral, 500, 3 reads, Fmix | 82 | 28.1 s | 11.8 s | 5.8 × 10⁻¹¹ |
+
+The saving is smaller than the pattern count suggests (500 samples in 37 patterns, but 3 times, not
+13 times, faster), because building the patterns and the per-site bookkeeping cost time in numpy
+that a compiled loop would not. Not yet measured: 30 reads, where the Phred triples spread out and
+there are fewer repeats; the run was skipped because those R5 cohorts were still running, and takes
+about a minute each once they finish.
