@@ -678,11 +678,11 @@ impl MinorAllelesScratch {
                 let mut weight = (1.0 - f)
                     * self.multinomial[g]
                     * likelihood[g]
-                    * (1.0 - u).powi(major_copies as i32)
-                    * u.powi(minor_copies as i32);
+                    * float::powi(1.0 - u, major_copies as i32)
+                    * float::powi(u, minor_copies as i32);
                 for (c, &count) in genotype_counts.iter().enumerate() {
                     if c != self.major && c != allele && count > 0 {
-                        weight *= self.rest_proportion[c].powi(count as i32);
+                        weight *= float::powi(self.rest_proportion[c], count as i32);
                     }
                 }
                 if weight == 0.0 {

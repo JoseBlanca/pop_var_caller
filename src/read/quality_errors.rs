@@ -121,10 +121,10 @@ impl RecalibrationTable {
             return self;
         }
         let mut remap = [[0u8; QUALITY_SLOTS]; RUN_EXTENSION_CLASSES];
-        for (class, table) in class_tables.iter().enumerate() {
-            for quality in 0..QUALITY_SLOTS {
+        for (table, class_remap) in class_tables.iter().zip(remap.iter_mut()) {
+            for (quality, slot) in class_remap.iter_mut().enumerate() {
                 let stated = quality as u8;
-                remap[class][quality] = match table {
+                *slot = match table {
                     Some(table) if quality > 0 => self
                         .highest_quality_charging_at_least(table.ln_error(stated))
                         .max(1),

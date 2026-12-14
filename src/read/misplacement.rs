@@ -901,7 +901,7 @@ mod tests {
     /// in ten raises it only to one in a thousand, and an error already above the floor stays.
     #[test]
     fn the_error_floor_is_the_misplacement_chance_up_to_one_in_a_thousand() {
-        let ln = |p: f64| p.ln();
+        let ln = crate::float::ln;
         assert_eq!(error_floor_from_misplacement(ln(1e-7), ln(1e-6)), ln(1e-6));
         assert_eq!(
             error_floor_from_misplacement(ln(1e-7), ln(0.1)),

@@ -293,7 +293,8 @@ fn running_the_preliminary_pass_to_convergence_changes_no_call() {
             _ => vec![0.5, 0.5],
         })
         .collect();
-    let cases: [(Vec<Vec<LogProb>>, usize, Vec<Vec<f64>>, Vec<f64>); 4] = [
+    type Case = (Vec<Vec<LogProb>>, usize, Vec<Vec<f64>>, Vec<f64>);
+    let cases: [Case; 4] = [
         (
             REFERENCE_MAJOR_COUNTS
                 .iter()
@@ -411,7 +412,7 @@ fn a_split_cohort_with_almost_no_minor_copies_holds_the_shares_drift_in_range() 
     // At F_ST 0.79 and one weak read of each minor allele the share's own F_ST,
     // `F_ST / (F_ST + (1 − F_ST) u0)`, is above 0.99, outside what the grouped integral takes;
     // it is held at 0.99 (spec §3.4). The oracle's tomato16 run met this.
-    let mut counts = vec![[10_u32, 0, 0]; 16];
+    let mut counts = [[10_u32, 0, 0]; 16];
     counts[3] = [9, 1, 0];
     counts[12] = [9, 0, 1];
     let logs: Vec<Vec<LogProb>> = counts.iter().map(|c| log_likelihoods(c)).collect();
