@@ -394,3 +394,30 @@ false, so the strictness pays; with contamination many are true heterozygotes, a
 - §2: a site with a normal shape does not keep its quality whatever it is. The corrected quality
   cannot exceed what the shape rules out: at 30 reads with four kinds at 0.01, about 20. A site at
   316 was written at 16.5.
+
+## 10. Penalties weakened as contamination rises (2026-12-14)
+
+**Section 9 changes the reading of the odds.** At equal numbers of true SNPs dropped, the odds and
+the penalties write about the same number of false sites; on the 63 Mb the odds write slightly
+fewer (6,748 against 7,102 at about 270 dropped). Full-weight penalties are a stricter point on
+the same trade-off curve. Which point is right depends on how many of the weak sites are real,
+and contamination changes that. So the penalties are kept and weakened with the run's fitted
+foreign share `s`: multiplied by `min(1, 0.003 / s)` (research switch
+`PVC_PENALTY_CONTAMINATION_SCALE=on`, `PENALTY_FULL_UP_TO_FOREIGN_SHARE`). The 0.003 sits above the
+share duplications alone give (0.0019 on the 63 Mb, 0.0007 on the windows) and below 2 %
+contamination's (0.0105). **Empirical: chosen on the same runs it is measured on.**
+
+Measured with vcfeval on HG002 30x, 50 random 1-Mb windows, read-stray on, SNPs. *Wrong genotype*
+here is a call at a true variant with the wrong genotype (vcfeval's genotype-level false calls less
+its allele-level ones).
+
+| HG003 reads | fitted s | weight | penalties: false / missed / wrong genotype | weakened |
+|---|---|---|---|---|
+| 0 % | 0.0007 | 1 | 85 / 317 / 37 | byte-identical |
+| 2 % | 0.0105 | 0.29 | 59 / 514 / 47 | 153 / 357 / 47 |
+| 5 % | 0.024 | 0.13 | 43 / 885 / 59 | 260 / 418 / 59 |
+| 10 % | 0.043 | 0.07 | 41 / 1,687 / 109 | 325 / 555 / 109 |
+
+Indels, missed: 175 → 155, 206 → 150, 295 → 173 at 2, 5 and 10 %, false unchanged within 2.
+Recovered true SNPs per extra false site: 1.7 at 2 %, 2.2 at 5 %, 4.0 at 10 %. For comparison,
+read-stray off at 2 % gives 128 / 289 / 167.
