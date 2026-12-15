@@ -138,7 +138,7 @@ removing a worktree loses no commit.
   stops the run when a sample is untrustworthy: `inbreeding_sim` 3x stopped on its 20 F 0.5/0.75
   samples. Owner (2026-12-14): untrustworthy samples are now called at fitted F and named in the
   log; the group-frequency switch is dropped.
-- **next:** the windowed spectrum (R5–R7 running on rick). The step's lines are in the run's log
+- **next:** the windowed spectrum: R8 recommends a tomato1 check before deciding to build (awaits the owner). The step's lines are in the run's log
   (2026-12-14).
 
 ### 5. Reads from another plant in tomato's homozygous blocks
@@ -242,11 +242,10 @@ removing a worktree loses no commit.
   genome-wide blend, read by calling as a seed per window; off below 5 samples and under 3 reads.
   Settled by measurement: a seed per window is enough (R1), in-sample fits (R2), the first pass must
   also write its dropped candidates and the cache must count never-candidate positions (R3), genome-wide
-  F in the fit (R4). **2026-12-14:** R5 at 20 of 24 cohorts (no window beats the genome-wide spectrum
-  by more than 2 per 1,000; at 30 reads no errors either way), R6 settled (20 cells cost 2–5 per 1,000:
-  keep 122), R7 at 3 reads (grouping 2.4–3× faster). **Left:** R5's four 500-sample 30-read cohorts
-  (running on rick, `~/pop_var_caller-windowed-priors/tmp/sfs_r5_r7/`), R7 at 30 reads, the R8 report
-  with a build-or-drop recommendation; then the spec's final revision and the owner's approval before any Rust. The build needs the
+  F in the fit (R4). **2026-12-15: R5–R8 done** (report R8): no measurable genotype or confidence gain from a window's
+  own spectrum in 28 simulated cohorts; 20-cell grid fails (keep 122); grouping 2.4–3×. Recommended:
+  do not build on this evidence; one tomato1 check (63 samples at 3 reads, genome-wide vs window
+  spectrum, scored against full depth) decides build or drop; awaits the owner. If built, then the spec's final revision and the owner's approval before any Rust. The build needs the
   windowed inbreeding's first pass, now in `principled`.
 
 - **research done 2026-12-08, awaiting the owner: the spectrum's shape** (`doc/devel/reports/sfs_shape_2026-12-08.md`,
