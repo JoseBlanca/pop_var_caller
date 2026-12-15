@@ -178,6 +178,70 @@ SNPs 26,718 → 27,456 (780 newly missed, 775 heterozygous, 42 recovered); wrong
 cause, not yet tested: the floor pooled over both top classes rises with the fingerprinted class's
 rate, and the foreign share with it.
 
+**Night of 2026-12-15 (rick `~/read-stray-work/rs2/night`, `probe5`).**
+
+*The floor, tested (re-calls of the same psps, binary 61eacac5, research switches
+`PVC_FINGERPRINT_FLOOR`, `PVC_FINGERPRINT_SET_ASIDE`):*
+
+| | genome2 | fix, pooled floor (fp2) | fix, floor from the plain class (fp3) | old set-aside, plain floor (fp4) |
+|---|---|---|---|---|
+| floor | 3.66e-4 | 5.45e-4 | 4.52e-4 | 3.85e-4 |
+| false SNPs | 5,478 | 5,292 | 5,359 | 5,434 |
+| missed SNPs | 26,718 | 27,456 | 27,085 | 26,784 |
+| wrong genotype at true SNPs | 2,498 | 2,470 | 2,468 | 2,486 |
+| false indels | 1,143 | 1,100 | 1,102 | 1,123 |
+| missed indels | 8,421 | 8,522 | 8,482 | 8,441 |
+
+The pooled floor was part of the loss, not all of it: every variant removes false SNPs at a cost
+of two to five times as many missed ones.
+
+*Per site (`tmp/rs/probe/probe5.py`, the walk's definition; sites: genome2's 5,336 single-base
+false SNPs, 5,000 random true heterozygous SNPs it calls, the 780 heterozygotes fp2 lost):*
+
+| own variants = | false: sites with ≥2 fingerprinted variant reads | true hets: same | lost hets: same |
+|---|---|---|---|
+| genome2's written calls | 1,812 (34%) | 16 (0.3%) | 211 (27%) |
+| written calls and the truth | 1,782 | 11 | 8 |
+| written calls and every difference ≥1 in 5 covering reads show | 1,271 | 8 | 151 |
+| every record pvc made, the filter's dropped ones too (`--hidden-dup-tag`) | 1,653 | 15 | 209 |
+
+- **The heterozygotes lost are lost to pvc's own misses**: with the truth's variants counted as
+  own, their fingerprints all but vanish (211 → 8) while the false SNPs' stay (1,812 → 1,782).
+  The fingerprint's cost is in the own-variant list, not in the signal.
+- **The true variants behind the lost heterozygotes' fingerprints have no record in pvc at all**:
+  counting the hidden-duplication filter's dropped records as own changes almost nothing (211 →
+  209), and pvc writes no homozygous-reference records. These heterozygotes have a low variant
+  share (median 0.22, 22 reads); their haplotype carries other variants pvc misses, and its read
+  pairs share them as another copy's would.
+- Depth does not separate the two: sites with ≥2 fingerprinted variant reads have a median depth
+  of 28 among false SNPs and 22 among the lost heterozygotes, though the false ones reach higher
+  (90th percentile 49 against 28). In both the variant reads' MAPQ is lower (medians 58 and 61,
+  against 70 at ordinary heterozygotes).
+- A local read share cannot stand in for the truth: at a duplication the other copy's reads are a
+  large share too, so it removes a third of the false SNPs' fingerprints and few of the lost
+  heterozygotes'.
+- **The site-level signal is the hidden-duplication filter's shared-difference rule**
+  (`hidden_paralog_filter.md` §12), which dropped 10,641 records in genome2. The 1,812 false SNPs
+  survived it because 1,607 of them have `PARALOG_POST` below its 1 in 1,000 gate (the gate exists
+  because the rule alone removes more true calls than false).
+
+*A site condition that pays (40,000 more true heterozygotes, same sampling; rick
+`probe5/big`).* Of 40,000 true heterozygous SNP calls, 145 have ≥2 fingerprinted variant read pairs
+(36 in 10,000) and 10 have **at least half of their variant read pairs fingerprinted, and two or
+more** (2.5 in 10,000). Scaled to genome2's 2,036,623 true heterozygous SNP calls and set against
+its 5,336 single-base false SNPs:
+
+| condition on a heterozygous call | false SNPs it holds at | true heterozygotes it holds at (scaled) |
+|---|---|---|
+| ≥2 variant pairs fingerprinted (the shared-difference rule without its gate) | 1,812 | about 7,400 |
+| ≥ half of the variant pairs, and ≥2 | 1,148 | about 500 (10 sites; roughly 250–950) |
+
+The second is a candidate replacement for the shared-difference rule's `PARALOG_POST` gate
+(`hidden_paralog_filter.md` §12): the share of the variant pairs that carry the other copy's trace,
+rather than the depth model's word that the sequence is duplicated. It needs, per observation, how
+many of its read pairs carry a shared difference, which the psp does not hold today (it lists the
+positions only). Not built; for the owner.
+
 **PAUSE: report to the owner.**
 
 ### Step 6 — the design of §3.5 (only if step 5 pays)
