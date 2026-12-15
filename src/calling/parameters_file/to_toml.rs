@@ -1966,15 +1966,22 @@ fn a_misplacement_read_group_row(row: &super::MisplacementReadGroupRow) -> Strin
 
 /// One class of `[misplacement]`, on one line.
 fn a_misplacement_class_row(row: &super::MisplacementClassRow) -> String {
-    an_inline_table(&[
+    let mut fields = vec![
         ("sample", a_toml_string(&row.sample)),
         ("read_group", row.read_group.to_string()),
         ("mapq_part", row.mapq_part.to_string()),
         ("mate", a_toml_string(&row.mate)),
+    ];
+    // Written only when true, so a table without fingerprinted classes reads as it always did.
+    if row.fingerprint {
+        fields.push(("fingerprint", "true".to_owned()));
+    }
+    fields.extend([
         ("chance", format!("{:?}", row.chance)),
         ("warrant", a_toml_string(&row.warrant)),
         ("reads", format!("{:?}", row.reads)),
-    ])
+    ]);
+    an_inline_table(&fields)
 }
 
 /// One row of `[autozygosity]`, on one line.

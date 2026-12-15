@@ -3826,10 +3826,10 @@ mod tests {
                 22, 79, 1, 3, 5, 1, 60, 0, 0, 0, 0, 0, 78, 2, 120, 0, 0, 0, 0, 0, 2, 1, 80
             ]
         );
-        // A default of code 81, past the last class; the second class's code below the first's;
+        // A default of code 162, past the last class (81 to 161 are the fingerprinted classes); the second class's code below the first's;
         // the first class's MAPQ sum made 61, so the classes hold 181 against the observation's
         // 180; observation 1 named where observation 2 was.
-        for (byte, value) in [(1, 82), (12, 4), (6, 61), (20, 1)] {
+        for (byte, value) in [(1, 163), (12, 4), (6, 61), (20, 1)] {
             let mut damaged = bytes.clone();
             damaged[at + byte] = value;
             let refused = decode(&damaged);

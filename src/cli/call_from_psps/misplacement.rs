@@ -9,7 +9,9 @@ use crate::calling::parameters_file::{
     FORMAT_THAT_ADDED_THE_MISPLACEMENT, Misplacement, MisplacementClassRow,
     MisplacementReadGroupRow,
 };
-use crate::parameter_estimation::misplacement_table::{ClassWarrant, PLACEMENTS, SampleRoute};
+use crate::parameter_estimation::misplacement_table::{
+    ClassWarrant, SampleRoute, is_fingerprinted, mapq_part_of, placement_of,
+};
 use crate::read::read_class::ReadGroupShape;
 use crate::run::OpenPspCohort;
 use crate::types::InbreedingF;
@@ -132,12 +134,14 @@ pub(super) fn section_of(plan: &MisplacementPlan, outcomes: &[ReadGroupOutcome])
                 classes.push(MisplacementClassRow {
                     sample: plan.sample_names[outcome.sample].clone(),
                     read_group: index,
-                    mapq_part: (k / PLACEMENTS) as u8,
-                    mate: ["in_place", "elsewhere", "unpaired"][k % PLACEMENTS].to_owned(),
+                    mapq_part: mapq_part_of(k) as u8,
+                    mate: ["in_place", "elsewhere", "unpaired"][placement_of(k)].to_owned(),
+                    fingerprint: is_fingerprinted(k),
                     chance: entry.chance,
                     warrant: match entry.warrant {
                         ClassWarrant::Fitted => "fitted",
                         ClassWarrant::PooledOverMates => "pooled_over_mates",
+                        ClassWarrant::PooledOverFingerprinted => "pooled_over_fingerprinted",
                         ClassWarrant::PooledOverReadGroups => "pooled_over_read_groups",
                         ClassWarrant::Stated => "stated",
                     }
@@ -183,7 +187,7 @@ pub(super) fn report_lines(section: &Misplacement) -> Vec<String> {
                 })
                 .map(|class| {
                     format!(
-                        "{}{}:{:.1}",
+                        "{}{}{}:{:.1}",
                         if class.mapq_part == 26 {
                             "top".to_owned()
                         } else {
@@ -194,6 +198,7 @@ pub(super) fn report_lines(section: &Misplacement) -> Vec<String> {
                             "elsewhere" => "/e",
                             _ => "/u",
                         },
+                        if class.fingerprint { "/f" } else { "" },
                         -10.0 * crate::float::log10(class.chance.max(1e-30))
                     )
                 })

@@ -1,0 +1,131 @@
+# Implementation plan: the other copy's fingerprint as a read-class key
+
+*Plan, 2026-12-15, branch `read-stray`. Builds [`../spec/read_stray.md`](../spec/read_stray.md) §3.5,
+approved by the owner on 2026-12-15. Measurements behind it: §3.5 there.*
+
+## 1. Shape of the build: a prototype first
+
+§3.5 needs two things that cost most of the work: deciding which positions are the sample's own
+variants from `call-from-psps`'s first pass, and carrying a per-read mask in the psp (format 1.7) so
+that the decision can wait until calling. Neither tells us whether the key pays. So the build comes
+in two parts:
+
+- **Part A, the prototype (steps 1 to 4).** The read class gets the key end to end: codes, the
+  psp's class byte, the fit, the table, the parameters file, the likelihood. The walk decides the
+  fingerprint itself, from a list of the sample's own variant positions given in a file
+  (`PVC_FINGERPRINT_OWN=<path>`, research only), and writes the read into a fingerprinted class.
+  The psp format does not change: a fingerprinted class is a class code the 1.6 reader already
+  accepts once the codes are widened. The file is made from an earlier run's calls, which is what
+  `probe3.py` measured with (506 sites cleaned, 19 heterozygotes harmed).
+- **Part B, the design of §3.5 (step 6), only if part A pays.** The first pass decides "own", the
+  psp carries masks, the file goes.
+
+Without the switch no read is fingerprinted, so part A must leave every output byte-identical. That
+is the check at every step.
+
+## 2. Steps
+
+### Step 1 — the codes
+
+`src/read/read_class.rs`. `ReadClass` gains `fingerprint: bool`. `ReadClassCode` keeps
+`3 · part + placement` for unfingerprinted classes (0 to 80, as stored in every psp today) and adds
+81 for a fingerprinted one (81 to 161). `ReadClassCode::COUNT` becomes 162; `class()` decodes both
+halves. Helpers: `mapq_part()`, `placement()`, `is_fingerprinted()`, `with_fingerprint()`.
+
+Every place that takes a code apart by `/ 3` or `% 3`, or sizes a table by the count, uses the
+helpers. Found today: `misplacement_table.rs` (`class_index`, `site_improbable_under_aa`,
+`SiteSample::offer`, `table_of`), `misplacement_collector.rs` (`class_reads_of`), `read_stray.rs`
+(`from_section`), `cli/call_from_psps/misplacement.rs` (`section_of`), `likelihood/generic.rs`
+(tests).
+
+The psp's class byte needs no change: `decode_read_classes` accepts any code `class()` accepts.
+
+**Test:** every code 0 to 161 round-trips through `class()`; codes 0 to 80 are what they were.
+
+### Step 2 — the fit, the table, the parameters file
+
+`src/parameter_estimation/misplacement_table.rs`, `src/calling/read_stray.rs`,
+`src/calling/parameters_file/`.
+
+- `CLASSES` becomes 162; `class_index(part, placement)` keeps its meaning and
+  `fingerprinted_index(part, placement)` adds 81.
+- **Pooling (§3.2, §3.5):** an unfingerprinted class pools as now. A fingerprinted class with fewer
+  than 100 reads borrows, in order, its MAPQ band over mate placements (fingerprinted), every
+  fingerprinted class of the read group, the sample's read groups; otherwise absent, so its reads
+  take the stated value.
+- **The floor is read over the top class with the mate in place, fingerprinted and not together**
+  (§3.5): reads and expected misplaced reads summed, then the rate. The fingerprinted top class gets
+  its own `t_k` like any other class (it is not the floor's class).
+- `site_improbable_under_aa` and `SiteSample::offer` read the part through the helper.
+- **Parameters file:** `MisplacementClassRow` gains `fingerprint: bool`, written only when true and
+  read as false when missing, so a file without fingerprinted rows is byte-identical and old files
+  still read. `from_section` forms the code from it. The report line names fingerprinted classes
+  `2x/f`, `2x/e/f`.
+
+**Tests:** a table with fingerprinted classes thin and thick pools as stated; the floor with reads
+in both top classes is the pooled rate; a parameters file round-trips with and without the field.
+
+### Step 3 — the walk (the prototype's decision)
+
+`src/locus_generation/pileup/open_record.rs`, `shared_differences.rs`, `genome_walk.rs`.
+
+1. **Per-chain contributions, only under the switch.** When `PVC_FINGERPRINT_OWN` is set, an
+   observation leaving the record keeps, beside its rounded split, each chain's class, read count,
+   MAPQ sum and unrounded misplacement tally (`SequenceObservation`, a field not written to the psp,
+   empty otherwise so nothing is allocated).
+2. **The own-variant positions** are read once per walk from the file: lines `contig<TAB>position`,
+   1-based, the contig named as in the reference. The prototype assumes one sample per walk, which
+   is how `generate-psps` runs on the data it will be tried on.
+3. **`SharedDifferenceStore::fingerprint`**, called beside `annotate` when the switch is on: for
+   every sequence at the locus **including the reference**, the positions within 800 bases, outside
+   the locus, where two or more of its pairs show the same substitution and that are not in the
+   own set. A chain carrying one is fingerprinted: the observation's split is rebuilt from its
+   chains' contributions with those chains' codes moved to the fingerprinted half. Reads, MAPQ sum
+   and the observation's totals do not change; the misplacement sums are re-rounded per class from
+   the chains' floats.
+4. `annotate` and the `foreignDiff` lists are unchanged.
+
+**Tests:** the §3.5 example (two pairs sharing a difference at an uncalled position) moves both
+pairs' reads to fingerprinted classes; a difference at an own position, or shown by one pair, moves
+nothing; with the switch off the observation is unchanged; the totals equal before and after.
+
+### Step 4 — oracle and laptop checks
+
+- The test suite, and the oracle (`doc/devel/...` oracle baseline): with the switch off, outputs
+  byte-identical.
+- A tiny fixture run with the switch on: fingerprinted classes appear in the psp and the
+  parameters file, and calling reads them.
+
+**PAUSE: report to the owner.** The measurement needs psps regenerated with the switch, and the
+reads live on rick.
+
+### Step 5 — the measurement on rick (with the owner's go-ahead)
+
+HG002 30x, whole genome, model on, fit-based set-aside rule, `PVC_FINGERPRINT_OWN` from the
+`genome2` run's calls (positions where HG002's genotype is not reference). Same route and scoring
+as `rick_genome2.sh`. Compared with `genome/off` and `genome2/on`:
+
+- vcfeval SNP and indel false, missed, wrong genotype at true sites;
+- the fitted rates of the unfingerprinted classes, against `genome2`'s, and the fingerprinted ones;
+- the share of reads fingerprinted.
+
+The HG003 mixes (contamination) are a second run if the first pays: the floor over both top
+classes must still follow the contamination.
+
+**PAUSE: report to the owner.**
+
+### Step 6 — the design of §3.5 (only if step 5 pays)
+
+The first pass decides "own" from its genotypes; the walk lists the reference sequence too and
+stores each read's mask over its observation's list; the psp moves to 1.7; calling forms the
+fingerprinted class from mask and genotypes; `PVC_FINGERPRINT_OWN` is removed. Its own plan, after
+step 5.
+
+## 3. What could go wrong
+
+- **The own-variant file comes from final calls**, better than the first pass's genotypes will be.
+  Step 5 measures an upper bound for step 6; step 6 must be measured again.
+- **The class count doubles**, so per-class arrays double: 162 entries a read group, negligible.
+- **A fingerprinted class may come out at a very high rate** (about 1 in 3 at every MAPQ in
+  `probe.py`); with many reads at a site all fingerprinted, a true allele could be explained away.
+  The 19 heterozygotes of §3.5 are the warning; step 5 counts heterozygotes lost.

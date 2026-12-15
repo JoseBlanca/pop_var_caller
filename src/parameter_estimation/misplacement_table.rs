@@ -49,7 +49,8 @@
 //!
 //! A class is an index: its MAPQ part times [`PLACEMENTS`] plus its mate placement, the MAPQ part
 //! the band number (MAPQ / 10) below the read group's top MAPQ and [`TOP_MAPQ_PART`] at it
-//! (`crate::read::read_class`).
+//! (`crate::read::read_class`); a class with the other copy's fingerprint (spec §3.5) adds
+//! [`FINGERPRINTED`].
 
 use crate::float;
 
@@ -59,8 +60,12 @@ pub const PLACEMENTS: usize = 3;
 /// The MAPQ part of the top class.
 pub const TOP_MAPQ_PART: usize = 26;
 
-/// How many class indices there are.
-pub const CLASSES: usize = (TOP_MAPQ_PART + 1) * PLACEMENTS;
+/// What a fingerprinted class adds to its unfingerprinted index (spec §3.5), the same offset as
+/// `ReadClassCode::FINGERPRINT_OFFSET`.
+pub const FINGERPRINTED: usize = (TOP_MAPQ_PART + 1) * PLACEMENTS;
+
+/// How many class indices there are: unfingerprinted, then fingerprinted.
+pub const CLASSES: usize = 2 * FINGERPRINTED;
 
 /// The placement index of a read whose mate is in place.
 pub const IN_PLACE: usize = 0;
@@ -85,6 +90,30 @@ const RATE_BOUNDS: (f64, f64) = (1e-7, 0.9);
 #[must_use]
 pub fn class_index(mapq_part: usize, placement: usize) -> usize {
     mapq_part * PLACEMENTS + placement
+}
+
+/// The class index of the fingerprinted class of MAPQ part `mapq_part` and placement `placement`.
+#[must_use]
+pub fn fingerprinted_index(mapq_part: usize, placement: usize) -> usize {
+    FINGERPRINTED + class_index(mapq_part, placement)
+}
+
+/// The MAPQ part of class index `class`, fingerprinted or not.
+#[must_use]
+pub fn mapq_part_of(class: usize) -> usize {
+    (class % FINGERPRINTED) / PLACEMENTS
+}
+
+/// The mate placement of class index `class`, fingerprinted or not.
+#[must_use]
+pub fn placement_of(class: usize) -> usize {
+    class % PLACEMENTS
+}
+
+/// Whether class index `class` is fingerprinted.
+#[must_use]
+pub fn is_fingerprinted(class: usize) -> bool {
+    class >= FINGERPRINTED
 }
 
 /// **One class's reads at one site**: how many showed the reference and how many the alternative,
@@ -397,7 +426,7 @@ pub fn site_improbable_under_aa(reads: &[ClassReads], fit: &ReadGroupFit, top_ma
             let rate = if class.reads >= MIN_CLASS_READS {
                 class.rate
             } else {
-                stated_chance(r.class / PLACEMENTS, top_mapq)
+                stated_chance(mapq_part_of(r.class), top_mapq)
             };
             f64::from(r.reference + r.alternative) * (rate + r.error / 3.0)
         })
@@ -444,6 +473,8 @@ pub enum ClassWarrant {
     Fitted,
     /// Its MAPQ class over every mate placement of its read group.
     PooledOverMates,
+    /// Every fingerprinted class of its read group (a fingerprinted class only, spec §3.5).
+    PooledOverFingerprinted,
     /// Its class over the sample's read groups.
     PooledOverReadGroups,
     /// The aligner's stated value: the top class with its mate in place, or a fitted rate that
@@ -494,55 +525,75 @@ pub fn table_of(
     top_mapq: u8,
     paired: bool,
 ) -> MisplacementTable {
-    let floor_class = class_index(TOP_MAPQ_PART, if paired { IN_PLACE } else { UNPAIRED });
-    let floor_fit = own.classes[floor_class];
+    let floor_placement = if paired { IN_PLACE } else { UNPAIRED };
+    let floor_class = class_index(TOP_MAPQ_PART, floor_placement);
+    // **The floor is read over the top class with its mate in place, fingerprinted and not
+    // together** (spec §3.5): the fingerprint moves the other copy's reads out of the floor's class,
+    // and the floor is the rate of every read the aligner placed with full confidence. Without
+    // fingerprinted reads the pool is the floor's class itself.
+    let fingerprinted_top = own.classes[fingerprinted_index(TOP_MAPQ_PART, floor_placement)];
+    let floor_fit = if fingerprinted_top.reads > 0.0 {
+        pooled([own.classes[floor_class], fingerprinted_top].into_iter())
+    } else {
+        own.classes[floor_class]
+    };
     let floor = (floor_fit.reads >= MIN_CLASS_READS).then_some(floor_fit.rate);
     let phi = floor.unwrap_or(0.0);
     let mut entries = vec![None; CLASSES];
-    for mapq_part in 0..=TOP_MAPQ_PART {
-        if mapq_part != TOP_MAPQ_PART && mapq_part * 10 >= usize::from(top_mapq) {
-            continue;
-        }
-        let stated = stated_chance(mapq_part, top_mapq);
-        let over_mates = pooled((0..PLACEMENTS).map(|p| own.classes[class_index(mapq_part, p)]));
-        for placement in 0..PLACEMENTS {
-            let k = class_index(mapq_part, placement);
-            if k == floor_class {
-                entries[k] = (floor.is_some()).then_some(TableEntry {
-                    chance: stated,
-                    warrant: ClassWarrant::Stated,
-                    reads: floor_fit.reads,
-                });
+    // Every fingerprinted class of the read group pooled: a fingerprinted class's second fallback.
+    let all_fingerprinted = pooled(own.classes[FINGERPRINTED..].iter().copied());
+    for (offset, fingerprinted) in [(0, false), (FINGERPRINTED, true)] {
+        for mapq_part in 0..=TOP_MAPQ_PART {
+            if mapq_part != TOP_MAPQ_PART && mapq_part * 10 >= usize::from(top_mapq) {
                 continue;
             }
-            let fit = own.classes[k];
-            let over_groups = pooled(sample.iter().map(|f| f.classes[k]));
-            let chosen = if fit.reads >= MIN_CLASS_READS {
-                Some((fit, ClassWarrant::Fitted))
-            } else if fit.reads > 0.0 && over_mates.reads >= MIN_CLASS_READS {
-                Some((over_mates, ClassWarrant::PooledOverMates))
-            } else if fit.reads > 0.0 && over_groups.reads >= MIN_CLASS_READS {
-                Some((over_groups, ClassWarrant::PooledOverReadGroups))
-            } else {
-                None
-            };
-            // Without a floor the excess cannot be read off, so nothing is fitted.
-            entries[k] = floor.and(chosen).map(|(fit, warrant)| {
-                let excess = fit.rate - phi;
-                if excess < stated {
-                    TableEntry {
+            let stated = stated_chance(mapq_part, top_mapq);
+            let over_mates =
+                pooled((0..PLACEMENTS).map(|p| own.classes[offset + class_index(mapq_part, p)]));
+            for placement in 0..PLACEMENTS {
+                let k = offset + class_index(mapq_part, placement);
+                if k == floor_class {
+                    entries[k] = (floor.is_some()).then_some(TableEntry {
                         chance: stated,
                         warrant: ClassWarrant::Stated,
-                        reads: fit.reads,
-                    }
-                } else {
-                    TableEntry {
-                        chance: excess,
-                        warrant,
-                        reads: fit.reads,
-                    }
+                        reads: floor_fit.reads,
+                    });
+                    continue;
                 }
-            });
+                let fit = own.classes[k];
+                let over_groups = pooled(sample.iter().map(|f| f.classes[k]));
+                let chosen = if fit.reads >= MIN_CLASS_READS {
+                    Some((fit, ClassWarrant::Fitted))
+                } else if fit.reads > 0.0 && over_mates.reads >= MIN_CLASS_READS {
+                    Some((over_mates, ClassWarrant::PooledOverMates))
+                } else if fingerprinted
+                    && fit.reads > 0.0
+                    && all_fingerprinted.reads >= MIN_CLASS_READS
+                {
+                    Some((all_fingerprinted, ClassWarrant::PooledOverFingerprinted))
+                } else if fit.reads > 0.0 && over_groups.reads >= MIN_CLASS_READS {
+                    Some((over_groups, ClassWarrant::PooledOverReadGroups))
+                } else {
+                    None
+                };
+                // Without a floor the excess cannot be read off, so nothing is fitted.
+                entries[k] = floor.and(chosen).map(|(fit, warrant)| {
+                    let excess = fit.rate - phi;
+                    if excess < stated {
+                        TableEntry {
+                            chance: stated,
+                            warrant: ClassWarrant::Stated,
+                            reads: fit.reads,
+                        }
+                    } else {
+                        TableEntry {
+                            chance: excess,
+                            warrant,
+                            reads: fit.reads,
+                        }
+                    }
+                });
+            }
         }
     }
     MisplacementTable { entries, floor }
@@ -651,7 +702,7 @@ impl SiteSample {
         let below_top = site
             .reads
             .iter()
-            .any(|r| r.class / PLACEMENTS != TOP_MAPQ_PART);
+            .any(|r| mapq_part_of(r.class) != TOP_MAPQ_PART);
         let tier = &mut self.tiers[usize::from(below_top)];
         if tier.cutoff.is_some_and(|cutoff| key >= cutoff) {
             return;
@@ -1090,6 +1141,51 @@ mod tests {
         assert!((entry.chance - 1e-6).abs() < 1e-18);
         // A class with no reads is absent.
         assert_eq!(table.entries[class_index(3, IN_PLACE)], None);
+    }
+
+    /// **Fingerprinted classes** (spec §3.5): the floor is read over the top in-place class
+    /// fingerprinted and not together; a thick fingerprinted class keeps its own rate less the
+    /// floor; a thin one with no thick fingerprinted class of its MAPQ band borrows every
+    /// fingerprinted class of the read group; the top fingerprinted class is fitted, not stated.
+    #[test]
+    fn fingerprinted_classes_pool_among_themselves_and_share_the_floor() {
+        let top = class_index(TOP_MAPQ_PART, IN_PLACE);
+        let top_f = fingerprinted_index(TOP_MAPQ_PART, IN_PLACE);
+        let low_f = fingerprinted_index(2, IN_PLACE);
+        let thin_f = fingerprinted_index(4, 1);
+        let fit = fit_with(&[
+            (top, 99_000.0, 0.001),
+            (top_f, 1_000.0, 0.301),
+            (low_f, 400.0, 0.4),
+            (thin_f, 10.0, 0.5),
+        ]);
+        let table = table_of(&fit, &[&fit], 60, true);
+        // (99 + 301) / 100,000 = 0.004.
+        let floor = table.floor.expect("a floor");
+        assert!((floor - 0.004).abs() < 1e-12, "{floor}");
+        let entry = table.entries[top_f].expect("fitted");
+        assert_eq!(entry.warrant, ClassWarrant::Fitted);
+        assert!((entry.chance - 0.297).abs() < 1e-12);
+        let entry = table.entries[low_f].expect("fitted");
+        assert!((entry.chance - 0.396).abs() < 1e-12);
+        let entry = table.entries[thin_f].expect("borrowed");
+        assert_eq!(entry.warrant, ClassWarrant::PooledOverFingerprinted);
+        // (301 + 160 + 5) / 1,410 reads, less the floor.
+        assert!((entry.chance - (466.0 / 1_410.0 - 0.004)).abs() < 1e-12);
+        assert!((entry.reads - 1_410.0).abs() < 1e-9);
+        // The unfingerprinted top class keeps its stated value.
+        assert_eq!(
+            table.entries[top].expect("stated").warrant,
+            ClassWarrant::Stated
+        );
+    }
+
+    /// Without fingerprinted reads the floor is the top in-place class's own fitted rate, exactly.
+    #[test]
+    fn without_fingerprinted_reads_the_floor_is_the_top_class_rate() {
+        let top = class_index(TOP_MAPQ_PART, IN_PLACE);
+        let fit = fit_with(&[(top, 12_345.0, 0.000_7)]);
+        assert_eq!(table_of(&fit, &[&fit], 60, true).floor, Some(0.000_7));
     }
 
     /// A thin class borrows its MAPQ class over the mate placements, then over the read groups;

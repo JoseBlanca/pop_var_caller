@@ -1437,9 +1437,14 @@ pub struct MisplacementClassRow {
     pub mapq_part: u8,
     /// `in_place`, `elsewhere` or `unpaired`.
     pub mate: String,
+    /// Whether the class is of reads carrying the other copy's fingerprint (`read_stray.md` §3.5).
+    /// Written only when true; a file without it reads as false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fingerprint: bool,
     /// `t_k`.
     pub chance: f64,
-    /// `fitted`, `pooled_over_mates`, `pooled_over_read_groups` or `stated`.
+    /// `fitted`, `pooled_over_mates`, `pooled_over_fingerprinted`, `pooled_over_read_groups` or
+    /// `stated`.
     pub warrant: String,
     /// The reads it was measured on.
     pub reads: f64,
@@ -2806,6 +2811,29 @@ pub(crate) mod tests {
         read.validate().expect("the section is valid at format 14");
     }
 
+    /// **A fingerprinted class survives the text, and an unfingerprinted one is written without the
+    /// field** (`read_stray.md` §3.5), so a table without fingerprinted classes reads as before.
+    #[test]
+    fn a_fingerprinted_misplacement_class_survives_the_text() {
+        let mut file = a_file_using_every_shape();
+        let mut section = super::tests_support::a_misplacement_section();
+        let unfingerprinted_text = {
+            let mut plain = a_file_using_every_shape();
+            plain.misplacement = Some(section.clone());
+            plain.to_toml()
+        };
+        assert!(!unfingerprinted_text.contains("fingerprint"));
+        let mut row = section.classes[0].clone();
+        row.fingerprint = true;
+        row.chance = 0.25;
+        section.classes.push(row);
+        file.misplacement = Some(section);
+        let text = file.to_toml();
+        assert!(text.contains("fingerprint = true"));
+        let read = ParametersFile::from_toml(&text).expect("the written file parses");
+        assert_eq!(read.misplacement, file.misplacement);
+    }
+
     /// **`[autozygosity]` survives the text**: written by `to_toml` and read back by
     /// `from_toml` to the same rows. Kept out of [`a_file_using_every_shape`], whose text is the
     /// checked-in golden file and whose run-parameters round trip has no field for it (calling
@@ -3795,6 +3823,7 @@ pub(crate) mod tests_support {
                 read_group: 0,
                 mapq_part: 2,
                 mate: "in_place".to_owned(),
+                fingerprint: false,
                 chance: 0.052_5,
                 warrant: "fitted".to_owned(),
                 reads: 12_345.0,
