@@ -1,6 +1,13 @@
 # ng — the allele-frequency spectrum per window of the genome
 
-**Status:** draft, 2026-12-10, revised the same day after an adversarial review and again after
+**Closed, 2026-12-15: measured, not built** (owner's decision). A spectrum per window does not call
+genotypes better than the genome-wide one: in 28 simulated cohorts (20 to 500 samples, 3 and 30
+reads) no window gained more than 2 wrong genotypes per 1,000, and on tomato1 at 3 reads, scored
+against full depth, each region's own spectrum made 0.5 more errors per 1,000 with no better
+calibration (report `doc/devel/reports/sfs_shape_2026-12-10_r.md`, R8 and its tomato1 addendum).
+Calling keeps the genome-wide spectrum. The text below is kept as the design that was measured.
+
+**Status (before closing):** draft, 2026-12-10, revised the same day after an adversarial review and again after
 R1–R4 were measured (`doc/devel/reports/sfs_shape_2026-12-10_r.md`). **Not settled:** R5–R7 are open
 (§9), plus two questions no measurement settles. The build starts only after R5–R7 and the owner's
 approval (implementation plan [`../impl_plan/windowed_spectrum.md`](../impl_plan/windowed_spectrum.md),
