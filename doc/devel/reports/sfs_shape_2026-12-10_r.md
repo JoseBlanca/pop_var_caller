@@ -1,6 +1,7 @@
 # Windowed spectrum: answers to the spec's open questions (milestone R)
 
-**Status:** in progress, 2026-12-10. R1 to R4 measured on the laptop; R5 to R7 need rick.
+**Status:** done, 2026-12-15. R1 to R4 measured on the laptop, R5 to R7 on rick; R8 (the answers and
+a recommendation) closes the report.
 Spec: [`../ng/spec/windowed_spectrum.md`](../ng/spec/windowed_spectrum.md) §9. Plan:
 [`../ng/impl_plan/windowed_spectrum.md`](../ng/impl_plan/windowed_spectrum.md) milestone R. All of it
 is simulation (`benchmarks/sfs_shape/simulate.py`): no mapping errors, contamination or paralogs.
@@ -133,10 +134,9 @@ in F is 0.12 to 0.15 on outbred samples and 0.06 to 0.08 on hybrids.
 **Consequence for the design:** the spectrum fit can use each sample's genome-wide F. The spectrum
 step then does not depend on the segment model's output, only on the first pass.
 
-## R5 — window size across the range of cohorts (20 of 24, 2026-12-14)
+## R5 — window size across the range of cohorts (2026-12-15)
 
-**20 of 24 cohorts finished on rick; the four with 500 samples at 30 reads are running** (two
-expected tonight, two tomorrow morning). Script
+**All 24 cohorts finished on rick.** Script
 `benchmarks/sfs_shape/run_r5_r7_rick.sh` and `run_r5_rerun_rick.sh`; results
 `~/pop_var_caller-windowed-priors/tmp/sfs_r5_r7/r5/` on rick; tables by
 `summarize_fit_size.py`. Genome 50 Mb at 20 and 63 samples, 5 Mb at 500 samples (20 Mb ran out of
@@ -162,7 +162,7 @@ the mean over windows, and the worst window. Positive is the window fit worse.
 | neutral, 500, 3 reads, Fmix | 160–165 | −0.0, +0.0 | −0.0, +0.0 | −0.0, +0.1 | −0.0, +0.1 | +0.0, +0.0 |
 | refintro, 500, 3 reads, F0 | 165–179 | −0.0, +0.0 | −0.0, +0.0 | +0.0, +0.1 | −0.0, +0.0 | −0.0, +0.0 |
 | refintro, 500, 3 reads, Fmix | 105–130 | −0.0, +0.0 | +0.0, +0.2 | −0.0, +0.1 | −0.0, +0.0 | −0.0, +0.0 |
-| 30 reads: 20 and 63 samples, neutral and refintro, F0 and Fmix (8 cohorts) | 0.0 | 0, 0 | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+| 30 reads: 20, 63 and 500 samples, neutral and refintro, F0 and Fmix (12 cohorts) | 0.0 | 0, 0 | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
 
 What the finished cohorts show so far:
 
@@ -182,10 +182,10 @@ What the finished cohorts show so far:
   cohort, refintro included (the best mean is −1.9, refintro at 20 samples, 50 sites). In these
   simulations a window's own spectrum buys nothing measurable over the genome-wide one; what the
   window size decides is how much a bad window can cost.
-- **At 30 reads the spectrum does not matter**: none of the eight cohorts at 20 and 63 samples
-  makes a single wrong genotype on the calling half with either fit, at any window size.
+- **At 30 reads the spectrum does not matter**: none of the twelve cohorts at 30 reads makes a
+  single wrong genotype on the calling half with either fit, at any window size.
 
-Not yet in: 500 samples at 30 reads. The spec's
+The spec's
 choice of 500 expected variable sites holds at 63 and 500 samples. At 20 samples its cost is a few
 false calls at invariant positions per window, worth measuring with more invariant rows (the script
 keeps one in 100) before the floor is changed.
@@ -220,9 +220,9 @@ The same runs repeat R1 at 63 and 500 samples. A window's own blend on the full 
 per 1,000 of the genome-wide blend in mean, worst window +1.5 to +3.4; the seed's Beta is within 0.5
 of the full grid. Both agree with R1 and R5.
 
-## R7 — does grouping samples by identical likelihoods save what §8 claims? (2026-12-14, 3 reads)
+## R7 — does grouping samples by identical likelihoods save what §8 claims? (2026-12-15)
 
-**Yes at 3 reads: 2.4 to 3 times faster, identical matrix.** `cost_probe.py` on 20,000 rows of the
+**Yes: 2.4 to 3 times faster, identical matrix, at 3 and at 30 reads.** `cost_probe.py` on 20,000 rows of the
 500-sample cohorts builds the site-by-cell matrix per sample and once per distinct (Phred triple, F)
 at each site, raised to its count.
 
@@ -230,9 +230,58 @@ at each site, raised to its count.
 |---|---|---|---|---|
 | neutral, 500, 3 reads, F0 | 37 | 28.7 s | 9.4 s | 5.5 × 10⁻¹¹ |
 | neutral, 500, 3 reads, Fmix | 82 | 28.1 s | 11.8 s | 5.8 × 10⁻¹¹ |
+| neutral, 500, 30 reads, F0 | 40 | 27.3 s | 9.2 s | 2.6 × 10⁻¹⁰ |
+| neutral, 500, 30 reads, Fmix | 90 | 28.2 s | 11.4 s | 2.6 × 10⁻¹⁰ |
 
 The saving is smaller than the pattern count suggests (500 samples in 37 patterns, but 3 times, not
 13 times, faster), because building the patterns and the per-site bookkeeping cost time in numpy
-that a compiled loop would not. Not yet measured: 30 reads, where the Phred triples spread out and
-there are fewer repeats; the run was skipped because those R5 cohorts were still running, and takes
-about a minute each once they finish.
+that a compiled loop would not. At 30 reads the patterns are barely more varied (40 and 90 against
+37 and 82): most samples at most sites are confidently homozygous for the reference, and their
+Phred triples are identical at either depth.
+
+## R8 — the answers, and whether to build (2026-12-15)
+
+| | question | answer |
+|---|---|---|
+| R1 | Is a two-number seed per window enough? | Yes: within 1.4 per 1,000 of the window's full grid. |
+| R2 | Fit a window on the sites it calls? | Yes: in-sample costs nothing measurable. |
+| R3 | Positions the first pass does not write? | The first pass must write its dropped candidates, and the cache count never-candidate positions with their depth. |
+| R4 | Per-site F in the fit? | Not needed: the genome-wide F gives the same calls. |
+| R5 | Do windows pay at 20, 63 and 500 samples, F > 0, 30 reads? | No measurable gain anywhere (below). |
+| R6 | Is a grid of 20 cells enough? | No: 2 to 5 more errors per 1,000. Keep 122. |
+| R7 | Does grouping samples save time? | Yes: 2.4 to 3 times, at 3 and 30 reads. |
+
+**What a window's own spectrum buys, in 24 simulated cohorts (R5) and 4 more (R6): nothing
+measurable in the genotypes.**
+- **At 30 reads:** neither spectrum makes a single error, in 12 cohorts.
+- **At 3 reads, 63 and 500 samples:** windows of 250 variable sites or more are within 1 wrong
+  genotype per 1,000 of the genome-wide spectrum, worst window included.
+- **At 3 reads, 20 samples:** the best window size gains at most 1.9 per 1,000 on average, and the
+  smallest windows can lose up to 11 per 1,000.
+- **Confidence:** the share of wrong genotypes among those called with at least 99% confidence is the
+  same with either spectrum in every cohort (1 to 3 per 10,000).
+
+**What it would cost.** §8 put the site-by-cell matrix at about 40 times calling's own per-site
+genotype work for 3,000 samples. R6 rules out the smaller grid (a factor of 6), and grouping saves a
+factor of about 3 (R7), so the matrix stays about 13 times calling's work. On top of that come:
+- milestones A to F of the plan;
+- R3's changes to the inbreeding step's first pass;
+- an emission file kept through the fit (about 270 GB at 3,000 samples and 30 million sites).
+
+**What the simulations cannot show.** The spec's case for windows rests mostly on the quality scores
+(QUAL, GQ), not the genotypes (spec §1), and on tomato. On held-out positions, real tomato regions
+gained 420 to 800 nats per 1,000 positions from a spectrum of their own (tomato2) and 53 to 167
+(tomato1). The simulated cohorts gained 23 to 137. So the simulations hold less difference between
+regions than tomato does. They also have no mapping errors, contamination or paralogs.
+
+**Recommendation: do not build the windowed spectrum on this evidence. Settle it with one
+measurement on tomato1 first.**
+- **The check:** tomato1's 63 samples at 3 reads, cut into windows of 500 variable sites, with
+  genotypes called by the research code with the genome-wide spectrum and with each window's own.
+  Score both against the same samples' calls at full depth (about 11 reads): disagreements per 1,000
+  non-reference genotypes, and QUAL calibration.
+- **What it needs:** the tomato1 tables of `dump_tomato.sh` regenerated (they are no longer on disk)
+  and a scoring script. About a day of work on the laptop.
+- **The decision rule:** if windows gain less than 2 per 1,000 there and calibration does not improve,
+  drop the feature and close the spec as measured and not built. If they gain, R9 (the spec revision)
+  goes ahead with the 122-cell grid and grouped samples.
