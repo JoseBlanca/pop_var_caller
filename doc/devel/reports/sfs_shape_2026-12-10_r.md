@@ -259,7 +259,7 @@ measurable in the genotypes.**
 - **At 3 reads, 20 samples:** the best window size gains at most 1.9 per 1,000 on average, and the
   smallest windows can lose up to 11 per 1,000.
 - **Confidence:** the share of wrong genotypes among those called with at least 99% confidence is the
-  same with either spectrum in every cohort (1 to 3 per 10,000).
+  same with either spectrum in every cohort (1 to 3 per 100,000).
 
 **What it would cost.** §8 put the site-by-cell matrix at about 40 times calling's own per-site
 genotype work for 3,000 samples. R6 rules out the smaller grid (a factor of 6), and grouping saves a
