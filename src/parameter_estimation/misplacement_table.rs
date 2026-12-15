@@ -382,6 +382,15 @@ pub fn settled_site_teaches(prior: [f64; 3], reads: &[ClassReads]) -> bool {
 /// ([`site_improbable_under_aa`]); refit, judging every site afresh against the new fit, until the
 /// sites kept stop changing, at most [`SET_ASIDE_ROUNDS`] times.
 ///
+/// **Reads carrying the other copy's fingerprint** (spec §3.5) are left out of the judgement, which
+/// asks only whether a site's unfingerprinted reads are improbable; and a site set aside that holds
+/// fingerprinted reads is kept without its unfingerprinted reference reads, so that its
+/// fingerprinted reads still teach their classes (the sites set aside are where they are) and its
+/// alternative reads still say the site is homozygous. A site without fingerprinted reads is set
+/// aside whole, as before. Leaving those reference reads out lowers the unfingerprinted classes'
+/// rates a little, in proportion to the share of the fit's sites set aside (on HG002 30x, about
+/// 256 in a 63-Mb region under the rule before fingerprints).
+///
 /// **The test is against the fit, not a fixed share**, so it separates the two things a fixed share
 /// cannot. A copy the reference lacks puts reference reads at a site far above the read group's
 /// rates, and is set aside. Contamination raises the rates themselves, and the sites showing it
@@ -390,17 +399,45 @@ pub fn settled_site_teaches(prior: [f64; 3], reads: &[ClassReads]) -> bool {
 #[must_use]
 pub fn fit_own_reads(sites: &[FitSite], top_mapq: u8) -> ReadGroupFit {
     let mut fit = fit_read_group(sites);
-    let mut kept_before = sites.len();
+    let mut set_aside_before = 0;
+    let mut unfingerprinted = Vec::new();
     for _ in 0..SET_ASIDE_ROUNDS {
+        let mut set_aside = 0;
         let kept: Vec<FitSite> = sites
             .iter()
-            .filter(|site| !site_improbable_under_aa(&site.reads, &fit, top_mapq))
-            .cloned()
+            .filter_map(|site| {
+                unfingerprinted.clear();
+                unfingerprinted.extend(site.reads.iter().filter(|r| !is_fingerprinted(r.class)));
+                if !site_improbable_under_aa(&unfingerprinted, &fit, top_mapq) {
+                    return Some(site.clone());
+                }
+                set_aside += 1;
+                if unfingerprinted.len() == site.reads.len() {
+                    return None;
+                }
+                let reads: Vec<ClassReads> = site
+                    .reads
+                    .iter()
+                    .map(|r| {
+                        if is_fingerprinted(r.class) {
+                            *r
+                        } else {
+                            ClassReads { reference: 0, ..*r }
+                        }
+                    })
+                    .filter(|r| r.reference + r.alternative > 0)
+                    .collect();
+                Some(FitSite {
+                    prior: site.prior,
+                    reads,
+                    weight: site.weight,
+                })
+            })
             .collect();
-        if kept.len() == kept_before {
+        if set_aside == set_aside_before {
             break;
         }
-        kept_before = kept.len();
+        set_aside_before = set_aside;
         fit = fit_read_group(&kept);
     }
     fit
@@ -1178,6 +1215,38 @@ mod tests {
             table.entries[top].expect("stated").warrant,
             ClassWarrant::Stated
         );
+    }
+
+    /// **A site set aside keeps its fingerprinted reads** (spec §3.5): its unfingerprinted
+    /// reference reads go, its alternative reads and its fingerprinted reads stay; a site without
+    /// fingerprinted reads goes whole. Judged on the unfingerprinted reads alone.
+    #[test]
+    fn a_site_set_aside_keeps_its_fingerprinted_reads() {
+        let top = class_index(TOP_MAPQ_PART, IN_PLACE);
+        let top_f = fingerprinted_index(TOP_MAPQ_PART, IN_PLACE);
+        let reads = |class, reference, alternative| ClassReads {
+            class,
+            reference,
+            alternative,
+            error: 1e-3,
+        };
+        let aa = |extra: Vec<ClassReads>| FitSite {
+            prior: SitePrior::Shared,
+            reads: [vec![reads(top, 0, 30)], extra].concat(),
+            weight: 1.0,
+        };
+        // 3,000 clean AA sites; 200 sites with 4 unfingerprinted reference reads and 4
+        // fingerprinted ones; 200 with 4 unfingerprinted reference reads alone.
+        let mut sites: Vec<FitSite> = (0..3_000).map(|_| aa(vec![])).collect();
+        sites.extend((0..200).map(|_| aa(vec![reads(top, 4, 0), reads(top_f, 4, 1)])));
+        sites.extend((0..200).map(|_| aa(vec![reads(top, 4, 0)])));
+        let fit = fit_own_reads(&sites, 60);
+        // The fingerprinted class learns from the sites set aside: 4 reads in 5 misplaced.
+        let f = fit.classes[top_f];
+        assert!(f.reads > 900.0, "{f:?}");
+        assert!(f.rate > 0.5, "{f:?}");
+        // The unfingerprinted class keeps no reference read of a site set aside.
+        assert!(fit.classes[top].rate < 1e-3, "{:?}", fit.classes[top]);
     }
 
     /// Without fingerprinted reads the floor is the top in-place class's own fitted rate, exactly.
