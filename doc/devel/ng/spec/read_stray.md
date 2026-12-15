@@ -431,6 +431,151 @@ earlier bumps.
 fit can measure: at 3x, a class of ten MAPQ values already holds only a few hundred reads per read
 group over 10 Mb.
 
+### 3.5 The other copy's fingerprint: a third key of the read class
+
+> **PROPOSED 2026-12-15, awaiting the owner's approval.** Nothing here is built. The measurements
+> are from `tmp/rs/probe/probe.py`, `probe2.py` and `probe3.py`, run on rick
+> (`~/read-stray-work/rs2/probe/`).
+
+**The idea.** A read from another copy of the sequence carries that copy's sequence over its whole
+length, not only at the site being called. Where the other copy differs from the reference near
+the site, the stray read shows that difference too. The sample's own reads do not, because the
+difference is not on either of the sample's chromosomes at this locus. Two stray reads from the
+same copy show the same difference, so it is shared. A sequencing error is not: it turns up in one
+read.
+
+```text
+position          100        130
+reference          C          G
+read 1             T          G      the sample's own read (the sample is T/T at 100)
+read 2             T          G      own read
+read 3             C          A      stray: shows the reference at 100, and the other copy's A at 130
+read 4             C          A      stray: the same A at 130
+```
+
+Reads 3 and 4 share an `A` at 130, where the sample has no variant. That `A` is the other copy's
+**fingerprint**, and it marks both reads as probably from elsewhere. Two conditions keep the
+sample's own reads from being taken for strays: another read must show the same difference (so it
+is sequence, not a misread), and the sample must have no variant at that position (the reads of a
+real heterozygote all share that chromosome's other heterozygous variants).
+
+**What was measured.** HG002 at 30x, the 63 Mb rich in duplications (§3.3), GIAB v4.2.1. Three
+sets of sites: the 2,446 that GIAB calls homozygous for the alternative and that have 2 or more
+reference reads, 3,000 such sites with none, and 3,000 heterozygotes. Each read's substitutions
+at base quality 20 or more within 100 bases of the site; positions of GIAB variants left out.
+
+| reads | reads counted | carry a shared difference | not in a proper pair | soft-clipped |
+|---|---|---|---|---|
+| reference reads at the first set: strays, since the sample is homozygous for the alternative and HG002 is not contaminated | 13,286 | 35 % | 19 % | 11 % |
+| … of them at MAPQ 70, the read group's top | 3,364 | 43 % | 34 % | 17.5 % |
+| alternative reads at the same sites | 37,360 | 0.9 % | 1.7 % | 7.3 % |
+| alternative reads at the clean homozygous sites | 77,023 | 0.3 % | 2.1 % | 4.9 % |
+| reads at the heterozygotes, either allele | 83,505 | 0.3 to 0.8 % | 1.6 to 2.3 % | 3 to 5 % |
+
+So a fingerprint is about 40 to 100 times as frequent among strays as among the sample's own reads,
+and it is there for strays the aligner placed with full confidence. Its absence says little: two
+strays in three carry none, because within 100 bases the other copy matches this one.
+
+**How much it can clean, and what deciding "the sample's own variants" costs.** Setting aside every
+read with a fingerprint, and counting the first set's sites still holding 2 or more reference
+reads (2,188 before) and the heterozygotes whose minor allele drops under 2 reads or 20 % of the
+site:
+
+| the sample's own variants taken from | strays marked (of 13,286) | sites cleaned (of 2,188) | heterozygotes harmed (of 3,000) |
+|---|---|---|---|
+| the GIAB truth (the ceiling) | 4,691 | 609 | 3 |
+| pvc's own calls (whole-genome run of 2026-12-14, `genome2`) | 3,708 | 506 | 19 |
+| the reads at the site: a difference shown by under a quarter of the reads covering it | 2,007 | 337 | 41 |
+
+The 19 come from real variants pvc did not call nearby: the sample's own reads then carry an
+"uncalled" shared difference. At the 63 Mb's heterozygotes, which sit in duplication-rich sequence,
+that is 6 in 1,000; elsewhere it should be fewer, unmeasured.
+
+**Decision: the read class gains a third key, `fingerprint` (yes / no).** A class is now MAPQ band ×
+mate placement × fingerprint, and everything the table does follows without a new term:
+
+- **The fit** (§3.3) learns `t_k` for fingerprinted classes on their own. On the numbers above they
+  should come out near 1 in 3 at every MAPQ. The fingerprinted strays then stop raising the rates of
+  the ordinary classes, which is the job the set-aside rules of §3.3's amendments have done only
+  in part. The set-aside rule stays; how many sites it still sets aside is measured.
+- **The read likelihood** (§3.1) is unchanged: `a_r = t_k` at the read's class, so a fingerprinted
+  read is weighed as probably from elsewhere. It is a probability, not a deletion: a heterozygote
+  with plenty of reads survives one wrongly marked read, where setting the read aside would not.
+- **Thin classes pool as in §3.2**, the fingerprinted classes among themselves: by MAPQ band over
+  mate placements, then over every MAPQ band, then over the sample's read groups. A fingerprinted
+  class still short of 100 reads is absent, and its reads take the stated value, which is today's
+  treatment. That is what a shallow sample gets (§8).
+
+**When a read has a fingerprint.** At a site, a read has one when its pair shows a substitution at
+base quality 20 or more, within 800 bases of the site and outside it, that at least one other read
+pair showing **the same sequence at the site** shows too, at a position where the sample has no
+variant (below). Pairs, not reads, because a pair's two mates come from one place; 800 bases, the
+reach the walk already lists (`SHARED_DIFFERENCE_REACH`). Both differ from the measurement above
+(single reads, 100 bases), so the fingerprinted share of strays should be higher than 35 %; it is
+measured, not assumed.
+
+**Where the sample's own variants come from: `call-from-psps`'s first pass.** The pass already
+scores every two-allele SNP site of the cohort for every sample (§3.3). A listed position is the
+sample's own when the first pass gives the sample a non-reference genotype there with posterior
+1/2 or more. It is foreign when the first pass scored it and gave the reference, or when no site
+was scored there at all. It counts as the sample's own, so no fingerprint, wherever the first pass
+cannot say: outside the regions walked, and at a site it does not score (a multi-allelic site, an
+indel, a repeat tract). That errs towards today's treatment.
+
+How the first pass's genotypes reach the fit, which runs at the pass's end, and calling, which runs
+after, is the plan's choice. Two shapes keep memory bounded by the 800-base reach per sample: hold
+each site until the walk is 800 bases past it, or write each sample's non-reference positions to a
+file beside the parameters and stream it in step with the walk (about 4 bytes a variant: some 15 MB
+for a human sample at 30x).
+
+The first pass's genotypes are rougher than the final calls the 19 above were measured with: they
+come before the table is fitted, under the stated MAPQ (§3.3). Whether that harms more
+heterozygotes is measured (§9).
+
+**What the walk and the psp carry.** The walk already lists, for each non-reference sequence two or
+more read pairs show, the positions within 800 bases where two or more of those pairs share a
+substitution (`src/locus_generation/pileup/shared_differences.rs`; at most 32, the nearest kept;
+`hidden_paralog_filter.md` §12). Two changes:
+
+1. **The reference sequence is listed too.** The strays this section is for show the reference at
+   the site.
+2. **Each read knows which listed positions its pair carries.** An observation's class split
+   (§3.4) gains, for its reads whose pair carries one or more listed positions, the set as a mask
+   over the observation's list (32 bits). Reads that carry none, nearly all of them, are stored as
+   today. The fingerprint is decided at calling, from the mask and the first pass's genotypes, so
+   the psp does not depend on anything fitted.
+
+The psp format moves to 1.7; a 1.6 psp is refused, as with earlier bumps.
+
+**Contamination is fingerprinted too.** A contaminant's reads come from another person's
+haplotypes, so they show that person's own variants nearby, shared among them. Two people differ at
+about one position in 1,000, so a good share of a contaminant's read pairs will carry one; how many
+is unmeasured. So the fingerprint marks reads that are not from the
+sample's two chromosomes, whether they came from another copy or another person. For the read
+likelihood that is right: both are reads from elsewhere. For the foreign share it means **the floor
+`φ` is read over the top MAPQ class with the mate in place, fingerprinted and not together** (§5.2).
+Read over the unfingerprinted class alone it would miss the contamination the fingerprint takes
+away. The HG003 mixes of §3.3 are the test.
+
+**The shared-difference filter stays as it is.** It uses the same lists differently: it removes a
+heterozygous call two of whose variant read pairs share an uncalled difference, behind a gate on the
+paralog posterior (`hidden_paralog_filter.md` §12). This section weighs reads at every site,
+including the reference reads at a homozygous variant, which the filter never sees. Whether the
+filter is still needed once the table has the key is measured, and is a separate decision.
+
+*Rejected:*
+
+- **Setting fingerprinted reads aside.** It cannot be undone by the rest of the evidence: the 19
+  heterozygotes above lose their reads outright, where under a rate they keep the call when their
+  other reads are clear.
+- **Deciding the sample's own variants from the reads at the site** (a difference shown by under a
+  quarter of the reads covering it). It cleans 337 sites against 506 and harms 41 heterozygotes
+  against 19: where strays are a fifth of a site or more, their shared difference looks like one of
+  the sample's own heterozygotes.
+- **Soft clipping and a proper-pair flag as keys too.** Both are more frequent among strays (table
+  above). The mate-placement key (§2) may already hold most of the second, since "elsewhere" and "not
+  a proper pair" overlap; how much is measured before either is added.
+
 ## 4. Reference bases at homozygous variants
 
 **Decision: on**, counted as `PVC_MISPLACE_REF_AT_HOM=on` counts it today (`misplacement.rs:536-570`),
@@ -505,6 +650,7 @@ batch-based fit runs (§10 Q4).
 | `s`, foreign share without batches | read group | §5.2 | absent | `E[1 − p]` at one sample |
 | `B`, the fragment-length bound | read group | recalibration's first pass: the 99.9th percentile of proper pairs' fragment lengths | 1,500 bases | yes |
 | `π_d`, copies the aligner could not see | sample | as today | `1 × 10⁻⁴` | yes |
+| the sample's own variants, for the fingerprint (§3.5, proposed) | sample | `call-from-psps`'s first pass: non-reference posterior 1/2 or more | the position counts as the sample's own: no fingerprint | — |
 
 **The parameters file gains** a `[misplacement]` section: per read group, the table by class with
 each entry's warrant and read count; the floor; the foreign share and which estimator filled it.
@@ -538,6 +684,11 @@ Same shape as the other sections (`parameters_file.md` §3.3).
 - **Thousands of samples.** Everything is per read group and fitted from that read group's reads,
   so cost grows linearly. The fit is small: the prototype, in Python, fitted 2.7 million reads at
   110,000 sites within the few minutes each run took (not timed separately).
+- **The fingerprint (§3.5, proposed) needs two read pairs of strays at a site.** At about 3x that
+  rarely happens, so the fingerprinted classes stay thin, pool, and are absent: a shallow sample is
+  treated as today. In a cohort each sample's fingerprints come from its own read pairs; pooling
+  pairs across carriers of the same copy, which would give ten carriers at 3x the reach of one
+  sample at 30x, is not proposed (`hidden_paralog_filter.md` §12 notes the same).
 - **300 reads a position.** The deep-sample fit applies. The risk is the one this caller already
   carries (`read_likelihoods.md` §3.8): a misfitted rate multiplied over 300 reads. HG002 at 300x is
   the test.
@@ -570,6 +721,7 @@ Same shape as the other sections (`parameters_file.md` §3.3).
 | structured simulation, no batches | 3x, 10x, 30x | the 5 contaminated libraries' false heterozygotes | clean libraries' calls; their `s` (absent or 0) |
 | tomato, within genetic groups | about 3x | tables fitted; each read group's table repeats across halves of its settled sites | calls inside heterozygous stretches |
 | refine_sim F2 | 1x, 2x | nothing: no foreign share fitted on hybrids | — |
+| the fingerprint (§3.5, proposed): HG002 63 Mb and the four HG003 mixes on the laptop, then HG002 whole genome at 30x on rick against the runs of 2026-12-14 | 30x | the ordinary classes' rates fall towards the truth's; the 2,188 sites of §3.5; false SNPs | the foreign share at each mix; heterozygotes lost; the share of strays fingerprinted, which sets the gain |
 
 ## 10. Decisions on the questions the first draft left open
 
@@ -615,3 +767,5 @@ Settled 2026-12-13; the owner delegated them. Each names the measurement that wo
 | writing a section into `--parameters` | `with_autozygosity`, `write_replacing` (`autozygosity.rs`) | the same for `[misplacement]` |
 | contamination fit | `src/parameter_estimation/joint/contamination.rs`, `fit.rs:2178` | unchanged; `s` fills the other branch |
 | prototypes | `tmp/rs/em_fit.py`, `em_extract.py`, `tomato_*.py` | the EM and the floor rule, to port |
+| shared-difference lists (§3.5, proposed) | `src/locus_generation/pileup/shared_differences.rs`, `SequenceObservation::shared_differences` | also for the reference sequence; each read's mask over its observation's list, stored with its class |
+| the sample's own variants (§3.5, proposed) | the first pass's two-allele SNP likelihoods (`TwoAlleleSiteLikelihoods`) | kept per sample for the fingerprint decision |
