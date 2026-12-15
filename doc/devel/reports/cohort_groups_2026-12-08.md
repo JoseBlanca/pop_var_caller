@@ -439,7 +439,8 @@ into groups of 3 to 6 (`tmp/out/t63x3f.samples.tsv`).
 - **Inputs:**
   - tomato1 and tomato2 likelihoods, written 2026-12-06 by branch `windowed-f` from the candidate
     checkout's psps (tomato1) and `pop_var_caller-local-inbreeding/tmp/t2f/psps` (tomato2), in
-    `pop_var_caller-windowed-f/tmp/{rel_t63x3f,rel_t63f,t2_v5}`;
+    `pop_var_caller-windowed-f/tmp/{rel_t63x3f,rel_t63f,t2_v5}` (moved 2026-12-15, when that
+    worktree was removed, to `pop_var_caller-principled/tmp/from_windowed_f/`);
   - the inbreeding simulation's likelihoods, written today by `windowed-f-en2`'s build
     (`tmp/bin/pvc_wen2`) from `pop_var_caller-windowed-f-en2/tmp/m/psps/sim_c50_{3x,10x}`;
   - hidden-duplication positions from `pop_var_caller-windowed-f-en2/tmp/m/{t63x3f,t63f,t2}/base/calls.vcf.gz`.

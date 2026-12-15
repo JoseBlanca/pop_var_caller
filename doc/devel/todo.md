@@ -242,8 +242,11 @@ removing a worktree loses no commit.
   grouping samples by identical likelihoods is 2.4–3× faster (R7). Research code stays in
   `benchmarks/sfs_shape/`.
 
-- **research done 2026-12-08, awaiting the owner: the spectrum's shape** (`doc/devel/reports/sfs_shape_2026-12-08.md`,
-  branch `sfs-research`). Nothing built. In brief:
+- **the spectrum's shape: CLOSED 2026-12-15 with the windowed spectrum above** (owner). The research
+  (`doc/devel/reports/sfs_shape_2026-12-08.md`, on principled with its scripts; branch `sfs-research` gone) found
+  that a spectrum per region fits the data better than the genome-wide one. The windowed spectrum was
+  the build that would have used it, and it measured no gain in the calls. Nothing built. Its findings,
+  kept for the record:
   - A spectrum per region, pulled toward the genome-wide one, gains far more than the choice of shape
     (tomato2 +420 to +800 nats per 1,000 positions with evidence; tomato1 +53 to +167). It still helps
     with 25 true variable sites per region in simulation (inbred bottleneck simulation; part of that gain may be local autozygosity), and costs at most 10 where regions do not differ.
@@ -434,3 +437,5 @@ unless given):
 - **Single-sample inbreeding estimation** — dropped 2026-12-07 (owner): earlier research found no
   confident estimate; pvc's main use is cohorts.
 - **Per-quality recalibration now** — postponed (topic 9).
+- **Windowed spectrum and the spectrum-shape research** — closed 2026-12-15 (owner), measured and not
+  built: a region's own spectrum did not improve the calls (topic 11, `sfs_shape_2026-12-10_r.md`).
