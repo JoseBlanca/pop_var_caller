@@ -35,11 +35,51 @@
 //! few hundred small entries a sample.
 
 use std::collections::VecDeque;
+use std::sync::OnceLock;
 
 use crate::locus_generation::{
     MAX_SHARED_DIFFERENCES, SHARED_DIFFERENCE_REACH, SampleLocusObservations,
 };
 use crate::types::ChainId;
+
+/// **The sample's own variant positions, for the fingerprint prototype** (`read_stray.md` §3.5,
+/// `impl_plan/read_stray_fingerprint.md` step 3): read once from the file `PVC_FINGERPRINT_OWN`
+/// names, lines `contig index<TAB>position`, the contig as its 0-based index in the reference's
+/// `.fai` order and the position 1-based. `None` without the variable: no read is fingerprinted.
+///
+/// Research only, and for one sample a walk: step 6 of the plan replaces it with the first pass's
+/// genotypes.
+pub(crate) fn fingerprint_own_positions() -> Option<&'static [(u32, u32)]> {
+    static OWN: OnceLock<Option<Vec<(u32, u32)>>> = OnceLock::new();
+    OWN.get_or_init(|| {
+        let path = std::env::var_os("PVC_FINGERPRINT_OWN")?;
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!(
+                "PVC_FINGERPRINT_OWN: cannot read {}: {error}",
+                path.to_string_lossy()
+            )
+        });
+        let mut own: Vec<(u32, u32)> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let mut fields = line.split('\t');
+                let parsed = (|| {
+                    let contig = fields.next()?.trim().parse().ok()?;
+                    let position = fields.next()?.trim().parse().ok()?;
+                    Some((contig, position))
+                })();
+                parsed.unwrap_or_else(|| {
+                    panic!("PVC_FINGERPRINT_OWN: a line is not `contig index<TAB>position`: {line}")
+                })
+            })
+            .collect();
+        own.sort_unstable();
+        own.dedup();
+        Some(own)
+    })
+    .as_deref()
+}
 
 /// How far before a locus a read may start and still be looked at: the reach, plus room for
 /// a read of up to a thousand bases whose differences fall inside it.
@@ -203,6 +243,93 @@ impl SharedDifferenceStore {
             }
         }
     }
+
+    /// **The read pairs at `locus` carrying the other copy's fingerprint** (`read_stray.md` §3.5),
+    /// sorted: for every sequence at the locus, **the reference's included**, the pairs showing it
+    /// that share with another pair showing it one same substitution within
+    /// [`SHARED_DIFFERENCE_REACH`] bases of the locus and outside it, at a position not in `own`
+    /// (the sample's own variants, sorted `(contig, position)`). The reads of a pair that count
+    /// are those [`annotate`](Self::annotate) counts.
+    pub(super) fn fingerprinted_chains(
+        &mut self,
+        locus: &SampleLocusObservations,
+        own: &[(u32, u32)],
+    ) -> Vec<ChainId> {
+        let mut fingerprinted = Vec::new();
+        if self.reads.is_empty() {
+            return fingerprinted;
+        }
+        let chrom_id = locus.region.contig.get();
+        let (Ok(first), Ok(last)) = (
+            u32::try_from(locus.region.start.get()),
+            u32::try_from(locus.region.end.get()),
+        ) else {
+            return fingerprinted;
+        };
+        let reach_from = first.saturating_sub(SHARED_DIFFERENCE_REACH);
+        let reach_to = last.saturating_add(SHARED_DIFFERENCE_REACH);
+        let read_from = first.saturating_sub(STORE_REACH);
+        for at in 0..locus.observations.len() {
+            let observation = &locus.observations[at];
+            if locus.observations[..at]
+                .iter()
+                .any(|earlier| earlier.bases == observation.bases)
+            {
+                continue;
+            }
+            self.chains.clear();
+            for same in locus.observations[at..]
+                .iter()
+                .filter(|other| other.bases == observation.bases)
+            {
+                self.chains.extend_from_slice(&same.chain_ids);
+            }
+            self.chains.sort_unstable();
+            self.chains.dedup();
+            if self.chains.len() < 2 {
+                continue;
+            }
+            self.shown.clear();
+            for read in self.reads.iter().rev() {
+                if read.chrom_id != chrom_id {
+                    continue;
+                }
+                if read.start < read_from {
+                    break;
+                }
+                if read.start > last || self.chains.binary_search(&read.chain_id).is_err() {
+                    continue;
+                }
+                for &(position, base) in &read.differences {
+                    if (reach_from..=reach_to).contains(&position)
+                        && !(first..=last).contains(&position)
+                        && own.binary_search(&(chrom_id, position)).is_err()
+                    {
+                        self.shown.push((position, base, read.chain_id));
+                    }
+                }
+            }
+            // One entry a pair, as in `annotate`.
+            self.shown.sort_unstable();
+            self.shown.dedup();
+            let mut run_start = 0;
+            while run_start < self.shown.len() {
+                let (position, base, _) = self.shown[run_start];
+                let run_end = run_start
+                    + self.shown[run_start..]
+                        .iter()
+                        .take_while(|&&(p, b, _)| p == position && b == base)
+                        .count();
+                if run_end - run_start >= 2 {
+                    fingerprinted.extend(self.shown[run_start..run_end].iter().map(|s| s.2));
+                }
+                run_start = run_end;
+            }
+        }
+        fingerprinted.sort_unstable();
+        fingerprinted.dedup();
+        fingerprinted
+    }
 }
 
 #[cfg(test)]
@@ -329,6 +456,32 @@ mod tests {
         store.annotate(&mut locus);
         assert_eq!(&*locus.observations[0].shared_differences, &[1_050]);
         assert_eq!(&*locus.observations[1].shared_differences, &[1_050]);
+    }
+
+    /// **The fingerprint** (§3.5): two reference pairs sharing a difference at a position the
+    /// sample has no variant at are both fingerprinted; the same difference at an own position, or
+    /// shown by one pair, fingerprints nothing.
+    #[test]
+    fn pairs_sharing_a_difference_outside_the_own_variants_are_fingerprinted() {
+        let locus = locus_at(
+            1_000,
+            vec![observation(b"A", &[1, 2, 3]), observation(b"C", &[4])],
+        );
+        let mut store = store_of(&[
+            (900, 1, &[(1_050, 3)]),
+            (950, 2, &[(1_050, 3), (1_060, 1)]),
+            (960, 3, &[(1_070, 2)]),
+            (970, 4, &[(1_050, 3)]),
+        ]);
+        assert_eq!(store.fingerprinted_chains(&locus, &[]), vec![1, 2]);
+        assert_eq!(
+            store.fingerprinted_chains(&locus, &[(0, 1_050)]),
+            Vec::<u64>::new()
+        );
+        assert_eq!(
+            store.fingerprinted_chains(&locus, &[(1, 1_050)]),
+            vec![1, 2]
+        );
     }
 
     #[test]

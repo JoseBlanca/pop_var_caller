@@ -73,8 +73,10 @@ in both top classes is the pooled rate; a parameters file round-trips with and w
    observation leaving the record keeps, beside its rounded split, each chain's class, read count,
    MAPQ sum and unrounded misplacement tally (`SequenceObservation`, a field not written to the psp,
    empty otherwise so nothing is allocated).
-2. **The own-variant positions** are read once per walk from the file: lines `contig<TAB>position`,
-   1-based, the contig named as in the reference. The prototype assumes one sample per walk, which
+2. **The own-variant positions** are read once per process from the file: lines
+   `contig index<TAB>position`, the contig as its 0-based index in the reference's `.fai` order
+   (the walk knows contigs only by that index) and the position 1-based. A script making the file
+   from a VCF maps names to indices with the `.fai`. The prototype assumes one sample per walk, which
    is how `generate-psps` runs on the data it will be tried on.
 3. **`SharedDifferenceStore::fingerprint`**, called beside `annotate` when the switch is on: for
    every sequence at the locus **including the reference**, the positions within 800 bases, outside
@@ -95,6 +97,24 @@ nothing; with the switch off the observation is unchanged; the totals equal befo
   byte-identical.
 - A tiny fixture run with the switch on: fingerprinted classes appear in the psp and the
   parameters file, and calling reads them.
+
+**Done (2026-12-15).**
+
+- The test suite passes (5,722 library tests and the integration tests).
+- **Switch off, outputs unchanged:** the code-quality oracle's 69 checksums (catalogs, psps,
+  parameters files, VCFs, window files) match the build of the commit before this work. Both
+  builds ran with `PVC_AUTOZYGOSITY=off`, because on this branch the windowed inbreeding refuses to
+  call tomato16 (one sample switches 12.2 times a megabase); that refusal is the branch's, not this
+  change's.
+- **Switch on, the oracle's HG002 region** (317 kb at about 290 reads a position; own positions:
+  the 454 records of the switch-off call). Fingerprinted classes reach the parameters file — top
+  class in place 844 reads, top class elsewhere 869, MAPQ 30–39 elsewhere 870, each counted at the
+  fit's AA sites — and calling reads them. All three came out at the stated value: their rate
+  less the floor is below what the aligner states. The floor moves from 5.23e-4 to 5.27e-4, which
+  moves QUAL slightly at 371 of the 454 records (for example 6,610.3 to 6,612.1); no genotype
+  changes. The region is too small to say anything about accuracy.
+- Not covered by the prototype: reads a held locus gains after it closes (the clipped-read rules)
+  keep their unfingerprinted class.
 
 **PAUSE: report to the owner.** The measurement needs psps regenerated with the switch, and the
 reads live on rick.
