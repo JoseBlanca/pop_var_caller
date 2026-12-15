@@ -132,6 +132,33 @@ as `rick_genome2.sh`. Compared with `genome/off` and `genome2/on`:
 The HG003 mixes (contamination) are a second run if the first pays: the floor over both top
 classes must still follow the contamination.
 
+**Done (2026-12-15, rick `~/read-stray-work/rs2/genome3`, binary 17a36818).** Own positions: 8.86
+million (every base of the REF allele of each record `genome2` gives HG002 a non-reference
+genotype). vcfeval with no QUAL threshold; false = allele-mode false positive, missed =
+allele-mode false negative, wrong genotype = genotype-mode false positive at a site allele mode
+counts true (`tmp/rs/score3.sh`; these definitions give 9,099 false SNPs for `genome/off`, not the
+8,959 quoted earlier):
+
+| | off | genome2 (fit-based rule) | fingerprint |
+|---|---|---|---|
+| false SNPs | 9,099 | 5,478 | 5,426 |
+| missed SNPs | 23,108 | 26,718 | 26,831 |
+| wrong genotype at true SNPs | 3,133 | 2,498 | 2,483 |
+| false indels | 1,309 | 1,143 | 1,123 |
+| missed indels | 8,187 | 8,421 | 8,448 |
+
+Against `genome2`: 109 false SNPs removed and 57 new ones (net −52); 57 missed SNPs recovered and
+170 newly missed (net +113), 169 of the 170 heterozygous in the truth. **The key does not pay as
+built.**
+
+Why it is weak: only 124,208 of the 39.2 million reads at the fit's homozygous-alternative sites
+were fingerprinted (3 in 1,000), and the fingerprinted classes fitted a misplacement chance of
+about 1 in 100 to 1 in 20 (top class in place: Phred 20.8, 1 in 120), against the floor of 4 in
+10,000. The read-level check of §3.5 implied roughly one fingerprinted read in two at those sites
+was misplaced. The walk's definition differs from that check's in reach (800 bases against 100),
+so the fingerprint is likely diluted by own reads sharing differences the calls do not list
+(missed variants, misalignment around indels); not yet measured.
+
 **PAUSE: report to the owner.**
 
 ### Step 6 — the design of §3.5 (only if step 5 pays)
