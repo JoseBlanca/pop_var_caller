@@ -101,6 +101,43 @@ fn dump_fit_sites(sites: &[FitSite]) {
     }
 }
 
+/// **Research aid, not a feature**: with `PVC_MISPLACEMENT_SITES=<path>` set, every site a
+/// deep sample offers its own fit is appended to that file before any sampling, one line a read
+/// class: contig index, position as the first pass gives it, read group, class, reference reads,
+/// alternative reads, base error. A site's lines are written together. Unset, nothing is written.
+fn dump_offered_site(contig: u32, position: u64, read_group: u32, reads: &[ClassReads]) {
+    use std::io::Write as _;
+    use std::sync::{Mutex, OnceLock};
+    static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
+    let file = FILE.get_or_init(|| {
+        let path = std::env::var_os("PVC_MISPLACEMENT_SITES")?;
+        match std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            Ok(file) => Some(Mutex::new(file)),
+            Err(error) => {
+                tracing::warn!("PVC_MISPLACEMENT_SITES: {error}");
+                None
+            }
+        }
+    });
+    let Some(file) = file else {
+        return;
+    };
+    let mut text = String::new();
+    for r in reads {
+        text.push_str(&format!(
+            "{contig}\t{position}\t{read_group}\t{}\t{}\t{}\t{:e}\n",
+            r.class, r.reference, r.alternative, r.error
+        ));
+    }
+    if let Ok(mut file) = file.lock() {
+        let _ = file.write_all(text.as_bytes());
+    }
+}
+
 /// **A sample's genotype is taken as the alternative homozygote, for `E[1 − p]`, when its own
 /// reads give it this share of the likelihood or more.**
 const HOMOZYGOUS_ALTERNATIVE_SHARE: f64 = 0.999;
@@ -245,6 +282,7 @@ impl FirstPassCollector {
                     for_each_read_group(reads, |read_group, reads| {
                         let at = read_group.get() as usize;
                         if let Some(sampled) = self.sampled[at].as_mut() {
+                            dump_offered_site(contig, position, read_group.get(), reads);
                             self.sampled_sites[at] += 1;
                             sampled.offer(
                                 key,
