@@ -159,6 +159,25 @@ was misplaced. The walk's definition differs from that check's in reach (800 bas
 so the fingerprint is likely diluted by own reads sharing differences the calls do not list
 (missed variants, misalignment around indels); not yet measured.
 
+**Why, measured (rick `~/read-stray-work/rs2/probe/result4.txt`, `tmp/rs/probe/probe4.py`).** On
+the read-level check's genome-wide sample of sites, the walk's definition marks 5,003 of 14,491
+reference reads at truth-AA sites with extra reference reads, against 618 of 38,308 alternative
+reads: 89% of the marked reads there are misplaced. Reach (800 or 100 bases), pairs or single reads,
+and sharing within one sequence or across all make little difference. At clean truth-AA sites 280 of
+76,712 own reads are marked (about half by truth variants pvc missed). **The fit-based set-aside
+rule removed the sites where the marked misplaced reads are**, so the fingerprinted classes were
+fitted on clean sites.
+
+**Set-aside fix (93e9062d), re-call of the same psps (rick `genome4/fp2`):** the rule judges a site
+on its unfingerprinted reads, and a site set aside keeps its fingerprinted reads and alternative
+reads. Fingerprinted top in-place class: Phred 14.1 (1 in 26). Floor 3.98e-4 → 5.45e-4, foreign
+share 1.19e-3 → 1.64e-3. Against `genome2`: false SNPs 5,478 → 5,292 (279 removed, 93 new); missed
+SNPs 26,718 → 27,456 (780 newly missed, 775 heterozygous, 42 recovered); wrong genotype 2,498 →
+2,470; false indels 1,143 → 1,100; missed indels 8,421 → 8,522. The 780 lost were weak calls in
+`genome2` (median QUAL 4.2; on average 4.6 alternative reads of 22) and get no record now. Likely
+cause, not yet tested: the floor pooled over both top classes rises with the fingerprinted class's
+rate, and the foreign share with it.
+
 **PAUSE: report to the owner.**
 
 ### Step 6 — the design of §3.5 (only if step 5 pays)
