@@ -86,6 +86,23 @@ pub const CONVERGED_RELATIVE_GAIN: f64 = 1e-7;
 /// Fitted rates are kept within these, as the prototype kept them.
 const RATE_BOUNDS: (f64, f64) = (1e-7, 0.9);
 
+/// **Research switches of the fingerprint prototype** (`impl_plan/read_stray_fingerprint.md`),
+/// read once a process: `PVC_FINGERPRINT_FLOOR=plain` reads the floor from the unfingerprinted top
+/// class alone (default: pooled with the fingerprinted one); `PVC_FINGERPRINT_SET_ASIDE=whole`
+/// judges and sets aside sites on all their reads, as before fingerprints (default: on the
+/// unfingerprinted reads, keeping the fingerprinted ones). For measurement, not an interface.
+fn research_switch(name: &'static str) -> Option<&'static str> {
+    use std::sync::OnceLock;
+    static FLOOR: OnceLock<Option<String>> = OnceLock::new();
+    static SET_ASIDE: OnceLock<Option<String>> = OnceLock::new();
+    let cell = match name {
+        "PVC_FINGERPRINT_FLOOR" => &FLOOR,
+        "PVC_FINGERPRINT_SET_ASIDE" => &SET_ASIDE,
+        _ => return None,
+    };
+    cell.get_or_init(|| std::env::var(name).ok()).as_deref()
+}
+
 /// The class index of MAPQ part `mapq_part` and placement `placement`.
 #[must_use]
 pub fn class_index(mapq_part: usize, placement: usize) -> usize {
@@ -403,9 +420,17 @@ pub fn fit_own_reads(sites: &[FitSite], top_mapq: u8) -> ReadGroupFit {
     let mut unfingerprinted = Vec::new();
     for _ in 0..SET_ASIDE_ROUNDS {
         let mut set_aside = 0;
+        let whole = research_switch("PVC_FINGERPRINT_SET_ASIDE") == Some("whole");
         let kept: Vec<FitSite> = sites
             .iter()
             .filter_map(|site| {
+                if whole {
+                    if site_improbable_under_aa(&site.reads, &fit, top_mapq) {
+                        set_aside += 1;
+                        return None;
+                    }
+                    return Some(site.clone());
+                }
                 unfingerprinted.clear();
                 unfingerprinted.extend(site.reads.iter().filter(|r| !is_fingerprinted(r.class)));
                 if !site_improbable_under_aa(&unfingerprinted, &fit, top_mapq) {
@@ -569,7 +594,9 @@ pub fn table_of(
     // and the floor is the rate of every read the aligner placed with full confidence. Without
     // fingerprinted reads the pool is the floor's class itself.
     let fingerprinted_top = own.classes[fingerprinted_index(TOP_MAPQ_PART, floor_placement)];
-    let floor_fit = if fingerprinted_top.reads > 0.0 {
+    let floor_fit = if fingerprinted_top.reads > 0.0
+        && research_switch("PVC_FINGERPRINT_FLOOR") != Some("plain")
+    {
         pooled([own.classes[floor_class], fingerprinted_top].into_iter())
     } else {
         own.classes[floor_class]
