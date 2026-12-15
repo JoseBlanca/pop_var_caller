@@ -1,7 +1,7 @@
 # Windowed spectrum: answers to the spec's open questions (milestone R)
 
-**Status:** done, 2026-12-15. R1 to R4 measured on the laptop, R5 to R7 on rick; R8 (the answers and
-a recommendation) closes the report.
+**Status:** done, 2026-12-15. R1 to R4 measured on the laptop, R5 to R7 on rick; R8 gives the
+answers, and its tomato1 addendum the decision proposed: do not build the windowed spectrum.
 Spec: [`../ng/spec/windowed_spectrum.md`](../ng/spec/windowed_spectrum.md) §9. Plan:
 [`../ng/impl_plan/windowed_spectrum.md`](../ng/impl_plan/windowed_spectrum.md) milestone R. All of it
 is simulation (`benchmarks/sfs_shape/simulate.py`): no mapping errors, contamination or paralogs.
@@ -285,3 +285,51 @@ measurement on tomato1 first.**
 - **The decision rule:** if windows gain less than 2 per 1,000 there and calibration does not improve,
   drop the feature and close the spec as measured and not built. If they gain, R9 (the spec revision)
   goes ahead with the 122-cell grid and grouped samples.
+
+## R8 addendum — the tomato1 check (2026-12-15)
+
+**A region's own spectrum does not call tomato1 better at 3 reads: 0.5 more errors per 1,000, and
+no better calibration.** Following the decision rule above, **drop the windowed spectrum.**
+
+**Set-up.** tomato1's 63 runs over its 80 regions of 100 kb, at full depth (about 11 reads) and
+thinned to about 3 reads. psps, parameters and calls by principled's pvc (5b62bb4d), with the tomato
+catalog of the code-quality oracle's baseline (`tmp/tom/run.sh`). Every position tabulated by
+`dump_psps.py`, which now also saves each row's non-reference base. Scored by
+`tomato_window_calls.py`, tables by `summarize_tomato_windows.py`.
+- **Truth:** each sample's genotype at full depth under the full-depth genome-wide spectrum, kept
+  where its posterior is at least 0.99; a row is scored only where both sets hold it with the same
+  non-reference base (789,701 rows at full depth).
+- **Windows:** each region is one window. A region holds 701 to 3,934 rows with a confident
+  non-reference genotype (median 1,771), so every window is above the spec's 500 variable sites.
+- **Each sample's F** is its genome-wide coefficient from its set's parameters file (median 0.99 at 3
+  reads, 0.95 at full depth). Ordinary positions only: the error-prone class is left out of both
+  arms alike.
+
+| spectrum at 3 reads | wrong at true non-ref genotypes | false non-ref calls | errors | wrong among ≥99% calls, per 10,000 | −log p(true), non-ref genotypes | −log p(true), all scored |
+|---|---|---|---|---|---|---|
+| genome-wide, 4-number curve | 93.4 | 14.1 | 107.5 | 0.60 | 0.3250 | 0.00150 |
+| genome-wide, blend | 93.9 | 13.6 | 107.5 | 0.60 | 0.3251 | 0.00150 |
+| region's 4-number curve | 92.8 | 15.6 | 108.4 | 0.59 | 0.3213 | 0.00152 |
+| region's blend | 93.1 | 14.9 | 108.0 | 0.60 | 0.3196 | 0.00151 |
+
+Per 1,000 true non-reference genotypes (1,070,302 in all), weighted by the positions a row stands for.
+
+- **Errors.** The region's blend finds 0.8 more true non-reference genotypes per 1,000 and makes 1.3
+  more false calls: 0.5 more errors in all. Region by region it is better in 35 of 80, worse in 45;
+  the median region is worse by 0.2, the best better by 5.8, the worst worse by 14.1.
+- **Calibration.** Among genotypes called with at least 99% posterior, the wrong ones are the same, 6
+  in 100,000, with either spectrum. The probability given to the true genotype rises slightly at true
+  non-reference genotypes (−log p from 0.3251 to 0.3196) and falls slightly over all scored
+  genotypes (0.00150 to 0.00151): the region's spectrum moves probability toward variants, which
+  helps where there is one and costs where there is not.
+- **The large likelihood gains of spec §1 do not become calls.** tomato1's regions do differ: the
+  split chose a pull toward the genome-wide spectrum of 0 or 10 (a nearly free regional spectrum) in
+  36 of 80 regions. But at 63 samples the cohort's own reads at a site already say most of what a
+  regional spectrum would.
+
+**Limits.** Truth is itself a call, made with the genome-wide spectrum; at 11 reads and a posterior
+of at least 0.99 the prior moves few of them, but a small lean toward that arm cannot be ruled out.
+One cohort: 63 inbred accessions. The simulations (R5) cover 20 and 500 samples and found the same.
+
+**Decision proposed:** close the windowed-spectrum spec as measured and not built; keep the
+genome-wide spectrum. The research code stays in `benchmarks/sfs_shape/`.

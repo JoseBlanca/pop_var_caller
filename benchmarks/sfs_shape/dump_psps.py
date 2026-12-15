@@ -16,7 +16,7 @@ every one-base generic locus:
 - otherwise it is kept when `position % 20 == 0` (a choice made by position alone, so it is the same
   in every sample and blind to the reads), with weight 20.
 
-Saved per site and sample: `counts` = (n_ref, Q_ref, n_alt, Q_alt, n_other, Q_other), the read
+Saved per site: `alt`, the non-reference base's index in ACGT. Per site and sample: `counts` = (n_ref, Q_ref, n_alt, Q_alt, n_other, Q_other), the read
 counts n and sums Q of the reads' natural-log base-error probabilities as stored. The genotype
 likelihoods are built from them by `sfslib.gl_from_counts`, with pvc's fitted error multipliers.
 Positions inside a record the same run tagged hiddenDup are left out.
@@ -63,7 +63,7 @@ def main(binary, bed, vcf, out, psps):
     dup = dup_positions(vcf)
     regions = [l.split()[:3] for l in open(bed) if l.strip() and not l.startswith("#")]
     tmpbed = out + ".region.bed"
-    rows_pos, rows_contig, rows_gl, rows_w = [], [], [], []
+    rows_pos, rows_contig, rows_gl, rows_w, rows_alt = [], [], [], [], []
     N = len(psps)
     for ri, (ctg, s, e) in enumerate(regions):
         s, e = int(s), int(e)
@@ -112,12 +112,14 @@ def main(binary, bed, vcf, out, psps):
         counts = np.stack([nr, qr, na, qa, no, qo], axis=-1).transpose(1, 0, 2)  # (sites, N, 6)
         rows_pos.append(position[k]); rows_contig.append(np.full(len(k), ctg)); rows_gl.append(counts.astype(np.float32))
         rows_w.append(w)
+        rows_alt.append(alt[k].astype(np.int8))
         print(f"region {ri + 1}/{len(regions)} {ctg}:{s}-{e}: {strong[keep].sum()} kept whole, "
               f"{(~strong[keep]).sum()} sampled", flush=True)
     os.remove(tmpbed)
     names = [os.path.basename(p).split(".")[0] for p in psps]
     np.savez_compressed(out, position=np.concatenate(rows_pos), contig=np.concatenate(rows_contig),
-                        counts=np.concatenate(rows_gl), weight=np.concatenate(rows_w), samples=np.array(names))
+                        counts=np.concatenate(rows_gl), weight=np.concatenate(rows_w), samples=np.array(names),
+                        alt=np.concatenate(rows_alt))
 
 
 if __name__ == "__main__":
