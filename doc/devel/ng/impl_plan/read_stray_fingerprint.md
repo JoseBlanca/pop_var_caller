@@ -282,6 +282,62 @@ sequence that names it). The merge gathers an allele's masks per sample
 **Runs on rick** (`tmp/rs/share/rick_share.sh`): HG002 whole genome at 30x and 10x, psps
 regenerated, four calls from them: `base`, `nocall`, `ref`, `nogate`.
 
+Scoring needs the research key declared: bcftools refuses to subset samples while an INFO key is
+undeclared, so the arms with the rule on were scored after `bcftools annotate -h` adds a
+`FOREIGN_SHARE` line (`tmp/rs/share/rick_share_rescore.sh`).
+
+**Result (2026-12-16; vcfeval inside the confident regions, SNPs and indels together).**
+
+| Depth | Records the rule held | False calls, base → rule | True variants found, base → rule | F |
+|---|---|---|---|---|
+| 10x | 3,748 | 23,494 → 22,893 (−601) | 3,696,077 → 3,695,569 (−508) | 0.9714 → 0.9714 |
+| 30x | 12,982 | 6,822 → 6,131 (−691) | 3,855,386 → 3,854,390 (−996) | 0.9946 → 0.9945 |
+
+`ref` and `nocall` score identically, as expected: in one sample both take the call away. At 10x
+the rule removes about six false calls for every five true ones; at 30x about seven for every ten
+true ones. `nogate` (the rule on, the gated rule off) changes two things at once and does worse at
+both depths (10x: −322 false, −487 true). On HG002 the share rule is a roughly even trade, not a
+gain; where its `./.` against `0/0` choice matters is a cohort, which this run does not measure.
+
+### Settled sites and the floor as contamination (2026-12-16)
+
+The floor (§5 of `read_stray.md`) stands in for contamination when no sequencing batches are
+given. Checked on the structured simulation (48 samples, F_ST 0.25, five libraries contaminated at
+2–5 %; `tmp/rs/share/rick_contam_sim2.sh`), four arms: read-stray off/on × batches given or not.
+
+- **30x.** The floor tracks the planted share (planted 2/2/3/5/5 %, floor-based 2.6/2.4/3.5/4.0/4.1
+  %, the contamination model 1.7/1.7/2.9/3.4/3.3 %), and the arm with the floor and no batches
+  calls with fewer false heterozygotes in the contaminated samples (3 against 7) than the
+  contamination model. Without either, the run refuses (conA2's inbreeding segments switch 5.1
+  times a megabase, limit 5).
+- **10x and 3x.** Every arm without batches refuses to call: contaminated samples' inbreeding
+  segments switch 15–24 times a megabase at 10x. The floor is fitted in call-from-psps's first pass
+  after those segments, so it cannot protect them; the contamination model is fitted earlier, in
+  estimate-parameters.
+
+**The settled-sites bug.** Below 15x mean depth a cohort sample fits its table from settled sites
+(prior of homozygous alternative ≥ 0.999 given the other samples). The frequency behind that prior
+was the windowed inbreeding fit's, kept 1/(4n) from 0 and 1: at 48 samples it could not exceed
+0.9948, so no site settled below about 250 samples. Fixed in b69a904a (the route reads the
+unbounded frequency; the inbreeding fit keeps its margin). At 10x every sample now fits from 58
+sites (before: none); the calls barely move (clean samples: 22,405 → 22,407 true heterozygotes
+found of 22,987; false heterozygotes 85 → 86; contaminated samples unchanged). At 3x still no site
+settles.
+
+**Why settled sites cannot see contamination.** A site is settled when the other samples are all
+homozygous alternative, so another cohort sample's reads there carry the alternative too.
+Contamination from inside the cohort is invisible at exactly those sites; the 10x floors (0 to
+0.0046, with the 5 %-contaminated libraries at 0 and 0.0016) show it. §10 Q4's choice — no
+foreign share for a shallow cohort sample — is right, and below 15x contamination is the
+contamination model's alone. Together with the ordering above, the contamination model cannot be
+replaced by the floor.
+
+**Further checks.** A 10 %-contamination run at 30x was invalid as first made: `samtools merge`
+renamed the contaminating reads' read group (no `-c`), so they formed a library of their own;
+re-run with `merge -c -p` (`rick_contam10b.sh`). An F2 at 15x gave no floor at all (1,062 SNPs in
+4 Mb, and settled sites never exist in an F2); the contamination model put all 50 plants at 0 %.
+Re-run at 30x with `snp_rate=0.005` (`rick_f2_30x.sh`) so the plants fit from their own reads.
+
 ### Step 6 — the design of §3.5 (only if step 5 pays)
 
 The first pass decides "own" from its genotypes; the walk lists the reference sequence too and
