@@ -338,6 +338,24 @@ re-run with `merge -c -p` (`rick_contam10b.sh`). An F2 at 15x gave no floor at a
 4 Mb, and settled sites never exist in an F2); the contamination model put all 50 plants at 0 %.
 Re-run at 30x with `snp_rate=0.005` (`rick_f2_30x.sh`) so the plants fit from their own reads.
 
+**Results of the two re-runs (2026-12-16, b69a904a).**
+
+- *10 % contamination at 30x* (inbA04, inbC04, outA02 each given 10 % of another sample's reads,
+  one read group). Estimated share of foreign reads, floor-based against the contamination model:
+  inbA04 14.0 % / 12.3 %, inbC04 13.0 % / 11.0 %, outA02 11.6 % / 14.3 %; conA2 (planted 5 %) 4.0
+  % / 4.2 %. Both find it. Without batches every arm refuses: inbC04's inbreeding segments switch
+  31 times a megabase (limit 5), with the floor fitted or not — the ordering problem above. With
+  batches the calls are the same with read-stray on or off (outA02: 19 false heterozygotes at
+  reference sites, 28 at homozygous-alternative sites; 1,057 of 1,077 true heterozygotes found).
+- *F2 at 30x* (50 plants, 4 Mb, `snp_rate=0.005`). Every plant fits its floor from its own reads;
+  the largest floor-based foreign share is 0.36 %, and the contamination model puts all 50 at 0 %.
+  Hybrids are not read as contaminated. The four arms' calls are the same to within one
+  heterozygote (80,135 of 82,532 found; 522 false heterozygotes at reference sites).
+
+So the floor measures contamination at 30x as well as the contamination model does, without
+batches, and does not mistake hybrids for it; what stops it replacing the model is that it is
+fitted after the inbreeding segments, and that below 15x it is not fitted at all.
+
 ### Step 6 — the design of §3.5 (only if step 5 pays)
 
 The first pass decides "own" from its genotypes; the walk lists the reference sequence too and
