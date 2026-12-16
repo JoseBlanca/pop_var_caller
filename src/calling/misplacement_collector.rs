@@ -233,6 +233,7 @@ impl FirstPassCollector {
     ) {
         use crate::calling::local_inbreeding::model::{
             frequency_without_sample, frequency_without_sample_from_groups,
+            frequency_without_sample_from_groups_unbounded, frequency_without_sample_unbounded,
         };
         if site.copies_scored <= 0.0 {
             return;
@@ -296,7 +297,23 @@ impl FirstPassCollector {
                     });
                 }
                 SampleRoute::SettledSites => {
-                    let prior = group_prior(without_sample(), self.inbreeding[sample]);
+                    // Without the windowed inbreeding's 1/(4N) margin, which would keep every
+                    // prior below the settled bar in a cohort of fewer than 250 samples.
+                    let unbounded = match self.group_shares.get(sample) {
+                        Some(shares) if !site.group_copies.is_empty() => {
+                            frequency_without_sample_from_groups_unbounded(
+                                pooled,
+                                samples_scored,
+                                &site.group_copies,
+                                shares,
+                                likelihoods,
+                            )
+                        }
+                        _ => {
+                            frequency_without_sample_unbounded(pooled, samples_scored, likelihoods)
+                        }
+                    };
+                    let prior = group_prior(unbounded, self.inbreeding[sample]);
                     for_each_read_group(reads, |read_group, reads| {
                         if let Some(tally) = self.tallies[read_group.get() as usize].as_mut() {
                             tally.add(prior, reads);
@@ -425,15 +442,19 @@ mod tests {
     use crate::parameter_estimation::misplacement_table::{IN_PLACE, TOP_MAPQ_PART, class_index};
 
     /// **The first pass's collector, end to end on settled sites** (spec §3.3): two shallow
-    /// samples of a large cohort, each fully inbred, at sites the cohort settles as alternative
-    /// homozygotes. One read in thirty at the top class shows the reference; the floor comes back
-    /// near it. A lone shallow sample gets no table.
+    /// samples of a 48-sample cohort, each fully inbred, at sites the cohort settles as
+    /// alternative homozygotes. One read in thirty at the top class shows the reference; the floor
+    /// comes back near it. A lone shallow sample gets no table.
+    ///
+    /// **48 samples, not 2,000**: with the windowed inbreeding's `1/(4N)` margin on the
+    /// leave-one-out frequency, no cohort under 250 samples settled a site, and this test, at
+    /// 2,000, did not see it (2026-12-16).
     #[test]
     fn the_collector_fits_a_shallow_cohort_sample_from_settled_sites() {
         use crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods;
         let top = class_index(TOP_MAPQ_PART, IN_PLACE);
         let mut collector = FirstPassCollector::new(
-            vec![SampleRoute::of(3.0, 2_000), SampleRoute::of(3.0, 2_000)],
+            vec![SampleRoute::of(3.0, 48), SampleRoute::of(3.0, 48)],
             vec![0.99, 0.99],
             Vec::new(),
             vec![0, 1],
@@ -456,8 +477,8 @@ mod tests {
                 1,
                 site,
                 &TwoAlleleSiteLikelihoods {
-                    alternative_copies: 4_000.0 * 0.9999,
-                    copies_scored: 4_000.0,
+                    alternative_copies: 96.0 - 0.01,
+                    copies_scored: 96.0,
                     log_likelihoods: vec![Some(likelihoods), Some(likelihoods)],
                     group_copies: Vec::new(),
                     class_reads: vec![reads(0), reads(1)],
@@ -489,5 +510,45 @@ mod tests {
         let outcomes = alone.finish(&shapes[..1], false);
         assert_eq!(outcomes[0].route, SampleRoute::ShallowAlone);
         assert_eq!(outcomes[0].table, None);
+    }
+
+    /// **A site where the other samples carry a reference copy is not settled**: in a 48-sample
+    /// cohort, one reference copy among the other 94 puts the prior under 0.999 even for a fully
+    /// inbred sample.
+    #[test]
+    fn a_site_the_other_samples_do_not_settle_is_not_counted() {
+        use crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods;
+        let top = class_index(TOP_MAPQ_PART, IN_PLACE);
+        let mut collector = FirstPassCollector::new(
+            vec![SampleRoute::of(3.0, 48)],
+            vec![0.99],
+            Vec::new(),
+            vec![0],
+        );
+        let reads = vec![(
+            ReadGroupId(0),
+            ClassReads {
+                class: top,
+                reference: 0,
+                alternative: 3,
+                error: 1e-3,
+            },
+        )];
+        for site in 0..100u64 {
+            collector.offer(
+                1,
+                site,
+                &TwoAlleleSiteLikelihoods {
+                    alternative_copies: 95.0,
+                    copies_scored: 96.0,
+                    log_likelihoods: vec![Some([-12.0, -2.5, -0.5])],
+                    group_copies: Vec::new(),
+                    class_reads: vec![reads.clone()],
+                },
+            );
+        }
+        let shapes = [crate::read::read_class::ReadGroupShape::FALLBACK];
+        let outcomes = collector.finish(&shapes, false);
+        assert_eq!(outcomes[0].sites, 0);
     }
 }

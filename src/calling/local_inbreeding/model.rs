@@ -1276,6 +1276,22 @@ pub fn evidence_of_inbreeding(
 /// alternative allele under `p` and random mating, clamped to `[1/(4N), 1 − 1/(4N)]`.
 #[must_use]
 pub fn frequency_without_sample(frequency: f64, samples_scored: f64, likelihoods: [f64; 3]) -> f64 {
+    let floor = 1.0 / (4.0 * samples_scored.max(1.0));
+    frequency_without_sample_unbounded(frequency, samples_scored, likelihoods)
+        .clamp(floor, 1.0 - floor)
+}
+
+/// **[`frequency_without_sample`] without its `1/(4N)` margin**, only held in `[0, 1]`: what the
+/// misplacement fit's settled sites read (`read_stray.md` §3.3). The margin keeps the windowed
+/// inbreeding's emissions off 0 and 1; it also caps the frequency at `1 − 1/(4N)`, which below
+/// 250 samples keeps every prior under the settled bar of 0.999, so the settled route found no
+/// site in any smaller cohort (found 2026-12-16 on the structured simulation, 48 samples).
+#[must_use]
+pub fn frequency_without_sample_unbounded(
+    frequency: f64,
+    samples_scored: f64,
+    likelihoods: [f64; 3],
+) -> f64 {
     let n = samples_scored.max(1.0);
     let p = frequency.clamp(0.0, 1.0);
     let q = 1.0 - p;
@@ -1295,8 +1311,7 @@ pub fn frequency_without_sample(frequency: f64, samples_scored: f64, likelihoods
     } else {
         p
     };
-    let floor = 1.0 / (4.0 * n);
-    without.clamp(floor, 1.0 - floor)
+    without.clamp(0.0, 1.0)
 }
 
 /// **The alternative allele's frequency for one sample from its genetic groups, the sample left
@@ -1329,12 +1344,60 @@ pub fn frequency_without_sample_from_groups(
     shares: &[f64],
     likelihoods: [f64; 3],
 ) -> f64 {
+    from_groups_with_or_without_margin(
+        pooled_frequency,
+        samples_scored,
+        group_copies,
+        shares,
+        likelihoods,
+        true,
+    )
+}
+
+/// **[`frequency_without_sample_from_groups`] without its `1/(4N)` margin**, only held in
+/// `[0, 1]`, for the settled sites as [`frequency_without_sample_unbounded`] is.
+///
+/// # Panics
+///
+/// When `shares` and `group_copies` are not one entry a group.
+#[must_use]
+pub fn frequency_without_sample_from_groups_unbounded(
+    pooled_frequency: f64,
+    samples_scored: f64,
+    group_copies: &[[f64; 2]],
+    shares: &[f64],
+    likelihoods: [f64; 3],
+) -> f64 {
+    from_groups_with_or_without_margin(
+        pooled_frequency,
+        samples_scored,
+        group_copies,
+        shares,
+        likelihoods,
+        false,
+    )
+}
+
+/// The two above: `margin` keeps the pooled part and the result inside `[1/(4N), 1 − 1/(4N)]`,
+/// exactly as before the unbounded form existed.
+fn from_groups_with_or_without_margin(
+    pooled_frequency: f64,
+    samples_scored: f64,
+    group_copies: &[[f64; 2]],
+    shares: &[f64],
+    likelihoods: [f64; 3],
+    margin: bool,
+) -> f64 {
     assert_eq!(
         group_copies.len(),
         shares.len(),
         "one share and one group's copies a group"
     );
-    let pooled = frequency_without_sample(pooled_frequency, samples_scored, likelihoods);
+    let pooled = if margin {
+        frequency_without_sample(pooled_frequency, samples_scored, likelihoods)
+    } else {
+        frequency_without_sample_unbounded(pooled_frequency, samples_scored, likelihoods)
+    };
     let (mut copies, mut chromosomes) = (0.0, 0.0);
     for (&[group_copies, group_chromosomes], &share) in group_copies.iter().zip(shares) {
         copies += share * group_copies;
@@ -1367,7 +1430,11 @@ pub fn frequency_without_sample_from_groups(
     let from_groups = (others_copies / others).clamp(0.0, 1.0);
     let pull = crate::calling::genotype_prior::group_cohort::POOLED_PULL_CHROMOSOMES;
     let weight = others / (others + pull);
-    let floor = 1.0 / (4.0 * samples_scored.max(1.0));
+    let floor = if margin {
+        1.0 / (4.0 * samples_scored.max(1.0))
+    } else {
+        0.0
+    };
     (weight * from_groups + (1.0 - weight) * pooled).clamp(floor, 1.0 - floor)
 }
 
