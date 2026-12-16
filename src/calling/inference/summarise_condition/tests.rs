@@ -120,6 +120,7 @@ fn tract_reads(repeats: u32, reads: u32) -> SequenceObservation {
         misplacement: crate::types::MisplacementSums::NONE,
         classes: crate::read::read_class::ReadClassSplit::none(),
         shared_differences: Box::default(),
+        shared_difference_masks: Box::default(),
         flank_deletion: crate::locus_generation::FlankDeletion::NONE,
         held_flank: None,
         bases: tract_bases(repeats).into_boxed_slice(),
@@ -150,6 +151,7 @@ fn tract_reads_that_ran_out(repeats: u32, reads: u32) -> SequenceObservation {
         misplacement: crate::types::MisplacementSums::NONE,
         classes: crate::read::read_class::ReadClassSplit::none(),
         shared_differences: Box::default(),
+        shared_difference_masks: Box::default(),
         flank_deletion: crate::locus_generation::FlankDeletion::NONE,
         held_flank: None,
         read_witness: ReadWitness::from_left(

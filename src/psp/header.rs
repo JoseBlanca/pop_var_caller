@@ -540,7 +540,12 @@ pub const MAX_HEADER_BODY_BYTES: u64 = (16 * 1024 * 1024) - HEADER_FRAMING_BYTES
 /// shape, what its reads were classed against, and the header a `read-stray` key saying which
 /// misplacement model the walk ran under. A 1.5 psp carries no classes, and the read-stray model
 /// reads its reads by class, so it is refused.
-pub const FORMAT_VERSION: (u16, u16) = (1, 6);
+///
+/// **1.7 since 2026-12-16** (branch `read-stray`), when each record body gained
+/// `observation-shared-difference-masks`: which of an observation's shared differences each of its
+/// read pairs carries. A 1.6 psp carries none, and the share-of-pairs rule would see no pair carry
+/// anything, so it is refused.
+pub const FORMAT_VERSION: (u16, u16) = (1, 7);
 
 /// The largest integer a TOML value can carry: TOML's integer is signed 64-bit.
 ///
@@ -769,7 +774,8 @@ impl Header {
                 "this pvc reads format {}.{} or a later {}.x; earlier psps lack the chain-id base \
                  read-backed phase needs, type their repeats without their flank window, carry no \
                  shared differences, charge their reads without a base-quality recalibration, \
-                 fold a read's misplacement into its error, or carry no read classes",
+                 fold a read's misplacement into its error, carry no read classes, or carry no \
+                 shared-difference masks",
                 FORMAT_VERSION.0, FORMAT_VERSION.1, FORMAT_VERSION.0
             )));
         }
@@ -2138,7 +2144,7 @@ mod tests {
         assert_eq!(&bytes[..4], b"NGP\n");
         let body = body_of(&bytes);
         for expected in [
-            "format-version = \"1.6\"",
+            "format-version = \"1.7\"",
             "read-stray = \"off\"",
             // Each read group's shape, in its recalibration row (format 1.6).
             "top-mapq = 60",
@@ -2284,7 +2290,7 @@ mod tests {
             .filter(|line| !line.starts_with("repeat-ground"))
             .map(|line| format!("{line}\n"))
             .collect();
-        let an_older_layout = "format-version = \"1.6\"\n\
+        let an_older_layout = "format-version = \"1.7\"\n\
                                sample = 7\n\
                                [segmentation]\n\
                                whatever-1-2-had = true\n";
@@ -2309,10 +2315,10 @@ mod tests {
         let mut written = a_written_header();
         let bytes = written.encode().expect("a valid header encodes");
         let body = body_of(&bytes)
-            .replace("format-version = \"1.6\"", "format-version = \"1.7\"")
+            .replace("format-version = \"1.7\"", "format-version = \"1.8\"")
             .replace("sample = ", "a-key-a-later-minor-added = 4000\nsample = ");
 
-        written.format_version = (1, 7);
+        written.format_version = (1, 8);
         let (read_back, _) = decoded(&framed(&body)).expect("a later minor of this major reads");
         assert_eq!(
             read_back, written,
@@ -2327,9 +2333,9 @@ mod tests {
     fn the_writer_refuses_to_stamp_a_version_it_does_not_produce() {
         let mut header = a_written_header();
         header.format_version = (2, 1);
-        let refused = header.encode().expect_err("this writer produces 1.6");
+        let refused = header.encode().expect_err("this writer produces 1.7");
         assert!(
-            refused.to_string().contains("produces 1.6"),
+            refused.to_string().contains("produces 1.7"),
             "got {refused}"
         );
     }
@@ -3142,13 +3148,13 @@ mod tests {
         }
     }
 
-    /// **The record's own fields, and which two of the thirty-seven are lists.** A count and
+    /// **The record's own fields, and which two of the thirty-eight are lists.** A count and
     /// the names, so a field changing shape has to be changed here on purpose — the two halves
     /// of the chain-id column are the only counted runs a record carries.
     #[test]
     fn exactly_two_of_the_records_fields_are_lists() {
         let fields = crate::psp::record::record_fields();
-        assert_eq!(fields.len(), 37);
+        assert_eq!(fields.len(), 38);
         let lists: Vec<&str> = fields
             .iter()
             .filter(|field| field.shape() == FieldShape::List)

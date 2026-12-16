@@ -244,6 +244,44 @@ positions only). Not built; for the owner.
 
 **PAUSE: report to the owner.**
 
+### The share rule (owner, 2026-12-16: build it, with both actions, and measure on rick)
+
+The owner's reading: the fingerprint's signal is there but diluted when it is mixed into the
+read-class table and its floor; use it directly at calling, on the allele. Agreed in form: a rule
+on the allele (not on reads, which would turn a true heterozygote with a missed neighbour into a
+confident `0/0` by removing only its variant reads), judged per sample so that one sample's
+duplicated copy does not remove the site from the others.
+
+**The rule.** In one sample, at a heterozygous call holding the reference and one alternative: if
+at least 2 of the alternative's read pairs, and at least half of them, carry a shared difference at
+a position inside the walked regions that no record covers, the rule holds at that sample. The
+"uncalled" test is the shared-difference rule's own (`hidden_paralog_filter.md` §12: every parked
+record counts as a call, flagged or not). No `PARALOG_POST` gate. Records the hidden-duplication
+filter or the gated shared-difference rule already remove are not judged.
+
+**Two actions** (`PVC_FOREIGN_SHARE`, research switch, off by default):
+
+- `nocall`: the sample's genotype is written `./.`;
+- `ref`: the allele is taken from the sample, which leaves `0/0`.
+
+Both are applied to the written line in the filter's pass three (`rewrite_genotypes`); the record
+gains `FOREIGN_SHARE=<samples>` (an undeclared research key). `ref` is the owner's "remove the
+allele during calling" taken after genotyping: the genotype left without the allele, with the
+quality fields unchanged and no frequency refitted. In one sample's vcfeval score the two are
+identical (both remove the call); they differ in which sites end up `0/0` against `./.`, counted
+from the records carrying `FOREIGN_SHARE` against the truth. `PVC_FOREIGN_GATE=off` with the rule
+on turns the gated rule off, to see whether the share rule replaces it.
+
+**What was built.** psp 1.7: each observation carries, beside its shared-difference list, one mask
+a read pair over that list (`SequenceObservation::shared_difference_masks`; a pair carrying none is
+a zero, so the count is the observation's pairs; a pair is listed at the first observation of its
+sequence that names it). The merge gathers an allele's masks per sample
+(`AlleleSharedDifferences::pair_masks`), the record carries them to the spill beside the positions
+(`HetSharedDifferences::pair_masks`), and pass three decides (`samples_held_by_share`).
+
+**Runs on rick** (`tmp/rs/share/rick_share.sh`): HG002 whole genome at 30x and 10x, psps
+regenerated, four calls from them: `base`, `nocall`, `ref`, `nogate`.
+
 ### Step 6 — the design of §3.5 (only if step 5 pays)
 
 The first pass decides "own" from its genotypes; the walk lists the reference sequence too and

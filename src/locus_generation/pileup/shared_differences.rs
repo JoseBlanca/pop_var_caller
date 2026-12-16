@@ -105,6 +105,10 @@ pub(super) struct SharedDifferenceStore {
     chains: Vec<ChainId>,
     /// Scratch: the shared positions of one sequence.
     shared: Vec<u32>,
+    /// Scratch: `(chain id, mask over `shared`)` for each pair carrying a listed position.
+    carried: Vec<(ChainId, u32)>,
+    /// Scratch: whether each chain of `chains` has been given its mask at this locus.
+    masked: Vec<bool>,
 }
 
 impl SharedDifferenceStore {
@@ -233,6 +237,37 @@ impl SharedDifferenceStore {
             if self.shared.is_empty() {
                 continue;
             }
+            // Which listed positions each pair carries: the pairs of each `(position, base)` run of
+            // two or more whose position made the list.
+            self.carried.clear();
+            let mut run_start = 0;
+            while run_start < self.shown.len() {
+                let (position, base, _) = self.shown[run_start];
+                let run_end = run_start
+                    + self.shown[run_start..]
+                        .iter()
+                        .take_while(|&&(p, b, _)| p == position && b == base)
+                        .count();
+                if run_end - run_start >= 2
+                    && let Ok(bit) = self.shared.binary_search(&position)
+                {
+                    self.carried.extend(
+                        self.shown[run_start..run_end]
+                            .iter()
+                            .map(|&(_, _, chain)| (chain, 1u32 << bit)),
+                    );
+                }
+                run_start = run_end;
+            }
+            self.carried.sort_unstable_by_key(|&(chain, _)| chain);
+            self.carried.dedup_by(|later, kept| {
+                later.0 == kept.0 && {
+                    kept.1 |= later.1;
+                    true
+                }
+            });
+            self.masked.clear();
+            self.masked.resize(self.chains.len(), false);
             let list: Box<[u32]> = self.shared.as_slice().into();
             let bases = locus.observations[at].bases.clone();
             for same in locus.observations[at..]
@@ -240,6 +275,22 @@ impl SharedDifferenceStore {
                 .filter(|other| other.bases == bases)
             {
                 same.shared_differences = list.clone();
+                // One entry per pair, the first observation of these bases that names it.
+                let mut masks = Vec::with_capacity(same.chain_ids.len());
+                for chain in &same.chain_ids {
+                    let Ok(index) = self.chains.binary_search(chain) else {
+                        continue;
+                    };
+                    if std::mem::replace(&mut self.masked[index], true) {
+                        continue;
+                    }
+                    masks.push(
+                        self.carried
+                            .binary_search_by_key(chain, |&(held, _)| held)
+                            .map_or(0, |found| self.carried[found].1),
+                    );
+                }
+                same.shared_difference_masks = masks.into_boxed_slice();
             }
         }
     }
@@ -356,6 +407,7 @@ mod tests {
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             shared_differences: Box::default(),
+            shared_difference_masks: Box::default(),
         }
     }
 
@@ -456,6 +508,41 @@ mod tests {
         store.annotate(&mut locus);
         assert_eq!(&*locus.observations[0].shared_differences, &[1_050]);
         assert_eq!(&*locus.observations[1].shared_differences, &[1_050]);
+    }
+
+    /// **Each pair's mask over the list**: one entry per pair showing the sequence, zero where it
+    /// carries none of the listed positions, and a pair named by two observations of the sequence
+    /// listed once, at the first.
+    #[test]
+    fn each_pair_carries_its_mask_over_the_list() {
+        // C at 1,000 from pairs 1–4 in one read group and 5 (and 1 again) in another. Pairs 1, 2
+        // and 5 show T at 1,050; pairs 2 and 3 show G at 1,080; pair 4 shows only the locus. Pair 3
+        // also shows A at 1,050, which no other pair shares.
+        let mut store = store_of(&[
+            (950, 1, &[(1_000, 1), (1_050, 3)]),
+            (955, 2, &[(1_000, 1), (1_050, 3), (1_080, 2)]),
+            (960, 3, &[(1_000, 1), (1_050, 0), (1_080, 2)]),
+            (965, 4, &[(1_000, 1)]),
+            (970, 5, &[(1_000, 1), (1_050, 3)]),
+        ]);
+        let mut second_group = observation(b"C", &[1, 5]);
+        second_group.read_group = ReadGroupId(1);
+        let mut locus = locus_at(1_000, vec![observation(b"C", &[1, 2, 3, 4]), second_group]);
+        store.annotate(&mut locus);
+        assert_eq!(&*locus.observations[0].shared_differences, &[1_050, 1_080]);
+        assert_eq!(
+            &*locus.observations[0].shared_difference_masks,
+            &[0b01, 0b11, 0b10, 0]
+        );
+        assert_eq!(&*locus.observations[1].shared_difference_masks, &[0b01]);
+    }
+
+    #[test]
+    fn without_a_list_there_are_no_masks() {
+        let mut store = store_of(&[(950, 1, &[(1_050, 3)]), (960, 2, &[(1_060, 3)])]);
+        let mut locus = locus_at(1_000, vec![observation(b"C", &[1, 2])]);
+        store.annotate(&mut locus);
+        assert!(locus.observations[0].shared_difference_masks.is_empty());
     }
 
     /// **The fingerprint** (§3.5): two reference pairs sharing a difference at a position the

@@ -724,6 +724,7 @@ impl PartialEq for ComparableLocus {
                         held_flank: our_held_flank,
                         // ng's, filled after the walk hands a locus over; production has none.
                         shared_differences: _,
+                        shared_difference_masks: _,
                         // ng's: production folded a read's misplacement into its error.
                         misplacement: _,
                         classes: _,
@@ -1549,6 +1550,7 @@ fn both_walkers_report_the_same_error_on_the_same_malformed_input() {
                 misplacement: crate::types::MisplacementSums::NONE,
                 classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
+                shared_difference_masks: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: Box::from(&b"A"[..]),

@@ -742,9 +742,13 @@ pub fn evidence_for_output(
         // has nowhere to go.
         for held in &support.shared_differences {
             if let Some(written) = remap.candidate_for(held.allele) {
-                sample
-                    .shared_differences
-                    .push((usize::from(written.get()), held.positions.clone()));
+                sample.shared_differences.push(
+                    crate::cohort_observation::AlleleSharedDifferences {
+                        allele: usize::from(written.get()),
+                        positions: held.positions.clone(),
+                        pair_masks: held.pair_masks.clone(),
+                    },
+                );
             }
         }
         // Reads of a dropped spelling with unknown bases that `AD` counts for the written allele

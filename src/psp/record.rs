@@ -256,7 +256,7 @@ const RECORD_BODY_BYTE_COUNT: &str = record_head_field(6);
 /// **The head's eight fields are not here.** They are the part in front of the body
 /// ([`RECORD_HEAD_FIELDS`]); this array is what a reader meets *after* deciding it wants the
 /// record.
-const BODY_FIELDS: [(&str, FieldEncoding); 29] = [
+const BODY_FIELDS: [(&str, FieldEncoding); 30] = [
     ("reference-bases", FieldEncoding::LengthPrefixedBytes),
     ("observation-count", FieldEncoding::Varint),
     // Which observation's reads are derived rather than stored, or the observation count for
@@ -370,6 +370,15 @@ const BODY_FIELDS: [(&str, FieldEncoding); 29] = [
         "observation-read-classes",
         FieldEncoding::LengthPrefixedBytes,
     ),
+    // **Which listed shared differences each read pair carries**
+    // (`SequenceObservation::shared_difference_masks`; added 2026-12-16, format 1.7), last for the
+    // same reason. For each observation whose list is not empty: its index, its count of pairs,
+    // and each pair's mask over the observation's shared-difference list as a varint. Empty on
+    // most records.
+    (
+        "observation-shared-difference-masks",
+        FieldEncoding::LengthPrefixedBytes,
+    ),
 ];
 
 /// The declared name of one field, by its position in [`BODY_FIELDS`].
@@ -412,6 +421,7 @@ const OBSERVATION_LOW_QUALITY_READS: &str = body_field(25);
 const OBSERVATION_SHARED_DIFFERENCES: &str = body_field(26);
 const OBSERVATION_MISPLACEMENT: &str = body_field(27);
 const OBSERVATION_READ_CLASSES: &str = body_field(28);
+const OBSERVATION_SHARED_DIFFERENCE_MASKS: &str = body_field(29);
 
 /// The witness as a whole, for the two faults that are about the set rather than about one of
 /// its numbers. Not a declared field: the three `witness-run-*` entries are.
@@ -1129,9 +1139,10 @@ pub fn encode_record_body_reusing(
             classes: _,      // written once per record, after the misplacement sums
             num_low_quality: _, // written once per record, after the held flanks
             chain_ids,
-            flank_deletion: _,     // written once per record, after the kind
-            held_flank: _,         // written once per record, after the bundle payload
-            shared_differences: _, // written once per record, after the low-quality counts
+            flank_deletion: _,          // written once per record, after the kind
+            held_flank: _,              // written once per record, after the bundle payload
+            shared_differences: _,      // written once per record, after the low-quality counts
+            shared_difference_masks: _, // written once per record, after the read classes
         } = observation;
         put_bytes(out, bases);
         put_witness(out, read_witness);
@@ -1163,6 +1174,24 @@ pub fn encode_record_body_reusing(
     put_shared_differences(out, region.start.get(), observations);
     put_misplacement(out, observations);
     put_read_classes(out, observations);
+    put_shared_difference_masks(out, observations);
+}
+
+/// The observations' shared-difference masks as one length-prefixed field: for each observation
+/// whose masks are not empty, in observation order, its index, the count, and each mask.
+fn put_shared_difference_masks(out: &mut Vec<u8>, observations: &[SequenceObservation]) {
+    let mut field: Vec<u8> = Vec::new();
+    for (at, observation) in observations.iter().enumerate() {
+        if observation.shared_difference_masks.is_empty() {
+            continue;
+        }
+        put_varint(&mut field, at as u64);
+        put_varint(&mut field, observation.shared_difference_masks.len() as u64);
+        for &mask in &observation.shared_difference_masks {
+            put_varint(&mut field, u64::from(mask));
+        }
+    }
+    put_bytes(out, &field);
 }
 
 /// The one class an observation holds, when its totals are the observation's own: what the
@@ -1499,6 +1528,7 @@ pub fn decode_record_body(
         };
         observations.push(SequenceObservation {
             shared_differences: Box::default(),
+            shared_difference_masks: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases,
@@ -1724,6 +1754,7 @@ pub fn decode_record_body(
     }
 
     decode_read_classes(&mut body, &mut observations)?;
+    decode_shared_difference_masks(&mut body, &mut observations, declared_observations)?;
 
     for encoding in &layout.unknown_final_encodings {
         body.skip_unknown_field(*encoding)?;
@@ -1747,6 +1778,61 @@ pub fn decode_record_body(
 /// misplacement sums are already read. Refuses a class code no class encodes, classes out of
 /// order or repeated, an observation listed twice or out of range, and classes whose reads or
 /// MAPQ sums do not add up to the observation's.
+/// Read the shared-difference masks field ([`BODY_FIELDS`]) into `observations`, whose lists are
+/// already read. Refuses an observation listed twice or out of range, masks on an observation
+/// with no list, a mask naming a position past its list's end, and more pairs than reads.
+fn decode_shared_difference_masks(
+    body: &mut FieldReader<'_>,
+    observations: &mut [SequenceObservation],
+    declared_observations: u64,
+) -> Result<(), RecordDecodeError> {
+    let field = body.read_length_prefixed(OBSERVATION_SHARED_DIFFERENCE_MASKS)?;
+    let mut list = FieldReader::new(field);
+    while list.bytes_left() > 0 {
+        let at = list.read_varint(OBSERVATION_SHARED_DIFFERENCE_MASKS)?;
+        let count = list.read_varint(OBSERVATION_SHARED_DIFFERENCE_MASKS)?;
+        let observation = usize::try_from(at)
+            .ok()
+            .and_then(|at| observations.get_mut(at))
+            .filter(|observation| {
+                observation.shared_difference_masks.is_empty()
+                    && !observation.shared_differences.is_empty()
+                    && count > 0
+                    && count <= u64::from(observation.num_obs)
+            });
+        let Some(observation) = observation else {
+            return Err(body.malformed(
+                OBSERVATION_SHARED_DIFFERENCE_MASKS,
+                format!(
+                    "observation {at} given {count} shared-difference masks, in a record of \
+                     {declared_observations} observations; masks are recorded once, on an \
+                     observation with a shared-difference list, at most one a read"
+                ),
+            ));
+        };
+        let width = observation.shared_differences.len();
+        let mut masks = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let mask = list.read_varint(OBSERVATION_SHARED_DIFFERENCE_MASKS)?;
+            let fits = u32::try_from(mask)
+                .ok()
+                .filter(|mask| width >= 32 || mask >> width == 0);
+            let Some(mask) = fits else {
+                return Err(body.malformed(
+                    OBSERVATION_SHARED_DIFFERENCE_MASKS,
+                    format!(
+                        "observation {at}'s mask {mask:#x} names a position past its list of \
+                         {width}"
+                    ),
+                ));
+            };
+            masks.push(mask);
+        }
+        observation.shared_difference_masks = masks.into_boxed_slice();
+    }
+    Ok(())
+}
+
 fn decode_read_classes(
     body: &mut FieldReader<'_>,
     observations: &mut [SequenceObservation],
@@ -3142,6 +3228,7 @@ mod tests {
                     misplacement: crate::types::MisplacementSums::NONE,
                     classes: crate::read::read_class::ReadClassSplit::none(),
                     shared_differences: Box::default(),
+                    shared_difference_masks: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
                     bases: b"ACGTACG".to_vec().into_boxed_slice(),
@@ -3160,6 +3247,7 @@ mod tests {
                     misplacement: crate::types::MisplacementSums::NONE,
                     classes: crate::read::read_class::ReadClassSplit::none(),
                     shared_differences: Box::default(),
+                    shared_difference_masks: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
                     bases: b"ACGTACGTACGTAC".to_vec().into_boxed_slice(),
@@ -3178,6 +3266,7 @@ mod tests {
                     misplacement: crate::types::MisplacementSums::NONE,
                     classes: crate::read::read_class::ReadClassSplit::none(),
                     shared_differences: Box::default(),
+                    shared_difference_masks: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
                     bases: Box::from(&b""[..]),
@@ -3350,6 +3439,7 @@ mod tests {
                 0, // observation-shared-differences: none
                 0, // observation-misplacement: none
                 0, // observation-read-classes: none, so the empty field
+                0, // observation-shared-difference-masks: none
             ]
         );
     }
@@ -3468,7 +3558,7 @@ mod tests {
         });
         let mut bytes = Vec::new();
         encode_record_body(&record, &mut bytes);
-        let tail = &bytes[bytes.len() - 26..];
+        let tail = &bytes[bytes.len() - 27..];
         assert_eq!(
             tail,
             [
@@ -3487,6 +3577,7 @@ mod tests {
                 0,    // observation-shared-differences: none
                 0,    // observation-misplacement: none
                 0,    // observation-read-classes: none
+                0,    // observation-shared-difference-masks: none
             ]
             .as_slice()
         );
@@ -3523,7 +3614,7 @@ mod tests {
         );
 
         // The payload made one byte long, `A`, before the five empty lists after it.
-        let payload_at = bytes.len() - 6;
+        let payload_at = bytes.len() - 7;
         bytes[payload_at] = 1;
         bytes.insert(payload_at + 1, b'A');
         let refused = decode_record_body(
@@ -3666,9 +3757,9 @@ mod tests {
         assert_eq!(decoded.record, written);
 
         // The body's last bytes are the field: its length, then (1, right) and (2, left) — and
-        // after it the empty lists of the four fields that follow.
-        let at = bytes.len() - 9;
-        assert_eq!(bytes[at..], [4, 1, 1, 2, 0, 0, 0, 0, 0]);
+        // after it the empty lists of the five fields that follow.
+        let at = bytes.len() - 10;
+        assert_eq!(bytes[at..], [4, 1, 1, 2, 0, 0, 0, 0, 0, 0]);
         // A flank neither left nor right; an observation given one twice; one given to a read
         // that spanned the locus (observation 0 is complete).
         for (byte, value) in [(4, 2), (3, 1), (1, 0)] {
@@ -3704,10 +3795,10 @@ mod tests {
         let decoded = decode(&bytes).expect("what this encoder wrote, this decoder reads");
         assert_eq!(decoded.record, written);
 
-        // The field is the body's last but two: observation 2's list is `2, 1, step +1`, and the
-        // empty misplacement and read-class lists close the body.
-        let at = bytes.len() - 5;
-        assert_eq!(bytes[at..], [2, 1, 2, 0, 0]);
+        // The field is the body's last but three: observation 2's list is `2, 1, step +1`, and the
+        // empty misplacement, read-class and mask lists close the body.
+        let at = bytes.len() - 6;
+        assert_eq!(bytes[at..], [2, 1, 2, 0, 0, 0]);
         // A step of -1 puts its one position before the record's start, which is still in order
         // on its own; naming observation 1 again is a second list.
         let mut damaged = bytes.clone();
@@ -3750,9 +3841,9 @@ mod tests {
 
         // The field closes the body: its length, observation 1, one likely-misplaced read at
         // −20,000 steps, one doubtful read at −100, and the rest at −30, the sums zig-zagged.
-        let at = bytes.len() - 11;
+        let at = bytes.len() - 12;
         assert_eq!(
-            bytes[at..bytes.len() - 1],
+            bytes[at..bytes.len() - 2],
             [9, 1, 1, 191, 184, 2, 1, 199, 1, 59]
         );
         // Four likely-misplaced reads, which with the doubtful one is more than the three the
@@ -3819,11 +3910,11 @@ mod tests {
         // The field closes the body: its length, the default class 78 plus one, observation 1
         // with two classes written out, and observation 2 as a code alone. Observation 0 is the
         // default's and is not written.
-        let at = bytes.len() - 23;
+        let at = bytes.len() - 24;
         assert_eq!(
             bytes[at..],
             [
-                22, 79, 1, 3, 5, 1, 60, 0, 0, 0, 0, 0, 78, 2, 120, 0, 0, 0, 0, 0, 2, 1, 80
+                22, 79, 1, 3, 5, 1, 60, 0, 0, 0, 0, 0, 78, 2, 120, 0, 0, 0, 0, 0, 2, 1, 80, 0
             ]
         );
         // A default of code 162, past the last class (81 to 161 are the fingerprinted classes); the second class's code below the first's;
@@ -3854,7 +3945,7 @@ mod tests {
         )
         .expect("what this encoder wrote, this decoder reads");
         assert_eq!(decoded.record, written);
-        assert_eq!(bytes[bytes.len() - 4..], [3, 79, 1, 0]);
+        assert_eq!(bytes[bytes.len() - 5..], [3, 79, 1, 0, 0]);
     }
 
     #[test]
@@ -3876,9 +3967,9 @@ mod tests {
         assert_eq!(decoded.record, written);
 
         // The body's last bytes are the field: its length, then (0, 2) and (1, 3), and the three
-        // empty fields after it.
-        let at = bytes.len() - 8;
-        assert_eq!(bytes[at..], [4, 0, 2, 1, 3, 0, 0, 0]);
+        // empty fields after it, and the masks'.
+        let at = bytes.len() - 9;
+        assert_eq!(bytes[at..], [4, 0, 2, 1, 3, 0, 0, 0, 0]);
         // Observation 1 has three reads, so four is more than it has; zero is never written; and
         // observation 0 given a second count.
         for (byte, value) in [(4, 4), (4, 0), (3, 0)] {
@@ -4138,6 +4229,7 @@ mod tests {
                 "observation-shared-differences",
                 "observation-misplacement",
                 "observation-read-classes",
+                "observation-shared-difference-masks",
             ]
         );
 
@@ -4919,6 +5011,7 @@ mod tests {
             misplacement: crate::types::MisplacementSums::NONE,
             classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
+            shared_difference_masks: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: Box::from(&b""[..]),
@@ -5102,8 +5195,8 @@ mod tests {
         encode_record_body(&record, &mut body);
         // The kind is the byte before the (empty) flank-deletion list, the (empty) bundle
         // payload, the (empty) held-flank list and the (empty) low-quality counts that end every
-        // body, and the (empty) misplacement and read-class lists.
-        let last = body.len() - 8;
+        // body, and the (empty) misplacement, read-class and mask lists.
+        let last = body.len() - 9;
         assert_eq!(
             body[last], 0,
             "the fixture's kind is Generic, which is tag 0"
@@ -5195,6 +5288,7 @@ mod tests {
                         misplacement: crate::types::MisplacementSums::NONE,
                         classes: crate::read::read_class::ReadClassSplit::none(),
                         shared_differences: Box::default(),
+                        shared_difference_masks: Box::default(),
                         flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                         held_flank: None,
                         bases: bases.into_boxed_slice(),
@@ -5317,6 +5411,7 @@ mod tests {
                 misplacement: crate::types::MisplacementSums::NONE,
                 classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
+                shared_difference_masks: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: b"A".to_vec().into_boxed_slice(),
@@ -5423,6 +5518,7 @@ mod tests {
                 misplacement: crate::types::MisplacementSums::NONE,
                 classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
+                shared_difference_masks: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: b"ACGTACT".to_vec().into_boxed_slice(),
@@ -5471,6 +5567,7 @@ mod tests {
             misplacement: crate::types::MisplacementSums::NONE,
             classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
+            shared_difference_masks: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: b"ACGTACT".to_vec().into_boxed_slice(),
@@ -5750,6 +5847,7 @@ mod tests {
             misplacement: crate::types::MisplacementSums::NONE,
             classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
+            shared_difference_masks: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: bases.to_vec().into_boxed_slice(),
@@ -7080,6 +7178,7 @@ mod tests {
                 misplacement: crate::types::MisplacementSums::NONE,
                 classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
+                shared_difference_masks: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 // Not the reference's own bases, so every one of these reads is non-reference.

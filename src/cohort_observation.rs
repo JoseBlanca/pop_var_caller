@@ -210,6 +210,34 @@ pub struct AlleleSharedDifferences {
     pub allele: usize,
     /// The 1-based reference positions, ascending.
     pub positions: Box<[u32]>,
+    /// **Each of the sample's read pairs showing the allele, as its mask over `positions`**
+    /// ([`SequenceObservation::shared_difference_masks`](crate::locus_generation::SequenceObservation::shared_difference_masks)),
+    /// zero for a pair that carries none: the share-of-pairs rule's count of pairs and of pairs
+    /// carrying a position.
+    pub pair_masks: Vec<u32>,
+}
+
+impl AlleleSharedDifferences {
+    /// **Add a sequence's pairs**, their masks over `positions` re-read over this entry's
+    /// positions: a bit for a position this entry does not list is dropped.
+    pub fn add_pairs(&mut self, positions: &[u32], masks: &[u32]) {
+        if *positions == *self.positions {
+            self.pair_masks.extend_from_slice(masks);
+            return;
+        }
+        let moved: Vec<Option<usize>> = positions
+            .iter()
+            .map(|position| self.positions.binary_search(position).ok())
+            .collect();
+        self.pair_masks.extend(masks.iter().map(|&mask| {
+            moved
+                .iter()
+                .enumerate()
+                .filter(|&(bit, _)| mask >> bit & 1 == 1)
+                .filter_map(|(_, to)| *to)
+                .fold(0u32, |out, to| out | 1 << to)
+        }));
+    }
 }
 
 impl SampleSupport {

@@ -1659,6 +1659,7 @@ impl OpenPileupRecord {
                 SequenceObservation {
                     classes,
                     shared_differences: Box::default(),
+                    shared_difference_masks: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
                     bases: observation.key.bases.into_boxed_slice(),
