@@ -479,10 +479,12 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         .ok_or(AutozygosityStepError::NeedsParametersFile)?;
     if mode.estimates() {
         let emission = autozygosity::emission_path_beside(&parameters);
+        let floor_first = floor_first_from_environment();
         let first = run_one_pass(
             args,
             Pass::First {
                 emission: &emission,
+                scored_with_tables: false,
             },
         )?
         .expect("the first pass returns its outcome");
@@ -494,6 +496,29 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
             }
             misplacement::write_into(&parameters, section)?;
         }
+        // **Research (`PVC_FLOOR_FIRST=on`): the first pass again, scored with the tables and
+        // foreign shares just fitted**, so the segments are fitted under the contamination calling
+        // will use (`doc/devel/ng/research/read_stray_floor_before_segments.md`, option B). The
+        // tables stay the ones the walk above fitted; this walk only rewrites the emissions.
+        let first = if floor_first && first.misplacement.is_some() {
+            let started = Instant::now();
+            let mut again = run_one_pass(
+                args,
+                Pass::First {
+                    emission: &emission,
+                    scored_with_tables: true,
+                },
+            )?
+            .expect("the first pass returns its outcome");
+            eprintln!(
+                "floor first: the first pass again, scored with the fitted tables, {:.1} s",
+                started.elapsed().as_secs_f64()
+            );
+            again.misplacement = first.misplacement;
+            again
+        } else {
+            first
+        };
         let fingerprint = autozygosity::fingerprint_of(&parameters, &first.psps)?;
         let summary = autozygosity::fit_and_write(
             &emission,
@@ -544,6 +569,21 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
     Ok(())
 }
 
+/// **Whether `PVC_FLOOR_FIRST` asks for the first pass to be walked twice** — once to fit the
+/// misplacement tables and foreign shares, once to score the segments' likelihoods with them.
+/// Research switch, off by default.
+///
+/// # Panics
+///
+/// On a value other than `on` or `off`, so a typo cannot run the wrong arm silently.
+fn floor_first_from_environment() -> bool {
+    match std::env::var("PVC_FLOOR_FIRST").as_deref() {
+        Err(_) | Ok("" | "off") => false,
+        Ok("on") => true,
+        Ok(other) => panic!("PVC_FLOOR_FIRST={other}: expected on or off"),
+    }
+}
+
 /// **Which pass a run of the command makes.**
 #[derive(Clone, Copy)]
 enum Pass<'a> {
@@ -551,8 +591,13 @@ enum Pass<'a> {
     /// `with_segments` (the segments file beside `--parameters`).
     Calling { with_segments: bool },
     /// The autozygosity step's first pass: every coefficient 0, no VCF, the biallelic SNP sites'
-    /// likelihoods written to `emission`.
-    First { emission: &'a Path },
+    /// likelihoods written to `emission`. Under the read-stray model its reads are scored with
+    /// every misplacement table absent, where the tables are fitted, or with the parameters file's
+    /// tables where `scored_with_tables` (the research walk of `PVC_FLOOR_FIRST`).
+    First {
+        emission: &'a Path,
+        scored_with_tables: bool,
+    },
 }
 
 /// What the first pass hands the fit.
@@ -633,7 +678,7 @@ fn run_one_pass(
     // behind, and before the reference is read, so everything that takes time is in it.
     let started = Instant::now();
     let log = match pass {
-        Pass::First { emission } => {
+        Pass::First { emission, .. } => {
             let mut name = emission.as_os_str().to_os_string();
             name.push(".log");
             PathBuf::from(name)
@@ -766,7 +811,14 @@ fn run_one_pass(
     if read_stray_on {
         let read_groups = cohort.read_groups();
         let tables = match (&numbers.misplacement, pass) {
-            (Some(section), Pass::Calling { .. }) => {
+            (Some(section), Pass::Calling { .. })
+            | (
+                Some(section),
+                Pass::First {
+                    scored_with_tables: true,
+                    ..
+                },
+            ) => {
                 let samples: Vec<(&str, &[crate::types::ReadGroupId])> = read_groups
                     .read_groups_per_sample()
                     .iter()
@@ -791,7 +843,15 @@ fn run_one_pass(
     let group_membership = numbers.parameters.group_membership().clone();
     // **The misplacement fit's plan**, on the first pass of a cohort walked under the read-stray
     // model (`read_stray.md` §3.3), built before the cohort moves into the caller.
-    let misplacement_plan = (read_stray_on && matches!(pass, Pass::First { .. })).then(|| {
+    let misplacement_plan = (read_stray_on
+        && matches!(
+            pass,
+            Pass::First {
+                scored_with_tables: false,
+                ..
+            }
+        ))
+    .then(|| {
         misplacement::MisplacementPlan::of(
             &cohort,
             &inbreeding_by_sample,
@@ -838,7 +898,7 @@ fn run_one_pass(
         .map(|entry| entry.name.clone())
         .collect();
     let caller = match pass {
-        Pass::First { emission } => {
+        Pass::First { emission, .. } => {
             return first_pass_over(
                 caller,
                 emission,
