@@ -961,6 +961,11 @@ fn the_report_names_the_command_that_writes_a_psp_again() {
 /// one file. What the two walks differ in is satellite ground, which the census does not sample —
 /// it draws its positions from the catalog's own ordinary sequence — so a census that started
 /// counting it, or a stutter fit that started seeing it, would move this.
+///
+/// **Except `[misplacement]`** (`read_stray_floor_in_census.md` §4): a deep sample's site sample
+/// is gathered from every locus its psp stores, the first pass's own ground, so a walk that
+/// stores the satellite keeps the satellite's sites too — here sample `two`'s substitution, which
+/// falls inside it. That section is compared on its own: the same rows, with no fewer sites.
 #[test]
 fn psps_written_with_call_satellites_fit_to_the_same_file_as_without() {
     let cohort = a_varying_cohort_with_a_satellite_on_disk();
@@ -980,7 +985,29 @@ fn psps_written_with_call_satellites_fit_to_the_same_file_as_without() {
     let (from_satellites, _) = fit_and_assemble(&args_over(&cohort, &calling_satellites, output))
         .expect("the --call-satellites psps fit");
 
-    assert_eq!(from_default.to_toml(), from_satellites.to_toml());
+    let rows = |file: &ParametersFile| {
+        file.misplacement
+            .as_ref()
+            .expect("both samples are deep")
+            .read_groups
+            .iter()
+            .map(|row| (row.sample.clone(), row.read_group, row.sites))
+            .collect::<Vec<_>>()
+    };
+    let (by_default_rows, with_satellites_rows) = (rows(&from_default), rows(&from_satellites));
+    assert_eq!(by_default_rows.len(), with_satellites_rows.len());
+    for (without, with) in by_default_rows.iter().zip(&with_satellites_rows) {
+        assert_eq!((&without.0, without.1), (&with.0, with.1));
+        assert!(with.2 >= without.2, "{without:?} against {with:?}");
+    }
+    let without_the_section = |mut file: ParametersFile| {
+        file.misplacement = None;
+        file.to_toml()
+    };
+    assert_eq!(
+        without_the_section(from_default),
+        without_the_section(from_satellites)
+    );
 }
 
 /// **Psps written with `--generic-path-only` fit to a file with an empty stutter section, and no
@@ -1112,4 +1139,57 @@ fn declared_sequencing_batches_are_written_to_the_parameters_file() {
         said.contains("`nobody`") && said.contains("line 2"),
         "{said}"
     );
+}
+
+/// **The deep sample's read groups get `estimate_parameters` rows and the shallow sample none**
+/// (`read_stray_floor_in_census.md` §4.5): sample `one` read every 5 bases (about 18 reads a
+/// position, two read groups) beside sample `two` read every 20 (five reads a position). The rows
+/// are in sample-name and header order, each carrying the sample's `E[1 − p]` and its position
+/// count, and a calling run's reader accepts the file.
+///
+/// **What it does not show**: the floor. The fixture's only site in `one` is a heterozygote, so
+/// each read group's top class holds too few reads for one and the rows say `no_floor`; the fit's
+/// arithmetic is shown by the census-codec and `E[1 − p]` tests. **Nor a cohort walked without the
+/// read-stray model**: `PVC_READ_STRAY` is read once a process, so a test cannot walk one beside
+/// this; its censuses keep no sites, and `section_from_the_census` then gives no section, as a
+/// cohort with no deep sample does.
+#[test]
+fn a_deep_samples_read_groups_get_rows_and_a_shallow_samples_none() {
+    use crate::calling::parameters_file::FITTED_BY_ESTIMATE_PARAMETERS;
+    use crate::cli::test_fixtures::{
+        a_shallow_varying_cohort_with_sequencing_errors_on_disk,
+        a_varying_cohort_with_sequencing_errors_on_disk,
+    };
+    let deep = a_varying_cohort_with_sequencing_errors_on_disk();
+    let shallow = a_shallow_varying_cohort_with_sequencing_errors_on_disk();
+    let mixed = AVaryingCohort {
+        reference: deep.reference.clone(),
+        catalog: deep.catalog.clone(),
+        alignments: vec![deep.alignments[0].clone(), shallow.alignments[1].clone()],
+        samples: deep.samples.clone(),
+        directory: tempfile::tempdir().expect("a temporary directory"),
+        _files: Vec::new(),
+    };
+    let psps = walked_into(&mixed, "psps", false, false, MinCopies::default(), None);
+    let output = mixed.directory.path().join("cohort.parameters.toml");
+    let (file, _) = fit_and_assemble(&args_over(&mixed, &psps, output)).expect("the cohort fits");
+
+    let section = file
+        .misplacement
+        .as_ref()
+        .expect("a deep sample gets a [misplacement] section");
+    let rows: Vec<(&str, u32)> = section
+        .read_groups
+        .iter()
+        .map(|row| (row.sample.as_str(), row.read_group))
+        .collect();
+    assert_eq!(rows, vec![("one", 0), ("one", 1)], "{section:#?}");
+    for row in &section.read_groups {
+        assert_eq!(row.fitted_by, FITTED_BY_ESTIMATE_PARAMETERS);
+        assert!(matches!(row.fitted_from.as_str(), "own_reads" | "no_floor"));
+        assert!(row.sites > 0, "the census kept the sample's site");
+        assert!(row.expected_reference_in_foreign.is_some());
+        assert!(row.reference_in_foreign_positions.is_some());
+    }
+    file.validate().expect("a calling run's reader accepts it");
 }

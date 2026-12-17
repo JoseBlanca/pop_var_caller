@@ -64,6 +64,7 @@ use super::contamination::{
     ContaminationBatches, ContaminationConfig, NotIdentifiedReason, SampleContaminationEstimates,
     fit_contamination_over, not_identified_anywhere,
 };
+use super::reference_in_foreign::{ReferenceInForeign, reference_in_foreign_over};
 
 mod beta_quadrature;
 mod determined;
@@ -344,6 +345,10 @@ pub struct JointFit {
     /// **The cohort's genetic groups and each sample's share in each**, in the cohort's sample
     /// order; `None` where the run did not ask for them ([`JointFitConfig::genetic_groups`]).
     pub genetic_groups: Option<GroupFit>,
+    /// **Each sample's `E[1 − p]`**, in the cohort's order: what a deep sample's floor is divided
+    /// by for its foreign share (`read_stray.md` §5.2). [`ReferenceInForeign::UNMEASURED`] for a
+    /// sample [`JointFitConfig::reference_in_foreign_for`] does not name.
+    pub reference_in_foreign: Vec<ReferenceInForeign>,
     /// The population's expected heterozygosity, read off the density.
     pub expected_heterozygosity: f64,
     /// **For every kept position, in position order, the probability that it is mismapped** —
@@ -772,6 +777,11 @@ pub struct JointFitConfig {
     /// fit says so and starts as it would without them. A run from them that does not converge,
     /// or that finds fewer than two samples with reads, is set aside for the starting points too.
     pub earlier_fit: Option<EarlierFit>,
+    /// **Which samples get `E[1 − p]` measured** ([`ReferenceInForeign`]), one flag a sample in
+    /// the cohort's order: the deep samples, whose foreign share `estimate-parameters` reads off
+    /// their floor (`read_stray_floor_in_census.md` §4.3). Empty, the default, measures none and
+    /// costs nothing; every sample then gets [`ReferenceInForeign::UNMEASURED`].
+    pub reference_in_foreign_for: Vec<bool>,
 }
 
 /// **The numbers an earlier run of this fit returned, matched to this run's read groups and
@@ -857,6 +867,7 @@ impl Default for JointFitConfig {
             depth_as_a_range: true,
             explore_on: 250_000,
             earlier_fit: None,
+            reference_in_foreign_for: Vec::new(),
         }
     }
 }
@@ -2205,6 +2216,34 @@ fn the_winners_errors_and_contamination(
         });
         not_identified_anywhere(lent, NotIdentifiedReason::NotAsked)
     };
+    // **Each deep sample's `E[1 − p]`** (`read_stray.md` §5.2), from the same lent sections and
+    // the same converged error rates; nothing it gives feeds back into the fit.
+    let reference_in_foreign = if config.reference_in_foreign_for.iter().any(|&deep| deep) {
+        let started = std::time::Instant::now();
+        let measured = reference_in_foreign_over(
+            lent,
+            depth_cap,
+            &config.edges,
+            &error_rate,
+            &config.reference_in_foreign_for,
+        );
+        stage.always(|into| {
+            format!(
+                "SNP/indel fit: E[1 − p] of {} deep sample(s), over {} homozygous-alternative \
+                 position(s) among them, in {:.1} s; {into}",
+                config
+                    .reference_in_foreign_for
+                    .iter()
+                    .filter(|&&deep| deep)
+                    .count(),
+                measured.iter().map(|one| one.positions).sum::<u64>(),
+                started.elapsed().as_secs_f64()
+            )
+        });
+        measured
+    } else {
+        vec![ReferenceInForeign::UNMEASURED; lent.len()]
+    };
     // **The cohort's genetic groups**, from the same candidate markers.
     let genetic_groups = config.genetic_groups.as_ref().map(|group_config| {
         let fit = super::genetic_groups::fit_genetic_groups_over(
@@ -2246,6 +2285,7 @@ fn the_winners_errors_and_contamination(
         trace,
         contamination,
         genetic_groups,
+        reference_in_foreign,
         standard_errors,
         density_report,
         duplicated_report,
@@ -2266,6 +2306,7 @@ impl JointFit {
             trace,
             contamination,
             genetic_groups,
+            reference_in_foreign,
             standard_errors,
             density_report,
             duplicated_report,
@@ -2394,6 +2435,7 @@ impl JointFit {
             rates,
             contamination,
             genetic_groups,
+            reference_in_foreign,
             expected_heterozygosity: parameters.density.expected_heterozygosity(),
             duplicated: parameters.duplicated.map(|value| Estimate {
                 value,
@@ -3478,6 +3520,7 @@ struct FittedCohort {
     trace: Vec<PassSummary>,
     contamination: Vec<SampleContaminationEstimates>,
     genetic_groups: Option<GroupFit>,
+    reference_in_foreign: Vec<ReferenceInForeign>,
     standard_errors: StandardErrors,
     density_report: DensityReport,
     duplicated_report: Option<DuplicatedReport>,
@@ -4379,6 +4422,7 @@ mod tests {
             rates: BTreeMap::new(),
             contamination: BTreeMap::new(),
             genetic_groups: None,
+            reference_in_foreign: Vec::new(),
             expected_heterozygosity,
             noisy_posterior: Vec::new(),
             genotype_posterior: Vec::new(),

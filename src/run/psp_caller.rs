@@ -75,6 +75,16 @@ use super::psp_source::{PspSummarySource, StoredSampleTallies};
 use super::walker::WalkReference;
 use super::{RunError, Segmentation, SegmentationInputs};
 
+/// **One sample's route to its misplacement table, and its read groups' shapes**
+/// ([`OpenPspCohort::misplacement_shapes`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SampleMisplacementShape {
+    pub route: crate::parameter_estimation::misplacement_table::SampleRoute,
+    /// Each read group's run-wide id in this cohort and its shape, in its psp header's order: entry
+    /// `i` is the read group the parameters file names by index `i`.
+    pub read_groups: Vec<(ReadGroupId, crate::read::read_class::ReadGroupShape)>,
+}
+
 /// Every psp of a cohort, open, with what its headers agree on.
 ///
 /// **What this settles is what the cohort is**, before anything is built over it: which
@@ -263,6 +273,42 @@ impl OpenPspCohort {
     #[must_use]
     pub fn read_groups(&self) -> &ReadGroups {
         &self.read_groups
+    }
+
+    /// **Each sample's route to its misplacement table and each read group's shape**
+    /// (`read_stray.md` §3.3), in the run's sample order: the route from the psp's mean depth
+    /// and the cohort's size, each read group's top MAPQ, fragment bound and pairing from its
+    /// recalibration row, [`ReadGroupShape::FALLBACK`](crate::read::read_class::ReadGroupShape)
+    /// where it has none.
+    ///
+    /// **The one place a sample is judged deep**: `estimate-parameters`, which fits the deep
+    /// samples' tables, and `call-from-psps`'s first pass, which fits the rest, both read it, so
+    /// the two cannot disagree about which samples are which.
+    #[must_use]
+    pub fn misplacement_shapes(&self) -> Vec<SampleMisplacementShape> {
+        use crate::parameter_estimation::misplacement_table::SampleRoute;
+        use crate::read::read_class::ReadGroupShape;
+        let samples = self.sample_count();
+        self.headers()
+            .zip(self.read_groups.read_groups_per_sample())
+            .map(|(header, own)| {
+                let recalibration = &header.base_quality_recalibration;
+                let mut read_groups: Vec<(ReadGroupId, ReadGroupShape)> = own
+                    .read_groups
+                    .iter()
+                    .map(|&read_group| (read_group, ReadGroupShape::FALLBACK))
+                    .collect();
+                for row in &recalibration.read_groups {
+                    if let Some(slot) = read_groups.get_mut(row.walk_local_id.get() as usize) {
+                        slot.1 = row.shape;
+                    }
+                }
+                SampleMisplacementShape {
+                    route: SampleRoute::of(recalibration.mean_depth, samples),
+                    read_groups,
+                }
+            })
+            .collect()
     }
 
     /// **The misplacement model every psp was walked under**, which decides how calling scores

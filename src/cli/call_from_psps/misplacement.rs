@@ -9,9 +9,7 @@ use crate::calling::parameters_file::{
     FORMAT_THAT_ADDED_THE_MISPLACEMENT, Misplacement, MisplacementClassRow,
     MisplacementReadGroupRow,
 };
-use crate::parameter_estimation::misplacement_table::{
-    ClassWarrant, SampleRoute, is_fingerprinted, mapq_part_of, placement_of,
-};
+use crate::parameter_estimation::misplacement_table::SampleRoute;
 use crate::read::read_class::ReadGroupShape;
 use crate::run::OpenPspCohort;
 use crate::types::InbreedingF;
@@ -41,27 +39,17 @@ impl MisplacementPlan {
         inbreeding: &[InbreedingF],
         contamination_fitted: bool,
     ) -> Self {
-        let samples = cohort.sample_count();
         let read_groups = cohort.read_groups();
         let mut shapes = vec![ReadGroupShape::FALLBACK; read_groups.len()];
         let mut sample_of_read_group = vec![0; read_groups.len()];
         let mut index_in_sample = vec![0; read_groups.len()];
-        let mut routes = Vec::with_capacity(samples);
-        for (sample, (header, own)) in cohort
-            .headers()
-            .zip(read_groups.read_groups_per_sample())
-            .enumerate()
-        {
-            let recalibration = &header.base_quality_recalibration;
-            routes.push(SampleRoute::of(recalibration.mean_depth, samples));
-            for (index, &read_group) in own.read_groups.iter().enumerate() {
+        let mut routes = Vec::with_capacity(cohort.sample_count());
+        for (sample, of_sample) in cohort.misplacement_shapes().into_iter().enumerate() {
+            routes.push(of_sample.route);
+            for (index, (read_group, shape)) in of_sample.read_groups.into_iter().enumerate() {
                 sample_of_read_group[read_group.get() as usize] = sample;
                 index_in_sample[read_group.get() as usize] = index as u32;
-            }
-            for row in &recalibration.read_groups {
-                if let Some(&read_group) = own.read_groups.get(row.walk_local_id.get() as usize) {
-                    shapes[read_group.get() as usize] = row.shape;
-                }
+                shapes[read_group.get() as usize] = shape;
             }
         }
         Self {
@@ -127,28 +115,16 @@ pub(super) fn section_of(plan: &MisplacementPlan, outcomes: &[ReadGroupOutcome])
             floor: outcome.table.as_ref().and_then(|table| table.floor),
             foreign_share: outcome.foreign_share,
             foreign_share_from: foreign_share_from.to_owned(),
+            fitted_by: crate::calling::parameters_file::FITTED_BY_FIRST_PASS.to_owned(),
+            expected_reference_in_foreign: None,
+            reference_in_foreign_positions: None,
         });
         if let Some(table) = &outcome.table {
-            for (k, entry) in table.entries.iter().enumerate() {
-                let Some(entry) = entry else { continue };
-                classes.push(MisplacementClassRow {
-                    sample: plan.sample_names[outcome.sample].clone(),
-                    read_group: index,
-                    mapq_part: mapq_part_of(k) as u8,
-                    mate: ["in_place", "elsewhere", "unpaired"][placement_of(k)].to_owned(),
-                    fingerprint: is_fingerprinted(k),
-                    chance: entry.chance,
-                    warrant: match entry.warrant {
-                        ClassWarrant::Fitted => "fitted",
-                        ClassWarrant::PooledOverMates => "pooled_over_mates",
-                        ClassWarrant::PooledOverFingerprinted => "pooled_over_fingerprinted",
-                        ClassWarrant::PooledOverReadGroups => "pooled_over_read_groups",
-                        ClassWarrant::Stated => "stated",
-                    }
-                    .to_owned(),
-                    reads: entry.reads,
-                });
-            }
+            classes.extend(MisplacementClassRow::rows_of(
+                &plan.sample_names[outcome.sample],
+                index,
+                table,
+            ));
         }
     }
     Misplacement {

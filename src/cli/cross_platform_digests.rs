@@ -385,7 +385,13 @@ mod tests {
     /// leaves each read's error and its misplacement weight for the read class's table, so the
     /// fit's error rates and the calls move. With `PVC_READ_STRAY=off` the old checksum returns
     /// exactly. It was `f1e7ca2faa8cfeeb517fa0d01b3ca4cc`. Recorded in the Linux container (arm64).
-    const FITTED_PARAMETERS_MD5: &str = "401ed64b77df1b8e7eccb9723e924837";
+    ///
+    /// **Re-recorded 2026-12-17: parameters file format 15** (`read_stray_floor_in_census.md` §4,
+    /// `estimate-parameters` writing `[misplacement]` rows). The file read here is the one
+    /// `call-from-psps` left, whose first pass replaces the section, so only the `format_version`
+    /// line and the section's note moved: with 14 and the old note put back, the old checksum
+    /// returns exactly. It was `401ed64b77df1b8e7eccb9723e924837`. Recorded in the Linux container (arm64).
+    const FITTED_PARAMETERS_MD5: &str = "56194d65258b4d8cec8cd28528b95901";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -704,7 +710,12 @@ mod tests {
     /// reads share the other copy's base per site, and a foreign read shows a variant with 1 in 3,
     /// in place of `u = 1`. With `PVC_READ_STRAY_SITE=off PVC_READ_STRAY_FOREIGN_Q=off` the old
     /// checksum returns exactly. It was `82bd0cbf5bb4c88fed0c79f2c08814fe`. Recorded in the Linux container (arm64).
-    const CALLS_MD5: &str = "67d7a8105f995fdf12ed3dfc99d42b69";
+    ///
+    /// **Re-recorded 2026-12-17: parameters file format 15** (`read_stray_floor_in_census.md` §4).
+    /// Only the parameters file's md5 in the `##pvcParameters` header line moved: with the old
+    /// file's md5 put back, the old checksum returns exactly. It was `67d7a8105f995fdf12ed3dfc99d42b69`. Recorded in the
+    /// Linux container (arm64).
+    const CALLS_MD5: &str = "459bdca87f548f84894a841591c5b67c";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -942,7 +953,13 @@ mod tests {
     /// leaves each read's error and its misplacement weight for the read class's table, so the
     /// fit's error rates and the calls move. With `PVC_READ_STRAY=off` the old checksum returns
     /// exactly. It was `efe4c03ebdc21fb69b8328c0f32b19b5`. Recorded in the Linux container (arm64).
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "37e6b206fa993e95843ec323a4d65575";
+    ///
+    /// **Re-recorded 2026-12-17: parameters file format 15** (`read_stray_floor_in_census.md` §4,
+    /// `estimate-parameters` writing `[misplacement]` rows). The file read here is the one
+    /// `call-from-psps` left, whose first pass replaces the section, so only the `format_version`
+    /// line and the section's note moved: with 14 and the old note put back, the old checksum
+    /// returns exactly. It was `37e6b206fa993e95843ec323a4d65575`. Recorded in the Linux container (arm64).
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "344242843ee543c0d40a64b47c69456e";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1250,7 +1267,12 @@ mod tests {
     /// reads share the other copy's base per site, and a foreign read shows a variant with 1 in 3,
     /// in place of `u = 1`. With `PVC_READ_STRAY_SITE=off PVC_READ_STRAY_FOREIGN_Q=off` the old
     /// checksum returns exactly. It was `fff74ba03eb7da1ecdd675f5d694567c`. Recorded in the Linux container (arm64).
-    const WITH_ERRORS_CALLS_MD5: &str = "3bcf768208d8182fbfe693abf37aa42f";
+    ///
+    /// **Re-recorded 2026-12-17: parameters file format 15** (`read_stray_floor_in_census.md` §4).
+    /// Only the parameters file's md5 in the `##pvcParameters` header line moved: with the old
+    /// file's md5 put back, the old checksum returns exactly. It was `3bcf768208d8182fbfe693abf37aa42f`. Recorded in the
+    /// Linux container (arm64).
+    const WITH_ERRORS_CALLS_MD5: &str = "33fbe834f806328b8ffefa826600f99a";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1501,7 +1523,13 @@ mod tests {
     /// deep-sample set-aside rule, and what a read from elsewhere shows** (`read_stray.md` §3.1,
     /// §3.3). The fitted `[misplacement]` section moves with the first, the scores with the second.
     /// It was `51231153ca2560287b3b4477a2bf43df`. Recorded in the Linux container (arm64).
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "a522c31d8230fd12d5b731b5a9c259e6";
+    ///
+    /// **Re-recorded 2026-12-17: parameters file format 15** (`read_stray_floor_in_census.md` §4,
+    /// `estimate-parameters` writing `[misplacement]` rows). The file read here is the one
+    /// `call-from-psps` left, whose first pass replaces the section, so only the `format_version`
+    /// line and the section's note moved: with 14 and the old note put back, the old checksum
+    /// returns exactly. It was `a522c31d8230fd12d5b731b5a9c259e6`. Recorded in the Linux container (arm64).
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "a323d3d0d1d89cefc975a8a1964f8a11";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1839,7 +1867,12 @@ mod tests {
     /// deep-sample set-aside rule, and what a read from elsewhere shows** (`read_stray.md` §3.1,
     /// §3.3). The fitted `[misplacement]` section moves with the first, the scores with the second.
     /// It was `abe0f34132b4381866ced84791038275`. Recorded in the Linux container (arm64).
-    const OF_21_SAMPLES_CALLS_MD5: &str = "4b6431f5ded05ef94160d7c7959d9052";
+    ///
+    /// **Re-recorded 2026-12-17: parameters file format 15** (`read_stray_floor_in_census.md` §4).
+    /// Only the parameters file's md5 in the `##pvcParameters` header line moved: with the old
+    /// file's md5 put back, the old checksum returns exactly. It was `4b6431f5ded05ef94160d7c7959d9052`. Recorded in the
+    /// Linux container (arm64).
+    const OF_21_SAMPLES_CALLS_MD5: &str = "e75706b6a1076df8ad52faa785506d18";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

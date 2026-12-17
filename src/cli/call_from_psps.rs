@@ -824,8 +824,14 @@ fn run_one_pass(
                     .iter()
                     .map(|sample| (&*sample.sample, sample.read_groups.as_slice()))
                     .collect();
-                crate::calling::read_stray::ReadStrayParameters::from_section(section, &samples)
-                    .map_err(|source| CallFromPspsCliError::ReadStray { source })?
+                // **Only the first pass's own rows, until step 3 of
+                // `read_stray_floor_in_census.md`**: the rows `estimate-parameters` writes for the
+                // deep read groups are not read yet, so a run calls as it did before they existed.
+                crate::calling::read_stray::ReadStrayParameters::from_section(
+                    &section.fitted_by_first_pass(),
+                    &samples,
+                )
+                .map_err(|source| CallFromPspsCliError::ReadStray { source })?
             }
             _ => crate::calling::read_stray::ReadStrayParameters::absent(read_groups.len()),
         };

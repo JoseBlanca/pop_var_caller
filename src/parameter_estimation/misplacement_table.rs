@@ -686,6 +686,15 @@ pub fn foreign_share(floor: f64, expected_reference_in_foreign: f64) -> f64 {
     (floor / expected_reference_in_foreign.max(1e-12)).clamp(0.0, 0.5)
 }
 
+/// `E[1 − p]` where it cannot be measured: a lone sample, or no homozygous-alternative site. The
+/// site prior's expectation at the stated human prior, about a third (spec §5.2).
+pub const REFERENCE_IN_FOREIGN_UNMEASURED: f64 = 1.0 / 3.0;
+
+/// **A sample's genotype is taken as the alternative homozygote, for `E[1 − p]`, when its own
+/// reads give it this share of the likelihood or more** (spec §5.2). The first pass and
+/// `estimate-parameters` use the same bar.
+pub const HOMOZYGOUS_ALTERNATIVE_SHARE: f64 = 0.999;
+
 /// **The mean depth from which a sample's table is learned from its own reads** (spec §3.3): the
 /// threshold the base-quality recalibration uses.
 pub const MIN_MEAN_DEPTH_FOR_OWN_READS: f64 = 15.0;

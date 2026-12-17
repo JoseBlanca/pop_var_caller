@@ -526,6 +526,55 @@ writes the whole section with its own fit (`misplacement::write_into`,
 `call_from_psps/misplacement.rs:166-171`), replacing the new rows. The calls of a full run are
 unchanged; what changes is the file `estimate-parameters` writes.
 
+### 4.7 Built (2026-12-17): where the build departs from §4.1–§4.6
+
+Step 2 is built: `src/cli/estimate_parameters/misplacement.rs` (the fit and the rows),
+`src/parameter_estimation/joint/reference_in_foreign.rs` (`E[1 − p]`), the format-15 keys, their
+validation and `Misplacement::fitted_by_estimate_parameters` in `src/calling/parameters_file/`, and
+`OpenPspCohort::misplacement_shapes` (`src/run/psp_caller.rs`), which `MisplacementPlan::of` now
+reads too. Departures:
+
+1. **`call-from-psps` reads only the `first_pass` rows until step 3** (`fitted_by_first_pass`,
+   `src/cli/call_from_psps.rs`). §4.6 says the first pass replaces the new rows, which holds where
+   the autozygosity step runs. A calling pass that runs without it (`PVC_AUTOZYGOSITY=off`, a file
+   at another ploidy, or `PVC_AUTOZYGOSITY=use` on an `estimate-parameters` file) reads the file
+   as `estimate-parameters` wrote it, and would have scored deep read groups with their tables.
+2. **One validation rule waits for step 3**: that a `first_pass` row in a format-15 file never says
+   `own_reads` and never holds a foreign share. The first pass still writes such rows for deep
+   samples, into the format-15 file `estimate-parameters` wrote; with the rule, the calling pass
+   would refuse its own first pass's file. The format-14 refusal of §7, question 5, is also step
+   3's, in the reader.
+3. **`E[1 − p]` is measured only where it is wanted**: `JointFitConfig::reference_in_foreign_for`
+   names the deep samples, and a run with none, or a cohort of one, skips it. The frequency `p`
+   starts at the read share with the error taken out and is refined by at most 5 rounds of the
+   fixed point, stopping once no position moves by 10⁻⁴; each sample is scored at the mean of its
+   read groups' fitted error rates (its sections are pooled), with likelihoods taken in logs.
+4. **A row's `sites` is the number of sites the census's sample stands for** (each kept site times
+   its weight), where the first pass wrote the sites offered. The two are equal wherever the
+   sample stayed under its bound.
+5. **`foreign_share_from` on an `estimate_parameters` row without `s`** is `contamination` where the
+   contamination fit measured that read group, `none` otherwise.
+6. **Bands are runs of consecutive deep samples, at most 8**, so a shallow sample's sites are never
+   decoded.
+7. **`PVC_MISPLACEMENT_DUMP` is written by both commands until step 3**: `estimate-parameters`
+   dumps each deep read group's sites; the first pass still dumps its own.
+8. **The end-to-end test does not walk a cohort without the read-stray model**: `PVC_READ_STRAY` is
+   read once a process. Such a census keeps no sites, and the command then writes no section,
+   the same path as a cohort with no deep sample.
+9. **`--call-satellites` now changes the parameters file**: a walk that stores the satellite keeps
+   the sites inside it in the site sample, so `psps_written_with_call_satellites_fit_to_the_same_file_as_without`
+   compares `[misplacement]` on its own (same rows, no fewer sites) and the rest of the file whole.
+10. **The checksums in `src/cli/cross_platform_digests.rs` were re-recorded**: the parameters
+    files differ only in `format_version` and the section's note (put back, the old checksums
+    return), and the VCFs only in the parameters file's md5 on the `##pvcParameters` line.
+11. **The leave-one-out frequency moved to `parameter_estimation::leave_one_out`**: `E[1 − p]`
+    reads `frequency_without_sample`, and `parameter_estimation` may not import from `calling`
+    (`tests/module_architecture.rs`). `calling::local_inbreeding::model` re-exports both functions,
+    so its callers are unchanged.
+
+**Not done here**: the census-side amendments of §6 (`parameter_prepass_joint_records.md` §5,
+§6.2, and `psp_census_pair.md`'s version table) belong to step 1 and are not yet in those specs.
+
 ## 5. Step 3 — `call-from-psps` scores the first pass with the deep tables
 
 ### 5.1 The first pass

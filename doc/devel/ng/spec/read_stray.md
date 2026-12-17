@@ -268,6 +268,24 @@ absent), and so do the windowed inbreeding's segments, which are fitted from the
 applies to calling. Fitting the segments again with the table is a later change, if the
 measurements ask for it.
 
+> **AMENDED 2026-12-17 (owner-approved, `impl_plan/read_stray_floor_in_census.md`): a deep
+> sample's table is fitted in `estimate-parameters`, from a site sample its census keeps.** A
+> sample of mean depth 15 or more is fitted from its own reads alone, so it needs no other sample's
+> genotypes and no walk through calling. `generate-psps` keeps, in each psp's census, the same
+> bounded sample of two-allele SNP sites the first pass keeps (one section a read group, census
+> version 6), and `estimate-parameters` fits each deep read group's table, floor and foreign share
+> from it, writing them as `[misplacement]` rows marked `fitted_by = "estimate_parameters"` (§6).
+> The amendment of 2026-12-13 against the census still holds for the 2 million positions every
+> sample keeps alike: this uses a separate, per-read-group sample of the sample's own sites, not
+> those positions. **Shallow cohort samples are fitted in the first pass, as before**: their
+> settled sites need the other samples' genotypes, which only the first pass has.
+>
+> *Built in two steps.* Step 2 of that plan (2026-12-17) writes the deep rows; until step 3 is
+> built, the first pass still fits every sample itself, replaces the section with its own rows,
+> and calling reads only those, so calls do not change. Step 3 makes the first pass score deep
+> read groups with their `estimate_parameters` tables, which replaces the paragraph above for
+> deep samples.
+
 **The model** (prototype `tmp/rs/em_fit.py`, phase-1 report §3.8) is fitted at biallelic SNP sites
 of the sample:
 
@@ -623,6 +641,15 @@ base are:
   `α_ref / (α_ref + α_alt + 2)`, about a third at the stated human prior. Soft: a neutral spectrum
   stands in for the contaminant's population.
 
+  > **AMENDED 2026-12-17 (`impl_plan/read_stray_floor_in_census.md` §4.3): for a deep sample in a
+  > cohort, `E[1 − p]` is averaged over the census's kept positions**, not every two-allele site of
+  > the cohort: the positions where the sample's own reads give the alternative homozygote 0.999 of
+  > the likelihood or more, at each the cohort's frequency of the reference allele with the sample
+  > left out (`src/parameter_estimation/joint/reference_in_foreign.rs`). The other samples' reads
+  > at a deep sample's own homozygous sites are in no census, so these are the only positions
+  > every census holds. A human sample has about 1,000 such positions among the 2 million kept;
+  > the row records the count (`reference_in_foreign_positions`), so a thin estimate is visible.
+
 **What one sample can see.** HG002, which has no known contamination, has `φ` of 0.11 to 0.15 per
 1,000 at MAPQ 70. A 2% contaminant would add about 6 per 1,000, so a share well under 1% is visible
 at one sample at 30x. At 3x the same sites hold a tenth of the reads, so the share is about three
@@ -644,10 +671,10 @@ batch-based fit runs (§10 Q4).
 
 | number | grain | fitted by | when not identified | soft? |
 |---|---|---|---|---|
-| `t_k`, the misplacement table | read group | `call-from-psps`'s first pass, EM of §3.3 | absent: stated MAPQ | — |
-| `h_k`, a heterozygote's alternative share per class | read group | the same EM | 0.5 | used only by the fit |
-| `φ`, the floor | read group | the same EM, top class | absent | — |
-| `s`, foreign share without batches | read group | §5.2 | absent | `E[1 − p]` at one sample |
+| `t_k`, the misplacement table | read group | `estimate-parameters` (deep samples, from the census's site sample) and `call-from-psps`'s first pass (shallow cohort samples), EM of §3.3 | absent: stated MAPQ | — |
+| `h_k`, a heterozygote's alternative share per class | read group | the same EM, in the same two places | 0.5 | used only by the fit |
+| `φ`, the floor | read group | the same EM, top class, in the same two places | absent | — |
+| `s`, foreign share from the floor | read group | §5.2: `estimate-parameters` for deep samples, with `E[1 − p]` from the census | absent | `E[1 − p]` at one sample |
 | `B`, the fragment-length bound | read group | recalibration's first pass: the 99.9th percentile of proper pairs' fragment lengths | 1,500 bases | yes |
 | `π_d`, copies the aligner could not see | sample | as today | `1 × 10⁻⁴` | yes |
 | the sample's own variants, for the fingerprint (§3.5, proposed) | sample | `call-from-psps`'s first pass: non-reference posterior 1/2 or more | the position counts as the sample's own: no fingerprint | — |
@@ -762,7 +789,7 @@ Settled 2026-12-13; the owner delegated them. Each names the measurement that wo
 | mapping-quality contrast | `src/calling/likelihood/mapping_contrast.rs` | off where a table is fitted |
 | mate position | `src/read/aligned_read.rs:158-168` | read into the class |
 | first pass | `src/base_quality_recalibration/` | also measures `B` and the top MAPQ |
-| the fit's sites | `call-from-psps`'s first pass: `src/cli/call_from_psps/autozygosity.rs`, `src/calling/local_inbreeding/first_pass.rs` | also keeps each sample's reads by class at two-allele SNP sites |
+| the fit's sites | deep samples: the census's site sample, gathered by `src/run/misplacement_sites.rs` and fitted in `src/cli/estimate_parameters/misplacement.rs`; shallow cohort samples: `call-from-psps`'s first pass (`src/cli/call_from_psps/autozygosity.rs`, `src/calling/local_inbreeding/first_pass.rs`) | keeps each sample's reads by class at two-allele SNP sites |
 | genetic groups | `TwoAlleleSiteLikelihoods::group_copies`, `frequency_without_sample_from_groups` (`local_inbreeding/model.rs`) | supplies the leave-one-out group frequency |
 | writing a section into `--parameters` | `with_autozygosity`, `write_replacing` (`autozygosity.rs`) | the same for `[misplacement]` |
 | contamination fit | `src/parameter_estimation/joint/contamination.rs`, `fit.rs:2178` | unchanged; `s` fills the other branch |

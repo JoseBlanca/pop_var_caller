@@ -44,7 +44,8 @@ pub fn class_reads_of(
 /// input sites are appended to that file as TSV (site, weight, prior, class, reference reads,
 /// alternative reads, base error), one line a class at a site, so fit variants can be tried
 /// outside the caller. Unset, nothing is written. A write that fails is reported and ignored.
-fn dump_fit_sites(sites: &[FitSite]) {
+/// Called by the first pass and by `estimate-parameters`, each where it fits a deep read group.
+pub fn dump_fit_sites(sites: &[FitSite]) {
     use std::io::Write as _;
     let Some(path) = std::env::var_os("PVC_MISPLACEMENT_DUMP") else {
         return;
@@ -112,13 +113,8 @@ fn dump_offered_site(contig: u32, position: u64, read_group: u32, reads: &[Class
     }
 }
 
-/// **A sample's genotype is taken as the alternative homozygote, for `E[1 − p]`, when its own
-/// reads give it this share of the likelihood or more.**
-const HOMOZYGOUS_ALTERNATIVE_SHARE: f64 = 0.999;
-
-/// `E[1 − p]` where it cannot be measured: a lone sample, or no homozygous-alternative site. The
-/// site prior's expectation at the stated human prior, about a third (spec §5.2).
-pub const REFERENCE_IN_FOREIGN_UNMEASURED: f64 = 1.0 / 3.0;
+use crate::parameter_estimation::misplacement_table::HOMOZYGOUS_ALTERNATIVE_SHARE;
+pub use crate::parameter_estimation::misplacement_table::REFERENCE_IN_FOREIGN_UNMEASURED;
 
 /// **What the first pass gathers for the misplacement fit, and the fit at its end** (spec §3.3).
 /// One collector a run; each site is offered once, in the walk's order.

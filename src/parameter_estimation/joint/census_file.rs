@@ -2491,6 +2491,71 @@ mod tests {
         assert_eq!(taken(&mut on_disk, 1..2), expected[1..].to_vec());
     }
 
+    /// **The fit from the census is the fit from the same sites, to the bit**
+    /// (`read_stray_floor_in_census.md` §4.5): `fit_own_reads` on the sites a section decodes to
+    /// equals it on the sites before they were encoded. Two tiers, the lower one sampled (its
+    /// sites weigh four each), with a reference read at the top class one site in twenty and reads
+    /// below the top MAPQ, so every part of the fit has something to do.
+    #[test]
+    fn the_fit_from_a_decoded_section_is_the_fit_from_the_sites_before() {
+        use crate::parameter_estimation::misplacement_table::{
+            ClassReads, IN_PLACE, TOP_MAPQ_PART, class_index, fit_own_reads,
+        };
+        let top = class_index(TOP_MAPQ_PART, IN_PLACE);
+        let low = class_index(3, IN_PLACE);
+        let top_sites: Vec<Vec<ClassReads>> = (0..3_000_u32)
+            .map(|site| {
+                let reference = u32::from(site % 20 == 0);
+                vec![ClassReads {
+                    class: top,
+                    reference,
+                    alternative: 25 - reference,
+                    error: 1e-3 * (1.0 + f64::from(site % 7) / 10.0),
+                }]
+            })
+            .collect();
+        let low_sites: Vec<Vec<ClassReads>> = (0..1_000_u32)
+            .map(|site| {
+                vec![
+                    ClassReads {
+                        class: low,
+                        reference: u32::from(site % 3 == 0),
+                        alternative: 3,
+                        error: 2e-3,
+                    },
+                    ClassReads {
+                        class: top,
+                        reference: if site % 5 == 0 { 12 } else { 0 },
+                        alternative: 12,
+                        error: 1e-3,
+                    },
+                ]
+            })
+            .collect();
+        let sites = SampledSites {
+            tiers: [
+                SampledTier {
+                    cutoff: None,
+                    sites: top_sites,
+                },
+                SampledTier {
+                    cutoff: Some(1 << 62),
+                    sites: low_sites,
+                },
+            ],
+        };
+        let key = SectionKey::MisplacementSites(ReadGroupId(0));
+        let Section::MisplacementSites(decoded) =
+            decode_section(key, &encode_misplacement_sites(&sites)).expect("its own section")
+        else {
+            panic!("a misplacement section decodes to one");
+        };
+        let before = fit_own_reads(&sites.fit_sites(), 60);
+        let after = fit_own_reads(&decoded.fit_sites(), 60);
+        assert!(before.classes[top].reads > 0.0 && before.classes[low].reads > 0.0);
+        assert_eq!(after, before);
+    }
+
     /// **A section kept under another bound is refused**, since its weights describe another
     /// sampling; and so are the shapes no walk writes.
     #[test]

@@ -94,7 +94,8 @@ pub use census_freshness::{
 };
 pub use gatherer::{CensusPlan, CensusSelection, SampleObservationGatherer, SampleWalkInputs};
 pub use psp_caller::{
-    OpenPspCohort, PspVariantCaller, StoredCohortInputs, StoredCohortTallies, StoredSample,
+    OpenPspCohort, PspVariantCaller, SampleMisplacementShape, StoredCohortInputs,
+    StoredCohortTallies, StoredSample,
 };
 #[cfg(test)]
 pub use psp_source::PspObservationSource;

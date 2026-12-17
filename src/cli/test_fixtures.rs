@@ -310,6 +310,14 @@ pub(crate) fn a_varying_cohort_with_sequencing_errors_on_disk() -> AVaryingCohor
     a_varying_cohort_built(true, 0, false, false, false, 5, 1)
 }
 
+/// **The cohort with sequencing errors read every 20 bases instead of 5**: five reads a position,
+/// below the 15 at which a sample's misplacement table is learned from its own reads. Its samples
+/// carry the names of [`a_varying_cohort_with_sequencing_errors_on_disk`]'s and the same reference,
+/// so one sample of each can be walked into one cohort of a deep and a shallow sample.
+pub(crate) fn a_shallow_varying_cohort_with_sequencing_errors_on_disk() -> AVaryingCohort {
+    a_varying_cohort_built(true, 0, false, false, false, 20, 1)
+}
+
 /// **The same, with `further_samples` samples beside the first two**, each read from one library
 /// and carrying one substitution of its own, at a site away from the tract and from every other
 /// sample's. For a cohort large enough that the fit computes its standard errors a sample's block

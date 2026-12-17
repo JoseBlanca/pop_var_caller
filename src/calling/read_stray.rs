@@ -327,6 +327,9 @@ mod tests {
             floor,
             foreign_share: floor.map(|_| 0.01),
             foreign_share_from: "floor".to_owned(),
+            fitted_by: crate::calling::parameters_file::FITTED_BY_FIRST_PASS.to_owned(),
+            expected_reference_in_foreign: None,
+            reference_in_foreign_positions: None,
         }
     }
 
@@ -397,6 +400,26 @@ mod tests {
             parameters.ln_aligner_placed(rg0, ReadClassCode::TOP_IN_PLACE, 2, 120),
             stated_ln_placed(2, 120)
         );
+    }
+
+    /// **`estimate-parameters`'s rows change nothing `call-from-psps` scores with, until step 3 of
+    /// `read_stray_floor_in_census.md`**: the run reads the first pass's rows only, so a section
+    /// whose one row `estimate-parameters` wrote, with a table and a share, gives every table
+    /// absent, as a file without the section does.
+    #[test]
+    fn rows_estimate_parameters_wrote_are_not_scored_with_yet() {
+        let mut row = read_group_row(0, "a", Some(1e-4));
+        row.fitted_by = crate::calling::parameters_file::FITTED_BY_ESTIMATE_PARAMETERS.to_owned();
+        let section = Misplacement {
+            read_groups: vec![row],
+            classes: vec![class_row("a", 0, 2, "elsewhere", 0.2)],
+        };
+        let read = ReadStrayParameters::from_section(
+            &section.fitted_by_first_pass(),
+            &[("a", &[ReadGroupId(0)])],
+        )
+        .unwrap();
+        assert_eq!(read, ReadStrayParameters::absent(1));
     }
 
     /// **A fingerprinted class row lands in the fingerprinted half of the codes** (spec §3.5), and

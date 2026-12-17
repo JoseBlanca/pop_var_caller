@@ -221,7 +221,7 @@ on a flowcell and not in a tube. A per-sample row would have to pick one fractio
 and both throw away the distinction the grain exists for
 (`run_report.rs`, since removed).
 
-### 3.4a Per read group — the misplacement table (`[misplacement]`, format 14)
+### 3.4a Per read group — the misplacement table (`[misplacement]`, formats 14 and 15)
 
 *Added 2026-12-13 ([`read_stray.md`](read_stray.md) §3, §5, §6).* For each read group:
 
@@ -240,8 +240,33 @@ read groups**, in the psp header's order, and rows go in sample-name order, so t
 depend on the order the psps were named in (the run's own read-group numbering does). The
 autozygosity fingerprint leaves the section out, as it leaves out `[autozygosity]`: both are
 written by the same pass. **A missing section means every read group's table is absent**, the
-run's state before this section existed. A run reads formats 12 to 14; a file of an earlier format
+run's state before this section existed. A run reads formats 12 to 15; a file of an earlier format
 that carries the section is refused, naming it.
+
+*Amended 2026-12-17, format 15 ([`impl_plan/read_stray_floor_in_census.md`](../impl_plan/read_stray_floor_in_census.md)
+§4.4).* **Two commands write the section.** `estimate-parameters` writes one row for each read group
+of every sample of mean depth 15 or more, fitted from the site sample its census keeps, and nothing
+for shallower samples; `call-from-psps`'s first pass writes the rest. Each row says which:
+
+| key | type | meaning |
+|---|---|---|
+| `fitted_by` | `estimate_parameters` or `first_pass` | which command wrote the row. Missing reads as `first_pass`, which every format-14 row is; a first-pass row is written without it. |
+| `expected_reference_in_foreign` | number in (0, 1] | `E[1 − p]`, what the floor was divided by for `s` (`read_stray.md` §5.2). On `estimate_parameters` rows only. |
+| `reference_in_foreign_positions` | integer | the census positions `E[1 − p]` was averaged over; 0 where it is the stated 1/3. On `estimate_parameters` rows only. |
+
+On an `estimate_parameters` row `fitted_from` is `own_reads` or `no_floor`, and `foreign_share_from`
+is `floor` wherever `s` is written, also when sequencing batches were declared; otherwise
+`contamination` where the contamination fit measured the read group, and `none`. `sites` there is
+the number of sites the census's sample stands for (each kept site times its weight), which equals
+the sites offered wherever the sample stayed under its bound. A file is refused for an
+`estimate_parameters` row in a file stamped before 15, one with another `fitted_from`, one missing
+either `E[1 − p]` key or with `E[1 − p]` outside (0, 1], a `first_pass` row carrying either key, a
+`fitted_by` that is neither word, and two rows for one read group.
+
+*Until step 3 of that plan is built*, the first pass still fits every sample, replaces the whole
+section with its own rows, and calling reads the `first_pass` rows only, so the `estimate_parameters`
+rows change no call. Step 3 makes the first pass keep them and score deep read groups with them, and
+the autozygosity fingerprint then keeps them while still leaving out the `first_pass` rows.
 
 ### 3.5 Per sample — the inbreeding coefficient
 
