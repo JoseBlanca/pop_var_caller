@@ -122,3 +122,28 @@ run):
 2. For A: is regenerating every psp acceptable (it already is for psp 1.7)?
 3. For A: should the foreign share enter the joint fit (error rates, homozygote excess) in the same
    change, or later and measured on its own? I recommend later.
+
+## 6. Option B measured (2026-12-17, 9ee1a59f, `PVC_FLOOR_FIRST=on`)
+
+Re-calls on rick from the psps and fitted parameters already there (`tmp/rs/share/rick_floor_first.sh`),
+no batches, read-stray model on, 8 threads.
+
+**10 % contamination at 30x** (inbA04, inbC04, outA02; structured simulation). Without the extra
+walk the run refused (inbC04's segments switched 31 times a megabase). With it, it calls: 27
+samples with segments, 21 not inbred, none untrustworthy. False heterozygotes (truth homozygous,
+called heterozygous) in the three contaminated samples, against the contamination model with
+batches: inbA04 6 against 10, inbC04 5 against 10, outA02 38 against 47. outA02 finds 1,048 of its
+1,077 true heterozygotes against 1,057. The 43 uncontaminated samples: 21,750 true heterozygotes
+found against 21,751.
+
+**2–5 % contamination at 30x** (the run without the walk already called): the five contaminated
+samples' false heterozygotes 3 → 2; everything else identical.
+
+**F2 at 30x**: identical calls (80,134 true heterozygotes found, 522 false heterozygotes).
+
+**HG002 at 30x**: vcfeval identical in both modes. Time: the first pass 14.5 minutes, the extra walk
+14.7, the calling pass 16.0; the extra walk adds about half to `call-from-psps`.
+
+**Reading.** Knowing the foreign share before the segments removes the refusal and gives calls at
+least as good as the contamination model's with batches, at 30x. It changes nothing where there is
+no contamination. The cost of B is one full walk; option A would remove it.
