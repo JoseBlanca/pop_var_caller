@@ -1156,14 +1156,12 @@ fn assemble_row_with(
                 ),
             ),
         };
-        // **And the foreign share `s`**, where it was fitted and no batches were declared: a
-        // foreign read shows `u` whatever the genotype (`read_stray.md` §5.1). Where the
-        // contamination fit ran, its `c` fills the slot and `s` is absent.
-        let foreign_share = if contamination.is_absent() {
-            stray.and_then(|tables| tables.foreign_share(observation.read_group))
-        } else {
-            None
-        };
+        // **And the foreign share `s`, chosen per read group** (`read_stray.md` §5.1, amended
+        // 2026-12-17): the floor's `s` where the read group has one, and then its contamination
+        // `c`, if any, is not read; otherwise `c`, which is zero for a read group the
+        // contamination fit did not measure. A foreign read shows `u` whatever the genotype, and
+        // no read counts in both slots.
+        let foreign_share = stray.and_then(|tables| tables.foreign_share(observation.read_group));
         let shown_from_elsewhere = read_from_elsewhere_shows(observation.allele);
         let is_reference = observation.allele.get() == 0;
         let misplaced_shows = elsewhere.shows(is_reference, shown_from_elsewhere);
@@ -1405,11 +1403,8 @@ fn score_partials(
                 (partial.num_reads, 0, partial.misplacement),
             ),
         };
-        let foreign_share = if contamination.is_absent() {
-            stray.and_then(|tables| tables.foreign_share(partial.read_group))
-        } else {
-            None
-        };
+        // Per read group, as for a complete observation.
+        let foreign_share = stray.and_then(|tables| tables.foreign_share(partial.read_group));
         let shown_from_elsewhere = partial_from_elsewhere_shows(partial_at, scratch);
         let reference_compatible = scratch.is_compatible(partial_at, AlleleId(0));
         let misplaced_shows = match elsewhere {
@@ -5407,53 +5402,70 @@ mod tests {
             );
         }
 
-        /// **Test 5.** Where batches are declared and contamination fitted, the foreign share is
-        /// not taken: no read counts twice. Without contamination it is, and it moves the row.
+        /// **Test 5.** The slot is chosen per read group (`read_stray.md` §5.1, amended
+        /// 2026-12-17): a read group with `s` is scored with `s` alone, its own `c` ignored, so
+        /// no read counts twice; a read group without `s` is scored with `c` alone; and a run
+        /// with no `s` anywhere gives the rows it gave before `s` existed.
+        ///
+        /// Read group 0 carries `s = 0.05`; read group 1 none. Every read group is contaminated at
+        /// `c = 0.02`.
         #[test]
-        fn where_contamination_is_fitted_the_foreign_share_is_absent() {
+        fn each_read_group_is_scored_with_its_own_share_or_with_contamination() {
             let alleles = locus(&[b"A", b"C"]);
             let table = diploid(2);
-            let supported = [observation(0, 0, 9, -27.0), observation(1, 0, 3, -9.0)];
-            let evidence = GenericSampleEvidence::new(&supported, 0.0, &[]);
+            let of_read_group = |read_group: u32| {
+                [
+                    observation(0, read_group, 9, -27.0),
+                    observation(1, read_group, 3, -9.0),
+                ]
+            };
             let mut with_share = ReadStrayParameters::absent(4);
-            for read_group in 0..4 {
-                with_share.set_read_group(ReadGroupId(read_group), None, Some(0.05));
-            }
+            with_share.set_read_group(ReadGroupId(0), None, Some(0.05));
             let without_share = ReadStrayParameters::absent(4);
-
             let fractions = every_read_group_contaminated_at(0.02);
             let frequencies = [0.9, 0.1];
-            let contaminated_with = stray_row(
-                &evidence,
-                &alleles,
-                &table,
-                one_batch(&fractions, &frequencies),
-                &with_share,
-            );
-            let contaminated_without = stray_row(
-                &evidence,
-                &alleles,
-                &table,
-                one_batch(&fractions, &frequencies),
-                &without_share,
-            );
-            assert_eq!(contaminated_with, contaminated_without);
+            let row = |supported: &[GenericObservation],
+                       contamination: ContaminationMixture<'_>,
+                       tables: &ReadStrayParameters| {
+                stray_row(
+                    &GenericSampleEvidence::new(supported, 0.0, &[]),
+                    &alleles,
+                    &table,
+                    contamination,
+                    tables,
+                )
+            };
 
-            let clean_with = stray_row(
-                &evidence,
-                &alleles,
-                &table,
-                ContaminationMixture::uncontaminated(),
-                &with_share,
+            // Read group 0: `s`, whatever the contamination says.
+            let shared = of_read_group(0);
+            let contaminated = row(&shared, one_batch(&fractions, &frequencies), &with_share);
+            let clean = row(&shared, ContaminationMixture::uncontaminated(), &with_share);
+            assert_eq!(contaminated, clean, "`c` is ignored where `s` is taken");
+            let under_c_alone = row(&shared, one_batch(&fractions, &frequencies), &without_share);
+            assert!(
+                !close(&contaminated, &under_c_alone, 1e-6),
+                "`s` moves the row away from the one `c` alone gives"
             );
-            let clean_without = stray_row(
-                &evidence,
-                &alleles,
-                &table,
-                ContaminationMixture::uncontaminated(),
-                &without_share,
+
+            // Read group 1: no `s`, so `c`, exactly as a run without any `s` scores it.
+            let unshared = of_read_group(1);
+            assert_eq!(
+                row(&unshared, one_batch(&fractions, &frequencies), &with_share),
+                row(
+                    &unshared,
+                    one_batch(&fractions, &frequencies),
+                    &without_share
+                ),
             );
-            assert!(!close(&clean_with, &clean_without, 1e-6));
+            assert!(!close(
+                &row(&unshared, one_batch(&fractions, &frequencies), &with_share),
+                &row(
+                    &unshared,
+                    ContaminationMixture::uncontaminated(),
+                    &with_share
+                ),
+                1e-6
+            ));
         }
     }
 }

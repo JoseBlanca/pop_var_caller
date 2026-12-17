@@ -125,6 +125,9 @@ run):
 
 ## 6. Option B measured (2026-12-17, 9ee1a59f, `PVC_FLOOR_FIRST=on`)
 
+*The switch was removed the same day, when option A was built
+(`../impl_plan/read_stray_floor_in_census.md` §5.5); this section is the record of what it measured.*
+
 Re-calls on rick from the psps and fitted parameters already there (`tmp/rs/share/rick_floor_first.sh`),
 no batches, read-stray model on, 8 threads.
 

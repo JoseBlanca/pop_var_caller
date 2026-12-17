@@ -2,9 +2,10 @@
 //! (`doc/devel/ng/impl_plan/read_stray_floor_in_census.md` §3; `read_stray.md` §3.3).
 //!
 //! A deep sample's misplacement table, floor and foreign share are fitted from a bounded sample of
-//! its two-allele SNP sites. `call-from-psps`'s first pass gathers that sample from the cohort's
-//! sites; this gathers it from the walk, one sample at a time, so that each psp's census carries
-//! it and `estimate-parameters` can fit before the first pass runs.
+//! its two-allele SNP sites. This gathers that sample from the walk, one sample at a time, so that
+//! each psp's census carries it and `estimate-parameters` fits it before `call-from-psps`'s first
+//! pass runs, which then scores the sample with what was fitted. (Until 2026-12-17 the first pass
+//! gathered the sample from the cohort's sites and fitted it itself.)
 //!
 //! # Which sites
 //!
@@ -33,6 +34,49 @@ use crate::parameter_estimation::misplacement_table::{
     ClassReads, FitSite, SampledSites, SitePrior, SiteSample, add_class_reads,
 };
 use crate::types::ReadGroupId;
+
+/// **Research aid, not a feature**: with `PVC_MISPLACEMENT_SITES=<path>` set, every site a sample
+/// offers its own-reads fit is appended to that file before any sampling, one line a read class:
+/// contig index, position as the walk gives it, read group (the sample's own id), class, reference
+/// reads, alternative reads, base error. A site's lines are written together; samples walked in
+/// parallel share the file. Unset, nothing is written.
+fn dump_offered_site(
+    contig: u32,
+    position: u64,
+    read_group: u32,
+    reads: &[(ReadGroupId, ClassReads)],
+) {
+    use std::io::Write as _;
+    use std::sync::{Mutex, OnceLock};
+    static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
+    let file = FILE.get_or_init(|| {
+        let path = std::env::var_os("PVC_MISPLACEMENT_SITES")?;
+        match std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            Ok(file) => Some(Mutex::new(file)),
+            Err(error) => {
+                tracing::warn!("PVC_MISPLACEMENT_SITES: {error}");
+                None
+            }
+        }
+    });
+    let Some(file) = file else {
+        return;
+    };
+    let mut text = String::new();
+    for (_, r) in reads {
+        text.push_str(&format!(
+            "{contig}\t{position}\t{read_group}\t{}\t{}\t{}\t{:e}\n",
+            r.class, r.reference, r.alternative, r.error
+        ));
+    }
+    if let Ok(mut file) = file.lock() {
+        let _ = file.write_all(text.as_bytes());
+    }
+}
 
 /// **The sites one sample offers its own-reads misplacement fit, gathered as its psp is written.**
 ///
@@ -86,6 +130,12 @@ impl MisplacementSiteGatherer {
                     .take_while(|(of, _)| *of == group)
                     .count();
             if let Ok(at) = self.sampled.binary_search_by_key(&group, |(of, _)| *of) {
+                dump_offered_site(
+                    locus.region.contig.get(),
+                    locus.region.start.get(),
+                    group.get(),
+                    &self.reads[start..end],
+                );
                 self.sampled[at].1.offer(
                     key,
                     FitSite {

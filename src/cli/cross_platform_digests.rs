@@ -391,7 +391,17 @@ mod tests {
     /// `call-from-psps` left, whose first pass replaces the section, so only the `format_version`
     /// line and the section's note moved: with 14 and the old note put back, the old checksum
     /// returns exactly. It was `401ed64b77df1b8e7eccb9723e924837`. Recorded in the Linux container (arm64).
-    const FITTED_PARAMETERS_MD5: &str = "56194d65258b4d8cec8cd28528b95901";
+    ///
+    /// **Re-recorded 2026-12-17: the first pass keeps the deep rows** (`read_stray_floor_in_census.md`
+    /// §5). Every sample here reads about 18 reads a position, so each is deep and
+    /// `estimate-parameters` writes its read groups' `[misplacement]` rows; the first pass now
+    /// writes them back unchanged where it used to replace them with its own fit. Only those rows
+    /// moved: each gains `fitted_by`, `expected_reference_in_foreign` and
+    /// `reference_in_foreign_positions`, and its `sites` is the sample's own two-allele sites
+    /// (1 a read group) instead of the cohort's (2). Every row was and is `no_floor`, with no
+    /// table and no foreign share, so nothing is scored differently. It was `56194d65258b4d8cec8cd28528b95901`. Recorded in
+    /// the Linux container (arm64).
+    const FITTED_PARAMETERS_MD5: &str = "0ba777349c124068634a13f63cbb0885";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -715,7 +725,13 @@ mod tests {
     /// Only the parameters file's md5 in the `##pvcParameters` header line moved: with the old
     /// file's md5 put back, the old checksum returns exactly. It was `67d7a8105f995fdf12ed3dfc99d42b69`. Recorded in the
     /// Linux container (arm64).
-    const CALLS_MD5: &str = "459bdca87f548f84894a841591c5b67c";
+    ///
+    /// **Re-recorded 2026-12-17: the first pass keeps the deep rows** (`read_stray_floor_in_census.md`
+    /// §5). Only the parameters file's md5 in the `##pvcParameters` header line moved: with the old
+    /// file's md5 put back, the old checksum returns exactly. No genotype, QUAL or FILTER moved: the
+    /// deep rows hold no table and no foreign share. It was `459bdca87f548f84894a841591c5b67c`. Recorded in the Linux container
+    /// (arm64).
+    const CALLS_MD5: &str = "c4a98be6fceffe805979094d64716f97";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -959,7 +975,17 @@ mod tests {
     /// `call-from-psps` left, whose first pass replaces the section, so only the `format_version`
     /// line and the section's note moved: with 14 and the old note put back, the old checksum
     /// returns exactly. It was `37e6b206fa993e95843ec323a4d65575`. Recorded in the Linux container (arm64).
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "344242843ee543c0d40a64b47c69456e";
+    ///
+    /// **Re-recorded 2026-12-17: the first pass keeps the deep rows** (`read_stray_floor_in_census.md`
+    /// §5). Every sample here reads about 18 reads a position, so each is deep and
+    /// `estimate-parameters` writes its read groups' `[misplacement]` rows; the first pass now
+    /// writes them back unchanged where it used to replace them with its own fit. Only those rows
+    /// moved: each gains `fitted_by`, `expected_reference_in_foreign` and
+    /// `reference_in_foreign_positions`, and its `sites` is the sample's own two-allele sites
+    /// (1 a read group) instead of the cohort's (2). Every row was and is `no_floor`, with no
+    /// table and no foreign share, so nothing is scored differently. It was `344242843ee543c0d40a64b47c69456e`. Recorded in
+    /// the Linux container (arm64).
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "711799c2bd9d794b6aa26bb5680a2c6f";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1272,7 +1298,13 @@ mod tests {
     /// Only the parameters file's md5 in the `##pvcParameters` header line moved: with the old
     /// file's md5 put back, the old checksum returns exactly. It was `3bcf768208d8182fbfe693abf37aa42f`. Recorded in the
     /// Linux container (arm64).
-    const WITH_ERRORS_CALLS_MD5: &str = "33fbe834f806328b8ffefa826600f99a";
+    ///
+    /// **Re-recorded 2026-12-17: the first pass keeps the deep rows** (`read_stray_floor_in_census.md`
+    /// §5). Only the parameters file's md5 in the `##pvcParameters` header line moved: with the old
+    /// file's md5 put back, the old checksum returns exactly. No genotype, QUAL or FILTER moved: the
+    /// deep rows hold no table and no foreign share. It was `33fbe834f806328b8ffefa826600f99a`. Recorded in the Linux container
+    /// (arm64).
+    const WITH_ERRORS_CALLS_MD5: &str = "bda7b467f6fa70f20208351ca42f085e";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1529,7 +1561,17 @@ mod tests {
     /// `call-from-psps` left, whose first pass replaces the section, so only the `format_version`
     /// line and the section's note moved: with 14 and the old note put back, the old checksum
     /// returns exactly. It was `a522c31d8230fd12d5b731b5a9c259e6`. Recorded in the Linux container (arm64).
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "a323d3d0d1d89cefc975a8a1964f8a11";
+    ///
+    /// **Re-recorded 2026-12-17: the first pass keeps the deep rows** (`read_stray_floor_in_census.md`
+    /// §5). Every sample here reads about 18 reads a position, so each is deep and
+    /// `estimate-parameters` writes its read groups' `[misplacement]` rows; the first pass now
+    /// writes them back unchanged where it used to replace them with its own fit. Only those rows
+    /// moved: each gains `fitted_by`, `expected_reference_in_foreign` and
+    /// `reference_in_foreign_positions`, and its `sites` is the sample's own two-allele sites
+    /// (1 to 3 a read group) instead of the cohort's (21). Every row was and is `no_floor`, with no
+    /// table and no foreign share, so nothing is scored differently. It was `a323d3d0d1d89cefc975a8a1964f8a11`. Recorded in
+    /// the Linux container (arm64).
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "b34244af59c1b7a0033a113566b331b6";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1872,7 +1914,13 @@ mod tests {
     /// Only the parameters file's md5 in the `##pvcParameters` header line moved: with the old
     /// file's md5 put back, the old checksum returns exactly. It was `4b6431f5ded05ef94160d7c7959d9052`. Recorded in the
     /// Linux container (arm64).
-    const OF_21_SAMPLES_CALLS_MD5: &str = "e75706b6a1076df8ad52faa785506d18";
+    ///
+    /// **Re-recorded 2026-12-17: the first pass keeps the deep rows** (`read_stray_floor_in_census.md`
+    /// §5). Only the parameters file's md5 in the `##pvcParameters` header line moved: with the old
+    /// file's md5 put back, the old checksum returns exactly. No genotype, QUAL or FILTER moved: the
+    /// deep rows hold no table and no foreign share. It was `e75706b6a1076df8ad52faa785506d18`. Recorded in the Linux container
+    /// (arm64).
+    const OF_21_SAMPLES_CALLS_MD5: &str = "0012f2fa925ea251c063b132d66c92ff";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).

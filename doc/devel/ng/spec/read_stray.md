@@ -280,11 +280,18 @@ measurements ask for it.
 > those positions. **Shallow cohort samples are fitted in the first pass, as before**: their
 > settled sites need the other samples' genotypes, which only the first pass has.
 >
-> *Built in two steps.* Step 2 of that plan (2026-12-17) writes the deep rows; until step 3 is
-> built, the first pass still fits every sample itself, replaces the section with its own rows,
-> and calling reads only those, so calls do not change. Step 3 makes the first pass score deep
-> read groups with their `estimate_parameters` tables, which replaces the paragraph above for
-> deep samples.
+> **The first pass scores deep read groups with their tables** (step 3 of that plan, built
+> 2026-12-17). This replaces, for deep samples, the paragraph above ("In the first build, the
+> first pass's own likelihoods use the stated values"): the first pass reads the
+> `estimate_parameters` rows, so a deep read group's reads are scored with its table (and the
+> mapping-quality contrast is off for them, §7) and with its foreign share `s`, and the windowed
+> inbreeding's segments are fitted from those likelihoods. A shallow read group is still scored
+> with its table absent on the first pass, where its table is fitted. The first pass writes the
+> section back with the `estimate_parameters` rows unchanged and its own rows replacing any an
+> earlier run left. A parameters file whose section lacks an `estimate_parameters` row for a read
+> group of a deep sample, or of a format before 15, is refused for psps walked under this model,
+> with a message to run `estimate-parameters` again (plan §5.1, §7 question 5;
+> `parameters_file.md` §3.4a).
 
 **The model** (prototype `tmp/rs/em_fit.py`, phase-1 report §3.8) is fitted at biallelic SNP sites
 of the sample:
@@ -623,6 +630,25 @@ Each read group has one foreign share and one estimator that fills it:
 not added to `c`. The misplacement table measures only what rises above the floor (§3.3), so a
 foreign read, which shows up at every MAPQ, is never read as misplaced.
 
+> **AMENDED 2026-12-17 (owner-approved, `impl_plan/read_stray_floor_in_census.md` §1.2, §5.3): the
+> estimator is chosen per read group, not by whether batches were declared.** A read group with
+> `s` (a deep sample's, fitted by `estimate-parameters` wherever its floor is measured) is scored
+> `(1 − s) · own + s · u` on its SNP and indel reads, and its contamination `c`, if the batch-based
+> fit also measured it, is not read there. A read group without `s` is scored
+> `(1 − c) · own + c · q(o)`, with `c` zero where the contamination fit did not measure it. So
+> batches no longer decide the slot for a deep sample, and still no read counts twice.
+>
+> | sample | batches declared | no batches |
+> |---|---|---|
+> | deep (15 reads a position or more) | `s` on SNP/indel reads; `c` on repeat-tract reads | `s` |
+> | shallow, in a cohort | `c` | nothing |
+> | shallow, alone | refused by the contamination fit, as before | nothing |
+>
+> **Repeat-tract reads take `c` only** (owner's decision, plan §7 question 3): the repeat-tract
+> likelihood reads the contamination mixture and never `s`. The contamination fit itself is
+> unchanged, deep samples included, so a batched run carries both `c` and `s` for a deep read group,
+> one a check on the other.
+
 ### 5.2 The share from the floor
 
 At a deep sample's homozygous-alternative sites, its reads at the top class showing the reference
@@ -674,7 +700,7 @@ batch-based fit runs (§10 Q4).
 | `t_k`, the misplacement table | read group | `estimate-parameters` (deep samples, from the census's site sample) and `call-from-psps`'s first pass (shallow cohort samples), EM of §3.3 | absent: stated MAPQ | — |
 | `h_k`, a heterozygote's alternative share per class | read group | the same EM, in the same two places | 0.5 | used only by the fit |
 | `φ`, the floor | read group | the same EM, top class, in the same two places | absent | — |
-| `s`, foreign share from the floor | read group | §5.2: `estimate-parameters` for deep samples, with `E[1 − p]` from the census | absent | `E[1 − p]` at one sample |
+| `s`, foreign share from the floor | read group | §5.2: `estimate-parameters` for deep samples, with `E[1 − p]` from the census; taken per read group wherever present, batches or not (§5.1) | absent | `E[1 − p]` at one sample |
 | `B`, the fragment-length bound | read group | recalibration's first pass: the 99.9th percentile of proper pairs' fragment lengths | 1,500 bases | yes |
 | `π_d`, copies the aligner could not see | sample | as today | `1 × 10⁻⁴` | yes |
 | the sample's own variants, for the fingerprint (§3.5, proposed) | sample | `call-from-psps`'s first pass: non-reference posterior 1/2 or more | the position counts as the sample's own: no fingerprint | — |
@@ -736,6 +762,9 @@ Same shape as the other sections (`parameters_file.md` §3.3).
 4. The EM recovers a planted table from simulated reads at 30x, and at 3x with settled sites; at 3x
    without them, it reports the table absent.
 5. Where batches are declared and contamination fitted, `s` is absent (no double count).
+   *Amended 2026-12-17 (§5.1):* a read group with `s` is scored with `s` alone, its `c` ignored; a
+   read group without `s` is scored with `c` alone; a run with no `s` anywhere gives the rows it
+   gave before `s` existed.
 6. At three reads a position, a true heterozygote's lone reference read gets a reference-at-homozygous
    count no larger than `confirmation_at` at depth 3, and the call keeps `0/1`.
 

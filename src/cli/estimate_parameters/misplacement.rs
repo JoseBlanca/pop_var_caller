@@ -14,7 +14,6 @@ use std::collections::BTreeMap;
 
 use rayon::prelude::*;
 
-use crate::calling::misplacement_collector::dump_fit_sites;
 use crate::calling::parameters_file::{
     FITTED_BY_ESTIMATE_PARAMETERS, Misplacement, MisplacementClassRow, MisplacementReadGroupRow,
 };
@@ -23,7 +22,8 @@ use crate::parameter_estimation::joint::contamination::ContaminationEstimate;
 use crate::parameter_estimation::joint::fit::JointFit;
 use crate::parameter_estimation::joint::reference_in_foreign::ReferenceInForeign;
 use crate::parameter_estimation::misplacement_table::{
-    ReadGroupFit, SampleRoute, SampledSites, fit_own_reads, foreign_share, table_of,
+    FitSite, ReadGroupFit, SampleRoute, SampledSites, SitePrior, fit_own_reads, foreign_share,
+    table_of,
 };
 use crate::read::read_class::ReadGroupShape;
 use crate::run::{OpenPspCohort, SampleMisplacementShape};
@@ -240,6 +240,42 @@ fn rows_of(
     Misplacement {
         read_groups: rows,
         classes,
+    }
+}
+
+/// **Research aid, not a feature**: with `PVC_MISPLACEMENT_DUMP=<path>` set, each deep read
+/// group's fit sites are appended to that file as TSV (site, weight, prior, class, reference
+/// reads, alternative reads, base error), one line a class at a site, so fit variants can be tried
+/// outside the caller. Unset, nothing is written. A write that fails is reported and ignored.
+/// The only writer: the deep read groups are fitted here and nowhere else.
+fn dump_fit_sites(sites: &[FitSite]) {
+    use std::io::Write as _;
+    let Some(path) = std::env::var_os("PVC_MISPLACEMENT_DUMP") else {
+        return;
+    };
+    let written = (|| -> std::io::Result<()> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?;
+        let mut out = std::io::BufWriter::new(file);
+        for (at, site) in sites.iter().enumerate() {
+            let prior = match site.prior {
+                SitePrior::Shared => "shared".to_owned(),
+                SitePrior::Settled([rr, ra, aa]) => format!("{rr},{ra},{aa}"),
+            };
+            for r in &site.reads {
+                writeln!(
+                    out,
+                    "{at}\t{}\t{prior}\t{}\t{}\t{}\t{:e}",
+                    site.weight, r.class, r.reference, r.alternative, r.error
+                )?;
+            }
+        }
+        out.flush()
+    })();
+    if let Err(error) = written {
+        tracing::warn!("PVC_MISPLACEMENT_DUMP: {error}");
     }
 }
 

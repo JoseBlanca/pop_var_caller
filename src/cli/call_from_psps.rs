@@ -479,46 +479,23 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         .ok_or(AutozygosityStepError::NeedsParametersFile)?;
     if mode.estimates() {
         let emission = autozygosity::emission_path_beside(&parameters);
-        let floor_first = floor_first_from_environment();
         let first = run_one_pass(
             args,
             Pass::First {
                 emission: &emission,
-                scored_with_tables: false,
             },
         )?
         .expect("the first pass returns its outcome");
         // **The misplacement tables go into the parameters file first**, so the calling pass
-        // reads them with the rest (`read_stray.md` §3.3). The fingerprint leaves them out.
+        // reads them with the rest (`read_stray.md` §3.3). The fingerprint leaves out the rows
+        // the first pass wrote, and keeps the ones `estimate-parameters` wrote, which shaped the
+        // segments.
         if let Some(section) = first.misplacement.clone() {
             for line in misplacement::report_lines(&section) {
                 eprintln!("{line}");
             }
             misplacement::write_into(&parameters, section)?;
         }
-        // **Research (`PVC_FLOOR_FIRST=on`): the first pass again, scored with the tables and
-        // foreign shares just fitted**, so the segments are fitted under the contamination calling
-        // will use (`doc/devel/ng/research/read_stray_floor_before_segments.md`, option B). The
-        // tables stay the ones the walk above fitted; this walk only rewrites the emissions.
-        let first = if floor_first && first.misplacement.is_some() {
-            let started = Instant::now();
-            let mut again = run_one_pass(
-                args,
-                Pass::First {
-                    emission: &emission,
-                    scored_with_tables: true,
-                },
-            )?
-            .expect("the first pass returns its outcome");
-            eprintln!(
-                "floor first: the first pass again, scored with the fitted tables, {:.1} s",
-                started.elapsed().as_secs_f64()
-            );
-            again.misplacement = first.misplacement;
-            again
-        } else {
-            first
-        };
         let fingerprint = autozygosity::fingerprint_of(&parameters, &first.psps)?;
         let summary = autozygosity::fit_and_write(
             &emission,
@@ -569,21 +546,6 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
     Ok(())
 }
 
-/// **Whether `PVC_FLOOR_FIRST` asks for the first pass to be walked twice** — once to fit the
-/// misplacement tables and foreign shares, once to score the segments' likelihoods with them.
-/// Research switch, off by default.
-///
-/// # Panics
-///
-/// On a value other than `on` or `off`, so a typo cannot run the wrong arm silently.
-fn floor_first_from_environment() -> bool {
-    match std::env::var("PVC_FLOOR_FIRST").as_deref() {
-        Err(_) | Ok("" | "off") => false,
-        Ok("on") => true,
-        Ok(other) => panic!("PVC_FLOOR_FIRST={other}: expected on or off"),
-    }
-}
-
 /// **Which pass a run of the command makes.**
 #[derive(Clone, Copy)]
 enum Pass<'a> {
@@ -591,13 +553,10 @@ enum Pass<'a> {
     /// `with_segments` (the segments file beside `--parameters`).
     Calling { with_segments: bool },
     /// The autozygosity step's first pass: every coefficient 0, no VCF, the biallelic SNP sites'
-    /// likelihoods written to `emission`. Under the read-stray model its reads are scored with
-    /// every misplacement table absent, where the tables are fitted, or with the parameters file's
-    /// tables where `scored_with_tables` (the research walk of `PVC_FLOOR_FIRST`).
-    First {
-        emission: &'a Path,
-        scored_with_tables: bool,
-    },
+    /// likelihoods written to `emission`. Under the read-stray model the deep samples' reads are
+    /// scored with the tables and foreign shares `estimate-parameters` fitted, and the shallow
+    /// samples' with every table absent, which is where their tables are fitted.
+    First { emission: &'a Path },
 }
 
 /// What the first pass hands the fit.
@@ -678,7 +637,7 @@ fn run_one_pass(
     // behind, and before the reference is read, so everything that takes time is in it.
     let started = Instant::now();
     let log = match pass {
-        Pass::First { emission, .. } => {
+        Pass::First { emission } => {
             let mut name = emission.as_os_str().to_os_string();
             name.push(".log");
             PathBuf::from(name)
@@ -802,38 +761,41 @@ fn run_one_pass(
         segmentation.inputs().repeat_tract_criteria(),
     )?;
     // **Scored under the read-stray model where the psps were walked under it** (`read_stray.md`
-    // §3.1): with the parameters file's tables on the calling pass, and with every table absent on
-    // the first pass, which is where the tables are fitted (§3.3).
+    // §3.1, §3.3; `read_stray_floor_in_census.md` §5.1). On the first pass, the rows
+    // `estimate-parameters` wrote: the deep samples' tables and foreign shares, so the segments
+    // are fitted under them; the shallow samples' tables are absent, which is where the first pass
+    // fits them. On the calling pass, every row. A file that lacks a deep sample's rows is
+    // refused: it was written before `estimate-parameters` fitted them, or for other psps.
     let read_stray_on = cohort
         .read_stray()
         .map_err(|source| CallFromPspsCliError::Run { source })?
         == crate::read::misplacement::ReadStray::On;
     if read_stray_on {
+        if let Some(format) = numbers.parameters_format {
+            misplacement::refuse_a_file_without_the_deep_rows(
+                format,
+                numbers.misplacement.as_ref(),
+                &cohort.misplacement_shapes(),
+                cohort.sample_names(),
+            )
+            .map_err(|source| CallFromPspsCliError::ReadStray { source })?;
+        }
         let read_groups = cohort.read_groups();
-        let tables = match (&numbers.misplacement, pass) {
-            (Some(section), Pass::Calling { .. })
-            | (
-                Some(section),
-                Pass::First {
-                    scored_with_tables: true,
-                    ..
-                },
-            ) => {
+        let tables = match &numbers.misplacement {
+            Some(section) => {
                 let samples: Vec<(&str, &[crate::types::ReadGroupId])> = read_groups
                     .read_groups_per_sample()
                     .iter()
                     .map(|sample| (&*sample.sample, sample.read_groups.as_slice()))
                     .collect();
-                // **Only the first pass's own rows, until step 3 of
-                // `read_stray_floor_in_census.md`**: the rows `estimate-parameters` writes for the
-                // deep read groups are not read yet, so a run calls as it did before they existed.
-                crate::calling::read_stray::ReadStrayParameters::from_section(
-                    &section.fitted_by_first_pass(),
-                    &samples,
-                )
-                .map_err(|source| CallFromPspsCliError::ReadStray { source })?
+                let rows = match pass {
+                    Pass::First { .. } => section.fitted_by_estimate_parameters(),
+                    Pass::Calling { .. } => section.clone(),
+                };
+                crate::calling::read_stray::ReadStrayParameters::from_section(&rows, &samples)
+                    .map_err(|source| CallFromPspsCliError::ReadStray { source })?
             }
-            _ => crate::calling::read_stray::ReadStrayParameters::absent(read_groups.len()),
+            None => crate::calling::read_stray::ReadStrayParameters::absent(read_groups.len()),
         };
         numbers.parameters.set_read_stray(tables);
     }
@@ -849,19 +811,22 @@ fn run_one_pass(
     let group_membership = numbers.parameters.group_membership().clone();
     // **The misplacement fit's plan**, on the first pass of a cohort walked under the read-stray
     // model (`read_stray.md` §3.3), built before the cohort moves into the caller.
-    let misplacement_plan = (read_stray_on
-        && matches!(
-            pass,
-            Pass::First {
-                scored_with_tables: false,
-                ..
-            }
-        ))
-    .then(|| {
+    let misplacement_plan = (read_stray_on && matches!(pass, Pass::First { .. })).then(|| {
         misplacement::MisplacementPlan::of(
             &cohort,
             &inbreeding_by_sample,
-            !numbers.parameters.view().contamination_is_absent(),
+            numbers
+                .parameters
+                .view()
+                .contamination_by_read_group()
+                .iter()
+                .map(crate::calling::likelihood::ContaminationView::was_measured)
+                .collect(),
+            numbers
+                .misplacement
+                .as_ref()
+                .map(crate::calling::parameters_file::Misplacement::fitted_by_estimate_parameters)
+                .unwrap_or_default(),
         )
     });
 
@@ -904,7 +869,7 @@ fn run_one_pass(
         .map(|entry| entry.name.clone())
         .collect();
     let caller = match pass {
-        Pass::First { emission, .. } => {
+        Pass::First { emission } => {
             return first_pass_over(
                 caller,
                 emission,
@@ -1116,7 +1081,7 @@ fn first_pass_over(
         groups.is_some(),
         &mut |region, site| {
             if let Some(collector) = collector.as_mut() {
-                collector.offer(region.contig.get(), region.start.get(), &site);
+                collector.offer(&site);
             }
             match writer.push(site_row_of(region, &site)) {
                 Ok(()) => Ok(()),
@@ -1133,7 +1098,7 @@ fn first_pass_over(
     let counts = walked.map_err(|source| CallFromPspsCliError::Run { source })?;
     let stats = writer.finish().map_err(AutozygosityStepError::from)?;
     let misplacement = misplacement_plan.zip(collector).map(|(plan, collector)| {
-        let outcomes = collector.finish(&plan.shapes, plan.contamination_fitted);
+        let outcomes = collector.finish(&plan.shapes);
         misplacement::section_of(&plan, &outcomes)
     });
     Ok(FirstPassOutcome {

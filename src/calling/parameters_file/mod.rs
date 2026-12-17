@@ -305,7 +305,10 @@ use serde::{Deserialize, Serialize};
 /// census keeps (`doc/devel/ng/impl_plan/read_stray_floor_in_census.md` §4). Each row says which
 /// command wrote it (`fitted_by`, missing on a row the first pass wrote) and, on
 /// `estimate_parameters` rows, the `E[1 − p]` its foreign share was divided by and the positions
-/// that mean rests on. A version-14 build refuses a version-15 file.
+/// that mean rests on. A version-14 build refuses a version-15 file. From version 15 a row the
+/// first pass wrote is a shallow sample's: it never says `own_reads` and never holds a foreign
+/// share (plan §5.2), and `call-from-psps` refuses a file of an earlier version for psps walked
+/// under the read-stray model.
 pub const FORMAT_VERSION: u32 = 15;
 
 /// The format that added `[autozygosity]`, each sample's fitted model of autozygosity along its
@@ -1407,7 +1410,8 @@ pub struct MisreadAfterRuns {
 }
 
 /// **`[misplacement]` — each read group's misplacement table** (`read_stray.md` §3.2, §5, §6).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The default is the section with no row.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Misplacement {
     /// One row a read group, by sample name and then the read group's index in its sample.
@@ -4011,7 +4015,8 @@ pub(crate) mod tests_support {
         }
     }
 
-    /// A `[misplacement]` section with one fitted read group and one absent.
+    /// A `[misplacement]` section as the first pass writes it: one shallow cohort read group
+    /// fitted from settled sites, and one absent.
     pub(crate) fn a_misplacement_section() -> Misplacement {
         Misplacement {
             read_groups: vec![
@@ -4021,11 +4026,11 @@ pub(crate) mod tests_support {
                     top_mapq: 60,
                     fragment_bound: 612,
                     paired: true,
-                    fitted_from: "own_reads".to_owned(),
+                    fitted_from: "settled_sites".to_owned(),
                     sites: 81_234,
                     floor: Some(0.000_125),
-                    foreign_share: Some(0.000_375),
-                    foreign_share_from: "floor".to_owned(),
+                    foreign_share: None,
+                    foreign_share_from: "none".to_owned(),
                     fitted_by: crate::calling::parameters_file::FITTED_BY_FIRST_PASS.to_owned(),
                     expected_reference_in_foreign: None,
                     reference_in_foreign_positions: None,

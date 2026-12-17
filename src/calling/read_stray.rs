@@ -12,7 +12,8 @@
 //! `d_r` arrives with the read, pooled in the psp's misplacement sums. This module supplies the
 //! other two: `a_r`, the aligner's share, from the read group's table where it was fitted and from
 //! the read's own MAPQ where it was not; and `s`, the foreign share, where it was fitted from the
-//! floor and no batches were declared.
+//! floor. A read group with `s` is scored with it whether or not batches were declared; one
+//! without it is scored with the contamination fit's `c`, if any (§5.1, amended 2026-12-17).
 //!
 //! **Present exactly where the psps were written under the read-stray model.** A run over psps
 //! written without it scores every read as principled did, with MAPQ in the read's error and in its
@@ -68,6 +69,25 @@ pub enum ReadStrayParametersError {
         "the [misplacement] section gives read group {read_group} a foreign share of {share}, outside 0 to 1/2"
     )]
     ShareOutOfRange { read_group: u32, share: f64 },
+    /// A read group of a sample of 15 reads a position or more whose table, floor and foreign
+    /// share `estimate-parameters` did not fit: the file was written by an older build, or for
+    /// other psps.
+    #[error(
+        "sample {sample} is read deeply enough (15 reads a position or more) to have its \
+         misplacement table fitted by estimate-parameters, and the parameters file has no row \
+         estimate-parameters wrote for its read group {read_group}; run estimate-parameters on \
+         these psps with this build and call with the file it writes"
+    )]
+    NoRowForADeepReadGroup { sample: String, read_group: u32 },
+    /// A parameters file of a format before the one in which `estimate-parameters` fits the deep
+    /// samples' tables, used with psps walked under the read-stray model.
+    #[error(
+        "the parameters file is of format {format}, written before estimate-parameters fitted the \
+         misplacement tables of deep samples (format {wanted}), and these psps were walked under \
+         the read-stray model; run estimate-parameters on these psps with this build and call \
+         with the file it writes"
+    )]
+    FileOlderThanItsDeepRows { format: u32, wanted: u32 },
 }
 
 /// `δ` by default: the misplacement model's divergence between copies (3 in 100).
@@ -98,8 +118,8 @@ pub const FOREIGN_VARIANT_FREQUENCY: f64 = 1.0 / 3.0;
 
 impl ReadStrayParameters {
     /// Every table and every foreign share absent: each read's aligner share at its stated MAPQ,
-    /// and no foreign share. What the first pass scores with, and what a run without a
-    /// `[misplacement]` section calls with.
+    /// and no foreign share. What a run without a `[misplacement]` section calls with, and the
+    /// starting point [`Self::from_section`] fills in.
     #[must_use]
     pub fn absent(read_group_count: usize) -> Self {
         Self {
@@ -227,7 +247,7 @@ impl ReadStrayParameters {
     }
 
     /// Set read group `read_group`'s table from `ln(1 − t_k)` per class code (`None` for a class
-    /// without an entry) and its foreign share. For tests and for the first pass's own fit.
+    /// without an entry) and its foreign share. For tests.
     pub fn set_read_group(
         &mut self,
         read_group: ReadGroupId,
@@ -402,24 +422,33 @@ mod tests {
         );
     }
 
-    /// **`estimate-parameters`'s rows change nothing `call-from-psps` scores with, until step 3 of
-    /// `read_stray_floor_in_census.md`**: the run reads the first pass's rows only, so a section
-    /// whose one row `estimate-parameters` wrote, with a table and a share, gives every table
-    /// absent, as a file without the section does.
+    /// **The first pass scores with the rows `estimate-parameters` wrote, and only those**
+    /// (`read_stray_floor_in_census.md` §5.1): from a section holding one row of each writer,
+    /// the filtered section gives the deep read group its table and share, and leaves the read
+    /// group whose row an earlier first pass wrote absent.
     #[test]
-    fn rows_estimate_parameters_wrote_are_not_scored_with_yet() {
-        let mut row = read_group_row(0, "a", Some(1e-4));
-        row.fitted_by = crate::calling::parameters_file::FITTED_BY_ESTIMATE_PARAMETERS.to_owned();
+    fn the_first_pass_reads_only_the_rows_estimate_parameters_wrote() {
+        let mut deep = read_group_row(0, "a", Some(1e-4));
+        deep.fitted_by = crate::calling::parameters_file::FITTED_BY_ESTIMATE_PARAMETERS.to_owned();
+        let mut shallow = read_group_row(0, "b", Some(2e-4));
+        shallow.fitted_from = "settled_sites".to_owned();
+        shallow.foreign_share = None;
         let section = Misplacement {
-            read_groups: vec![row],
-            classes: vec![class_row("a", 0, 2, "elsewhere", 0.2)],
+            read_groups: vec![deep, shallow],
+            classes: vec![
+                class_row("a", 0, 2, "elsewhere", 0.2),
+                class_row("b", 0, 2, "elsewhere", 0.3),
+            ],
         };
         let read = ReadStrayParameters::from_section(
-            &section.fitted_by_first_pass(),
-            &[("a", &[ReadGroupId(0)])],
+            &section.fitted_by_estimate_parameters(),
+            &[("a", &[ReadGroupId(0)]), ("b", &[ReadGroupId(1)])],
         )
         .unwrap();
-        assert_eq!(read, ReadStrayParameters::absent(1));
+        assert!(read.table_fitted(ReadGroupId(0)));
+        assert_eq!(read.foreign_share(ReadGroupId(0)), Some(0.01));
+        assert!(!read.table_fitted(ReadGroupId(1)));
+        assert_eq!(read.foreign_share(ReadGroupId(1)), None);
     }
 
     /// **A fingerprinted class row lands in the fingerprinted half of the codes** (spec §3.5), and

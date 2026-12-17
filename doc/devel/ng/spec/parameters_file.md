@@ -221,6 +221,13 @@ on a flowcell and not in a tube. A per-sample row would have to pick one fractio
 and both throw away the distinction the grain exists for
 (`run_report.rs`, since removed).
 
+*Amended 2026-12-17 ([`impl_plan/read_stray_floor_in_census.md`](../impl_plan/read_stray_floor_in_census.md)
+§5.3; [`read_stray.md`](read_stray.md) §5.1).* **A deep read group may carry both a measured `c` here
+and a floor's foreign share `s` in `[misplacement]`** (§3.4a), when sequencing batches were declared:
+the contamination fit runs on every sample of a batch, deep ones included. Its SNP and indel reads
+are then scored with `s` and not `c`; its repeat-tract reads with `c`, which is all the repeat-tract
+likelihood reads. The two side by side are a check of one estimate against the other.
+
 ### 3.4a Per read group — the misplacement table (`[misplacement]`, formats 14 and 15)
 
 *Added 2026-12-13 ([`read_stray.md`](read_stray.md) §3, §5, §6).* For each read group:
@@ -263,10 +270,34 @@ the sites offered wherever the sample stayed under its bound. A file is refused 
 either `E[1 − p]` key or with `E[1 − p]` outside (0, 1], a `first_pass` row carrying either key, a
 `fitted_by` that is neither word, and two rows for one read group.
 
-*Until step 3 of that plan is built*, the first pass still fits every sample, replaces the whole
-section with its own rows, and calling reads the `first_pass` rows only, so the `estimate_parameters`
-rows change no call. Step 3 makes the first pass keep them and score deep read groups with them, and
-the autozygosity fingerprint then keeps them while still leaving out the `first_pass` rows.
+*Amended 2026-12-17 (step 3 of that plan, §5).* **The first pass scores deep read groups with the
+`estimate_parameters` rows, and writes the section back with them unchanged**: its own rows, one for
+each read group of a shallow cohort or lone sample, replace any `first_pass` rows an earlier run
+left. Calling reads every row. The rest of this subsection's rules, as they now stand:
+
+- **From format 15, a `first_pass` row is a shallow sample's**: its `fitted_from` is never
+  `own_reads` and it never holds a `foreign_share`; a file breaking either is refused, naming the
+  key. A format-14 file, whose first pass fitted every sample, keeps both.
+- **`foreign_share_from` is decided per read group.** On a `first_pass` row it is `contamination`
+  where the run's contamination section measured that read group and `none` otherwise (a shallow
+  sample takes no `s`, `read_stray.md` §10 Q4). On an `estimate_parameters` row it is as above.
+- **The autozygosity fingerprint keeps the `estimate_parameters` rows** and leaves out the
+  `first_pass` ones: the first pass scored the deep samples with the first, so they shaped the
+  segments, and a new `estimate-parameters` fit makes segments fitted under the old rows stale. The
+  `first_pass` rows are written by the pass that fits the segments, before the fingerprint is taken.
+  A section with no `estimate_parameters` row is left out whole, as before.
+- **A file that lacks the deep samples' rows is refused for psps walked under the read-stray
+  model**, with a message naming the sample and read group and saying to run `estimate-parameters`
+  with this build: a file of a format before 15; a deep read group (mean depth 15 or more) whose
+  row another command wrote and no `estimate_parameters` row, which is the section an earlier
+  build's first pass left; and a deep read group with no row where the section holds
+  `estimate_parameters` rows for others, a file fitted for other psps. **A deep read group with no
+  row in a section without `estimate_parameters` rows is not refused, nor is a file without the
+  section**: `estimate-parameters` writes a row for every deep read group, so such a file was
+  written by a calling run (the parameters file a run logs carries no `[misplacement]`), handed
+  back as `--parameters`, perhaps with the shallow rows a first pass then added. That run, like a
+  `--defaults` run, scores every deep read group with its table absent. The rule reads the file's
+  content alone, so the first pass and the calling pass judge a file alike.
 
 ### 3.5 Per sample — the inbreeding coefficient
 

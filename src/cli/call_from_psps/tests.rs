@@ -978,3 +978,227 @@ fn explaining_loci_writes_the_explanation_and_the_same_vcf() {
         assert_eq!(fields[0], "chr1", "{row}");
     }
 }
+
+/// **The first pass scores a deep sample with the foreign share `estimate-parameters` wrote for
+/// it** (`read_stray_floor_in_census.md` §5.1, §5.7), so the inbreeding segments are fitted under
+/// the contamination calling uses.
+///
+/// A cohort of a deep sample (`one`, about 18 reads a position, two read groups) and a shallow one
+/// (`two`, about five) is walked and fitted. Its file gives `one`'s read groups rows without a
+/// floor (the fixture's only site in `one` is a heterozygote), so no `s`. The first pass is run
+/// over that file, and again over the same file with `s = 0.3` planted on `one`'s two rows: the
+/// deep sample's emission likelihoods move, and the shallow sample's, scored from its own reads
+/// with every table absent, do not.
+#[test]
+fn the_first_pass_scores_a_deep_sample_with_its_foreign_share() {
+    use crate::calling::local_inbreeding::emission_file::read_samples;
+    use crate::calling::parameters_file::{FITTED_BY_ESTIMATE_PARAMETERS, ParametersFile};
+    use crate::cli::estimate_parameters::{EstimateParametersArgs, run_estimate_parameters};
+    use crate::cli::test_fixtures::{
+        AVaryingCohort, a_shallow_varying_cohort_with_sequencing_errors_on_disk,
+        a_varying_cohort_with_sequencing_errors_on_disk,
+    };
+    let deep = a_varying_cohort_with_sequencing_errors_on_disk();
+    let shallow = a_shallow_varying_cohort_with_sequencing_errors_on_disk();
+    let cohort = AVaryingCohort {
+        reference: deep.reference.clone(),
+        catalog: deep.catalog.clone(),
+        alignments: vec![deep.alignments[0].clone(), shallow.alignments[1].clone()],
+        samples: deep.samples.clone(),
+        directory: tempfile::tempdir().expect("a temporary directory"),
+        _files: Vec::new(),
+    };
+    let directory = cohort.directory.path();
+    let psps = directory.join("psps");
+    run_generate_psps(&GeneratePspsArgs {
+        call_satellites: false,
+        generic_path_only: false,
+        reference: cohort.reference.clone(),
+        catalog: Some(cohort.catalog.clone()),
+        alignments: cohort.alignments.clone(),
+        output_dir: psps.clone(),
+        regions: None,
+        force: false,
+        min_copies: MinCopies::default(),
+        min_period: DEFAULT_MIN_PERIOD,
+        max_period: DEFAULT_MAX_PERIOD,
+        max_str_len: DEFAULT_MAX_STR_LEN,
+        max_str_bundle_len: DEFAULT_MAX_STR_BUNDLE_LEN,
+        min_purity: DEFAULT_MIN_PURITY,
+        max_depth: crate::locus_generation::pileup::DEFAULT_MAX_READS_PER_POSITION,
+    })
+    .expect("the cohort walks into psps");
+    let fitted = directory.join("fitted.parameters.toml");
+    run_estimate_parameters(&EstimateParametersArgs {
+        reference: cohort.reference.clone(),
+        catalog: Some(cohort.catalog.clone()),
+        psps: vec![psps.clone()],
+        output: fitted.clone(),
+        force: false,
+        log: None,
+        ploidy: 2,
+        inbreeding: None,
+        str_param_estimates_at_once: None,
+        skip_contamination: false,
+        sequencing_batches: None,
+        start_from: None,
+        threads: 0,
+    })
+    .expect("the cohort fits");
+
+    let file = ParametersFile::from_toml(&std::fs::read_to_string(&fitted).expect("it reads"))
+        .expect("it parses");
+    let section = file.misplacement.clone().expect("the deep sample has rows");
+    assert_eq!(section.read_groups.len(), 2, "{section:#?}");
+    assert!(section.read_groups.iter().all(|row| row.sample == "one"
+        && row.fitted_by == FITTED_BY_ESTIMATE_PARAMETERS
+        && row.foreign_share.is_none()));
+    let mut planted = file.clone();
+    for row in &mut planted
+        .misplacement
+        .as_mut()
+        .expect("the section")
+        .read_groups
+    {
+        row.foreign_share = Some(0.3);
+        row.foreign_share_from = "floor".to_owned();
+    }
+    planted.validate().expect("the planted file is valid");
+    let with_share = directory.join("planted.parameters.toml");
+    std::fs::write(&with_share, planted.to_toml()).expect("the planted file writes");
+
+    let first_pass_over = |parameters: &Path, name: &str| {
+        let emission = directory.join(name);
+        run_one_pass(
+            &CallFromPspsArgs {
+                reference: cohort.reference.clone(),
+                catalog: Some(cohort.catalog.clone()),
+                psps: cohort
+                    .samples
+                    .iter()
+                    .map(|sample| psp_path_for(&psps, sample))
+                    .collect(),
+                output: directory.join("unused.vcf"),
+                regions: None,
+                parameters: Some(parameters.to_path_buf()),
+                defaults: false,
+                locus_builder_regions_len: None,
+                psp_prefetch_bytes: crate::run::psp_prefetch::DEFAULT_PSP_PREFETCH_BUDGET_BYTES,
+                max_reads_per_position: None,
+                max_depth: crate::run::depth_ceiling::DEFAULT_MAX_READ_GROUP_DEPTH,
+                explain_loci: None,
+                calling: crate::cli::calling_run::CallingFlags::for_tests(),
+                advanced: crate::cli::calling_run::AdvancedCallingFlags::for_tests(),
+            },
+            Pass::First {
+                emission: &emission,
+            },
+        )
+        .expect("the first pass runs")
+        .expect("and returns its outcome");
+        read_samples(&emission, 2, &[0, 1]).expect("the emission file reads")
+    };
+    let without = first_pass_over(&fitted, "without.bin");
+    let with = first_pass_over(&with_share, "with.bin");
+    assert!(!without.headers.is_empty(), "the first pass scored a site");
+    assert_eq!(without.headers.len(), with.headers.len());
+    assert_ne!(
+        without.likelihoods[0], with.likelihoods[0],
+        "the deep sample is scored with its s"
+    );
+    assert_eq!(
+        without.likelihoods[1], with.likelihoods[1],
+        "the shallow sample is scored from its own reads, every table absent"
+    );
+}
+
+/// **A deep sample with no row `estimate-parameters` wrote is refused** by the command, naming the
+/// sample and `estimate-parameters` (`read_stray_floor_in_census.md` §5.1): the cohort's file with
+/// its deep rows turned into rows the first pass wrote, as the section an earlier build's first
+/// pass left looks.
+#[test]
+fn a_file_without_the_deep_samples_rows_is_refused_by_the_command() {
+    use crate::calling::parameters_file::ParametersFile;
+    use crate::cli::estimate_parameters::{EstimateParametersArgs, run_estimate_parameters};
+    use crate::cli::test_fixtures::a_varying_cohort_with_sequencing_errors_on_disk;
+    let cohort = a_varying_cohort_with_sequencing_errors_on_disk();
+    let directory = cohort.directory.path();
+    let psps = directory.join("psps");
+    run_generate_psps(&GeneratePspsArgs {
+        call_satellites: false,
+        generic_path_only: false,
+        reference: cohort.reference.clone(),
+        catalog: Some(cohort.catalog.clone()),
+        alignments: cohort.alignments.clone(),
+        output_dir: psps.clone(),
+        regions: None,
+        force: false,
+        min_copies: MinCopies::default(),
+        min_period: DEFAULT_MIN_PERIOD,
+        max_period: DEFAULT_MAX_PERIOD,
+        max_str_len: DEFAULT_MAX_STR_LEN,
+        max_str_bundle_len: DEFAULT_MAX_STR_BUNDLE_LEN,
+        min_purity: DEFAULT_MIN_PURITY,
+        max_depth: crate::locus_generation::pileup::DEFAULT_MAX_READS_PER_POSITION,
+    })
+    .expect("the cohort walks into psps");
+    let fitted = directory.join("fitted.parameters.toml");
+    run_estimate_parameters(&EstimateParametersArgs {
+        reference: cohort.reference.clone(),
+        catalog: Some(cohort.catalog.clone()),
+        psps: vec![psps.clone()],
+        output: fitted.clone(),
+        force: false,
+        log: None,
+        ploidy: 2,
+        inbreeding: None,
+        str_param_estimates_at_once: None,
+        skip_contamination: false,
+        sequencing_batches: None,
+        start_from: None,
+        threads: 0,
+    })
+    .expect("the cohort fits");
+    let mut file = ParametersFile::from_toml(&std::fs::read_to_string(&fitted).expect("it reads"))
+        .expect("it parses");
+    for row in &mut file
+        .misplacement
+        .as_mut()
+        .expect("both samples are deep")
+        .read_groups
+    {
+        row.fitted_by = crate::calling::parameters_file::FITTED_BY_FIRST_PASS.to_owned();
+        row.expected_reference_in_foreign = None;
+        row.reference_in_foreign_positions = None;
+    }
+    file.validate()
+        .expect("rows without a floor are ones a first pass may write");
+    std::fs::write(&fitted, file.to_toml()).expect("the file writes");
+
+    let refused = run_call_from_psps(&CallFromPspsArgs {
+        reference: cohort.reference.clone(),
+        catalog: Some(cohort.catalog.clone()),
+        psps: cohort
+            .samples
+            .iter()
+            .map(|sample| psp_path_for(&psps, sample))
+            .collect(),
+        output: directory.join("calls.vcf"),
+        regions: None,
+        parameters: Some(fitted),
+        defaults: false,
+        locus_builder_regions_len: None,
+        psp_prefetch_bytes: crate::run::psp_prefetch::DEFAULT_PSP_PREFETCH_BUDGET_BYTES,
+        max_reads_per_position: None,
+        max_depth: crate::run::depth_ceiling::DEFAULT_MAX_READ_GROUP_DEPTH,
+        explain_loci: None,
+        calling: crate::cli::calling_run::CallingFlags::for_tests(),
+        advanced: crate::cli::calling_run::AdvancedCallingFlags::for_tests(),
+    })
+    .expect_err("the deep samples' rows are missing");
+    let rendered = crate::error_render::format_error_chain(&refused);
+    assert!(
+        rendered.contains("sample one") && rendered.contains("run estimate-parameters"),
+        "{rendered}"
+    );
+}

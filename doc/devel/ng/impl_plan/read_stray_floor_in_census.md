@@ -3,7 +3,8 @@
 *Plan, 2026-12-17, branch `read-stray`. Builds option A of
 [`../research/read_stray_floor_before_segments.md`](../research/read_stray_floor_before_segments.md)
 §3, approved by the owner after option B's measurements (§6 there). Spec:
-[`../spec/read_stray.md`](../spec/read_stray.md) §3.3, §3.5, §5, §6, §10. Nothing here is built.*
+[`../spec/read_stray.md`](../spec/read_stray.md) §3.3, §3.5, §5, §6, §10. Built 2026-12-17, in
+three steps; each step's departures are in §3.6a, §4.7 and §5.9.*
 
 ## 1. What this builds
 
@@ -573,7 +574,7 @@ reads too. Departures:
     so its callers are unchanged.
 
 **Not done here**: the census-side amendments of §6 (`parameter_prepass_joint_records.md` §5,
-§6.2, and `psp_census_pair.md`'s version table) belong to step 1 and are not yet in those specs.
+§6.2, and `psp_census_pair.md`'s version table) belong to step 1; step 3 made them.
 
 ## 5. Step 3 — `call-from-psps` scores the first pass with the deep tables
 
@@ -681,6 +682,57 @@ And two the design note did not run:
 6. **The two routes side by side**: each deep read group's floor and `s` from step 2 against those
    today's first pass fits on the same psps, on the structured simulation and HG002. This is the
    check on §3.2 and §4.3.
+
+### 5.9 Built (2026-12-17): where the build departs from §5.1–§5.7
+
+Step 3 is built: the per-read-group choice in `src/calling/likelihood/generic.rs`, the first pass's
+rows and the refusal in `src/cli/call_from_psps.rs` and `src/cli/call_from_psps/misplacement.rs`,
+the settled-sites-only collector in `src/calling/misplacement_collector.rs`, the fingerprint in
+`src/cli/call_from_psps/autozygosity.rs`, and the format-15 rule in
+`src/calling/parameters_file/validate.rs`. `PVC_FLOOR_FIRST` and `Pass::First::scored_with_tables`
+are gone. Departures:
+
+1. **The refusal judges the file's content, and a file a calling run wrote is not refused.** §5.1
+   refuses every deep read group without an `estimate_parameters` row. Two repository tests hand
+   back as `--parameters` the file a calling run logs, which never carries `[misplacement]`; the
+   first pass then adds the shallow rows, and the calling pass would have refused the file the
+   first pass had just written. So the rule (`refuse_a_file_without_the_deep_rows`) refuses a file
+   of a format before 15; a deep read group whose only row another command wrote (the section an
+   earlier build's first pass left); and a deep read group with no row where the section holds
+   `estimate_parameters` rows for others (a file fitted for other psps). A deep read group with no
+   row, in a section without `estimate_parameters` rows or a file without the section, is scored
+   with its table absent, as under `--defaults`. The cost: a format-15 file `estimate-parameters`
+   wrote over psps walked *without* the read-stray model, used with psps walked again *under* it,
+   is not caught. Both passes apply the rule, and since it reads only the file, they agree.
+2. **The refusal also runs on the calling pass**, not only the first pass, so a run with the
+   autozygosity step off is refused the same way.
+3. **The calling pass reads every row**, `first_pass` and `estimate_parameters` alike (§5.1 names
+   only the first pass's filter): after a first pass the section holds the deep rows unchanged and
+   this run's shallow rows.
+4. **`FirstPassCollector::offer` lost its contig and position arguments**: they keyed the deep
+   samples' site sample, which the collector no longer keeps. `finish` returns outcomes for the
+   shallow read groups only, and `ReadGroupOutcome` has no foreign share.
+5. **The dumps** (§4.7 item 7, §3.6a item 4): `PVC_MISPLACEMENT_DUMP` is written by
+   `estimate-parameters` alone (`dump_fit_sites` moved to `src/cli/estimate_parameters/misplacement.rs`),
+   the only place deep read groups are fitted. `PVC_MISPLACEMENT_SITES` moved to the gatherer
+   (`src/run/misplacement_sites.rs`) and now writes every sample's offered sites during
+   `generate-psps`, shallow samples included, with each sample's own read-group ids.
+6. **The first-pass test (§5.7, second item) compares two first passes, not a pass against a
+   hand-built emission.** On the deep-plus-shallow fixture of step 2's end-to-end test, a file with
+   `s = 0.3` planted on the deep rows moves the deep sample's emission likelihoods and leaves the
+   shallow sample's byte-identical (`the_first_pass_scores_a_deep_sample_with_its_foreign_share`).
+   Recomputing the emission from `ReadStrayParameters` would re-run the same code path. **No
+   segments' switch count is shown**: no repository fixture is contaminated, and the fixture's 600
+   bases hold too few sites for segments.
+7. **`TheRunsNumbers` carries the file's format version** (`parameters_format`), for the format-14
+   refusal; `None` under `--defaults`.
+8. **The checksums in `src/cli/cross_platform_digests.rs` were re-recorded**, all six. In the three
+   parameters files only the `[misplacement]` rows moved: every sample of these fixtures is deep, so
+   the rows are now the `estimate_parameters` ones (with `fitted_by`, `E[1 − p]` and its position
+   count; `sites` the sample's own sites, 1 to 3, where the first pass counted the cohort's, 2 or
+   21). Every row was and is `no_floor`, with no table and no `s`. In the three VCFs only the
+   `##pvcParameters` md5 moved. Direct mode has no checksum of its own there; `mode_equivalence`'s
+   tests, which require direct mode and psp mode to write the same VCF, pass unchanged.
 
 ## 6. Spec amendments
 
