@@ -5,8 +5,8 @@
 
 use crate::float;
 use crate::parameter_estimation::misplacement_table::{
-    CLASSES, ClassReads, FitSite, MisplacementTable, ReadGroupFit, SampleRoute, SettledTally,
-    SitePrior, SiteSample, fit_own_reads, foreign_share, group_prior, table_of,
+    ClassReads, FitSite, MisplacementTable, ReadGroupFit, SampleRoute, SettledTally, SitePrior,
+    SiteSample, add_class_reads, fit_own_reads, foreign_share, group_prior, table_of,
 };
 use crate::types::ReadGroupId;
 
@@ -27,40 +27,14 @@ pub fn class_reads_of(
         let Some(split) = evidence.classes_of(observation) else {
             continue;
         };
-        let error = float::exp(observation.q_sum / f64::from(observation.num_reads));
-        for class in split.iter() {
-            let code = usize::from(class.class.0);
-            if code >= CLASSES || class.reads == 0 {
-                continue;
-            }
-            let at = match out
-                .iter()
-                .position(|(group, reads)| *group == observation.read_group && reads.class == code)
-            {
-                Some(at) => at,
-                None => {
-                    out.push((
-                        observation.read_group,
-                        ClassReads {
-                            class: code,
-                            reference: 0,
-                            alternative: 0,
-                            error: 0.0,
-                        },
-                    ));
-                    out.len() - 1
-                }
-            };
-            let reads = &mut out[at].1;
-            let before = f64::from(reads.reference + reads.alternative);
-            let added = f64::from(class.reads);
-            reads.error = (reads.error * before + error * added) / (before + added);
-            if allele == 0 {
-                reads.reference += class.reads;
-            } else {
-                reads.alternative += class.reads;
-            }
-        }
+        add_class_reads(
+            &mut out,
+            allele == 1,
+            observation.read_group,
+            observation.num_reads,
+            observation.q_sum,
+            split,
+        );
     }
     out.sort_by_key(|(group, reads)| (group.get(), reads.class));
     out

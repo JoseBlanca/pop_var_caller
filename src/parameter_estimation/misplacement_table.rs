@@ -784,15 +784,147 @@ impl SiteSample {
     pub fn into_sites(self) -> Vec<FitSite> {
         let mut out = Vec::new();
         for tier in self.tiers {
-            let weight = tier
-                .cutoff
-                .map_or(1.0, |cutoff| TWO_TO_THE_64 / cutoff as f64);
+            let weight = weight_of_a_site_kept_below(tier.cutoff);
             out.extend(tier.sites.into_iter().map(|(_, mut site)| {
                 site.weight = weight;
                 site
             }));
         }
         out
+    }
+
+    /// **The kept sites without their keys**, once no more sites will be offered: what the census
+    /// stores ([`SampledSites`]). Each site keeps its reads and its tier; the prior and the weight
+    /// it was offered with are dropped, since every site a deep sample offers has the shared prior
+    /// and the weight follows from the tier's cutoff.
+    #[must_use]
+    pub fn finish(self) -> SampledSites {
+        SampledSites {
+            tiers: self.tiers.map(|tier| SampledTier {
+                cutoff: tier.cutoff,
+                sites: tier.sites.into_iter().map(|(_, site)| site.reads).collect(),
+            }),
+        }
+    }
+}
+
+/// **How many sites one kept below `cutoff` stands for**: `2⁶⁴ / cutoff`, or one while the tier
+/// kept every site it was offered.
+fn weight_of_a_site_kept_below(cutoff: Option<u64>) -> f64 {
+    cutoff.map_or(1.0, |cutoff| TWO_TO_THE_64 / cutoff as f64)
+}
+
+/// **A deep read group's sites as the census keeps them** (`read_stray.md` §3.3): each tier's kept
+/// sites and the cutoff that kept them. What [`SiteSample`] holds once no more sites will be
+/// offered, without the keys that chose them.
+///
+/// **The cutoff and not the weight**, so that the weight [`fit_sites`](Self::fit_sites) gives is
+/// computed by the same expression as [`SiteSample::into_sites`]'s and is the same to the bit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SampledSites {
+    /// Sites with every read at the top MAPQ, then sites with a read below it.
+    pub tiers: [SampledTier; 2],
+}
+
+/// **One tier of [`SampledSites`].**
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SampledTier {
+    /// Keys below this were kept; `None` while every site offered was.
+    pub cutoff: Option<u64>,
+    /// Each kept site's reads, one entry a class, sorted by class; in the order offered.
+    pub sites: Vec<Vec<ClassReads>>,
+}
+
+impl SampledSites {
+    /// **A read group that offered no site**: two empty tiers.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            tiers: [SampledTier::default(), SampledTier::default()],
+        }
+    }
+
+    /// How many sites the two tiers keep together.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.tiers.iter().map(|tier| tier.sites.len()).sum()
+    }
+
+    /// Whether neither tier keeps a site.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// **The fit's sites**: the shared prior, each site weighted by how many sites of its tier it
+    /// stands for. The same values, in the same order, as [`SiteSample::into_sites`] gives for the
+    /// same offers.
+    #[must_use]
+    pub fn fit_sites(&self) -> Vec<FitSite> {
+        let mut out = Vec::with_capacity(self.len());
+        for tier in &self.tiers {
+            let weight = weight_of_a_site_kept_below(tier.cutoff);
+            out.extend(tier.sites.iter().map(|reads| FitSite {
+                prior: SitePrior::Shared,
+                reads: reads.clone(),
+                weight,
+            }));
+        }
+        out
+    }
+}
+
+/// **Add one observation's reads to a sample's reads by read group and class** at a two-allele
+/// SNP site (spec §3.3): its reads of each class go to the reference or the alternative count of
+/// that read group's class, and the class's base error becomes the read-weighted mean of
+/// `exp(q_sum / reads)` over the observations added to it, in the order they are added.
+///
+/// **The one place the class reads are formed**, for the two routes that form them: calling's
+/// first pass, from a locus's evidence (`calling::misplacement_collector::class_reads_of`), and
+/// `generate-psps`, from the walk's own loci (`run::misplacement_sites`). So the two cannot drift
+/// apart. Classes past [`CLASSES`] and classes without reads are skipped; the entries are left in
+/// the order they were first added, for the caller to sort.
+pub fn add_class_reads(
+    out: &mut Vec<(crate::types::ReadGroupId, ClassReads)>,
+    alternative: bool,
+    read_group: crate::types::ReadGroupId,
+    reads: u32,
+    q_sum_nats: f64,
+    classes: &crate::read::read_class::ReadClassSplit,
+) {
+    let error = float::exp(q_sum_nats / f64::from(reads));
+    for class in classes.iter() {
+        let code = usize::from(class.class.0);
+        if code >= CLASSES || class.reads == 0 {
+            continue;
+        }
+        let at = match out
+            .iter()
+            .position(|(group, entry)| *group == read_group && entry.class == code)
+        {
+            Some(at) => at,
+            None => {
+                out.push((
+                    read_group,
+                    ClassReads {
+                        class: code,
+                        reference: 0,
+                        alternative: 0,
+                        error: 0.0,
+                    },
+                ));
+                out.len() - 1
+            }
+        };
+        let entry = &mut out[at].1;
+        let before = f64::from(entry.reference + entry.alternative);
+        let added = f64::from(class.reads);
+        entry.error = (entry.error * before + error * added) / (before + added);
+        if alternative {
+            entry.alternative += class.reads;
+        } else {
+            entry.reference += class.reads;
+        }
     }
 }
 
@@ -1034,6 +1166,70 @@ mod tests {
             "{total}"
         );
         assert!(sites.len() <= SITES_KEPT_PER_TIER + 1);
+    }
+
+    /// **The census's sites give the fit the sites the first pass gives it**, to the bit: the same
+    /// reads, the same order, the same weights, with a tier that kept everything and a tier whose
+    /// cutoff halved twice.
+    #[test]
+    fn the_census_form_of_a_site_sample_gives_the_fit_the_same_sites() {
+        let top = class_index(TOP_MAPQ_PART, IN_PLACE);
+        let below = class_index(2, IN_PLACE);
+        let site = |i: u64, below_top: bool| FitSite {
+            prior: SitePrior::Shared,
+            reads: if below_top {
+                vec![
+                    ClassReads {
+                        class: below,
+                        reference: (i % 3) as u32,
+                        alternative: 2,
+                        error: 1e-3 + i as f64 * 1e-9,
+                    },
+                    ClassReads {
+                        class: fingerprinted_index(TOP_MAPQ_PART, IN_PLACE),
+                        reference: 0,
+                        alternative: (i % 5) as u32 + 1,
+                        error: 2e-4,
+                    },
+                ]
+            } else {
+                vec![ClassReads {
+                    class: top,
+                    reference: (i % 2) as u32,
+                    alternative: 7,
+                    error: 1e-3 / (1.0 + i as f64),
+                }]
+            },
+            weight: 1.0,
+        };
+        // Below the bound in the lower tier, three times over it in the top one.
+        let mut first_pass = SiteSample::default();
+        for i in 0..(3 * SITES_KEPT_PER_TIER as u64) {
+            first_pass.offer(splitmix64(i), site(i, false));
+            if i % 7 == 0 {
+                first_pass.offer(splitmix64(i ^ 0xABCD), site(i, true));
+            }
+        }
+        let census = first_pass.clone().finish();
+        assert!(census.tiers[0].cutoff.is_some(), "the top tier overflowed");
+        assert!(census.tiers[1].cutoff.is_none(), "the lower tier did not");
+
+        let expected = first_pass.into_sites();
+        let got = census.fit_sites();
+        assert_eq!(got.len(), expected.len());
+        assert_eq!(got.len(), census.len());
+        for (got, expected) in got.iter().zip(&expected) {
+            assert_eq!(got.prior, expected.prior);
+            assert_eq!(got.weight.to_bits(), expected.weight.to_bits());
+            assert_eq!(got.reads.len(), expected.reads.len());
+            for (g, e) in got.reads.iter().zip(&expected.reads) {
+                assert_eq!(
+                    (g.class, g.reference, g.alternative, g.error.to_bits()),
+                    (e.class, e.reference, e.alternative, e.error.to_bits())
+                );
+            }
+        }
+        assert!(SampledSites::empty().fit_sites().is_empty());
     }
 
     /// **A settled tally's rate is the reference reads beyond the base errors**, per class.

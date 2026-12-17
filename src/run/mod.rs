@@ -47,6 +47,7 @@ pub mod edge_deletion_gathering;
 pub mod explain;
 pub mod fragment_keeper;
 pub mod gatherer;
+pub mod misplacement_sites;
 pub mod paralog_filter;
 pub mod psp_caller;
 pub mod psp_prefetch;

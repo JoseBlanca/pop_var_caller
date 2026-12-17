@@ -328,6 +328,31 @@ a vector of about three `ClassReads`), held only while that read group is fitted
   sample with the same counts and error. The census holds more sites, the ones the frequency test
   drops (§3.2).
 
+### 3.6a Built (2026-12-17): where the build departs from §3.1–§3.6
+
+Step 1 is built: `src/run/misplacement_sites.rs` (the gatherer), the section and its codec in
+`census.rs` and `census_file.rs`, `SampledSites` and `add_class_reads` in `misplacement_table.rs`.
+Four departures:
+
+1. **The admission bar is calling's, 10 %, not 2 %.** §3.2 quotes `max(2 reads, ⌈2 % …⌉)`, which
+   is the merge's rule (`MinAltReads::DEFAULT`). Calling's per-sample rule, the one the first pass
+   applies through `select_generic`, is `DEFAULT_MIN_ALLELE_SUPPORT`
+   (`src/calling/allele_candidates/mod.rs:183`): a floor of 2 and a share of 10 %. The gatherer
+   uses that constant. Below 21 compared reads a sample the two agree.
+2. **"Exactly one" counts every non-reference sequence, not only single bases.** A one-base
+   locus where an insertion's spelling also reaches the bar has three candidates in calling and is
+   passed over by the first pass (`two_allele_sites.rs:92-96`), so the gatherer passes it over too.
+3. **`MisplacementSiteGatherer::new` takes the read groups' ids, not a count**, so that the map
+   `finish` returns is keyed by exactly the ids the census writer keys its sections by.
+4. **`PVC_MISPLACEMENT_SITES` stays in the first pass** for now; the gatherer writes no dump. Step 3
+   removes the first pass's own-reads arm and can move the dump then.
+
+The end-to-end test (§3.6, last item) drives the first pass's own walk
+(`PspVariantCaller::walk_two_allele_snp_sites`) over a one-sample psp of the varying fixture with
+sequencing errors, rather than `PVC_MISPLACEMENT_SITES`, which fires only for a sample of 15x or
+more. The flank test cannot discriminate on that fixture: its flanks are walked, but none of them
+is a site.
+
 ### 3.7 What step 1 hands step 2
 
 ```rust
