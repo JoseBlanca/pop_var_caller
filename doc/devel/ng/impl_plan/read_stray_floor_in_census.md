@@ -734,6 +734,54 @@ are gone. Departures:
    `##pvcParameters` md5 moved. Direct mode has no checksum of its own there; `mode_equivalence`'s
    tests, which require direct mode and psp mode to write the same VCF, pass unchanged.
 
+### 5.10 Measured on rick (2026-12-18, be986714 against 62832742 and the earlier runs)
+
+Every psp regenerated (census 6); read-stray model on. Scores are SNP calls from
+`benchmarks/cohort_groups/structured_sim/score.py`; "false" is a true homozygote called heterozygous.
+
+**Structured simulation, 30x (48 samples).**
+
+| cohort | option A, no batches | option A, batches | extra walk (9ee1a59f) | old route, no batches | contamination model, batches |
+|---|---|---|---|---|---|
+| 10 %: false in the 8 contaminated samples | 54 | 44 | 51 | refused | 73 |
+| 10 %: true hets found, of 1,562 | 1,529 | 1,528 | 1,528 | — | 1,537 |
+| 2–5 %: false in the 5 contaminated samples | 3 | 2 | 2 | 3 | 7 |
+| clean samples: false (both cohorts) | 5 | 5 | 5 | 5 | 5 |
+
+The 10 % cohort calls without batches (27 samples with segments, 21 not inbred); 62832742's first pass on
+the same psps still refuses (inbC04, 31.1 switches a megabase).
+
+**F2 at 30x (50 samples).** 522 false hets in every arm; 80,134 true found (80,135 with batches).
+
+**Foreign shares, census against the first pass, same psps (2–5 %).** conA1 2.55 / 2.56 %, conA2 3.86 / 4.02 %,
+conB1 2.33 / 2.35 %, conB2 4.07 / 4.13 %, conC1 3.41 / 3.51 %: at most 4 % of the share apart. Floors differ
+by more than 1 Phred in 3 of 48 samples, all clean with floors near 1e-4 or below (admBC1 7.4 Phred: share
+0.005 % against 0.03 %); the census keeps about 2,400 sites a sample against the first pass's 3,660.
+On the 10 % cohort the census gives 13.5, 12.2 and 11.3 %, against 14.0, 13.0 and 11.6 % from the first
+pass's floor in the earlier run.
+
+**HG002 30x (vcfeval, confident regions, SNP+indel).**
+
+| run | allele mode: false | missed | F | genotype mode: false | missed |
+|---|---|---|---|---|---|
+| option A (be986714) | 6,370 | 36,426 | 0.9945 | 10,757 | 37,484 |
+| 62832742 on the same psp (first-pass table) | 6,822 | 35,138 | 0.9946 | — | — |
+| previous run (dc7bf9d8 psps) | 6,822 | 35,138 | 0.9946 | 11,375 | 36,361 |
+
+62832742 reproduces the previous run exactly, so the whole change is the table fitted from the census:
+452 fewer false, 1,288 more missed. Floor 0.042 % against 0.037 % (0.55 Phred). But the lower classes
+differ by 0.9–3.4 Phred: mate-in-place classes higher in the census fit (MAPQ 50–59: 2.80e-2 against
+1.40e-2), mate-elsewhere classes lower, and the top class with the mate elsewhere 4.0e-3 against 1.9e-3.
+The census also holds about 30 % more reads in the MAPQ 20–29 classes (395,465 against 305,469 with mate
+in place) at a similar top-class count (37.3 M against 37.5 M). So the two routes do not see the same
+reads at low mapping quality, which the end-to-end test of §3.6 (a fixture without low-MAPQ reads)
+could not catch. Not yet diagnosed.
+
+**Time and size, HG002.** generate-psps 5 h 59 min (5 h 46 min before); census 17.8 MB (14.9 MB before);
+estimate-parameters 7 min; call-from-psps 43.8 min (first pass 22.4) against 43.6 min for the previous
+run and 36.3 min for 62832742 on the same machine the same day — no second walk. The simulations:
+E[1 − p] 37–39 s, call-from-psps 78–114 s.
+
 ## 6. Spec amendments
 
 | document | section | amendment |
