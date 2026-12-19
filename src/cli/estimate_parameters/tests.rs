@@ -494,7 +494,8 @@ fn read_groups_declared_out_of_id_order_fit_to_the_same_file() {
             .expect("the cohort fits")
             .0
     };
-    let out_of_order = fitted_from(a_varying_cohort_declaring_read_groups_out_of_order_on_disk());
+    let mut out_of_order =
+        fitted_from(a_varying_cohort_declaring_read_groups_out_of_order_on_disk());
     let in_order = fitted_from(a_varying_cohort_with_sequencing_errors_on_disk());
 
     let rows: Vec<(u32, &str, &str)> = out_of_order
@@ -518,10 +519,32 @@ fn read_groups_declared_out_of_id_order_fit_to_the_same_file() {
         ],
         "a sample's read groups are numbered in the order of their declared IDs",
     );
+    // **`[misplacement]` names a read group by its index in its psp's header** (plan §4.1), which
+    // is the one thing the two headers change: renamed back to the in-order header's indices, the
+    // rows are the same. They differ between `one`'s two read groups since the census sites went
+    // through the first pass's site test (plan §5.11): the fixture puts every alternative read of
+    // `one`'s site in `rg-one-a`, so `rg-one-b`, scored alone, loses it.
+    let in_the_order_of_ids = |header_index: u32| 1 - header_index;
+    if let Some(section) = out_of_order.misplacement.as_mut() {
+        for row in &mut section.read_groups {
+            if row.sample == "one" {
+                row.read_group = in_the_order_of_ids(row.read_group);
+            }
+        }
+        for row in &mut section.classes {
+            if row.sample == "one" {
+                row.read_group = in_the_order_of_ids(row.read_group);
+            }
+        }
+        section
+            .read_groups
+            .sort_by(|a, b| (&a.sample, a.read_group).cmp(&(&b.sample, b.read_group)));
+    }
     assert_eq!(
         out_of_order.to_toml(),
         in_order.to_toml(),
-        "one sample's header listing its read groups in two orders gives one file",
+        "one sample's header listing its read groups in two orders gives one file, the \
+         [misplacement] rows renamed to the same header indices",
     );
 }
 
@@ -1187,9 +1210,17 @@ fn a_deep_samples_read_groups_get_rows_and_a_shallow_samples_none() {
     for row in &section.read_groups {
         assert_eq!(row.fitted_by, FITTED_BY_ESTIMATE_PARAMETERS);
         assert!(matches!(row.fitted_from.as_str(), "own_reads" | "no_floor"));
-        assert!(row.sites > 0, "the census kept the sample's site");
         assert!(row.expected_reference_in_foreign.is_some());
         assert!(row.reference_in_foreign_positions.is_some());
     }
+    // **The census sites go through the first pass's site test one read group at a time** (plan
+    // §5.11). The fixture gives every alternative read of `one`'s heterozygous site to
+    // `rg-one-a` and every reference read to `rg-one-b`, so `rg-one-a` keeps the site and
+    // `rg-one-b`, which shows no alternative read there, loses it.
+    assert!(section.read_groups[0].sites > 0, "rg-one-a keeps the site");
+    assert_eq!(
+        section.read_groups[1].sites, 0,
+        "rg-one-b, scored alone, loses it"
+    );
     file.validate().expect("a calling run's reader accepts it");
 }

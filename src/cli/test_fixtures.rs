@@ -286,14 +286,14 @@ fn a_base_that_is_not(reference: u8) -> u8 {
 ///
 /// On any failure to build the fixture, which is a broken test rather than a finding.
 pub(crate) fn a_varying_cohort_on_disk() -> AVaryingCohort {
-    a_varying_cohort_built(false, 0, false, false, false, 5, 1)
+    a_varying_cohort_built(false, 0, false, false, false, 5, 1, &[])
 }
 
 /// **The varying cohort on two contigs**, [`VARYING_CONTIG`] and [`SECOND_VARYING_CONTIG`], each
 /// with the same bases and the same reads — so a run over one contig has a second, held in the
 /// same files, that it must leave alone (`call-from-psps --regions`).
 pub(crate) fn a_two_contig_varying_cohort_on_disk() -> AVaryingCohort {
-    a_varying_cohort_built(false, 0, false, false, false, 5, 2)
+    a_varying_cohort_built(false, 0, false, false, false, 5, 2, &[])
 }
 
 /// **The same cohort with a sequencing error in about one read in four**, at an offset and to a base
@@ -307,7 +307,7 @@ pub(crate) fn a_two_contig_varying_cohort_on_disk() -> AVaryingCohort {
 /// error, and the tract's substitution count is no longer zero
 /// (`cli::cross_platform_digests`, plan `fit_precision.md`, checkpoint E).
 pub(crate) fn a_varying_cohort_with_sequencing_errors_on_disk() -> AVaryingCohort {
-    a_varying_cohort_built(true, 0, false, false, false, 5, 1)
+    a_varying_cohort_built(true, 0, false, false, false, 5, 1, &[])
 }
 
 /// **The cohort with sequencing errors read every 20 bases instead of 5**: five reads a position,
@@ -315,7 +315,7 @@ pub(crate) fn a_varying_cohort_with_sequencing_errors_on_disk() -> AVaryingCohor
 /// carry the names of [`a_varying_cohort_with_sequencing_errors_on_disk`]'s and the same reference,
 /// so one sample of each can be walked into one cohort of a deep and a shallow sample.
 pub(crate) fn a_shallow_varying_cohort_with_sequencing_errors_on_disk() -> AVaryingCohort {
-    a_varying_cohort_built(true, 0, false, false, false, 20, 1)
+    a_varying_cohort_built(true, 0, false, false, false, 20, 1, &[])
 }
 
 /// **The same, with `further_samples` samples beside the first two**, each read from one library
@@ -326,7 +326,7 @@ pub(crate) fn a_shallow_varying_cohort_with_sequencing_errors_on_disk() -> AVary
 pub(crate) fn a_larger_varying_cohort_with_sequencing_errors_on_disk(
     further_samples: usize,
 ) -> AVaryingCohort {
-    a_varying_cohort_built(true, further_samples, false, false, false, 5, 1)
+    a_varying_cohort_built(true, further_samples, false, false, false, 5, 1, &[])
 }
 
 /// **The cohort with sequencing errors, whose first sample's header lists its read groups in the
@@ -337,13 +337,13 @@ pub(crate) fn a_larger_varying_cohort_with_sequencing_errors_on_disk(
 /// tell a run that sorts a sample's read groups by declared ID from one that keeps the header's
 /// order. A walk numbers groups in header order, so this one gives `rg-one-b` the first number.
 pub(crate) fn a_varying_cohort_declaring_read_groups_out_of_order_on_disk() -> AVaryingCohort {
-    a_varying_cohort_built(true, 0, true, false, false, 5, 1)
+    a_varying_cohort_built(true, 0, true, false, false, 5, 1, &[])
 }
 
 /// **The varying cohort with a satellite in its reference** ([`SATELLITE`]), over which the second
 /// sample's substitution falls. Everything else is [`a_varying_cohort_on_disk`]'s.
 pub(crate) fn a_varying_cohort_with_a_satellite_on_disk() -> AVaryingCohort {
-    a_varying_cohort_built(false, 0, false, true, false, 5, 1)
+    a_varying_cohort_built(false, 0, false, true, false, 5, 1, &[])
 }
 
 /// **The varying cohort whose first sample is heterozygous at two sites 40 bases apart, in cis**
@@ -351,19 +351,41 @@ pub(crate) fn a_varying_cohort_with_a_satellite_on_disk() -> AVaryingCohort {
 /// without refinement writes the two phased together, `0|1` in one phase set. Everything else is
 /// [`a_varying_cohort_on_disk`]'s.
 pub(crate) fn a_varying_cohort_with_a_phased_pair_on_disk() -> AVaryingCohort {
-    a_varying_cohort_built(false, 0, false, false, true, 5, 1)
+    a_varying_cohort_built(false, 0, false, false, true, 5, 1, &[])
 }
 
 /// **The phased-pair cohort read every 2 bases instead of 5**: 50 reads a position, so each sample's
 /// read alleles at a record are cut to the 32 the read cap keeps (read phase spec §2.4), and the
 /// second sample carries a pair too, [`SECOND_SAMPLES_SECOND_SUBSTITUTION`], after the tract.
 pub(crate) fn a_deep_varying_cohort_with_phased_pairs_on_disk() -> AVaryingCohort {
-    a_varying_cohort_built(false, 0, false, false, true, 2, 1)
+    a_varying_cohort_built(false, 0, false, false, true, 2, 1, &[])
+}
+
+/// **Some reads showing one wrong base at a low base quality** at `position` (0-based), for a
+/// site whose alternative reads are sequencing errors.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LowQualityError {
+    pub position: usize,
+    /// How many of the 20 reads covering the position show it.
+    pub reads: usize,
+    /// Their Phred quality at that base; every other base is at 35.
+    pub quality: u8,
+}
+
+/// **The cohort with sequencing errors, plus sites whose alternative reads are low-quality errors**
+/// (`low_quality_errors`): every sample shows them. Everything else is
+/// [`a_varying_cohort_with_sequencing_errors_on_disk`]'s. For the census sites that the first
+/// pass's frequency test drops (`read_stray_floor_in_census.md` §5.11).
+pub(crate) fn a_varying_cohort_with_low_quality_errors_on_disk(
+    low_quality_errors: &[LowQualityError],
+) -> AVaryingCohort {
+    a_varying_cohort_built(true, 0, false, false, false, 5, 1, low_quality_errors)
 }
 
 #[expect(
     clippy::fn_params_excessive_bools,
-    reason = "a private builder behind six one-line functions, each of which names its shape"
+    clippy::too_many_arguments,
+    reason = "a private builder behind ten one-line functions, each of which names its shape"
 )]
 fn a_varying_cohort_built(
     with_sequencing_errors: bool,
@@ -373,6 +395,7 @@ fn a_varying_cohort_built(
     with_a_phased_pair: bool,
     stride: usize,
     contig_count: usize,
+    low_quality_errors: &[LowQualityError],
 ) -> AVaryingCohort {
     use crate::read::input::test_fixtures::{
         FixtureReadGroup, header_with_read_groups, indexed_named_bam,
@@ -495,7 +518,12 @@ fn a_varying_cohort_built(
                     // About one read in four, each to one of the three other bases, so two reads
                     // rarely err at one position and two that do rarely agree.
                     let errs = (hash >> 40).is_multiple_of(4);
-                    if errs && !substitutions.contains(&(start + offset)) {
+                    if errs
+                        && !substitutions.contains(&(start + offset))
+                        && !low_quality_errors
+                            .iter()
+                            .any(|error| error.position == start + offset)
+                    {
                         let mut others = [0_u8; 3];
                         for (slot, base) in b"ACGT"
                             .iter()
@@ -505,6 +533,20 @@ fn a_varying_cohort_built(
                             others[slot] = *base;
                         }
                         sequence[offset] = others[((hash >> 20) % 3) as usize];
+                    }
+                }
+                // **The same wrong base at a low quality in a few reads**, where asked for: the
+                // `reads` reads of the 20 covering the position whose index modulo 20 is below
+                // `reads` (the reads covering a position are 20 consecutive indices at stride 5).
+                let mut qualities = vec![35_u8; sequence.len()];
+                for error in low_quality_errors {
+                    if error.position >= start
+                        && error.position < start + sequence.len()
+                        && index % 20 < error.reads
+                    {
+                        sequence[error.position - start] =
+                            a_base_that_is_not(bases[error.position]);
+                        qualities[error.position - start] = error.quality;
                     }
                 }
                 // **Both strands, and the alternative reads lean to one of them.** The
@@ -541,7 +583,7 @@ fn a_varying_cohort_built(
                         noodles_core::Position::try_from(start + 1).expect("a 1-based position"),
                     )
                     .set_cigar(Cigar::from(cigar))
-                    .set_quality_scores(QualityScores::from(vec![35_u8; sequence.len()]))
+                    .set_quality_scores(QualityScores::from(qualities))
                     .set_sequence(Sequence::from(sequence))
                     .build();
                 // **Read groups alternate**, so a sample declaring two has reads in both and a

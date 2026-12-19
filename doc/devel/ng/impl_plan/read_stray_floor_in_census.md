@@ -782,6 +782,85 @@ estimate-parameters 7 min; call-from-psps 43.8 min (first pass 22.4) against 43.
 run and 36.3 min for 62832742 on the same machine the same day — no second walk. The simulations:
 E[1 − p] 37–39 s, call-from-psps 78–114 s.
 
+### 5.11 The census sites go through the first pass's site test (2026-12-19)
+
+**The cause.** The census admits more sites than the first pass it replaced: on HG002 30x chr20,
+233,456 against 105,452, the first pass's a strict subset with the same reads by class at every
+shared site. The extra sites are those the first pass's last test drops: it keeps a two-allele site
+only where the frequency loop puts half a copy of the alternative or more
+(`carries_the_alternative`, `src/calling/local_inbreeding/first_pass.rs`; applied at
+`src/run/callers/two_allele_sites.rs`). §3.2 left that test out because `generate-psps` has no
+fitted error model, and estimated the sites it would let through at about 1 in 10; they were more
+than half. They look like sequencing errors, such as 20 reference reads and 3 alternative ones.
+Fitted as sites, they moved HG002's lower-MAPQ classes by 1 to 3.4 Phred (§5.10: 452 fewer false
+calls, 1,288 more missed).
+
+**The fix (the owner's option A).** `estimate-parameters` applies the test to each deep read group's
+census sites before fitting its table (`src/calling/census_site_copies.rs`, called from
+`src/cli/estimate_parameters/misplacement.rs`). Each site is scored as the first pass of a run of
+the sample alone scored it: the evidence goes through calling's own `two_allele_site_likelihoods`
+under the run's fitted calibration, contamination and prior seed, with the read-stray tables absent
+and every sample at `F = 0`, and the answer through `carries_the_alternative`. The census format
+does not change. A progress line per read group says how many sites were kept and dropped;
+`PVC_MISPLACEMENT_KEPT_SITES=<path>` writes the kept sites in the columns of `generate-psps`'s
+`PVC_MISPLACEMENT_SITES`, except that the census keeps no position: the contig column is `.` and
+the position column is the site's index among the read group's census sites.
+
+**One assumption had to be added.** The census keeps one base error a class, the read-weighted
+mean of the reference and alternative reads' errors; calling scores the two alleles' reads each at
+their own. Scored at the mean, a site whose alternative reads are of low quality has them scored
+better than they are: 15 reads at Q35 and 5 at Q10 become 20 reads at Q16 and the site is kept,
+where calling drops it. So the mean is split back: the reference reads are put at the read group's
+typical error (the median class error at its sites where four reads in five or more show the
+alternative, which are homozygous for it), and the alternative reads take the rest of the mean. On
+the test fixture below, scoring at the mean kept 3 of the 5 sites the first pass drops (5 reads at
+Q10, 4 at Q15 and 3 at Q20, each among reads at Q35); with the split, none.
+
+**How close it is to the first pass, measured on a fixture.** A one-sample psp of the varying cohort
+with seven positions where 2 to 5 of the 20 reads show one wrong base at Q10 to Q35, three
+positions where all 20 do, and the sample's own heterozygous site
+(`run::gatherer`, `the_census_sites_the_site_test_keeps_are_the_first_pass_s`). The census keeps 11
+sites; `walk_two_allele_snp_sites` offers 6; the census's sites the test keeps are those 6, reads and
+error to the bit. The probe's shapes, one top-MAPQ class at one error (`census_site_copies` tests):
+20 reference and 3 alternative reads give 0.76 copies at Q30 (kept), 0.003 at Q20 and 0 at Q13;
+20 and 5 give 1.00, 0.99 and 0.03; 26 and 3 give 0.05, 0 and 0.
+
+**What still differs from the first pass**, none of it measured on a real sample yet:
+
+1. **Per-class mean errors**, split back by the assumption above. Where the reference reads are
+   the low-quality ones, their error is charged to the alternative reads; with several
+   alternative reads that keeps the site (10 and 10, two reference reads at Q10, puts the
+   alternative reads at Q17), so only sites with few alternative reads can be lost this way.
+2. **One MAPQ a class**: each read is put at its class's middle MAPQ (the read group's top MAPQ for
+   the top class), so the MAPQ contrast between a class's reference and alternative reads is lost.
+3. **No per-read misplacement weight**: the psp's `ln(1 − d)` sums are not in the census, so every
+   read counts as placed by its own copy.
+4. **One read group at a time.** The census keeps each read group's sites apart and without
+   positions, so a sample with several libraries is scored on each library's reads alone. A site
+   where a library shows no alternative read is dropped from that library's sites even when the
+   sample carries the alternative. HG002 has one read group; a deep sample spread over many
+   shallow read groups (several reads a position each) would lose many real heterozygous sites
+   this way, and the measurement on such a sample is still to make. The repository fixtures give
+   every alternative read of sample `one` to its first read group, so its second read group's row
+   now counts 0 sites.
+5. **The cohort.** The first pass kept a site where any sample of the cohort carried half a copy,
+   so a sample homozygous for the reference there was offered it. The census never kept such
+   sites, and this test, which sees one sample, cannot put them back. For the same reason a
+   contaminated read group's contaminant frequency is taken from the sample's own reads, not from
+   its sequencing batch.
+
+**Checksums** (`src/cli/cross_platform_digests.rs`), all six re-recorded. In the three parameters
+files only `[misplacement]` rows' `sites` moved: sample `one`'s second read group from 1 to 0
+(item 4 above), and in the 21-sample cohort ten further samples' from 2 or 3 to 1, each keeping its
+heterozygous site and losing the sites where the fixture's scattered errors put two reads of one
+wrong base (18 and 2, 15 and 2, all at Q35). Every row was and is `no_floor`, so nothing is scored
+differently; with the test made to keep every site, the old checksums return. In the three VCFs only
+the `##pvcParameters` md5 moved.
+
+**Still to do: measure on rick** — HG002 chr20 against 62832742's first pass, comparing the kept
+sites (`PVC_MISPLACEMENT_KEPT_SITES` against the first pass's `PVC_MISPLACEMENT_SITES` at that
+commit) and the table.
+
 ## 6. Spec amendments
 
 | document | section | amendment |

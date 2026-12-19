@@ -2333,4 +2333,182 @@ mod census_tests {
         }
         assert!(matched > 0);
     }
+
+    /// **After `estimate-parameters`' site test, the census's sites are the sites the first pass
+    /// offers a one-sample run** (`read_stray_floor_in_census.md` §5.11): the first pass walks the
+    /// psp through calling's merge, selection and frequency test
+    /// (`PspVariantCaller::walk_two_allele_snp_sites`, which hands on only the sites
+    /// `carries_the_alternative` keeps); the census was gathered from the walk without that test
+    /// and is then scored by [`CensusSiteScorer`] under the same parameters. The two sets of sites
+    /// are equal, each site's reads and error to the bit.
+    ///
+    /// **The fixture gives the test something to drop**: at seven positions some of the second
+    /// sample's 20 reads show one wrong base, from 2 reads at Q10 to 5 at Q20, besides the
+    /// sample's one heterozygous site, three positions where all 20 reads show another base (the
+    /// homozygous sites the read group's typical error is read at) and the fixture's scattered
+    /// errors. The census keeps 11 sites; the first pass offers 6, dropping the five whose
+    /// alternative reads its frequency loop puts under half a copy. Without the scorer the census
+    /// holds more sites than the first pass offers, which the test asserts too. **Scored at each
+    /// class's mean error rather than split back**, three of those five are kept (5 reads at Q10,
+    /// 4 at Q15, 3 at Q20, each among reads at Q35): the split is what makes the two agree.
+    ///
+    /// [`CensusSiteScorer`]: crate::calling::census_site_copies::CensusSiteScorer
+    #[test]
+    fn the_census_sites_the_site_test_keeps_are_the_first_pass_s() {
+        use crate::calling::allele_candidates::CandidateSelectionConfig;
+        use crate::calling::census_site_copies::{
+            CensusSite, CensusSiteScorer, typical_read_error,
+        };
+        use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
+        use crate::calling::inference::RunnableCallingLoopConfig;
+        use crate::calling::parameters_file::DeclaredInbreeding;
+        use crate::calling::read_stray::ReadStrayParameters;
+        use crate::calling::run_parameters::RunParameters;
+        use crate::cli::test_fixtures::{
+            LowQualityError, a_varying_cohort_with_low_quality_errors_on_disk,
+        };
+        use crate::reference_info::{
+            ReferenceCheck, ReferenceInfoCache, read_reference_verifying_or_creating_fai,
+        };
+        use crate::run::{MergeParameters, OpenPspCohort, PspVariantCaller, StoredCohortInputs};
+        use crate::types::Ploidy;
+
+        /// A site's class reads as compared: class, reference, alternative, error bits.
+        type Site = Vec<(usize, u32, u32, u64)>;
+        fn site_of(reads: &[crate::parameter_estimation::misplacement_table::ClassReads]) -> Site {
+            reads
+                .iter()
+                .map(|r| (r.class, r.reference, r.alternative, r.error.to_bits()))
+                .collect()
+        }
+
+        let error = |position, reads, quality| LowQualityError {
+            position,
+            reads,
+            quality,
+        };
+        let cohort = a_varying_cohort_with_low_quality_errors_on_disk(&[
+            error(340, 2, 10),
+            error(360, 3, 10),
+            error(380, 5, 10),
+            error(400, 3, 35),
+            error(420, 5, 20),
+            error(440, 4, 15),
+            error(480, 3, 20),
+            error(330, 20, 35),
+            error(350, 20, 35),
+            error(370, 20, 35),
+        ]);
+        let (segmentation, plan) =
+            crate::run::test_fixtures::a_census_plan_over(&cohort.reference, &cohort.catalog);
+        let psp = cohort.directory.path().join("two.psp");
+        let _ = gatherer_over(
+            &cohort.alignments[1],
+            &cohort.reference,
+            &segmentation,
+            Some(&plan),
+        )
+        .write_psp(&psp)
+        .expect("the walk writes its psp");
+        drop(segmentation);
+        let held = misplacement_sites_in(&psp);
+
+        let psps = OpenPspCohort::open(&[psp]).expect("the psp opens as a cohort");
+        let remap = psps.read_group_remap(0).expect("one sample").to_vec();
+        assert_eq!(remap.len(), 1, "the second sample has one read group");
+        let defaults = || {
+            RunParameters::of_defaults(
+                psps.read_groups(),
+                Ploidy::try_new(2).expect("a diploid"),
+                &DeclaredInbreeding::nothing_said(),
+            )
+        };
+        let scoring = defaults();
+        let mut parameters = defaults();
+        parameters.set_read_stray(ReadStrayParameters::absent(psps.read_groups().len()));
+        let cache = Arc::new(ReferenceInfoCache::new());
+        let (info, verify) = read_reference_verifying_or_creating_fai(
+            &cache,
+            cohort.reference.clone(),
+            ReferenceCheck::VerifyAgainstIndex,
+        )
+        .expect("the reference reads");
+        let with_checksums = match verify {
+            Some(handle) => handle.join().expect("the reference verifies"),
+            None => Arc::clone(&info),
+        };
+        let reference = OpenReference::new(info);
+        let (segmentation, _) =
+            crate::run::test_fixtures::a_census_plan_over(&cohort.reference, &cohort.catalog);
+        let segmentation = Arc::try_unwrap(segmentation).unwrap_or_else(|_| {
+            panic!("nothing else holds the segmentation a fresh plan was built with")
+        });
+        let mut offered: Vec<Site> = Vec::new();
+        PspVariantCaller::open(
+            psps,
+            StoredCohortInputs {
+                reference: &reference,
+                reference_with_checksums: &with_checksums,
+            },
+            segmentation,
+            parameters,
+            RunnableCallingLoopConfig::default(),
+            CandidateSelectionConfig::default(),
+            MergeParameters::DEFAULT,
+        )
+        .expect("the caller opens")
+        .walk_two_allele_snp_sites(&MarginalizedDirichletPrior, false, &mut |_, site| {
+            assert!(
+                site.carries_the_alternative(),
+                "the walk hands on kept sites only"
+            );
+            let reads: Vec<_> = site.class_reads[0].iter().map(|(_, r)| *r).collect();
+            offered.push(site_of(&reads));
+            Ok(())
+        })
+        .expect("the first pass walks");
+
+        let run_wide = remap[0];
+        let own = ReadGroupId(0);
+        let census: Vec<Site> = held[&own]
+            .fit_sites()
+            .iter()
+            .map(|site| site_of(&site.reads))
+            .collect();
+        let mut scorer = CensusSiteScorer::new(&scoring.view(), &[run_wide]);
+        let sites = held[&own].fit_sites();
+        let typical_error = typical_read_error(sites.iter().map(|site| site.reads.as_slice()));
+        let mut kept: Vec<Site> = sites
+            .iter()
+            .filter(|site| {
+                scorer.carries_the_alternative(
+                    run_wide,
+                    CensusSite {
+                        reads: &site.reads,
+                        top_mapq: 60,
+                        typical_error,
+                    },
+                )
+            })
+            .map(|site| site_of(&site.reads))
+            .collect();
+        assert!(
+            census.len() > offered.len(),
+            "the census holds {} sites and the first pass offers {}: the fixture gives the site \
+             test nothing to drop",
+            census.len(),
+            offered.len()
+        );
+        kept.sort();
+        offered.sort();
+        assert_eq!(kept, offered);
+        assert!(
+            kept.iter().any(|site| site
+                .iter()
+                .map(|(_, _, alternative, _)| alternative)
+                .sum::<u32>()
+                >= 8),
+            "the sample's heterozygous site is kept"
+        );
+    }
 }

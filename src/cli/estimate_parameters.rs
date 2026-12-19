@@ -675,13 +675,15 @@ fn fit_and_assemble(
         .expect("a cohort of one or more samples records terms")
         .clone();
     // **The deep read groups' tables, floors and foreign shares** (`read_stray.md` §3.3), from
-    // the site sample each census keeps.
+    // the site sample each census keeps, each site first scored under the parameters just built
+    // as the first pass would have scored it.
     let started = std::time::Instant::now();
     let misplacement = misplacement::section_from_the_census(
         &mut evidence,
         &cohort,
         &misplacement_shapes,
         &fit.generic,
+        &parameters.view(),
     )
     .map_err(|source| EstimateParametersCliError::MisplacementSites { source })?;
     if let Some(section) = &misplacement {
