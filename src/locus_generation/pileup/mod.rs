@@ -328,6 +328,68 @@ pub(crate) const DEFAULT_MAX_READS_PER_POSITION: u32 = 1_000;
 // measurable work there either: the psps came out 0.2% smaller without it and the calling took
 // the same time.
 
+/// **What two overlapping mates of one read pair are worth at a position both cover** — a
+/// research switch (`PVC_MATE_OVERLAP`, day of 2026-12-19; port of branch `mate-overlap`,
+/// 5daa8a76, `doc/devel/reports/day_2026-12-19_mateoverlap.md`).
+///
+/// A library or PCR error is made once, in the DNA fragment, and copied into both mates, so two
+/// agreeing mates are not two independent reads. Measured on HG002 chromosome 20 at 30×
+/// (`mate_overlap_2026-12-07.md` on that branch): two mates both at Phred 30 or more read the
+/// same wrong base 1.4 times in 10,000 pair-positions, Phred 38.6, where their summed quality
+/// claims Phred 72; the pair's error is within about 1 Phred of the better mate's own quality.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum MateOverlapRule {
+    /// **The rule in force when the switch is unset.** Both mates stay as reads. Where they
+    /// agree, one carries both mates' errors multiplied (samtools' summed quality) and the other
+    /// Phred 0; calling averages an observation's reads by the geometric mean of their errors,
+    /// so the fragment scores as two independent reads at half the summed quality. Where they
+    /// disagree, the better mate keeps 0.8 of its quality and the other stays as a Phred-0 read
+    /// of its own base.
+    #[default]
+    SummedPair,
+    /// `PVC_MATE_OVERLAP=fragment`: **one fragment, one read.** The better mate (the smaller
+    /// charged error; ties to the first mate, then the earlier start) stays and the other is
+    /// dropped from the position and barred from the records it reaches. Agreeing mates: the
+    /// better mate's own quality. Disagreeing mates: the better mate's base at 0.8 of its
+    /// quality, as before.
+    Fragment,
+    /// `PVC_MATE_OVERLAP=fragment-posterior`: as [`Fragment`](Self::Fragment), except where the
+    /// mates disagree. A disagreement is a sequencing error in one of the two mates, and those
+    /// are independent, so the chance that the kept base is the wrong one is
+    /// `εa(1−εb) / (εa(1−εb) + εb(1−εa))`, `εa` the kept mate's error and `εb` the other's: one
+    /// half for two equal mates, `εa/εb` for a much worse dropped mate. The measured shares of
+    /// that report (§1: the better mate right 66 times in 100 with both at Phred 30 or more, 94
+    /// in 100 with the other at 20–29, 998 in 1,000 with the other below 13) follow it; the 0.8
+    /// rule claims Phred 28–30 in all three.
+    FragmentPosterior,
+}
+
+impl MateOverlapRule {
+    /// The rule `PVC_MATE_OVERLAP` names; [`SummedPair`](Self::SummedPair) when it is unset.
+    ///
+    /// # Panics
+    /// On a value that names no rule: a mistyped research switch must not run as the default.
+    pub(crate) fn from_env() -> Self {
+        static RULE: std::sync::OnceLock<MateOverlapRule> = std::sync::OnceLock::new();
+        *RULE.get_or_init(|| match std::env::var("PVC_MATE_OVERLAP") {
+            Err(_) => Self::SummedPair,
+            Ok(value) => match value.as_str() {
+                "" | "sum" => Self::SummedPair,
+                "fragment" => Self::Fragment,
+                "fragment-posterior" => Self::FragmentPosterior,
+                other => panic!(
+                    "PVC_MATE_OVERLAP={other} names no rule: sum, fragment or fragment-posterior"
+                ),
+            },
+        })
+    }
+
+    /// Whether an overlapping pair leaves one read at a position, not two.
+    pub(crate) fn one_read_per_fragment(self) -> bool {
+        self != Self::SummedPair
+    }
+}
+
 /// The four limits the walk reads as it runs.
 ///
 /// **The truncation is per position and per read group, not per allele**, and that is the
@@ -360,6 +422,10 @@ pub(crate) struct WalkerConfig {
     /// aligned read shows a substitution at, a soft-clipped read showing it too counts as one
     /// more read ([`clipped_snp_evidence`]). Set from `PVC_SOFTCLIP` by default.
     pub clipped_snp_rule: Option<clipped_snp_evidence::ClippedSnpRule>,
+    /// What two overlapping mates are worth. See [`MateOverlapRule`]. A run takes it from
+    /// `PVC_MATE_OVERLAP`; this type's `Default`, which only fixtures see, is the rule in force
+    /// when the switch is unset.
+    pub mate_overlap: MateOverlapRule,
 }
 
 impl Default for WalkerConfig {
@@ -375,6 +441,7 @@ impl Default for WalkerConfig {
             max_active_reads: DEFAULT_MAX_ACTIVE_READS,
             clipped_partials_min_indel_len: Some(partial_rescore::DEFAULT_MIN_INDEL_LEN),
             clipped_snp_rule: clipped_snp_evidence::ClippedSnpRule::from_env(),
+            mate_overlap: MateOverlapRule::SummedPair,
         }
     }
 }

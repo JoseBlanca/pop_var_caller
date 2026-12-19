@@ -50,7 +50,7 @@ use super::open_record::{
 };
 use super::read_sampling;
 use super::shared_differences::SharedDifferenceStore;
-use super::{PreparedRead, ReadLengthError, WalkerConfig};
+use super::{MateOverlapRule, PreparedRead, ReadLengthError, WalkerConfig};
 use crate::ref_seq::RefSeq;
 use crate::types::ContigId;
 
@@ -1019,7 +1019,8 @@ impl WalkerState {
             // `admit_read` makes room first. Only a walker that is never handed an
             // allocator, such as one the tests build through `run`, walks with this one.
             chain_ids: ChainIdAllocator::with_caps(u32::MAX, config.mate_lookup_window),
-            open_records: OpenPileupRecordTable::with_cap(config.max_record_span),
+            open_records: OpenPileupRecordTable::with_cap(config.max_record_span)
+                .with_one_read_per_fragment(config.mate_overlap.one_read_per_fragment()),
             summary: RunSummary::default(),
             config,
             contributors_buf: Vec::new(),
@@ -1538,6 +1539,7 @@ impl WalkerState {
                 &self.active_reads,
                 &mut self.summary,
                 &mut self.mate_overlap_buf,
+                self.config.mate_overlap,
             );
         } else {
             debug_assert!(
@@ -2169,6 +2171,7 @@ fn resolve_mate_overlap_at_pos(
     active_reads: &ActiveReads,
     summary: &mut RunSummary,
     scratch: &mut MateOverlapScratch,
+    rule: MateOverlapRule,
 ) {
     // Each contributor's base-quality recalibration table: the overlap rule combines two mates'
     // charged errors, not their stated qualities (`base_quality_recalibration.md` §3.4).
@@ -2297,7 +2300,46 @@ fn resolve_mate_overlap_at_pos(
                         .expect("match-only overlap: each side has a Match event at walker_pos");
                     let base_b = match_base_at_pos(&contributors[b])
                         .expect("match-only overlap: each side has a Match event at walker_pos");
-                    if base_a == base_b {
+                    if rule.one_read_per_fragment() {
+                        // One fragment, one read (`MateOverlapRule`): the better mate stays,
+                        // the other is dropped here and barred from the records this position
+                        // reaches, as an indel loser is.
+                        let ln_error_a =
+                            table_of(&contributors[a]).ln_error(contributors[a].bq_baq_at_walker_pos);
+                        let ln_error_b =
+                            table_of(&contributors[b]).ln_error(contributors[b].bq_baq_at_walker_pos);
+                        let keeper_idx = match ln_error_a.total_cmp(&ln_error_b) {
+                            std::cmp::Ordering::Less => a,
+                            std::cmp::Ordering::Greater => b,
+                            std::cmp::Ordering::Equal => pick_agree_keeper(contributors, a, b),
+                        };
+                        let loser_idx = if keeper_idx == a { b } else { a };
+                        if base_a != base_b {
+                            // Agreement keeps the better mate's quality as it is, so only a
+                            // disagreement rewrites anything.
+                            let (ln_kept, ln_dropped) = if keeper_idx == a {
+                                (ln_error_a, ln_error_b)
+                            } else {
+                                (ln_error_b, ln_error_a)
+                            };
+                            let keeper_table = table_of(&contributors[keeper_idx]);
+                            let ln_kept_base_wrong = match rule {
+                                MateOverlapRule::FragmentPosterior => {
+                                    ln_kept_base_wrong_given_disagreement(ln_kept, ln_dropped)
+                                }
+                                MateOverlapRule::Fragment | MateOverlapRule::SummedPair => {
+                                    0.8 * ln_kept
+                                }
+                            };
+                            bq_updates.push((
+                                keeper_idx,
+                                keeper_table.highest_quality_charging_at_least(ln_kept_base_wrong),
+                                false,
+                            ));
+                        }
+                        to_remove.push(loser_idx);
+                        losers_removed.push(contributors[loser_idx].read_id);
+                    } else if base_a == base_b {
                         // Agree case: the keeper is charged both mates' errors together —
                         // their product, each from its own recalibration table — and the
                         // other is zeroed. The keeper's quality is the one its table charges
@@ -2361,11 +2403,43 @@ fn resolve_mate_overlap_at_pos(
     // and charged the ordering everywhere.
     //
     // Removal is applied back to front so earlier indices stay valid either way.
+    //
+    // One compacting pass, not a `remove` per loser: under `MateOverlapRule::Fragment` every
+    // pair at a column leaves a loser, and a column at 30× holds several pairs.
     to_remove.sort_unstable();
     to_remove.dedup();
-    for idx in to_remove.drain(..).rev() {
-        contributors.remove(idx);
+    if !to_remove.is_empty() {
+        let mut index = 0usize;
+        let mut next_loser = 0usize;
+        contributors.retain(|_| {
+            let dropped = to_remove.get(next_loser) == Some(&index);
+            if dropped {
+                next_loser += 1;
+            }
+            index += 1;
+            !dropped
+        });
+        to_remove.clear();
     }
+}
+
+/// `ln` of the chance that the kept mate's base is the wrong one, given that two overlapping
+/// mates show different bases ([`MateOverlapRule::FragmentPosterior`]).
+///
+/// One of the two mates misread the base. With `εa` the kept mate's error and `εb` the dropped
+/// mate's, and misreads independent between mates, the kept base is wrong with probability
+/// `εa(1−εb) / (εa(1−εb) + εb(1−εa))`. (Both wrong, each to a different base, is `εa·εb·2/9`
+/// and is left out.) Never better than the kept mate's own error.
+fn ln_kept_base_wrong_given_disagreement(ln_error_kept: f64, ln_error_dropped: f64) -> f64 {
+    let kept = ln_error_kept.exp().clamp(0.0, 1.0);
+    let dropped = ln_error_dropped.exp().clamp(0.0, 1.0);
+    let kept_wrong = kept * (1.0 - dropped);
+    let dropped_wrong = dropped * (1.0 - kept);
+    if kept_wrong + dropped_wrong <= 0.0 {
+        // Two mates both charged no error at all and disagreeing: nothing separates them.
+        return 0.5f64.ln();
+    }
+    (kept_wrong / (kept_wrong + dropped_wrong)).ln().max(ln_error_kept)
 }
 
 /// Loser-selection for the indel-overlap case. BQ first, then

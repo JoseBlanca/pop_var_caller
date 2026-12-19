@@ -2468,3 +2468,187 @@ fn the_walks_summary_counts_the_spliced_read_and_the_positions_it_was_blind_over
         "a partial witness of one run is not a hole",
     );
 }
+
+// ---------------------------------------------------------------------
+// `PVC_MATE_OVERLAP=fragment`: one fragment, one read (`MateOverlapRule`)
+// ---------------------------------------------------------------------
+
+fn one_read_per_fragment(rule: super::MateOverlapRule) -> WalkerConfig {
+    WalkerConfig {
+        mate_overlap: rule,
+        ..WalkerConfig::default()
+    }
+}
+
+/// Two mates covering one base, with a mapping error too small to mask the base quality.
+fn mates_at_one_base(bases: (u8, u8), qualities: (u8, u8)) -> Vec<PreparedRead> {
+    let (mut first, mut second) = paired_snp_reads("pair", 1, 1, &[bases.0], &[qualities.0]);
+    second.seq = vec![bases.1];
+    second.bq_baq = vec![qualities.1];
+    first.mq_log_err = -100.0;
+    second.mq_log_err = -100.0;
+    vec![first, second]
+}
+
+fn phred_to_nats(phred: f64) -> f64 {
+    -phred / 10.0 * std::f64::consts::LN_10
+}
+
+/// The defect the switch corrects, stated first under the rule in force without it: mates at
+/// Phred 25 and 30 leave two reads carrying Phred 55 between them, which calling reads as two
+/// independent reads at Phred 27.5.
+#[test]
+fn without_the_switch_agreeing_overlapping_mates_count_as_two_reads() {
+    let (records, _) = drive_walker_with_config(
+        mates_at_one_base((b'A', b'A'), (25, 30)),
+        MockFasta::new("A"),
+        &WalkerConfig::default(),
+    );
+    let reference = records[0].reference_observation();
+    assert_eq!(reference.num_obs, 2);
+    assert!((reference.q_sum.nats() - phred_to_nats(55.0)).abs() < 0.01);
+    assert_eq!(reference.chain_ids.len(), 1);
+}
+
+#[test]
+fn agreeing_overlapping_mates_count_as_one_read_at_the_better_quality() {
+    for rule in [
+        super::MateOverlapRule::Fragment,
+        super::MateOverlapRule::FragmentPosterior,
+    ] {
+        let (records, summary) = drive_walker_with_config(
+            mates_at_one_base((b'A', b'A'), (25, 30)),
+            MockFasta::new("A"),
+            &one_read_per_fragment(rule),
+        );
+        assert_eq!(records.len(), 1);
+        let reference = records[0].reference_observation();
+        assert_eq!(reference.num_obs, 1, "{rule:?}: one fragment, one read");
+        assert!(
+            (reference.q_sum.nats() - phred_to_nats(30.0)).abs() < 0.01,
+            "{rule:?}: the better mate's own quality, got {}",
+            reference.q_sum
+        );
+        assert_eq!(reference.chain_ids.len(), 1);
+        assert_eq!(summary.mate_overlap_positions, 1);
+    }
+}
+
+/// The better mate is the second one here, so the choice is by quality and not by mate order.
+#[test]
+fn disagreeing_overlapping_mates_leave_no_observation_of_the_losing_base() {
+    let (records, _) = drive_walker_with_config(
+        mates_at_one_base((b'C', b'A'), (20, 35)),
+        MockFasta::new("A"),
+        &one_read_per_fragment(super::MateOverlapRule::Fragment),
+    );
+    let locus = &records[0];
+    assert_eq!(
+        locus.observations.len(),
+        1,
+        "only the better mate's base: {:?}",
+        locus.observations
+    );
+    let reference = locus.reference_observation();
+    assert_eq!(reference.num_obs, 1);
+    // 0.8 of Phred 35 is Phred 28.
+    assert!(
+        (reference.q_sum.nats() - phred_to_nats(28.0)).abs() < 0.01,
+        "got {}",
+        reference.q_sum
+    );
+}
+
+/// Under `fragment-posterior` a disagreement is worth what two independent misread chances
+/// make it: nothing between two equal mates, nearly the better mate's quality less the other's
+/// when they differ a lot.
+#[test]
+fn a_disagreeing_pair_is_charged_the_chance_that_the_kept_base_is_the_misread_one() {
+    let kept_quality = |qualities: (u8, u8)| {
+        let (records, _) = drive_walker_with_config(
+            mates_at_one_base((b'A', b'C'), qualities),
+            MockFasta::new("A"),
+            &one_read_per_fragment(super::MateOverlapRule::FragmentPosterior),
+        );
+        let locus = &records[0];
+        assert_eq!(locus.observations.len(), 1, "{:?}", locus.observations);
+        let reference = locus.reference_observation();
+        assert_eq!(reference.num_obs, 1);
+        -reference.q_sum.nats() * 10.0 / std::f64::consts::LN_10
+    };
+    // Equal mates: one half, Phred 3.01, charged as the highest whole quality not claiming more.
+    assert!((kept_quality((35, 35)) - 3.0).abs() < 0.01);
+    // Phred 37 against Phred 10: 0.0002·0.9 / (0.0002·0.9 + 0.1·0.9998) is Phred 27.5.
+    assert!((kept_quality((37, 10)) - 27.0).abs() < 0.01);
+    // Never better than the kept mate's own quality.
+    assert!(kept_quality((37, 0)) <= 37.0);
+}
+
+/// The better mate of a match-only overlap is chosen position by position. Over a deletion's
+/// record, four positions wide, the first mate wins at the anchor and the second at the next
+/// position. Barring every loser would bar both mates and leave the fragment out of the record;
+/// the record keeps the mate barred first out, and the other stands for the pair.
+#[test]
+fn a_pair_whose_better_mate_changes_inside_a_record_still_leaves_one_observation() {
+    let mut deletion = snp_read("del", 1, b"AAAAGG", &[30; 6]);
+    deletion.alignment_end = 9;
+    deletion.cigar = vec![CigarOp::Match(4), CigarOp::Deletion(3), CigarOp::Match(2)];
+    let (mut first, mut second) = paired_snp_reads("pair", 1, 1, b"AAAATTTGG", &[30; 9]);
+    first.bq_baq[3] = 40; // the anchor, position 4: the first mate wins
+    second.bq_baq[3] = 20;
+    first.bq_baq[4] = 10; // position 5: the second mate wins
+    second.bq_baq[4] = 40;
+    let (records, _) = drive_walker_with_config(
+        vec![deletion, first, second],
+        MockFasta::new("AAAATTTGG"),
+        &one_read_per_fragment(super::MateOverlapRule::Fragment),
+    );
+    let anchor = records
+        .iter()
+        .find(|r| r.anchor() == 4)
+        .expect("the deletion's record");
+    assert_eq!(anchor.footprint_len(), 4);
+    let reference = anchor.reference_observation();
+    assert_eq!(
+        reference.num_obs, 1,
+        "the pair, once: {:?}",
+        anchor.observations
+    );
+    assert_eq!(reference.chain_ids.len(), 1);
+}
+
+/// A mate that folded into a wide record before its mate arrived, and then loses to it at the
+/// record's last position, must not stay beside it: it is never a contributor there again.
+#[test]
+fn a_mate_that_loses_at_a_records_last_position_withdraws_what_it_folded() {
+    let mut deletion = snp_read("del", 1, b"AAAAGG", &[30; 6]);
+    deletion.alignment_end = 9;
+    deletion.cigar = vec![CigarOp::Match(4), CigarOp::Deletion(3), CigarOp::Match(2)];
+    // The first mate covers the whole record (positions 4..=7); the second starts on its last
+    // position, at a better quality.
+    let (mut first, _) = paired_snp_reads("pair", 1, 1, b"AAAATTT", &[30; 7]);
+    let (_, mut second) = paired_snp_reads("pair", 7, 7, b"TGG", &[40; 3]);
+    first.alignment_end = 7;
+    second.alignment_end = 9;
+    let (records, _) = drive_walker_with_config(
+        vec![deletion, first, second],
+        MockFasta::new("AAAATTTGG"),
+        &one_read_per_fragment(super::MateOverlapRule::Fragment),
+    );
+    let anchor = records
+        .iter()
+        .find(|r| r.anchor() == 4)
+        .expect("the deletion's record");
+    let reads_of_the_pair: u32 = anchor
+        .observations
+        .iter()
+        .filter(|observation| !observation.chain_ids.is_empty())
+        .filter(|observation| observation.bases.len() > 1 || observation.bases[0] != b'A')
+        .map(|observation| observation.num_obs)
+        .sum();
+    assert!(
+        reads_of_the_pair <= 1,
+        "the pair at most once: {:?}",
+        anchor.observations
+    );
+}

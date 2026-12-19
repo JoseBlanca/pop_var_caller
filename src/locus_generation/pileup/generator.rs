@@ -250,6 +250,8 @@ impl PileupGeneratorConfig {
             max_active_reads: self.max_active_reads,
             clipped_partials_min_indel_len: self.clipped_partials_min_indel_len,
             clipped_snp_rule: self.clipped_snp_rule,
+            // A research switch, read from the environment and not a knob of this config.
+            mate_overlap: super::MateOverlapRule::from_env(),
         }
     }
 }

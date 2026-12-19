@@ -1933,6 +1933,18 @@ pub(super) struct OpenPileupRecordTable {
     /// `WalkerConfig::max_record_span`. M11 in
     /// `ia/reviews/pileup_2026-05-11.md`.
     max_record_span: u32,
+    /// **Whether a mate-overlap loser is any pair's worse mate, and not only an indel
+    /// contest's** (`PVC_MATE_OVERLAP=fragment`, [`MateOverlapRule`](super::MateOverlapRule)).
+    /// Two things in [`process_position`] then change, both because every pair at a position
+    /// now leaves a loser and the better mate is chosen position by position:
+    ///
+    /// - **a record never bars both mates of one pair.** Inside a record several positions
+    ///   wide the pair can lose a different mate at each; barring both would drop the fragment
+    ///   from the record. The first mate barred stays barred and the other stands for the pair;
+    /// - **a mate withdraws what it folded when it is barred**, not only when it next arrives
+    ///   as a contributor: it is out of this position's contributors, so if the record ends
+    ///   here it would otherwise leave its earlier fold beside its mate's.
+    one_read_per_fragment: bool,
     /// **The first base of the region being walked**, or `None` when the table was never
     /// pointed at one (unit tests). Region-scoped: set by
     /// [`begin_region`](Self::begin_region).
@@ -1978,7 +1990,16 @@ impl OpenPileupRecordTable {
             spare: Vec::new(),
             max_record_span,
             region_first_base: None,
+            one_read_per_fragment: false,
         }
+    }
+
+    /// Fold under a mate-overlap rule that leaves one read per fragment
+    /// ([`MateOverlapRule::one_read_per_fragment`](super::MateOverlapRule::one_read_per_fragment)).
+    /// See [`one_read_per_fragment`](Self::one_read_per_fragment).
+    pub fn with_one_read_per_fragment(mut self, one_read_per_fragment: bool) -> Self {
+        self.one_read_per_fragment = one_read_per_fragment;
+        self
     }
 
     /// Point the table at a region beginning at `first_base` (1-based). See
@@ -3795,7 +3816,9 @@ pub(super) fn process_position(
         spare: _,
         max_record_span: _,
         region_first_base: _,
+        one_read_per_fragment,
     } = open;
+    let one_read_per_fragment = *one_read_per_fragment;
     for key in affected {
         // PANIC-FREE: every key in `affected` was either inserted
         // by `open_new` or returned by `find_overlapping` in the
@@ -3818,9 +3841,36 @@ pub(super) fn process_position(
         // barred for as long as the record lives, which is the whole point — the position
         // it lost at is walked past long before the record closes.
         for loser in mate_overlap_losers {
-            if !rec.mate_overlap_losers.contains(loser) {
-                rec.mate_overlap_losers.push(*loser);
+            if rec.mate_overlap_losers.contains(loser) {
+                continue;
             }
+            if one_read_per_fragment {
+                // See `OpenPileupRecordTable::one_read_per_fragment` for both steps.
+                //
+                // A barred read that has since left the active set has no chain id to
+                // compare, and needs none: its mate can no longer be contested against it.
+                let chain_of = |read_id: u32| {
+                    active_reads
+                        .get_by_read_id(read_id)
+                        .map(|active| active.chain_id)
+                };
+                let chain_id = chain_of(*loser);
+                if chain_id.is_some()
+                    && rec
+                        .mate_overlap_losers
+                        .iter()
+                        .any(|&barred| chain_of(barred) == chain_id)
+                {
+                    continue;
+                }
+                if let Some(previous) = rec.folded_reads.remove(*loser) {
+                    subtract_contribution(
+                        &mut rec.alleles[previous.allele_index].support,
+                        &previous.contribution,
+                    );
+                }
+            }
+            rec.mate_overlap_losers.push(*loser);
         }
         let OpenPileupRecord {
             alleles,
