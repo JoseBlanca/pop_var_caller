@@ -2071,3 +2071,33 @@ fn the_alleles_a_record_writes_are_the_reference_and_those_a_genotype_names() {
         candidates.to_vec()
     );
 }
+
+/// **The two switches' values**: the default, each restoring value, and a mistyped one refused
+/// rather than run as the default (review 2026-12-20, finding 11).
+#[test]
+fn the_calling_rules_switches_refuse_a_value_they_do_not_name() {
+    use crate::read::indel_read_end::IndelReadEndSetting;
+    let one_base = |value| IndelReadEndSetting::parse(value).map(one_base_reread_under);
+    assert_eq!(
+        one_base(None),
+        Ok(OneBaseReread::WhereTheReadsLieOnTheCutSide)
+    );
+    assert_eq!(
+        one_base(Some("on")),
+        Ok(OneBaseReread::WhereTheReadsLieOnTheCutSide)
+    );
+    assert_eq!(one_base(Some("off")), Ok(OneBaseReread::Never));
+    assert_eq!(one_base(Some("reads")), Ok(OneBaseReread::Never));
+    for typo in ["Off", "of", "0", "false", "read"] {
+        assert!(one_base(Some(typo)).is_err(), "PVC_INDEL_READ_END={typo}");
+    }
+    assert_eq!(low_base_quality_for_snps_only_under(None), Ok(true));
+    assert_eq!(low_base_quality_for_snps_only_under(Some("on")), Ok(true));
+    assert_eq!(low_base_quality_for_snps_only_under(Some("off")), Ok(false));
+    for typo in ["Off", "0", "false", "no"] {
+        assert!(
+            low_base_quality_for_snps_only_under(Some(typo)).is_err(),
+            "PVC_LBQ_SNPS_ONLY={typo}"
+        );
+    }
+}

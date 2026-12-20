@@ -274,11 +274,18 @@ where
 /// `PVC_INDEL_READ_END=reads`, which turns on the read-level rule
 /// ([`crate::read::indel_read_end`]) in this one's place: the two have only been measured apart.
 fn one_base_reread_from_environment() -> OneBaseReread {
-    static SWITCH: std::sync::OnceLock<OneBaseReread> = std::sync::OnceLock::new();
-    *SWITCH.get_or_init(|| match std::env::var("PVC_INDEL_READ_END").as_deref() {
-        Ok("off" | "reads") => OneBaseReread::Never,
-        _ => OneBaseReread::WhereTheReadsLieOnTheCutSide,
-    })
+    one_base_reread_under(crate::read::indel_read_end::IndelReadEndSetting::from_environment())
+}
+
+/// The one-base re-read a `PVC_INDEL_READ_END` setting gives.
+fn one_base_reread_under(
+    setting: crate::read::indel_read_end::IndelReadEndSetting,
+) -> OneBaseReread {
+    use crate::read::indel_read_end::IndelReadEndSetting;
+    match setting {
+        IndelReadEndSetting::OneBaseAtCalling => OneBaseReread::WhereTheReadsLieOnTheCutSide,
+        IndelReadEndSetting::Off | IndelReadEndSetting::Reads => OneBaseReread::Never,
+    }
 }
 
 /// What [`reread_spellings_cut_short`] does with a spelling **one base** apart in length from the
@@ -315,9 +322,31 @@ const ON_THE_CUT_SIDE_OF_FOUR: f64 = 3.0;
 /// 2026-12-20** (`calling_quality.md` §6.6; measured in
 /// `doc/devel/reports/day_2026-12-19_indels.md` §7). `PVC_LBQ_SNPS_ONLY=off` charges every locus
 /// as before, for a comparison run. Read once a process.
+///
+/// # Panics
+/// On a value other than `on` or `off`: a mistyped restoring value must not run as the default.
 fn low_base_quality_for_snps_only_from_environment() -> bool {
     static SWITCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *SWITCH.get_or_init(|| !std::env::var("PVC_LBQ_SNPS_ONLY").is_ok_and(|value| value == "off"))
+    *SWITCH.get_or_init(|| {
+        let value = std::env::var("PVC_LBQ_SNPS_ONLY").ok();
+        low_base_quality_for_snps_only_under(value.as_deref())
+            .unwrap_or_else(|message| panic!("{message}"))
+    })
+}
+
+/// What a value of `PVC_LBQ_SNPS_ONLY` asks for, `None` for unset: the penalty for SNP loci only,
+/// unless `off`.
+///
+/// # Errors
+/// A value that is neither `on` nor `off` (review 2026-12-20, finding 11).
+fn low_base_quality_for_snps_only_under(value: Option<&str>) -> Result<bool, String> {
+    match value {
+        None | Some("" | "on") => Ok(true),
+        Some("off") => Ok(false),
+        Some(other) => Err(format!(
+            "PVC_LBQ_SNPS_ONLY={other} names no setting: on or off"
+        )),
+    }
 }
 
 /// Whether a locus with these written alleles, the reference first, is spared the low-base-quality

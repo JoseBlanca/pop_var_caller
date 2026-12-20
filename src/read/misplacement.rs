@@ -322,13 +322,31 @@ fn stretch(bytes: &[u8], from: usize, len: usize) -> &[u8] {
 /// `PVC_CLIP_MISMATCH=confirmed` is the same with one exception: **a clip that begins where
 /// another read carries an insertion or deletion is not charged**
 /// ([`MisplacementLookahead::gap_confirms`]). Returns `(compare clips, spare confirmed clips)`.
+///
+/// # Panics
+/// On a value that names no setting: a mistyped switch must not run as the default.
 fn clip_mismatch_setting() -> (bool, bool) {
     static ON: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("PVC_CLIP_MISMATCH").as_deref() {
-        Ok("on" | "1") => (true, false),
-        Ok("confirmed") => (true, true),
-        _ => (false, false),
+    *ON.get_or_init(|| {
+        let value = std::env::var("PVC_CLIP_MISMATCH").ok();
+        clip_mismatch_setting_of(value.as_deref()).unwrap_or_else(|message| panic!("{message}"))
     })
+}
+
+/// What a value of `PVC_CLIP_MISMATCH` asks for, `None` for unset: `(compare clips, spare
+/// confirmed clips)`.
+///
+/// # Errors
+/// A value that names no setting (review 2026-12-20, finding 11).
+fn clip_mismatch_setting_of(value: Option<&str>) -> Result<(bool, bool), String> {
+    match value {
+        None | Some("" | "off") => Ok((false, false)),
+        Some("on" | "1") => Ok((true, false)),
+        Some("confirmed") => Ok((true, true)),
+        Some(other) => Err(format!(
+            "PVC_CLIP_MISMATCH={other} names no setting: off, on or confirmed"
+        )),
+    }
 }
 
 /// How far past its own length a gap in another read still explains a soft clip
@@ -1874,5 +1892,22 @@ mod tests {
             "{}",
             lookahead.held.capacity()
         );
+    }
+
+    /// **`PVC_CLIP_MISMATCH`'s values**: off by default, the two research settings, and a mistyped
+    /// value refused (review 2026-12-20, finding 11).
+    #[test]
+    fn the_clip_switch_refuses_a_value_it_does_not_name() {
+        assert_eq!(clip_mismatch_setting_of(None), Ok((false, false)));
+        assert_eq!(clip_mismatch_setting_of(Some("off")), Ok((false, false)));
+        assert_eq!(clip_mismatch_setting_of(Some("on")), Ok((true, false)));
+        assert_eq!(clip_mismatch_setting_of(Some("1")), Ok((true, false)));
+        assert_eq!(
+            clip_mismatch_setting_of(Some("confirmed")),
+            Ok((true, true))
+        );
+        for typo in ["On", "confirm", "yes"] {
+            assert!(clip_mismatch_setting_of(Some(typo)).is_err(), "{typo}");
+        }
     }
 }
