@@ -336,6 +336,36 @@ fn low_base_quality_spares_this_locus<'a>(
     alleles.any(|allele| allele.len() != reference.len())
 }
 
+/// **The alleles the record will write**, the reference first: the reference, and every
+/// alternative some sample's called genotype names. A candidate no genotype names is dropped by the
+/// VCF writer (`vcf::assemble`'s `drop_alternatives_no_sample_calls`), and this is the same rule,
+/// including its exception: where no sample is called at all, every candidate is written.
+///
+/// The low-base-quality penalty is spared by an indel allele *written* (`calling_quality.md`
+/// §6.6). Spared by any candidate, a false SNP beside a G or C run escaped the penalty whenever a
+/// slippage indel there had reads enough to be a candidate, though no sample was called with it
+/// (review 2026-12-20, finding 6).
+fn alleles_the_record_writes<'a>(
+    candidates: impl ExactSizeIterator<Item = &'a [u8]>,
+    calls: &[SampleGenotypeCall],
+) -> Vec<&'a [u8]> {
+    let mut named = vec![false; candidates.len()];
+    let mut any_named = false;
+    for genotype in calls.iter().filter_map(|call| call.genotype()) {
+        for allele in genotype.alleles() {
+            if let Some(slot) = named.get_mut(usize::from(allele.get())) {
+                *slot = true;
+                any_named = true;
+            }
+        }
+    }
+    candidates
+        .enumerate()
+        .filter(|&(index, _)| index == 0 || !any_named || named[index])
+        .map(|(_, allele)| allele)
+        .collect()
+}
+
 /// [`reread_spellings_cut_short`] with the one-base case's setting given, not read from the
 /// environment.
 pub(crate) fn reread_spellings_cut_short_with<R>(
@@ -976,7 +1006,7 @@ pub fn evidence_for_output(
         Some(counts) => {
             let low_base_quality_weight = if low_base_quality_spares_this_locus(
                 low_base_quality_for_snps_only_from_environment(),
-                locus.alleles().iter(),
+                alleles_the_record_writes(locus.alleles().iter(), &locus.per_sample).into_iter(),
             ) {
                 0.0
             } else {

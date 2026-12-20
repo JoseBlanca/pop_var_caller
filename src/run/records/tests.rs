@@ -1998,3 +1998,76 @@ fn a_one_base_match_does_not_block_a_two_base_reread() {
         "turning the one-base rule on keeps that re-read"
     );
 }
+
+/// **The penalty is spared by an indel allele the record writes, not by any candidate.** A locus
+/// over `A`, `C` and the insertion `AT`, its one sample called `0/1`: the record writes `A` and
+/// `C` only, a substitution, and is charged, with every alternative read of low base quality.
+/// Spared by the candidate `AT`, the false SNP beside a G or C run that the penalty exists for
+/// escaped it whenever a slippage indel there was a candidate (review 2026-12-20, finding 6).
+#[test]
+fn an_indel_candidate_no_genotype_names_does_not_spare_the_low_base_quality_penalty() {
+    let observation = observed(
+        &[b"A", b"C", b"AT"],
+        vec![covering(
+            0,
+            vec![row(0, 20, 1200), row(1, 4, 240), row(2, 2, 120)],
+        )],
+    );
+    let (remap, unmatched) = selected(&observation);
+    let counts = ArtifactTestCounts {
+        alternative_low_quality_reads: 4.0,
+        ..counts_the_tests_charge_on()
+    };
+    let locus = locus_called_over(
+        &[b"A", b"C", b"AT"],
+        vec![called(&[0, 1], false)],
+        true,
+        Some(counts),
+    );
+    let low_base_quality_weight = 1.0;
+
+    let evidence = evidence_for_output(
+        &locus,
+        &observation,
+        &remap,
+        &unmatched,
+        SelectionVerdict::Selected,
+        None,
+        None,
+        low_base_quality_weight,
+    );
+
+    let (charged, _) = correct_site_quality(
+        locus.uncorrected_site_quality(),
+        &counts,
+        low_base_quality_weight,
+    );
+    let (spared, _) = correct_site_quality(locus.uncorrected_site_quality(), &counts, 0.0);
+    assert_ne!(
+        charged, spared,
+        "the fixture must give the penalty something to charge"
+    );
+    assert_eq!(evidence.corrected_site_quality, charged);
+}
+
+/// **The alleles a record writes**: the reference and every alternative a called genotype names;
+/// every candidate where no sample is called, as the VCF writer does.
+#[test]
+fn the_alleles_a_record_writes_are_the_reference_and_those_a_genotype_names() {
+    let candidates: [&[u8]; 3] = [b"A", b"C", b"AT"];
+    assert_eq!(
+        alleles_the_record_writes(candidates.iter().copied(), &[called(&[0, 1], false)]),
+        vec![&b"A"[..], b"C"]
+    );
+    assert_eq!(
+        alleles_the_record_writes(
+            candidates.iter().copied(),
+            &[called(&[1, 1], false), called(&[0, 2], false)]
+        ),
+        candidates.to_vec()
+    );
+    assert_eq!(
+        alleles_the_record_writes(candidates.iter().copied(), &[SampleGenotypeCall::Missing]),
+        candidates.to_vec()
+    );
+}
