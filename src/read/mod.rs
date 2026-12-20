@@ -33,6 +33,7 @@ mod left_align_parity;
 pub mod misplacement;
 pub mod prepared_read;
 pub mod quality_errors;
+pub mod read_class;
 /// Spec §5's capability, tested at the layer its callers would live at. A sibling of
 /// `filtering` rather than a module inside it, because half of what it pins is that the first
 /// filter and the tally are reachable from `crate::read` at all.
@@ -178,6 +179,7 @@ mod tests {
             qual: vec![30, 30, 30, 30],
             mate_ref_id: None,
             mate_pos: None,
+            template_length: 0,
             adaptor_boundary: None,
             read_group: PLACEHOLDER_READ_GROUP,
         }

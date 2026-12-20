@@ -908,6 +908,101 @@ pub fn assemble_genotype_log_likelihood_row(
     scratch: &super::GenericRowScratch,
     out: &mut [LogProb],
 ) {
+    let divergence = match read_groups
+        .read_stray()
+        .and_then(crate::calling::read_stray::ReadStrayParameters::site_divergence)
+    {
+        Some(divergence) => divergence,
+        _ => {
+            return assemble_row_with(
+                evidence,
+                genotypes,
+                read_groups,
+                wrong_read_charges,
+                scratch,
+                Elsewhere::Uniform,
+                out,
+            );
+        }
+    };
+    // **The reads placed here from elsewhere share the other copy's base** (`read_stray.md` §3.1,
+    // amended 2026-12-14): with chance 1 − δ it is the reference and every such read shows it,
+    // with δ a variant. The two rows are mixed per genotype.
+    assemble_row_with(
+        evidence,
+        genotypes,
+        read_groups,
+        wrong_read_charges,
+        scratch,
+        Elsewhere::ShowsReference,
+        out,
+    );
+    let mut variant = vec![LogProb(0.0); out.len()];
+    assemble_row_with(
+        evidence,
+        genotypes,
+        read_groups,
+        wrong_read_charges,
+        scratch,
+        Elsewhere::ShowsVariant,
+        &mut variant,
+    );
+    let (ln_same, ln_differs) = (float::ln(1.0 - divergence), float::ln(divergence));
+    for (slot, other) in out.iter_mut().zip(&variant) {
+        let a = ln_same + slot.0;
+        let b = ln_differs + other.0;
+        let top = a.max(b);
+        slot.0 = if top == f64::NEG_INFINITY {
+            top
+        } else {
+            top + float::ln(float::exp(a - top) + float::exp(b - top))
+        };
+    }
+}
+
+/// What reads placed here from elsewhere show, under the read-stray model (`read_stray.md` §3.1).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Elsewhere {
+    /// `u = 1` for every allele: the row without the read-stray model, or with the site mixture
+    /// switched off.
+    Uniform,
+    /// The other copy carries the reference here: such a read shows the reference.
+    ShowsReference,
+    /// The other copy carries a variant here: such a read shows a variant.
+    ShowsVariant,
+}
+
+impl Elsewhere {
+    /// What a misplaced read showing `allele` scores; `uniform` is the as-built value.
+    fn shows(self, allele_is_reference: bool, uniform: f64) -> f64 {
+        match self {
+            Self::Uniform => uniform,
+            Self::ShowsReference => f64::from(u8::from(allele_is_reference)),
+            Self::ShowsVariant => f64::from(u8::from(!allele_is_reference)),
+        }
+    }
+}
+
+/// What a foreign read showing the reference (or a variant) scores: `1 − q` (or `q`), or `uniform`
+/// where `q` is `None`.
+fn foreign_shows(q: Option<f64>, allele_is_reference: bool, uniform: f64) -> f64 {
+    match q {
+        None => uniform,
+        Some(q) if allele_is_reference => 1.0 - q,
+        Some(q) => q,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_row_with(
+    evidence: &super::GenericSampleEvidence<'_>,
+    genotypes: &GenotypeTableView<'_>,
+    read_groups: super::ReadGroupParameters<'_>,
+    wrong_read_charges: WrongReadChargeTable<'_>,
+    scratch: &super::GenericRowScratch,
+    elsewhere: Elsewhere,
+    out: &mut [LogProb],
+) {
     let contamination = read_groups.contamination();
     let genotype_count = genotypes.genotype_count();
     let allele_count = genotypes.allele_count();
@@ -1028,14 +1123,55 @@ pub fn assemble_genotype_log_likelihood_row(
         // sample's other reads at this locus (fix A, `mapping_contrast`). Such a read shows what
         // it shows whatever the genotype, so its term is a constant `m` beside the mixture; at
         // `m = 0`, nearly every observation, the expression is the old one bit for bit.
-        let contrast_elsewhere = scratch.mismapped_share_of_supported(at);
+        //
+        // **Under the read-stray model, off where the read group's table is fitted**: the table
+        // measured what a read of each MAPQ class does, so the contrast would count the same
+        // MAPQ a second time (`read_stray.md` §7, §10 Q1).
+        let stray = read_groups.read_stray();
+        let contrast_elsewhere =
+            if stray.is_some_and(|tables| tables.table_fitted(observation.read_group)) {
+                0.0
+            } else {
+                scratch.mismapped_share_of_supported(at)
+            };
         let contrast_here = 1.0 - contrast_elsewhere;
         // **And each read's own chance of having come from elsewhere**, from its differences
         // against its columns (`read::misplacement`), pooled in three groups (spec §2.3). Each
         // group is scored at its geometric mean of `1 − m`. A read from elsewhere shows
         // `u(o)` whatever the genotype ([`read_from_elsewhere_shows`]).
-        let groups = read_weight_groups(observation);
+        //
+        // **Under the read-stray model the groups are per read class**, each with the aligner's
+        // share `ln(1 − a_k)` added to the unseen copy's `ln(1 − d)` the psp pooled
+        // (`read_stray.md` §3.1): `ln(1 − m) = ln(1 − a) + ln(1 − d)`.
+        let groups: ReadGroupsOfAnObservation = match stray {
+            None => read_weight_groups(observation).into_iter().collect(),
+            Some(tables) => read_stray_groups(
+                tables,
+                observation.read_group,
+                evidence.classes_of(observation),
+                (
+                    observation.num_reads,
+                    observation.mapq_sum,
+                    observation.misplacement,
+                ),
+            ),
+        };
+        // **And the foreign share `s`, chosen per read group** (`read_stray.md` §5.1, amended
+        // 2026-12-17): the floor's `s` where the read group has one, and then its contamination
+        // `c`, if any, is not read; otherwise `c`, which is zero for a read group the
+        // contamination fit did not measure. A foreign read shows `u` whatever the genotype, and
+        // no read counts in both slots.
+        let foreign_share = stray.and_then(|tables| tables.foreign_share(observation.read_group));
         let shown_from_elsewhere = read_from_elsewhere_shows(observation.allele);
+        let is_reference = observation.allele.get() == 0;
+        let misplaced_shows = elsewhere.shows(is_reference, shown_from_elsewhere);
+        let foreign_shown = foreign_shows(
+            stray.and_then(
+                crate::calling::read_stray::ReadStrayParameters::foreign_variant_frequency,
+            ),
+            is_reference,
+            shown_from_elsewhere,
+        );
         // The same, unscaled — what an indel error is charged (spec §3.5, amended 2026-10-21).
         let minted_error = scratch.minted_error_of_supported(at).min(MAX_CHARGED_ERROR);
 
@@ -1067,7 +1203,10 @@ pub fn assemble_genotype_log_likelihood_row(
                 .filter(|&(&copies, _)| copies > 0)
                 .map(|(&copies, &value)| copy_share[copies as usize] * value)
                 .sum();
-            let this_sample = from_this_individual * own + from_somebody_else_carrying_this_allele;
+            let this_sample = match foreign_share {
+                None => from_this_individual * own + from_somebody_else_carrying_this_allele,
+                Some(share) => (1.0 - share) * own + share * foreign_shown,
+            };
             for &(group_reads, ln_placed) in &groups {
                 if group_reads == 0 {
                     continue;
@@ -1075,15 +1214,14 @@ pub fn assemble_genotype_log_likelihood_row(
                 let placed = float::exp(ln_placed);
                 slot.0 += f64::from(group_reads)
                     * float::ln(
-                        contrast_here
-                            * (placed * this_sample + (1.0 - placed) * shown_from_elsewhere)
+                        contrast_here * (placed * this_sample + (1.0 - placed) * misplaced_shows)
                             + contrast_elsewhere,
                     );
             }
         }
     }
 
-    score_partials(evidence, genotypes, read_groups, scratch, out);
+    score_partials(evidence, genotypes, read_groups, scratch, elsewhere, out);
 
     // **Every row value is the logarithm of a probability, so none may be above zero** — up to
     // rounding. Positive values were how the 2026-10-31 likelihood defect showed itself, in
@@ -1150,6 +1288,61 @@ fn read_weight_groups(observation: &super::GenericObservation) -> [(u32, f64); 3
     }
 }
 
+/// An observation's reads as `(reads, ln(1 − m))` groups: three under principled's model, up to
+/// three per read class under the read-stray model. Inline for the common case of one class.
+type ReadGroupsOfAnObservation = smallvec::SmallVec<[(u32, f64); 3]>;
+
+/// **An observation's reads under the read-stray model** (`read_stray.md` §3.1): for each read
+/// class in `classes`, its reads in the misplacement sums' three groups, each at
+/// `ln(1 − d) + ln(1 − a_k)` — `d` the unseen copy's chance the psp pooled, `a_k` the class's
+/// entry in the read group's table or the aligner's stated chance at the class's mean MAPQ.
+///
+/// Where the observation carries no classes (built without a merge row, in tests), `whole` — its
+/// reads, MAPQ sum and misplacement sums — stands in as one class at its mean MAPQ.
+fn read_stray_groups(
+    tables: &crate::calling::read_stray::ReadStrayParameters,
+    read_group: crate::types::ReadGroupId,
+    classes: Option<&crate::read::read_class::ReadClassSplit>,
+    whole: (u32, u32, crate::types::MisplacementSums),
+) -> ReadGroupsOfAnObservation {
+    let mut out = ReadGroupsOfAnObservation::new();
+    let mut add =
+        |class, reads: u32, mapq_sum: u32, misplacement: crate::types::MisplacementSums| {
+            let ln_aligner = tables.ln_aligner_placed(read_group, class, reads, mapq_sum);
+            let groups = if read_weight_in_force() {
+                misplacement.groups(reads)
+            } else {
+                [(0, 0.0), (0, 0.0), (reads, 0.0)]
+            };
+            for (group_reads, ln_unseen) in groups {
+                if group_reads > 0 {
+                    out.push((group_reads, ln_unseen + ln_aligner));
+                }
+            }
+        };
+    match classes {
+        Some(split) => {
+            debug_assert_eq!(
+                split.reads(),
+                whole.0,
+                "an observation's classes hold {} reads and the observation {}",
+                split.reads(),
+                whole.0
+            );
+            for class in split.iter() {
+                add(class.class, class.reads, class.mapq_sum, class.misplacement);
+            }
+        }
+        None => add(
+            crate::calling::read_stray::UNCLASSED,
+            whole.0,
+            whole.1,
+            whole.2,
+        ),
+    }
+    out
+}
+
 /// Add what the reads that saw only part of the locus are worth — spec §5.3.
 ///
 /// **Split out of the row rather than inlined**, because it is a different walk over different
@@ -1176,6 +1369,7 @@ fn score_partials(
     genotypes: &GenotypeTableView<'_>,
     read_groups: super::ReadGroupParameters<'_>,
     scratch: &super::GenericRowScratch,
+    elsewhere: Elsewhere,
     out: &mut [LogProb],
 ) {
     let contamination = read_groups.contamination();
@@ -1191,12 +1385,42 @@ fn score_partials(
         // **Each read's chance of having come from elsewhere**, weighed as a complete read's is
         // (spec §2.1, amended 2026-12-11): the reads in their three groups, each at its geometric
         // mean of `1 − m`, a read from elsewhere showing `u` whatever the genotype.
-        let groups = if read_weight_in_force() {
-            partial.misplacement.groups(partial.num_reads)
-        } else {
-            [(0, 0.0), (0, 0.0), (partial.num_reads, 0.0)]
+        let stray = read_groups.read_stray();
+        let groups: ReadGroupsOfAnObservation = match stray {
+            None => if read_weight_in_force() {
+                partial.misplacement.groups(partial.num_reads)
+            } else {
+                [(0, 0.0), (0, 0.0), (partial.num_reads, 0.0)]
+            }
+            .into_iter()
+            .collect(),
+            // A partial carries no MAPQ sum of its own, only its classes'; without classes its
+            // reads count as placed by the aligner.
+            Some(tables) => read_stray_groups(
+                tables,
+                partial.read_group,
+                (!partial.classes.is_empty()).then_some(&partial.classes),
+                (partial.num_reads, 0, partial.misplacement),
+            ),
         };
+        // Per read group, as for a complete observation.
+        let foreign_share = stray.and_then(|tables| tables.foreign_share(partial.read_group));
         let shown_from_elsewhere = partial_from_elsewhere_shows(partial_at, scratch);
+        let reference_compatible = scratch.is_compatible(partial_at, AlleleId(0));
+        let misplaced_shows = match elsewhere {
+            Elsewhere::Uniform => shown_from_elsewhere,
+            Elsewhere::ShowsReference => f64::from(u8::from(reference_compatible)),
+            Elsewhere::ShowsVariant => f64::from(u8::from(
+                (1..allele_count).any(|a| scratch.is_compatible(partial_at, AlleleId(a as u16))),
+            )),
+        };
+        let foreign_shown = foreign_shows(
+            stray.and_then(
+                crate::calling::read_stray::ReadStrayParameters::foreign_variant_frequency,
+            ),
+            reference_compatible,
+            shown_from_elsewhere,
+        );
         let contamination_fraction = contamination.fraction_of(partial.read_group);
         let from_this_individual = 1.0 - contamination_fraction;
         // **The contaminant's half is over the same alleles**: a neighbour's DNA shows what this
@@ -1229,17 +1453,21 @@ fn score_partials(
             .take(copies_of_the_genome + 1)
         {
             let compatible_share = copies as f64 / copies_in_all;
-            let this_sample = from_this_individual
-                * (compatible_share * (1.0 - charged_error)
-                    + (1.0 - compatible_share) * charged_error)
-                + from_somebody_else_carrying_a_compatible_allele;
+            let own =
+                compatible_share * (1.0 - charged_error) + (1.0 - compatible_share) * charged_error;
+            let this_sample = match foreign_share {
+                None => {
+                    from_this_individual * own + from_somebody_else_carrying_a_compatible_allele
+                }
+                Some(share) => (1.0 - share) * own + share * foreign_shown,
+            };
             *log_term = groups
                 .iter()
                 .filter(|&&(group_reads, _)| group_reads > 0)
                 .map(|&(group_reads, ln_placed)| {
                     let placed = float::exp(ln_placed);
                     f64::from(group_reads)
-                        * float::ln(placed * this_sample + (1.0 - placed) * shown_from_elsewhere)
+                        * float::ln(placed * this_sample + (1.0 - placed) * misplaced_shows)
                 })
                 .sum();
         }
@@ -1822,6 +2050,7 @@ mod tests {
     /// split rather than from one that looks like total strand bias.
     fn observation(allele: u16, read_group: u32, num_reads: u32, q_sum: f64) -> GenericObservation {
         GenericObservation {
+            source_row: crate::calling::likelihood::GenericObservation::NO_SOURCE_ROW,
             misplacement: crate::types::MisplacementSums::NONE,
             allele: AlleleId(allele),
             read_group: ReadGroupId(read_group),
@@ -2405,6 +2634,7 @@ mod tests {
                     GenotypeTable::build(Ploidy::try_new(copies).expect("a fixture ploidy"), 2);
                 let from_reads = row(
                     &GenericSampleEvidence {
+                        class_rows: &[],
                         supported: &one_at_a_time,
                         unmatched_q_sum: 0.0,
                         partials: &[],
@@ -2518,6 +2748,7 @@ mod tests {
         );
         let permuted = row(
             &GenericSampleEvidence {
+                class_rows: &[],
                 supported: &reversed,
                 unmatched_q_sum: -2.5,
                 partials: &[],
@@ -2964,6 +3195,7 @@ mod tests {
 
         let _ = row(
             &GenericSampleEvidence {
+                class_rows: &[],
                 supported: &supported,
                 unmatched_q_sum: 0.0,
                 partials: &[],
@@ -3994,6 +4226,7 @@ mod tests {
             num_reads,
             q_sum,
             sequence_may_run_on_past: None,
+            classes: crate::read::read_class::ReadClassSplit::none(),
         }
     }
 
@@ -4775,5 +5008,464 @@ mod tests {
         let showed_the_reference = [partial(&[(0, 2)], b"AC", 1, -7.0)];
         let second = score(&showed_the_reference);
         assert_eq!(second[hom_ref], every_copy_compatible(1.0));
+    }
+
+    /// **Spec §9's tests of the read-stray row** (`doc/devel/ng/spec/read_stray.md` §3.1, §5).
+    mod read_stray_rows {
+        use super::*;
+        use crate::calling::read_stray::{ReadStrayParameters, stated_ln_placed};
+        use crate::cohort_observation::{AlleleSupport, SupportedAllele};
+        use crate::read::read_class::{ClassReads, ReadClassCode, ReadClassSplit};
+        use crate::types::MisplacementSums;
+
+        const BAND_ONE_IN_PLACE: ReadClassCode = ReadClassCode(3);
+        const BAND_ONE_ELSEWHERE: ReadClassCode = ReadClassCode(4);
+
+        fn stray_row(
+            evidence: &GenericSampleEvidence<'_>,
+            alleles: &CandidateAlleles,
+            table: &GenotypeTable,
+            contamination: ContaminationMixture<'_>,
+            tables: &ReadStrayParameters,
+        ) -> Vec<f64> {
+            let calibration = uncalibrated();
+            let view = table.view();
+            let spreads = spreads(alleles, table);
+            let mut out = vec![LogProb(f64::NAN); view.genotype_count()];
+            genotype_log_likelihood_row(
+                evidence,
+                alleles,
+                &view,
+                ReadGroupParameters::new(&calibration, contamination).with_read_stray(Some(tables)),
+                WrongReadChargeTable::over(&spreads, &view),
+                &mut GenericRowScratch::default(),
+                &mut out,
+            );
+            out.into_iter().map(LogProb::get).collect()
+        }
+
+        /// `observation` with every read at `mapq`.
+        fn at_mapq(mut observation: GenericObservation, mapq: u32) -> GenericObservation {
+            observation.mapq_sum = mapq * observation.num_reads;
+            observation.mapq_sum_sq = u64::from(mapq * mapq) * u64::from(observation.num_reads);
+            observation
+        }
+
+        /// The misplacement sums of `reads` reads each at `ln(1 − m) = ln_placed`.
+        fn sums_of(reads: u32, ln_placed: f64) -> MisplacementSums {
+            (0..reads).fold(MisplacementSums::NONE, |sums, _| sums.plus_read(ln_placed))
+        }
+
+        /// The merge row an observation came from, with its reads split as `classes`.
+        fn merge_row(observation: &GenericObservation, classes: ReadClassSplit) -> SupportedAllele {
+            SupportedAllele {
+                allele: usize::from(observation.allele.get()),
+                read_group: observation.read_group,
+                support: AlleleSupport {
+                    num_reads: observation.num_reads,
+                    q_sum: observation.q_sum,
+                    ..AlleleSupport::default()
+                },
+                classes,
+            }
+        }
+
+        /// `observations` with [`GenericObservation::source_row`] pointing at their own index.
+        fn linked(observations: &[GenericObservation]) -> Vec<GenericObservation> {
+            observations
+                .iter()
+                .enumerate()
+                .map(|(at, observation)| GenericObservation {
+                    source_row: at as u32,
+                    ..*observation
+                })
+                .collect()
+        }
+
+        /// Read group `0..4` with its table fitted and holding `entries`, no foreign share.
+        fn fitted(entries: &[(ReadClassCode, f64)]) -> ReadStrayParameters {
+            let mut tables = ReadStrayParameters::absent(4);
+            for read_group in 0..4 {
+                let mut table = vec![None; ReadClassCode::COUNT];
+                for &(class, chance) in entries {
+                    table[usize::from(class.0)] = Some(float::ln_1p(-chance));
+                }
+                tables.set_read_group(ReadGroupId(read_group), Some(table), None);
+            }
+            tables
+        }
+
+        fn close(one: &[f64], other: &[f64], tolerance: f64) -> bool {
+            one.iter()
+                .zip(other)
+                .all(|(a, b)| (a - b).abs() <= tolerance)
+        }
+
+        /// **Test 1, second half.** With every table absent and the reads of a class at one
+        /// MAPQ, the row is the one built read by read with `a_r` at that MAPQ: under principled's
+        /// model, the same reads carrying `ln(1 − 10^(−MAPQ/10))` in their misplacement sums.
+        #[test]
+        fn with_every_table_absent_a_class_scores_at_its_stated_mapq() {
+            let alleles = locus(&[b"A", b"C"]);
+            let table = diploid(2);
+            let stated = float::ln_1p(-0.01);
+            assert!((stated_ln_placed(1, 20) - stated).abs() < 1e-15);
+
+            let bare = [
+                at_mapq(observation(0, 0, 8, -24.0), 20),
+                at_mapq(observation(1, 0, 4, -12.0), 20),
+            ];
+            let mut weighted = bare;
+            weighted[0].misplacement = sums_of(8, stated);
+            weighted[1].misplacement = sums_of(4, stated);
+            let principled = row(
+                &GenericSampleEvidence::new(&weighted, 0.0, &[]),
+                &alleles,
+                &table,
+                &uncalibrated(),
+            );
+
+            // Without classes: each observation is one class at its mean MAPQ.
+            let unclassed = stray_row(
+                &GenericSampleEvidence::new(&bare, 0.0, &[]),
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &ReadStrayParameters::absent(4).with_uniform_elsewhere(),
+            );
+            // With classes: one class each, its reads at MAPQ 20.
+            let rows: Vec<SupportedAllele> = bare
+                .iter()
+                .map(|observation| {
+                    merge_row(
+                        observation,
+                        ReadClassSplit::of_class(
+                            BAND_ONE_IN_PLACE,
+                            observation.num_reads,
+                            observation.mapq_sum,
+                            MisplacementSums::NONE,
+                        ),
+                    )
+                })
+                .collect();
+            let classed_observations = linked(&bare);
+            let classed = stray_row(
+                &GenericSampleEvidence::new(&classed_observations, 0.0, &[]).with_class_rows(&rows),
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &ReadStrayParameters::absent(4).with_uniform_elsewhere(),
+            );
+            // The misplacement sums round each read to a step of 2⁻³² nats, and a read the genotype
+            // cannot explain magnifies that about a hundredfold (its term is near `1 − m`).
+            assert!(
+                close(&unclassed, &principled, 1e-6),
+                "{unclassed:?} against {principled:?}"
+            );
+            assert!(
+                close(&classed, &principled, 1e-6),
+                "{classed:?} against {principled:?}"
+            );
+        }
+
+        /// **Test 2.** With a fitted table, a read's MAPQ enters once: the mapping-quality contrast
+        /// is off, so reads whose MAPQs differ between alleles score as the same reads would at one
+        /// MAPQ, with the table's chances as their misplacement weights. With the table absent the
+        /// contrast is on and the row differs.
+        #[test]
+        fn a_fitted_table_switches_the_mapping_quality_contrast_off() {
+            let alleles = locus(&[b"A", b"C"]);
+            let table = diploid(2);
+            let (top_chance, band_one_chance) = (1e-6, 0.1);
+            let mixed = linked(&[
+                at_mapq(observation(0, 0, 10, -30.0), 60),
+                at_mapq(observation(1, 0, 4, -12.0), 10),
+            ]);
+            let rows = [
+                merge_row(
+                    &mixed[0],
+                    ReadClassSplit::of_class(
+                        ReadClassCode::TOP_IN_PLACE,
+                        10,
+                        600,
+                        MisplacementSums::NONE,
+                    ),
+                ),
+                merge_row(
+                    &mixed[1],
+                    ReadClassSplit::of_class(BAND_ONE_IN_PLACE, 4, 40, MisplacementSums::NONE),
+                ),
+            ];
+            let evidence = GenericSampleEvidence::new(&mixed, 0.0, &[]).with_class_rows(&rows);
+            let with_table = stray_row(
+                &evidence,
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &fitted(&[
+                    (ReadClassCode::TOP_IN_PLACE, top_chance),
+                    (BAND_ONE_IN_PLACE, band_one_chance),
+                ])
+                .with_uniform_elsewhere(),
+            );
+            let without_table = stray_row(
+                &evidence,
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &ReadStrayParameters::absent(4).with_uniform_elsewhere(),
+            );
+
+            let mut one_mapq = [
+                at_mapq(observation(0, 0, 10, -30.0), 60),
+                at_mapq(observation(1, 0, 4, -12.0), 60),
+            ];
+            one_mapq[0].misplacement = sums_of(10, float::ln_1p(-top_chance));
+            one_mapq[1].misplacement = sums_of(4, float::ln_1p(-band_one_chance));
+            let principled_at_one_mapq = row(
+                &GenericSampleEvidence::new(&one_mapq, 0.0, &[]),
+                &alleles,
+                &table,
+                &uncalibrated(),
+            );
+            assert!(
+                close(&with_table, &principled_at_one_mapq, 1e-8),
+                "{with_table:?} against {principled_at_one_mapq:?}"
+            );
+            assert!(
+                !close(&without_table, &with_table, 1e-6),
+                "the contrast should move the row where the table is absent: {without_table:?}"
+            );
+        }
+
+        /// **The site mixture, where nothing is misplaced, is the row without it**: with every
+        /// class's chance zero both branches are the same row, and `(1 − δ)·x + δ·x = x`.
+        #[test]
+        fn with_no_misplacement_the_site_mixture_leaves_the_row_alone() {
+            let alleles = locus(&[b"A", b"C"]);
+            let table = diploid(2);
+            let reads = linked(&[
+                at_mapq(observation(0, 0, 8, -24.0), 60),
+                at_mapq(observation(1, 0, 2, -6.0), 60),
+            ]);
+            let rows: Vec<SupportedAllele> = reads
+                .iter()
+                .map(|observation| {
+                    merge_row(
+                        observation,
+                        ReadClassSplit::of_class(
+                            ReadClassCode::TOP_IN_PLACE,
+                            observation.num_reads,
+                            observation.mapq_sum,
+                            MisplacementSums::NONE,
+                        ),
+                    )
+                })
+                .collect();
+            let evidence = GenericSampleEvidence::new(&reads, 0.0, &[]).with_class_rows(&rows);
+            let none_misplaced = fitted(&[(ReadClassCode::TOP_IN_PLACE, 0.0)]);
+            let mixed = stray_row(
+                &evidence,
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &none_misplaced,
+            );
+            let uniform = stray_row(
+                &evidence,
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &none_misplaced.clone().with_uniform_elsewhere(),
+            );
+            assert!(
+                close(&mixed, &uniform, 1e-12),
+                "{mixed:?} against {uniform:?}"
+            );
+        }
+
+        /// **Two well-placed variant reads are no longer explained away read by read.** Under
+        /// `u = 1` each variant read at `0/0` costs about `ln t`; under the site mixture a
+        /// misplaced-variant explanation costs `δ` once, so `0/0` sits further below `0/1`.
+        #[test]
+        fn the_site_mixture_keeps_a_heterozygote_with_two_well_placed_variant_reads() {
+            let alleles = locus(&[b"A", b"C"]);
+            let table = diploid(2);
+            let reads = linked(&[
+                at_mapq(observation(0, 0, 8, -80.0), 60),
+                at_mapq(observation(1, 0, 2, -20.0), 60),
+            ]);
+            let rows: Vec<SupportedAllele> = reads
+                .iter()
+                .map(|observation| {
+                    merge_row(
+                        observation,
+                        ReadClassSplit::of_class(
+                            ReadClassCode::TOP_IN_PLACE,
+                            observation.num_reads,
+                            observation.mapq_sum,
+                            MisplacementSums::NONE,
+                        ),
+                    )
+                })
+                .collect();
+            let evidence = GenericSampleEvidence::new(&reads, 0.0, &[]).with_class_rows(&rows);
+            let tables = fitted(&[(ReadClassCode::TOP_IN_PLACE, 1e-3)]);
+            let mixed = stray_row(
+                &evidence,
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &tables,
+            );
+            let uniform = stray_row(
+                &evidence,
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &tables.clone().with_uniform_elsewhere(),
+            );
+            // Genotype order: 0/0, 0/1, 1/1.
+            let gap = |row: &[f64]| row[1] - row[0];
+            assert!(
+                gap(&mixed) > gap(&uniform) + 2.0,
+                "0/1 over 0/0: {} with the site mixture, {} at u = 1",
+                gap(&mixed),
+                gap(&uniform)
+            );
+        }
+
+        /// **Test 3.** An observation split by class scores as its classes scored apart: one
+        /// observation of five reads, two in a low-MAPQ class and three at the top, against the
+        /// same reads as two observations of one class each.
+        #[test]
+        fn an_observation_split_by_class_scores_as_its_classes_apart() {
+            let alleles = locus(&[b"A", b"C"]);
+            let table = diploid(2);
+            let tables = fitted(&[(BAND_ONE_ELSEWHERE, 0.2)]);
+            let two_low = ClassReads {
+                class: BAND_ONE_ELSEWHERE,
+                reads: 2,
+                mapq_sum: 30,
+                misplacement: sums_of(2, -0.5),
+            };
+            let three_top = ClassReads {
+                class: ReadClassCode::TOP_IN_PLACE,
+                reads: 3,
+                mapq_sum: 180,
+                misplacement: MisplacementSums::NONE,
+            };
+            let reference_reads = at_mapq(observation(0, 0, 6, -18.0), 60);
+            let reference_split = ReadClassSplit::of_class(
+                ReadClassCode::TOP_IN_PLACE,
+                6,
+                360,
+                MisplacementSums::NONE,
+            );
+
+            let pooled = linked(&[reference_reads, at_mapq(observation(1, 0, 5, -15.0), 42)]);
+            let pooled_rows = [
+                merge_row(&pooled[0], reference_split.clone()),
+                merge_row(
+                    &pooled[1],
+                    ReadClassSplit::from_entries([two_low, three_top]),
+                ),
+            ];
+            let as_one = stray_row(
+                &GenericSampleEvidence::new(&pooled, 0.0, &[]).with_class_rows(&pooled_rows),
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &tables,
+            );
+
+            let apart = linked(&[
+                reference_reads,
+                at_mapq(observation(1, 0, 2, -6.0), 15),
+                at_mapq(observation(1, 1, 3, -9.0), 60),
+            ]);
+            let apart_rows = [
+                merge_row(&apart[0], reference_split),
+                merge_row(&apart[1], ReadClassSplit::from_entries([two_low])),
+                merge_row(&apart[2], ReadClassSplit::from_entries([three_top])),
+            ];
+            let as_two = stray_row(
+                &GenericSampleEvidence::new(&apart, 0.0, &[]).with_class_rows(&apart_rows),
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &tables,
+            );
+            assert!(
+                close(&as_one, &as_two, 1e-12),
+                "{as_one:?} against {as_two:?}"
+            );
+        }
+
+        /// **Test 5.** The slot is chosen per read group (`read_stray.md` §5.1, amended
+        /// 2026-12-17): a read group with `s` is scored with `s` alone, its own `c` ignored, so
+        /// no read counts twice; a read group without `s` is scored with `c` alone; and a run
+        /// with no `s` anywhere gives the rows it gave before `s` existed.
+        ///
+        /// Read group 0 carries `s = 0.05`; read group 1 none. Every read group is contaminated at
+        /// `c = 0.02`.
+        #[test]
+        fn each_read_group_is_scored_with_its_own_share_or_with_contamination() {
+            let alleles = locus(&[b"A", b"C"]);
+            let table = diploid(2);
+            let of_read_group = |read_group: u32| {
+                [
+                    observation(0, read_group, 9, -27.0),
+                    observation(1, read_group, 3, -9.0),
+                ]
+            };
+            let mut with_share = ReadStrayParameters::absent(4);
+            with_share.set_read_group(ReadGroupId(0), None, Some(0.05));
+            let without_share = ReadStrayParameters::absent(4);
+            let fractions = every_read_group_contaminated_at(0.02);
+            let frequencies = [0.9, 0.1];
+            let row = |supported: &[GenericObservation],
+                       contamination: ContaminationMixture<'_>,
+                       tables: &ReadStrayParameters| {
+                stray_row(
+                    &GenericSampleEvidence::new(supported, 0.0, &[]),
+                    &alleles,
+                    &table,
+                    contamination,
+                    tables,
+                )
+            };
+
+            // Read group 0: `s`, whatever the contamination says.
+            let shared = of_read_group(0);
+            let contaminated = row(&shared, one_batch(&fractions, &frequencies), &with_share);
+            let clean = row(&shared, ContaminationMixture::uncontaminated(), &with_share);
+            assert_eq!(contaminated, clean, "`c` is ignored where `s` is taken");
+            let under_c_alone = row(&shared, one_batch(&fractions, &frequencies), &without_share);
+            assert!(
+                !close(&contaminated, &under_c_alone, 1e-6),
+                "`s` moves the row away from the one `c` alone gives"
+            );
+
+            // Read group 1: no `s`, so `c`, exactly as a run without any `s` scores it.
+            let unshared = of_read_group(1);
+            assert_eq!(
+                row(&unshared, one_batch(&fractions, &frequencies), &with_share),
+                row(
+                    &unshared,
+                    one_batch(&fractions, &frequencies),
+                    &without_share
+                ),
+            );
+            assert!(!close(
+                &row(&unshared, one_batch(&fractions, &frequencies), &with_share),
+                &row(
+                    &unshared,
+                    ContaminationMixture::uncontaminated(),
+                    &with_share
+                ),
+                1e-6
+            ));
+        }
     }
 }

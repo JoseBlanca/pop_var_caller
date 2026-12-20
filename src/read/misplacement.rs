@@ -35,6 +35,12 @@
 //! the likelihood scores a read as `(1 − m) · own(read | g) + m` — **a read that surely came from
 //! elsewhere costs every genotype the same** (`read_likelihoods.md` §2.1, amended 2026-12-11).
 //!
+//! **Under [`ReadStray::On`] the aligner's term leaves the read** (`read_stray.md` §3.1, §3.4).
+//! The read carries `d`, the same odds with `π` alone as the prior, and its error is its base
+//! error floored at `min(d, 1/1000)`. Calling forms `m = 1 − (1 − a)(1 − d)`, `a` from its read
+//! group's misplacement table, which is measured after the walk. Off by default until calling
+//! reads the table.
+//!
 //! *Until 2026-12-11 `m` replaced the read's mapping error where it was the larger, so it reached
 //! the likelihood as a larger chance of a misread. A misread still favours a heterozygote: a
 //! reference read at a homozygous-alternative site at `m` near one half cost `ln(1/6)` under
@@ -151,13 +157,23 @@ impl MisplacementModel {
     /// never above zero.
     #[must_use]
     pub fn ln_misplaced(&self, mapq: u8, k: f64, counted: f64) -> f64 {
-        let ln_odds = self.ln_odds(mapq, k, counted);
-        // ln(o / (1 + o)), arranged so neither exponential can overflow.
-        if ln_odds > 0.0 {
-            -float::ln_1p(float::exp(-ln_odds))
-        } else {
-            ln_odds - float::ln_1p(float::exp(ln_odds))
-        }
+        misplaced_of_odds(self.ln_odds(mapq, k, counted))
+    }
+
+    /// `ln d`: the chance the read came from **a copy the aligner could not see**, `d_r` of
+    /// `read_stray.md` §3.1 — [`ln_misplaced`](Self::ln_misplaced) without the aligner's MAPQ
+    /// term in the prior, which the misplacement table carries instead.
+    #[must_use]
+    pub fn ln_misplaced_unseen(&self, k: f64, counted: f64) -> f64 {
+        misplaced_of_odds(self.ln_odds_unseen(k, counted))
+    }
+
+    /// `ln(1 − d)` for the same arguments as
+    /// [`ln_misplaced_unseen`](Self::ln_misplaced_unseen), floored as
+    /// [`ln_placed`](Self::ln_placed) is.
+    #[must_use]
+    pub fn ln_placed_unseen(&self, k: f64, counted: f64) -> f64 {
+        placed_of_odds(self.ln_odds_unseen(k, counted))
     }
 
     /// `ln(1 − P(misplaced))` — the log of the chance the read belongs here — for the same
@@ -166,28 +182,99 @@ impl MisplacementModel {
     /// sums an observation carries stay finite.
     #[must_use]
     pub fn ln_placed(&self, mapq: u8, k: f64, counted: f64) -> f64 {
-        let ln_odds = self.ln_odds(mapq, k, counted);
-        // ln(1 / (1 + o)), arranged so neither exponential can overflow.
-        let ln_placed = if ln_odds > 0.0 {
-            -ln_odds - float::ln_1p(float::exp(-ln_odds))
-        } else {
-            -float::ln_1p(float::exp(ln_odds))
-        };
-        if ln_placed.is_nan() {
-            MIN_LN_PLACED
-        } else {
-            ln_placed.clamp(MIN_LN_PLACED, 0.0)
-        }
+        placed_of_odds(self.ln_odds(mapq, k, counted))
     }
 
     fn ln_odds(&self, mapq: u8, k: f64, counted: f64) -> f64 {
-        let e = PLACED_ERROR;
-        let x = self.divergence;
         let ln_prior =
             float::ln(float::powf(10.0, -f64::from(mapq) / 10.0) + self.unseen_copy_prior);
-        let ln_lr = k * float::ln((x + e) / e)
-            + (counted - k).max(0.0) * float::ln((1.0 - x - e) / (1.0 - e));
-        ln_prior + ln_lr
+        ln_prior + self.ln_likelihood_ratio(k, counted)
+    }
+
+    /// The odds of a copy the aligner could not see: the prior `π` alone.
+    fn ln_odds_unseen(&self, k: f64, counted: f64) -> f64 {
+        float::ln(self.unseen_copy_prior) + self.ln_likelihood_ratio(k, counted)
+    }
+
+    /// `ln LR(k)`: how much likelier `k` differences over `counted` bases are from a copy `X`
+    /// divergent than from a correctly placed read.
+    fn ln_likelihood_ratio(&self, k: f64, counted: f64) -> f64 {
+        let e = PLACED_ERROR;
+        let x = self.divergence;
+        k * float::ln((x + e) / e) + (counted - k).max(0.0) * float::ln((1.0 - x - e) / (1.0 - e))
+    }
+}
+
+/// `ln(o / (1 + o))` from `ln o`, arranged so neither exponential can overflow.
+fn misplaced_of_odds(ln_odds: f64) -> f64 {
+    if ln_odds > 0.0 {
+        -float::ln_1p(float::exp(-ln_odds))
+    } else {
+        ln_odds - float::ln_1p(float::exp(ln_odds))
+    }
+}
+
+/// `ln(1 / (1 + o))` from `ln o`, arranged so neither exponential can overflow, and kept within
+/// [`MIN_LN_PLACED`] and 0.
+fn placed_of_odds(ln_odds: f64) -> f64 {
+    let ln_placed = if ln_odds > 0.0 {
+        -ln_odds - float::ln_1p(float::exp(-ln_odds))
+    } else {
+        -float::ln_1p(float::exp(ln_odds))
+    };
+    if ln_placed.is_nan() {
+        MIN_LN_PLACED
+    } else {
+        ln_placed.clamp(MIN_LN_PLACED, 0.0)
+    }
+}
+
+/// **Whether MAPQ enters a read as a measured chance of misplacement, or as today**
+/// (`doc/devel/ng/spec/read_stray.md`; `PVC_READ_STRAY`).
+///
+/// | | the read's error | its misplacement weight `ln(1 − m)` |
+/// |---|---|---|
+/// | [`Off`](Self::Off) | `max(base error, MAPQ error)`, floored at `min(m, 1/1000)` | `m` from MAPQ and `π`, both discounted by the read's matches |
+/// | [`On`](Self::On) | the base error, floored at `min(d, 1/1000)` | `d` alone, from `π`; calling adds MAPQ through the misplacement table |
+///
+/// **Off by default until calling reads the table** (`doc/devel/ng/impl_plan/read_stray.md`,
+/// milestone E): until then `On` would leave MAPQ out of the likelihood altogether.
+/// `PVC_READ_STRAY=on` turns it on for development.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadStray {
+    /// Principled's treatment, bit for bit.
+    Off,
+    /// The misplacement table's.
+    On,
+}
+
+impl ReadStray {
+    /// What a run gets with `PVC_READ_STRAY` unset.
+    pub const DEFAULT: ReadStray = ReadStray::On;
+
+    /// The mode `PVC_READ_STRAY` names (`on` or `off`), or [`Self::DEFAULT`]. Read once a
+    /// process.
+    ///
+    /// # Panics
+    ///
+    /// On any other value, so a typo cannot run the wrong arm silently.
+    #[must_use]
+    pub fn from_environment() -> Self {
+        static MODE: std::sync::OnceLock<ReadStray> = std::sync::OnceLock::new();
+        *MODE.get_or_init(|| match std::env::var("PVC_READ_STRAY").as_deref() {
+            Err(_) | Ok("") => ReadStray::DEFAULT,
+            Ok("on") => ReadStray::On,
+            Ok("off") => ReadStray::Off,
+            Ok(other) => panic!("PVC_READ_STRAY={other}: expected on or off"),
+        })
+    }
+
+    /// Whether a read's reference bases at its column's homozygous variants count as
+    /// unexplained differences in `d` (`read_stray.md` §4): on under [`On`](Self::On), off under
+    /// [`Off`](Self::Off), unless `PVC_MISPLACE_REF_AT_HOM` says `on` or `off`.
+    #[must_use]
+    pub fn reference_at_homozygous_variants(self) -> bool {
+        reference_at_homozygous_variants_setting().unwrap_or(self == ReadStray::On)
     }
 }
 
@@ -248,6 +335,10 @@ struct HeldRead {
 /// [`add_context`](Self::add_context) and never come out.
 pub struct MisplacementLookahead {
     model: MisplacementModel,
+    /// Whether MAPQ stays in the read ([`ReadStray::Off`]) or leaves it for the table.
+    read_stray: ReadStray,
+    /// [`ReadStray::reference_at_homozygous_variants`], read once at construction.
+    reference_at_homozygous_variants: bool,
     held: VecDeque<HeldRead>,
     /// Reads at quality 20 or more covering each position from `depth_origin` (1-based) on.
     depth: VecDeque<u32>,
@@ -270,10 +361,15 @@ pub struct MisplacementLookahead {
 }
 
 impl MisplacementLookahead {
+    /// A look-ahead with `model`, in [`ReadStray::DEFAULT`]'s mode; the walk sets the run's
+    /// with [`with_read_stray`](Self::with_read_stray).
     #[must_use]
     pub fn new(model: MisplacementModel) -> Self {
+        let read_stray = ReadStray::DEFAULT;
         Self {
             model,
+            read_stray,
+            reference_at_homozygous_variants: read_stray.reference_at_homozygous_variants(),
             held: VecDeque::new(),
             depth: VecDeque::new(),
             depth_origin: 0,
@@ -282,6 +378,14 @@ impl MisplacementLookahead {
             spare: Vec::new(),
             incoming: None,
         }
+    }
+
+    /// The same look-ahead in `read_stray`'s mode.
+    #[must_use]
+    pub fn with_read_stray(mut self, read_stray: ReadStray) -> Self {
+        self.read_stray = read_stray;
+        self.reference_at_homozygous_variants = read_stray.reference_at_homozygous_variants();
+        self
     }
 
     /// Forget every column and held read: a new region's stream starts afresh. Gives back what a
@@ -485,7 +589,7 @@ impl MisplacementLookahead {
             .iter()
             .map(|&position| confirmation_at(table, self.reads_at(position)))
             .sum();
-        let unexplained = if reference_at_homozygous_variant_counts() {
+        let unexplained = if self.reference_at_homozygous_variants {
             unexplained + self.reference_at_homozygous_variants(&differences, &covered, table)
         } else {
             unexplained
@@ -493,11 +597,25 @@ impl MisplacementLookahead {
         // **The read's chance of having come from elsewhere travels beside it**, and the
         // likelihood weighs the read by it (`read_likelihoods.md` §2.1). **Its error keeps that
         // chance as a floor, up to one in a thousand** ([`error_floor_from_misplacement`]).
-        read.ln_placed = self.model.ln_placed(read.mapq, unexplained, counted);
-        read.mq_log_err = error_floor_from_misplacement(
-            read.mq_log_err,
-            self.model.ln_misplaced(read.mapq, unexplained, counted),
-        );
+        match self.read_stray {
+            ReadStray::Off => {
+                read.ln_placed = self.model.ln_placed(read.mapq, unexplained, counted);
+                read.mq_log_err = error_floor_from_misplacement(
+                    read.mq_log_err,
+                    self.model.ln_misplaced(read.mapq, unexplained, counted),
+                );
+            }
+            // **MAPQ leaves the read** (`read_stray.md` §3.1, §3.4): its weight carries only a
+            // copy the aligner could not see, `d`, and its error is the base error floored at
+            // `min(d, 1/1000)`. Calling adds the aligner's copies through the misplacement table.
+            ReadStray::On => {
+                read.ln_placed = self.model.ln_placed_unseen(unexplained, counted);
+                read.mq_log_err = error_floor_from_misplacement(
+                    f64::NEG_INFINITY,
+                    self.model.ln_misplaced_unseen(unexplained, counted),
+                );
+            }
+        }
         // **The read's differences go with it**, for the walk's shared-difference count
         // (`crate::locus_generation::pileup::shared_differences`): they were found here
         // already, and finding them again in the walk would compare every base twice. A read
@@ -669,14 +787,20 @@ pub fn column_calls_homozygous_variant(shown: f64, depth: f64) -> bool {
     hom_alt > het && hom_alt > hom_ref
 }
 
-/// **Whether a read's reference bases at its column's homozygous variants count as unexplained
-/// differences** — `PVC_MISPLACE_REF_AT_HOM=on`. Off by default: an experiment's switch, kept
-/// until it is measured (`read_weight_2026-12-11.md`).
-fn reference_at_homozygous_variant_counts() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("PVC_MISPLACE_REF_AT_HOM").is_ok_and(|v| v == "on" || v == "1")
-    })
+/// **What `PVC_MISPLACE_REF_AT_HOM` says**: `Some(true)` for `on` or `1`, `Some(false)` for
+/// `off` or `0`, `None` when unset or anything else, which leaves the mode's default
+/// ([`ReadStray::reference_at_homozygous_variants`]). Measured on HG002 at 30x
+/// (`read_stray_phase1_2026-12-13.md` §4): 210 of 1,483 homozygous-alternative sites called
+/// heterozygous turn `1/1`, at a cost of 11 true heterozygotes.
+fn reference_at_homozygous_variants_setting() -> Option<bool> {
+    static SETTING: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *SETTING.get_or_init(
+        || match std::env::var("PVC_MISPLACE_REF_AT_HOM").as_deref() {
+            Ok("on" | "1") => Some(true),
+            Ok("off" | "0") => Some(false),
+            _ => None,
+        },
+    )
 }
 
 /// The chance [`column_calls_variant`] calls a heterozygous variant in a column of `depth`
@@ -775,6 +899,8 @@ mod tests {
             is_reverse_strand: false,
             qname: Arc::from(name),
             mate_role: MateRole::Solo,
+            mate: crate::read::read_class::MateGeometry::Unpaired,
+            class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
             adaptor_boundary: None,
             read_group: PLACEHOLDER_READ_GROUP,
         }
@@ -816,6 +942,134 @@ mod tests {
             out.push((r.qname.to_string(), r.ln_placed));
         }
         out
+    }
+
+    /// Drive a look-ahead in `mode` over `reads`, as the stream does, and return the released
+    /// reads.
+    fn released_in(
+        mode: ReadStray,
+        reads: Vec<PreparedRead>,
+        reference: &InMemoryRefSeq,
+    ) -> Vec<PreparedRead> {
+        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL).with_read_stray(mode);
+        let mut out = Vec::new();
+        for r in reads {
+            lookahead.hold(r, reference).expect("in range");
+            while lookahead.oldest_is_ready(false) {
+                out.push(lookahead.release().expect("ready"));
+            }
+        }
+        while lookahead.oldest_is_ready(true) {
+            out.push(lookahead.release().expect("held"));
+        }
+        out
+    }
+
+    fn named<'a>(reads: &'a [PreparedRead], name: &str) -> &'a PreparedRead {
+        reads.iter().find(|r| &*r.qname == name).expect("released")
+    }
+
+    /// `d`'s odds are the prior `π` times the same likelihood ratio as `m`'s: the aligner's term
+    /// is the only difference (`read_stray.md` §3.1).
+    #[test]
+    fn the_unseen_copy_odds_are_the_ratio_times_pi_alone() {
+        let d = float::exp(DEFAULT_MODEL.ln_misplaced_unseen(3.0, 148.0));
+        let lr = float::powi(0.031 / 0.001, 3) * float::powi(0.969 / 0.999, 145);
+        let odds = 1e-4 * lr;
+        assert!((d - odds / (1.0 + odds)).abs() < 1e-12, "{d}");
+        let placed = DEFAULT_MODEL.ln_placed_unseen(3.0, 148.0);
+        assert!((float::exp(placed) - 1.0 / (1.0 + odds)).abs() < 1e-12);
+    }
+
+    /// **Under `On` a read's MAPQ enters neither its weight nor its error**; under `Off` it
+    /// enters both, as in principled (`read_stray.md` §3.1, §9 test 2). Two clean reads, MAPQ 20
+    /// and 60, base quality 30.
+    #[test]
+    fn under_on_mapq_leaves_the_read_s_weight_and_error() {
+        use crate::locus_generation::pileup::minted_ln_read_error;
+        let reference = reference();
+        let reads = || {
+            vec![
+                read(&reference, "low", 101, &[], 20),
+                read(&reference, "high", 101, &[], 60),
+            ]
+        };
+        let on = released_in(ReadStray::On, reads(), &reference);
+        let (low, high) = (named(&on, "low"), named(&on, "high"));
+        assert_eq!(low.ln_placed.to_bits(), high.ln_placed.to_bits());
+        assert_eq!(low.mq_log_err.to_bits(), high.mq_log_err.to_bits());
+        let base_error = float::ln(1e-3);
+        let minted = minted_ln_read_error(&low.quality_errors, 30, low.mq_log_err);
+        assert!(
+            (minted - base_error).abs() < 1e-12,
+            "{minted} against {base_error}"
+        );
+
+        let off = released_in(ReadStray::Off, reads(), &reference);
+        let low = named(&off, "low");
+        let minted = minted_ln_read_error(&low.quality_errors, 30, low.mq_log_err);
+        assert!(
+            (minted - float::ln(1e-2)).abs() < 1e-12,
+            "MAPQ 20's error: {minted}"
+        );
+        assert!(named(&off, "low").ln_placed < named(&off, "high").ln_placed);
+    }
+
+    /// **Under `Off` a released read carries exactly principled's numbers**: the weight and the
+    /// floored error from MAPQ and `π` together (`read_stray.md` §9 test 1).
+    #[test]
+    fn under_off_a_read_carries_principled_s_weight_and_error_to_the_bit() {
+        let reference = reference();
+        let changes = [130u32, 160];
+        let off = released_in(
+            ReadStray::Off,
+            vec![read(&reference, "r", 101, &changes, 35)],
+            &reference,
+        );
+        let r = named(&off, "r");
+        // Alone in its columns: one read each, so every base counts by the chance one read
+        // confirms a variant, and its own differences are explained by its column.
+        let table = confirmation_table();
+        let counted = 100.0 * confirmation_at(table, 1);
+        let expected_placed = DEFAULT_MODEL.ln_placed(35, 0.0, counted);
+        let expected_error = error_floor_from_misplacement(
+            phred_to_ln_perr(35),
+            DEFAULT_MODEL.ln_misplaced(35, 0.0, counted),
+        );
+        assert_eq!(r.ln_placed.to_bits(), expected_placed.to_bits());
+        assert_eq!(r.mq_log_err.to_bits(), expected_error.to_bits());
+    }
+
+    /// **Under `On` a reference base at its column's homozygous variant counts against the read**
+    /// (`read_stray.md` §4); under `Off` it does not, unless `PVC_MISPLACE_REF_AT_HOM` says so.
+    /// Twelve reads show a variant at 150; a thirteenth shows the reference there.
+    #[test]
+    fn under_on_a_reference_base_at_a_homozygous_variant_counts() {
+        let reference = reference();
+        let reads = || {
+            let mut reads: Vec<PreparedRead> = (0..12)
+                .map(|i| read(&reference, &format!("v{i}"), 101, &[150], 60))
+                .collect();
+            reads.push(read(&reference, "ref", 101, &[], 60));
+            reads
+        };
+        let on = released_in(ReadStray::On, reads(), &reference);
+        let off = released_in(ReadStray::Off, reads(), &reference);
+        // A variant read covers the same columns and its difference is explained, so it is the
+        // reference read's charge without the reference base at 150.
+        let (reference_read, variant_read) = (named(&on, "ref"), named(&on, "v0"));
+        assert!(
+            reference_read.ln_placed < variant_read.ln_placed,
+            "the reference read's d is raised: {} against {}",
+            reference_read.ln_placed,
+            variant_read.ln_placed
+        );
+        if reference_at_homozygous_variants_setting().is_none() {
+            assert_eq!(
+                named(&off, "ref").ln_placed.to_bits(),
+                named(&off, "v0").ln_placed.to_bits()
+            );
+        }
     }
 
     fn charges(reads: Vec<PreparedRead>, reference: &InMemoryRefSeq) -> Vec<(String, f64)> {
@@ -1059,7 +1313,8 @@ mod tests {
     #[test]
     fn past_the_hold_cap_the_oldest_is_released() {
         let reference = reference();
-        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL);
+        // Principled's charge, MAPQ included, is what `clean_charge` computes.
+        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL).with_read_stray(ReadStray::Off);
         for i in 0..MAX_HELD_READS {
             lookahead
                 .hold(read(&reference, &format!("r{i}"), 1, &[], 60), &reference)

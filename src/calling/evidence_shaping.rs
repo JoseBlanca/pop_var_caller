@@ -375,6 +375,7 @@ impl GenericEvidenceScratch {
                         leftover.unmatched_q_sum,
                         &observation.per_sample[merge_entry].partials,
                     )
+                    .with_class_rows(&observation.per_sample[merge_entry].supported)
                 }
                 // **A sample that covered nothing, and this is not a special case**: an empty
                 // sum is zero, so every genotype scores alike and the prior decides alone
@@ -564,7 +565,9 @@ impl SsrEvidenceScratch {
             for row in &sample.supported {
                 rows.push(SequenceObservation {
                     misplacement: crate::types::MisplacementSums::NONE,
+                    classes: crate::read::read_class::ReadClassSplit::none(),
                     shared_differences: Box::default(),
+                    shared_difference_masks: Box::default(),
                     flank_deletion: observation.flank_deletion_of(row.allele),
                     held_flank: None,
                     bases: observation.alleles[row.allele].clone(),
@@ -587,7 +590,9 @@ impl SsrEvidenceScratch {
             for partial in &sample.partials {
                 rows.push(SequenceObservation {
                     misplacement: crate::types::MisplacementSums::NONE,
+                    classes: crate::read::read_class::ReadClassSplit::none(),
                     shared_differences: Box::default(),
+                    shared_difference_masks: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: partial.held_flank,
                     bases: partial.bases.clone(),
@@ -676,6 +681,7 @@ mod tests {
                 num_low_quality: 0,
                 num_fragments: num_reads,
             },
+            classes: crate::read::read_class::ReadClassSplit::none(),
         }
     }
 
@@ -832,6 +838,7 @@ mod tests {
             num_reads: 3,
             q_sum: -6.0,
             sequence_may_run_on_past: None,
+            classes: crate::read::read_class::ReadClassSplit::none(),
         });
         let observation = merged_tract(2, vec![sample]);
         let detail = ssr_detail();
@@ -1157,6 +1164,7 @@ mod tests {
             num_reads: 3,
             q_sum: -9.0,
             sequence_may_run_on_past: None,
+            classes: crate::read::read_class::ReadClassSplit::none(),
         });
         let observation = merged_locus(2, vec![support]);
         let selection = selection_of(&[Some(0), Some(1)], vec![leftover(0.0, 0)]);
@@ -1333,7 +1341,9 @@ mod tests {
         };
         let seen = [SequenceObservation {
             misplacement: crate::types::MisplacementSums::NONE,
+            classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
+            shared_difference_masks: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: Box::from(b"ATAT".as_slice()),

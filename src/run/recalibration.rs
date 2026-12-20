@@ -22,6 +22,7 @@ use crate::psp::{
     RecalibrationRecord, StatedQualitiesKeptReason,
 };
 use crate::read::input::SampleReads;
+use crate::read::read_class::ReadGroupShape;
 use crate::types::{GenomeRegion, ReadGroupId};
 
 /// What one sample's first pass measured: its tally, and each read group's table with the counts
@@ -35,10 +36,19 @@ pub struct SampleRecalibration {
 }
 
 impl SampleRecalibration {
+    /// Each read group's top MAPQ, fragment-length bound and pairing, in increasing read-group
+    /// number: what its read classes are formed against (`read_stray.md` §3.4).
+    #[must_use]
+    pub fn read_group_shapes(&self) -> Vec<(ReadGroupId, ReadGroupShape)> {
+        let mut shapes = self.tally.shapes();
+        shapes.sort_by_key(|(read_group, _)| *read_group);
+        shapes
+    }
+
     /// The tables as the walk applies them, one per read group.
     #[must_use]
     pub fn quality_errors(&self) -> Arc<SampleQualityErrors> {
-        Arc::new(quality_errors_of(&self.outcomes))
+        Arc::new(quality_errors_of(&self.outcomes).with_shapes(self.read_group_shapes()))
     }
 
     /// **The record a psp header and a run report carry**: the sample's depth and, per read group
@@ -48,9 +58,14 @@ impl SampleRecalibration {
     pub fn record(&self) -> RecalibrationRecord {
         let mut outcomes: Vec<&ReadGroupRecalibration> = self.outcomes.iter().collect();
         outcomes.sort_by_key(|outcome| outcome.read_group);
+        let shapes = self.read_group_shapes();
         let read_groups = outcomes
             .into_iter()
             .map(|outcome| {
+                let shape = shapes
+                    .iter()
+                    .find(|(group, _)| *group == outcome.read_group)
+                    .map_or(ReadGroupShape::FALLBACK, |(_, shape)| *shape);
                 let qualities = self
                     .tally
                     .read_groups
@@ -79,6 +94,7 @@ impl SampleRecalibration {
                         }
                     }),
                     qualities,
+                    shape,
                 }
             })
             .collect();
@@ -113,6 +129,20 @@ pub(crate) fn recalibrate_sample(
             }
         })?;
     let outcomes = recalibrate(&tally);
+    for (read_group, shape) in tally.shapes() {
+        tracing::info!(
+            "{sample}: read group {}: top MAPQ {}, fragment bound {} bases ({}), {}",
+            read_group.get(),
+            shape.top_mapq,
+            shape.fragment_bound,
+            if shape.fragment_bound_measured {
+                "measured"
+            } else {
+                "default"
+            },
+            if shape.paired { "paired" } else { "single-end" },
+        );
+    }
     for outcome in &outcomes {
         for line in run_extension_lines(outcome) {
             tracing::info!("{sample}: {line}");

@@ -380,6 +380,7 @@ where
                 num_reads: row.support.num_reads,
                 q_sum: row.support.q_sum,
                 misplacement: row.support.misplacement,
+                classes: row.classes.clone(),
                 sequence_may_run_on_past: Some(border),
             });
             moved = true;
@@ -741,9 +742,13 @@ pub fn evidence_for_output(
         // has nowhere to go.
         for held in &support.shared_differences {
             if let Some(written) = remap.candidate_for(held.allele) {
-                sample
-                    .shared_differences
-                    .push((usize::from(written.get()), held.positions.clone()));
+                sample.shared_differences.push(
+                    crate::cohort_observation::AlleleSharedDifferences {
+                        allele: usize::from(written.get()),
+                        positions: held.positions.clone(),
+                        pair_masks: held.pair_masks.clone(),
+                    },
+                );
             }
         }
         // Reads of a dropped spelling with unknown bases that `AD` counts for the written allele
@@ -814,6 +819,14 @@ pub fn evidence_for_output(
                 locus.uncorrected_site_quality(),
                 &counts,
                 low_base_quality_weight,
+            );
+            crate::calling::quality::artifact_correction::dump_artifact_odds(
+                observation.region.contig.get() as usize,
+                observation.region.start.get(),
+                locus.uncorrected_site_quality(),
+                &counts,
+                low_base_quality_weight,
+                quality,
             );
             (quality, Some(penalties))
         }

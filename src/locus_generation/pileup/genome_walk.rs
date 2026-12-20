@@ -1755,7 +1755,9 @@ impl WalkerState {
         // (`reads_without_observation`, `reads_discarded_by_cap`) and the complete/partial
         // split is read only by tests; the **holed** pair is kept, because nothing else in
         // a non-test build can state how often a read was blind in the middle of a record.
-        let (record, witness, storage) = open.finalise_recycling();
+        let fingerprint = super::shared_differences::fingerprint_own_positions()
+            .map(|own| (&mut self.shared_differences, own));
+        let (record, witness, storage) = open.finalise_recycling_fingerprinted(fingerprint);
         self.open_records.recycle(storage);
         self.summary.reads_with_holed_witness += u64::from(witness.reads_with_holed_witness);
         self.summary.hole_positions += u64::from(witness.hole_positions);
@@ -1841,7 +1843,10 @@ impl WalkerState {
                             start_plus_len: record.footprint_end_exclusive(),
                             source,
                         })?;
-                    let (locus, witness, storage) = record.finalise_recycling();
+                    let fingerprint = super::shared_differences::fingerprint_own_positions()
+                        .map(|own| (&mut self.shared_differences, own));
+                    let (locus, witness, storage) =
+                        record.finalise_recycling_fingerprinted(fingerprint);
                     self.open_records.recycle(storage);
                     self.summary.reads_with_holed_witness +=
                         u64::from(witness.reads_with_holed_witness);

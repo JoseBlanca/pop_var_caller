@@ -967,7 +967,7 @@ pub(super) fn positions_in(samples: &[SampleGenericSections<'_>]) -> usize {
 
 /// Which non-reference allele the cohort carries at each position: the one the most reads across
 /// the whole panel fell on.
-fn major_alleles(samples: &[SampleGenericSections<'_>], positions: usize) -> Vec<u8> {
+pub(super) fn major_alleles(samples: &[SampleGenericSections<'_>], positions: usize) -> Vec<u8> {
     let mut totals = vec![[0_u32; 5]; positions];
     for sections in samples {
         for (_, group) in sections {
@@ -998,7 +998,7 @@ fn major_alleles(samples: &[SampleGenericSections<'_>], positions: usize) -> Vec
 /// Only the middle of each depth code's range is wanted — the two things it feeds, which positions
 /// the cohort varies at and how many copies of the allele each plant carries, each need one
 /// number. The ends of the range are per library and are gathered with the library's own reads.
-fn pool_one_sample(
+pub(super) fn pool_one_sample(
     sections: &SampleGenericSections<'_>,
     major: &[u8],
     edges: &DepthBinEdges,

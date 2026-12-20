@@ -79,6 +79,7 @@ use crate::run::{
 };
 use crate::types::{ContigId, InbreedingF, Ploidy, ReadGroupId};
 
+mod misplacement;
 mod sequencing_batches_file;
 #[cfg(test)]
 mod tests;
@@ -337,6 +338,14 @@ pub enum EstimateParametersCliError {
         /// What the cohort said.
         #[source]
         source: Box<CensusCohortError>,
+    },
+
+    /// A census's misplacement sites could not be read.
+    #[error("reading the misplacement fit's sites from the censuses")]
+    MisplacementSites {
+        /// What the census said.
+        #[source]
+        source: crate::parameter_estimation::joint::census::CensusError,
     },
 
     /// The cohort could not be fitted.
@@ -616,6 +625,11 @@ fn fit_and_assemble(
         );
     }
     let mut generic = ordinary_position_config(ploidy, batches.as_ref());
+    // **Each sample's route to its misplacement table**, read from its psp's header by the same
+    // function `call-from-psps`'s first pass reads it with. The deep samples' `E[1 − p]` is
+    // measured inside the joint fit, where the census positions are already lent.
+    let misplacement_shapes = cohort.misplacement_shapes();
+    generic.reference_in_foreign_for = misplacement::deep_samples(&misplacement_shapes);
     generic.earlier_fit = args
         .start_from
         .as_deref()
@@ -660,7 +674,32 @@ fn fit_and_assemble(
         .terms()
         .expect("a cohort of one or more samples records terms")
         .clone();
-    let file = parameters_file_of(
+    // **The deep read groups' tables, floors and foreign shares** (`read_stray.md` §3.3), from
+    // the site sample each census keeps, each site first scored under the parameters just built
+    // as the first pass would have scored it.
+    let started = std::time::Instant::now();
+    let misplacement = misplacement::section_from_the_census(
+        &mut evidence,
+        &cohort,
+        &misplacement_shapes,
+        &fit.generic,
+        &parameters.view(),
+    )
+    .map_err(|source| EstimateParametersCliError::MisplacementSites { source })?;
+    if let Some(section) = &misplacement {
+        crate::parameter_estimation::progress::note(format!(
+            "misplacement: {} read group(s) of {} deep sample(s) fitted from the census in \
+             {:.1} s",
+            section.read_groups.len(),
+            misplacement_shapes
+                .iter()
+                .filter(|sample| sample.route
+                    == crate::parameter_estimation::misplacement_table::SampleRoute::OwnReads)
+                .count(),
+            started.elapsed().as_secs_f64()
+        ));
+    }
+    let mut file = parameters_file_of(
         &parameters,
         &read_groups,
         &inbreeding,
@@ -670,6 +709,7 @@ fn fit_and_assemble(
         &fit.generic,
         &fit.tracts_left_out,
     );
+    file.misplacement = misplacement;
     Ok((a_file_the_next_run_can_read(file)?, samples))
 }
 

@@ -30,6 +30,7 @@ use super::table::QualityTally;
 use super::{MAX_OTHER_DIFFERENCES, MAX_READS_PER_POSITION, MIN_VARIANT_SHARE_OF_READS};
 use crate::read::MateRole;
 use crate::read::quality_errors::RUN_EXTENSION_CLASSES;
+use crate::read::read_class::{MappingTally, MateGeometry, ReadGroupShape};
 use crate::splitmix::splitmix64;
 use crate::types::ReadGroupId;
 
@@ -111,6 +112,11 @@ pub struct SampleTally {
     /// run, one per [run class](crate::read::quality_errors::run_extension_class). The same bases
     /// are also in the read group's own tally.
     pub run_extension: Vec<[QualityTally; RUN_EXTENSION_CLASSES]>,
+    /// For each entry of `read_groups`, in the same order, the counts its
+    /// [`ReadGroupShape`] is read from: highest MAPQ, paired reads, proper pairs' fragment
+    /// lengths (`doc/devel/ng/spec/read_stray.md` §3.4). Every read the pass meets on a block is
+    /// counted, before any base rule.
+    pub mapping: Vec<MappingTally>,
     /// Positions with an `A`, `C`, `G` or `T` reference, dropped or not.
     pub positions: u64,
     /// Reads summed over those positions, after the mate rule and before the cap.
@@ -159,8 +165,31 @@ impl SampleTally {
         &mut self.run_extension[index][class]
     }
 
-    /// The index of `read_group` in `read_groups` and `run_extension`, its tallies made empty on
-    /// first use.
+    /// Count one read of `read_group` into its mapping counts: its stated `mapq`, its `mate`, and
+    /// whether it is the first of its pair, which counts the fragment once.
+    pub fn add_mapped_read(
+        &mut self,
+        read_group: ReadGroupId,
+        mapq: u8,
+        mate: MateGeometry,
+        first_of_pair: bool,
+    ) {
+        let index = self.index_of(read_group);
+        self.mapping[index].add_read(mapq, mate, first_of_pair);
+    }
+
+    /// Each read group's shape, in the order of `read_groups`.
+    #[must_use]
+    pub fn shapes(&self) -> Vec<(ReadGroupId, ReadGroupShape)> {
+        self.read_groups
+            .iter()
+            .zip(&self.mapping)
+            .map(|((read_group, _), mapping)| (*read_group, mapping.shape()))
+            .collect()
+    }
+
+    /// The index of `read_group` in `read_groups`, `run_extension` and `mapping`, its tallies made
+    /// empty on first use.
     fn index_of(&mut self, read_group: ReadGroupId) -> usize {
         let id = read_group.get() as usize;
         if id >= self.slot_by_read_group.len() {
@@ -170,6 +199,7 @@ impl SampleTally {
             self.read_groups.push((read_group, QualityTally::default()));
             self.run_extension
                 .push(std::array::from_fn(|_| QualityTally::default()));
+            self.mapping.push(MappingTally::default());
             self.slot_by_read_group[id] =
                 u32::try_from(self.read_groups.len()).expect("fewer than 2³² read groups");
         }

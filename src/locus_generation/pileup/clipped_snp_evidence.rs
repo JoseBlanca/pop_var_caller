@@ -166,6 +166,8 @@ struct ClippedCandidate {
     low_quality: bool,
     mapq: u8,
     ln_placed: f64,
+    /// The read's class (`read_stray.md` §2).
+    class: crate::read::read_class::ReadClassCode,
 }
 
 /// Working memory for [`add_clipped_snp_evidence`], kept by the walk across loci.
@@ -391,6 +393,7 @@ pub(super) fn add_clipped_snp_evidence<'r, F: RefSeq>(
             low_quality: is_low_base_quality(quality),
             mapq: read.mapq,
             ln_placed: read.ln_placed,
+            class: read.class,
         });
     }
     if scratch.candidates.is_empty() {
@@ -464,6 +467,7 @@ fn add_to_locus(locus: &mut SampleLocusObservations, candidate: &ClippedCandidat
                 at,
                 SequenceObservation {
                     shared_differences: Box::default(),
+                    shared_difference_masks: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
                     bases: Box::new(bases),
@@ -475,6 +479,7 @@ fn add_to_locus(locus: &mut SampleLocusObservations, candidate: &ClippedCandidat
                     mapq_sum: 0,
                     mapq_sum_sq: 0,
                     misplacement: crate::types::MisplacementSums::NONE,
+                    classes: crate::read::read_class::ReadClassSplit::none(),
                     placed_left: 0,
                     num_low_quality: 0,
                     chain_ids: Vec::new(),
@@ -493,6 +498,11 @@ fn add_to_locus(locus: &mut SampleLocusObservations, candidate: &ClippedCandidat
     observation.mapq_sum += mapq;
     observation.mapq_sum_sq += u64::from(mapq) * u64::from(mapq);
     observation.misplacement = observation.misplacement.plus_read(candidate.ln_placed);
+    observation.classes = std::mem::take(&mut observation.classes).plus_read(
+        candidate.class,
+        candidate.mapq,
+        candidate.ln_placed,
+    );
     observation.placed_left += u32::from(candidate.placed_left);
     observation.num_low_quality += u32::from(candidate.low_quality);
     if let Err(slot) = observation.chain_ids.binary_search(&candidate.chain_id) {

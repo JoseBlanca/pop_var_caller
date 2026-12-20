@@ -141,7 +141,9 @@ mod tests {
     fn observation(group: u32, reads: u32) -> SequenceObservation {
         SequenceObservation {
             misplacement: crate::types::MisplacementSums::NONE,
+            classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
+            shared_difference_masks: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: b"A".to_vec().into_boxed_slice(),

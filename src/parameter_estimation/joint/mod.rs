@@ -18,7 +18,10 @@
 //! including the class for positions a sample carries more copies of than the reference does —
 //! [`ssr_fit`] the estimator over repeat tracts, and
 //! [`contamination`] the share of a sample's reads that came from another individual, which no
-//! per-sample route can produce at all. Each module's own docs say what it does and does not do.
+//! per-sample route can produce at all, and [`reference_in_foreign`] the chance another
+//! individual lacks a variant a deep sample carries on both copies, which turns that sample's
+//! misplacement floor into its foreign share. Each module's own docs say what it does and does
+//! not do.
 //!
 //! [`slippage_curve`] says where each emitted repeat-tract slippage number came from: the
 //! stratum's own fit, or a point on its motif length's penalised curve.
@@ -38,6 +41,7 @@ pub mod fit;
 pub mod fit_trace;
 mod genetic_groups;
 pub mod loci;
+pub mod reference_in_foreign;
 pub mod sequencing_batches;
 pub mod slippage_curve;
 pub mod ssr_fit;

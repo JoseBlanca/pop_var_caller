@@ -655,6 +655,29 @@ impl ParametersFile {
             );
         }
 
+        if let Some(misplacement) = &self.misplacement {
+            section(&mut out, "misplacement");
+            note(
+                &mut out,
+                &[
+                    "Each read group's misplacement table (doc/devel/ng/spec/read_stray.md): for each read class — a MAPQ band (`mapq_part` is MAPQ / 10, and 26 the read group's highest MAPQ) and where the read's mate is — the chance `chance` that a read of that class was placed here from another copy the reference holds, measured on the read group's own reads. `warrant` says whether the class was `fitted` on its own reads, borrowed from its MAPQ band over every mate placement (`pooled_over_mates`) or from the sample's read groups (`pooled_over_read_groups`), or kept at the aligner's `stated` value because the fit came out below it. A class with no row uses the aligner's stated value. `floor` is the read group's rate at its top class, the same at every MAPQ: foreign reads and the sample's own differences from the genotype it was fitted against. `foreign_share` is the read group's share of reads from another individual, read off the floor: the floor divided by `expected_reference_in_foreign`, the chance the other individual lacks an alternative allele this sample carries on both copies, averaged over `reference_in_foreign_positions` positions. `fitted_by` says which command wrote the row: `estimate_parameters`, for each read group of a sample of 15 reads a position or more, fitted from the site sample its psp's census keeps; or call-from-psps's first pass, where the key is left out. Read by calling under PVC_READ_STRAY=on.",
+                ],
+            );
+            one_a_line(
+                &mut out,
+                "read_groups",
+                misplacement
+                    .read_groups
+                    .iter()
+                    .map(a_misplacement_read_group_row),
+            );
+            one_a_line(
+                &mut out,
+                "classes",
+                misplacement.classes.iter().map(a_misplacement_class_row),
+            );
+        }
+
         section(&mut out, "repeat_tracts");
         let tracts = &self.repeat_tracts;
         // Built rather than written out so the loci threshold it states is the one the fit uses.
@@ -1918,6 +1941,58 @@ fn the_word_for_start_outcome(ended: StartOutcome) -> &'static str {
         StartOutcome::AtThePassLimit => "at_the_pass_limit",
         StartOutcome::AgreedWithAnEarlierStart => "agreed_with_an_earlier_start",
     }
+}
+
+/// One read group of `[misplacement]`, on one line.
+fn a_misplacement_read_group_row(row: &super::MisplacementReadGroupRow) -> String {
+    let mut fields = vec![
+        ("sample", a_toml_string(&row.sample)),
+        ("read_group", row.read_group.to_string()),
+        ("top_mapq", row.top_mapq.to_string()),
+        ("fragment_bound", row.fragment_bound.to_string()),
+        ("paired", row.paired.to_string()),
+        ("fitted_from", a_toml_string(&row.fitted_from)),
+        ("sites", a_toml_integer(row.sites)),
+    ];
+    if let Some(floor) = row.floor {
+        fields.push(("floor", format!("{floor:?}")));
+    }
+    if let Some(share) = row.foreign_share {
+        fields.push(("foreign_share", format!("{share:?}")));
+    }
+    fields.push(("foreign_share_from", a_toml_string(&row.foreign_share_from)));
+    // Written only where another command than the first pass wrote the row, so a first-pass row
+    // reads as it always did.
+    if row.fitted_by != super::FITTED_BY_FIRST_PASS {
+        fields.push(("fitted_by", a_toml_string(&row.fitted_by)));
+    }
+    if let Some(expected) = row.expected_reference_in_foreign {
+        fields.push(("expected_reference_in_foreign", format!("{expected:?}")));
+    }
+    if let Some(positions) = row.reference_in_foreign_positions {
+        fields.push(("reference_in_foreign_positions", a_toml_integer(positions)));
+    }
+    an_inline_table(&fields)
+}
+
+/// One class of `[misplacement]`, on one line.
+fn a_misplacement_class_row(row: &super::MisplacementClassRow) -> String {
+    let mut fields = vec![
+        ("sample", a_toml_string(&row.sample)),
+        ("read_group", row.read_group.to_string()),
+        ("mapq_part", row.mapq_part.to_string()),
+        ("mate", a_toml_string(&row.mate)),
+    ];
+    // Written only when true, so a table without fingerprinted classes reads as it always did.
+    if row.fingerprint {
+        fields.push(("fingerprint", "true".to_owned()));
+    }
+    fields.extend([
+        ("chance", format!("{:?}", row.chance)),
+        ("warrant", a_toml_string(&row.warrant)),
+        ("reads", format!("{:?}", row.reads)),
+    ]);
+    an_inline_table(&fields)
 }
 
 /// One row of `[autozygosity]`, on one line.

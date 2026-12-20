@@ -109,6 +109,117 @@ pub fn gate_in_force() -> Option<f64> {
     }
 }
 
+/// **What the share-of-pairs rule does to a sample it holds at** (research,
+/// `impl_plan/read_stray_fingerprint.md`, "the share rule").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShareAction {
+    /// The sample's genotype is written as no call, `./.`.
+    NoCall,
+    /// The allele is taken from the sample: its genotype is written homozygous for the reference,
+    /// the one genotype left at a sample holding the reference and that allele alone.
+    Reference,
+}
+
+/// **The share-of-pairs rule's action, or `None` when the rule is off** (the default).
+/// `PVC_FOREIGN_SHARE` sets it: `nocall` or `ref`. An experiment switch, not an interface.
+///
+/// # Panics
+///
+/// On any other value.
+#[must_use]
+pub fn share_action_in_force() -> Option<ShareAction> {
+    static ACTION: std::sync::OnceLock<Option<ShareAction>> = std::sync::OnceLock::new();
+    *ACTION.get_or_init(|| match std::env::var("PVC_FOREIGN_SHARE") {
+        Err(_) => None,
+        Ok(value) => match value.as_str() {
+            "off" => None,
+            "nocall" => Some(ShareAction::NoCall),
+            "ref" => Some(ShareAction::Reference),
+            _ => panic!("PVC_FOREIGN_SHARE={value} is not `off`, `nocall` or `ref`"),
+        },
+    })
+}
+
+/// **The fewest marked variant pairs the share-of-pairs rule acts on**: two, the least that can
+/// share a difference.
+pub const SHARE_RULE_LEAST_MARKED_PAIRS: usize = 2;
+
+/// **The samples the share-of-pairs rule holds at**, by their index in the run's sample order:
+/// those at least half of whose variant read pairs, and at least
+/// [`SHARE_RULE_LEAST_MARKED_PAIRS`], carry a listed difference at a position inside the walked
+/// regions that no record covers. Measured as a site condition on HG002 at 30x (the plan's night
+/// of 2026-12-15): it holds at 1,148 of 5,336 false SNPs and about 500 of 2.04 million true
+/// heterozygous SNP calls. Judged per sample, with no gate.
+pub fn samples_held_by_share(
+    het: &HetSharedDifferences,
+    contig: u32,
+    places: &RecordPlaces,
+    flagged: impl Fn(usize) -> bool,
+) -> Vec<u32> {
+    let mut held = Vec::new();
+    for ((sample, positions), masks) in het.samples.iter().zip(&het.pair_masks) {
+        let mut uncalled = 0u32;
+        for (bit, &position) in positions.iter().enumerate().take(32) {
+            let position = u64::from(position);
+            if !places.is_called(contig, position, &flagged) && places.was_walked(contig, position)
+            {
+                uncalled |= 1 << bit;
+            }
+        }
+        if uncalled == 0 {
+            continue;
+        }
+        let marked = masks.iter().filter(|&&mask| mask & uncalled != 0).count();
+        if marked >= SHARE_RULE_LEAST_MARKED_PAIRS && 2 * marked >= masks.len() {
+            held.push(*sample);
+        }
+    }
+    held
+}
+
+/// **A VCF line with the genotypes of `samples` (indices in the run's sample order) rewritten**
+/// as `action` says: each allele of the `GT` field made `.` or `0`, separators kept. `GT` is the
+/// first `FORMAT` key wherever it is written; a line without it, or without the sample's column,
+/// is returned unchanged.
+#[must_use]
+pub fn rewrite_genotypes(line: &[u8], samples: &[u32], action: ShareAction) -> Vec<u8> {
+    let columns: Vec<&[u8]> = line.split(|&byte| byte == b'\t').collect();
+    if columns.len() < 10 || !columns[8].starts_with(b"GT") {
+        return line.to_vec();
+    }
+    let allele = match action {
+        ShareAction::NoCall => b'.',
+        ShareAction::Reference => b'0',
+    };
+    let mut out = Vec::with_capacity(line.len());
+    for (at, column) in columns.iter().enumerate() {
+        if at > 0 {
+            out.push(b'\t');
+        }
+        let rewritten = at >= 9 && samples.contains(&((at - 9) as u32));
+        if !rewritten {
+            out.extend_from_slice(column);
+            continue;
+        }
+        let gt_end = column
+            .iter()
+            .position(|&byte| byte == b':' || byte == b'\n')
+            .unwrap_or(column.len());
+        let mut in_allele = false;
+        for &byte in &column[..gt_end] {
+            if byte == b'/' || byte == b'|' {
+                out.push(byte);
+                in_allele = false;
+            } else if !in_allele {
+                out.push(allele);
+                in_allele = true;
+            }
+        }
+        out.extend_from_slice(&column[gt_end..]);
+    }
+    out
+}
+
 /// **Where every parked record sits**, in spill order: what the rule asks to know whether a
 /// position carries a call. Filled by pass two; 16 bytes a record beside the 12 the windowed
 /// duplication rate already keeps (4 here are new).
@@ -267,6 +378,7 @@ mod tests {
         HetSharedDifferences {
             testable_samples: testable,
             samples: samples.iter().map(|&(s, p)| (s, p.into())).collect(),
+            pair_masks: Vec::new(),
         }
     }
 
@@ -327,6 +439,76 @@ mod tests {
             &places,
             |_| false
         ));
+    }
+
+    /// `het`, with each listed sample's pair masks.
+    fn het_with_masks(testable: u32, samples: &[(u32, &[u32], &[u32])]) -> HetSharedDifferences {
+        HetSharedDifferences {
+            testable_samples: testable,
+            samples: samples.iter().map(|&(s, p, _)| (s, p.into())).collect(),
+            pair_masks: samples.iter().map(|&(_, _, m)| m.into()).collect(),
+        }
+    }
+
+    #[test]
+    fn the_share_rule_holds_where_half_the_pairs_carry_an_uncalled_difference() {
+        // 1,050 carries a record, 1,100 does not.
+        let places = places(&[(1_000, 1), (1_050, 1)]);
+        let positions: &[u32] = &[1_050, 1_100];
+        // Two of four pairs carry 1,100 (bit 1): held.
+        let het = het_with_masks(1, &[(0, positions, &[0b10, 0b11, 0b01, 0])]);
+        assert_eq!(samples_held_by_share(&het, 0, &places, |_| false), vec![0]);
+        // Two of five: not.
+        let het = het_with_masks(1, &[(0, positions, &[0b10, 0b11, 0b01, 0, 0])]);
+        assert!(samples_held_by_share(&het, 0, &places, |_| false).is_empty());
+        // One of one: below two pairs.
+        let het = het_with_masks(1, &[(0, positions, &[0b10])]);
+        assert!(samples_held_by_share(&het, 0, &places, |_| false).is_empty());
+        // Every pair carries only the called position: not.
+        let het = het_with_masks(1, &[(0, positions, &[0b01, 0b01, 0b01])]);
+        assert!(samples_held_by_share(&het, 0, &places, |_| false).is_empty());
+        // Per sample, in a cohort.
+        let het = het_with_masks(
+            3,
+            &[
+                (0, positions, &[0b01, 0b01]),
+                (2, positions, &[0b10, 0b10, 0]),
+            ],
+        );
+        assert_eq!(samples_held_by_share(&het, 0, &places, |_| false), vec![2]);
+    }
+
+    #[test]
+    fn a_held_sample_s_genotype_is_rewritten_and_no_other() {
+        let line = b"chr1\t100\t.\tA\tC\t30\tPASS\t.\tGT:GQ\t0/1:30\t1|0:20\t0/12:5";
+        assert_eq!(
+            rewrite_genotypes(line, &[0, 2], ShareAction::NoCall),
+            b"chr1\t100\t.\tA\tC\t30\tPASS\t.\tGT:GQ\t./.:30\t1|0:20\t./.:5".to_vec()
+        );
+        assert_eq!(
+            rewrite_genotypes(line, &[1], ShareAction::Reference),
+            b"chr1\t100\t.\tA\tC\t30\tPASS\t.\tGT:GQ\t0/1:30\t0|0:20\t0/12:5".to_vec()
+        );
+        assert_eq!(
+            rewrite_genotypes(
+                b"c\t1\t.\tA\tC\t3\t.\t.\tGT\t0/1\n",
+                &[0],
+                ShareAction::NoCall
+            ),
+            b"c\t1\t.\tA\tC\t3\t.\t.\tGT\t./.\n".to_vec()
+        );
+        let no_gt = b"chr1\t100\t.\tA\tC\t30\tPASS\t.\tGQ\t30";
+        assert_eq!(
+            rewrite_genotypes(no_gt, &[0], ShareAction::NoCall),
+            no_gt.to_vec()
+        );
+    }
+
+    #[test]
+    fn the_share_rule_ignores_positions_outside_the_walked_regions() {
+        let places = walked_over(places(&[(1_000, 1)]), &[(900, 1_099)]);
+        let het = het_with_masks(1, &[(0, &[1_200], &[1, 1, 1])]);
+        assert!(samples_held_by_share(&het, 0, &places, |_| false).is_empty());
     }
 
     #[test]

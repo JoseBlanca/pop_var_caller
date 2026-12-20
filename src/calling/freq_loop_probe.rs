@@ -63,6 +63,7 @@ fn freq_loop_probe() {
     let covering: Vec<GenericLocusSample<'_>> = (0..samples)
         .map(|_| GenericLocusSample {
             evidence: GenericSampleEvidence {
+                class_rows: &[],
                 supported: &[],
                 unmatched_q_sum: 0.0,
                 partials: &[],

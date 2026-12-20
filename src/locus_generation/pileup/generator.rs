@@ -25,7 +25,7 @@ use crate::read::input::SampleReads;
 use crate::read::input::cursor::CursorCounts;
 use crate::read::input::region_raw_aligned_reads::read_end;
 use crate::read::input::sample_cursor::{ReadSerial, SampleCursor};
-use crate::read::misplacement::{DEFAULT_MODEL, MisplacementLookahead};
+use crate::read::misplacement::{DEFAULT_MODEL, MisplacementLookahead, ReadStray};
 use crate::read::{AlignedRead, PreparedRead, ReadPrepError, ReadPreparer};
 use crate::ref_seq::{ContigTable, EvictableRefSeq, RawRefSeq};
 use crate::types::{ContigId, GenomeRegion, Position, ReadGroupId};
@@ -1897,7 +1897,8 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             // clears this; without it the walker's construction peek would ask a cursor
             // that has no region and read the answer as end of input.
             done: true,
-            misplacement: MisplacementLookahead::new(DEFAULT_MODEL),
+            misplacement: MisplacementLookahead::new(DEFAULT_MODEL)
+                .with_read_stray(ReadStray::from_environment()),
             prepared_ended: true,
             reference: Arc::clone(&self.reference),
             left: LeftContext::new(),
@@ -1999,6 +2000,7 @@ mod tests {
             qual: Vec::new(),
             mate_ref_id: None,
             mate_pos: None,
+            template_length: 0,
             adaptor_boundary: None,
             read_group: ReadGroupId(0),
         };

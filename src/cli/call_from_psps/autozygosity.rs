@@ -177,7 +177,7 @@ pub(super) fn emission_path_beside(parameters: &Path) -> PathBuf {
     parameters.with_file_name(name)
 }
 
-fn read_parameters_file(path: &Path) -> Result<ParametersFile, AutozygosityStepError> {
+pub(super) fn read_parameters_file(path: &Path) -> Result<ParametersFile, AutozygosityStepError> {
     let text = std::fs::read_to_string(path).map_err(|source| AutozygosityStepError::Io {
         action: "reading",
         path: path.to_path_buf(),
@@ -190,11 +190,23 @@ fn read_parameters_file(path: &Path) -> Result<ParametersFile, AutozygosityStepE
 }
 
 /// **The parameters file's fingerprint: its text as this build writes it, without
-/// `[autozygosity]` and at this build's format version.** The version is left out because
-/// writing the section raises a format-12 file to 13 ([`with_autozygosity`]), which must not make
-/// the segments fitted from that file look stale.
+/// `[autozygosity]`, without the `[misplacement]` rows the first pass wrote, and at this build's
+/// format version.** The version is left out because writing the section raises a format-12 file
+/// to 13 ([`with_autozygosity`]), which must not make the segments fitted from that file look
+/// stale.
+///
+/// **The rows `estimate-parameters` wrote stay in** (`read_stray_floor_in_census.md` §5.4): the
+/// first pass scores the deep samples with them, so they shape the segments, and a new fit of
+/// them makes segments fitted under the old ones stale. The first pass's own rows are fitted in
+/// the same pass and written before the fingerprint is taken, so they are left out; a file
+/// holding none of the first kind digests as one without the section.
 fn parameters_digest_of(mut file: ParametersFile) -> u64 {
     file.autozygosity = None;
+    file.misplacement = file
+        .misplacement
+        .as_ref()
+        .map(crate::calling::parameters_file::Misplacement::fitted_by_estimate_parameters)
+        .filter(|kept| !kept.read_groups.is_empty());
     file.format_version = crate::calling::parameters_file::FORMAT_VERSION;
     xxhash_rust::xxh3::xxh3_64(file.to_toml().as_bytes())
 }
@@ -440,7 +452,7 @@ pub(super) fn fit_and_write(
 }
 
 /// Write `bytes` to `path` through a temporary file beside it, so a reader never sees half a file.
-fn write_replacing(path: &Path, bytes: &[u8]) -> Result<(), AutozygosityStepError> {
+pub(super) fn write_replacing(path: &Path, bytes: &[u8]) -> Result<(), AutozygosityStepError> {
     let mut temporary = path.as_os_str().to_os_string();
     temporary.push(".partial");
     let temporary = PathBuf::from(temporary);
@@ -631,6 +643,53 @@ mod tests {
         );
     }
 
+    /// **The segments' fingerprint keeps the rows `estimate-parameters` wrote and drops the first
+    /// pass's** (`read_stray_floor_in_census.md` §5.4): changing a deep row's floor changes it;
+    /// changing a settled-sites row, or adding one, does not; and a file whose section holds only
+    /// first-pass rows digests as one without the section.
+    #[test]
+    fn the_fingerprint_keeps_the_deep_rows_and_drops_the_first_passs() {
+        use crate::calling::parameters_file::tests_support::{
+            a_misplacement_section, an_estimate_parameters_row,
+        };
+        let without = a_file_using_every_shape();
+        let mut only_first_pass = without.clone();
+        only_first_pass.misplacement = Some(a_misplacement_section());
+        assert_eq!(
+            parameters_digest_of(without.clone()),
+            parameters_digest_of(only_first_pass.clone())
+        );
+
+        let mut with_deep = only_first_pass.clone();
+        with_deep
+            .misplacement
+            .as_mut()
+            .expect("the section")
+            .read_groups
+            .push(an_estimate_parameters_row());
+        let base = parameters_digest_of(with_deep.clone());
+        assert_ne!(base, parameters_digest_of(without));
+
+        let mut deep_floor_moved = with_deep.clone();
+        deep_floor_moved
+            .misplacement
+            .as_mut()
+            .expect("the section")
+            .read_groups[2]
+            .floor = Some(0.000_3);
+        assert_ne!(base, parameters_digest_of(deep_floor_moved));
+
+        let mut shallow_floor_moved = with_deep;
+        let shallow = &mut shallow_floor_moved
+            .misplacement
+            .as_mut()
+            .expect("the section")
+            .read_groups[0];
+        assert_eq!(shallow.fitted_by, "first_pass");
+        shallow.floor = Some(0.01);
+        assert_eq!(base, parameters_digest_of(shallow_floor_moved));
+    }
+
     /// **A site's row: Phred against each sample's best genotype, the frequency the loop
     /// settled on, and nothing for a sample selection ruled out.**
     #[test]
@@ -644,6 +703,7 @@ mod tests {
                 None,
                 Some([-5.0 - 0.3 * ln_10, -5.0, -5.0 - 0.04 * ln_10]),
             ],
+            class_reads: Vec::new(),
         };
         let region = GenomeRegion {
             contig: ContigId(2),

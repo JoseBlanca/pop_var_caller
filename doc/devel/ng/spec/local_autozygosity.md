@@ -136,6 +136,15 @@ the segment they fall in, though they do not feed the model.
 `call-from-alignments` writes psps internally first, so it can take the same step. **That is not
 built**: only `call-from-psps` runs it.
 
+> **Amended 2026-12-13 ([`read_stray.md`](read_stray.md) §3.3): the first pass also gathers the
+> misplacement table's evidence.** At each two-allele SNP site it keeps each sample's reads by
+> read group and read class (the cohort as one group: `read_stray.md` §3.3, amendment of 2026-12-20).
+> After the pass the table is fitted per read group and written into `--parameters` as a
+> `[misplacement]` section. The pass therefore runs wherever the run has a parameters file at
+> ploidy 2, also with `PVC_AUTOZYGOSITY=off`; at any other ploidy every table is absent. **Its own likelihoods use every table absent**, so the
+> segments are fitted from the stated MAPQ; the test that the pass reads calling's numbers to the
+> bit holds with the table absent in both.
+
 ## 3. The model
 
 ### 3.1 Sites

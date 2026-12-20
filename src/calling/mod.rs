@@ -93,13 +93,16 @@ mod loop_parity;
 mod quality_parity;
 
 pub mod allele_candidates;
+pub mod census_site_copies;
 pub mod evidence_shaping;
 pub mod genotype_prior;
 pub mod genotype_table;
 pub mod inference;
 pub mod likelihood;
+pub mod misplacement_collector;
 pub mod parameters_file;
 pub mod quality;
+pub mod read_stray;
 pub mod run_parameters;
 
 mod candidate_alleles;

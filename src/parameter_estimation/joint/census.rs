@@ -46,6 +46,7 @@ use md5::{Digest, Md5};
 use crate::parameter_estimation::calibration::MintedReadErrors;
 use crate::parameter_estimation::depth_bins::{DepthBin, DepthBinEdges};
 use crate::parameter_estimation::joint::loci::{CensusLociDigest, SelectionTerms};
+use crate::parameter_estimation::misplacement_table::SampledSites;
 use crate::parameter_estimation::misread_after_runs::MisreadCountsByEntry;
 use crate::repeat_catalog::StratumCounts;
 use crate::types::ReadGroupId;
@@ -1137,17 +1138,20 @@ impl RecordingTerms {
 
 /// Which piece of a sample's evidence — **the smallest piece anything ever asks for**.
 ///
-/// There are exactly two kinds: one read group's ordinary-position evidence, and one read
-/// group's tracts for one stratum. **That division is the estimator's own shape rather than an
-/// encoding detail**: the fit finishes the ordinary positions before it reads a tract, and then
-/// reads one band of strata at a time, so a run never has to hold a whole sample's evidence to
-/// use any of it.
+/// There are three kinds: one read group's ordinary-position evidence, one read group's tracts
+/// for one stratum, and, since census version 6, one read group's sample of sites for the
+/// misplacement fit (`read_stray.md` §3.3). **That division is the estimator's own shape rather
+/// than an encoding detail**: the fit finishes the ordinary positions before it reads a tract, and
+/// then reads one band of strata at a time, so a run never has to hold a whole sample's evidence
+/// to use any of it; the misplacement fit reads its sites on their own, a band of samples at a
+/// time.
 ///
 /// **One name for three things that must not drift**: the entries of a census file's directory,
 /// the unit a scoped call lends, and the unit a counting reader measures bytes against.
 ///
 /// **The ordering is the enumeration order**, not something a caller sorts: ordinary positions
-/// before tracts, read groups by id, strata by their own key. A fit that iterates sections is
+/// before tracts, tracts before the misplacement sites, read groups by id, strata by their own
+/// key. The kind added last sorts last, so the two older kinds keep their order in a file. A fit that iterates sections is
 /// deterministic because this `Ord` is.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SectionKey {
@@ -1155,20 +1159,22 @@ pub enum SectionKey {
     Generic(ReadGroupId),
     /// One read group's tracts for one stratum.
     Ssr(ReadGroupId, Stratum),
+    /// One read group's sample of sites for the misplacement fit (`read_stray.md` §3.3).
+    MisplacementSites(ReadGroupId),
 }
 
 impl SectionKey {
-    /// The read group this section belongs to — the one thing both kinds share.
+    /// The read group this section belongs to — the one thing every kind shares.
     pub fn read_group(self) -> ReadGroupId {
         match self {
-            Self::Generic(group) | Self::Ssr(group, _) => group,
+            Self::Generic(group) | Self::Ssr(group, _) | Self::MisplacementSites(group) => group,
         }
     }
 
-    /// The stratum, where there is one. Ordinary positions are not in a stratum.
+    /// The stratum, where there is one. Only tracts are in a stratum.
     pub fn stratum(self) -> Option<Stratum> {
         match self {
-            Self::Generic(_) => None,
+            Self::Generic(_) | Self::MisplacementSites(_) => None,
             Self::Ssr(_, stratum) => Some(stratum),
         }
     }
@@ -1176,13 +1182,17 @@ impl SectionKey {
 
 /// The decoded contents of one section.
 ///
-/// **The two halves hold different things and are read through different calls**, so this is a
+/// **The kinds hold different things and are read through different calls**, so this is a
 /// sum rather than a shared shape: five per-base buckets cannot express a tract length and a
 /// length distribution cannot express which base was substituted.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// **`PartialEq` and not `Eq`**, because a misplacement site carries its reads' base error as a
+/// float.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Section {
     Generic(GenericEvidence),
     Ssr(SsrEvidence),
+    MisplacementSites(SampledSites),
 }
 
 impl Section {
@@ -1190,7 +1200,9 @@ impl Section {
     pub fn answers(&self, key: SectionKey) -> bool {
         matches!(
             (self, key),
-            (Self::Generic(_), SectionKey::Generic(_)) | (Self::Ssr(_), SectionKey::Ssr(_, _))
+            (Self::Generic(_), SectionKey::Generic(_))
+                | (Self::Ssr(_), SectionKey::Ssr(_, _))
+                | (Self::MisplacementSites(_), SectionKey::MisplacementSites(_))
         )
     }
 }
@@ -1295,6 +1307,7 @@ impl Sections {
         let moved = |key: SectionKey| match key {
             SectionKey::Generic(group) => SectionKey::Generic(of[&group]),
             SectionKey::Ssr(group, stratum) => SectionKey::Ssr(of[&group], stratum),
+            SectionKey::MisplacementSites(group) => SectionKey::MisplacementSites(of[&group]),
         };
         match self {
             Self::Resident(sections) => Self::Resident(
@@ -1652,6 +1665,45 @@ impl SampleCensusEvidence {
         self
     }
 
+    /// **The same census with each read group's sample of sites for the misplacement fit**
+    /// (`read_stray.md` §3.3), one section a read group — how `generate-psps` attaches what its
+    /// walk gathered, which the census writer does not see.
+    ///
+    /// **Every declared read group or none**: a walk under the read-stray model hands one entry a
+    /// group, an empty sample where a group offered no site, so every sample of a cohort answers
+    /// the same questions; a walk without it hands none.
+    ///
+    /// # Panics
+    ///
+    /// On a census read from a file, whose sections are bytes already placed; on a read group
+    /// this census does not declare, where it declares any; and on a read group that already has a
+    /// section of sites.
+    #[must_use]
+    pub fn with_misplacement_sites(
+        mut self,
+        by_group: BTreeMap<ReadGroupId, SampledSites>,
+    ) -> Self {
+        let Sections::Resident(sections) = &mut self.sections else {
+            panic!("misplacement sites are attached to a census a walk built, never to a file");
+        };
+        for (group, sites) in by_group {
+            assert!(
+                self.declared.is_empty() || self.declared.contains_key(&group),
+                "sample {} does not declare read group {group}",
+                self.sample
+            );
+            let earlier = sections.insert(
+                SectionKey::MisplacementSites(group),
+                Section::MisplacementSites(sites),
+            );
+            assert!(
+                earlier.is_none(),
+                "read group {group} already has its misplacement sites"
+            );
+        }
+        self
+    }
+
     /// **The same census with these claimed-error totals**, for a test whose drawn samples are built
     /// without any and needs some.
     #[cfg(test)]
@@ -1784,8 +1836,8 @@ impl SampleCensusEvidence {
             .into_iter()
             .map(|section| match section {
                 Section::Generic(records) => records,
-                Section::Ssr(_) => {
-                    panic!("a section filed under an ordinary-position key holds tracts")
+                Section::Ssr(_) | Section::MisplacementSites(_) => {
+                    panic!("a section filed under an ordinary-position key holds something else")
                 }
             })
             .collect();
@@ -1822,8 +1874,8 @@ impl SampleCensusEvidence {
             .into_iter()
             .map(|section| match section {
                 Section::Ssr(records) => records,
-                Section::Generic(_) => {
-                    panic!("a section filed under a tract key holds ordinary positions")
+                Section::Generic(_) | Section::MisplacementSites(_) => {
+                    panic!("a section filed under a tract key holds something else")
                 }
             })
             .collect();
@@ -1933,6 +1985,45 @@ impl SampleCensusEvidence {
             .filter_map(|(key, section)| match (key, section) {
                 (SectionKey::Ssr(group, stratum), Section::Ssr(records)) => {
                     Some((group, stratum, records))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every section of misplacement sites, with the read group it belongs to. See
+    /// [`generic_sections`](Self::generic_sections) for why this exists.
+    pub(super) fn misplacement_site_sections(&self) -> Vec<(ReadGroupId, &SampledSites)> {
+        self.sections
+            .iter()
+            .filter_map(|(key, section)| match (key, section) {
+                (SectionKey::MisplacementSites(group), Section::MisplacementSites(sites)) => {
+                    Some((group, sites))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The keys of this sample's sections of misplacement sites, one a read group that has one.
+    pub(super) fn misplacement_site_keys(&self) -> Vec<SectionKey> {
+        self.sections
+            .keys()
+            .filter(|key| matches!(key, SectionKey::MisplacementSites(_)))
+            .collect()
+    }
+
+    /// The same on the misplacement sites.
+    pub(super) fn borrow_misplacement_sites<'a>(
+        &'a self,
+        keys: &[SectionKey],
+        filled: &'a [Section],
+    ) -> Vec<(ReadGroupId, &'a SampledSites)> {
+        keys.iter()
+            .zip(self.sections.borrow(keys, filled))
+            .filter_map(|(key, section)| match (key, section) {
+                (SectionKey::MisplacementSites(group), Section::MisplacementSites(sites)) => {
+                    Some((*group, sites))
                 }
                 _ => None,
             })
@@ -2289,6 +2380,45 @@ impl CohortCensusEvidence {
             .zip(&keys)
             .zip(&filled)
             .map(|((sample, keys), filled)| sample.borrow_ssr(keys, filled))
+            .collect();
+        Ok(f(&lent))
+    }
+
+    /// **A band of samples' sites for the misplacement fit, for the length of the call**
+    /// (`read_stray.md` §3.3). Entry `s` is sample `samples.start + s`'s read groups, under their
+    /// run-wide identifiers, each with its sample of sites; empty for a census written without
+    /// the read-stray model.
+    ///
+    /// **A band rather than one sample** so that the fit can take several samples in parallel;
+    /// **a band rather than the cohort**, because one read group's sites take a few megabytes
+    /// decoded and a cohort may hold thousands.
+    ///
+    /// # Errors
+    ///
+    /// [`CensusError`] where a sample is a file and the file will not answer.
+    ///
+    /// # Panics
+    ///
+    /// When `samples` reaches past the cohort.
+    pub fn with_misplacement_sites<R>(
+        &mut self,
+        samples: std::ops::Range<usize>,
+        f: impl FnOnce(&[Vec<(ReadGroupId, &SampledSites)>]) -> R,
+    ) -> Result<R, CensusError> {
+        let band = &self.samples[samples];
+        let keys: Vec<Vec<SectionKey>> = band
+            .iter()
+            .map(SampleCensusEvidence::misplacement_site_keys)
+            .collect();
+        let mut filled: Vec<Vec<Section>> = (0..band.len()).map(|_| Vec::new()).collect();
+        for ((sample, keys), into) in band.iter().zip(&keys).zip(&mut filled) {
+            sample.fill(keys, into)?;
+        }
+        let lent: Vec<Vec<(ReadGroupId, &SampledSites)>> = band
+            .iter()
+            .zip(&keys)
+            .zip(&filled)
+            .map(|((sample, keys), filled)| sample.borrow_misplacement_sites(keys, filled))
             .collect();
         Ok(f(&lent))
     }
@@ -3434,7 +3564,9 @@ mod tests {
     fn observation(bases: &[u8], group: u32, reads: u32) -> SequenceObservation {
         SequenceObservation {
             misplacement: crate::types::MisplacementSums::NONE,
+            classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
+            shared_difference_masks: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: bases.to_vec().into_boxed_slice(),

@@ -118,7 +118,9 @@ fn tract_alleles() -> CandidateAlleles {
 fn tract_reads(repeats: u32, reads: u32) -> SequenceObservation {
     SequenceObservation {
         misplacement: crate::types::MisplacementSums::NONE,
+        classes: crate::read::read_class::ReadClassSplit::none(),
         shared_differences: Box::default(),
+        shared_difference_masks: Box::default(),
         flank_deletion: crate::locus_generation::FlankDeletion::NONE,
         held_flank: None,
         bases: tract_bases(repeats).into_boxed_slice(),
@@ -147,7 +149,9 @@ fn tract_reads_that_ran_out(repeats: u32, reads: u32) -> SequenceObservation {
     let covered = u16::try_from(bases.len()).expect("a short fixture tract");
     SequenceObservation {
         misplacement: crate::types::MisplacementSums::NONE,
+        classes: crate::read::read_class::ReadClassSplit::none(),
         shared_differences: Box::default(),
+        shared_difference_masks: Box::default(),
         flank_deletion: crate::locus_generation::FlankDeletion::NONE,
         held_flank: None,
         read_witness: ReadWitness::from_left(
@@ -539,6 +543,7 @@ fn observation(
     placed_left_reads: u32,
 ) -> GenericObservation {
     GenericObservation {
+        source_row: crate::calling::likelihood::GenericObservation::NO_SOURCE_ROW,
         misplacement: crate::types::MisplacementSums::NONE,
         allele: AlleleId(allele),
         read_group: ReadGroupId(read_group),

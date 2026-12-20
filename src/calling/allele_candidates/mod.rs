@@ -1358,6 +1358,7 @@ pub(super) mod fixtures {
                 q_sum,
                 ..AlleleSupport::default()
             },
+            classes: crate::read::read_class::ReadClassSplit::none(),
         }
     }
 
@@ -1397,6 +1398,7 @@ pub(super) mod fixtures {
             num_reads,
             q_sum: -3.0,
             sequence_may_run_on_past: None,
+            classes: crate::read::read_class::ReadClassSplit::none(),
         }
     }
 

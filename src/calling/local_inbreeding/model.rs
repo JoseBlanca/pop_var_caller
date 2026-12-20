@@ -1272,33 +1272,11 @@ pub fn evidence_of_inbreeding(
         - extra * crate::float::ln(sites.max(1) as f64)
 }
 
-/// **The alternative allele's frequency with one sample left out, held inside the open interval**
-/// (spec §3.2): `(2N·p − E) / (2N − 2)`, where `E` is the sample's expected count of the
-/// alternative allele under `p` and random mating, clamped to `[1/(4N), 1 − 1/(4N)]`.
-#[must_use]
-pub fn frequency_without_sample(frequency: f64, samples_scored: f64, likelihoods: [f64; 3]) -> f64 {
-    let n = samples_scored.max(1.0);
-    let p = frequency.clamp(0.0, 1.0);
-    let q = 1.0 - p;
-    let weights = [
-        likelihoods[0] * q * q,
-        likelihoods[1] * 2.0 * p * q,
-        likelihoods[2] * p * p,
-    ];
-    let total = weights[0] + weights[1] + weights[2];
-    let expected_alternative = if total > 0.0 {
-        (weights[1] + 2.0 * weights[2]) / total
-    } else {
-        2.0 * p
-    };
-    let without = if n > 1.0 {
-        (2.0 * n * p - expected_alternative) / (2.0 * n - 2.0)
-    } else {
-        p
-    };
-    let floor = 1.0 / (4.0 * n);
-    without.clamp(floor, 1.0 - floor)
-}
+/// The leave-one-out frequency lives in `parameter_estimation`, which reads it too
+/// (`E[1 − p]`, `read_stray.md` §5.2) and which `calling` may import from but not the reverse.
+pub use crate::parameter_estimation::leave_one_out::{
+    frequency_without_sample, frequency_without_sample_unbounded,
+};
 
 #[cfg(test)]
 mod tests {

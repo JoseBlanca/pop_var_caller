@@ -483,6 +483,7 @@ fn the_shared_differences_round_trip_and_a_sample_past_the_entry_is_refused() {
     entry.het_shared_differences = crate::vcf::HetSharedDifferences {
         testable_samples: 2,
         samples: vec![(1, vec![1_000, 1_200, 1_700].into())],
+        pair_masks: vec![vec![0b001, 0, 0b110].into()],
     };
     let back = assert_round_trips(&entry);
     assert_eq!(back.het_shared_differences, entry.het_shared_differences);
@@ -493,7 +494,10 @@ fn the_shared_differences_round_trip_and_a_sample_past_the_entry_is_refused() {
         .next()
         .expect("one entry")
         .expect_err("sample 2 of an entry holding two");
-    assert!(format!("{refused:?}").contains("shared_differences"), "{refused:?}");
+    assert!(
+        format!("{refused:?}").contains("shared_differences"),
+        "{refused:?}"
+    );
 }
 
 #[test]
@@ -752,6 +756,7 @@ fn the_encoding_matches_the_layout_the_spec_fixes() {
             0x82, 0x01, // alt_reads 130, two varint bytes
             0x00, // no sample the shared-difference rule can judge     — offset 20
             0x00, // none listed                                        — offset 21
+            0x00, // no pair-mask lists                                 — offset 22
         ]
     );
     assert_eq!(
@@ -886,12 +891,13 @@ fn a_body_cut_anywhere_inside_names_the_field_the_bytes_ran_out_in() {
         (19, "alt_reads"),
         (20, "shared_differences"),
         (21, "shared_differences"),
+        (22, "shared_differences"),
     ];
 
     let whole = raw_body(&a_tiny_record());
     assert_eq!(
         whole.len(),
-        22,
+        23,
         "the byte list moved and the offsets below move with it"
     );
 

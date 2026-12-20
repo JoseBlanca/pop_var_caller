@@ -177,6 +177,7 @@ impl Locus<'_> {
         let covering: Vec<GenericLocusSample<'_>> = (0..self.samples)
             .map(|_| GenericLocusSample {
                 evidence: GenericSampleEvidence {
+                    class_rows: &[],
                     supported: &[],
                     unmatched_q_sum: 0.0,
                     partials: &[],

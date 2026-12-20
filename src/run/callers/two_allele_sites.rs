@@ -117,6 +117,19 @@ where
             context.calling_loop_config,
             &mut worker.scratch,
         );
+        // **The misplacement fit's reads**, where the run scores under the read-stray model
+        // (`read_stray.md` §3.3).
+        let mut site = site;
+        if context.frozen.read_stray().is_some()
+            && let crate::calling::LocusEvidence::Generic { per_sample, .. } = &evidence
+        {
+            site.class_reads = per_sample
+                .iter()
+                .map(|view| {
+                    crate::calling::misplacement_collector::class_reads_of(&view.evidence)
+                })
+                .collect();
+        }
         LocusSeen::Scored(region, site)
     };
     let mut counts = TwoAlleleWalkCounts::default();

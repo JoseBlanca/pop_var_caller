@@ -90,6 +90,8 @@ fn a_calling_run_writes_back_the_fit_starts_it_read() {
         },
     ];
     let numbers = TheRunsNumbers {
+        misplacement: None,
+        parameters_format: None,
         parameters: RunParameters::of_defaults(&read_groups, ploidy, &inbreeding),
         reads_behind_each_calibration: ReadsBehindEachCalibration::nothing_was_fitted(
             read_groups.len(),
@@ -161,6 +163,8 @@ fn a_calling_run_writes_back_the_informational_tables_it_read() {
         share_with_carriers_above_stated_frequency: number(1.2e-3),
     };
     let numbers = TheRunsNumbers {
+        misplacement: None,
+        parameters_format: None,
         parameters: RunParameters::of_defaults(&read_groups, ploidy, &inbreeding),
         reads_behind_each_calibration: ReadsBehindEachCalibration::nothing_was_fitted(
             read_groups.len(),

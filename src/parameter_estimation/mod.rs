@@ -47,6 +47,8 @@
 pub mod calibration;
 pub mod depth_bins;
 pub mod joint;
+pub mod leave_one_out;
+pub mod misplacement_table;
 pub mod misread_after_runs;
 pub(crate) mod progress;
 pub mod repeat_strata;

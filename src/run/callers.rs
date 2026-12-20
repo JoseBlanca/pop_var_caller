@@ -5849,7 +5849,10 @@ mod the_sample_order_join {
                 assert_eq!(genotype_a, genotype_b, "{what}");
                 assert_eq!(uninformative_a, uninformative_b, "{what}");
                 assert_eq!(rows_a.log_likelihoods, rows_b.log_likelihoods, "{what}");
-                assert!((quality_a.get() - quality_b.get()).abs() < 1e-4, "{what}: {a:?} {b:?}");
+                assert!(
+                    (quality_a.get() - quality_b.get()).abs() < 1e-4,
+                    "{what}: {a:?} {b:?}"
+                );
                 assert!(
                     rows_a
                         .posteriors

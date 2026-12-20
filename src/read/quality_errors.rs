@@ -16,6 +16,7 @@
 //! into an error charges the class's error. The run is read off the read's own bases, in the
 //! direction it was sequenced.
 
+use crate::read::read_class::ReadGroupShape;
 use std::sync::{Arc, OnceLock};
 
 use crate::read::prepared_read::phred_to_ln_perr;
@@ -218,9 +219,14 @@ impl RecalibrationTable {
 ///
 /// Indexed by the run's read-group numbering, which is what a read carries, so a lookup is one
 /// index. A read group with no entry, such as another sample's, is charged its stated qualities.
+///
+/// **It also carries each read group's [`ReadGroupShape`]** (`read_stray.md` §3.4): the first pass
+/// measures both, and both travel the same road to the read preparer, which gives each read its
+/// class from the shape.
 #[derive(Debug, Clone, Default)]
 pub struct SampleQualityErrors {
     by_read_group: Vec<Option<Arc<RecalibrationTable>>>,
+    shapes: Vec<Option<ReadGroupShape>>,
 }
 
 impl SampleQualityErrors {
@@ -237,7 +243,37 @@ impl SampleQualityErrors {
             }
             by_read_group[at] = Some(Arc::new(table));
         }
-        Self { by_read_group }
+        Self {
+            by_read_group,
+            shapes: Vec::new(),
+        }
+    }
+
+    /// The same set, giving each read group of `shapes` its shape.
+    #[must_use]
+    pub fn with_shapes(
+        mut self,
+        shapes: impl IntoIterator<Item = (ReadGroupId, ReadGroupShape)>,
+    ) -> Self {
+        for (read_group, shape) in shapes {
+            let at = read_group.get() as usize;
+            if at >= self.shapes.len() {
+                self.shapes.resize(at + 1, None);
+            }
+            self.shapes[at] = Some(shape);
+        }
+        self
+    }
+
+    /// The shape a read of `read_group` is classed against: [`ReadGroupShape::FALLBACK`] where
+    /// none was measured.
+    #[must_use]
+    pub fn shape_of(&self, read_group: ReadGroupId) -> ReadGroupShape {
+        self.shapes
+            .get(read_group.get() as usize)
+            .copied()
+            .flatten()
+            .unwrap_or(ReadGroupShape::FALLBACK)
     }
 
     /// The table a read of `read_group` is charged by.

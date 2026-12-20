@@ -18,6 +18,14 @@ pub struct TwoAlleleSiteLikelihoods {
     /// alternative allele, in the run's sample order; `None` where candidate selection ruled the
     /// sample out at this locus.
     pub log_likelihoods: Vec<Option<[f64; 3]>>,
+    /// **Each sample's reads by read group and class**, in the run's sample order, where the run
+    /// scores under the read-stray model (`read_stray.md` §3.3); empty otherwise.
+    pub class_reads: Vec<
+        Vec<(
+            crate::types::ReadGroupId,
+            crate::parameter_estimation::misplacement_table::ClassReads,
+        )>,
+    >,
 }
 
 /// **The fewest expected copies of the alternative allele a site needs to enter the model.** A

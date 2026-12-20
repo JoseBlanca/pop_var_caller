@@ -2426,7 +2426,7 @@ fn assemble_genotype_likelihood_table<SsrEmissionScratch>(
         assemble_genotype_log_likelihood_row(
             &sample,
             genotypes,
-            ReadGroupParameters::new(calibration, mixture),
+            ReadGroupParameters::new(calibration, mixture).with_read_stray(parameters.read_stray()),
             WrongReadChargeTable::over(buffers.wrong_read_charges, genotypes),
             buffers.row_scratch,
             buffers.genotype_likelihoods,
@@ -2916,6 +2916,7 @@ pub(crate) fn two_allele_site_likelihoods<SsrEmissionScratch>(
         alternative_copies,
         copies_scored,
         log_likelihoods,
+        class_reads: Vec::new(),
     }
 }
 

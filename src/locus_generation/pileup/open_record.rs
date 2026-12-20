@@ -60,6 +60,8 @@ struct ClipCandidate {
     /// clip, and the error a folded read's must be at least as bad as.
     minted: AlleleSupportStats,
     read_group: ReadGroupId,
+    /// The read's class (`read_stray.md` §2).
+    class: crate::read::read_class::ReadClassCode,
 }
 
 /// Working memory for [`OpenPileupRecord::add_clip_evidence`], kept by the walk across loci.
@@ -512,12 +514,29 @@ pub(super) struct ObservationKey {
     pub read_group: ReadGroupId,
 }
 
+/// One read's class contribution, under its pair's chain id (the fingerprint prototype).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ChainClass {
+    pub chain_id: crate::types::ChainId,
+    pub class: crate::read::read_class::ReadClassCode,
+    pub reads: u32,
+    pub mapq_sum: u32,
+    pub misplacement: crate::types::MisplacementTally,
+}
+
 /// One observation of a finished record, accumulated across the reads that share its
 /// [`ObservationKey`].
 #[derive(Debug, Clone)]
 pub(super) struct KeyedObservation {
     pub key: ObservationKey,
     pub support: AlleleSupportStats,
+    /// The same reads by read class (`read_stray.md` §3.4), built beside `support` from each
+    /// read's contribution.
+    pub classes: crate::read::read_class::ReadClassTally,
+    /// **Each read's class contribution with its pair's chain id**, kept only while the
+    /// fingerprint prototype is on (`PVC_FINGERPRINT_OWN`, `read_stray.md` §3.5), so the split
+    /// can be rebuilt with fingerprinted pairs moved; empty otherwise, and then never allocated.
+    pub chain_classes: Vec<ChainClass>,
     /// **The chain ids of every read in this observation** — the reads that agreed with the
     /// reference included (the owner's ruling of 2026-08-17).
     ///
@@ -802,6 +821,10 @@ struct FoldedReadState {
     /// counterpart of `aligned_end_exclusive`, compared against
     /// [`OpenPileupRecord::evidence_start`].
     aligned_start: u32,
+    /// The read's class (`read_stray.md` §2): which entry of its observation's
+    /// [`ReadClassSplit`](crate::read::read_class::ReadClassSplit) its contribution goes to. A
+    /// fact about the read, so a widen does not change it.
+    class: crate::read::read_class::ReadClassCode,
 }
 
 impl OpenPileupRecord {
@@ -940,16 +963,20 @@ impl OpenPileupRecord {
             reads_without_observation: 0,
             reads_discarded_by_cap: 0,
         };
-        self.keyed_observations_counting(record_end_exclusive, &mut counts)
+        self.keyed_observations_counting(record_end_exclusive, &mut counts, false)
     }
 
     /// As `keyed_observations`, but tallying each read's witness **in the loop that already
     /// resolved it** — `finalise` used to walk `folded_reads` a second time and call
     /// `witness_of` again on every one of them for exactly these four numbers.
+    ///
+    /// `keep_chain_classes` keeps each read's class contribution under its chain id
+    /// ([`KeyedObservation::chain_classes`]), for the fingerprint prototype.
     fn keyed_observations_counting(
         &self,
         record_end_exclusive: u32,
         witness_counts: &mut RecordWitnessCounts,
+        keep_chain_classes: bool,
     ) -> Vec<KeyedObservation> {
         let mut observations: Vec<KeyedObservation> = Vec::new();
         // **Which allele bucket each observation was built from, so grouping reads compares
@@ -1028,6 +1055,8 @@ impl OpenPileupRecord {
                             read_group,
                         },
                         support: AlleleSupportStats::default(),
+                        classes: crate::read::read_class::ReadClassTally::default(),
+                        chain_classes: Vec::new(),
                         chain_ids: Vec::new(),
                     });
                     // Pushed in the same step as the observation it describes, so the two
@@ -1038,6 +1067,21 @@ impl OpenPileupRecord {
                 }
             };
             add_contribution(&mut observation.support, &state.contribution);
+            observation.classes.add(
+                state.class,
+                state.contribution.num_obs,
+                state.contribution.mapq_sum,
+                &state.contribution.misplacement,
+            );
+            if keep_chain_classes {
+                observation.chain_classes.push(ChainClass {
+                    chain_id: state.chain_id,
+                    class: state.class,
+                    reads: state.contribution.num_obs,
+                    mapq_sum: state.contribution.mapq_sum,
+                    misplacement: state.contribution.misplacement,
+                });
+            }
             // **Every read folded here is named, whether it departed from the reference or
             // agreed with it** — the owner's ruling of 2026-08-17, and the whole of the
             // change: what a read's id is now used for is to say that it *was here*, and a
@@ -1321,6 +1365,7 @@ impl OpenPileupRecord {
                 min_q,
                 minted,
                 read_group: read.read_group,
+                class: read.class,
             });
         }
         if scratch.candidates.is_empty() {
@@ -1407,6 +1452,7 @@ impl OpenPileupRecord {
                         witnessed,
                         aligned_end_exclusive: u32::MAX,
                         aligned_start: 1,
+                        class: candidate.class,
                     },
                 );
             }
@@ -1443,8 +1489,29 @@ impl OpenPileupRecord {
     /// most two of each alive. The reference bytes are *not* handed back: they leave with
     /// the emitted locus, which is the one part of a record that genuinely has to be new
     /// each time.
+    ///
+    /// The walk closes records through
+    /// [`finalise_recycling_fingerprinted`](Self::finalise_recycling_fingerprinted); this form,
+    /// without the fingerprint, is the tests'.
+    #[cfg(test)]
     pub fn finalise_recycling(
+        self,
+    ) -> (SampleLocusObservations, RecordWitnessCounts, RecordStorage) {
+        self.finalise_recycling_fingerprinted(None)
+    }
+
+    /// As [`finalise_recycling`](Self::finalise_recycling), and with `fingerprint` — the walk's
+    /// shared-difference store and the sample's own variant positions — the reads of every pair
+    /// carrying the other copy's fingerprint are moved to their fingerprinted classes
+    /// (`read_stray.md` §3.5, the prototype of `impl_plan/read_stray_fingerprint.md` step 3).
+    /// Reads, MAPQ sums and every other count are unchanged; an observation with no
+    /// fingerprinted pair keeps its split as it was.
+    pub(super) fn finalise_recycling_fingerprinted(
         mut self,
+        fingerprint: Option<(
+            &mut super::shared_differences::SharedDifferenceStore,
+            &[(u32, u32)],
+        )>,
     ) -> (SampleLocusObservations, RecordWitnessCounts, RecordStorage) {
         let record_pos = self.pos;
         let record_end_exclusive = self.footprint_end_exclusive();
@@ -1518,7 +1585,11 @@ impl OpenPileupRecord {
         // **The observations come from the reads, not from the bucket totals** (B1). See
         // `keyed_observations` for why, and for what makes the two agree at one read group.
         let without_observation_before = witness_counts.reads_without_observation;
-        let mut keyed = self.keyed_observations_counting(record_end_exclusive, &mut witness_counts);
+        let mut keyed = self.keyed_observations_counting(
+            record_end_exclusive,
+            &mut witness_counts,
+            fingerprint.is_some(),
+        );
         // Every folded read is resolved exactly once and lands in exactly one of three classes:
         // complete, partial, or set aside for stopping inside a slide the record could not
         // reach (`evidence_end_exclusive`), which `keyed_observations_counting` counts as reads
@@ -1557,9 +1628,13 @@ impl OpenPileupRecord {
                 .then_with(|| a.key.read_group.0.cmp(&b.key.read_group.0))
         });
 
+        let mut chain_classes: Vec<Vec<ChainClass>> = Vec::new();
         let observations = keyed
             .into_iter()
             .map(|observation| {
+                if fingerprint.is_some() {
+                    chain_classes.push(observation.chain_classes);
+                }
                 // Exhaustively destructured on the way out, in the direction that can lose
                 // information: a field added to ng's stats stops this compiling instead of
                 // being silently dropped at the boundary.
@@ -1573,8 +1648,18 @@ impl OpenPileupRecord {
                     mapq_sum_sq,
                     misplacement,
                 } = observation.support;
+                let classes = observation.classes.rounded();
+                debug_assert!(
+                    classes.reads() == num_obs && classes.mapq_sum() == mapq_sum,
+                    "an observation's classes hold {} reads at MAPQ sum {}, against {num_obs} and \
+                     {mapq_sum}",
+                    classes.reads(),
+                    classes.mapq_sum(),
+                );
                 SequenceObservation {
+                    classes,
                     shared_differences: Box::default(),
+                    shared_difference_masks: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
                     bases: observation.key.bases.into_boxed_slice(),
@@ -1628,6 +1713,35 @@ impl OpenPileupRecord {
             reads_discarded_by_cap: witness_counts.reads_discarded_by_cap,
             kind: LocusKind::Generic,
         };
+        let mut locus = locus;
+        if let Some((store, own)) = fingerprint {
+            let fingerprinted = store.fingerprinted_chains(&locus, own);
+            if !fingerprinted.is_empty() {
+                for (observation, chains) in locus.observations.iter_mut().zip(&chain_classes) {
+                    if !chains
+                        .iter()
+                        .any(|c| fingerprinted.binary_search(&c.chain_id).is_ok())
+                    {
+                        continue;
+                    }
+                    let mut tally = crate::read::read_class::ReadClassTally::default();
+                    for c in chains {
+                        let class = if fingerprinted.binary_search(&c.chain_id).is_ok() {
+                            c.class.with_fingerprint()
+                        } else {
+                            c.class
+                        };
+                        tally.add(class, c.reads, c.mapq_sum, &c.misplacement);
+                    }
+                    observation.classes = tally.rounded();
+                    debug_assert!(
+                        observation.classes.reads() == observation.num_obs
+                            && observation.classes.mapq_sum() == observation.mapq_sum,
+                        "a fingerprinted split keeps its observation's reads and MAPQ sum"
+                    );
+                }
+            }
+        }
         (locus, witness_counts, storage)
     }
 }
@@ -2706,6 +2820,7 @@ fn fold_read_into_record(
         witnessed,
         aligned_end_exclusive: active.read.alignment_end.saturating_add(1),
         aligned_start: active.read.alignment_start,
+        class: active.read.class,
     };
     folded_reads.store_at(slot, active.read_id, state);
 }
@@ -2802,6 +2917,7 @@ fn refold_live_reads(
             witnessed: _,
             aligned_end_exclusive: _,
             aligned_start: _,
+            class: _,
         } = folded_reads
             .get(read_id)
             .expect("the id came from this record's own fold state");
@@ -2886,6 +3002,7 @@ fn refold_live_reads(
             read_group: _,
             aligned_end_exclusive: _,
             aligned_start: _,
+            class: _,
         } = state;
         *allele_index = new_index;
     }
@@ -4403,6 +4520,7 @@ mod tests {
                         .expect("one run of one position"),
                     aligned_end_exclusive: 2,
                     aligned_start: 1,
+                    class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
                 },
             );
         }
@@ -4417,6 +4535,74 @@ mod tests {
             next.folded_reads.capacity() >= held,
             "a record opened after one holding {held} reads has room for only {}",
             next.folded_reads.capacity(),
+        );
+    }
+
+    /// **The fingerprint prototype moves the reads of fingerprinted pairs to their fingerprinted
+    /// classes and changes nothing else** (`read_stray.md` §3.5): three reference pairs, two of
+    /// them sharing a difference 50 bases on. Without the fingerprint, or with the difference
+    /// among the sample's own variants, the split is the plain one.
+    #[test]
+    fn fingerprinted_pairs_move_to_their_fingerprinted_classes_at_close() {
+        use super::super::shared_differences::SharedDifferenceStore;
+        use crate::read::read_class::{ReadClassCode, ReadClassSplit};
+        let reference = fa(&"ACGT".repeat(40));
+        let close = |own: Option<&[(u32, u32)]>| -> ReadClassSplit {
+            let mut table = OpenPileupRecordTable::new();
+            let record = table.open_new(0, 1, 1, &reference).expect("record at 1");
+            for chain_id in 1..=3u64 {
+                record.folded_reads.insert(
+                    chain_id as u32,
+                    FoldedReadState {
+                        allele_index: 0,
+                        contribution: AlleleSupportStats {
+                            num_obs: 1,
+                            mapq_sum: 60,
+                            mapq_sum_sq: 3_600,
+                            ..AlleleSupportStats::default()
+                        },
+                        chain_id,
+                        read_group: ReadGroupId(0),
+                        witnessed: WitnessedRefPositions::from_half_open_runs([(1, 2)])
+                            .expect("one run of one position"),
+                        aligned_end_exclusive: 2,
+                        aligned_start: 1,
+                        class: ReadClassCode::TOP_IN_PLACE,
+                    },
+                );
+            }
+            let mut closed = Vec::new();
+            table.drain_aged_into(2, &mut closed);
+            let record = closed.pop().expect("the record at 1 closed");
+            let mut store = SharedDifferenceStore::default();
+            store.admit(0, 1, 1, vec![(51, 2)]);
+            store.admit(0, 1, 2, vec![(51, 2)]);
+            store.admit(0, 1, 3, vec![(60, 1)]);
+            let (locus, _, _) =
+                record.finalise_recycling_fingerprinted(own.map(|own| (&mut store, own)));
+            assert_eq!(locus.observations.len(), 1);
+            assert_eq!(locus.observations[0].num_obs, 3);
+            locus.observations[0].classes.clone()
+        };
+        let plain = close(None);
+        assert_eq!(
+            plain
+                .iter()
+                .map(|c| (c.class, c.reads, c.mapq_sum))
+                .collect::<Vec<_>>(),
+            vec![(ReadClassCode::TOP_IN_PLACE, 3, 180)]
+        );
+        assert_eq!(close(Some(&[(0, 51)])), plain);
+        let moved = close(Some(&[]));
+        assert_eq!(
+            moved
+                .iter()
+                .map(|c| (c.class, c.reads, c.mapq_sum))
+                .collect::<Vec<_>>(),
+            vec![
+                (ReadClassCode::TOP_IN_PLACE, 1, 60),
+                (ReadClassCode::TOP_IN_PLACE.with_fingerprint(), 2, 120),
+            ]
         );
     }
 
@@ -5040,6 +5226,8 @@ mod tests {
                 is_reverse_strand: false,
                 qname: Arc::from(qname),
                 mate_role: MateRole::Solo,
+                mate: crate::read::read_class::MateGeometry::Unpaired,
+                class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
                 adaptor_boundary: None,
                 read_group: ReadGroupId(0),
             };
@@ -5207,6 +5395,8 @@ mod tests {
             is_reverse_strand: false,
             qname: std::sync::Arc::from(qname),
             mate_role: MateRole::Solo,
+            mate: crate::read::read_class::MateGeometry::Unpaired,
+            class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
             adaptor_boundary: None,
             read_group: crate::types::ReadGroupId(0),
         }

@@ -570,6 +570,25 @@ tandem-repeat regions at 30× (one psp, 50,000 regions), the file shrank from 83
 81,818,345 (1.9%): the STR records hold more observations, and the generic path no longer writes a
 record for each flank base they took over.
 
+#### Formats 1.3 to 1.6 — recorded in the specs that made them
+
+The next bumps changed what a field means rather than how the file is framed, so each is
+described where its design is. The constant's own documentation (`FORMAT_VERSION`,
+`src/psp/header.rs`) lists all of them.
+
+- **1.3**: each record body's `observation-shared-differences`
+  ([`hidden_paralog_filter.md`](hidden_paralog_filter.md) §12).
+- **1.4**: the base-quality recalibration table in the header
+  ([`base_quality_recalibration.md`](base_quality_recalibration.md) §3.4).
+- **1.5**: each observation's per-read misplacement weights, the body field
+  `observation-misplacement` ([`read_likelihoods.md`](read_likelihoods.md) §2.3, amendment of
+  2026-12-11).
+- **1.6** (2026-12-13): each observation's reads split by read class, MAPQ class and mate
+  placement, sparsely, each class with its read count, its MAPQ sum and its misplacement weights.
+  The header gains, per read group, its top MAPQ, its fragment-length bound and whether it is
+  paired ([`read_stray.md`](read_stray.md) §3.4). A read's error is written without MAPQ. A 1.5
+  psp is refused.
+
 #### Why a head and not a second stream
 
 **Because the alternative does not save what it appears to.** The obvious design — and the one this

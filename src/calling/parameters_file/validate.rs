@@ -65,9 +65,9 @@
 use super::to_toml::the_word_for_warrant;
 use super::{
     BetweenLocusShare, ContaminationMeasurement, EvidenceCount, FORMAT_THAT_ADDED_THE_AUTOZYGOSITY,
-    InformationalNumber, LevelSmoothing, MisreadAfterRunRow, MisreadBase, PairedNumber,
-    ParametersFile, ParametersFileError, RepeatTracts, ShareSmoothing, StartOutcome, Warrant,
-    WarrantedValue, between_locus_share_of, concentration_error_of,
+    FORMAT_THAT_ADDED_THE_MISPLACEMENT, InformationalNumber, LevelSmoothing, MisreadAfterRunRow,
+    MisreadBase, PairedNumber, ParametersFile, ParametersFileError, RepeatTracts, ShareSmoothing,
+    StartOutcome, Warrant, WarrantedValue, between_locus_share_of, concentration_error_of,
 };
 use crate::calling::likelihood::ssr::DEFAULT_OUTLIER_WEIGHT;
 use crate::misread_context::RunEntry;
@@ -127,6 +127,8 @@ impl ParametersFile {
         self.every_stated_constant_is_in_range()?;
         self.the_population_structure_is_shares_of_each_sample()?;
         self.the_autozygosity_section_is_not_older_than_its_format()?;
+        self.the_misplacement_section_is_not_older_than_its_format()?;
+        self.the_misplacement_rows_say_who_wrote_them()?;
         Ok(())
     }
 
@@ -1210,6 +1212,139 @@ impl ParametersFile {
                 FORMAT_THAT_ADDED_THE_AUTOZYGOSITY,
                 self.format_version,
             ));
+        }
+        Ok(())
+    }
+
+    /// **`[misplacement]` is not in a file stamped before format 14**, which had no such section
+    /// (`read_stray.md` §6).
+    fn the_misplacement_section_is_not_older_than_its_format(
+        &self,
+    ) -> Result<(), ParametersFileError> {
+        if self.misplacement.is_some() && self.format_version < FORMAT_THAT_ADDED_THE_MISPLACEMENT {
+            return Err(newer_than_the_files_format(
+                "misplacement",
+                "section",
+                FORMAT_THAT_ADDED_THE_MISPLACEMENT,
+                self.format_version,
+            ));
+        }
+        Ok(())
+    }
+
+    /// **Each `[misplacement]` row says who wrote it, and holds what that command writes**
+    /// (`read_stray_floor_in_census.md` §4.4): `fitted_by` is `estimate_parameters` or
+    /// `first_pass`; an `estimate_parameters` row is in a file of format 15 or later, was fitted
+    /// from its own reads or found no floor, and carries `E[1 − p]` (above 0, at most 1) with its
+    /// position count; a `first_pass` row carries neither; and no read group has two rows.
+    ///
+    /// **From format 15, a `first_pass` row is a shallow sample's** (plan §5.2): it never says
+    /// `own_reads` and never holds a foreign share, because the deep samples' tables and shares
+    /// are fitted by `estimate-parameters`. A format-14 file, whose first pass fitted every sample,
+    /// keeps both.
+    fn the_misplacement_rows_say_who_wrote_them(&self) -> Result<(), ParametersFileError> {
+        use super::{FITTED_BY_ESTIMATE_PARAMETERS, FITTED_BY_FIRST_PASS};
+        let Some(section) = &self.misplacement else {
+            return Ok(());
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for (at, row) in section.read_groups.iter().enumerate() {
+            let field = |key: &str| format!("misplacement.read_groups[{at}].{key}");
+            if !seen.insert((row.sample.as_str(), row.read_group)) {
+                return Err(refuse(
+                    format!("misplacement.read_groups[{at}]"),
+                    format!(
+                        "is a second row for read group {} of sample {}; a read group has one row",
+                        row.read_group, row.sample
+                    ),
+                ));
+            }
+            match row.fitted_by.as_str() {
+                FITTED_BY_ESTIMATE_PARAMETERS => {
+                    if self.format_version < super::FORMAT_THAT_ADDED_ESTIMATE_PARAMETERS_ROWS {
+                        return Err(newer_than_the_files_format(
+                            field("fitted_by"),
+                            "value `estimate_parameters`",
+                            super::FORMAT_THAT_ADDED_ESTIMATE_PARAMETERS_ROWS,
+                            self.format_version,
+                        ));
+                    }
+                    if !matches!(row.fitted_from.as_str(), "own_reads" | "no_floor") {
+                        return Err(refuse(
+                            field("fitted_from"),
+                            format!(
+                                "is `{}` on a row estimate-parameters wrote, which fits a read \
+                                 group from its own reads (`own_reads`) or finds no floor \
+                                 (`no_floor`)",
+                                row.fitted_from
+                            ),
+                        ));
+                    }
+                    match row.expected_reference_in_foreign {
+                        Some(expected) if expected > 0.0 && expected <= 1.0 => {}
+                        Some(expected) => {
+                            return Err(refuse(
+                                field("expected_reference_in_foreign"),
+                                format!("is {expected}, and a probability above 0 is wanted"),
+                            ));
+                        }
+                        None => {
+                            return Err(refuse(
+                                field("expected_reference_in_foreign"),
+                                "is missing, and a row estimate-parameters wrote carries it",
+                            ));
+                        }
+                    }
+                    if row.reference_in_foreign_positions.is_none() {
+                        return Err(refuse(
+                            field("reference_in_foreign_positions"),
+                            "is missing, and a row estimate-parameters wrote carries it",
+                        ));
+                    }
+                }
+                FITTED_BY_FIRST_PASS => {
+                    if self.format_version >= super::FORMAT_THAT_ADDED_ESTIMATE_PARAMETERS_ROWS {
+                        if row.fitted_from == "own_reads" {
+                            return Err(refuse(
+                                field("fitted_from"),
+                                "is `own_reads` on a row the first pass wrote; from format 15 a \
+                                 sample's own reads are fitted by estimate-parameters",
+                            ));
+                        }
+                        if row.foreign_share.is_some() {
+                            return Err(refuse(
+                                field("foreign_share"),
+                                "is on a row the first pass wrote; from format 15 a foreign share \
+                                 is fitted by estimate-parameters, for deep samples only",
+                            ));
+                        }
+                    }
+                    for (key, present) in [
+                        (
+                            "expected_reference_in_foreign",
+                            row.expected_reference_in_foreign.is_some(),
+                        ),
+                        (
+                            "reference_in_foreign_positions",
+                            row.reference_in_foreign_positions.is_some(),
+                        ),
+                    ] {
+                        if present {
+                            return Err(refuse(
+                                field(key),
+                                "is on a row the first pass wrote, which only estimate-parameters \
+                                 rows carry",
+                            ));
+                        }
+                    }
+                }
+                other => {
+                    return Err(refuse(
+                        field("fitted_by"),
+                        format!("is `{other}`, and is `estimate_parameters` or `first_pass`"),
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -2639,11 +2774,11 @@ mod tests {
         }
     }
 
-    /// **This build reads versions 12 and 13.** Every version below 12 — 0, never written;
+    /// **This build reads versions 12 to 15.** Every version below 12 — 0, never written;
     /// 1 and 2, written only by the fit deleted on 2026-10-16; 3 to 11 — is refused naming
     /// `format_version` and saying the file predates base-quality recalibration (2026-12-09),
     /// whose multipliers would count the same errors twice. A version above it is refused as a
-    /// newer build's. The fixture at 13 is accepted, and so is the same file stamped 12.
+    /// newer build's. The fixture at 15 is accepted, and so is the same file stamped 12 to 14.
     #[test]
     fn a_version_this_build_does_not_read_is_refused() {
         for version in 0..12 {
@@ -2656,13 +2791,138 @@ mod tests {
                 "{problem}"
             );
             assert!(problem.contains("count the same errors twice"), "{problem}");
-            assert!(problem.contains("(version 13)"), "{problem}");
+            assert!(problem.contains("(version 15)"), "{problem}");
         }
-        let (field, problem) = refused(|file| file.format_version = 14);
+        let (field, problem) = refused(|file| file.format_version = 16);
         assert_eq!(field, "format_version");
         assert!(problem.contains("written by a newer build"), "{problem}");
+        accepted(|file| file.format_version = 15);
+        accepted(|file| file.format_version = 14);
         accepted(|file| file.format_version = 13);
         accepted(|file| file.format_version = 12);
+    }
+
+    /// **`[misplacement]` in a file stamped 13 is refused**, naming the section: format 13 had no
+    /// such section. Stamped 14 it is accepted.
+    #[test]
+    fn the_misplacement_section_is_refused_in_a_file_before_format_fourteen() {
+        let (field, _) = refused(|file| {
+            file.format_version = 13;
+            file.misplacement = Some(super::super::tests_support::a_misplacement_section());
+        });
+        assert_eq!(field, "misplacement");
+        accepted(|file| {
+            file.misplacement = Some(super::super::tests_support::a_misplacement_section());
+        });
+    }
+
+    /// **Each refusal of a `[misplacement]` row that does not hold what its writer writes**
+    /// (`read_stray_floor_in_census.md` §4.4), each naming the key: an `estimate_parameters` row
+    /// in a format-14 file, with a route that command never takes, without its `E[1 − p]` or its
+    /// position count, or with an `E[1 − p]` that is no probability; a `first_pass` row carrying
+    /// the `E[1 − p]` keys; a writer the format does not know; and two rows for one read group.
+    /// The row as written is accepted, beside first-pass rows.
+    #[test]
+    fn a_misplacement_row_that_does_not_hold_what_its_writer_writes_is_refused() {
+        use crate::calling::parameters_file::MisplacementReadGroupRow;
+        use crate::calling::parameters_file::tests_support::{
+            a_misplacement_section, an_estimate_parameters_row,
+        };
+        let with = |edit: fn(&mut MisplacementReadGroupRow)| {
+            move |file: &mut ParametersFile| {
+                let mut section = a_misplacement_section();
+                let mut row = an_estimate_parameters_row();
+                edit(&mut row);
+                section.read_groups.push(row);
+                file.misplacement = Some(section);
+            }
+        };
+        accepted(with(|_| {}));
+        accepted(with(|row| {
+            row.fitted_from = "no_floor".to_owned();
+            row.floor = None;
+            row.foreign_share = None;
+            row.foreign_share_from = "none".to_owned();
+        }));
+        let at = "misplacement.read_groups[2]";
+        type Edit = fn(&mut MisplacementReadGroupRow);
+        let cases: [(Edit, &str); 6] = [
+            (
+                |row| row.fitted_from = "settled_sites".to_owned(),
+                "fitted_from",
+            ),
+            (
+                |row| row.expected_reference_in_foreign = None,
+                "expected_reference_in_foreign",
+            ),
+            (
+                |row| row.expected_reference_in_foreign = Some(0.0),
+                "expected_reference_in_foreign",
+            ),
+            (
+                |row| row.expected_reference_in_foreign = Some(f64::NAN),
+                "expected_reference_in_foreign",
+            ),
+            (
+                |row| row.reference_in_foreign_positions = None,
+                "reference_in_foreign_positions",
+            ),
+            (|row| row.fitted_by = "someone_else".to_owned(), "fitted_by"),
+        ];
+        for (edit, key) in cases {
+            let (field, _) = refused(with(edit));
+            assert_eq!(field, format!("{at}.{key}"));
+        }
+        let (field, problem) = refused(|file| {
+            with(|_| {})(file);
+            file.format_version = 14;
+        });
+        assert_eq!(field, format!("{at}.fitted_by"));
+        assert!(problem.contains("format-15"), "{problem}");
+        let (field, _) = refused(with(|row| {
+            row.fitted_by = "first_pass".to_owned();
+            row.fitted_from = "settled_sites".to_owned();
+            row.foreign_share = None;
+        }));
+        assert_eq!(field, format!("{at}.expected_reference_in_foreign"));
+        let (field, problem) = refused(with(|row| {
+            row.sample = "plant_b".to_owned();
+            row.read_group = 0;
+        }));
+        assert_eq!(field, at);
+        assert!(problem.contains("second row"), "{problem}");
+    }
+
+    /// **From format 15, a `first_pass` row is a shallow sample's** (`read_stray_floor_in_census.md`
+    /// §5.2): one that says `own_reads`, or holds a foreign share, is refused naming the key; in a
+    /// format-14 file, whose first pass fitted deep samples too, both are accepted.
+    #[test]
+    fn a_first_pass_row_of_format_fifteen_never_fits_own_reads_nor_holds_a_share() {
+        use crate::calling::parameters_file::MisplacementReadGroupRow;
+        use crate::calling::parameters_file::tests_support::a_misplacement_section;
+        let with = |format: u32, edit: fn(&mut MisplacementReadGroupRow)| {
+            move |file: &mut ParametersFile| {
+                let mut section = a_misplacement_section();
+                edit(&mut section.read_groups[0]);
+                file.misplacement = Some(section);
+                file.format_version = format;
+            }
+        };
+        type Edit = fn(&mut MisplacementReadGroupRow);
+        let own_reads: Edit = |row| row.fitted_from = "own_reads".to_owned();
+        let a_share: Edit = |row| {
+            row.foreign_share = Some(0.000_375);
+            row.foreign_share_from = "floor".to_owned();
+        };
+        accepted(with(15, |_| {}));
+        let at = "misplacement.read_groups[0]";
+        let (field, problem) = refused(with(15, own_reads));
+        assert_eq!(field, format!("{at}.fitted_from"));
+        assert!(problem.contains("estimate-parameters"), "{problem}");
+        let (field, _) = refused(with(15, a_share));
+        assert_eq!(field, format!("{at}.foreign_share"));
+        accepted(with(14, own_reads));
+        accepted(with(14, a_share));
     }
 
     /// **`[autozygosity]` in a file stamped 12 is refused**, naming the section: format 12 had no
@@ -3935,7 +4195,7 @@ mod tests {
             refused(|file| file.ordinary_site_prior.reference_concentration = 0.0),
             refused(|file| file.repeat_tracts.fallback_between_locus_share.value = 0.0),
             refused(|file| file.stated_constants.repeat_tract_outlier_weight.value = 2.0),
-            refused(|file| file.format_version = 14),
+            refused(|file| file.format_version = 16),
             refused(|file| {
                 file.snp_indel_fit
                     .as_mut()

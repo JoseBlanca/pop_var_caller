@@ -292,6 +292,8 @@ fn generate_read(
         is_reverse_strand,
         qname: Arc::from(qname),
         mate_role,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary,
         read_group: PLACEHOLDER_READ_GROUP,
     };
@@ -722,8 +724,10 @@ impl PartialEq for ComparableLocus {
                         held_flank: our_held_flank,
                         // ng's, filled after the walk hands a locus over; production has none.
                         shared_differences: _,
+                        shared_difference_masks: _,
                         // ng's: production folded a read's misplacement into its error.
                         misplacement: _,
+                        classes: _,
                     } = ours;
                     our_observation_bases == &theirs.bases
                         && our_witness == &theirs.read_witness
@@ -1225,6 +1229,8 @@ fn a_deletion_anchored_before_its_record_contributes_none_of_the_bases_it_delete
             is_reverse_strand: false,
             qname: Arc::from(qname),
             mate_role: role,
+            mate: crate::read::read_class::MateGeometry::Unpaired,
+            class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
             adaptor_boundary: None,
             read_group: PLACEHOLDER_READ_GROUP,
         }
@@ -1495,6 +1501,8 @@ fn both_walkers_report_the_same_error_on_the_same_malformed_input() {
             is_reverse_strand: false,
             qname: Arc::from(qname),
             mate_role: MateRole::Solo,
+            mate: crate::read::read_class::MateGeometry::Unpaired,
+            class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
             adaptor_boundary: None,
             read_group: PLACEHOLDER_READ_GROUP,
         }
@@ -1540,7 +1548,9 @@ fn both_walkers_report_the_same_error_on_the_same_malformed_input() {
             reference_bases: Box::from([reference]),
             observations: vec![SequenceObservation {
                 misplacement: crate::types::MisplacementSums::NONE,
+                classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
+                shared_difference_masks: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: Box::from(&b"A"[..]),

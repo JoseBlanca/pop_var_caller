@@ -120,6 +120,10 @@ pub struct RunParameters {
     /// [`Self::inbreeding_coefficient_by_sample`]. `None` otherwise. Owned by the run, not by a
     /// global, so two runs in one process (the test suite) cannot read each other's.
     local_inbreeding: Option<LocalInbreeding>,
+    /// **Each read group's misplacement table and foreign share** (`read_stray.md` §3.1, §5),
+    /// where the psps were written under the read-stray model; `None` otherwise, and every read is
+    /// then scored as principled scored it.
+    read_stray: Option<crate::calling::read_stray::ReadStrayParameters>,
 }
 
 impl RunParameters {
@@ -285,6 +289,7 @@ impl RunParameters {
             misread_after_runs: BTreeMap::new(),
             group_membership: GroupMembership::whole_cohort(),
             local_inbreeding: None,
+            read_stray: None,
             misread_tables: BTreeMap::new(),
         }
     }
@@ -381,6 +386,7 @@ impl RunParameters {
             misread_after_runs: BTreeMap::new(),
             group_membership: GroupMembership::whole_cohort(),
             local_inbreeding: None,
+            read_stray: None,
             misread_tables: BTreeMap::new(),
         }
     }
@@ -471,6 +477,28 @@ impl RunParameters {
         self.local_inbreeding = Some(source);
     }
 
+    /// **Score under the read-stray model** with these tables and shares.
+    ///
+    /// # Panics
+    ///
+    /// When they cover a different number of read groups than the run has.
+    pub fn set_read_stray(&mut self, source: crate::calling::read_stray::ReadStrayParameters) {
+        assert_eq!(
+            source.read_group_count(),
+            self.calibration_by_read_group.len(),
+            "the read-stray tables cover {} read groups and the run has {}",
+            source.read_group_count(),
+            self.calibration_by_read_group.len()
+        );
+        self.read_stray = Some(source);
+    }
+
+    /// The read-stray tables, where the run scores under that model.
+    #[must_use]
+    pub fn read_stray(&self) -> Option<&crate::calling::read_stray::ReadStrayParameters> {
+        self.read_stray.as_ref()
+    }
+
     /// Each sample's share in each genetic group: one group holding every sample where the
     /// cohort is not split.
     #[must_use]
@@ -500,6 +528,7 @@ impl RunParameters {
             .with_misread_tables(&self.misread_tables)
             .with_group_membership(&self.group_membership)
             .with_local_inbreeding(self.local_inbreeding.as_ref())
+            .with_read_stray(self.read_stray.as_ref())
         } else {
             FrozenParameters::new(
                 &self.calibration_by_read_group,
@@ -515,6 +544,7 @@ impl RunParameters {
             .with_misread_tables(&self.misread_tables)
             .with_group_membership(&self.group_membership)
             .with_local_inbreeding(self.local_inbreeding.as_ref())
+            .with_read_stray(self.read_stray.as_ref())
         }
     }
 

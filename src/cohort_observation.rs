@@ -210,6 +210,34 @@ pub struct AlleleSharedDifferences {
     pub allele: usize,
     /// The 1-based reference positions, ascending.
     pub positions: Box<[u32]>,
+    /// **Each of the sample's read pairs showing the allele, as its mask over `positions`**
+    /// ([`SequenceObservation::shared_difference_masks`](crate::locus_generation::SequenceObservation::shared_difference_masks)),
+    /// zero for a pair that carries none: the share-of-pairs rule's count of pairs and of pairs
+    /// carrying a position.
+    pub pair_masks: Vec<u32>,
+}
+
+impl AlleleSharedDifferences {
+    /// **Add a sequence's pairs**, their masks over `positions` re-read over this entry's
+    /// positions: a bit for a position this entry does not list is dropped.
+    pub fn add_pairs(&mut self, positions: &[u32], masks: &[u32]) {
+        if *positions == *self.positions {
+            self.pair_masks.extend_from_slice(masks);
+            return;
+        }
+        let moved: Vec<Option<usize>> = positions
+            .iter()
+            .map(|position| self.positions.binary_search(position).ok())
+            .collect();
+        self.pair_masks.extend(masks.iter().map(|&mask| {
+            moved
+                .iter()
+                .enumerate()
+                .filter(|&(bit, _)| mask >> bit & 1 == 1)
+                .filter_map(|(_, to)| *to)
+                .fold(0u32, |out, to| out | 1 << to)
+        }));
+    }
 }
 
 impl SampleSupport {
@@ -246,7 +274,7 @@ impl SampleSupport {
 /// a read likelihood folds an observation's reads into one term only when every one of them
 /// would get the same number, and the two lanes' error rates differ
 /// (`doc/devel/ng/spec/read_likelihoods.md` §2.3).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SupportedAllele {
     /// Which allele — an index into [`CohortObservation::alleles`].
     pub allele: usize,
@@ -257,6 +285,12 @@ pub struct SupportedAllele {
     /// What this sample's reads **from that group** lend it. Never zero: a pair a sample
     /// showed no reads for has no entry at all.
     pub support: AlleleSupport,
+    /// **The same reads split by read class** (`read_stray.md` §3.4): the sequences' splits
+    /// added, and a read composed across records counted once, in the class its sightings give
+    /// it. Its reads equal `support.num_reads`; its MAPQ sums are whole per class where the
+    /// row's is a rounded fraction, so the two can differ by a read's share. Empty on the STR
+    /// path.
+    pub classes: crate::read::read_class::ReadClassSplit,
 }
 
 /// **What one sample's reads showed of part of the locus, and nothing outside that part.**
@@ -353,6 +387,8 @@ pub struct PartialObservation {
     /// (`read_likelihoods.md` §2.1, amended 2026-12-11); without it a read from elsewhere that saw
     /// only part of the locus would count in full, since its error no longer carries the chance.
     pub misplacement: crate::types::MisplacementSums,
+    /// The same reads split by read class (`read_stray.md` §3.4), the mint's own split.
+    pub classes: crate::read::read_class::ReadClassSplit,
     /// **Which border, if any, the reads' sequence may run on past into a longer allele**, though
     /// their witness covers the whole locus. `None` for every partial the merge mints: a read that
     /// ran out inside the locus says so through its witness, and that is the only shape the walk

@@ -224,6 +224,7 @@ fn observation_of(locus: &FixtureLocus) -> CohortObservation {
                             q_sum: -f64::from(*reads),
                             ..AlleleSupport::default()
                         },
+                        classes: pop_var_caller::read::read_class::ReadClassSplit::none(),
                     })
                     .collect(),
                 // The three counts the bar's denominator deliberately excludes (spec §5.1), and
