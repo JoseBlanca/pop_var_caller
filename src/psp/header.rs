@@ -545,7 +545,14 @@ pub const MAX_HEADER_BODY_BYTES: u64 = (16 * 1024 * 1024) - HEADER_FRAMING_BYTES
 /// `observation-shared-difference-masks`: which of an observation's shared differences each of its
 /// read pairs carries. A 1.6 psp carries none, and the share-of-pairs rule would see no pair carry
 /// anything, so it is refused.
-pub const FORMAT_VERSION: (u16, u16) = (1, 7);
+///
+/// **1.8 since 2026-12-20** (branch `day-merge`), when two overlapping mates of one read pair
+/// became one read at the positions both cover (`locus_generation_pileup.md` §5;
+/// `MateOverlapRule::FragmentPosterior`). The layout is unchanged; what an observation's
+/// read counts and summed errors hold is not: a 1.7 psp counts such a fragment as two reads, one
+/// at the mates' summed quality and one at Phred 0, and calling it beside 1.8 psps would mix the
+/// two countings in one cohort, so it is refused.
+pub const FORMAT_VERSION: (u16, u16) = (1, 8);
 
 /// The largest integer a TOML value can carry: TOML's integer is signed 64-bit.
 ///
@@ -2144,7 +2151,7 @@ mod tests {
         assert_eq!(&bytes[..4], b"NGP\n");
         let body = body_of(&bytes);
         for expected in [
-            "format-version = \"1.7\"",
+            "format-version = \"1.8\"",
             "read-stray = \"off\"",
             // Each read group's shape, in its recalibration row (format 1.6).
             "top-mapq = 60",
@@ -2290,7 +2297,7 @@ mod tests {
             .filter(|line| !line.starts_with("repeat-ground"))
             .map(|line| format!("{line}\n"))
             .collect();
-        let an_older_layout = "format-version = \"1.7\"\n\
+        let an_older_layout = "format-version = \"1.8\"\n\
                                sample = 7\n\
                                [segmentation]\n\
                                whatever-1-2-had = true\n";
@@ -2315,10 +2322,10 @@ mod tests {
         let mut written = a_written_header();
         let bytes = written.encode().expect("a valid header encodes");
         let body = body_of(&bytes)
-            .replace("format-version = \"1.7\"", "format-version = \"1.8\"")
+            .replace("format-version = \"1.8\"", "format-version = \"1.9\"")
             .replace("sample = ", "a-key-a-later-minor-added = 4000\nsample = ");
 
-        written.format_version = (1, 8);
+        written.format_version = (1, 9);
         let (read_back, _) = decoded(&framed(&body)).expect("a later minor of this major reads");
         assert_eq!(
             read_back, written,
@@ -2333,9 +2340,9 @@ mod tests {
     fn the_writer_refuses_to_stamp_a_version_it_does_not_produce() {
         let mut header = a_written_header();
         header.format_version = (2, 1);
-        let refused = header.encode().expect_err("this writer produces 1.7");
+        let refused = header.encode().expect_err("this writer produces 1.8");
         assert!(
-            refused.to_string().contains("produces 1.7"),
+            refused.to_string().contains("produces 1.8"),
             "got {refused}"
         );
     }

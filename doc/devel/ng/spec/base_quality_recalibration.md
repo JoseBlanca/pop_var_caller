@@ -340,7 +340,9 @@ quality the ratio of the nearest counted one.
   its table charges that product (capped at 200); where they disagree, the winner keeps 0.8 of
   its charged error's Phred value. With identity tables this is the samtools integer rule as
   before. Summing the stated qualities and looking the sum up once would apply the correction to
-  the pair once instead of to each mate.
+  the pair once instead of to each mate. **Since 2026-12-20 the pair is one read**
+  ([`locus_generation_pileup.md`](locus_generation_pileup.md) §5): the better mate stays, charged
+  by its own table, and the rule above runs only under `PVC_MATE_OVERLAP=sum`.
 - **The parameters file** moves to format 11 (12 on `principled`, where format 11 had already
   added `[population_structure]`): every run writes the multiplier as 1, `recalibrated`,
   and a file of an earlier format is refused, because its fitted multiplier would count the

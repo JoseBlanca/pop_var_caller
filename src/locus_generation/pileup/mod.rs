@@ -328,9 +328,11 @@ pub(crate) const DEFAULT_MAX_READS_PER_POSITION: u32 = 1_000;
 // measurable work there either: the psps came out 0.2% smaller without it and the calling took
 // the same time.
 
-/// **What two overlapping mates of one read pair are worth at a position both cover** — a
-/// research switch (`PVC_MATE_OVERLAP`, day of 2026-12-19; port of branch `mate-overlap`,
-/// 5daa8a76, `doc/devel/reports/day_2026-12-19_mateoverlap.md`).
+/// **What two overlapping mates of one read pair are worth at a position both cover.** Since
+/// 2026-12-20 (psp 1.8) a run counts the fragment once, under
+/// [`FragmentPosterior`](Self::FragmentPosterior); `PVC_MATE_OVERLAP` names another rule for a
+/// comparison run (`doc/devel/reports/day_2026-12-19_mateoverlap.md`; port of branch
+/// `mate-overlap`, 5daa8a76).
 ///
 /// A library or PCR error is made once, in the DNA fragment, and copied into both mates, so two
 /// agreeing mates are not two independent reads. Measured on HG002 chromosome 20 at 30×
@@ -339,13 +341,12 @@ pub(crate) const DEFAULT_MAX_READS_PER_POSITION: u32 = 1_000;
 /// claims Phred 72; the pair's error is within about 1 Phred of the better mate's own quality.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum MateOverlapRule {
-    /// **The rule in force when the switch is unset.** Both mates stay as reads. Where they
-    /// agree, one carries both mates' errors multiplied (samtools' summed quality) and the other
-    /// Phred 0; calling averages an observation's reads by the geometric mean of their errors,
-    /// so the fragment scores as two independent reads at half the summed quality. Where they
-    /// disagree, the better mate keeps 0.8 of its quality and the other stays as a Phred-0 read
-    /// of its own base.
-    #[default]
+    /// `PVC_MATE_OVERLAP=sum`: **the rule until 2026-12-20.** Both mates stay as reads. Where
+    /// they agree, one carries both mates' errors multiplied (samtools' summed quality) and the
+    /// other Phred 0; calling averages an observation's reads by the geometric mean of their
+    /// errors, so the fragment scores as two independent reads at half the summed quality. Where
+    /// they disagree, the better mate keeps 0.8 of its quality and the other stays as a Phred-0
+    /// read of its own base.
     SummedPair,
     /// `PVC_MATE_OVERLAP=fragment`: **one fragment, one read.** The better mate (the smaller
     /// charged error; ties to the first mate, then the earlier start) stays and the other is
@@ -353,30 +354,33 @@ pub(crate) enum MateOverlapRule {
     /// better mate's own quality. Disagreeing mates: the better mate's base at 0.8 of its
     /// quality, as before.
     Fragment,
-    /// `PVC_MATE_OVERLAP=fragment-posterior`: as [`Fragment`](Self::Fragment), except where the
-    /// mates disagree. A disagreement is a sequencing error in one of the two mates, and those
+    /// **The rule in force when the switch is unset** (and `PVC_MATE_OVERLAP=fragment-posterior`):
+    /// as [`Fragment`](Self::Fragment), except where the mates disagree. A disagreement is a sequencing error in one of the two mates, and those
     /// are independent, so the chance that the kept base is the wrong one is
     /// `εa(1−εb) / (εa(1−εb) + εb(1−εa))`, `εa` the kept mate's error and `εb` the other's: one
     /// half for two equal mates, `εa/εb` for a much worse dropped mate. The measured shares of
     /// that report (§1: the better mate right 66 times in 100 with both at Phred 30 or more, 94
     /// in 100 with the other at 20–29, 998 in 1,000 with the other below 13) follow it; the 0.8
     /// rule claims Phred 28–30 in all three.
+    #[default]
     FragmentPosterior,
 }
 
 impl MateOverlapRule {
-    /// The rule `PVC_MATE_OVERLAP` names; [`SummedPair`](Self::SummedPair) when it is unset.
+    /// The rule `PVC_MATE_OVERLAP` names; [`FragmentPosterior`](Self::FragmentPosterior) when it
+    /// is unset. **A psp does not record the rule it was written under**, so a psp written under
+    /// another rule is a comparison run's file and nothing else.
     ///
     /// # Panics
-    /// On a value that names no rule: a mistyped research switch must not run as the default.
+    /// On a value that names no rule: a mistyped switch must not run as the default.
     pub(crate) fn from_env() -> Self {
         static RULE: std::sync::OnceLock<MateOverlapRule> = std::sync::OnceLock::new();
         *RULE.get_or_init(|| match std::env::var("PVC_MATE_OVERLAP") {
-            Err(_) => Self::SummedPair,
+            Err(_) => Self::FragmentPosterior,
             Ok(value) => match value.as_str() {
-                "" | "sum" => Self::SummedPair,
+                "" | "fragment-posterior" => Self::FragmentPosterior,
+                "sum" => Self::SummedPair,
                 "fragment" => Self::Fragment,
-                "fragment-posterior" => Self::FragmentPosterior,
                 other => panic!(
                     "PVC_MATE_OVERLAP={other} names no rule: sum, fragment or fragment-posterior"
                 ),
@@ -441,7 +445,7 @@ impl Default for WalkerConfig {
             max_active_reads: DEFAULT_MAX_ACTIVE_READS,
             clipped_partials_min_indel_len: Some(partial_rescore::DEFAULT_MIN_INDEL_LEN),
             clipped_snp_rule: clipped_snp_evidence::ClippedSnpRule::from_env(),
-            mate_overlap: MateOverlapRule::SummedPair,
+            mate_overlap: MateOverlapRule::FragmentPosterior,
         }
     }
 }

@@ -215,6 +215,20 @@ impl Locus {
 }
 
 /// Drive `run` on a fixed input list, collecting the emitted loci.
+/// [`drive_walker`] under the mate-overlap rule in force until 2026-12-20
+/// (`PVC_MATE_OVERLAP=sum`, [`MateOverlapRule::SummedPair`](super::MateOverlapRule)), which the
+/// tests of that rule's arithmetic still exercise.
+pub fn drive_walker_under_the_sum_rule(
+    reads: Vec<PreparedRead>,
+    ref_fetcher: MockFasta,
+) -> Vec<Locus> {
+    let config = WalkerConfig {
+        mate_overlap: super::MateOverlapRule::SummedPair,
+        ..WalkerConfig::default()
+    };
+    drive_walker_with_config(reads, ref_fetcher, &config).0
+}
+
 pub fn drive_walker(reads: Vec<PreparedRead>, ref_fetcher: MockFasta) -> Vec<Locus> {
     drive_walker_with_summary(reads, ref_fetcher).0
 }
@@ -968,7 +982,7 @@ fn mate_overlap_bq_tie_prefers_first_mate_not_earlier_position() {
     // even though both have alignment_start = 1, to make sure the
     // tie-break is decided by `MateRole::FirstOfPair` rather than
     // by stream order or alignment_start.
-    let records = drive_walker(vec![m_second, m_first], fa);
+    let records = drive_walker_under_the_sum_rule(vec![m_second, m_first], fa);
     let rec = &records[0];
     assert_eq!(rec.reference_observation().num_obs, 2);
     // Kept mate's contribution = max(ln_BQ(Q=30), -2.0) ≈ -2.0.
@@ -1000,7 +1014,7 @@ fn mate_overlap_zeroes_lower_bq_contribution() {
     let fa = MockFasta::new("ACG");
     let (m1, mut m2) = paired_snp_reads("p", 1, 1, b"ACG", &[30; 3]);
     m2.bq_baq = vec![10; 3];
-    let records = drive_walker(vec![m1, m2], fa);
+    let records = drive_walker_under_the_sum_rule(vec![m1, m2], fa);
     let rec = &records[0];
     assert_eq!(rec.reference_observation().num_obs, 2, "both mates count");
     // q_sum at default mq_log_err = -3.0:
@@ -1052,7 +1066,7 @@ fn mate_overlap_agree_keeper_carries_summed_bq() {
     };
     let m1 = make(true, 20);
     let m2 = make(false, 20);
-    let records = drive_walker(vec![m1, m2], fa);
+    let records = drive_walker_under_the_sum_rule(vec![m1, m2], fa);
     assert_eq!(records.len(), 1);
     let rec = &records[0];
     assert_eq!(rec.reference_observation().num_obs, 2);
@@ -1100,7 +1114,7 @@ fn mate_overlap_agree_combined_bq_caps_at_200() {
     };
     let m1 = make(true, 150);
     let m2 = make(false, 100);
-    let records = drive_walker(vec![m1, m2], fa);
+    let records = drive_walker_under_the_sum_rule(vec![m1, m2], fa);
     let q = records[0].reference_observation().q_sum.nats();
     // ln_perr(200) ≈ -46.05. Without the cap it would be
     // ln_perr(250) ≈ -57.56.
@@ -1145,7 +1159,7 @@ fn mate_overlap_disagree_winner_bq_scaled_by_0_8() {
     // "G" with lower BQ → loser, zeroed.
     let m1 = make(true, b'A', 30);
     let m2 = make(false, b'G', 20);
-    let records = drive_walker(vec![m1, m2], fa);
+    let records = drive_walker_under_the_sum_rule(vec![m1, m2], fa);
     let rec = &records[0];
     let ref_allele = rec
         .observations
@@ -2470,7 +2484,7 @@ fn the_walks_summary_counts_the_spliced_read_and_the_positions_it_was_blind_over
 }
 
 // ---------------------------------------------------------------------
-// `PVC_MATE_OVERLAP=fragment`: one fragment, one read (`MateOverlapRule`)
+// One fragment, one read (`MateOverlapRule`; the default is `FragmentPosterior`)
 // ---------------------------------------------------------------------
 
 fn one_read_per_fragment(rule: super::MateOverlapRule) -> WalkerConfig {
@@ -2494,15 +2508,15 @@ fn phred_to_nats(phred: f64) -> f64 {
     -phred / 10.0 * std::f64::consts::LN_10
 }
 
-/// The defect the switch corrects, stated first under the rule in force without it: mates at
-/// Phred 25 and 30 leave two reads carrying Phred 55 between them, which calling reads as two
-/// independent reads at Phred 27.5.
+/// The defect the rule corrects, stated first under the rule in force until 2026-12-20
+/// (`PVC_MATE_OVERLAP=sum`): mates at Phred 25 and 30 leave two reads carrying Phred 55 between
+/// them, which calling reads as two independent reads at Phred 27.5.
 #[test]
-fn without_the_switch_agreeing_overlapping_mates_count_as_two_reads() {
+fn under_the_sum_rule_agreeing_overlapping_mates_count_as_two_reads() {
     let (records, _) = drive_walker_with_config(
         mates_at_one_base((b'A', b'A'), (25, 30)),
         MockFasta::new("A"),
-        &WalkerConfig::default(),
+        &one_read_per_fragment(super::MateOverlapRule::SummedPair),
     );
     let reference = records[0].reference_observation();
     assert_eq!(reference.num_obs, 2);

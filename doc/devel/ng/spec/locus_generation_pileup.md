@@ -627,6 +627,41 @@ Three things that code does not say on its face:
   record's whole footprint** — the failure is quiet, position-dependent, and invisible to any test
   whose records are one base wide.
 
+### Overlapping mates count as one read (2026-12-20, psp 1.8)
+
+**Where both mates of a pair cover a position without an indel, the fragment is now one read
+there, not two.** A library or PCR error is made once, in the DNA fragment, and copied into both
+mates, so two agreeing mates are not two independent readings. Until this date both mates stayed:
+one carried the two errors multiplied and the other Phred 0, and since calling averages an
+observation's reads by the geometric mean of their errors, the fragment scored as two reads at
+half the summed quality. Two mates of one fragment showing a misread base then looked like two
+reads supporting a variant, which at 10× is enough for a call.
+
+The rule (`MateOverlapRule::FragmentPosterior` in `locus_generation/pileup/mod.rs`):
+
+- The better mate stays (the smaller charged error; ties to the first mate, then the earlier
+  start). The other is dropped from the position and barred from the records it reaches, as the
+  loser of an indel overlap already was.
+- **Mates that agree:** the kept mate keeps its own quality.
+- **Mates that disagree:** one of the two misread the base, and the misreads are independent. With
+  `εa` the kept mate's error and `εb` the dropped mate's, the kept base is wrong with probability
+  `εa(1−εb) / (εa(1−εb) + εb(1−εa))`: one half for two equal mates, about `εa/εb` when the dropped
+  mate is much worse. It is never charged less than the kept mate's own error. This replaces the
+  0.8 factor of the samtools rule.
+
+Measured on chr16 and chr19 to 22 of HG002 and HG06807, bwa-mem2, each against its assembly truth
+(`doc/devel/reports/day_2026-12-19_mateoverlap.md`), change in false / missed SNP records: at 10×
+−960 / +81 and −729 / +139; at 30× +6 / −6 and +55 / −32. Of the 1,001 false SNPs removed on HG002
+at 10×, 950 had exactly two variant reads that were the two mates of one fragment; of the 108 true
+SNPs newly missed, 97 had one such fragment as their only evidence. Not measured below 10× or on
+a cohort; by the same argument a 3× sample loses the calls whose only evidence is one fragment.
+
+The psp format moved to 1.8: the layout is unchanged, but read counts and summed errors differ
+where mates overlap, so a 1.7 psp is refused. `PVC_MATE_OVERLAP=sum` runs the earlier rule for a
+comparison; a psp does not record which rule wrote it. The points above about detection by chain
+id and the replay in the fold hold unchanged; "match-only, both survive" below describes the rule
+before this date.
+
 One consequence for the group split (§6): a zeroed mate still counts as an observation with no
 quality mass, in **its own** group's observation, and in the indel regime one group loses the read outright.
 A per-group model therefore reads a slightly biased `(count, quality)` cross — the exact quantity the
