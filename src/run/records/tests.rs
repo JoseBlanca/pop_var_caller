@@ -1756,3 +1756,156 @@ fn a_spelling_with_an_unknown_base_counts_for_the_one_written_allele_it_agrees_w
     assert_eq!(evidence.samples[0].reads_no_written_allele_explains, 1);
     assert_eq!(evidence.allele_mapq[1].reads, 4);
 }
+
+// ---------------------------------------------------------------------
+// Spellings cut short, one base apart (`PVC_INDEL_READ_END=on`).
+// ---------------------------------------------------------------------
+
+/// The reference around GIAB HG002 chr1:208,493,696: a run of six `T`, then the `G` the sample
+/// has lost on both haplotypes. The locus is `TG` at 9..=10.
+const ONE_BASE_CONTIG: &[u8] = b"CTCTTTTTTGTGTTGTTTTTT";
+
+/// One sample over the `TG` locus; its complete reads `(allele, reads, reads lying mostly left of
+/// the locus)`. Alleles: the reference `TG`, the deletion `T`, the substitution `TT`.
+fn one_base_sample(sample: usize, rows: &[(usize, u32, u32)]) -> SampleSupport {
+    covering(
+        sample,
+        rows.iter()
+            .map(|&(allele, reads, left)| {
+                let mut row = row(allele, reads, 60 * reads);
+                row.support.placed_left = f64::from(left);
+                row
+            })
+            .collect(),
+    )
+}
+
+fn one_base_locus(samples: Vec<SampleSupport>, one_base: OneBaseReread) -> CohortObservation {
+    let mut observation = observed(&[b"TG", b"T", b"TT"], samples);
+    observation.region = region(9, 10);
+    reread_spellings_cut_short_with(
+        &reference_of(ONE_BASE_CONTIG),
+        &mut observation,
+        &mut ReferenceBesideScratch::default(),
+        one_base,
+    )
+    .expect("the fixture reference serves every flank");
+    observation
+}
+
+const ONE_BASE_ON: OneBaseReread = OneBaseReread::WhereTheReadsLieOnTheCutSide;
+
+/// **The site the switch was written for.** 30 reads carry the deletion; three reads starting 1,
+/// 2 and 5 bases before the lost `G` were laid without the gap and spell `TT`, as does one read
+/// with errors of its own that lies left of the locus. Three of the four lie right of it, where a
+/// read cut at the left border lies, so the row is re-read as the deletion cut short.
+#[test]
+fn a_one_base_spelling_whose_reads_start_just_before_the_locus_is_reread() {
+    let observation = one_base_locus(
+        vec![one_base_sample(0, &[(1, 30, 15), (2, 4, 1)])],
+        ONE_BASE_ON,
+    );
+    let sample = &observation.per_sample[0];
+    assert_eq!(
+        sample
+            .supported
+            .iter()
+            .map(|row| row.allele)
+            .collect::<Vec<_>>(),
+        vec![1],
+    );
+    assert_eq!(sample.partials.len(), 1, "{:?}", sample.partials);
+    assert_eq!(&*sample.partials[0].bases, b"TT");
+    assert_eq!(sample.partials[0].num_reads, 4);
+    assert_eq!(
+        sample.partials[0].sequence_may_run_on_past,
+        Some(LocusBorder::Left)
+    );
+}
+
+/// **Off unless switched on**: the same reads are left complete.
+#[test]
+fn a_one_base_spelling_is_left_alone_without_the_switch() {
+    let observation = one_base_locus(
+        vec![one_base_sample(0, &[(1, 30, 15), (2, 4, 1)])],
+        OneBaseReread::Never,
+    );
+    assert!(observation.per_sample[0].partials.is_empty());
+    assert_eq!(observation.per_sample[0].supported.len(), 2);
+}
+
+/// **A real SNP beside the run keeps its reads**: they lie on both sides of the locus, which reads
+/// cut short do not. One or two reads on the wrong side of four are enough to keep them.
+#[test]
+fn a_one_base_spelling_whose_reads_lie_on_both_sides_is_left_alone() {
+    for (reads, left) in [(4, 2), (2, 1), (10, 5), (10, 3), (10, 7)] {
+        let observation = one_base_locus(
+            vec![one_base_sample(0, &[(1, 30, 15), (2, reads, left)])],
+            ONE_BASE_ON,
+        );
+        let sample = &observation.per_sample[0];
+        assert!(sample.partials.is_empty(), "{reads} reads, {left} left");
+        assert_eq!(sample.supported.len(), 2, "{reads} reads, {left} left");
+    }
+}
+
+/// **Half the deletion's reads or more is a haplotype of its own**, wherever the reads lie: reads
+/// cut short are the few carriers whose read stopped beside the indel.
+#[test]
+fn a_one_base_spelling_with_half_the_other_alleles_reads_is_left_alone() {
+    let observation = one_base_locus(
+        vec![one_base_sample(0, &[(1, 30, 15), (2, 15, 0)])],
+        ONE_BASE_ON,
+    );
+    assert!(observation.per_sample[0].partials.is_empty());
+}
+
+/// **Each sample is judged by its own reads.** In a cohort where one sample carries the deletion
+/// with three reads cut short and another carries a real `G>T` with reads on both sides, the first
+/// sample's row is re-read and the second's stays complete, so the SNP stays a candidate.
+#[test]
+fn a_one_base_spelling_is_reread_sample_by_sample() {
+    let observation = one_base_locus(
+        vec![
+            one_base_sample(0, &[(1, 30, 15), (2, 3, 0)]),
+            one_base_sample(1, &[(2, 6, 3)]),
+        ],
+        ONE_BASE_ON,
+    );
+    assert_eq!(observation.per_sample[0].partials.len(), 1);
+    assert_eq!(observation.per_sample[0].supported.len(), 1);
+    assert!(observation.per_sample[1].partials.is_empty());
+    assert_eq!(observation.per_sample[1].supported.len(), 1);
+}
+
+/// **Cut at the right border, the reads lie left of the locus.** `AGT` is the start of the
+/// one-base insertion `AGTG` followed by the reference; reads ending just past the locus spell it.
+#[test]
+fn a_one_base_spelling_whose_reads_end_just_past_the_locus_is_reread() {
+    for (left, reread) in [(2, true), (1, false), (0, false)] {
+        let mut observation = observed(
+            &[b"ACG", b"AGTG", b"AGT"],
+            vec![covering(0, {
+                let mut rows = vec![row(0, 6, 360), row(1, 10, 600), row(2, 2, 120)];
+                rows[2].support.placed_left = f64::from(left);
+                rows
+            })],
+        );
+        observation.region = region(6, 8);
+        reread_spellings_cut_short_with(
+            &reference_of(CUT_SHORT_CONTIG),
+            &mut observation,
+            &mut ReferenceBesideScratch::default(),
+            ONE_BASE_ON,
+        )
+        .expect("the fixture reference serves every flank");
+        let partials = &observation.per_sample[0].partials;
+        assert_eq!(partials.len(), usize::from(reread), "{left} of 2 left");
+        if reread {
+            assert_eq!(
+                partials[0].sequence_may_run_on_past,
+                Some(LocusBorder::Right)
+            );
+        }
+    }
+}

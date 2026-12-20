@@ -258,6 +258,69 @@ pub fn reread_spellings_cut_short<R>(
 where
     R: RefSeq,
 {
+    reread_spellings_cut_short_with(
+        reference,
+        observation,
+        scratch,
+        one_base_reread_from_environment(),
+    )
+}
+
+/// Whether [`reread_spellings_cut_short`] also re-reads a spelling one base apart in length from
+/// the allele it was cut from. **A measurement switch, off unless `PVC_INDEL_READ_END=on`**
+/// (`doc/devel/reports/day_2026-12-19_indels.md`); read once a process.
+fn one_base_reread_from_environment() -> OneBaseReread {
+    static SWITCH: std::sync::OnceLock<OneBaseReread> = std::sync::OnceLock::new();
+    *SWITCH.get_or_init(|| {
+        if std::env::var("PVC_INDEL_READ_END").is_ok_and(|value| value == "on") {
+            OneBaseReread::WhereTheReadsLieOnTheCutSide
+        } else {
+            OneBaseReread::Never
+        }
+    })
+}
+
+/// What [`reread_spellings_cut_short`] does with a spelling **one base** apart in length from the
+/// allele it would be cut from.
+///
+/// The sequences cannot tell a read of a one-base indel cut short from a real SNP beside a
+/// homopolymer: both spell the same bases inside the locus. What differs is where the read lies.
+/// A read cut short stops within a few bases of the indel, so nearly all of it lies on one side of
+/// the locus: left of it when it was cut at the right border, right of it when cut at the left
+/// one. Reads of a real allele lie on both sides about equally. The walk stores, per allele and
+/// read group, how many reads lie mostly left of the locus
+/// ([`AlleleSupport::placed_left`](crate::cohort_observation::AlleleSupport::placed_left)), which
+/// is half a read's length coarser than "stops within a few bases" and is the only per-read
+/// position the merge keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OneBaseReread {
+    /// The rule as it was: such a spelling is never re-read.
+    Never,
+    /// Re-read **in the samples** where at least [`ON_THE_CUT_SIDE_OF_FOUR`] in four of the
+    /// spelling's complete reads lie on the side a read cut short lies on, and only when the
+    /// spelling has fewer than half the other allele's complete reads across the cohort — the
+    /// share above which the rule already takes a spelling for a haplotype of its own.
+    WhereTheReadsLieOnTheCutSide,
+}
+
+/// Of four complete reads of a one-base spelling in a sample, how many must lie on the side a read
+/// cut short lies on for the sample's rows to be re-read. One, two and three reads must all lie
+/// there; the fourth may be a read with errors of its own (at GIAB HG002 chr1:208,493,696 three
+/// reads cut short and one read with four mismatches spell the same substitution). Set by that
+/// argument, not fitted.
+const ON_THE_CUT_SIDE_OF_FOUR: f64 = 3.0;
+
+/// [`reread_spellings_cut_short`] with the one-base case's setting given, not read from the
+/// environment.
+pub(crate) fn reread_spellings_cut_short_with<R>(
+    reference: &R,
+    observation: &mut CohortObservation,
+    scratch: &mut ReferenceBesideScratch,
+    one_base: OneBaseReread,
+) -> Result<(), RefSeqError>
+where
+    R: RefSeq,
+{
     if !matches!(observation.kind, LocusKind::Generic) || observation.alleles.len() < 3 {
         return Ok(());
     }
@@ -291,6 +354,11 @@ where
             .then_with(|| observation.alleles[left].cmp(&observation.alleles[right]))
     });
     let mut cut_short: Vec<Option<LocusBorder>> = vec![None; observation.alleles.len()];
+    // The spellings one base apart from the allele they were cut from: re-read sample by sample,
+    // by where each sample's reads lie ([`OneBaseReread`]).
+    // Such a spelling can fit at both borders (a deleted `G` between two `T`s spells `TT` either
+    // way), so both are kept, `(right, left)`, and each sample's reads choose.
+    let mut one_base_apart = vec![(false, false); observation.alleles.len()];
     for (spelling, bases) in observation.alleles.iter().enumerate().skip(1) {
         // **Never a spelling shorter than the reference.** A deletion's own allele is a prefix of
         // the reference's whenever it removes the locus's last bases, and a read carrying it
@@ -310,7 +378,14 @@ where
             // one, which inside a homopolymer cannot be seen: a SNP just before a run of `A`s
             // spells exactly the start of a one-base insertion there. On 63 tomato accessions
             // that re-read a SNP GATK calls in 52 of them (SL4.0ch12:18047655).
-            if allele.len().abs_diff(bases.len()) < 2 {
+            // With [`OneBaseReread::WhereTheReadsLieOnTheCutSide`] the one-base case is tried
+            // too, under two guards of its own: fewer than half `allele`'s reads here, and, below,
+            // each sample's reads lying on the side a read cut short lies on.
+            let one_base_here = allele.len().abs_diff(bases.len()) < 2;
+            if one_base_here
+                && (one_base == OneBaseReread::Never
+                    || complete_reads[spelling].saturating_mul(2) >= complete_reads[longer])
+            {
                 continue;
             }
             // **A spelling that carries an insertion is read only as a shorter insertion than the
@@ -344,16 +419,23 @@ where
                     border,
                 ) && enough_reads
             };
-            if carrier_sequence_starts_with(allele, &scratch.after, bases)
-                && !haplotype_of_its_own(LocusBorder::Right)
-            {
+            let at_the_right = carrier_sequence_starts_with(allele, &scratch.after, bases)
+                && !haplotype_of_its_own(LocusBorder::Right);
+            if at_the_right && !one_base_here {
                 cut_short[spelling] = Some(LocusBorder::Right);
                 break;
             }
-            if carrier_sequence_ends_with(&scratch.before, allele, bases)
-                && !haplotype_of_its_own(LocusBorder::Left)
-            {
-                cut_short[spelling] = Some(LocusBorder::Left);
+            let at_the_left = carrier_sequence_ends_with(&scratch.before, allele, bases)
+                && !haplotype_of_its_own(LocusBorder::Left);
+            if at_the_left || at_the_right {
+                cut_short[spelling] = Some(if at_the_right {
+                    LocusBorder::Right
+                } else {
+                    LocusBorder::Left
+                });
+                if one_base_here {
+                    one_base_apart[spelling] = (at_the_right, at_the_left);
+                }
                 break;
             }
         }
@@ -366,12 +448,37 @@ where
         .expect("an ordinary locus is bounded by --max-locus-span, far inside u16");
     let whole_locus = WitnessedLocusPositions::one_run_from_offset_and_length(0, positions)
         .expect("a locus covers at least its reference base, and its length fits in u16");
+    let any_one_base_apart = one_base_apart.iter().any(|&(right, left)| right || left);
+    // Per allele, this sample's complete reads and how many of them lie mostly left of the locus.
+    let mut reads_and_left = vec![(0.0_f64, 0.0_f64); observation.alleles.len()];
     for sample in &mut observation.per_sample {
+        if any_one_base_apart {
+            reads_and_left.fill((0.0, 0.0));
+            for row in &sample.supported {
+                reads_and_left[row.allele].0 += f64::from(row.support.num_reads);
+                reads_and_left[row.allele].1 += row.support.placed_left;
+            }
+        }
         let mut moved = false;
         sample.supported.retain(|row| {
-            let Some(border) = cut_short[row.allele] else {
+            let Some(mut border) = cut_short[row.allele] else {
                 return true;
             };
+            let (fits_right, fits_left) = one_base_apart[row.allele];
+            if fits_right || fits_left {
+                let (reads, left) = reads_and_left[row.allele];
+                // Cut at the right border, the read ends just past the locus and lies left of it;
+                // cut at the left border, it starts just before and lies right of it.
+                let enough =
+                    |on_the_cut_side: f64| on_the_cut_side * 4.0 >= ON_THE_CUT_SIDE_OF_FOUR * reads;
+                border = if fits_right && enough(left) {
+                    LocusBorder::Right
+                } else if fits_left && enough(reads - left) {
+                    LocusBorder::Left
+                } else {
+                    return true;
+                };
+            }
             sample.partials.push(PartialObservation {
                 held_flank: None,
                 witnessed_in_locus: whole_locus.clone(),
