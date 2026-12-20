@@ -75,3 +75,33 @@ Also deferred there: the parameters-file note in `to_toml.rs` still says the mod
 default. Changing it changes the bytes of the parameters file, which three cross-platform digest
 tests and one round-trip test pin, so it belongs with the next deliberate format change.
 Findings 20 and 26 are left as they are.
+
+## 5. After the report: measured on rick (2026-12-20, evening)
+
+The owner allowed rick after this report was written. Runs in `~/dv-gap-day/review/` on rick:
+HG002 and HG06807, 30x, single sample each, the harness's quick region set (311 Mb), read-stray
+model on.
+
+**Fix 1 holds.** `call-from-alignments` with the parameters file the psp route had fitted, against
+that route's `call-from-psps` VCF:
+
+| binary | sample | records | lines that differ from the psp route |
+|---|---|---|---|
+| 48e3c4cd (fixed) | HG002 | 476,959 | **0** |
+| 48e3c4cd (fixed) | HG06807 | 585,337 | **0** |
+| ad0be32c (before) | HG002 | 482,597 | 853,987 |
+| ad0be32c (before) | HG06807 | 589,417 | 1,038,983 |
+
+Before the fix, the direct route wrote about 5,600 (HG002) and 4,100 (HG06807) more records than the
+psp route, and most of their lines differ: it scored every read as if no read could be misplaced.
+Each direct run took 38 to 49 minutes at 3 threads.
+
+**Accuracy on the psp route, fixed (48e3c4cd) against before (ad0be32c), same psps, scored
+against the truth sets:** every error count moves by at most 2. HG002 genotype mode: false SNPs
+1,186 → 1,187, missed SNPs 3,373 → 3,372, false indels 537 → 538, missed indels 1,202 → 1,201.
+HG06807: false SNPs 2,768 → 2,767, missed SNPs 7,987 → 7,989, indels unchanged (1,209 false,
+3,587 missed). So at one sample the fixes neither help nor hurt measurably; as §3 says, fix 2 needs
+a cohort to act at all.
+
+Still open: the whole-genome comparison of the `[misplacement]` rows (fix 3) waits for the other
+session's whole-genome psps; the chain that runs it is `chain_genome.sh` on rick.
