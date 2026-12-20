@@ -861,6 +861,29 @@ the `##pvcParameters` md5 moved.
 sites (`PVC_MISPLACEMENT_KEPT_SITES` against the first pass's `PVC_MISPLACEMENT_SITES` at that
 commit) and the table.
 
+### 5.12 The filter measured on rick (2026-12-19, 3774f26c)
+
+**chr20, HG002 30x**: the misplacement table fitted from the filtered census against the first pass's
+(62832742) and the unfiltered census's, on the same psp. Below the top MAPQ the filtered table is within
+0.3 Phred of the first pass's in every class (unfiltered: up to 1.6 Phred). The two top-MAPQ values did not
+move with the filter: the floor 3.65e-4 against 2.86e-4 (1.1 Phred), the top class with the mate elsewhere
+1.58e-3 against 1.41e-3 (0.5 Phred). Likely cause, not checked: the census's bounded sample is drawn before
+the filter, so after it the fit reads 48,790 sites where the first pass reads 105,452.
+
+**HG002 30x, whole genome** (vcfeval, confident regions, SNP+indel, all calls):
+
+| table | allele mode: false | missed | F | genotype mode: false | missed |
+|---|---|---|---|---|---|
+| census, unfiltered (be986714) | 6,370 | 36,426 | 0.9945 | 10,757 | 37,484 |
+| first pass (62832742; previous run) | 6,822 | 35,138 | 0.9946 | 11,375 | 36,361 |
+| census, filtered (3774f26c) | 7,208 | 34,592 | 0.9946 | 11,877 | 35,931 |
+
+Floor 0.033 % (first pass 0.037 %, unfiltered 0.042 %). The filtered census lands on the other side of the
+first pass: 386 more false, 546 fewer missed. Across the three tables F stays at 0.9945–0.9946 while the
+false and missed counts move by a few hundred to a thousand: the calls follow the table's sampling of sites
+more than the fit's precision suggests. estimate-parameters 411 s; call-from-psps 33 min 51 s (rick at
+load 8 from other work).
+
 ## 6. Spec amendments
 
 | document | section | amendment |
