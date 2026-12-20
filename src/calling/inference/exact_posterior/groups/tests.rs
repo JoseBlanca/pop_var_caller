@@ -490,3 +490,172 @@ fn groups_split_below_the_merge_rule_still_match_the_dense_grid() {
         }
     }
 }
+
+/// **Cases the dense-grid tests above leave out** (review 2026-12-20,
+/// `doc/devel/reports/reviews/exact_posterior_groups_multiallelic_2026-12-20.md`): a mixed sample
+/// beside a large group showing one allele at a narrow drift, which divided 0 by 0 and stopped
+/// the run before the fix; a group of one sample; a group with no sample at the locus; 100 reads.
+mod beyond_the_dense_grid_cases {
+    use super::*;
+
+    /// Every row's posterior is finite, non-negative and sums to one.
+    fn assert_every_row_normalised(got: &GroupedExactPosteriorScratch, rows: usize) {
+        for row in 0..rows {
+            let p = got.posterior(row);
+            assert!(
+                p.iter().all(|v| v.is_finite() && *v >= 0.0),
+                "row {row}: {p:?}"
+            );
+            assert!(
+                (p.iter().sum::<f64>() - 1.0).abs() < 1e-9,
+                "row {row}: {p:?}"
+            );
+        }
+    }
+
+    /// **A sample with shares in two groups is called beside a large group that shows one
+    /// allele only, where that group's drift is narrow** (F_ST 0.001, the floor every group's F_ST is
+    /// held at). At the ancestral points nearest 1 the drift puts no mass where 200 reference-only
+    /// samples put theirs, every term of the mixed sample's sum in `fill_mixed` is below `e^−745`
+    /// against a reference taken from the evidence at `p = 0` without the drift, and the mean comes
+    /// back `0 / 0` (fixed 2026-12-20: the sum is rescaled where it underflows).
+    #[test]
+    fn a_mixed_sample_beside_a_large_reference_only_group_at_narrow_drift_is_called() {
+        let mut likelihoods = Vec::new();
+        let mut shares = Vec::new();
+        // Group 0: 200 samples, 10 reads each, every read the reference.
+        for _ in 0..200 {
+            likelihoods.push(reads(10, 0));
+            shares.push(vec![1.0, 0.0]);
+        }
+        // Group 1: five samples whose reads said nothing.
+        for _ in 0..5 {
+            likelihoods.push([1.0, 1.0, 1.0]);
+            shares.push(vec![0.0, 1.0]);
+        }
+        // One sample half in each group, its 10 reads the reference.
+        likelihoods.push(reads(10, 0));
+        shares.push(vec![0.5, 0.5]);
+        let rows = likelihoods.len();
+        let cohort = Cohort {
+            likelihoods,
+            inbreeding: vec![0.0; rows],
+            shares,
+        };
+        let got = run(&cohort, SEED, &[0.001, 0.001]);
+        assert_every_row_normalised(&got, rows);
+        let want = dense_reference(&cohort, SEED, &[0.001, 0.001]);
+        let (d, worst) = largest_difference(&got, &want);
+        assert!(d < 1e-4, "row {worst} off the dense grid by {d}");
+        // Its reads show the reference only, and so should its call.
+        assert!(
+            got.posterior(rows - 1)[0] > 0.99,
+            "{:?}",
+            got.posterior(rows - 1)
+        );
+    }
+
+    /// the same failure where the narrow drift is not a clamp of a disagreeing fit but the
+    /// least-squares answer for **a group that sits between two others**: pairs' F_ST 0.8 (A–B),
+    /// 0.5 (A–C) and 0.3 (B–C) solve to each group's own F_ST 0.99 (clamped from 1.0), 0.6 and 0.001
+    /// (clamped from 0.0), which reproduce all three pairs exactly. Group C has 200 reference-only
+    /// samples; one admixed sample is half B, half C.
+    #[test]
+    fn an_admixed_sample_with_a_share_in_a_central_group_is_called() {
+        let drift_fst =
+            crate::genetic_groups::membership::GroupMembership::try_new(3, &[vec![1.0, 0.0, 0.0]])
+                .expect("one sample wholly in group A")
+                .with_fst_between_groups(&[0.8, 0.5, 0.3])
+                .expect("three pairs")
+                .group_fst()
+                .to_vec();
+        assert!((drift_fst[2] - 0.001).abs() < 1e-12, "{drift_fst:?}");
+        let mut likelihoods = Vec::new();
+        let mut shares = Vec::new();
+        for g in 0..2 {
+            for i in 0..10 {
+                // Groups A and B carry the alternative allele at moderate frequency.
+                likelihoods.push(reads(10, if i % 3 == 0 { 5 } else { 0 }));
+                let mut q = vec![0.0; 3];
+                q[g] = 1.0;
+                shares.push(q);
+            }
+        }
+        for _ in 0..200 {
+            likelihoods.push(reads(10, 0));
+            shares.push(vec![0.0, 0.0, 1.0]);
+        }
+        likelihoods.push(reads(10, 0));
+        shares.push(vec![0.0, 0.5, 0.5]);
+        let rows = likelihoods.len();
+        let cohort = Cohort {
+            likelihoods,
+            inbreeding: vec![0.0; rows],
+            shares,
+        };
+        let got = run(&cohort, SEED, &drift_fst);
+        assert_every_row_normalised(&got, rows);
+    }
+
+    /// **a group of one sample** matches the dense grid, at low and moderate depth and at a
+    /// low and a high drift.
+    #[test]
+    fn a_group_of_one_sample_matches_the_dense_grid() {
+        let mut draws = Draws(101);
+        for &(fst, depth) in &[(0.05, 3), (0.25, 3), (0.25, 10), (0.8, 1)] {
+            let (shares, inbreeding) = layout(&[1, 12, 6], 0);
+            for &ancestral in &[0.02, 0.4] {
+                let cohort = draw_site(&mut draws, ancestral, fst, &shares, &inbreeding, depth);
+                let fsts = [fst; 3];
+                let got = run(&cohort, SEED, &fsts);
+                let want = dense_reference(&cohort, SEED, &fsts);
+                let (d, row) = largest_difference(&got, &want);
+                assert!(
+                    d < 1e-4,
+                    "F_ST {fst}, {depth} reads, ancestral {ancestral}: row {row} off by {d}"
+                );
+            }
+        }
+    }
+
+    /// **a group with no sample at the locus** contributes `I_g ≡ 1` and changes nothing
+    /// else; the others match the dense grid.
+    #[test]
+    fn a_group_with_no_sample_at_the_locus_matches_the_dense_grid() {
+        let mut draws = Draws(102);
+        for &(fst, depth) in &[(0.1, 3), (0.5, 10)] {
+            let (shares, inbreeding) = layout(&[0, 10, 6], 2);
+            for &ancestral in &[0.01, 0.3] {
+                let cohort = draw_site(&mut draws, ancestral, fst, &shares, &inbreeding, depth);
+                let fsts = [fst; 3];
+                let got = run(&cohort, SEED, &fsts);
+                let want = dense_reference(&cohort, SEED, &fsts);
+                let (d, row) = largest_difference(&got, &want);
+                assert!(
+                    d < 1e-4,
+                    "F_ST {fst}, {depth} reads, ancestral {ancestral}: row {row} off by {d}"
+                );
+            }
+        }
+    }
+
+    /// **100 reads a sample**, the deep end of the range, with mixed samples.
+    #[test]
+    fn deep_samples_match_the_dense_grid() {
+        let mut draws = Draws(103);
+        for &fst in &[0.05, 0.3] {
+            let (shares, inbreeding) = layout(&[12, 8], 3);
+            for &ancestral in &[0.01, 0.3] {
+                let cohort = draw_site(&mut draws, ancestral, fst, &shares, &inbreeding, 100);
+                let fsts = [fst; 2];
+                let got = run(&cohort, SEED, &fsts);
+                let want = dense_reference(&cohort, SEED, &fsts);
+                let (d, row) = largest_difference(&got, &want);
+                assert!(
+                    d < 1e-4,
+                    "F_ST {fst}, 100 reads, ancestral {ancestral}: row {row} off by {d}"
+                );
+            }
+        }
+    }
+}
