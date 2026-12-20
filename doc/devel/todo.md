@@ -412,9 +412,10 @@ removing a worktree loses no commit.
   `PVC_READ_STRAY=on` and leaves out the `pooled_over_fingerprinted` warrant
   (`parameters_file/to_toml.rs`). The note is part of the file's bytes: correcting it moves three
   cross-platform checksums, so it waits for the next change that moves them anyway.
-- **smaller:** (16) with autozygosity off, `call-from-psps` reuses shallow rows an earlier first
-  pass wrote into the same `--parameters`; (17) re-thinning reads the read-stray mode from the
-  environment, not the psps.
+- **smaller, settled 2026-12-20:** (16) a command that runs no first pass reads every row the
+  parameters file holds, including those an earlier first pass wrote: now stated in
+  `read_stray.md` §3.3, no code change; (17) re-thinning now takes the read-stray mode from the
+  psp's header (2a5d852d).
 - **before adopting `PVC_INDEL_READ_END=reads` or `PVC_CLIP_MISMATCH`** (25; review
   `day_ports_indel_read_end_and_clips_2026-12-20.md`, tests A1–A3 and B1 there): a clip at the far
   end of a repeat is not spared by the gap inside it; an end whose clip matches the reference is
