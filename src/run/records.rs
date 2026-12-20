@@ -267,16 +267,17 @@ where
 }
 
 /// Whether [`reread_spellings_cut_short`] also re-reads a spelling one base apart in length from
-/// the allele it was cut from. **A measurement switch, off unless `PVC_INDEL_READ_END=on`**
-/// (`doc/devel/reports/day_2026-12-19_indels.md`); read once a process.
+/// the allele it was cut from: **yes, since 2026-12-20** (`read_likelihoods.md`, "A spelling one
+/// base apart"; measured in `doc/devel/reports/day_2026-12-19_indels.md` §6). Read once a process.
+///
+/// `PVC_INDEL_READ_END=off` restores the rule as it was, for a comparison run. So does
+/// `PVC_INDEL_READ_END=reads`, which turns on the read-level rule
+/// ([`crate::read::indel_read_end`]) in this one's place: the two have only been measured apart.
 fn one_base_reread_from_environment() -> OneBaseReread {
     static SWITCH: std::sync::OnceLock<OneBaseReread> = std::sync::OnceLock::new();
-    *SWITCH.get_or_init(|| {
-        if std::env::var("PVC_INDEL_READ_END").is_ok_and(|value| value == "on") {
-            OneBaseReread::WhereTheReadsLieOnTheCutSide
-        } else {
-            OneBaseReread::Never
-        }
+    *SWITCH.get_or_init(|| match std::env::var("PVC_INDEL_READ_END").as_deref() {
+        Ok("off" | "reads") => OneBaseReread::Never,
+        _ => OneBaseReread::WhereTheReadsLieOnTheCutSide,
     })
 }
 

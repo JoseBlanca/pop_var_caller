@@ -2167,6 +2167,29 @@ over SL4.0ch01:1–10 Mb it changes 20 of 207,606 records; read by hand against 
 about 9 sample genotypes move towards GATK and about 4 away, the losses where a substitution
 extends a homopolymer the insertion also lengthens and single reads pass the half-the-reads test.
 
+**A spelling one base apart is re-read where its reads lie on the cut side (2026-12-20).** The
+guard above left every one-base case alone, and with it the reads of a one-base indel cut short
+beside a homopolymer, which the caller then counted as a second allele (GIAB HG002
+chr1:208,493,696: a homozygous one-base deletion after six `T`, three reads cut short spelling a
+substitution). The sequences cannot tell the two apart; where the reads lie can. A read cut short
+stops within a few bases of the indel, so nearly all of it lies on one side of the locus; reads of
+a real SNP lie on both sides about equally. A one-base spelling is re-read when it has fewer than
+half the other allele's complete reads across the cohort and, **in the sample**, at least three in
+four of its complete reads lie on the side a read cut short lies on (one, two and three reads must
+all lie there). The second condition is judged sample by sample, so a carrier of a real SNP keeps
+its reads while another sample's cut-short reads are re-read. It uses the count the walk already
+stores for the read-position penalty (reads with at least half their length left of the locus),
+which is coarser than "stops within a few bases". The three-in-four allowance comes from that
+site, where a fourth read has four mismatches of its own; it is not fitted.
+
+Measured on chr16 and chr19 to 22 of HG002 and HG06807 (bwa-mem2, each against its assembly
+truth, `doc/devel/reports/day_2026-12-19_indels.md` §6), change in false / missed indel records:
+30× −18 / −21 and −24 / −36; 10× −24 / −24 and −19 / −26; SNP records change by at most 6. Two
+deep human samples; not measured on a cohort or below 10×. With one or two reads the condition is
+met by half and a quarter of real SNPs' read sets by chance, which the half-the-reads condition
+limits only where the other allele has reads. `PVC_INDEL_READ_END=off` restores the guard for
+every one-base case, for a comparison run.
+
 **The flank matters only when the read showed more bases than the allele has.** While the read's
 bases fit inside the allele, the extended comparison and the comparison against the allele alone
 give the same answer. So the reference beyond the locus has to be read only for a locus that has

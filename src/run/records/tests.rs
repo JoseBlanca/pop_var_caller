@@ -1758,7 +1758,7 @@ fn a_spelling_with_an_unknown_base_counts_for_the_one_written_allele_it_agrees_w
 }
 
 // ---------------------------------------------------------------------
-// Spellings cut short, one base apart (`PVC_INDEL_READ_END=on`).
+// Spellings cut short, one base apart (off under `PVC_INDEL_READ_END=off`).
 // ---------------------------------------------------------------------
 
 /// The reference around GIAB HG002 chr1:208,493,696: a run of six `T`, then the `G` the sample
