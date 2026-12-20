@@ -781,8 +781,9 @@ impl Header {
                 "this pvc reads format {}.{} or a later {}.x; earlier psps lack the chain-id base \
                  read-backed phase needs, type their repeats without their flank window, carry no \
                  shared differences, charge their reads without a base-quality recalibration, \
-                 fold a read's misplacement into its error, carry no read classes, or carry no \
-                 shared-difference masks",
+                 fold a read's misplacement into its error, carry no read classes, carry no \
+                 shared-difference masks, or count two overlapping mates of a read pair as two \
+                 reads",
                 FORMAT_VERSION.0, FORMAT_VERSION.1, FORMAT_VERSION.0
             )));
         }
@@ -2280,6 +2281,37 @@ mod tests {
                 }
                 other => panic!("expected WrittenByAnotherPvc for {spelled}, got {other:?}"),
             }
+        }
+    }
+
+    /// **A psp of the minor before this one is refused, and told why and what to do.** A 1.7 psp
+    /// has this format's layout, but counts two overlapping mates of a read pair as two reads
+    /// where this pvc counts one (format 1.8), so it must not be called beside 1.8 psps.
+    #[test]
+    fn a_psp_of_the_minor_before_is_refused_and_told_to_be_written_again() {
+        let written = a_written_header();
+        let bytes = written.encode().expect("a valid header encodes");
+        let current = format!(
+            "format-version = \"{}.{}\"",
+            FORMAT_VERSION.0, FORMAT_VERSION.1
+        );
+        let before = format!(
+            "format-version = \"{}.{}\"",
+            FORMAT_VERSION.0,
+            FORMAT_VERSION.1 - 1
+        );
+        let body = body_of(&bytes);
+        assert!(body.contains(&current), "{body}");
+        match decoded(&framed(&body.replace(&current, &before))) {
+            Err(refused @ PspReadError::WrittenByAnotherPvc { found, .. }) => {
+                assert_eq!(found, (FORMAT_VERSION.0, FORMAT_VERSION.1 - 1));
+                let message = refused.to_string();
+                assert!(
+                    message.contains("overlapping mates") && message.contains("generate-psps"),
+                    "{message}"
+                );
+            }
+            other => panic!("expected WrittenByAnotherPvc, got {other:?}"),
         }
     }
 

@@ -570,7 +570,7 @@ tandem-repeat regions at 30× (one psp, 50,000 regions), the file shrank from 83
 81,818,345 (1.9%): the STR records hold more observations, and the generic path no longer writes a
 record for each flank base they took over.
 
-#### Formats 1.3 to 1.6 — recorded in the specs that made them
+#### Formats 1.3 to 1.8 — recorded in the specs that made them
 
 The next bumps changed what a field means rather than how the file is framed, so each is
 described where its design is. The constant's own documentation (`FORMAT_VERSION`,
@@ -588,6 +588,15 @@ described where its design is. The constant's own documentation (`FORMAT_VERSION
   The header gains, per read group, its top MAPQ, its fragment-length bound and whether it is
   paired ([`read_stray.md`](read_stray.md) §3.4). A read's error is written without MAPQ. A 1.5
   psp is refused.
+- **1.7** (2026-12-16): each observation's per-read-pair masks over its shared differences, the
+  body field `observation-shared-difference-masks` ([`read_stray.md`](read_stray.md)). A 1.6 psp
+  is refused.
+- **1.8** (2026-12-20): no change of layout. Two overlapping mates of one read pair are written
+  as one read at the positions both cover, so an observation's read counts and summed errors
+  differ from a 1.7 psp's wherever mates overlap
+  ([`locus_generation_pileup.md`](locus_generation_pileup.md), "Overlapping mates count as one
+  read"). A 1.7 psp is refused, so that the two ways of counting are not mixed in one cohort:
+  write it again with `generate-psps`.
 
 #### Why a head and not a second stream
 
