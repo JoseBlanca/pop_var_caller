@@ -429,6 +429,29 @@ removing a worktree loses no commit.
   cap (about 27,000 reads at 10,000 reads a position); a rewritten read keeps its old misplacement
   weight; clipped bases weigh 1 against about ½ for aligned ones at 2–3 reads.
 
+### 15. Review of the exact posterior (2026-12-20): what is left
+
+- **status:** open. Reviews: `doc/devel/reports/reviews/exact_posterior_core_2026-12-20.md` and
+  `exact_posterior_groups_multiallelic_2026-12-20.md`. Fixed on `review-principled`: a mixed
+  sample's sums underflowing to 0 / 0, which stopped a split-cohort run (cfc4c59c); sixteen or
+  more groups stopping the run (46600698); a scan made quadratic by mixed samples (581e69f7);
+  share moments outside a share's range at four or more alleles (69480c0a); guard tests at every
+  ploidy, hundreds of reads, groups of one sample or none (da5ade40, cfc4c59c); the specs.
+- **needs measuring before any change:** a mixed sample costs about 100 to 200 times a sample
+  wholly in one group (about 7,500 exponentials at three groups, against the spec's "30 times"):
+  the terms that do not depend on the sample could be computed once a point and group; the
+  ancestral points take about 2,000 to 2,600 incomplete-Beta evaluations a site at three groups,
+  against spec §7's 720; the core's per-sample loops read a table stored point by point.
+- **nits:** at the floor seed (`--diversity 0`) the middle of the frequency range is dropped, a
+  heterozygote probability of 1.3 × 10⁻¹⁵ against an exact 1.3 × 10⁻¹³, and the end rule's first
+  moment is off by 4 in 100,000; Newton at its step cap reports the previous point's curvature;
+  `END_WIDTH_MAX` never applies; the end rules allocate when the seed changes;
+  `WHOLLY_IN_ONE_GROUP` is defined twice; the drift density is computed twice a point;
+  `prior.max(0.0)` would hide a NaN prior.
+- **checked sound:** one group gives exactly what the two-allele core gives, at two alleles and at
+  three or more; the single-group path stays finite beside 2,000 reference-only samples at the
+  narrowest drift.
+
 ## Robustness table: every module against every kind of error
 
 Each step of pvc has to stay right under every kind of error in the data, not only the module built
