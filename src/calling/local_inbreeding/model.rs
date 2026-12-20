@@ -1171,22 +1171,27 @@ pub fn fit_not_inbred(
     chromosomes: &[ChromosomeSites],
     source: GenotypeFrequencySource,
 ) -> NotInbredFit {
-    let sites: Vec<(SiteTerms, [f64; 3])> = chromosomes
-        .iter()
-        .flat_map(|chromosome| chromosome.frequencies.iter().zip(&chromosome.likelihoods))
-        .map(|(&frequency, &likelihoods)| {
-            let terms = match source {
-                GenotypeFrequencySource::CohortFrequency => {
-                    cohort_site_terms(frequency, likelihoods)
-                }
-                GenotypeFrequencySource::OwnGenotypeFrequencies => SiteTerms {
-                    base: 0.0,
-                    slope: 0.0,
-                },
-            };
-            (terms, likelihoods)
-        })
-        .collect();
+    // **The sites are read from `chromosomes` on every iteration, not copied**: a copy cost 40
+    // bytes a site for every sample being fitted, the largest part of the fit's memory on a whole
+    // genome (review `windowed_inbreeding_2026-12-20.md`), for a few multiplications saved.
+    let sites = || {
+        chromosomes
+            .iter()
+            .flat_map(|chromosome| chromosome.frequencies.iter().zip(&chromosome.likelihoods))
+            .map(move |(&frequency, &likelihoods)| {
+                let terms = match source {
+                    GenotypeFrequencySource::CohortFrequency => {
+                        cohort_site_terms(frequency, likelihoods)
+                    }
+                    GenotypeFrequencySource::OwnGenotypeFrequencies => SiteTerms {
+                        base: 0.0,
+                        slope: 0.0,
+                    },
+                };
+                (terms, likelihoods)
+            })
+    };
+    let site_count: usize = chromosomes.iter().map(ChromosomeSites::len).sum();
     let mut parameters = ModelParameters {
         segment_bp: [1.0, 1.0],
         cluster_bp: 1.0,
@@ -1197,12 +1202,13 @@ pub fn fit_not_inbred(
     };
     let mut previous = f64::NEG_INFINITY;
     let mut kept = (f64::NEG_INFINITY, parameters);
+    let mut rate_sites = Vec::with_capacity(site_count);
     for _ in 0..MOST_SINGLE_VALUE_ITERATIONS {
         let mut log_likelihood = 0.0;
-        let mut rate_sites = Vec::with_capacity(sites.len());
+        rate_sites.clear();
         let mut genotypes = [0.0; 3];
-        for (terms, likelihoods) in &sites {
-            let before = genotype_prior_emissions(&parameters, terms, *likelihoods)[NON_AUTOZYGOUS];
+        for (terms, likelihoods) in sites() {
+            let before = genotype_prior_emissions(&parameters, &terms, likelihoods)[NON_AUTOZYGOUS];
             let rate = parameters.false_heterozygote_rate;
             let total = ((1.0 - rate) * before + rate * likelihoods[1]).max(f64::MIN_POSITIVE);
             log_likelihood += crate::float::ln(total);
