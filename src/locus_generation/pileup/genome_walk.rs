@@ -2304,10 +2304,10 @@ fn resolve_mate_overlap_at_pos(
                         // One fragment, one read (`MateOverlapRule`): the better mate stays,
                         // the other is dropped here and barred from the records this position
                         // reaches, as an indel loser is.
-                        let ln_error_a =
-                            table_of(&contributors[a]).ln_error(contributors[a].bq_baq_at_walker_pos);
-                        let ln_error_b =
-                            table_of(&contributors[b]).ln_error(contributors[b].bq_baq_at_walker_pos);
+                        let ln_error_a = table_of(&contributors[a])
+                            .ln_error(contributors[a].bq_baq_at_walker_pos);
+                        let ln_error_b = table_of(&contributors[b])
+                            .ln_error(contributors[b].bq_baq_at_walker_pos);
                         let keeper_idx = match ln_error_a.total_cmp(&ln_error_b) {
                             std::cmp::Ordering::Less => a,
                             std::cmp::Ordering::Greater => b,
@@ -2431,15 +2431,15 @@ fn resolve_mate_overlap_at_pos(
 /// `εa(1−εb) / (εa(1−εb) + εb(1−εa))`. (Both wrong, each to a different base, is `εa·εb·2/9`
 /// and is left out.) Never better than the kept mate's own error.
 fn ln_kept_base_wrong_given_disagreement(ln_error_kept: f64, ln_error_dropped: f64) -> f64 {
-    let kept = ln_error_kept.exp().clamp(0.0, 1.0);
-    let dropped = ln_error_dropped.exp().clamp(0.0, 1.0);
+    let kept = crate::float::exp(ln_error_kept).clamp(0.0, 1.0);
+    let dropped = crate::float::exp(ln_error_dropped).clamp(0.0, 1.0);
     let kept_wrong = kept * (1.0 - dropped);
     let dropped_wrong = dropped * (1.0 - kept);
     if kept_wrong + dropped_wrong <= 0.0 {
         // Two mates both charged no error at all and disagreeing: nothing separates them.
-        return 0.5f64.ln();
+        return crate::float::ln(0.5);
     }
-    (kept_wrong / (kept_wrong + dropped_wrong)).ln().max(ln_error_kept)
+    crate::float::ln(kept_wrong / (kept_wrong + dropped_wrong)).max(ln_error_kept)
 }
 
 /// Loser-selection for the indel-overlap case. BQ first, then
