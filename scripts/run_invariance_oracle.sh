@@ -9,7 +9,8 @@
 #   psp       call-from-psps at 1 thread, at each of THREAD_COUNTS, with the psps reversed, and
 #             with a narrow locus-building region: the same VCF
 #   direct    call-from-alignments at 1 thread, at each of THREAD_COUNTS, and with the alignments
-#             reversed: the same VCF; and with the fitted parameters, psp mode's VCF
+#             reversed: the same VCF; and with the fitted parameters, the VCF of psp mode with the
+#             windowed inbreeding off (the direct route has no first pass, so no segments)
 #   regions   call-from-psps with the fitted parameters over every region, and once per BED line
 #             with the results joined: the same records. Only with the hidden-dup filter off
 #             (--hidden-dup-fdr 0), whose false-discovery rate is a genome-wide quantity and so
@@ -191,7 +192,12 @@ call_direct direct_reversed "$threads" "--defaults --regions $regions" "${revers
 call_direct direct_fitted "$threads" "--parameters $parameters --regions $regions" \
   "${alignments[@]}"
 compare "direct: alignments reversed" "$out/direct_tn.vcf" "$out/direct_reversed.vcf" vcf
-compare "direct vs psp mode, fitted parameters" "$out/psp_tn.vcf" "$out/direct_fitted.vcf" vcf
+# Against a psp run with the windowed inbreeding off: call-from-alignments has no first pass,
+# so no segments, and a cohort with inbred samples is called differently by design (63 tomato
+# accessions: 1,497 lines apart with it on, none with it off).
+( export PVC_AUTOZYGOSITY=off; call_psps psp_no_segments "$threads" "" "${psp_files[@]}" )
+compare "direct vs psp mode, fitted parameters, windowed inbreeding off" \
+  "$out/psp_no_segments.vcf" "$out/direct_fitted.vcf" vcf
 
 echo "=== regions ==="
 # On the psp route, with the fitted parameters: the direct route measures the base-quality
