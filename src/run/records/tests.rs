@@ -1909,3 +1909,31 @@ fn a_one_base_spelling_whose_reads_end_just_past_the_locus_is_reread() {
         }
     }
 }
+
+/// **`PVC_LBQ_SNPS_ONLY=on` spares a locus with any indel allele the low-base-quality penalty**,
+/// and a locus of substitutions alone keeps it; without the switch nothing is spared.
+#[test]
+fn the_low_base_quality_penalty_for_snps_only_spares_loci_with_an_indel_allele() {
+    let alleles = |list: &'static [&'static [u8]]| list.iter().copied();
+    assert!(!low_base_quality_spares_this_locus(
+        true,
+        alleles(&[b"A", b"G"])
+    ));
+    assert!(!low_base_quality_spares_this_locus(
+        true,
+        alleles(&[b"AC", b"GC", b"GT"])
+    ));
+    assert!(low_base_quality_spares_this_locus(
+        true,
+        alleles(&[b"AC", b"A"])
+    ));
+    assert!(low_base_quality_spares_this_locus(
+        true,
+        alleles(&[b"A", b"G", b"AT"])
+    ));
+    assert!(!low_base_quality_spares_this_locus(
+        false,
+        alleles(&[b"AC", b"A"])
+    ));
+    assert!(!low_base_quality_spares_this_locus(true, alleles(&[])));
+}

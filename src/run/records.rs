@@ -310,6 +310,30 @@ pub(crate) enum OneBaseReread {
 /// argument, not fitted.
 const ON_THE_CUT_SIDE_OF_FOUR: f64 = 3.0;
 
+/// Whether the low-base-quality penalty is kept off loci with an indel allele. **A measurement
+/// switch, off unless `PVC_LBQ_SNPS_ONLY=on`** (`doc/devel/reports/day_2026-12-19_indels.md`);
+/// read once a process.
+fn low_base_quality_for_snps_only_from_environment() -> bool {
+    static SWITCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SWITCH.get_or_init(|| std::env::var("PVC_LBQ_SNPS_ONLY").is_ok_and(|value| value == "on"))
+}
+
+/// Whether a locus with these written alleles, the reference first, is spared the low-base-quality
+/// penalty when the penalty is for SNPs only: any allele of another length than the reference is
+/// an indel allele, and the whole locus is spared with it.
+fn low_base_quality_spares_this_locus<'a>(
+    snps_only: bool,
+    mut alleles: impl Iterator<Item = &'a [u8]>,
+) -> bool {
+    if !snps_only {
+        return false;
+    }
+    let Some(reference) = alleles.next() else {
+        return false;
+    };
+    alleles.any(|allele| allele.len() != reference.len())
+}
+
 /// [`reread_spellings_cut_short`] with the one-base case's setting given, not read from the
 /// environment.
 pub(crate) fn reread_spellings_cut_short_with<R>(
@@ -922,6 +946,14 @@ pub fn evidence_for_output(
 
     let (corrected_site_quality, artifact_penalties) = match locus.artifact_test_counts() {
         Some(counts) => {
+            let low_base_quality_weight = if low_base_quality_spares_this_locus(
+                low_base_quality_for_snps_only_from_environment(),
+                locus.alleles().iter(),
+            ) {
+                0.0
+            } else {
+                low_base_quality_weight
+            };
             let (quality, penalties) = correct_site_quality(
                 locus.uncorrected_site_quality(),
                 &counts,
