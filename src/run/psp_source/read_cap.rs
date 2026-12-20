@@ -69,7 +69,11 @@ pub struct Thinned {
 
 /// Thin every read group of `record` that has more than `cap` reads down to about `cap`,
 /// adding the reads removed to its `reads_discarded_by_cap`. See the module documentation.
-pub fn thin_to_read_cap(record: &mut SampleLocusObservations, cap: u32) -> Thinned {
+pub fn thin_to_read_cap(
+    record: &mut SampleLocusObservations,
+    cap: u32,
+    read_stray: ReadStray,
+) -> Thinned {
     // **The ordinary record leaves here, having allocated nothing.** This runs on every record a
     // run decodes from an older psp, and almost none of them hold more reads than the cap even
     // summed over every read group — in which case no single group can.
@@ -110,7 +114,7 @@ pub fn thin_to_read_cap(record: &mut SampleLocusObservations, cap: u32) -> Thinn
                 observation.chain_ids.retain(|id| splitmix64(*id) < cutoff);
                 observation.chain_ids.len() as f64 / named as f64
             };
-            scale(observation, fraction);
+            scale(observation, fraction, read_stray);
             removed += u64::from(before - observation.num_obs);
         }
     }
@@ -123,7 +127,7 @@ pub fn thin_to_read_cap(record: &mut SampleLocusObservations, cap: u32) -> Thinn
 
 /// Keep `fraction` of `observation`'s reads: every count and sum scaled by it, the counts
 /// rounded and the parts never above the whole.
-fn scale(observation: &mut SequenceObservation, fraction: f64) {
+fn scale(observation: &mut SequenceObservation, fraction: f64, read_stray: ReadStray) {
     let count = |value: u32| (f64::from(value) * fraction).round() as u32;
     let kept = count(observation.num_obs);
     if observation.num_obs == 0 {
@@ -138,10 +142,11 @@ fn scale(observation: &mut SequenceObservation, fraction: f64) {
     observation.q_sum = SummedLogError::from_nats(observation.q_sum.nats() * exact);
     observation.mapq_sum = (f64::from(observation.mapq_sum) * exact).round() as u32;
     observation.mapq_sum_sq = (observation.mapq_sum_sq as f64 * exact).round() as u64;
-    // The misplacement sums are scaled only under the read-stray model, which is the one that
-    // reads them per class: scaling them under the default would move its output, which keeps
-    // the unscaled sums it has always been given (`read_stray.md` §3.4).
-    if ReadStray::from_environment() == ReadStray::On {
+    // The misplacement sums are scaled only where the file was walked under the read-stray
+    // model, the one that reads them per class; without it they keep the unscaled sums that
+    // output has always been given (`read_stray.md` §3.4). The model is the file's, from its
+    // header, not the run's environment: calling scores the file by its header too.
+    if read_stray == ReadStray::On {
         observation.misplacement = observation.misplacement.scaled(exact, kept);
     }
     // Each class keeps its own share of the kept reads, rounded so the classes still sum to
@@ -204,7 +209,7 @@ mod tests {
             observation(0, b"A", 0..3_000),
             observation(0, b"C", 3_000..4_000),
         ]);
-        let removed = thin_to_read_cap(&mut thinned, 1_000);
+        let removed = thin_to_read_cap(&mut thinned, 1_000, ReadStray::On);
         let total: u32 = thinned.observations.iter().map(|o| o.num_obs).sum();
         assert!((900..=1_100).contains(&total), "kept {total}");
         assert_eq!(removed.reads, u64::from(4_000 - total));
@@ -252,7 +257,7 @@ mod tests {
             },
         ]);
         let mut thinned = record(vec![held]);
-        thin_to_read_cap(&mut thinned, 1_000);
+        thin_to_read_cap(&mut thinned, 1_000, ReadStray::On);
         let kept = &thinned.observations[0];
         assert_eq!(kept.classes.reads(), kept.num_obs);
         let low = kept
@@ -279,8 +284,8 @@ mod tests {
     fn the_same_reads_are_kept_at_neighbouring_positions() {
         let mut here = record(vec![observation(0, b"A", 0..4_000)]);
         let mut next = record(vec![observation(0, b"A", 10..4_010)]);
-        thin_to_read_cap(&mut here, 1_000);
-        thin_to_read_cap(&mut next, 1_000);
+        thin_to_read_cap(&mut here, 1_000, ReadStray::On);
+        thin_to_read_cap(&mut next, 1_000, ReadStray::On);
         let here: std::collections::HashSet<_> = here.observations[0].chain_ids.iter().collect();
         let shared_kept = next.observations[0]
             .chain_ids
@@ -305,7 +310,7 @@ mod tests {
             observation(0, b"A", 0..3_000),
             observation(1, b"A", 3_000..3_500),
         ]);
-        thin_to_read_cap(&mut thinned, 1_000);
+        thin_to_read_cap(&mut thinned, 1_000, ReadStray::On);
         let of = |group: u32| -> u32 {
             thinned
                 .observations
@@ -326,7 +331,7 @@ mod tests {
         let mut other = observation(0, b"ATATATAT", 3_000..4_000);
         other.chain_ids.clear();
         let mut thinned = record(vec![unnamed, other]);
-        thin_to_read_cap(&mut thinned, 1_000);
+        thin_to_read_cap(&mut thinned, 1_000, ReadStray::On);
         assert_eq!(thinned.observations[0].num_obs, 750);
         assert_eq!(thinned.observations[1].num_obs, 250);
     }
@@ -339,7 +344,42 @@ mod tests {
             observation(0, b"C", 600..1_000),
         ]);
         let mut thinned = original.clone();
-        assert_eq!(thin_to_read_cap(&mut thinned, 1_000), Thinned::default());
+        assert_eq!(
+            thin_to_read_cap(&mut thinned, 1_000, ReadStray::On),
+            Thinned::default()
+        );
         assert_eq!(thinned, original);
+    }
+
+    /// **The misplacement sums are scaled by the model the file was walked under**, which the
+    /// caller reads from the file's header: a file walked without the read-stray model keeps them
+    /// as written, one walked under it has them scaled with the reads, whatever the run's own
+    /// `PVC_READ_STRAY` says. 4,000 reads, 1,000 of them likely misplaced, capped at 1,000.
+    #[test]
+    fn the_misplacement_sums_are_scaled_under_the_files_own_model() {
+        let mut one = observation(0, b"A", 0..4_000);
+        one.misplacement = crate::types::MisplacementSums {
+            likely_misplaced_reads: 1_000,
+            likely_misplaced_ln_placed: crate::types::SummedLnPlaced::from_nats(-1_000.0),
+            ..crate::types::MisplacementSums::NONE
+        };
+        let original = record(vec![one]);
+
+        let mut off = original.clone();
+        thin_to_read_cap(&mut off, 1_000, ReadStray::Off);
+        assert_eq!(
+            off.observations[0].misplacement,
+            original.observations[0].misplacement
+        );
+
+        let mut on = original.clone();
+        thin_to_read_cap(&mut on, 1_000, ReadStray::On);
+        let kept = on.observations[0].num_obs;
+        assert!((900..=1_100).contains(&kept), "kept {kept}");
+        let misplaced = on.observations[0].misplacement.likely_misplaced_reads;
+        assert!(
+            misplaced < 1_000 && misplaced <= kept,
+            "{misplaced} likely misplaced of {kept} kept"
+        );
     }
 }
