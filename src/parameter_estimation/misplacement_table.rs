@@ -218,6 +218,10 @@ pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
     let mut aa_reads = vec![0.0; CLASSES];
     // The same without the sites' weights: what the class's rate rests on ([`ClassFit::reads_seen`]).
     let mut aa_reads_seen = vec![0.0; CLASSES];
+    // A fit with no site that has reads learns nothing, however many rounds it runs: every
+    // class stays empty. Stopped after the first, it gives the same fit (review 2026-12-20,
+    // finding 22).
+    let any_reads = sites.iter().any(|site| !site.reads.is_empty());
     for round in 0..MAX_ROUNDS {
         rounds = round + 1;
         let mut sums = Sums::default();
@@ -301,7 +305,7 @@ pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
         if shared > 0.0 {
             weights = sums.genotypes.map(|w| (w / shared).max(1e-12));
         }
-        if ln_likelihood - last < CONVERGED_RELATIVE_GAIN * ln_likelihood.abs() {
+        if !any_reads || ln_likelihood - last < CONVERGED_RELATIVE_GAIN * ln_likelihood.abs() {
             break;
         }
         last = ln_likelihood;
@@ -1585,5 +1589,25 @@ mod tests {
             "two reads at the fit's sites ({:?}), yet {entry:?}",
             fit.classes[thin]
         );
+    }
+
+    /// **A fit with no site that has reads stops after one round**: nothing it could learn
+    /// changes, and every `no_floor` read group is such a fit. Before, it ran all 300.
+    #[test]
+    fn a_fit_with_no_sites_stops_at_once() {
+        let empty = fit_read_group(&[]);
+        assert_eq!(empty.rounds, 1);
+        assert!(
+            empty
+                .classes
+                .iter()
+                .all(|class| class.reads == 0.0 && class.rate == 0.0)
+        );
+        let no_reads = fit_read_group(&[FitSite {
+            prior: SitePrior::Shared,
+            reads: Vec::new(),
+            weight: 1.0,
+        }]);
+        assert_eq!(no_reads.rounds, 1);
     }
 }
