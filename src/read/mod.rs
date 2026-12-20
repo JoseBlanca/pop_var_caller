@@ -26,6 +26,7 @@
 
 pub mod aligned_read;
 pub mod filtering;
+pub mod indel_read_end;
 pub mod input;
 pub mod left_align;
 #[cfg(test)]

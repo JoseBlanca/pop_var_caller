@@ -822,11 +822,21 @@ impl<R: RawRefSeq, P: ReadPreparer> Iterator for PreparedSampleReads<R, P> {
 
     fn next(&mut self) -> Option<PreparedRead> {
         loop {
+            // Under the read-end rule (`crate::read::indel_read_end`) a released read is judged
+            // and queued, and handed on once no later read can start before it.
+            if let Some(read) = self.misplacement.pop_read_end(false) {
+                return Some(read);
+            }
             if self.misplacement.oldest_is_ready(self.prepared_ended) {
-                return self.misplacement.release();
+                if !self.misplacement.rereads_ends() {
+                    return self.misplacement.release();
+                }
+                let reference = Arc::clone(&self.reference);
+                self.misplacement.release_to_read_ends(&*reference);
+                continue;
             }
             if self.prepared_ended {
-                return None;
+                return self.misplacement.pop_read_end(true);
             }
             let Some(raw) = self.next_raw() else {
                 self.prepared_ended = true;
@@ -1900,7 +1910,8 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             // that has no region and read the answer as end of input.
             done: true,
             misplacement: MisplacementLookahead::new(DEFAULT_MODEL)
-                .with_read_stray(ReadStray::from_environment()),
+                .with_read_stray(ReadStray::from_environment())
+                .with_read_ends(crate::read::indel_read_end::in_force_from_environment()),
             prepared_ended: true,
             reference: Arc::clone(&self.reference),
             left: LeftContext::new(),

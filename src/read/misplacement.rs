@@ -100,6 +100,7 @@ use std::collections::{BTreeMap, VecDeque};
 use crate::bam::alignment_input::CigarOp;
 use crate::float;
 use crate::read::PreparedRead;
+use crate::read::indel_read_end::IndelReadEnds;
 use crate::ref_seq::{RawRefSeq, RefSeqError};
 use crate::types::ContigId;
 
@@ -408,6 +409,10 @@ pub struct MisplacementLookahead {
     /// Holding it back changes no charge: it covers none of the columns of the reads released
     /// before it goes in.
     incoming: Option<HeldRead>,
+    /// **The read-end rule** ([`crate::read::indel_read_end`]), present only under
+    /// `PVC_INDEL_READ_END=reads`: it is shown every read's indels and substitutions as the
+    /// read goes in, and judges each read as it comes out.
+    read_ends: Option<Box<IndelReadEnds>>,
 }
 
 impl MisplacementLookahead {
@@ -431,6 +436,7 @@ impl MisplacementLookahead {
             gaps: BTreeMap::new(),
             spare: Vec::new(),
             incoming: None,
+            read_ends: None,
         }
     }
 
@@ -447,6 +453,37 @@ impl MisplacementLookahead {
     pub fn with_clip_gap_confirmed(mut self, on: bool) -> Self {
         self.clip_gap_confirmed = on;
         self
+    }
+
+    /// The same look-ahead with the read-end rule on or off
+    /// ([`crate::read::indel_read_end`]).
+    #[must_use]
+    pub fn with_read_ends(mut self, on: bool) -> Self {
+        self.read_ends = on.then(|| Box::new(IndelReadEnds::new()));
+        self
+    }
+
+    /// Whether released reads go through the read-end rule: then
+    /// [`release_to_read_ends`](Self::release_to_read_ends) and
+    /// [`pop_read_end`](Self::pop_read_end) replace [`release`](Self::release).
+    #[must_use]
+    pub fn rereads_ends(&self) -> bool {
+        self.read_ends.is_some()
+    }
+
+    /// Release the oldest held read into the read-end rule, which judges it and queues it.
+    pub fn release_to_read_ends<R: RawRefSeq + ?Sized>(&mut self, reference: &R) {
+        if let Some(read) = self.release()
+            && let Some(ends) = self.read_ends.as_mut()
+        {
+            ends.take(read, reference);
+        }
+    }
+
+    /// The next read the read-end rule has judged, in start order; `None` when none is ready
+    /// (with `ended`, when none is left) or the rule is off.
+    pub fn pop_read_end(&mut self, ended: bool) -> Option<PreparedRead> {
+        self.read_ends.as_mut()?.pop(ended)
     }
 
     /// The same look-ahead in `read_stray`'s mode.
@@ -470,6 +507,9 @@ impl MisplacementLookahead {
         self.depth_origin = 0;
         self.spare.truncate(SPARE_KEPT);
         self.spare.shrink_to(SPARE_KEPT);
+        if let Some(ends) = self.read_ends.as_mut() {
+            ends.reset();
+        }
     }
 
     #[must_use]
@@ -520,6 +560,9 @@ impl MisplacementLookahead {
         } else {
             Vec::new()
         };
+        if let Some(ends) = self.read_ends.as_mut() {
+            ends.observe(&read, &differences);
+        }
         let held = HeldRead {
             read,
             differences,
@@ -552,6 +595,9 @@ impl MisplacementLookahead {
         reference: &R,
     ) -> Result<(), RefSeqError> {
         let (mut differences, mut covered) = self.compare(read, reference)?;
+        if let Some(ends) = self.read_ends.as_mut() {
+            ends.observe(read, &differences);
+        }
         self.add_columns(read.alignment_start, &differences, &covered);
         if self.clip_gap_confirmed {
             for gap in gaps_of(read) {
@@ -838,6 +884,14 @@ impl MisplacementLookahead {
             differences.clear();
             covered.clear();
             self.spare.push((differences, covered));
+        }
+        // The read-end rule judges the read next, and needs its columns' depths before they go.
+        if let Some(mut ends) = self.read_ends.take() {
+            ends.note_depth(
+                read.alignment_start,
+                (read.alignment_start..=read.alignment_end).map(|at| self.reads_at(at)),
+            );
+            self.read_ends = Some(ends);
         }
         // Columns before the next read's first base are never asked about again: reads come out
         // in the order they went in, which is the stream's start order.
