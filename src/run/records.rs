@@ -310,12 +310,13 @@ pub(crate) enum OneBaseReread {
 /// argument, not fitted.
 const ON_THE_CUT_SIDE_OF_FOUR: f64 = 3.0;
 
-/// Whether the low-base-quality penalty is kept off loci with an indel allele. **A measurement
-/// switch, off unless `PVC_LBQ_SNPS_ONLY=on`** (`doc/devel/reports/day_2026-12-19_indels.md`);
-/// read once a process.
+/// Whether the low-base-quality penalty is kept off loci with an indel allele: **yes, since
+/// 2026-12-20** (`calling_quality.md` §6.6; measured in
+/// `doc/devel/reports/day_2026-12-19_indels.md` §7). `PVC_LBQ_SNPS_ONLY=off` charges every locus
+/// as before, for a comparison run. Read once a process.
 fn low_base_quality_for_snps_only_from_environment() -> bool {
     static SWITCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *SWITCH.get_or_init(|| std::env::var("PVC_LBQ_SNPS_ONLY").is_ok_and(|value| value == "on"))
+    *SWITCH.get_or_init(|| !std::env::var("PVC_LBQ_SNPS_ONLY").is_ok_and(|value| value == "off"))
 }
 
 /// Whether a locus with these written alleles, the reference first, is spared the low-base-quality

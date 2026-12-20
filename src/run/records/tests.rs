@@ -1910,8 +1910,8 @@ fn a_one_base_spelling_whose_reads_end_just_past_the_locus_is_reread() {
     }
 }
 
-/// **`PVC_LBQ_SNPS_ONLY=on` spares a locus with any indel allele the low-base-quality penalty**,
-/// and a locus of substitutions alone keeps it; without the switch nothing is spared.
+/// **A locus with any indel allele is spared the low-base-quality penalty**, and a locus of
+/// substitutions alone keeps it; under `PVC_LBQ_SNPS_ONLY=off` nothing is spared.
 #[test]
 fn the_low_base_quality_penalty_for_snps_only_spares_loci_with_an_indel_allele() {
     let alleles = |list: &'static [&'static [u8]]| list.iter().copied();
