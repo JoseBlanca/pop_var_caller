@@ -658,4 +658,21 @@ mod beyond_the_dense_grid_cases {
             }
         }
     }
+
+    /// **a cohort split into sixteen groups is called**, as fifteen are. The fit itself stops
+    /// at seven groups (six axes, `genetic_groups::mod.rs:192`), so only a parameters file written by
+    /// hand or by another tool reaches this; it should be called or refused when the file is read,
+    /// not panic at the first two-allele site.
+    #[test]
+    fn sixteen_groups_are_called() {
+        let mut draws = Draws(16);
+        let (shares, inbreeding) = layout(&[3; 16], 0);
+        let cohort = draw_site(&mut draws, 0.2, 0.2, &shares, &inbreeding, 5);
+        let got = run(&cohort, SEED, &[0.2; 16]);
+        for row in 0..cohort.likelihoods.len() {
+            let p = got.posterior(row);
+            assert!(p.iter().all(|v| v.is_finite() && *v >= 0.0), "row {row}");
+            assert!((p.iter().sum::<f64>() - 1.0).abs() < 1e-9, "row {row}");
+        }
+    }
 }

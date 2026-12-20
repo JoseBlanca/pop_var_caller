@@ -703,9 +703,18 @@ impl GroupedExactPosteriorScratch {
         // 3, second half: cells the curve reaches, or the curve with any one group left out.
         let points = self.ancestral_frequency.len();
         let variants = self.groups.len() + 1;
-        let mut totals = [f64::NEG_INFINITY; 16];
-        assert!(variants <= totals.len(), "at most fifteen groups");
-        for (variant, total) in totals.iter_mut().enumerate().take(variants) {
+        // On the stack for up to fifteen groups, which every fitted split is (the fit stops at
+        // seven); a file naming more takes a buffer of its own rather than stopping the run
+        // (review 2026-12-20).
+        let mut on_the_stack = [f64::NEG_INFINITY; 16];
+        let mut on_the_heap = Vec::new();
+        let totals: &mut [f64] = if variants <= on_the_stack.len() {
+            &mut on_the_stack[..variants]
+        } else {
+            on_the_heap.resize(variants, f64::NEG_INFINITY);
+            &mut on_the_heap
+        };
+        for (variant, total) in totals.iter_mut().enumerate() {
             let value = |t: usize| self.ancestral_curve(t, variant);
             let largest = (0..points).map(value).fold(f64::NEG_INFINITY, f64::max);
             let sum: f64 = (0..points).map(|t| float::exp(value(t) - largest)).sum();
