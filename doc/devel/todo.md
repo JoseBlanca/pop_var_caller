@@ -422,6 +422,16 @@ removing a worktree loses no commit.
   parameters file holds, including those an earlier first pass wrote: now stated in
   `read_stray.md` §3.3, no code change; (17) re-thinning now takes the read-stray mode from the
   psp's header (2a5d852d).
+- **a repeat straddling the gap between two BED lines is written twice** (found by the
+  invariance oracle on 63 tomato accessions, psps walked from a four-line BED with one-base gaps
+  between lines): the repeat bundle at SL4.0ch01:3,431,883–3,431,902 starts in the first line
+  (which ends at 3,431,886) and the second line's ground (from 3,431,888) builds it too, because
+  segmentation keeps a repeat tract whole across a region's edge. `call-from-psps --regions`
+  run once per line and joined then holds the record twice, which
+  `call_from_psps_regions.md` §5.2 promises cannot happen. Needs a rule for which region owns a
+  locus that crosses an edge (the one holding its first base is the natural one). Only arises
+  when the psps' regions themselves have gaps inside a contig; one region per chromosome, the
+  documented recipe, does not hit it.
 - **before adopting `PVC_INDEL_READ_END=reads` or `PVC_CLIP_MISMATCH`** (25; review
   `day_ports_indel_read_end_and_clips_2026-12-20.md`, tests A1–A3 and B1 there): a clip at the far
   end of a repeat is not spared by the gap inside it; an end whose clip matches the reference is
