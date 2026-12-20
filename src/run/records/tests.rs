@@ -1937,3 +1937,24 @@ fn the_low_base_quality_penalty_for_snps_only_spares_loci_with_an_indel_allele()
     ));
     assert!(!low_base_quality_spares_this_locus(true, alleles(&[])));
 }
+/// **Review, 2026-12-20.** A sample's one read of a real `G>T` is not the deletion cut short just
+/// because another sample carries the deletion: this sample has no read of the deletion at all.
+#[test]
+fn a_lone_snp_read_is_not_reread_for_a_deletion_its_sample_does_not_carry() {
+    for left in [0, 1] {
+        let observation = one_base_locus(
+            vec![
+                one_base_sample(0, &[(1, 30, 15)]),
+                one_base_sample(1, &[(0, 2, 1), (2, 1, left)]),
+            ],
+            ONE_BASE_ON,
+        );
+        let carrier = &observation.per_sample[1];
+        assert!(
+            carrier.partials.is_empty(),
+            "the SNP read lying {} of the locus was re-read: {:?}",
+            if left == 1 { "left" } else { "right" },
+            carrier.partials
+        );
+    }
+}

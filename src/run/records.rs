@@ -385,6 +385,9 @@ where
     // Such a spelling can fit at both borders (a deleted `G` between two `T`s spells `TT` either
     // way), so both are kept, `(right, left)`, and each sample's reads choose.
     let mut one_base_apart = vec![(false, false); observation.alleles.len()];
+    // The allele each such spelling was matched against: a sample's own reads of it decide, below,
+    // whether that sample's reads of the spelling can be its carriers' reads cut short.
+    let mut cut_from = vec![0_usize; observation.alleles.len()];
     for (spelling, bases) in observation.alleles.iter().enumerate().skip(1) {
         // **Never a spelling shorter than the reference.** A deletion's own allele is a prefix of
         // the reference's whenever it removes the locus's last bases, and a read carrying it
@@ -461,6 +464,7 @@ where
                 });
                 if one_base_here {
                     one_base_apart[spelling] = (at_the_right, at_the_left);
+                    cut_from[spelling] = longer;
                 }
                 break;
             }
@@ -493,6 +497,17 @@ where
             let (fits_right, fits_left) = one_base_apart[row.allele];
             if fits_right || fits_left {
                 let (reads, left) = reads_and_left[row.allele];
+                // **Only in a sample with reads of the allele it would be cut from.** The count
+                // guard above is cohort-wide, so a common one-base indel passes it in every
+                // sample; a sample with fewer complete reads of that allele than of the spelling
+                // has too few carriers' reads to have been cut short, and its spelling is read as
+                // it stands. At one sample the cohort guard already implies this one. Without
+                // it, a sample's lone read of a real SNP beside a common deletion was re-read 1
+                // time in 2, and every time where the spelling fits both borders (review
+                // 2026-12-20, finding 2).
+                if reads_and_left[cut_from[row.allele]].0 < reads {
+                    return true;
+                }
                 // Cut at the right border, the read ends just past the locus and lies left of it;
                 // cut at the left border, it starts just before and lies right of it.
                 let enough =
