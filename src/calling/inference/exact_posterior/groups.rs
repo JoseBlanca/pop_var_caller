@@ -1038,7 +1038,9 @@ impl GroupedExactPosteriorScratch {
         log_z.resize(ancestral * group_count * 3, 0.0); // ln Z, mean, second moment
         for (g, group) in self.groups.iter().enumerate() {
             let share = self.shares[row * group_count + g];
-            let index = group.members.iter().position(|&r| r == row);
+            // Members are pushed in row order ([`Self::finish_rows`]), so the list is sorted: a
+            // binary search, where a scan made a cohort of mostly mixed samples quadratic.
+            let index = group.members.binary_search(&row).ok();
             let members = group.members.len();
             let points = group.frequency.len();
             for t in 0..ancestral {
