@@ -456,8 +456,8 @@ removing a worktree loses no commit.
   heterozygote probability of 1.3 × 10⁻¹⁵ against an exact 1.3 × 10⁻¹³, and the end rule's first
   moment is off by 4 in 100,000; Newton at its step cap reports the previous point's curvature;
   `END_WIDTH_MAX` never applies; the end rules allocate when the seed changes;
-  `WHOLLY_IN_ONE_GROUP` is defined twice; the drift density is computed twice a point;
-  `prior.max(0.0)` would hide a NaN prior.
+  the drift density is computed twice a point. (`WHOLLY_IN_ONE_GROUP` defined twice, and
+  `prior.max(0.0)` hiding a NaN prior, fixed on `review-principled`.)
 - **checked sound:** one group gives exactly what the two-allele core gives, at two alleles and at
   three or more; the single-group path stays finite beside 2,000 reference-only samples at the
   narrowest drift.

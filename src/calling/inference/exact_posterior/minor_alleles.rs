@@ -32,7 +32,9 @@
 //! **At one sample this is the loop's Dirichlet-multinomial prior**, and at two alleles with the
 //! reference the major allele it is the two-allele exact posterior.
 
-use super::groups::{GroupedCopiesRow, GroupedExactPosteriorScratch};
+// A sample's share in a group at or above which it is wholly in that group: the grouped
+// two-allele computation's threshold, so both split the cohort the same way.
+use super::groups::{GroupedCopiesRow, GroupedExactPosteriorScratch, WHOLLY_IN_ONE_GROUP};
 use super::{CopiesRow, ExactPosteriorScratch};
 use crate::calling::genotype_table::GenotypeTableView;
 use crate::calling::quality::reads_said_nothing;
@@ -43,9 +45,6 @@ use crate::types::{InbreedingF, LogProb};
 /// Passes of the preliminary plug-in posterior. Its copies only pick the major allele and set
 /// the starting shares, and need not converge (spec §3.1).
 const PRELIMINARY_PASSES: usize = 5;
-/// A sample's share in a group at or above which it is wholly in that group, as for the grouped
-/// two-allele computation.
-const WHOLLY_IN_ONE_GROUP: f64 = 0.999;
 
 /// What one sample's row holds, as the caller hands it over.
 pub(crate) struct MultiAlleleRow<'a> {
@@ -783,6 +782,11 @@ impl MinorAllelesScratch {
                         prior += f * minor_mean * self.share_mean[row * allele_count + allele];
                     }
                 }
+                // `max` would turn a NaN prior into 0 without a word.
+                debug_assert!(
+                    !prior.is_nan(),
+                    "sample row {row}'s prior for genotype {g} is NaN"
+                );
                 let value = self.likelihood[row * genotype_count + g] * prior.max(0.0);
                 self.posterior[row * genotype_count + g] = value;
                 total += value;
