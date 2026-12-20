@@ -513,18 +513,31 @@ pub fn site_improbable_under_aa(reads: &[ClassReads], fit: &ReadGroupFit, top_ma
     poisson_at_least(reference, expected) < SET_ASIDE_TAIL
 }
 
-/// `P(X ≥ k)` for `X` Poisson with mean `mean`, summed from `k` up: the terms fall fast where the
-/// mean is far below `k`, which is the only case the set-aside asks about.
+/// `P(X ≥ k)` for `X` Poisson with mean `mean`: summed from `k` up where `k` is above the mean, and
+/// one minus the terms below `k` where it is not.
 fn poisson_at_least(k: u32, mean: f64) -> f64 {
     if mean <= 0.0 {
         return if k == 0 { 1.0 } else { 0.0 };
     }
     let ln_mean = float::ln(mean);
+    let term_at = |i: u32| {
+        float::exp(-mean + f64::from(i) * ln_mean - crate::genetics::lgamma(f64::from(i) + 1.0))
+    };
+    // **At or below the mean, one minus the terms below `k`.** Summed from `k` up, the terms rise
+    // to the mode before they fall, and 200 of them stop short of it at a deep site: at a mean of
+    // 600 the sum from 300 gave about 2 in 100,000 where the answer is about 1, and a site with
+    // half the reference reads its class rate predicts was set aside as improbable (review
+    // 2026-12-20, finding 8).
+    if f64::from(k) <= mean {
+        let below: f64 = (0..k).map(term_at).sum();
+        return (1.0 - below).clamp(0.0, 1.0);
+    }
+    // Above the mean the terms only fall, slowly just above a deep mean: ten of its standard
+    // deviations past `k` leave nothing a tail of 1e-3 could notice.
+    let span = 200 + mean.sqrt().ceil() as u32 * 10;
     let mut total = 0.0;
-    for i in k..k + 200 {
-        let term = float::exp(
-            -mean + f64::from(i) * ln_mean - crate::genetics::lgamma(f64::from(i) + 1.0),
-        );
+    for i in k..k.saturating_add(span) {
+        let term = term_at(i);
         total += term;
         if term < total * 1e-12 {
             break;
@@ -1609,5 +1622,49 @@ mod tests {
             weight: 1.0,
         }]);
         assert_eq!(no_reads.rounds, 1);
+    }
+    /// Review: a site with half the reference reads its class rate predicts is not improbable.
+    #[test]
+    fn a_site_below_its_expected_reference_count_is_not_improbable() {
+        let tail = poisson_at_least(300, 600.0);
+        assert!(tail > 0.99, "P(X ≥ 300) at mean 600 is {tail}");
+        let k = class_index(2, IN_PLACE);
+        let fit = fit_with(&[(k, 10_000.0, 0.3)]);
+        let reads = [ClassReads {
+            class: k,
+            reference: 300,
+            alternative: 1_700,
+            error: 1e-3,
+        }];
+        assert!(!site_improbable_under_aa(&reads, &fit, 60));
+    }
+
+    /// **The tail agrees with its direct sum on both sides of the mean.**
+    #[test]
+    fn the_poisson_tail_is_one_minus_the_lower_sum_at_or_below_the_mean() {
+        let direct = |k: u32, mean: f64| -> f64 {
+            (k..k + 2_000)
+                .map(|i| {
+                    float::exp(
+                        -mean + f64::from(i) * float::ln(mean)
+                            - crate::genetics::lgamma(f64::from(i) + 1.0),
+                    )
+                })
+                .sum()
+        };
+        for (k, mean) in [
+            (300, 600.0),
+            (595, 600.0),
+            (601, 600.0),
+            (640, 600.0),
+            (3, 2.0),
+        ] {
+            let tail = poisson_at_least(k, mean);
+            assert!(
+                (tail - direct(k, mean)).abs() < 1e-9,
+                "P(X ≥ {k}) at mean {mean}: {tail} against {}",
+                direct(k, mean)
+            );
+        }
     }
 }
