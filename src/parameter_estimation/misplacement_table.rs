@@ -174,6 +174,12 @@ pub struct ClassFit {
     pub misplaced: f64,
     /// `misplaced / reads`, within the fit's bounds; 0 where the class has no reads.
     pub rate: f64,
+    /// **The reads the class was actually seen in**: [`reads`](Self::reads) without the sites'
+    /// sampling weights. The rate is a ratio of weighted counts, but how much evidence it rests
+    /// on is this count, and [`MIN_CLASS_READS`] is compared with it. Compared with the weighted
+    /// count, a class seen in two reads at sites that each stand for 64 passed the bar of 100 and
+    /// kept a rate of its own, fitted at about one half (review 2026-12-20, finding 3).
+    pub reads_seen: f64,
 }
 
 /// **One read group's fit.**
@@ -210,11 +216,14 @@ pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
     // counted under AA, over the reads AA holds. In a heterozygote `m_k` and `h_k` trade against
     // each other; at RR the site was found because alternative reads were seen.
     let mut aa_reads = vec![0.0; CLASSES];
+    // The same without the sites' weights: what the class's rate rests on ([`ClassFit::reads_seen`]).
+    let mut aa_reads_seen = vec![0.0; CLASSES];
     for round in 0..MAX_ROUNDS {
         rounds = round + 1;
         let mut sums = Sums::default();
         misplaced.iter_mut().for_each(|m| *m = 0.0);
         aa_reads.iter_mut().for_each(|m| *m = 0.0);
+        aa_reads_seen.iter_mut().for_each(|m| *m = 0.0);
         let mut het_alt = vec![0.0; CLASSES];
         let mut het_own = vec![0.0; CLASSES];
         ln_likelihood = 0.0;
@@ -246,6 +255,7 @@ pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
                     *sum += site.weight * p;
                 }
             }
+            let aa_posterior_unweighted = posterior[2];
             let posterior = posterior.map(|p| site.weight * p);
             // The expected misplaced reads, by genotype and allele.
             for r in &site.reads {
@@ -260,6 +270,8 @@ pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
                     if g == 2 {
                         misplaced[r.class] += n_ref * tau_ref + n_alt * tau_alt;
                         aa_reads[r.class] += n_ref + n_alt;
+                        aa_reads_seen[r.class] +=
+                            aa_posterior_unweighted * f64::from(r.reference + r.alternative);
                     }
                     if g < 2 {
                         sums.stray_alternative[g] += n_alt * tau_alt;
@@ -299,6 +311,7 @@ pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
             reads: aa_reads[k],
             misplaced: misplaced[k],
             rate: if aa_reads[k] > 0.0 { rate[k] } else { 0.0 },
+            reads_seen: aa_reads_seen[k],
         })
         .collect();
     ReadGroupFit {
@@ -485,7 +498,7 @@ pub fn site_improbable_under_aa(reads: &[ClassReads], fit: &ReadGroupFit, top_ma
         .iter()
         .map(|r| {
             let class = fit.classes[r.class];
-            let rate = if class.reads >= MIN_CLASS_READS {
+            let rate = if class.reads_seen >= MIN_CLASS_READS {
                 class.rate
             } else {
                 stated_chance(mapq_part_of(r.class), top_mapq)
@@ -601,7 +614,7 @@ pub fn table_of(
     } else {
         own.classes[floor_class]
     };
-    let floor = (floor_fit.reads >= MIN_CLASS_READS).then_some(floor_fit.rate);
+    let floor = (floor_fit.reads_seen >= MIN_CLASS_READS).then_some(floor_fit.rate);
     let phi = floor.unwrap_or(0.0);
     let mut entries = vec![None; CLASSES];
     // Every fingerprinted class of the read group pooled: a fingerprinted class's second fallback.
@@ -626,16 +639,16 @@ pub fn table_of(
                 }
                 let fit = own.classes[k];
                 let over_groups = pooled(sample.iter().map(|f| f.classes[k]));
-                let chosen = if fit.reads >= MIN_CLASS_READS {
+                let chosen = if fit.reads_seen >= MIN_CLASS_READS {
                     Some((fit, ClassWarrant::Fitted))
-                } else if fit.reads > 0.0 && over_mates.reads >= MIN_CLASS_READS {
+                } else if fit.reads > 0.0 && over_mates.reads_seen >= MIN_CLASS_READS {
                     Some((over_mates, ClassWarrant::PooledOverMates))
                 } else if fingerprinted
                     && fit.reads > 0.0
-                    && all_fingerprinted.reads >= MIN_CLASS_READS
+                    && all_fingerprinted.reads_seen >= MIN_CLASS_READS
                 {
                     Some((all_fingerprinted, ClassWarrant::PooledOverFingerprinted))
-                } else if fit.reads > 0.0 && over_groups.reads >= MIN_CLASS_READS {
+                } else if fit.reads > 0.0 && over_groups.reads_seen >= MIN_CLASS_READS {
                     Some((over_groups, ClassWarrant::PooledOverReadGroups))
                 } else {
                     None
@@ -665,10 +678,13 @@ pub fn table_of(
 
 /// Classes pooled: their reads and expected misplaced reads summed.
 fn pooled(classes: impl Iterator<Item = ClassFit>) -> ClassFit {
-    let (reads, misplaced) = classes.fold((0.0, 0.0), |(r, m), c| (r + c.reads, m + c.misplaced));
+    let (reads, misplaced, reads_seen) = classes.fold((0.0, 0.0, 0.0), |(r, m, s), c| {
+        (r + c.reads, m + c.misplaced, s + c.reads_seen)
+    });
     ClassFit {
         reads,
         misplaced,
+        reads_seen,
         rate: if reads > 0.0 {
             (misplaced / reads).clamp(RATE_BOUNDS.0, RATE_BOUNDS.1)
         } else {
@@ -1003,6 +1019,7 @@ impl SettledTally {
                     reads: n,
                     misplaced: rate * n,
                     rate,
+                    reads_seen: n,
                 }
             })
             .collect();
@@ -1371,6 +1388,7 @@ mod tests {
                 reads,
                 misplaced: reads * rate,
                 rate,
+                reads_seen: reads,
             };
         }
         ReadGroupFit {
@@ -1532,5 +1550,40 @@ mod tests {
     fn the_foreign_share_divides_the_floor_by_the_chance_a_foreign_read_shows_the_reference() {
         assert!((foreign_share(0.006, 1.0 / 3.0) - 0.018).abs() < 1e-12);
         assert_eq!(foreign_share(0.9, 0.5), 0.5);
+    }
+    /// Review: a class seen in two reads at the fit's sites does not keep its own rate, however many
+    /// sites each kept site stands for.
+    #[test]
+    fn a_class_of_two_sampled_reads_is_not_fitted_on_its_own() {
+        let top = class_index(TOP_MAPQ_PART, IN_PLACE);
+        let thin = class_index(3, 1); // MAPQ 30–39, mate elsewhere
+        let read = |class, reference, alternative| ClassReads {
+            class,
+            reference,
+            alternative,
+            error: 1e-3,
+        };
+        // A tier whose cutoff halved six times: each kept site stands for 64.
+        let weight = 64.0;
+        let mut sites: Vec<FitSite> = (0..2_000)
+            .map(|_| FitSite {
+                prior: SitePrior::Shared,
+                reads: vec![read(top, 0, 30)],
+                weight,
+            })
+            .collect();
+        sites.push(FitSite {
+            prior: SitePrior::Shared,
+            reads: vec![read(top, 0, 30), read(thin, 1, 1)],
+            weight,
+        });
+        let fit = fit_read_group(&sites);
+        let table = table_of(&fit, &[&fit], 60, true);
+        let entry = table.entries[thin];
+        assert!(
+            entry.is_none_or(|e| e.warrant == ClassWarrant::Stated),
+            "two reads at the fit's sites ({:?}), yet {entry:?}",
+            fit.classes[thin]
+        );
     }
 }
