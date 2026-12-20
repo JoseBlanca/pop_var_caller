@@ -405,8 +405,10 @@ removing a worktree loses no commit.
   - (14) **A psp records neither the mate rule nor `PVC_INDEL_READ_END=reads`**: a header key, or
     remove the switches after the 3x measurement.
 - **needs measuring:** (15) the misplacement fit's stopping rule; (18) decoding memory at 16-lane
-  samples, the parameters file's quadratic split at thousands of samples, the mixture's doubled
-  generic rows; (19) the deep threshold of 15 reads, and the hybrid check spec §5.2 describes but
+  samples. The rest of (18) is settled: the parameters file's rows are now matched by lookup
+  (d48409fa; 0.46 s → 0.007 s a call at 1,000 samples of five lanes), and the mixture's second
+  generic row costs under 5 in 100 of calling (16 tomato samples, 100 kb: 1.37–1.43 s with it,
+  1.37 s with `PVC_READ_STRAY_SITE=off`), so it is left as it is; (19) the deep threshold of 15 reads, and the hybrid check spec §5.2 describes but
   nothing builds.
 - **the parameters file's `[misplacement]` note** (23) still says the section is read only under
   `PVC_READ_STRAY=on` and leaves out the `pooled_over_fingerprinted` warrant
