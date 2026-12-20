@@ -424,14 +424,15 @@ removing a worktree loses no commit.
   psp's header (2a5d852d).
 - **a repeat straddling the gap between two BED lines is written twice** (found by the
   invariance oracle on 63 tomato accessions, psps walked from a four-line BED with one-base gaps
-  between lines): the repeat bundle at SL4.0ch01:3,431,883–3,431,902 starts in the first line
-  (which ends at 3,431,886) and the second line's ground (from 3,431,888) builds it too, because
-  segmentation keeps a repeat tract whole across a region's edge. `call-from-psps --regions`
-  run once per line and joined then holds the record twice, which
-  `call_from_psps_regions.md` §5.2 promises cannot happen. Needs a rule for which region owns a
-  locus that crosses an edge (the one holding its first base is the natural one). Only arises
-  when the psps' regions themselves have gaps inside a contig; one region per chromosome, the
-  documented recipe, does not hit it.
+  between lines): the STR record at SL4.0ch01:3,431,897 (REF `TAAAAT`, repeat 3,431,889–3,431,896,
+  the bundle's locus from 3,431,883) is written by the run over the first line, which holds the
+  locus's first base (the line ends at 3,431,886), and also by the run over the second line, whose
+  ground starts at 3,431,888, after it. The whole-BED run writes it once. So the builder's rule
+  that discards a locus opened before its own ground (`call_from_psps_regions.md` §5.2) did not
+  apply here; the likely cause, not yet traced, is that the psps were walked over the same
+  four-line BED and each walk region stored the tract, the second clipped to start inside its own
+  ground. Only arises when the psps' own regions have gaps inside a contig and the split follows
+  those gaps; one region per chromosome, the documented recipe, does not hit it.
 - **before adopting `PVC_INDEL_READ_END=reads` or `PVC_CLIP_MISMATCH`** (25; review
   `day_ports_indel_read_end_and_clips_2026-12-20.md`, tests A1–A3 and B1 there): a clip at the far
   end of a repeat is not spared by the gap inside it; an end whose clip matches the reference is
