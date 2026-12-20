@@ -429,9 +429,11 @@ removing a worktree loses no commit.
   locus's first base (the line ends at 3,431,886), and also by the run over the second line, whose
   ground starts at 3,431,888, after it. The whole-BED run writes it once. So the builder's rule
   that discards a locus opened before its own ground (`call_from_psps_regions.md` §5.2) did not
-  apply here; the likely cause, not yet traced, is that the psps were walked over the same
-  four-line BED and each walk region stored the tract, the second clipped to start inside its own
-  ground. Only arises when the psps' own regions have gaps inside a contig and the split follows
+  apply here. Checked: the psp stores the bundle once (`pvc dev inspect-psp`, one locus
+  3,431,883–3,431,902); the second run builds it at 1 thread and at 6, and its `--explain-loci`
+  shows the locus starting at 3,431,883 while its log gives its analysed ground as
+  3,431,888–3,456,886. So something hands that builder ground reaching back to the tract's start;
+  the segmentation, which keeps a repeat tract whole, is the first suspect. Only arises when the psps' own regions have gaps inside a contig and the split follows
   those gaps; one region per chromosome, the documented recipe, does not hit it.
 - **before adopting `PVC_INDEL_READ_END=reads` or `PVC_CLIP_MISMATCH`** (25; review
   `day_ports_indel_read_end_and_clips_2026-12-20.md`, tests A1–A3 and B1 there): a clip at the far
