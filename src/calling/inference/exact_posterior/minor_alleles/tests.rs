@@ -431,3 +431,23 @@ fn a_split_cohort_with_almost_no_minor_copies_holds_the_shares_drift_in_range() 
         assert!((total - 1.0).abs() < 1e-12, "row {row}");
     }
 }
+
+/// **Normalised share moments stay those of a share**: `E[s]² ≤ E[s²] ≤ E[s]`. The review's case
+/// (2026-12-20): means summing to 0.99 with one allele's mean 0.985 and second moment 0.980 gave
+/// a normalised second moment above its mean, a negative cross moment for the pair, and a prior
+/// of 0 for its genotype.
+#[test]
+fn normalised_share_moments_stay_those_of_a_share() {
+    let mut mean = [0.985, 0.003, 0.002];
+    let mut second = [0.980, 0.000_02, 0.000_01];
+    normalise_share_moments(&mut mean, &mut second);
+    assert!((mean.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    for (m, s) in mean.iter().zip(&second) {
+        assert!(*s <= *m && *s >= m * m, "mean {m}, second moment {s}");
+    }
+    // Moments already in range are only divided.
+    let mut mean = [0.5, 0.3, 0.2];
+    let mut second = [0.3, 0.1, 0.05];
+    normalise_share_moments(&mut mean, &mut second);
+    assert_eq!(second, [0.3, 0.1, 0.05]);
+}

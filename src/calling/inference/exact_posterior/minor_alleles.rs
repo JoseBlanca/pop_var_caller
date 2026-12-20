@@ -626,11 +626,7 @@ impl MinorAllelesScratch {
                 mean[other] = 1.0 - mean[first];
                 second[other] = 1.0 - 2.0 * mean[first] + second[first];
             } else {
-                let total: f64 = mean.iter().sum();
-                for (m, s) in mean.iter_mut().zip(second.iter_mut()) {
-                    *m /= total;
-                    *s /= total * total;
-                }
+                normalise_share_moments(mean, second);
             }
         }
     }
@@ -829,6 +825,21 @@ fn vec_zeroed(buffer: &mut Vec<f64>, len: usize) -> Vec<f64> {
     out.clear();
     out.resize(len, 0.0);
     out
+}
+
+/// **The minor alleles' share moments made those of shares that sum to one**, at four or more
+/// alleles, where each share was integrated on its own: the means divided by their total `T`, the
+/// second moments by `T²`. A share lies in [0, 1], so its second moment lies in [E[s]², E[s]];
+/// divided by `T²` against the mean's `T`, it can leave that range when the means sum below 1, and
+/// a pair of minor alleles then got a negative cross moment and its genotype a prior of 0
+/// (review 2026-12-20). It is held in the range; within it nothing moves.
+fn normalise_share_moments(mean: &mut [f64], second: &mut [f64]) {
+    let total: f64 = mean.iter().sum();
+    for (m, s) in mean.iter_mut().zip(second.iter_mut()) {
+        *m /= total;
+        *s /= total * total;
+        *s = s.clamp(*m * *m, *m);
+    }
 }
 
 #[cfg(test)]
