@@ -262,7 +262,7 @@ pub(super) fn report_lines(section: &Misplacement) -> Vec<String> {
                 .map(|class| {
                     format!(
                         "{}{}{}:{:.1}",
-                        if class.mapq_part == 26 {
+                        if usize::from(class.mapq_part) == crate::parameter_estimation::misplacement_table::TOP_MAPQ_PART {
                             "top".to_owned()
                         } else {
                             format!("{}x", class.mapq_part)

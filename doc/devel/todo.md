@@ -408,6 +408,10 @@ removing a worktree loses no commit.
   samples, the parameters file's quadratic split at thousands of samples, the mixture's doubled
   generic rows; (19) the deep threshold of 15 reads, and the hybrid check spec §5.2 describes but
   nothing builds.
+- **the parameters file's `[misplacement]` note** (23) still says the section is read only under
+  `PVC_READ_STRAY=on` and leaves out the `pooled_over_fingerprinted` warrant
+  (`parameters_file/to_toml.rs`). The note is part of the file's bytes: correcting it moves three
+  cross-platform checksums, so it waits for the next change that moves them anyway.
 - **smaller:** (16) with autozygosity off, `call-from-psps` reuses shallow rows an earlier first
   pass wrote into the same `--parameters`; (17) re-thinning reads the read-stray mode from the
   environment, not the psps.

@@ -1934,7 +1934,8 @@ pub(super) struct OpenPileupRecordTable {
     /// `ia/reviews/pileup_2026-05-11.md`.
     max_record_span: u32,
     /// **Whether a mate-overlap loser is any pair's worse mate, and not only an indel
-    /// contest's** (`PVC_MATE_OVERLAP=fragment`, [`MateOverlapRule`](super::MateOverlapRule)).
+    /// contest's** (`PVC_MATE_OVERLAP=fragment`, and the default rule
+    /// [`FragmentPosterior`](super::MateOverlapRule::FragmentPosterior)).
     /// Two things in [`process_position`] then change, both because every pair at a position
     /// now leaves a loser and the better mate is chosen position by position:
     ///

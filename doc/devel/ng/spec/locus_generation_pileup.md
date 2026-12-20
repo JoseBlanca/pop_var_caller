@@ -648,6 +648,13 @@ The rule (`MateOverlapRule::FragmentPosterior` in `locus_generation/pileup/mod.r
   `εa(1−εb) / (εa(1−εb) + εb(1−εa))`: one half for two equal mates, about `εa/εb` when the dropped
   mate is much worse. It is never charged less than the kept mate's own error. This replaces the
   0.8 factor of the samtools rule.
+- **Records several positions wide** (an indel's record): the mates are contested position by
+  position, but a record never bars both mates of one pair. The mate that loses at the first
+  position both cover inside the record is barred from it, and its mate stands for the fragment
+  over the whole record. That mate is chosen by the quality at that one position, not by how much
+  of the record it covers, so a mate covering only the record's last base can stand for one
+  spanning it all, and the fragment then leaves no complete read in the record. Open: review
+  2026-12-20, finding 7 (`doc/devel/reports/reviews/principled_2026-12-20_evaluation.md`).
 
 Measured on chr16 and chr19 to 22 of HG002 and HG06807, bwa-mem2, each against its assembly truth
 (`doc/devel/reports/day_2026-12-19_mateoverlap.md`), change in false / missed SNP records: at 10×
@@ -662,7 +669,8 @@ comparison; a psp does not record which rule wrote it. The points above about de
 id and the replay in the fold hold unchanged; "match-only, both survive" below describes the rule
 before this date.
 
-One consequence for the group split (§6): a zeroed mate still counts as an observation with no
+One consequence for the group split (§6), under the summed rule (`PVC_MATE_OVERLAP=sum`; the
+rule before 2026-12-20): a zeroed mate still counts as an observation with no
 quality mass, in **its own** group's observation, and in the indel regime one group loses the read outright.
 A per-group model therefore reads a slightly biased `(count, quality)` cross — the exact quantity the
 split exists to serve. Recorded, not corrected: attributing a reconciled pair to one group would

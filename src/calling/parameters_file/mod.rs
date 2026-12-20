@@ -701,12 +701,11 @@ pub struct ParametersFile {
     /// unknown key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autozygosity: Option<Autozygosity>,
-    /// **Each read group's misplacement table** (`read_stray.md` §3, §5, §6) — read by calling
-    /// under `PVC_READ_STRAY=on`. Written by `estimate-parameters` for the deep samples' read
-    /// groups and by `call-from-psps`'s first pass, each row saying which
-    /// ([`MisplacementReadGroupRow::fitted_by`]); calling reads the first pass's rows only, until
-    /// step 3 of `read_stray_floor_in_census.md`. Absent where neither wrote it; then every read
-    /// group's table is absent.
+    /// **Each read group's misplacement table** (`read_stray.md` §3, §5, §6) — read by both calling
+    /// commands whenever the read-stray model is on, as it is by default. Written by
+    /// `estimate-parameters` for the deep samples' read groups and by `call-from-psps`'s first pass,
+    /// each row saying which ([`MisplacementReadGroupRow::fitted_by`]). Absent where neither wrote
+    /// it; then every read group's table is absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub misplacement: Option<Misplacement>,
     /// How often a read slips a repeat, and what lengths a tract's chromosomes are spread over

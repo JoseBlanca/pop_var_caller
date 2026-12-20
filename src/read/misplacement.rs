@@ -38,8 +38,8 @@
 //! **Under [`ReadStray::On`] the aligner's term leaves the read** (`read_stray.md` §3.1, §3.4).
 //! The read carries `d`, the same odds with `π` alone as the prior, and its error is its base
 //! error floored at `min(d, 1/1000)`. Calling forms `m = 1 − (1 − a)(1 − d)`, `a` from its read
-//! group's misplacement table, which is measured after the walk. Off by default until calling
-//! reads the table.
+//! group's misplacement table, which is measured after the walk. On by default since
+//! 2026-12-20 (`PVC_READ_STRAY=off` restores principled's treatment for a comparison run).
 //!
 //! *Until 2026-12-11 `m` replaced the read's mapping error where it was the larger, so it reached
 //! the likelihood as a larger chance of a misread. A misread still favours a heterozygote: a
@@ -238,9 +238,8 @@ fn placed_of_odds(ln_odds: f64) -> f64 {
 /// | [`Off`](Self::Off) | `max(base error, MAPQ error)`, floored at `min(m, 1/1000)` | `m` from MAPQ and `π`, both discounted by the read's matches |
 /// | [`On`](Self::On) | the base error, floored at `min(d, 1/1000)` | `d` alone, from `π`; calling adds MAPQ through the misplacement table |
 ///
-/// **Off by default until calling reads the table** (`doc/devel/ng/impl_plan/read_stray.md`,
-/// milestone E): until then `On` would leave MAPQ out of the likelihood altogether.
-/// `PVC_READ_STRAY=on` turns it on for development.
+/// **On by default** ([`Self::DEFAULT`]) since calling reads the table (`doc/devel/ng/impl_plan/read_stray.md`,
+/// milestone E, part 2). `PVC_READ_STRAY=off` restores principled's treatment for a comparison run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadStray {
     /// Principled's treatment, bit for bit.
