@@ -661,4 +661,13 @@ mod tests {
         assert_eq!(class.mismatches[36], 1);
         assert_eq!(tally.run_extension[0][0].total_counted_bases(), 0);
     }
+    /// Review: a read group the first pass met no read of is classed against the fallback shape.
+    #[test]
+    fn a_read_group_with_no_read_on_the_blocks_gets_the_fallback_shape() {
+        let mut tally = SampleTally::default();
+        tally.add_read_group(GROUP_A);
+        let (group, shape) = tally.shapes()[0];
+        assert_eq!(group, GROUP_A);
+        assert_eq!(shape, ReadGroupShape::FALLBACK);
+    }
 }
