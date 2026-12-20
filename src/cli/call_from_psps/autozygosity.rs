@@ -1,9 +1,10 @@
 //! **The autozygosity step around `call-from-psps`** (`doc/devel/ng/spec/local_autozygosity.md`
-//! §2): built, not adopted, and run only when `PVC_AUTOZYGOSITY` is set.
+//! §2): on by default wherever the run has `--parameters` at ploidy 2 (owner, 2026-12-13).
 //!
 //! | `PVC_AUTOZYGOSITY` | what the command does |
 //! |---|---|
-//! | unset | calls as before, with each sample's genome-wide coefficient |
+//! | unset | `estimate-and-call` where the run has `--parameters` at ploidy 2; elsewhere as `off` |
+//! | `off` | calls with each sample's genome-wide coefficient |
 //! | `estimate` | the first pass over the psps, the fit, the segments file beside `--parameters`, and the `[autozygosity]` section written into `--parameters`; no calls |
 //! | `use` | calls with the segments file beside `--parameters`, refusing a missing or mismatched one |
 //! | `estimate-and-call` | both, in one command |

@@ -140,10 +140,14 @@ built**: only `call-from-psps` runs it.
 > misplacement table's evidence.** At each two-allele SNP site it keeps each sample's reads by
 > read group and read class (the cohort as one group: `read_stray.md` §3.3, amendment of 2026-12-20).
 > After the pass the table is fitted per read group and written into `--parameters` as a
-> `[misplacement]` section. The pass therefore runs wherever the run has a parameters file at
-> ploidy 2, also with `PVC_AUTOZYGOSITY=off`; at any other ploidy every table is absent. **Its own likelihoods use every table absent**, so the
-> segments are fitted from the stated MAPQ; the test that the pass reads calling's numbers to the
-> bit holds with the table absent in both.
+> `[misplacement]` section. At any other ploidy every table is absent.
+>
+> *Corrected 2026-12-20 to what the code does (review `windowed_inbreeding_2026-12-20.md`).* The
+> pass runs only where the step runs: with `PVC_AUTOZYGOSITY=off` the command returns before any
+> first pass, so the shallow samples' tables are not fitted (whether `off` should still run the
+> pass for them is open, §7). **Its own likelihoods score the deep samples with the tables
+> `estimate-parameters` fitted, and the shallow samples with none** (commit be986714), so the
+> segments are fitted under the same tables the deep samples are called with.
 
 ## 3. The model
 
@@ -357,7 +361,7 @@ quantities; leaving out the emission at `i` is the only change from the usual po
 | thousands of samples | each sample's model is fitted alone; the first pass writes three bytes a sample a site, and the fit reads them in batches sized to a memory budget (§4) |
 | about 3 reads a position | likelihoods, not calls (§3.2); state probabilities stay uncertain where sites are thin, and the coefficient falls back towards the sample's mixture |
 | hundreds of reads | likelihoods are sharp; a misplaced read pile that looks heterozygous inside an autozygous segment is taken by the cluster state when it is short (§3.3), and costs the autozygous state a factor of about 100 per site otherwise |
-| a window with no sites | no emission; the transitions carry the probability across the gap, towards the long-run share as the gap grows |
+| a window with no sites | no emission; the transitions carry the probability across the gap. **Not towards the long-run share** (corrected 2026-12-20): a state is left at most once per gap, with probability `1 − exp(−d/ℓ)`, so across a gap longer than both lengths leaving is near certain from either state and the chain swaps state instead of forgetting it (§7) |
 
 ### 3.6 What each sample gets: inbred anywhere, then trustworthy
 
@@ -469,7 +473,10 @@ sample<TAB><name><TAB><genome-wide mixture><TAB><segment count><TAB><outcome>
 ```
 
 - **`parameters-digest`** is a 64-bit xxh3 of the parameters file as this build writes it, without
-  its `[autozygosity]` section — so writing that section does not change the digest.
+  its `[autozygosity]` section, without the `[misplacement]` rows the first pass fitted (those
+  `estimate-parameters` fitted stay in), and at this build's format version — so writing the
+  section, the first pass's own rows, or raising a format-12 file to 13 does not change the
+  digest.
 - **`psp-set-digest`** is a 64-bit xxh3 of each psp's sample name and footer (block-index and trailer
   offsets and lengths, block count, block-index checksum), in the run's order.
 - **The genome-wide mixture** is the coefficient at the sample's realised autozygous share, used on a
@@ -497,7 +504,7 @@ format 13.
 The fit runs six starts of up to 60 forward-backward passes per sample. **Above 300,000 sites a
 sample the parameters are fitted on every k-th site** (k the smallest that brings the count under
 300,000), and one more pass over all sites gives every site its probability. The parameters are
-averages over the genome — lengths, two rates, one coefficient — so a thinned fit estimates them;
+averages over the genome — the lengths and the false-heterozygote rate — so a thinned fit estimates them;
 what thinning cannot do is place a segment, and the final pass over all sites is what places
 them. No input measured so far reaches the threshold (the largest, tomato2, has about 258,000 sites
 a sample), so its effect on placement is not yet measured.
@@ -525,6 +532,14 @@ a sample), so its effect on placement is not yet measured.
 | `estimate-and-call` | both, in one command |
 
 The three named modes need `--parameters` and refuse a run without it, or at another ploidy.
+
+**One run at a time estimates with a parameters file** (2026-12-20). A run that estimates writes
+the emission, segments and parameters files under fixed names beside `--parameters` and reads them
+back, so it holds an advisory lock on `<parameters>.autozygosity.lock` until its calls are
+written, and a second run that would estimate with the same file is refused, naming the two-step
+way: `estimate` once over every region, then `use` in each part. Jobs split by chromosome and
+started together used to write over each other's files, and one could call with another's
+segments, which the fingerprint cannot tell apart.
 
 **The segments are the run's, not the process's**: `RunParameters` holds them and hands them to
 calling through `FrozenParameters::local_inbreeding`, so two runs in one process (the test suite)
@@ -555,3 +570,24 @@ step is not yet one of its own, run by both calling commands.
   samples' highest evidence, 0.013 a site, and the least-autozygous hybrids' lowest, 0.034, are a
   factor of 1.5 and 1.7 from it.
 - **`call-from-alignments`** does not run the step.
+- *From the review of 2026-12-20 (`windowed_inbreeding_2026-12-20.md`), for the owner:*
+  - **Across a gap longer than both segment lengths the chain swaps state** (§3.5): with both at
+    300 kb, P(autozygous → autozygous) across 5 Mb is 6 in 100 million, not the long-run share. A
+    two-state continuous-time chain gives `P(stay) = π + (1 − π)·exp(−d·(1/ℓ_az + 1/ℓ_naz))`, but
+    its M-step for the lengths loses the one-dimensional form; restarting at the long-run share
+    across every gap over 100 kb is cheap but throws away what a 200 kb gap keeps. Matters at the
+    megabase gaps between a region-restricted run's regions. Needs a decision and an accuracy run.
+  - **The large-cohort recipe** (`doc/user/recipes.md`, one `call-from-psps` per chromosome sharing
+    one `--parameters`) is now refused at the second job with the step on (§6). The recipe needs
+    `PVC_AUTOZYGOSITY=estimate` once, then `use` per chromosome, or `off`.
+  - **Below five samples every sample is `not_inbred`**, yet the default still runs the first pass
+    and the six-start fit (HG002 chr20 alone: 14 s → 29 s, report of 2026-12-06 §8.1). Under the
+    read-stray model the pass is still needed for the shallow samples' tables.
+  - **`PVC_AUTOZYGOSITY=off` fits no first-pass misplacement table** (§2): should it still run the
+    pass for them?
+  - **The fit's memory grows with threads × sites**: about 73 bytes a site for each sample being
+    fitted, one per thread (110 before 2026-12-20), outside the 2 GB batch budget; 7 million sites
+    on 48 threads is about 25 GB. Bounding it means fitting fewer samples at once.
+  - **The fingerprint leaves out the run options that shape the first pass** (`--max-depth`, the
+    reads-per-position cap, `--max-generic-alleles`, the low-base-quality weight) and the regions:
+    matters under `use` only.
