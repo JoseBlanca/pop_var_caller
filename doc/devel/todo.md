@@ -404,8 +404,12 @@ removing a worktree loses no commit.
     a reference read there.
   - (14) **A psp records neither the mate rule nor `PVC_INDEL_READ_END=reads`**: a header key, or
     remove the switches after the 3x measurement.
-- **needs measuring:** (15) the misplacement fit's stopping rule; (18) decoding memory at 16-lane
-  samples. The rest of (18) is settled: the parameters file's rows are now matched by lookup
+- **needs measuring:** (18) decoding memory at 16-lane samples. (15), the misplacement fit's
+  stopping rule, is measured and left as it is: stopping instead when no fitted value moves by
+  more than 1 in a million moved HG002's floor from 5.315 to 5.305 in 10,000 and its one fitted
+  class from 0.402% to 0.404% (50 regions at about 290 reads a position, 380 sites), and the
+  16 tomato samples' values by about 1 in 10,000 of themselves, while running up to 300 rounds
+  instead of 5. Measured on regions only, not a whole genome. The rest of (18) is settled: the parameters file's rows are now matched by lookup
   (d48409fa; 0.46 s → 0.007 s a call at 1,000 samples of five lanes), and the mixture's second
   generic row costs under 5 in 100 of calling (16 tomato samples, 100 kb: 1.37–1.43 s with it,
   1.37 s with `PVC_READ_STRAY_SITE=off`), so it is left as it is; (19) the deep threshold of 15 reads, and the hybrid check spec §5.2 describes but
