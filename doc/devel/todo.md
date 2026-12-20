@@ -350,25 +350,42 @@ removing a worktree loses no commit.
 
 ### 13. Reads placed here from elsewhere: a misplacement table per read group
 
-- **status:** in progress. Built and on by default; first measurements done 2026-12-14 on HG002
-  30x (rick psp, scored on the laptop). The as-built fit inflated the table (floor 7 in 1,000 over
-  63 Mb): fixed by learning it from AA sites only and setting aside AA-looking sites with 2+
-  reference reads at 5-20 %. Reads from elsewhere now share the other copy's base per site
-  (δ 0.03) and a foreign read shows a variant with 1/3. SNP false+missed: 50 random 1-Mb
-  windows off 397 -> on 394; 63 Mb (biased to the baseline's false calls) 14,014 -> 11,338.
-  Next: whole-genome HG002 30x off/on on rick (awaits owner)
-- **branch:** `read-stray` (laptop worktree `pop_var_caller-read-stray`), from principled
+- **status:** merged into `principled` 092cb7b2 (2026-12-20), not pushed; on by default. Every psp
+  must be regenerated (census version 6) and every parameters file re-estimated (format 15). The
+  code-quality oracle's baseline on `principled` needs re-recording: the merge changes calls.
+- **branch:** `read-stray` merged; its worktree removed 2026-12-20. The DeepVariant-gap work that
+  started here continues on `dv-gap` (handoff `doc/devel/handoff_2026-12-17_dv_gap.md`).
 - **what it is:** each read's chance of having been placed here from another copy the reference
   holds, measured per read group by MAPQ class and mate placement, instead of the aligner's MAPQ
-  taken as calibrated; MAPQ leaves the read's error. The share flat across MAPQ (the floor) fills
-  the contamination slot where no batches are declared. Fitted in `call-from-psps`'s first pass.
+  taken as calibrated. The top class's rate (the floor) gives a deep sample's foreign share s = 3 ×
+  floor, its contamination, without `--sequencing-batches`. For samples at 15x or more the table,
+  floor and share are fitted in `estimate-parameters` from a site sample `generate-psps` writes into
+  the census, so the first pass (and the inbreeding segments) already sees them; shallower cohort
+  samples are fitted in the first pass from sites the other samples settle, with no share. The
+  estimator is chosen per read group: s where fitted, else the contamination model's c with batches.
 - **measured:** HG002 30x, at 50,589 sites with reads below MAPQ 60, confident wrong calls 6,807 →
-  5,509 with a table fitted without the truth; at 3x the table needs genotypes settled by the other
-  samples. Tomato: the rate belongs to the read group (13 BioProjects). Report
-  `read_stray_phase1_2026-12-13.md`; spec `doc/devel/ng/spec/read_stray.md`; plan
-  `doc/devel/ng/impl_plan/read_stray.md`
+  5,509 (`read_stray_phase1_2026-12-13.md`). Contamination (structured simulation, 30x, no batches):
+  10 % in three samples now calls (it refused before: 31 switches a megabase), 54 false hets in the
+  8 contaminated samples against 73 with the contamination model given batches; 2–5 %: 3 against 7;
+  clean samples and an F2 cohort unchanged. HG002 30x whole genome: F 0.9946 unchanged, 7,208 false
+  / 34,592 missed (6,822 / 35,138 before). No extra walk; estimate-parameters 7 min, census +2.8 MB.
+  Plan with every measurement: `doc/devel/ng/impl_plan/read_stray_floor_in_census.md` §5.10–§5.12;
+  design note `doc/devel/ng/research/read_stray_floor_before_segments.md`; spec
+  `doc/devel/ng/spec/read_stray.md`; overview `doc/devel/ng/research/read_stray_overview.md`
+- **open:**
+  - **noise in the table from the site sample:** on HG002 30x three site samples (census unfiltered,
+    first pass, census filtered) give the same F but false/missed 6,370/36,426, 6,822/35,138,
+    7,208/34,592. A larger census sample would steady it (bigger census, regenerate psps).
+  - **a deep sample over many shallow read groups:** the census site filter scores each read group
+    on its own reads, so such a sample could lose real heterozygous sites. No benchmark has one.
+  - **genetic groups for the settled-sites route:** after the merge shallow samples' sites are
+    settled against the pooled cohort; read-stray is to rebuild its own group frequencies (owner,
+    2026-12-14).
+  - **below 15x** no share is fitted; the contamination model with batches stays the only remedy.
 - **rejected:** a per-site "stray copy" told apart by the reads' signs (reference bias makes true
-  heterozygotes look the same); a catalog of the reference's duplications
+  heterozygotes look the same); a catalog of the reference's duplications; the fingerprint key in the
+  likelihood; the share-of-pairs rule (HG002 30x −691 false for −996 true); a second first-pass walk
+  (`PVC_FLOOR_FIRST`, +50 % call time, replaced by the census fit)
 
 ## Robustness table: every module against every kind of error
 
