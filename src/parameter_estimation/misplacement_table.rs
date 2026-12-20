@@ -1667,4 +1667,27 @@ mod tests {
             );
         }
     }
+
+    /// **The table's class layout is the read class's**: three places repeat it (here,
+    /// `ReadClassCode`, `calling::read_stray`), and nothing else ties them.
+    #[test]
+    fn the_table_s_class_indices_are_the_read_class_codes() {
+        use crate::read::read_class::{MatePlacement, ReadClassCode};
+        assert_eq!(CLASSES, ReadClassCode::COUNT);
+        assert_eq!(
+            FINGERPRINTED,
+            usize::from(ReadClassCode::FINGERPRINT_OFFSET)
+        );
+        assert_eq!(PLACEMENTS, MatePlacement::COUNT);
+        assert_eq!(IN_PLACE, MatePlacement::InPlace.index());
+        assert_eq!(UNPAIRED, MatePlacement::Unpaired.index());
+        assert_eq!(
+            class_index(TOP_MAPQ_PART, IN_PLACE),
+            usize::from(ReadClassCode::TOP_IN_PLACE.0)
+        );
+        assert_eq!(
+            class_index(TOP_MAPQ_PART, UNPAIRED),
+            usize::from(ReadClassCode::TOP_UNPAIRED.0)
+        );
+    }
 }
