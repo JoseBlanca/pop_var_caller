@@ -452,20 +452,31 @@ where
                 && !haplotype_of_its_own(LocusBorder::Right);
             if at_the_right && !one_base_here {
                 cut_short[spelling] = Some(LocusBorder::Right);
+                one_base_apart[spelling] = (false, false);
                 break;
             }
             let at_the_left = carrier_sequence_ends_with(&scratch.before, allele, bases)
                 && !haplotype_of_its_own(LocusBorder::Left);
             if at_the_left || at_the_right {
-                cut_short[spelling] = Some(if at_the_right {
+                let border = if at_the_right {
                     LocusBorder::Right
                 } else {
                     LocusBorder::Left
-                });
+                };
+                // **A one-base match does not end the search.** The first one is kept, but an
+                // allele two bases or more apart that the spelling also fits is a re-read in
+                // every sample, as it was before the one-base case was tried, and takes its
+                // place (review 2026-12-20, finding 5).
                 if one_base_here {
-                    one_base_apart[spelling] = (at_the_right, at_the_left);
-                    cut_from[spelling] = longer;
+                    if cut_short[spelling].is_none() {
+                        cut_short[spelling] = Some(border);
+                        one_base_apart[spelling] = (at_the_right, at_the_left);
+                        cut_from[spelling] = longer;
+                    }
+                    continue;
                 }
+                cut_short[spelling] = Some(border);
+                one_base_apart[spelling] = (false, false);
                 break;
             }
         }

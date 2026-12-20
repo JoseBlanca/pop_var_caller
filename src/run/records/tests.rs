@@ -1958,3 +1958,43 @@ fn a_lone_snp_read_is_not_reread_for_a_deletion_its_sample_does_not_carry() {
         );
     }
 }
+/// **Review, 2026-12-20.** Turning the one-base re-read on does not stop a spelling from being
+/// re-read as a two-base insertion cut short, which happened before regardless of where its reads
+/// lie.
+#[test]
+fn a_one_base_match_does_not_block_a_two_base_reread() {
+    let partials = |one_base| {
+        let mut observation = observed(
+            &[b"ACG", b"AGTG", b"AGTGC", b"AGT"],
+            vec![covering(0, {
+                let mut rows = vec![
+                    row(0, 6, 360),
+                    row(1, 20, 1200),
+                    row(2, 10, 600),
+                    row(3, 4, 240),
+                ];
+                rows[3].support.placed_left = 2.0;
+                rows
+            })],
+        );
+        observation.region = region(6, 8);
+        reread_spellings_cut_short_with(
+            &reference_of(CUT_SHORT_CONTIG),
+            &mut observation,
+            &mut ReferenceBesideScratch::default(),
+            one_base,
+        )
+        .expect("the fixture reference serves every flank");
+        observation.per_sample[0].partials.len()
+    };
+    assert_eq!(
+        partials(OneBaseReread::Never),
+        1,
+        "re-read as AGTGC cut short"
+    );
+    assert_eq!(
+        partials(ONE_BASE_ON),
+        1,
+        "turning the one-base rule on keeps that re-read"
+    );
+}
