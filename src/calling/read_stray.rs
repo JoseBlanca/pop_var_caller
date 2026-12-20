@@ -167,11 +167,17 @@ impl ReadStrayParameters {
             .map(|(_, groups)| groups.len())
             .sum();
         let mut out = Self::absent(read_group_count);
+        // Each sample's read groups by name, the first sample of a name as a scan would find it;
+        // looked up for every row and class row, of which a large cohort holds about 100,000.
+        let mut groups_of: std::collections::HashMap<&str, &[ReadGroupId]> =
+            std::collections::HashMap::new();
+        for (name, groups) in read_groups_of_each_sample {
+            groups_of.entry(name).or_insert(groups);
+        }
         let slot = |sample: &str, read_group: u32| {
-            read_groups_of_each_sample
-                .iter()
-                .find(|(name, _)| *name == sample)
-                .and_then(|(_, groups)| groups.get(read_group as usize))
+            groups_of
+                .get(sample)
+                .and_then(|groups| groups.get(read_group as usize))
                 .map(|id| id.get() as usize)
                 .filter(|&at| at < read_group_count)
                 .ok_or_else(|| ReadStrayParametersError::UnknownReadGroup {
