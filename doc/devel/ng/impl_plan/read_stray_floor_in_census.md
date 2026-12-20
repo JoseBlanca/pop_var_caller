@@ -884,6 +884,12 @@ false and missed counts move by a few hundred to a thousand: the calls follow th
 more than the fit's precision suggests. estimate-parameters 411 s; call-from-psps 33 min 51 s (rick at
 load 8 from other work).
 
+**The structured simulations with the filter** (2026-12-20, from option A's psps): every score of §5.10 is
+unchanged. 10 %: 54 false hets in the 8 contaminated samples without batches, 44 with; 2–5 %: 3 and 2; clean
+samples 5; F2 522 false, 80,134 true found. Foreign shares within 0.01 point of §5.10's (inbA04 13.53 %,
+inbC04 12.24 %, outA02 11.29 %, conA2 3.85 %). The filter matters where the census holds error-like sites;
+these simulations' deep samples have few.
+
 ## 6. Spec amendments
 
 | document | section | amendment |
