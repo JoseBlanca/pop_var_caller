@@ -387,6 +387,37 @@ removing a worktree loses no commit.
   likelihood; the share-of-pairs rule (HG002 30x −691 false for −996 true); a second first-pass walk
   (`PVC_FLOOR_FIRST`, +50 % call time, replaced by the census fit)
 
+### 14. Review of 2026-12-20: findings deferred
+
+- **status:** open. Review and decisions:
+  `doc/devel/reports/reviews/principled_2026-12-20_evaluation.md` (finding numbers below are its).
+  The fixed findings are on branch `review-principled`.
+- **needs a design decision:**
+  - (4) **"Deep" is judged by the sample's depth, but each read group is fitted on its own reads**:
+    a 30x sample on eight lanes is fitted at about 4 reads a site, where the fit fails
+    (`read_stray.md` §3.8). Topic 13's "deep sample over many shallow read groups" is the same
+    case. Measure with HG002 split by lane.
+  - (10) **`E[1 − p]` at a position no other sample covers** counts it as 1/4. At one sample every
+    position is such a position, so the fix needs a rule for one sample alone first.
+  - (7) **Which mate stands for an overlapping pair across a wide record**: today the one that
+    wins at the first contested position, which can drop a mate spanning a deletion record and lose
+    a reference read there.
+  - (14) **A psp records neither the mate rule nor `PVC_INDEL_READ_END=reads`**: a header key, or
+    remove the switches after the 3x measurement.
+- **needs measuring:** (15) the misplacement fit's stopping rule; (18) decoding memory at 16-lane
+  samples, the parameters file's quadratic split at thousands of samples, the mixture's doubled
+  generic rows; (19) the deep threshold of 15 reads, and the hybrid check spec §5.2 describes but
+  nothing builds.
+- **smaller:** (16) with autozygosity off, `call-from-psps` reuses shallow rows an earlier first
+  pass wrote into the same `--parameters`; (17) re-thinning reads the read-stray mode from the
+  environment, not the psps.
+- **before adopting `PVC_INDEL_READ_END=reads` or `PVC_CLIP_MISMATCH`** (25; review
+  `day_ports_indel_read_end_and_clips_2026-12-20.md`, tests A1–A3 and B1 there): a clip at the far
+  end of a repeat is not spared by the gap inside it; an end whose clip matches the reference is
+  rewritten to an indel; right ends do not slide through a repeat; the queue of judged reads has no
+  cap (about 27,000 reads at 10,000 reads a position); a rewritten read keeps its old misplacement
+  weight; clipped bases weigh 1 against about ½ for aligned ones at 2–3 reads.
+
 ## Robustness table: every module against every kind of error
 
 Each step of pvc has to stay right under every kind of error in the data, not only the module built
