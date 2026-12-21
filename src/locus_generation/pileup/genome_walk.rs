@@ -2436,8 +2436,10 @@ fn ln_kept_base_wrong_given_disagreement(ln_error_kept: f64, ln_error_dropped: f
     let kept_wrong = kept * (1.0 - dropped);
     let dropped_wrong = dropped * (1.0 - kept);
     if kept_wrong + dropped_wrong <= 0.0 {
-        // Two mates both charged no error at all and disagreeing: nothing separates them.
-        return crate::float::ln(0.5);
+        // Nothing separates the two mates: both charged no error at all, or both certain to be
+        // wrong (Phred 0). Half, but never better than the kept mate's own error, which for two
+        // Phred-0 mates is 1 (review 2026-12-20, finding 21).
+        return crate::float::ln(0.5).max(ln_error_kept);
     }
     crate::float::ln(kept_wrong / (kept_wrong + dropped_wrong)).max(ln_error_kept)
 }
@@ -3628,6 +3630,16 @@ mod tests {
         assert_eq!(scale_bq_by_0_8(5), 4); // 4.0 exact
         assert_eq!(scale_bq_by_0_8(7), 5); // 5.6 → trunc 5 (round would give 6)
         assert_eq!(scale_bq_by_0_8(30), 24); // 24.0
+    }
+    /// Two disagreeing Phred-0 mates: the kept base is charged its own error of 1, not one half.
+    #[test]
+    fn two_disagreeing_phred_0_mates_are_charged_no_less_than_their_own_error() {
+        let ln_error_phred_0 = crate::read::prepared_read::phred_to_ln_perr(0);
+        assert_eq!(ln_error_phred_0, 0.0);
+        assert!(
+            ln_kept_base_wrong_given_disagreement(ln_error_phred_0, ln_error_phred_0)
+                >= ln_error_phred_0
+        );
     }
 }
 

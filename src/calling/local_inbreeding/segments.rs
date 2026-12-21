@@ -34,6 +34,8 @@ pub const NOT_INBRED: &str = "not_inbred";
 /// The outcome word of an inbred sample whose segments cannot be trusted: the parameters file's
 /// genome-wide coefficient everywhere, the sample named in the log (owner, 2026-12-14).
 pub const UNTRUSTWORTHY: &str = "untrustworthy";
+/// The outcome word of a sample called with its segments.
+pub const SEGMENTS: &str = "segments";
 
 /// The format line every segments file starts with.
 const FORMAT_LINE: &str = "##pvc-autozygosity-segments=3";
@@ -124,7 +126,7 @@ impl SampleSegments {
             sample: sample.to_owned(),
             genome_wide_mixture: fit.coefficient_at(result.realised_autozygous_share),
             by_contig,
-            outcome: "segments".to_owned(),
+            outcome: SEGMENTS.to_owned(),
         }
     }
 
@@ -339,12 +341,24 @@ pub fn read_segments_file(
             let [_, name, mixture, count, outcome] = fields[..] else {
                 return Err(malformed(number + 1, "a sample line has five fields"));
             };
+            let mixture: f64 = mixture
+                .parse()
+                .map_err(|_| malformed(number + 1, "the mixture is not a number"))?;
+            // Calling takes the mixture as a coefficient wherever the sample has no segment, so it
+            // is held to a coefficient's range, as a segment's is (`NaN` parses).
+            if !(0.0..1.0).contains(&mixture) {
+                return Err(malformed(number + 1, "a mixture outside [0, 1)"));
+            }
+            if ![SEGMENTS, DECLARED, NOT_INBRED, UNTRUSTWORTHY].contains(&outcome) {
+                return Err(malformed(
+                    number + 1,
+                    &format!("the outcome {outcome:?} is not one this build writes"),
+                ));
+            }
             current = Some((
                 SampleSegments {
                     sample: name.to_owned(),
-                    genome_wide_mixture: mixture
-                        .parse()
-                        .map_err(|_| malformed(number + 1, "the mixture is not a number"))?,
+                    genome_wide_mixture: mixture,
                     by_contig: BTreeMap::new(),
                     outcome: outcome.to_owned(),
                 },
@@ -383,7 +397,13 @@ pub fn read_segments_file(
         list.push((start, coefficient));
         *remaining = remaining.saturating_sub(1);
     }
-    if let Some((done, _)) = current.take() {
+    if let Some((done, remaining)) = current.take() {
+        if remaining != 0 {
+            return Err(malformed(
+                text.lines().count(),
+                "the last block ends before its segment count",
+            ));
+        }
         by_name.insert(done.sample.clone(), done);
     }
     run_samples
@@ -503,6 +523,76 @@ mod tests {
         assert!(matches!(
             read_segments_file(&dir.path().join("absent"), fingerprint, &[], &index),
             Err(SegmentsFileError::Missing { .. })
+        ));
+    }
+
+    fn written_segments_file(dir: &Path, body: &str) -> PathBuf {
+        let path = dir.join("p.toml.autozygosity_segments.tsv");
+        let text = format!(
+            "{FORMAT_LINE}\n{PARAMETERS_DIGEST_KEY}{:016x}\n{PSP_SET_DIGEST_KEY}{:016x}\n{body}",
+            7, 9
+        );
+        std::fs::write(&path, text).expect("written");
+        path
+    }
+
+    fn fingerprint_7_9() -> SegmentsFingerprint {
+        SegmentsFingerprint {
+            parameters: 7,
+            psp_set: 9,
+        }
+    }
+
+    /// **A genome-wide mixture that is not a coefficient is refused**, as a segment's is. Today `NaN`
+    /// (which `str::parse::<f64>` accepts) and `1.5` are read, and the first locus on a contig where
+    /// the sample has no segment panics in `LocalInbreeding::coefficient`'s
+    /// `InbreedingF::try_new(..).expect(..)`, mid-calling.
+    #[test]
+    fn a_mixture_outside_zero_to_one_is_refused() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let index: HashMap<String, u32> = [("chr0".to_owned(), 0), ("chr1".to_owned(), 1)].into();
+        for mixture in ["NaN", "1.5", "-0.1"] {
+            let path = written_segments_file(
+                dir.path(),
+                &format!("sample\tplant\t{mixture}\t1\tsegments\nchr1\t1\t0.5\n"),
+            );
+            assert!(
+                matches!(
+                    read_segments_file(&path, fingerprint_7_9(), &["plant".to_owned()], &index),
+                    Err(SegmentsFileError::Malformed { .. })
+                ),
+                "mixture {mixture} was accepted"
+            );
+        }
+    }
+
+    /// **The last block is held to its segment count, as every other block is.** Today a block that
+    /// ends early is refused only when another sample line follows it.
+    #[test]
+    fn the_last_block_is_held_to_its_segment_count() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let index: HashMap<String, u32> = [("chr1".to_owned(), 1)].into();
+        let path = written_segments_file(
+            dir.path(),
+            "sample\tplant\t0.5\t3\tsegments\nchr1\t1\t0.9\n",
+        );
+        assert!(matches!(
+            read_segments_file(&path, fingerprint_7_9(), &["plant".to_owned()], &index),
+            Err(SegmentsFileError::Malformed { .. })
+        ));
+    }
+
+    /// **An outcome word this build does not write is refused.** Today `not-inbred` (a hyphen) is read
+    /// as a `segments` sample with no segments: the sample is called at its mixture, 0 here,
+    /// everywhere, instead of at its genome-wide coefficient.
+    #[test]
+    fn an_unknown_outcome_is_refused() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let index: HashMap<String, u32> = HashMap::new();
+        let path = written_segments_file(dir.path(), "sample\tplant\t0.000000\t0\tnot-inbred\n");
+        assert!(matches!(
+            read_segments_file(&path, fingerprint_7_9(), &["plant".to_owned()], &index),
+            Err(SegmentsFileError::Malformed { .. })
         ));
     }
 }

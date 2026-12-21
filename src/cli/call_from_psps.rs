@@ -475,6 +475,12 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         .clone()
         .ok_or(AutozygosityStepError::NeedsParametersFile)?;
     let mut log_of_the_first_pass = None;
+    // Held until the calling pass has read the segments and the parameters file back.
+    let _estimating = if mode.estimates() {
+        Some(autozygosity::lock_for_estimating(&parameters)?)
+    } else {
+        None
+    };
     if mode.estimates() {
         let emission = autozygosity::emission_path_beside(&parameters);
         let first = run_one_pass(

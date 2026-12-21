@@ -1025,11 +1025,19 @@ fn decode_misplacement_sites(cursor: &mut Cursor<'_>) -> Result<SampledSites, Ce
                 if class >= CLASSES {
                     return Err(CensusError::Malformed);
                 }
+                let reference = cursor.u32()?;
+                let alternative = cursor.u32()?;
+                let error = f64::from_le_bytes(cursor.take(8)?.try_into().expect("eight bytes"));
+                // **A base error that is not a probability is refused**, NaN included: read as it
+                // came, it reached the fit and the parameters file (review 2026-12-20, finding 12).
+                if !(0.0..=1.0).contains(&error) {
+                    return Err(CensusError::Malformed);
+                }
                 site.push(ClassReads {
                     class,
-                    reference: cursor.u32()?,
-                    alternative: cursor.u32()?,
-                    error: f64::from_le_bytes(cursor.take(8)?.try_into().expect("eight bytes")),
+                    reference,
+                    alternative,
+                    error,
                 });
             }
             tier.sites.push(site);
@@ -2597,6 +2605,18 @@ mod tests {
             decode_section(key, &no_such_class),
             Err(CensusError::Malformed)
         ));
+        // The first class's base error, after its two counts: NaN, then a share above one.
+        for error in [f64::NAN, 1.5, -0.1] {
+            let mut not_a_probability = good.clone();
+            not_a_probability[27..35].copy_from_slice(&error.to_le_bytes());
+            assert!(
+                matches!(
+                    decode_section(key, &not_a_probability),
+                    Err(CensusError::Malformed)
+                ),
+                "a base error of {error}"
+            );
+        }
         // A byte short, or a byte over.
         assert!(decode_section(key, &good[..good.len() - 1]).is_err());
         let mut long = good;

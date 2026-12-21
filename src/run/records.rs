@@ -274,11 +274,18 @@ where
 /// `PVC_INDEL_READ_END=reads`, which turns on the read-level rule
 /// ([`crate::read::indel_read_end`]) in this one's place: the two have only been measured apart.
 fn one_base_reread_from_environment() -> OneBaseReread {
-    static SWITCH: std::sync::OnceLock<OneBaseReread> = std::sync::OnceLock::new();
-    *SWITCH.get_or_init(|| match std::env::var("PVC_INDEL_READ_END").as_deref() {
-        Ok("off" | "reads") => OneBaseReread::Never,
-        _ => OneBaseReread::WhereTheReadsLieOnTheCutSide,
-    })
+    one_base_reread_under(crate::read::indel_read_end::IndelReadEndSetting::from_environment())
+}
+
+/// The one-base re-read a `PVC_INDEL_READ_END` setting gives.
+fn one_base_reread_under(
+    setting: crate::read::indel_read_end::IndelReadEndSetting,
+) -> OneBaseReread {
+    use crate::read::indel_read_end::IndelReadEndSetting;
+    match setting {
+        IndelReadEndSetting::OneBaseAtCalling => OneBaseReread::WhereTheReadsLieOnTheCutSide,
+        IndelReadEndSetting::Off | IndelReadEndSetting::Reads => OneBaseReread::Never,
+    }
 }
 
 /// What [`reread_spellings_cut_short`] does with a spelling **one base** apart in length from the
@@ -315,9 +322,31 @@ const ON_THE_CUT_SIDE_OF_FOUR: f64 = 3.0;
 /// 2026-12-20** (`calling_quality.md` §6.6; measured in
 /// `doc/devel/reports/day_2026-12-19_indels.md` §7). `PVC_LBQ_SNPS_ONLY=off` charges every locus
 /// as before, for a comparison run. Read once a process.
+///
+/// # Panics
+/// On a value other than `on` or `off`: a mistyped restoring value must not run as the default.
 fn low_base_quality_for_snps_only_from_environment() -> bool {
     static SWITCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *SWITCH.get_or_init(|| !std::env::var("PVC_LBQ_SNPS_ONLY").is_ok_and(|value| value == "off"))
+    *SWITCH.get_or_init(|| {
+        let value = std::env::var("PVC_LBQ_SNPS_ONLY").ok();
+        low_base_quality_for_snps_only_under(value.as_deref())
+            .unwrap_or_else(|message| panic!("{message}"))
+    })
+}
+
+/// What a value of `PVC_LBQ_SNPS_ONLY` asks for, `None` for unset: the penalty for SNP loci only,
+/// unless `off`.
+///
+/// # Errors
+/// A value that is neither `on` nor `off` (review 2026-12-20, finding 11).
+fn low_base_quality_for_snps_only_under(value: Option<&str>) -> Result<bool, String> {
+    match value {
+        None | Some("" | "on") => Ok(true),
+        Some("off") => Ok(false),
+        Some(other) => Err(format!(
+            "PVC_LBQ_SNPS_ONLY={other} names no setting: on or off"
+        )),
+    }
 }
 
 /// Whether a locus with these written alleles, the reference first, is spared the low-base-quality
@@ -334,6 +363,36 @@ fn low_base_quality_spares_this_locus<'a>(
         return false;
     };
     alleles.any(|allele| allele.len() != reference.len())
+}
+
+/// **The alleles the record will write**, the reference first: the reference, and every
+/// alternative some sample's called genotype names. A candidate no genotype names is dropped by the
+/// VCF writer (`vcf::assemble`'s `drop_alternatives_no_sample_calls`), and this is the same rule,
+/// including its exception: where no sample is called at all, every candidate is written.
+///
+/// The low-base-quality penalty is spared by an indel allele *written* (`calling_quality.md`
+/// §6.6). Spared by any candidate, a false SNP beside a G or C run escaped the penalty whenever a
+/// slippage indel there had reads enough to be a candidate, though no sample was called with it
+/// (review 2026-12-20, finding 6).
+fn alleles_the_record_writes<'a>(
+    candidates: impl ExactSizeIterator<Item = &'a [u8]>,
+    calls: &[SampleGenotypeCall],
+) -> Vec<&'a [u8]> {
+    let mut named = vec![false; candidates.len()];
+    let mut any_named = false;
+    for genotype in calls.iter().filter_map(|call| call.genotype()) {
+        for allele in genotype.alleles() {
+            if let Some(slot) = named.get_mut(usize::from(allele.get())) {
+                *slot = true;
+                any_named = true;
+            }
+        }
+    }
+    candidates
+        .enumerate()
+        .filter(|&(index, _)| index == 0 || !any_named || named[index])
+        .map(|(_, allele)| allele)
+        .collect()
 }
 
 /// [`reread_spellings_cut_short`] with the one-base case's setting given, not read from the
@@ -385,6 +444,9 @@ where
     // Such a spelling can fit at both borders (a deleted `G` between two `T`s spells `TT` either
     // way), so both are kept, `(right, left)`, and each sample's reads choose.
     let mut one_base_apart = vec![(false, false); observation.alleles.len()];
+    // The allele each such spelling was matched against: a sample's own reads of it decide, below,
+    // whether that sample's reads of the spelling can be its carriers' reads cut short.
+    let mut cut_from = vec![0_usize; observation.alleles.len()];
     for (spelling, bases) in observation.alleles.iter().enumerate().skip(1) {
         // **Never a spelling shorter than the reference.** A deletion's own allele is a prefix of
         // the reference's whenever it removes the locus's last bases, and a read carrying it
@@ -449,19 +511,31 @@ where
                 && !haplotype_of_its_own(LocusBorder::Right);
             if at_the_right && !one_base_here {
                 cut_short[spelling] = Some(LocusBorder::Right);
+                one_base_apart[spelling] = (false, false);
                 break;
             }
             let at_the_left = carrier_sequence_ends_with(&scratch.before, allele, bases)
                 && !haplotype_of_its_own(LocusBorder::Left);
             if at_the_left || at_the_right {
-                cut_short[spelling] = Some(if at_the_right {
+                let border = if at_the_right {
                     LocusBorder::Right
                 } else {
                     LocusBorder::Left
-                });
+                };
+                // **A one-base match does not end the search.** The first one is kept, but an
+                // allele two bases or more apart that the spelling also fits is a re-read in
+                // every sample, as it was before the one-base case was tried, and takes its
+                // place (review 2026-12-20, finding 5).
                 if one_base_here {
-                    one_base_apart[spelling] = (at_the_right, at_the_left);
+                    if cut_short[spelling].is_none() {
+                        cut_short[spelling] = Some(border);
+                        one_base_apart[spelling] = (at_the_right, at_the_left);
+                        cut_from[spelling] = longer;
+                    }
+                    continue;
                 }
+                cut_short[spelling] = Some(border);
+                one_base_apart[spelling] = (false, false);
                 break;
             }
         }
@@ -493,6 +567,17 @@ where
             let (fits_right, fits_left) = one_base_apart[row.allele];
             if fits_right || fits_left {
                 let (reads, left) = reads_and_left[row.allele];
+                // **Only in a sample with reads of the allele it would be cut from.** The count
+                // guard above is cohort-wide, so a common one-base indel passes it in every
+                // sample; a sample with fewer complete reads of that allele than of the spelling
+                // has too few carriers' reads to have been cut short, and its spelling is read as
+                // it stands. At one sample the cohort guard already implies this one. Without
+                // it, a sample's lone read of a real SNP beside a common deletion was re-read 1
+                // time in 2, and every time where the spelling fits both borders (review
+                // 2026-12-20, finding 2).
+                if reads_and_left[cut_from[row.allele]].0 < reads {
+                    return true;
+                }
                 // Cut at the right border, the read ends just past the locus and lies left of it;
                 // cut at the left border, it starts just before and lies right of it.
                 let enough =
@@ -950,7 +1035,7 @@ pub fn evidence_for_output(
         Some(counts) => {
             let low_base_quality_weight = if low_base_quality_spares_this_locus(
                 low_base_quality_for_snps_only_from_environment(),
-                locus.alleles().iter(),
+                alleles_the_record_writes(locus.alleles().iter(), &locus.per_sample).into_iter(),
             ) {
                 0.0
             } else {

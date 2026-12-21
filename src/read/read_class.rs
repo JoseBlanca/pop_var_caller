@@ -349,6 +349,13 @@ impl MappingTally {
     /// The read group's shape (`read_stray.md` §6).
     #[must_use]
     pub fn shape(&self) -> ReadGroupShape {
+        // **A read group the first pass met no read of takes the fallback shape**, as its doc
+        // says. Read off empty counts, it had a top MAPQ of 0, which classes every read as the
+        // top class, and "unpaired", whose floor class a paired library never fills (review
+        // 2026-12-20, finding 9).
+        if self.paired_reads == 0 && self.unpaired_reads == 0 {
+            return ReadGroupShape::FALLBACK;
+        }
         let fragments = self.fragments();
         let measured = fragments >= MIN_FRAGMENTS_FOR_BOUND;
         let fragment_bound = if measured {
@@ -357,7 +364,8 @@ impl MappingTally {
             DEFAULT_FRAGMENT_BOUND
         };
         ReadGroupShape {
-            top_mapq: self.top_mapq.unwrap_or(0),
+            // Reads but no MAPQ among them (every one 255, "unavailable"): the fallback's top.
+            top_mapq: self.top_mapq.unwrap_or(ReadGroupShape::FALLBACK.top_mapq),
             fragment_bound,
             fragment_bound_measured: measured,
             paired: self.paired_reads > self.unpaired_reads,

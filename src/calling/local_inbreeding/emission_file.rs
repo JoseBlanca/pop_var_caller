@@ -238,6 +238,20 @@ pub struct SitesAndLikelihoods {
     pub likelihoods: Vec<Vec<[u8; 3]>>,
 }
 
+/// Reads into `buffer` until it is full or the input ends; returns how many bytes were read.
+fn read_up_to(input: &mut impl Read, buffer: &mut [u8]) -> std::io::Result<usize> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match input.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(filled)
+}
+
 /// **The sites, and the likelihoods of the samples asked for**, read from the whole file.
 ///
 /// `samples` are indices into the run's sample order; the result holds one vector per index, in
@@ -290,10 +304,12 @@ pub fn read_samples(
     let mut lengths = vec![0u32; run_samples];
     loop {
         let mut word = [0u8; 4];
-        match input.read_exact(&mut word) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(error) => return Err(io(error)),
+        // A clean end falls between chunks; a file that ends inside a chunk's first word was cut
+        // short, and is refused like one cut anywhere else.
+        match read_up_to(&mut input, &mut word).map_err(io)? {
+            0 => break,
+            4 => {}
+            _ => return Err(malformed()),
         }
         let n = u32::from_le_bytes(word) as usize;
         let mut length = [0u8; 8];
@@ -323,7 +339,15 @@ pub fn read_samples(
         // **Only the slices asked for are read and decompressed**; the others are skipped by a
         // seek, so a batch of samples costs its own bytes, not the whole file's.
         let mut at_sample = 0;
-        for &(sample, slot) in &wanted {
+        for (index, &(sample, slot)) in wanted.iter().enumerate() {
+            // A sample asked for twice sits twice in a row once sorted: its slice was just read.
+            if index > 0 && wanted[index - 1].0 == sample {
+                let previous_slot = wanted[index - 1].1;
+                let read =
+                    likelihoods[previous_slot][likelihoods[previous_slot].len() - n..].to_vec();
+                likelihoods[slot].extend(read);
+                continue;
+            }
             let skip: i64 = lengths[at_sample..sample]
                 .iter()
                 .map(|&l| i64::from(l))
@@ -395,6 +419,36 @@ mod tests {
         assert!(matches!(
             read_samples(&path, 4, &[0]),
             Err(EmissionFileError::SampleCount { .. })
+        ));
+    }
+
+    /// **A sample asked for twice is read twice, not a panic**: once sorted, its second copy
+    /// would have sliced the chunk's lengths backwards.
+    #[test]
+    fn a_sample_asked_for_twice_is_read_twice() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("emissions.bin");
+        written(&path, 3, SITES_PER_CHUNK + 5);
+        let read = read_samples(&path, 3, &[1, 2, 1]).expect("read");
+        assert_eq!(read.likelihoods[0], read.likelihoods[2]);
+        assert_eq!(read.likelihoods[0].len(), SITES_PER_CHUNK + 5);
+        assert_eq!(read.likelihoods[1][0], [2, 0, 255]);
+    }
+
+    /// **A file cut one to three bytes into a chunk's first word is refused**, not read as one
+    /// that ended between chunks.
+    #[test]
+    fn a_file_cut_inside_a_chunks_first_word_is_refused() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("emissions.bin");
+        written(&path, 2, 10);
+        assert!(read_samples(&path, 2, &[0]).is_ok());
+        let mut bytes = std::fs::read(&path).expect("read");
+        bytes.extend_from_slice(&[1, 0]);
+        std::fs::write(&path, bytes).expect("written");
+        assert!(matches!(
+            read_samples(&path, 2, &[0]),
+            Err(EmissionFileError::Malformed { .. })
         ));
     }
 }

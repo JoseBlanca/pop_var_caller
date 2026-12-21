@@ -2666,3 +2666,27 @@ fn a_mate_that_loses_at_a_records_last_position_withdraws_what_it_folded() {
         anchor.observations
     );
 }
+/// **Review, 2026-12-20.** Two equal mates that disagree keep the first mate's base, whichever
+/// arrives first.
+#[test]
+fn equal_disagreeing_mates_keep_the_first_mates_base_in_either_stream_order() {
+    for reversed in [false, true] {
+        let mut reads = mates_at_one_base((b'A', b'C'), (30, 30));
+        if reversed {
+            reads.reverse();
+        }
+        let (records, _) = drive_walker_with_config(
+            reads,
+            MockFasta::new("A"),
+            &one_read_per_fragment(super::MateOverlapRule::FragmentPosterior),
+        );
+        let locus = &records[0];
+        assert_eq!(
+            locus.observations.len(),
+            1,
+            "reversed {reversed}: {:?}",
+            locus.observations
+        );
+        assert_eq!(&*locus.observations[0].bases, b"A", "reversed {reversed}");
+    }
+}

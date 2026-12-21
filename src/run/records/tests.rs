@@ -1937,3 +1937,167 @@ fn the_low_base_quality_penalty_for_snps_only_spares_loci_with_an_indel_allele()
     ));
     assert!(!low_base_quality_spares_this_locus(true, alleles(&[])));
 }
+/// **Review, 2026-12-20.** A sample's one read of a real `G>T` is not the deletion cut short just
+/// because another sample carries the deletion: this sample has no read of the deletion at all.
+#[test]
+fn a_lone_snp_read_is_not_reread_for_a_deletion_its_sample_does_not_carry() {
+    for left in [0, 1] {
+        let observation = one_base_locus(
+            vec![
+                one_base_sample(0, &[(1, 30, 15)]),
+                one_base_sample(1, &[(0, 2, 1), (2, 1, left)]),
+            ],
+            ONE_BASE_ON,
+        );
+        let carrier = &observation.per_sample[1];
+        assert!(
+            carrier.partials.is_empty(),
+            "the SNP read lying {} of the locus was re-read: {:?}",
+            if left == 1 { "left" } else { "right" },
+            carrier.partials
+        );
+    }
+}
+/// **Review, 2026-12-20.** Turning the one-base re-read on does not stop a spelling from being
+/// re-read as a two-base insertion cut short, which happened before regardless of where its reads
+/// lie.
+#[test]
+fn a_one_base_match_does_not_block_a_two_base_reread() {
+    let partials = |one_base| {
+        let mut observation = observed(
+            &[b"ACG", b"AGTG", b"AGTGC", b"AGT"],
+            vec![covering(0, {
+                let mut rows = vec![
+                    row(0, 6, 360),
+                    row(1, 20, 1200),
+                    row(2, 10, 600),
+                    row(3, 4, 240),
+                ];
+                rows[3].support.placed_left = 2.0;
+                rows
+            })],
+        );
+        observation.region = region(6, 8);
+        reread_spellings_cut_short_with(
+            &reference_of(CUT_SHORT_CONTIG),
+            &mut observation,
+            &mut ReferenceBesideScratch::default(),
+            one_base,
+        )
+        .expect("the fixture reference serves every flank");
+        observation.per_sample[0].partials.len()
+    };
+    assert_eq!(
+        partials(OneBaseReread::Never),
+        1,
+        "re-read as AGTGC cut short"
+    );
+    assert_eq!(
+        partials(ONE_BASE_ON),
+        1,
+        "turning the one-base rule on keeps that re-read"
+    );
+}
+
+/// **The penalty is spared by an indel allele the record writes, not by any candidate.** A locus
+/// over `A`, `C` and the insertion `AT`, its one sample called `0/1`: the record writes `A` and
+/// `C` only, a substitution, and is charged, with every alternative read of low base quality.
+/// Spared by the candidate `AT`, the false SNP beside a G or C run that the penalty exists for
+/// escaped it whenever a slippage indel there was a candidate (review 2026-12-20, finding 6).
+#[test]
+fn an_indel_candidate_no_genotype_names_does_not_spare_the_low_base_quality_penalty() {
+    let observation = observed(
+        &[b"A", b"C", b"AT"],
+        vec![covering(
+            0,
+            vec![row(0, 20, 1200), row(1, 4, 240), row(2, 2, 120)],
+        )],
+    );
+    let (remap, unmatched) = selected(&observation);
+    let counts = ArtifactTestCounts {
+        alternative_low_quality_reads: 4.0,
+        ..counts_the_tests_charge_on()
+    };
+    let locus = locus_called_over(
+        &[b"A", b"C", b"AT"],
+        vec![called(&[0, 1], false)],
+        true,
+        Some(counts),
+    );
+    let low_base_quality_weight = 1.0;
+
+    let evidence = evidence_for_output(
+        &locus,
+        &observation,
+        &remap,
+        &unmatched,
+        SelectionVerdict::Selected,
+        None,
+        None,
+        low_base_quality_weight,
+    );
+
+    let (charged, _) = correct_site_quality(
+        locus.uncorrected_site_quality(),
+        &counts,
+        low_base_quality_weight,
+    );
+    let (spared, _) = correct_site_quality(locus.uncorrected_site_quality(), &counts, 0.0);
+    assert_ne!(
+        charged, spared,
+        "the fixture must give the penalty something to charge"
+    );
+    assert_eq!(evidence.corrected_site_quality, charged);
+}
+
+/// **The alleles a record writes**: the reference and every alternative a called genotype names;
+/// every candidate where no sample is called, as the VCF writer does.
+#[test]
+fn the_alleles_a_record_writes_are_the_reference_and_those_a_genotype_names() {
+    let candidates: [&[u8]; 3] = [b"A", b"C", b"AT"];
+    assert_eq!(
+        alleles_the_record_writes(candidates.iter().copied(), &[called(&[0, 1], false)]),
+        vec![&b"A"[..], b"C"]
+    );
+    assert_eq!(
+        alleles_the_record_writes(
+            candidates.iter().copied(),
+            &[called(&[1, 1], false), called(&[0, 2], false)]
+        ),
+        candidates.to_vec()
+    );
+    assert_eq!(
+        alleles_the_record_writes(candidates.iter().copied(), &[SampleGenotypeCall::Missing]),
+        candidates.to_vec()
+    );
+}
+
+/// **The two switches' values**: the default, each restoring value, and a mistyped one refused
+/// rather than run as the default (review 2026-12-20, finding 11).
+#[test]
+fn the_calling_rules_switches_refuse_a_value_they_do_not_name() {
+    use crate::read::indel_read_end::IndelReadEndSetting;
+    let one_base = |value| IndelReadEndSetting::parse(value).map(one_base_reread_under);
+    assert_eq!(
+        one_base(None),
+        Ok(OneBaseReread::WhereTheReadsLieOnTheCutSide)
+    );
+    assert_eq!(
+        one_base(Some("on")),
+        Ok(OneBaseReread::WhereTheReadsLieOnTheCutSide)
+    );
+    assert_eq!(one_base(Some("off")), Ok(OneBaseReread::Never));
+    assert_eq!(one_base(Some("reads")), Ok(OneBaseReread::Never));
+    for typo in ["Off", "of", "0", "false", "read"] {
+        assert!(one_base(Some(typo)).is_err(), "PVC_INDEL_READ_END={typo}");
+    }
+    assert_eq!(low_base_quality_for_snps_only_under(None), Ok(true));
+    assert_eq!(low_base_quality_for_snps_only_under(Some("on")), Ok(true));
+    assert_eq!(low_base_quality_for_snps_only_under(Some("off")), Ok(false));
+    for typo in ["Off", "0", "false", "no"] {
+        assert!(
+            low_base_quality_for_snps_only_under(Some(typo)).is_err(),
+            "PVC_LBQ_SNPS_ONLY={typo}"
+        );
+    }
+}

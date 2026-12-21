@@ -207,8 +207,8 @@ pub struct SampleAutozygosity {
     /// autozygous genome at most 0.1 or at least 0.9.
     pub decided_share: f64,
     /// **Reliability: the expected moves between autozygous and non-autozygous genome per
-    /// megabase** of the stretch the sites span, from the posteriors, across gaps of at most
-    /// [`LONGEST_COUNTED_GAP_BP`].
+    /// megabase**, from the posteriors, across gaps of at most [`LONGEST_COUNTED_GAP_BP`] and
+    /// divided by the length of those gaps.
     pub expected_switches_per_mb: f64,
     /// **Reliability: sites per megabase** of the stretch the sites span (gaps capped at
     /// [`LARGEST_WEIGHTED_GAP_BP`] each side).
@@ -744,6 +744,9 @@ pub fn fit_sample(
     let mut log_likelihood_over_all_sites = 0.0;
     let mut decided_sites = 0usize;
     let mut expected_switches = 0.0;
+    // The bases between neighbouring sites over which switches are counted: the switches are
+    // divided by this, the stretch they were counted on, and not by the capped weights.
+    let mut counted_span = 0.0;
     for (chromosome, terms) in chromosomes.iter().zip(&site_terms) {
         log_likelihood_over_all_sites +=
             forward_backward(&parameters, chromosome, terms, &mut scratch);
@@ -755,8 +758,9 @@ pub fn fit_sample(
             {
                 // The expected number of moves between autozygous genome (the autozygous state and
                 // its clusters) and the non-autozygous state across this gap.
-                let t = parameters
-                    .transitions((chromosome.positions[i] - chromosome.positions[i - 1]) as f64);
+                let gap = (chromosome.positions[i] - chromosome.positions[i - 1]) as f64;
+                counted_span += gap;
+                let t = parameters.transitions(gap);
                 let before = scratch.filtered[i - 1];
                 let emission = scratch.emissions[i];
                 let after = scratch.backward[i];
@@ -838,7 +842,7 @@ pub fn fit_sample(
         realised_cluster_share,
         log_likelihood_over_all_sites,
         decided_share: decided_sites as f64 / total_sites.max(1) as f64,
-        expected_switches_per_mb: expected_switches / (weight_total / 1e6).max(1e-9),
+        expected_switches_per_mb: expected_switches / (counted_span / 1e6).max(1e-9),
         sites_per_mb: total_sites as f64 / (weight_total / 1e6).max(1e-9),
     }
 }
@@ -1167,22 +1171,27 @@ pub fn fit_not_inbred(
     chromosomes: &[ChromosomeSites],
     source: GenotypeFrequencySource,
 ) -> NotInbredFit {
-    let sites: Vec<(SiteTerms, [f64; 3])> = chromosomes
-        .iter()
-        .flat_map(|chromosome| chromosome.frequencies.iter().zip(&chromosome.likelihoods))
-        .map(|(&frequency, &likelihoods)| {
-            let terms = match source {
-                GenotypeFrequencySource::CohortFrequency => {
-                    cohort_site_terms(frequency, likelihoods)
-                }
-                GenotypeFrequencySource::OwnGenotypeFrequencies => SiteTerms {
-                    base: 0.0,
-                    slope: 0.0,
-                },
-            };
-            (terms, likelihoods)
-        })
-        .collect();
+    // **The sites are read from `chromosomes` on every iteration, not copied**: a copy cost 40
+    // bytes a site for every sample being fitted, the largest part of the fit's memory on a whole
+    // genome (review `windowed_inbreeding_2026-12-20.md`), for a few multiplications saved.
+    let sites = || {
+        chromosomes
+            .iter()
+            .flat_map(|chromosome| chromosome.frequencies.iter().zip(&chromosome.likelihoods))
+            .map(move |(&frequency, &likelihoods)| {
+                let terms = match source {
+                    GenotypeFrequencySource::CohortFrequency => {
+                        cohort_site_terms(frequency, likelihoods)
+                    }
+                    GenotypeFrequencySource::OwnGenotypeFrequencies => SiteTerms {
+                        base: 0.0,
+                        slope: 0.0,
+                    },
+                };
+                (terms, likelihoods)
+            })
+    };
+    let site_count: usize = chromosomes.iter().map(ChromosomeSites::len).sum();
     let mut parameters = ModelParameters {
         segment_bp: [1.0, 1.0],
         cluster_bp: 1.0,
@@ -1193,12 +1202,13 @@ pub fn fit_not_inbred(
     };
     let mut previous = f64::NEG_INFINITY;
     let mut kept = (f64::NEG_INFINITY, parameters);
+    let mut rate_sites = Vec::with_capacity(site_count);
     for _ in 0..MOST_SINGLE_VALUE_ITERATIONS {
         let mut log_likelihood = 0.0;
-        let mut rate_sites = Vec::with_capacity(sites.len());
+        rate_sites.clear();
         let mut genotypes = [0.0; 3];
-        for (terms, likelihoods) in &sites {
-            let before = genotype_prior_emissions(&parameters, terms, *likelihoods)[NON_AUTOZYGOUS];
+        for (terms, likelihoods) in sites() {
+            let before = genotype_prior_emissions(&parameters, &terms, likelihoods)[NON_AUTOZYGOUS];
             let rate = parameters.false_heterozygote_rate;
             let total = ((1.0 - rate) * before + rate * likelihoods[1]).max(f64::MIN_POSITIVE);
             log_likelihood += crate::float::ln(total);
@@ -1589,5 +1599,29 @@ mod tests {
         assert_eq!(result.realised_cluster_share, 0.0);
         let agree = agreement(&result.leave_one_out_autozygous_probability[0], &truth);
         assert!(agree > 0.97, "{agree}");
+    }
+
+    /// **Switches a megabase are counted over the stretch they were counted on.** One inbred line,
+    /// 1,000 sites 50 kb apart (50 Mb), autozygous over the first 25 Mb and not over the rest, 30
+    /// reads a site: one true switch, so about 0.02 a megabase. The switches are counted across every
+    /// gap of at most 100 kb, here all of them, but divided by a span in which each half-gap is
+    /// capped at 10 kb, 10 Mb instead of 50 Mb, so the measure reads five times too high
+    /// (about 0.1 for one expected switch). At sites 50 kb apart a sample with one true switch every
+    /// megabase reads 5 a megabase, the trust bar (`MOST_SWITCHES_PER_MB`).
+    #[test]
+    fn switches_a_megabase_are_divided_by_the_stretch_they_were_counted_on() {
+        let (chromosome, _) = simulated(1_000, 50_000, (25_000_001, u64::MAX), 30, 13);
+        let result = fit_sample(
+            std::slice::from_ref(&chromosome),
+            GenotypeFrequencySource::CohortFrequency,
+            Clusters::Modelled,
+        );
+        // Generous: up to three expected switches over the 50 Mb.
+        assert!(
+            result.expected_switches_per_mb < 0.06,
+            "{} switches a megabase reported; {} sites a megabase reported against 20 true",
+            result.expected_switches_per_mb,
+            result.sites_per_mb
+        );
     }
 }

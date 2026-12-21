@@ -85,11 +85,53 @@ pub const INTERIOR_MARGIN: u32 = 20;
 /// How far an indel is slid right through a repeat to meet a read's left end.
 const MAX_SLIDE: u32 = 100;
 
+/// **What `PVC_INDEL_READ_END` asks for**, the one switch two rules read: this module's read-level
+/// rule, and the one-base re-read at calling (`run::records::OneBaseReread`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IndelReadEndSetting {
+    /// Unset, empty or `on`: the one-base re-read at calling, the default since 2026-12-20.
+    OneBaseAtCalling,
+    /// `off`: neither rule, as before 2026-12-20.
+    Off,
+    /// `reads`: this module's rule in the read stream, in the one-base re-read's place.
+    Reads,
+}
+
+impl IndelReadEndSetting {
+    /// The setting a value of the variable names, `None` for unset.
+    ///
+    /// # Errors
+    /// A value that names no setting: a mistyped restoring value must not run as the default, or
+    /// a comparison run measures the default and labels it as the old rule (review 2026-12-20,
+    /// finding 11).
+    pub(crate) fn parse(value: Option<&str>) -> Result<Self, String> {
+        match value {
+            None | Some("" | "on") => Ok(Self::OneBaseAtCalling),
+            Some("off") => Ok(Self::Off),
+            Some("reads") => Ok(Self::Reads),
+            Some(other) => Err(format!(
+                "PVC_INDEL_READ_END={other} names no setting: on, off or reads"
+            )),
+        }
+    }
+
+    /// The setting `PVC_INDEL_READ_END` names. Read once a process.
+    ///
+    /// # Panics
+    /// On a value that names no setting.
+    pub(crate) fn from_environment() -> Self {
+        static SETTING: std::sync::OnceLock<IndelReadEndSetting> = std::sync::OnceLock::new();
+        *SETTING.get_or_init(|| {
+            let value = std::env::var("PVC_INDEL_READ_END").ok();
+            Self::parse(value.as_deref()).unwrap_or_else(|message| panic!("{message}"))
+        })
+    }
+}
+
 /// Whether the rule is on: `PVC_INDEL_READ_END=reads`. Read once a process.
 #[must_use]
 pub fn in_force_from_environment() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("PVC_INDEL_READ_END").is_ok_and(|value| value == "reads"))
+    IndelReadEndSetting::from_environment() == IndelReadEndSetting::Reads
 }
 
 /// Base index 0 to 3 for `A`, `C`, `G`, `T` in either case, 4 for anything else.
@@ -1062,5 +1104,21 @@ mod tests {
             .expect("in range");
         assert!(lookahead.pop_read_end(true).is_none());
         assert!(lookahead.release().is_some());
+    }
+
+    /// **`PVC_INDEL_READ_END`'s values**: the read-level rule only under `reads`.
+    #[test]
+    fn the_read_level_rule_is_on_only_under_reads() {
+        assert_eq!(
+            IndelReadEndSetting::parse(Some("reads")),
+            Ok(IndelReadEndSetting::Reads)
+        );
+        for value in [None, Some(""), Some("on"), Some("off")] {
+            assert_ne!(
+                IndelReadEndSetting::parse(value),
+                Ok(IndelReadEndSetting::Reads)
+            );
+        }
+        assert!(IndelReadEndSetting::parse(Some("Reads")).is_err());
     }
 }

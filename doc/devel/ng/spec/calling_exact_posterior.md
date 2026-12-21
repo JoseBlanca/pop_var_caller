@@ -4,8 +4,8 @@
 from every sample's reads, with no iteration.** This replaces the frequency loop of
 `calling_em_loop.md` at those sites. The loop still calls every other locus (§5).
 
-Status: built on branch `exact-posterior` (2026-12-11), on the owner's decision after the
-frequency-loop report (`doc/devel/reports/freq_loop_2026-12-10.md`) and the quadrature report
+Status: built (2026-12-11; on `principled` since its merge, c3863a51), on the owner's decision
+after the frequency-loop report (`doc/devel/reports/freq_loop_2026-12-10.md`) and the quadrature report
 (`doc/devel/reports/gauss_quadrature_2026-12-11.md`).
 
 ## 1. What it replaces, and why
@@ -114,8 +114,8 @@ The exact posterior calls a locus when all of these hold:
 | condition | why the loop keeps the others |
 |---|---|
 | an ordinary site (the generic path) | a repeat tract has many alleles and its own seed from allele length variation (`calling_loop_ssr.md`) |
-| exactly two candidate alleles | with three or more, the frequency is a vector of proportions; the points of §3 cover one dimension |
-| the cohort is one genetic group | a split cohort needs a frequency per group; specified in [`calling_exact_posterior_groups.md`](calling_exact_posterior_groups.md), not built — until then such a run is refused (below) |
+| exactly two candidate alleles | with three or more, the frequency is a vector of proportions; the points of §3 cover one dimension. Such a site is called by the major allele against the rest instead, also without the loop, where `minor_alleles_together_at_multi_allele_sites` is on (on by default; [`calling_multiallelic_posterior.md`](calling_multiallelic_posterior.md)) |
+| the cohort is one genetic group, or a split cohort of diploids | a split cohort needs a frequency per group: built, [`calling_exact_posterior_groups.md`](calling_exact_posterior_groups.md) (below). A split cohort that is not diploid is refused |
 | no fitted contamination | the contaminant term reads the site's own frequency estimate and moves with the loop (`read_likelihoods.md` §3.6) |
 
 `CallingLoopConfig::exact_posterior_at_two_allele_sites` (on by default) turns it off at every
@@ -139,6 +139,10 @@ logarithm), then one exponential per sample per point for the posterior. The loo
 evaluation per sample per pass, typically 3 passes plus the first and final ones, each prior a
 Dirichlet-multinomial row with `lgamma` terms. Measured cost on real runs: §7.
 
+*Amended 2026-12-20 (review, `exact_posterior_core_2026-12-20.md`):* the code takes about two
+exponentials a sample a point, not one: the second is the test that decides which scan cells are
+kept. Newton's search for the peak (up to 10 passes over the samples) is not counted above either.
+
 ## 7. Not settled
 
 - **Real data.** The simulations have no mapping errors, contamination or duplications. A model
@@ -146,5 +150,7 @@ Dirichlet-multinomial row with `lgamma` terms. Measured cost on real runs: §7.
 - **Cohorts above 1,000 samples.** The peak's points follow its width, so they should hold.
 - **A spectrum that is not a Beta** (the windowed or group spectrum): only the points' weights
   change, but untested.
-- **Sites with three or more alleles**: no design yet.
+- **Sites with three or more alleles**: built as the major allele against the rest
+  ([`calling_multiallelic_posterior.md`](calling_multiallelic_posterior.md)); its four-allele fill
+  was not measured against an exact referee.
 - **Speed on real runs**, from the code-quality oracle's timing pass.

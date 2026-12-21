@@ -1,9 +1,10 @@
 //! **The autozygosity step around `call-from-psps`** (`doc/devel/ng/spec/local_autozygosity.md`
-//! §2): built, not adopted, and run only when `PVC_AUTOZYGOSITY` is set.
+//! §2): on by default wherever the run has `--parameters` at ploidy 2 (owner, 2026-12-13).
 //!
 //! | `PVC_AUTOZYGOSITY` | what the command does |
 //! |---|---|
-//! | unset | calls as before, with each sample's genome-wide coefficient |
+//! | unset | `estimate-and-call` where the run has `--parameters` at ploidy 2; elsewhere as `off` |
+//! | `off` | calls with each sample's genome-wide coefficient |
 //! | `estimate` | the first pass over the psps, the fit, the segments file beside `--parameters`, and the `[autozygosity]` section written into `--parameters`; no calls |
 //! | `use` | calls with the segments file beside `--parameters`, refusing a missing or mismatched one |
 //! | `estimate-and-call` | both, in one command |
@@ -95,6 +96,70 @@ pub enum AutozygosityStepError {
         #[source]
         source: PspReadError,
     },
+    #[error(
+        "another call-from-psps is estimating inbreeding segments with the parameters file \
+         {parameters}: runs that share a parameters file would write over each other's emission, \
+         segments and parameters files, and one could call with another's segments. Estimate once \
+         over every region ({MODE_VARIABLE}=estimate), then call each part with \
+         {MODE_VARIABLE}=use; or set {MODE_VARIABLE}=off"
+    )]
+    AnotherRunEstimates { parameters: PathBuf },
+}
+
+/// **Held by a run that estimates segments, so that only one does at a time for one parameters
+/// file.** Such a run writes the emission file, the segments file and the parameters file beside
+/// `--parameters` under fixed names and reads them back; two at once — jobs split by chromosome
+/// and started together — write over each other's, and the fingerprint cannot tell one job's
+/// segments from another's (review `windowed_inbreeding_2026-12-20.md`). The second run is
+/// refused rather than left to call with the first's segments.
+///
+/// An advisory lock on a file beside the parameters file, released when the run ends, however it
+/// ends; the empty file itself stays.
+pub(super) struct EstimatingLock {
+    _file: std::fs::File,
+}
+
+/// Where the lock is taken: beside the parameters file, named after it.
+fn lock_path_beside(parameters: &Path) -> PathBuf {
+    let mut name = parameters
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(".autozygosity.lock");
+    parameters.with_file_name(name)
+}
+
+/// **Take the estimating lock for `parameters`**, refusing when another run holds it.
+///
+/// # Errors
+///
+/// [`AutozygosityStepError::AnotherRunEstimates`] when another run holds it; an I/O error when
+/// the lock file cannot be created or locked.
+pub(super) fn lock_for_estimating(
+    parameters: &Path,
+) -> Result<EstimatingLock, AutozygosityStepError> {
+    let path = lock_path_beside(parameters);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|source| AutozygosityStepError::Io {
+            action: "creating the lock",
+            path: path.clone(),
+            source,
+        })?;
+    match file.try_lock() {
+        Ok(()) => Ok(EstimatingLock { _file: file }),
+        Err(std::fs::TryLockError::WouldBlock) => Err(AutozygosityStepError::AnotherRunEstimates {
+            parameters: parameters.to_path_buf(),
+        }),
+        Err(std::fs::TryLockError::Error(source)) => Err(AutozygosityStepError::Io {
+            action: "locking",
+            path,
+            source,
+        }),
+    }
 }
 
 /// **What `PVC_AUTOZYGOSITY` says**: a mode asked for by name, `off`, or nothing.
@@ -719,5 +784,23 @@ mod tests {
             row.likelihood_phred,
             vec![[0, 20, 255], [0, 0, 0], [3, 0, 0]]
         );
+    }
+
+    /// **A second run estimating with one parameters file is refused while the first holds
+    /// it**, and runs again once the first has ended: jobs split by chromosome and started
+    /// together would otherwise write over each other's segments and call with them.
+    #[test]
+    fn a_second_run_estimating_with_one_parameters_file_is_refused() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let parameters = dir.path().join("cohort.parameters.toml");
+        let first = lock_for_estimating(&parameters).expect("the first run takes the lock");
+        assert!(matches!(
+            lock_for_estimating(&parameters),
+            Err(AutozygosityStepError::AnotherRunEstimates { .. })
+        ));
+        let other = dir.path().join("other.parameters.toml");
+        let _unrelated = lock_for_estimating(&other).expect("another parameters file is free");
+        drop(first);
+        lock_for_estimating(&parameters).expect("free again once the first run ended");
     }
 }

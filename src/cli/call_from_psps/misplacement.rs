@@ -66,16 +66,21 @@ pub(super) fn refuse_a_file_without_the_deep_rows<'a>(
         .read_groups
         .iter()
         .any(|row| row.fitted_by == FITTED_BY_ESTIMATE_PARAMETERS);
+    // Each read group's first row, looked up rather than scanned for: thousands of samples
+    // hold thousands of rows.
+    let mut first_row: std::collections::HashMap<(&str, u32), &MisplacementReadGroupRow> =
+        std::collections::HashMap::new();
+    for row in &section.read_groups {
+        first_row
+            .entry((row.sample.as_str(), row.read_group))
+            .or_insert(row);
+    }
     for (shape, name) in shapes.iter().zip(sample_names) {
         if shape.route != SampleRoute::OwnReads {
             continue;
         }
         for index in 0..shape.read_groups.len() as u32 {
-            let mut rows = section
-                .read_groups
-                .iter()
-                .filter(|row| row.sample == name && row.read_group == index);
-            let refused = match rows.next() {
+            let refused = match first_row.get(&(name, index)) {
                 Some(row) => row.fitted_by != FITTED_BY_ESTIMATE_PARAMETERS,
                 None => fitted_by_estimate_parameters,
             };
@@ -161,18 +166,16 @@ impl MisplacementPlan {
 /// rows' order. A shallow row's foreign slot is `contamination` where the run's contamination fit
 /// measured the read group and `none` otherwise: a shallow sample takes no `s` (spec §10 Q4).
 pub(super) fn section_of(plan: &MisplacementPlan, outcomes: &[ReadGroupOutcome]) -> Misplacement {
+    let classes_of = plan.estimated.classes_by_read_group();
     let mut rows: Vec<(MisplacementReadGroupRow, Vec<MisplacementClassRow>)> = plan
         .estimated
         .read_groups
         .iter()
         .map(|row| {
-            let classes = plan
-                .estimated
-                .classes
-                .iter()
-                .filter(|class| class.sample == row.sample && class.read_group == row.read_group)
-                .cloned()
-                .collect();
+            let classes = classes_of
+                .get(&(row.sample.as_str(), row.read_group))
+                .map(|classes| classes.iter().map(|&class| class.clone()).collect())
+                .unwrap_or_default();
             (row.clone(), classes)
         })
         .collect();
@@ -247,22 +250,21 @@ pub(super) fn write_into(path: &Path, section: Misplacement) -> Result<(), Autoz
 /// **One line a read group for the terminal**: its sample, how its table was fitted, the sites,
 /// the floor and the foreign share, and its fitted classes as Phred.
 pub(super) fn report_lines(section: &Misplacement) -> Vec<String> {
+    let classes_of = section.classes_by_read_group();
     section
         .read_groups
         .iter()
         .map(|row| {
-            let classes: Vec<String> = section
-                .classes
+            let classes: Vec<String> = classes_of
+                .get(&(row.sample.as_str(), row.read_group))
+                .map(Vec::as_slice)
+                .unwrap_or_default()
                 .iter()
-                .filter(|class| {
-                    class.sample == row.sample
-                        && class.read_group == row.read_group
-                        && class.warrant != "stated"
-                })
+                .filter(|class| class.warrant != "stated")
                 .map(|class| {
                     format!(
                         "{}{}{}:{:.1}",
-                        if class.mapq_part == 26 {
+                        if usize::from(class.mapq_part) == crate::parameter_estimation::misplacement_table::TOP_MAPQ_PART {
                             "top".to_owned()
                         } else {
                             format!("{}x", class.mapq_part)

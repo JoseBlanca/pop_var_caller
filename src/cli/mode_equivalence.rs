@@ -1351,6 +1351,81 @@ mod tests {
         );
     }
 
+    /// **The same cohort under a parameters file holding misplacement tables**, called both ways,
+    /// gives one VCF.
+    ///
+    /// `estimate-parameters` writes a `[misplacement]` row for every read group of a sample of 15
+    /// reads a position or more. Until 2026-12-20 `call-from-psps` scored with those rows and
+    /// `call-from-alignments` set every table absent, so on 16 tomato samples the two routes
+    /// differed in 3,346 VCF lines (`doc/devel/reports/reviews/principled_2026-12-20_evaluation.md`,
+    /// finding 1). The fixture is too shallow for `estimate-parameters` to write such a row, so the
+    /// row is written here: a fitted table and a foreign share for sample `one`'s first read group.
+    #[test]
+    fn one_cohort_called_both_ways_under_misplacement_tables_gives_one_vcf() {
+        let cohort = a_varying_cohort_on_disk();
+        let output = cohort.directory.path().join("calls.vcf");
+        let without_tables = called_from_alignments(&cohort, &output);
+        let parameters = cohort.directory.path().join("misplacement.parameters.toml");
+        std::fs::rename(
+            crate::cli::calling_run::parameters_the_run_logged(
+                &output,
+                Some(&output.with_extension("log")),
+            ),
+            &parameters,
+        )
+        .expect("the file moves");
+        let mut text = std::fs::read_to_string(&parameters).expect("the parameters file reads");
+        assert!(
+            !text.contains("[misplacement]"),
+            "the defaults run of this fixture writes no misplacement rows; the test adds its own"
+        );
+        // Every read group of the fixture gets a row: `call-from-psps` refuses a file that lacks
+        // one for a deep read group. Sample `one`'s first read group is the one given a table
+        // and a share that move its reads' scores.
+        let row = |sample: &str, read_group: u32, floor: f64, share: f64| {
+            format!(
+                "    {{ sample = \"{sample}\", read_group = {read_group}, top_mapq = 60, \
+                 fragment_bound = 500, paired = true, fitted_from = \"own_reads\", sites = 40, \
+                 floor = {floor:?}, foreign_share = {share:?}, foreign_share_from = \"floor\", \
+                 fitted_by = \"estimate_parameters\", expected_reference_in_foreign = 0.5, \
+                 reference_in_foreign_positions = 20 }},\n"
+            )
+        };
+        text.push_str("\n[misplacement]\nread_groups = [\n");
+        text.push_str(&row("one", 0, 0.002, 0.004));
+        text.push_str(&row("one", 1, 1e-7, 2e-7));
+        text.push_str(&row("two", 0, 1e-7, 2e-7));
+        text.push_str(
+            "]\nclasses = [\n    \
+             { sample = \"one\", read_group = 0, mapq_part = 26, mate = \"in_place\", \
+             chance = 0.002, warrant = \"fitted\", reads = 500.0 },\n]\n",
+        );
+        std::fs::write(&parameters, text).expect("the parameters file rewrites");
+
+        // psp mode first, as in the test above: its first pass adds to the file, and direct mode
+        // then reads the same file.
+        let from_psps = called_from_psps_under(&cohort, &output, &["one", "two"], &parameters);
+        let from_alignments = called_from_alignments_under(&cohort, &output, &parameters);
+
+        the_records_are_where_the_fixture_varies(&from_alignments);
+        let calls = |lines: &[String]| -> Vec<String> {
+            lines
+                .iter()
+                .filter(|line| !line.starts_with('#'))
+                .cloned()
+                .collect()
+        };
+        assert_ne!(
+            calls(&from_psps),
+            calls(&without_tables),
+            "the tables must change the calls, or this comparison claims nothing",
+        );
+        assert_eq!(
+            from_alignments, from_psps,
+            "the same cohort under the same misplacement tables must give the same VCF, whole",
+        );
+    }
+
     /// Give each read group its own base-quality multiplier, so that which group a read belongs
     /// to reaches the genotype it is scored into.
     ///

@@ -292,6 +292,15 @@ measurements ask for it.
 > group of a deep sample, or of a format before 15, is refused for psps walked under this model,
 > with a message to run `estimate-parameters` again (plan §5.1, §7 question 5;
 > `parameters_file.md` §3.4a).
+>
+> **A command that runs no first pass reads every row the file holds** (added 2026-12-20, review
+> finding 16): `call-from-psps` with `PVC_AUTOZYGOSITY=off`, and `call-from-alignments`, which has
+> no first pass at all. So the shallow samples' rows an earlier first pass wrote are used, and
+> where none was written a shallow read group is scored with its table absent. The rows are part of
+> the parameters file the user passes, each marked with what fitted it, so this is a property of
+> that input, not of the run's history: the same command over the same file and psps gives the same
+> calls. Reading only the `estimate_parameters` rows instead would discard tables already fitted,
+> and the two calling commands read the file alike either way.
 
 > **AMENDED 2026-12-20 (owner's decision of 2026-12-14, on merging into `principled`): the
 > settled-sites route compares each shallow sample with the pooled cohort, not with its genetic

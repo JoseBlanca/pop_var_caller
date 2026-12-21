@@ -9,11 +9,15 @@
 #   psp       call-from-psps at 1 thread, at each of THREAD_COUNTS, with the psps reversed, and
 #             with a narrow locus-building region: the same VCF
 #   direct    call-from-alignments at 1 thread, at each of THREAD_COUNTS, and with the alignments
-#             reversed: the same VCF; and with the fitted parameters, psp mode's VCF
-#   regions   call-from-alignments over the whole BED, and once per BED line with the results
-#             joined: the same records. Only with the hidden-dup filter off (--hidden-dup-fdr 0),
-#             whose false-discovery rate is a genome-wide quantity and so legitimately depends on
-#             what else was called.
+#             reversed: the same VCF; and with the fitted parameters, the VCF of psp mode with the
+#             windowed inbreeding off (the direct route has no first pass, so no segments)
+#   regions   call-from-psps with the fitted parameters over every region, and once per BED line
+#             with the results joined: the same records. Only with the hidden-dup filter off
+#             (--hidden-dup-fdr 0), whose false-discovery rate is a genome-wide quantity and so
+#             legitimately depends on what else was called, and the windowed inbreeding off,
+#             whose segments are fitted over the ground called. Not on the direct route: it
+#             measures the base-quality recalibration and the fragment bound on the reads it
+#             calls, so one BED line is scored with numbers measured on that line alone.
 #
 # **Several thread counts, not one.** How the ground is cut into building regions depends on the
 # thread count (`round_shape_for`), so a defect at a region's edge shows at some counts and not
@@ -188,18 +192,29 @@ call_direct direct_reversed "$threads" "--defaults --regions $regions" "${revers
 call_direct direct_fitted "$threads" "--parameters $parameters --regions $regions" \
   "${alignments[@]}"
 compare "direct: alignments reversed" "$out/direct_tn.vcf" "$out/direct_reversed.vcf" vcf
-compare "direct vs psp mode, fitted parameters" "$out/psp_tn.vcf" "$out/direct_fitted.vcf" vcf
+# Against a psp run with the windowed inbreeding off: call-from-alignments has no first pass,
+# so no segments, and a cohort with inbred samples is called differently by design (63 tomato
+# accessions: 1,497 lines apart with it on, none with it off).
+( export PVC_AUTOZYGOSITY=off; call_psps psp_no_segments "$threads" "" "${psp_files[@]}" )
+compare "direct vs psp mode, fitted parameters, windowed inbreeding off" \
+  "$out/psp_no_segments.vcf" "$out/direct_fitted.vcf" vcf
 
 echo "=== regions ==="
-call_direct regions_whole "$threads" "--defaults --hidden-dup-fdr 0 --regions $regions" \
-  "${alignments[@]}"
+# On the psp route, with the fitted parameters: the direct route measures the base-quality
+# recalibration and the fragment bound on the reads of the ground it calls, so a run over one BED
+# line scores its reads with numbers measured on that line alone, and differs by design. The
+# windowed inbreeding is off for the same reason: its segments are fitted over the ground called.
+regions_psps() {
+  local name=$1 extra=$2
+  ( export PVC_AUTOZYGOSITY=off; call_psps "$name" "$threads" "--hidden-dup-fdr 0 $extra" "${psp_files[@]}" )
+}
+regions_psps regions_whole ""
 mkdir -p "$out/regions_split"
 line=0
 while read -r contig start end _; do
   line=$((line + 1))
   printf '%s\t%s\t%s\n' "$contig" "$start" "$end" > "$out/regions_split/$line.bed"
-  call_direct "regions_split/$line" "$threads" \
-    "--defaults --hidden-dup-fdr 0 --regions $out/regions_split/$line.bed" "${alignments[@]}"
+  regions_psps "regions_split/$line" "--regions $out/regions_split/$line.bed"
 done < <(grep -v '^#\|^track\|^browser' "$regions")
 # The joined file takes the header of the first piece; the records are each piece's, put in the
 # order a whole run writes them — contigs as the header's `##contig` lines list them, then by

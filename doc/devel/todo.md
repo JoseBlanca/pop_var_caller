@@ -387,6 +387,84 @@ removing a worktree loses no commit.
   likelihood; the share-of-pairs rule (HG002 30x −691 false for −996 true); a second first-pass walk
   (`PVC_FLOOR_FIRST`, +50 % call time, replaced by the census fit)
 
+### 14. Review of 2026-12-20: findings deferred
+
+- **status:** open. Review and decisions:
+  `doc/devel/reports/reviews/principled_2026-12-20_evaluation.md` (finding numbers below are its).
+  The fixed findings are on branch `review-principled`.
+- **needs a design decision:**
+  - (4) **"Deep" is judged by the sample's depth, but each read group is fitted on its own reads**:
+    a 30x sample on eight lanes is fitted at about 4 reads a site, where the fit fails
+    (`read_stray.md` §3.8). Topic 13's "deep sample over many shallow read groups" is the same
+    case. Measure with HG002 split by lane.
+  - (10) **`E[1 − p]` at a position no other sample covers** counts it as 1/4. At one sample every
+    position is such a position, so the fix needs a rule for one sample alone first.
+  - (7) **Which mate stands for an overlapping pair across a wide record**: today the one that
+    wins at the first contested position, which can drop a mate spanning a deletion record and lose
+    a reference read there.
+  - (14) **A psp records neither the mate rule nor `PVC_INDEL_READ_END=reads`**: a header key, or
+    remove the switches after the 3x measurement.
+- **needs measuring:** (18) decoding memory at 16-lane samples. (15), the misplacement fit's
+  stopping rule, is measured and left as it is: stopping instead when no fitted value moves by
+  more than 1 in a million moved HG002's floor from 5.315 to 5.305 in 10,000 and its one fitted
+  class from 0.402% to 0.404% (50 regions at about 290 reads a position, 380 sites), and the
+  16 tomato samples' values by about 1 in 10,000 of themselves, while running up to 300 rounds
+  instead of 5. Measured on regions only, not a whole genome. The rest of (18) is settled: the parameters file's rows are now matched by lookup
+  (d48409fa; 0.46 s → 0.007 s a call at 1,000 samples of five lanes), and the mixture's second
+  generic row costs under 5 in 100 of calling (16 tomato samples, 100 kb: 1.37–1.43 s with it,
+  1.37 s with `PVC_READ_STRAY_SITE=off`), so it is left as it is; (19) the deep threshold of 15 reads, and the hybrid check spec §5.2 describes but
+  nothing builds.
+- **the parameters file's `[misplacement]` note** (23) still says the section is read only under
+  `PVC_READ_STRAY=on` and leaves out the `pooled_over_fingerprinted` warrant
+  (`parameters_file/to_toml.rs`). The note is part of the file's bytes: correcting it moves three
+  cross-platform checksums, so it waits for the next change that moves them anyway.
+- **smaller, settled 2026-12-20:** (16) a command that runs no first pass reads every row the
+  parameters file holds, including those an earlier first pass wrote: now stated in
+  `read_stray.md` §3.3, no code change; (17) re-thinning now takes the read-stray mode from the
+  psp's header (2a5d852d).
+- **a repeat straddling the gap between two BED lines is written twice** (found by the
+  invariance oracle on 63 tomato accessions, psps walked from a four-line BED with one-base gaps
+  between lines): the STR record at SL4.0ch01:3,431,897 (REF `TAAAAT`, repeat 3,431,889–3,431,896,
+  the bundle's locus from 3,431,883) is written by the run over the first line, which holds the
+  locus's first base (the line ends at 3,431,886), and also by the run over the second line, whose
+  ground starts at 3,431,888, after it. The whole-BED run writes it once. So the builder's rule
+  that discards a locus opened before its own ground (`call_from_psps_regions.md` §5.2) did not
+  apply here. Checked: the psp stores the bundle once (`pvc dev inspect-psp`, one locus
+  3,431,883–3,431,902); the second run builds it at 1 thread and at 6, and its `--explain-loci`
+  shows the locus starting at 3,431,883 while its log gives its analysed ground as
+  3,431,888–3,456,886. So something hands that builder ground reaching back to the tract's start;
+  the segmentation, which keeps a repeat tract whole, is the first suspect. Only arises when the psps' own regions have gaps inside a contig and the split follows
+  those gaps; one region per chromosome, the documented recipe, does not hit it.
+- **before adopting `PVC_INDEL_READ_END=reads` or `PVC_CLIP_MISMATCH`** (25; review
+  `day_ports_indel_read_end_and_clips_2026-12-20.md`, tests A1–A3 and B1 there): a clip at the far
+  end of a repeat is not spared by the gap inside it; an end whose clip matches the reference is
+  rewritten to an indel; right ends do not slide through a repeat; the queue of judged reads has no
+  cap (about 27,000 reads at 10,000 reads a position); a rewritten read keeps its old misplacement
+  weight; clipped bases weigh 1 against about ½ for aligned ones at 2–3 reads.
+
+### 15. Review of the exact posterior (2026-12-20): what is left
+
+- **status:** open. Reviews: `doc/devel/reports/reviews/exact_posterior_core_2026-12-20.md` and
+  `exact_posterior_groups_multiallelic_2026-12-20.md`. Fixed on `review-principled`: a mixed
+  sample's sums underflowing to 0 / 0, which stopped a split-cohort run (cfc4c59c); sixteen or
+  more groups stopping the run (46600698); a scan made quadratic by mixed samples (581e69f7);
+  share moments outside a share's range at four or more alleles (69480c0a); guard tests at every
+  ploidy, hundreds of reads, groups of one sample or none (da5ade40, cfc4c59c); the specs.
+- **needs measuring before any change:** a mixed sample costs about 100 to 200 times a sample
+  wholly in one group (about 7,500 exponentials at three groups, against the spec's "30 times"):
+  the terms that do not depend on the sample could be computed once a point and group; the
+  ancestral points take about 2,000 to 2,600 incomplete-Beta evaluations a site at three groups,
+  against spec §7's 720; the core's per-sample loops read a table stored point by point.
+- **nits:** at the floor seed (`--diversity 0`) the middle of the frequency range is dropped, a
+  heterozygote probability of 1.3 × 10⁻¹⁵ against an exact 1.3 × 10⁻¹³, and the end rule's first
+  moment is off by 4 in 100,000; Newton at its step cap reports the previous point's curvature;
+  `END_WIDTH_MAX` never applies; the end rules allocate when the seed changes;
+  the drift density is computed twice a point. (`WHOLLY_IN_ONE_GROUP` defined twice, and
+  `prior.max(0.0)` hiding a NaN prior, fixed on `review-principled`.)
+- **checked sound:** one group gives exactly what the two-allele core gives, at two alleles and at
+  three or more; the single-group path stays finite beside 2,000 reference-only samples at the
+  narrowest drift.
+
 ## Robustness table: every module against every kind of error
 
 Each step of pvc has to stay right under every kind of error in the data, not only the module built

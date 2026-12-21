@@ -38,8 +38,8 @@
 //! **Under [`ReadStray::On`] the aligner's term leaves the read** (`read_stray.md` §3.1, §3.4).
 //! The read carries `d`, the same odds with `π` alone as the prior, and its error is its base
 //! error floored at `min(d, 1/1000)`. Calling forms `m = 1 − (1 − a)(1 − d)`, `a` from its read
-//! group's misplacement table, which is measured after the walk. Off by default until calling
-//! reads the table.
+//! group's misplacement table, which is measured after the walk. On by default since
+//! 2026-12-20 (`PVC_READ_STRAY=off` restores principled's treatment for a comparison run).
 //!
 //! *Until 2026-12-11 `m` replaced the read's mapping error where it was the larger, so it reached
 //! the likelihood as a larger chance of a misread. A misread still favours a heterozygote: a
@@ -238,9 +238,8 @@ fn placed_of_odds(ln_odds: f64) -> f64 {
 /// | [`Off`](Self::Off) | `max(base error, MAPQ error)`, floored at `min(m, 1/1000)` | `m` from MAPQ and `π`, both discounted by the read's matches |
 /// | [`On`](Self::On) | the base error, floored at `min(d, 1/1000)` | `d` alone, from `π`; calling adds MAPQ through the misplacement table |
 ///
-/// **Off by default until calling reads the table** (`doc/devel/ng/impl_plan/read_stray.md`,
-/// milestone E): until then `On` would leave MAPQ out of the likelihood altogether.
-/// `PVC_READ_STRAY=on` turns it on for development.
+/// **On by default** ([`Self::DEFAULT`]) since calling reads the table (`doc/devel/ng/impl_plan/read_stray.md`,
+/// milestone E, part 2). `PVC_READ_STRAY=off` restores principled's treatment for a comparison run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadStray {
     /// Principled's treatment, bit for bit.
@@ -322,13 +321,31 @@ fn stretch(bytes: &[u8], from: usize, len: usize) -> &[u8] {
 /// `PVC_CLIP_MISMATCH=confirmed` is the same with one exception: **a clip that begins where
 /// another read carries an insertion or deletion is not charged**
 /// ([`MisplacementLookahead::gap_confirms`]). Returns `(compare clips, spare confirmed clips)`.
+///
+/// # Panics
+/// On a value that names no setting: a mistyped switch must not run as the default.
 fn clip_mismatch_setting() -> (bool, bool) {
     static ON: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("PVC_CLIP_MISMATCH").as_deref() {
-        Ok("on" | "1") => (true, false),
-        Ok("confirmed") => (true, true),
-        _ => (false, false),
+    *ON.get_or_init(|| {
+        let value = std::env::var("PVC_CLIP_MISMATCH").ok();
+        clip_mismatch_setting_of(value.as_deref()).unwrap_or_else(|message| panic!("{message}"))
     })
+}
+
+/// What a value of `PVC_CLIP_MISMATCH` asks for, `None` for unset: `(compare clips, spare
+/// confirmed clips)`.
+///
+/// # Errors
+/// A value that names no setting (review 2026-12-20, finding 11).
+fn clip_mismatch_setting_of(value: Option<&str>) -> Result<(bool, bool), String> {
+    match value {
+        None | Some("" | "off") => Ok((false, false)),
+        Some("on" | "1") => Ok((true, false)),
+        Some("confirmed") => Ok((true, true)),
+        Some(other) => Err(format!(
+            "PVC_CLIP_MISMATCH={other} names no setting: off, on or confirmed"
+        )),
+    }
 }
 
 /// How far past its own length a gap in another read still explains a soft clip
@@ -1874,5 +1891,22 @@ mod tests {
             "{}",
             lookahead.held.capacity()
         );
+    }
+
+    /// **`PVC_CLIP_MISMATCH`'s values**: off by default, the two research settings, and a mistyped
+    /// value refused (review 2026-12-20, finding 11).
+    #[test]
+    fn the_clip_switch_refuses_a_value_it_does_not_name() {
+        assert_eq!(clip_mismatch_setting_of(None), Ok((false, false)));
+        assert_eq!(clip_mismatch_setting_of(Some("off")), Ok((false, false)));
+        assert_eq!(clip_mismatch_setting_of(Some("on")), Ok((true, false)));
+        assert_eq!(clip_mismatch_setting_of(Some("1")), Ok((true, false)));
+        assert_eq!(
+            clip_mismatch_setting_of(Some("confirmed")),
+            Ok((true, true))
+        );
+        for typo in ["On", "confirm", "yes"] {
+            assert!(clip_mismatch_setting_of(Some(typo)).is_err(), "{typo}");
+        }
     }
 }

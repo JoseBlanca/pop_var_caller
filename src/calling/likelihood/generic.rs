@@ -960,6 +960,15 @@ pub fn assemble_genotype_log_likelihood_row(
     }
 }
 
+/// **The least chance a read is scored as placed here**, 1 in 10³⁰⁰. Under the other-copy mixture
+/// a read placed elsewhere shows exactly the other copy's base, so a read with no chance of being
+/// placed here is impossible in one of the two rows: reads of both alleles in one sample made every
+/// genotype −∞ in both, and the sample's row said nothing (review 2026-12-20, finding 13). A chance
+/// of 0 needs a table entry of 1, which a file may hold and the fit never writes (it caps at 0.9),
+/// or a read at MAPQ 0, which the default MAPQ floor of 20 keeps out; no default run reaches this
+/// floor, so it moves no default output.
+const LEAST_CHANCE_PLACED_HERE: f64 = 1e-300;
+
 /// What reads placed here from elsewhere show, under the read-stray model (`read_stray.md` §3.1).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Elsewhere {
@@ -1211,7 +1220,7 @@ fn assemble_row_with(
                 if group_reads == 0 {
                     continue;
                 }
-                let placed = float::exp(ln_placed);
+                let placed = float::exp(ln_placed).max(LEAST_CHANCE_PLACED_HERE);
                 slot.0 += f64::from(group_reads)
                     * float::ln(
                         contrast_here * (placed * this_sample + (1.0 - placed) * misplaced_shows)
@@ -1465,7 +1474,7 @@ fn score_partials(
                 .iter()
                 .filter(|&&(group_reads, _)| group_reads > 0)
                 .map(|&(group_reads, ln_placed)| {
-                    let placed = float::exp(ln_placed);
+                    let placed = float::exp(ln_placed).max(LEAST_CHANCE_PLACED_HERE);
                     f64::from(group_reads)
                         * float::ln(placed * this_sample + (1.0 - placed) * misplaced_shows)
                 })
@@ -5466,6 +5475,59 @@ mod tests {
                 ),
                 1e-6
             ));
+        }
+        /// **Review 2026-12-20.** Reads of both alleles whose chance of being placed here is zero leave
+        /// a row that still ranks the genotypes: under the other-copy mixture each such read is
+        /// impossible in one of the two rows, and both rows become −∞ for every genotype.
+        #[test]
+        fn reads_placed_nowhere_of_both_alleles_leave_a_finite_row() {
+            let alleles = locus(&[b"A", b"C"]);
+            let table = diploid(2);
+            let both = linked(&[
+                at_mapq(observation(0, 0, 5, -15.0), 60),
+                at_mapq(observation(1, 0, 5, -15.0), 60),
+            ]);
+            let rows: Vec<SupportedAllele> = both
+                .iter()
+                .map(|observation| {
+                    merge_row(
+                        observation,
+                        ReadClassSplit::of_class(
+                            ReadClassCode::TOP_IN_PLACE,
+                            observation.num_reads,
+                            observation.mapq_sum,
+                            MisplacementSums::NONE,
+                        ),
+                    )
+                })
+                .collect();
+            let evidence = GenericSampleEvidence::new(&both, 0.0, &[]).with_class_rows(&rows);
+            // A chance of 1, which `from_section` accepts from a file.
+            let tables = fitted(&[(ReadClassCode::TOP_IN_PLACE, 1.0)]);
+            assert!(
+                tables.site_divergence().is_some(),
+                "run without PVC_READ_STRAY_SITE: the mixture is the default"
+            );
+
+            // As before the amendment: reads from elsewhere at `u`, a finite row.
+            let uniform = stray_row(
+                &evidence,
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &tables.clone().with_uniform_elsewhere(),
+            );
+            assert!(uniform.iter().all(|value| value.is_finite()), "{uniform:?}");
+
+            // Under the mixture: fails today, every entry −∞.
+            let mixed = stray_row(
+                &evidence,
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &tables,
+            );
+            assert!(mixed.iter().all(|value| value.is_finite()), "{mixed:?}");
         }
     }
 }

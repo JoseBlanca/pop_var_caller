@@ -331,6 +331,14 @@ pub enum CallFromAlignmentsCliError {
         source: crate::run::paralog_filter::NotATargetFdr,
     },
 
+    /// The parameters file's `[misplacement]` section does not fit this run.
+    #[error("the parameters file's [misplacement] section does not fit this run")]
+    ReadStray {
+        /// What did not fit.
+        #[source]
+        source: crate::calling::read_stray::ReadStrayParametersError,
+    },
+
     /// The hidden-duplication filter could not finish the run.
     #[error("the hidden-duplication filter could not finish this run")]
     ParalogFilter {
@@ -594,17 +602,29 @@ pub fn run_call_from_alignments(
         asked_ploidy,
         segmentation.inputs().repeat_tract_criteria(),
     )?;
-    // **Under the read-stray model, every table absent**: the walk below runs under the mode the
-    // environment names, and this command has no first pass to fit a table in, so each read's
-    // aligner share is its stated MAPQ and no foreign share is taken (`read_stray.md` §3.1, §3.3).
+    // **Under the read-stray model, the tables the parameters file holds**, as `call-from-psps`'s
+    // calling pass reads them (`read_stray.md` §3.1, §3.3, §6): the deep samples' rows
+    // `estimate-parameters` fitted, and any rows a first pass wrote. This command has no first
+    // pass, so a read group without a row keeps its stated MAPQ and takes no foreign share.
+    // Until 2026-12-20 every table here was absent, so the two routes called one cohort under one
+    // file from different numbers (`doc/devel/reports/reviews/principled_2026-12-20_evaluation.md`,
+    // finding 1).
     if crate::read::misplacement::ReadStray::from_environment()
         == crate::read::misplacement::ReadStray::On
     {
-        numbers
-            .parameters
-            .set_read_stray(crate::calling::read_stray::ReadStrayParameters::absent(
-                read_groups.len(),
-            ));
+        let tables = match &numbers.misplacement {
+            Some(section) => {
+                let samples: Vec<(&str, &[crate::types::ReadGroupId])> = read_groups
+                    .read_groups_per_sample()
+                    .iter()
+                    .map(|sample| (&*sample.sample, sample.read_groups.as_slice()))
+                    .collect();
+                crate::calling::read_stray::ReadStrayParameters::from_section(section, &samples)
+                    .map_err(|source| CallFromAlignmentsCliError::ReadStray { source })?
+            }
+            None => crate::calling::read_stray::ReadStrayParameters::absent(read_groups.len()),
+        };
+        numbers.parameters.set_read_stray(tables);
     }
     // **The run's ploidy is the parameters', not the flag's.** A supplied file states the
     // ploidy its numbers were fitted at, and the records' `GT` has to be enumerated at the same

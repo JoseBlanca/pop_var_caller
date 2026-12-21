@@ -80,8 +80,12 @@ so each pair's F_ST is the mean of the two groups' own.
 - **Three or more**: the pairs outnumber or equal the groups, and `f` is the least-squares solution
   of `(f_g + f_h)/2 = F_gh` over all pairs, solved once per run.
 - **Every `f_g` is held inside [0.001, 0.99].** The lower bound keeps `c_g` finite. A pair's F_ST
-  is at least its break-even (the merge rule, `cohort_groups_prior.md` §9.6), so a solution below
-  0.001 means the pairs disagree with the model, and the run logs the values before clamping.
+  is at least its break-even (the merge rule, `cohort_groups_prior.md` §9.6), and the run logs the
+  values before clamping. *Corrected 2026-12-20 (review,
+  `exact_posterior_groups_multiallelic_2026-12-20.md`):* a solution below 0.001 does not mean the
+  pairs disagree with the model. A group that sits between two others fits it exactly at 0: pairs'
+  F_ST of 0.8, 0.5 and 0.3 solve to 0.99 (clamped from 1.0), 0.6 and 0, reproducing all three. Such
+  a group is held at 0.001, the narrowest drift any group gets.
 
 **Where the values live.** The run's group membership holds each group's `f_g`
 (`GroupMembership::with_fst_between_groups`), solved once when the membership is built: from the
@@ -287,7 +291,10 @@ posterior off, the loop calls a split cohort at any ploidy.
 
 The rest of `calling_exact_posterior.md` §5 stands:
 
-- a repeat tract, a site with three or more alleles, or a contaminated site is called by the loop;
+- a repeat tract or a contaminated site is called by the loop. *Amended 2026-12-20:* a site with
+  three or more alleles is not, where `minor_alleles_together_at_multi_allele_sites` is on (the
+  default): it is called by the major allele against the rest, each group's split of the minor
+  frequency included (`calling_multiallelic_posterior.md`);
 - the loop keeps its group prior and its pull of 10 chromosomes towards the cohort
   (`POOLED_PULL_CHROMOSOMES`).
 

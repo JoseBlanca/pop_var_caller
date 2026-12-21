@@ -701,12 +701,11 @@ pub struct ParametersFile {
     /// unknown key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autozygosity: Option<Autozygosity>,
-    /// **Each read group's misplacement table** (`read_stray.md` §3, §5, §6) — read by calling
-    /// under `PVC_READ_STRAY=on`. Written by `estimate-parameters` for the deep samples' read
-    /// groups and by `call-from-psps`'s first pass, each row saying which
-    /// ([`MisplacementReadGroupRow::fitted_by`]); calling reads the first pass's rows only, until
-    /// step 3 of `read_stray_floor_in_census.md`. Absent where neither wrote it; then every read
-    /// group's table is absent.
+    /// **Each read group's misplacement table** (`read_stray.md` §3, §5, §6) — read by both calling
+    /// commands whenever the read-stray model is on, as it is by default. Written by
+    /// `estimate-parameters` for the deep samples' read groups and by `call-from-psps`'s first pass,
+    /// each row saying which ([`MisplacementReadGroupRow::fitted_by`]). Absent where neither wrote
+    /// it; then every read group's table is absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub misplacement: Option<Misplacement>,
     /// How often a read slips a repeat, and what lengths a tract's chromosomes are spread over
@@ -1490,6 +1489,25 @@ impl Misplacement {
         self.fitted_by(FITTED_BY_FIRST_PASS)
     }
 
+    /// **Each read group's class rows, in the section's order**, keyed by sample name and the
+    /// read group's index in its sample. Built once, so that a reader of every read group's
+    /// classes does not scan every class row for each read group: a cohort of a thousand samples
+    /// of five lanes holds 5,000 read-group rows and about 100,000 class rows.
+    #[must_use]
+    pub fn classes_by_read_group(
+        &self,
+    ) -> std::collections::HashMap<(&str, u32), Vec<&MisplacementClassRow>> {
+        let mut by_group: std::collections::HashMap<(&str, u32), Vec<&MisplacementClassRow>> =
+            std::collections::HashMap::new();
+        for class in &self.classes {
+            by_group
+                .entry((class.sample.as_str(), class.read_group))
+                .or_default()
+                .push(class);
+        }
+        by_group
+    }
+
     /// The rows whose `fitted_by` is `by`, and the classes of their read groups.
     fn fitted_by(&self, by: &str) -> Misplacement {
         let read_groups: Vec<MisplacementReadGroupRow> = self
@@ -1498,14 +1516,15 @@ impl Misplacement {
             .filter(|row| row.fitted_by == by)
             .cloned()
             .collect();
+        // A set, not a scan of the rows for each class ([`classes_by_read_group`] says why).
+        let kept: std::collections::HashSet<(&str, u32)> = read_groups
+            .iter()
+            .map(|row| (row.sample.as_str(), row.read_group))
+            .collect();
         let classes = self
             .classes
             .iter()
-            .filter(|class| {
-                read_groups
-                    .iter()
-                    .any(|row| row.sample == class.sample && row.read_group == class.read_group)
-            })
+            .filter(|class| kept.contains(&(class.sample.as_str(), class.read_group)))
             .cloned()
             .collect();
         Misplacement {

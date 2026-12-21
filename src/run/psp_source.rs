@@ -53,6 +53,7 @@ use super::depth_ceiling::DepthCeiling;
 use crate::psp::LiveSet;
 use crate::psp::RecordHead;
 use crate::psp::record::{LocatedRecord, RecordLayout, decode_the_body_of};
+use crate::read::misplacement::ReadStray;
 
 mod held_live_sets;
 use held_live_sets::HeldLiveSets;
@@ -326,6 +327,9 @@ pub struct PspSummarySource<'a> {
     /// The run's read cap, where this file was written under a looser one and so has to be
     /// thinned as its records are decoded ([`read_cap`]); `None` where it does not.
     read_cap: Option<u32>,
+    /// The misplacement model this file was walked under, from its header: thinning scales the
+    /// misplacement sums only under the read-stray model ([`read_cap`]).
+    read_stray: ReadStray,
     /// What the thinning removed, and from which records — a set, because one record can be
     /// decoded more than once (for the coverage measurement and again for its locus) and must
     /// be counted once. Behind a lock because builds run on several threads at once; it is only
@@ -430,6 +434,7 @@ impl<'a> PspSummarySource<'a> {
     /// Whatever opening the walk refuses — a psp whose first block will not read.
     pub fn over(psp: &'a mut PspReader, read_groups: &[ReadGroupId]) -> Result<Self, RunError> {
         let sample = psp.header().sample.clone();
+        let psp_read_stray = psp.header().read_stray;
         let path = std::sync::Arc::from(psp.path());
         let layout = RecordLayout::from_manifest(&psp.header().manifest)
             .map_err(|source| source_failed(&sample, WalkProgress::NothingYet, source))?;
@@ -449,6 +454,7 @@ impl<'a> PspSummarySource<'a> {
             heads: Vec::new(),
             live: HeldLiveSets::default(),
             read_cap: None,
+            read_stray: psp_read_stray,
             thinned: std::sync::Arc::new(std::sync::Mutex::new(ThinnedSoFar::default())),
             sealed: std::collections::VecDeque::new(),
             depth_ceiling: None,
@@ -481,6 +487,7 @@ impl<'a> PspSummarySource<'a> {
         reach: crate::types::Bp,
     ) -> Result<Self, RunError> {
         let sample = psp.header().sample.clone();
+        let psp_read_stray = psp.header().read_stray;
         let path = std::sync::Arc::from(psp.path());
         let layout = RecordLayout::from_manifest(&psp.header().manifest)
             .map_err(|source| source_failed(&sample, WalkProgress::NothingYet, source))?;
@@ -505,6 +512,7 @@ impl<'a> PspSummarySource<'a> {
             heads: Vec::new(),
             live: HeldLiveSets::default(),
             read_cap: None,
+            read_stray: psp_read_stray,
             thinned: std::sync::Arc::new(std::sync::Mutex::new(ThinnedSoFar::default())),
             sealed: std::collections::VecDeque::new(),
             depth_ceiling: None,
@@ -1055,6 +1063,7 @@ impl ObservationSource for PspSummarySource<'_> {
             layout: &self.layout,
             read_groups: &self.read_groups,
             read_cap: self.read_cap,
+            read_stray: self.read_stray,
             thinned: &self.thinned,
         };
         if body.start >= self.released {
@@ -1104,6 +1113,7 @@ impl ObservationSource for PspSummarySource<'_> {
             layout: std::sync::Arc::clone(&self.layout),
             read_groups: std::sync::Arc::clone(&self.read_groups),
             read_cap: self.read_cap,
+            read_stray: self.read_stray,
             thinned: std::sync::Arc::clone(&self.thinned),
         }))
     }
@@ -1170,6 +1180,7 @@ struct BuildingWith<'c> {
     layout: &'c RecordLayout,
     read_groups: &'c [ReadGroupId],
     read_cap: Option<u32>,
+    read_stray: ReadStray,
     thinned: &'c std::sync::Mutex<ThinnedSoFar>,
 }
 
@@ -1266,7 +1277,7 @@ fn build_kept(
         observation.read_group = run_wide;
     }
     if let Some(cap) = with.read_cap {
-        let thinned = read_cap::thin_to_read_cap(&mut record, cap);
+        let thinned = read_cap::thin_to_read_cap(&mut record, cap, with.read_stray);
         if thinned.reads > 0 {
             let mut so_far = with
                 .thinned
@@ -1322,6 +1333,7 @@ pub struct SealedBodies {
     layout: std::sync::Arc<RecordLayout>,
     read_groups: std::sync::Arc<[ReadGroupId]>,
     read_cap: Option<u32>,
+    read_stray: ReadStray,
     thinned: std::sync::Arc<std::sync::Mutex<ThinnedSoFar>>,
 }
 
@@ -1339,6 +1351,7 @@ impl super::cohort_merge::observation_cache::BuildsKeptEvidence<RunError> for Se
             layout: &self.layout,
             read_groups: &self.read_groups,
             read_cap: self.read_cap,
+            read_stray: self.read_stray,
             thinned: &self.thinned,
         };
         build_kept(sealed.arena(), &with, body)
