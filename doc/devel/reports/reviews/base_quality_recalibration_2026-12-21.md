@@ -243,7 +243,7 @@ this; what is missing is a decision on which quality the thresholds should read.
 
 | finding | decision | commit |
 |---|---|---|
-| The quality-20 rules read the run-class-rewritten quality | **owner's decision, not changed**: it changes calls. Recorded in `doc/devel/todo.md` topic 16 | — |
+| The quality-20 rules read the run-class-rewritten quality | **kept as it is, owner 2026-12-21**: the thresholds read the quality at hand where they are applied, here the recalibrated one; the difference is expected to be small. `doc/devel/todo.md` topic 16 | — |
 | The repeat-shift cap charged through the tables | not changed; goes with the decision above | — |
 | Lookup vectors as long as the run's read-group count | **fixed**: indexed from the sample's lowest read-group number; no output change | 4af24fbb |
 | Run-class corrections not in the psp header or run report | not changed | — |

@@ -461,12 +461,15 @@ removing a worktree loses no commit.
   three or more; the single-group path stays finite beside 2,000 reference-only samples at the
   narrowest drift.
 
-### 16. Review of the base-quality recalibration (2026-12-21): one decision
+### 16. Review of the base-quality recalibration (2026-12-21)
 
-- **status:** open, for the owner. Review: `doc/devel/reports/reviews/base_quality_recalibration_2026-12-21.md`;
+- **status:** closed 2026-12-21. **Owner's decision: the thresholds read whichever quality is at hand
+  where the rule is applied; the difference is expected to be small.** At all seven places that is
+  the recalibrated quality, since the run-class correction rewrites the read's qualities in place,
+  so the code stays as it is. Review: `doc/devel/reports/reviews/base_quality_recalibration_2026-12-21.md`;
   the counting, the tables and the two routes were found sound (3,000 random cohorts: every table
   monotone, quality 0 charged an error of exactly 1).
-- **needs a decision:** the run-class correction rewrites a base's quality in place
+- **what was decided:** the run-class correction rewrites a base's quality in place
   (`read/quality_errors.rs`, called from `read/left_align.rs`), and seven places that compare a
   quality with 20 then read the rewritten value: the low-base-quality penalty's test
   (`locus_generation/mod.rs`, used in `open_record.rs`, `fast_column.rs`,
@@ -474,9 +477,8 @@ removing a worktree loses no commit.
   read-end rule (`indel_read_end.rs`). With HG002's correction for a base extending a run of 4 or
   5, stated qualities 20 to 24 become 13 to 17, so such a base now counts as low quality: its
   variant is charged once by the larger error in the likelihood and again by the low-base-quality
-  QUAL penalty. Those thresholds were set on stated qualities. Options: the thresholds read the
-  stated quality, or the double charge is kept and the penalty's weight checked again. Either
-  changes calls; needs an accuracy run (HG002, HG06807, tomato).
+  QUAL penalty. Those thresholds were set on stated qualities; reading the stated ones would mean
+  keeping a second copy of every read's qualities.
 
 ## Robustness table: every module against every kind of error
 
