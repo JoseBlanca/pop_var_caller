@@ -16,9 +16,10 @@
 //! - a base is counted only if its read has at most 2 *other differences* from the reference:
 //!   mismatches at quality 30 or more, and each insertion or deletion once. A read with more is most
 //!   likely a paralogous copy mapped here, or contamination ([`read_differences`]);
-//! - a read with any of those differences in the last 10 bases it was read is not counted at all:
+//! - a read with any of those other differences in the last 10 bases it was read is not counted:
 //!   that end holds adapter read-through the aligner left aligned, and the latest, worst cycles
-//!   ([`read_differences`]);
+//!   ([`read_differences`]). The base being counted is not one of its own other differences, so a
+//!   read whose only difference is a misread in its last 10 bases still has that misread counted;
 //! - a sample averaging fewer than 15 reads a position keeps its stated qualities: below that, its
 //!   own heterozygous variants are too often seen in one read only, where the two-read rule cannot
 //!   catch them ([`table`]).
