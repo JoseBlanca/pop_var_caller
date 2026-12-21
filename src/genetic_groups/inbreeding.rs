@@ -15,37 +15,63 @@
 //! ```
 //!
 //! with `π = Σ_g Q_ig · F_g` its frequency from its groups, **its own copies taken out of each
-//! group's** first, so its reads do not judge themselves. `F` maximises the sum over markers of the
-//! log of `Σ_G L(G) · P(G)`, inside `[0, 0.99]`, by golden-section search: the log-likelihood is
-//! a sum of logs of functions linear in `F`, so it is concave and has one maximum there.
+//! group's** first, so its reads do not judge themselves. A sample's log-likelihood of `F` is the
+//! sum over markers of the log of `Σ_G L(G) · P(G)`.
+//!
+//! **The coefficient is each sample's posterior mean under a prior fitted from the cohort**
+//! (owner, 2026-12-21). Each sample's likelihood is taken on a grid of `F` from 0 to 0.99 in steps
+//! of 0.01; the cohort's distribution of `F` over that grid is the one that makes all the samples'
+//! likelihoods together most probable, fitted by EM (a nonparametric maximum-likelihood prior); each
+//! sample's coefficient is then the mean of its posterior, and its standard error the posterior's
+//! spread. A deep sample's likelihood is narrow, so its own reads decide its coefficient. A shallow
+//! sample's is nearly flat — a marker with one read adds the same to it whatever `F` — so it takes
+//! what the rest of the cohort shows.
+//!
+//! **Why not each sample's own maximum.** In a simulated cohort of three groups at F_ST 0.25 on
+//! 5,000 markers, outbred samples at 0.2 reads a marker came out at F 0.29, 0.25, 0 and 0.18, each
+//! with a standard error of about 0.25, and one at 0.05 reads at 0.99. The joint fit's coefficient,
+//! the other source, is no remedy there: on 2,000,000 positions it gives the same 0.2x samples 0.12
+//! to 0.25, because the groups inflate every sample's homozygote excess (its 3x samples average
+//! 0.18). With the cohort's prior, every one of those shallow samples comes out below 0.02. The
+//! tests below hold that and two more cohorts: every sample inbred, and selfers mixed with
+//! outcrossers.
 
 use rayon::prelude::*;
 
 use super::MarkerLikelihoods;
 
-/// The largest coefficient the search returns, as the joint fit's coefficients are capped
-/// (`fit::inbreeding::FITTED_INBREEDING_CAP`).
+/// The largest coefficient, as the joint fit's coefficients are capped
+/// (`fit::inbreeding::FITTED_INBREEDING_CAP`), and the grid's top.
 pub const LARGEST: f64 = 0.99;
 
-/// Golden-section steps: the bracket shrinks by 0.618 a step, so 40 take `[0, 0.99]` below 1e-8.
-const STEPS: usize = 40;
+/// The grid's points: `F = k / 100` for `k` from 0 to 99, so its top is [`LARGEST`].
+const GRID_POINTS: usize = 100;
+
+/// The prior's EM stops after this many rounds…
+const MAX_ROUNDS: usize = 10_000;
+
+/// …or once a round raises the cohort's log-likelihood by less than this.
+const TOLERANCE: f64 = 1e-9;
 
 /// Frequencies are held this far inside `(0, 1)`.
 const FLOOR: f64 = 1e-6;
 
-/// One sample's coefficient against its groups, and how many markers it was measured from.
+/// One sample's coefficient against its groups.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SampleInbreeding {
+    /// The mean of its posterior over `F`, under the cohort's prior.
     pub coefficient: f64,
+    /// The posterior's standard deviation.
+    pub standard_error: f64,
     /// The markers its reads say something about its inbreeding at: with two or more reads
     /// ([`MarkerLikelihoods::markers_informative_about_inbreeding`]). A marker with one read adds
-    /// the same to the log-likelihood whatever `F`, so these are the markers the number rests on.
+    /// the same to the log-likelihood whatever `F`, so these are the markers its own evidence
+    /// rests on; a sample with none takes the cohort's prior mean.
     pub informative_markers: usize,
 }
 
-/// **Each sample's inbreeding coefficient against its groups' frequencies**, in sample order;
-/// `None` for a sample with fewer than `min_informative_markers` markers its reads say something
-/// about its inbreeding at, which is too little to measure it from.
+/// **Each sample's inbreeding coefficient against its groups' frequencies**, in sample order: its
+/// posterior mean under the prior the cohort's likelihoods give (module text).
 ///
 /// `shares` and `frequencies` come from the same share fit; the frequencies are one half-round
 /// ahead of the shares (the EM's last update), which at convergence differ negligibly.
@@ -57,8 +83,7 @@ pub fn inbreeding_against_groups(
     shares: &[f64],
     frequencies: &[f64],
     groups: usize,
-    min_informative_markers: usize,
-) -> Vec<Option<SampleInbreeding>> {
+) -> Vec<SampleInbreeding> {
     let samples = table.samples();
     let markers = table.markers();
     // Each sample's leave-one-out frequency at each marker, `markers × samples`, as f32 and
@@ -71,31 +96,45 @@ pub fn inbreeding_against_groups(
         .for_each(|(marker, column)| {
             leave_one_out_frequencies(table, shares, frequencies, groups, marker, column);
         });
-    let informative = table.markers_informative_about_inbreeding();
-    (0..samples)
+    // Each sample's log-likelihood at every grid point: one pass over its markers, each marker's
+    // term `ln(a + b·F)` taken at the hundred points.
+    let curves: Vec<[f64; GRID_POINTS]> = (0..samples)
         .into_par_iter()
         .map(|sample| {
-            (informative[sample] >= min_informative_markers).then(|| {
-                let log_likelihood = |f: f64| -> f64 {
-                    (0..markers)
-                        .map(|marker| {
-                            let l = table.of_marker(marker)[sample];
-                            let p = f64::from(own_frequency[marker * samples + sample]);
-                            let q = 1.0 - p;
-                            let total = f64::from(l[0]) * (q * q * (1.0 - f) + q * f)
-                                + f64::from(l[1]) * 2.0 * p * q * (1.0 - f)
-                                + f64::from(l[2]) * (p * p * (1.0 - f) + p * f);
-                            crate::float::ln(total.max(f64::MIN_POSITIVE))
-                        })
-                        .sum()
-                };
-                SampleInbreeding {
-                    coefficient: golden_section_maximum(log_likelihood, 0.0, LARGEST),
-                    informative_markers: informative[sample],
+            let mut curve = [0.0; GRID_POINTS];
+            for marker in 0..markers {
+                let l = table.of_marker(marker)[sample];
+                let p = f64::from(own_frequency[marker * samples + sample]);
+                let q = 1.0 - p;
+                let (l0, l1, l2) = (f64::from(l[0]), f64::from(l[1]), f64::from(l[2]));
+                let unrelated = l0 * q * q + l1 * 2.0 * p * q + l2 * p * p;
+                let identical = l0 * q + l2 * p;
+                for (k, slot) in curve.iter_mut().enumerate() {
+                    let f = grid_point(k);
+                    let total = unrelated * (1.0 - f) + identical * f;
+                    *slot += crate::float::ln(total.max(f64::MIN_POSITIVE));
                 }
-            })
+            }
+            curve
         })
+        .collect();
+    let informative = table.markers_informative_about_inbreeding();
+    posterior_means(&curves)
+        .into_iter()
+        .zip(informative)
+        .map(
+            |((coefficient, standard_error), informative_markers)| SampleInbreeding {
+                coefficient,
+                standard_error,
+                informative_markers,
+            },
+        )
         .collect()
+}
+
+/// The `k`th point of the grid.
+fn grid_point(k: usize) -> f64 {
+    k as f64 / GRID_POINTS as f64
 }
 
 /// At one marker, each sample's frequency from its groups with its own expected copies taken out
@@ -163,48 +202,99 @@ fn leave_one_out_frequencies(
     }
 }
 
-/// The maximum of a function with one maximum in `[low, high]`, to within 1e-8.
-fn golden_section_maximum(f: impl Fn(f64) -> f64, mut low: f64, mut high: f64) -> f64 {
-    let (start, end) = (low, high);
-    let ratio = (5.0_f64.sqrt() - 1.0) / 2.0;
-    let mut a = high - ratio * (high - low);
-    let mut b = low + ratio * (high - low);
-    let (mut fa, mut fb) = (f(a), f(b));
-    for _ in 0..STEPS {
-        if fa < fb {
-            low = a;
-            a = b;
-            fa = fb;
-            b = low + ratio * (high - low);
-            fb = f(b);
-        } else {
-            high = b;
-            b = a;
-            fb = fa;
-            a = high - ratio * (high - low);
-            fa = f(a);
-        }
-    }
-    // The search's bracket never reaches its ends; an end that beats the middle is the answer.
-    let middle = (low + high) / 2.0;
-    [middle, start, end]
-        .into_iter()
-        .map(|x| (x, f(x)))
-        .fold((middle, f64::NEG_INFINITY), |best, here| {
-            if here.1 > best.1 { here } else { best }
+/// **Each sample's posterior mean and standard deviation over the grid**, under the prior over
+/// the grid that makes every sample's likelihood together most probable.
+///
+/// `curves` holds each sample's log-likelihood at the grid's points. The prior is fitted by EM from
+/// a flat start: each round, a point's weight becomes the samples' mean posterior there. Each
+/// round raises the cohort's log-likelihood, so the stop on its gain is reached; the samples are
+/// summed in order, so the answer does not depend on the thread count.
+fn posterior_means(curves: &[[f64; GRID_POINTS]]) -> Vec<(f64, f64)> {
+    // Each curve scaled so its largest is one: the posterior is unchanged, and nothing underflows.
+    let likelihoods: Vec<[f64; GRID_POINTS]> = curves
+        .iter()
+        .map(|curve| {
+            let top = curve.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            curve.map(|x| crate::float::exp(x - top))
         })
-        .0
+        .collect();
+    let mut prior = [1.0 / GRID_POINTS as f64; GRID_POINTS];
+    let mut last = f64::NEG_INFINITY;
+    for _ in 0..MAX_ROUNDS {
+        let mut next = [0.0; GRID_POINTS];
+        let mut log_likelihood = 0.0;
+        for likelihood in &likelihoods {
+            let evidence: f64 = likelihood.iter().zip(&prior).map(|(l, w)| l * w).sum();
+            log_likelihood += crate::float::ln(evidence);
+            for k in 0..GRID_POINTS {
+                next[k] += likelihood[k] * prior[k] / evidence;
+            }
+        }
+        let samples = likelihoods.len().max(1) as f64;
+        prior = next.map(|weight| weight / samples);
+        if log_likelihood - last < TOLERANCE {
+            break;
+        }
+        last = log_likelihood;
+    }
+    likelihoods
+        .iter()
+        .map(|likelihood| {
+            let posterior: Vec<f64> = likelihood.iter().zip(&prior).map(|(l, w)| l * w).collect();
+            let evidence: f64 = posterior.iter().sum();
+            let mean = (0..GRID_POINTS)
+                .map(|k| grid_point(k) * posterior[k])
+                .sum::<f64>()
+                / evidence;
+            let variance = (0..GRID_POINTS)
+                .map(|k| {
+                    let off = grid_point(k) - mean;
+                    off * off * posterior[k]
+                })
+                .sum::<f64>()
+                / evidence;
+            (mean.clamp(0.0, LARGEST), variance.sqrt())
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A sample's log-likelihood on the grid, as `n` markers each favouring `F = at` would give.
+    fn narrow_at(at: f64, n: f64) -> [f64; GRID_POINTS] {
+        std::array::from_fn(|k| {
+            let off = grid_point(k) - at;
+            -n * off * off
+        })
+    }
+
     #[test]
-    fn the_search_finds_an_interior_maximum_and_an_end() {
-        let at = golden_section_maximum(|x| -(x - 0.3) * (x - 0.3), 0.0, LARGEST);
-        assert!((at - 0.3).abs() < 1e-6, "{at}");
-        assert_eq!(golden_section_maximum(|x| -x, 0.0, LARGEST), 0.0);
-        assert_eq!(golden_section_maximum(|x| x, 0.0, LARGEST), LARGEST);
+    fn a_sample_with_no_evidence_takes_the_cohorts_mean() {
+        let mut curves = vec![narrow_at(0.0, 1e5); 3];
+        curves.extend(vec![narrow_at(0.9, 1e5); 1]);
+        curves.push([0.0; GRID_POINTS]);
+        let means = posterior_means(&curves);
+        assert!(
+            means[0].0 < 1e-3 && (means[3].0 - 0.9).abs() < 1e-3,
+            "{means:?}"
+        );
+        // Four in five of the cohort's mass at 0 and one at 0.9 — the flat sample counts too, and
+        // the prior it is fitted to puts its mass where the others are.
+        let (mean, spread) = means[4];
+        assert!((mean - 0.9 / 4.0).abs() < 0.01, "{mean}");
+        assert!(spread > 0.3, "{spread}");
+    }
+
+    #[test]
+    fn one_sample_keeps_its_own_peak() {
+        let means = posterior_means(&[narrow_at(0.37, 1e4)]);
+        assert!((means[0].0 - 0.37).abs() < 0.005, "{means:?}");
+    }
+
+    #[test]
+    fn an_empty_cohort_gives_nothing() {
+        assert!(posterior_means(&[]).is_empty());
     }
 }

@@ -194,12 +194,6 @@ pub struct GroupFitConfig {
     /// a sample with no reads sits at the centre of the axes, lowers the noise edge, and is handed
     /// whichever group k-means puts it in — a confident share in an arbitrary group.
     pub min_markers_with_reads: usize,
-    /// **A sample's inbreeding coefficient against its groups is measured only from at least this
-    /// many markers its reads say something about it at** — in practice, with two or more reads
-    /// ([`MarkerLikelihoods::markers_informative_about_inbreeding`]) (owner, 2026-12-21). Below it
-    /// the sample keeps the joint fit's coefficient. Counted on markers with any reads, as before,
-    /// outbred samples at 0.2 reads a marker came out at F up to 0.29, and one at 0.05 at 0.99.
-    pub min_markers_for_inbreeding: usize,
     /// The EM stops after this many rounds…
     pub max_rounds: u32,
     /// …or once a round raises the log-likelihood by less than this fraction of itself.
@@ -223,7 +217,6 @@ impl Default for GroupFitConfig {
             min_samples: 15,
             min_markers: 100,
             min_markers_with_reads: 50,
-            min_markers_for_inbreeding: 50,
             max_rounds: 500,
             tolerance: 1e-6,
             kmeans_starts: 20,
@@ -313,9 +306,9 @@ pub enum GroupOutcome {
         rounds: u32,
         converged: bool,
         /// **Each sample's inbreeding coefficient against its groups' frequencies**
-        /// ([`inbreeding`]), in sample order; `None` for a sample with too few markers with
-        /// reads to measure it.
-        inbreeding: Vec<Option<inbreeding::SampleInbreeding>>,
+        /// ([`inbreeding`]), in sample order: its posterior mean under the prior the cohort's
+        /// likelihoods give.
+        inbreeding: Vec<inbreeding::SampleInbreeding>,
     },
 }
 
@@ -501,13 +494,8 @@ pub fn fit_genetic_groups(table: &MarkerLikelihoods, config: &GroupFitConfig) ->
         .expect("the EM's shares are fractions summing to one")
         .with_fst_between_groups(&pair_fst)
         .expect("one F_ST a pair of the final groups");
-    let inbreeding = inbreeding::inbreeding_against_groups(
-        table,
-        &fit.shares,
-        &fit.frequencies,
-        groups,
-        config.min_markers_for_inbreeding,
-    );
+    let inbreeding =
+        inbreeding::inbreeding_against_groups(table, &fit.shares, &fit.frequencies, groups);
     GroupFit {
         markers: Some(markers),
         axes: Some(axes),
@@ -691,10 +679,7 @@ mod tests {
         let GroupOutcome::Groups { inbreeding, .. } = &fit.outcome else {
             panic!("three groups")
         };
-        let coefficients: Vec<f64> = inbreeding
-            .iter()
-            .map(|f| f.expect("reads").coefficient)
-            .collect();
+        let coefficients: Vec<f64> = inbreeding.iter().map(|f| f.coefficient).collect();
         let mean = coefficients.iter().sum::<f64>() / coefficients.len() as f64;
         assert!(mean < 0.05, "mean {mean}: {coefficients:?}");
     }
@@ -799,13 +784,15 @@ mod tests {
         assert_eq!(one, at(4));
     }
 
-    /// A cohort whose samples are read at their own depths, `depths[i]` reads a marker on average;
-    /// otherwise drawn as [`drawn_cohort`] draws one at F_ST `fst` above zero.
+    /// A cohort whose samples are read at their own depths, `depths[i]` reads a marker on average,
+    /// and inbred at their own coefficients, `inbreeding[i]`; otherwise drawn as [`drawn_cohort`]
+    /// draws one at F_ST `fst` above zero.
     fn drawn_cohort_with_depths(
         truth: &[usize],
         groups: usize,
         fst: f64,
         depths: &[f64],
+        inbreeding: &[f64],
         markers: usize,
         seed: u64,
     ) -> MarkerLikelihoods {
@@ -825,8 +812,14 @@ mod tests {
                 .collect();
             let (mut alt_total, mut depth_total) = (0_u32, 0_u32);
             for (i, &g) in truth.iter().enumerate() {
-                let copies = u32::from(draws.uniform() < frequencies[g])
-                    + u32::from(draws.uniform() < frequencies[g]);
+                let p = frequencies[g];
+                // An outbred sample draws no number for its inbreeding, so it draws as it did
+                // before samples could be inbred.
+                let copies = if inbreeding[i] > 0.0 && draws.uniform() < inbreeding[i] {
+                    2 * u32::from(draws.uniform() < p)
+                } else {
+                    u32::from(draws.uniform() < p) + u32::from(draws.uniform() < p)
+                };
                 let n = draws.poisson(depths[i]);
                 let k = (0..n)
                     .filter(|_| draws.uniform() < read_share(copies, error))
@@ -878,16 +871,10 @@ mod tests {
         assert_eq!(table.markers_informative_about_inbreeding(), vec![5]);
     }
 
-    /// Three groups at F_ST 0.25 of 16 outbred samples each at 3x, and twelve more outbred samples
-    /// of group 0, four each at 0.5x, 0.2x and 0.05x, on 5,000 markers. Counted on markers with any
-    /// reads, one 0.05x sample was measured at F 0.99 (review, 2026-12-21); its 30 or so markers
-    /// with two reads now leave it at the joint fit's coefficient.
-    ///
-    /// **Not yet solved, and not asserted: the 0.2x samples.** Each has 74 to 98 markers with two
-    /// reads, so is measured, at F 0.29, 0.25, 0 and 0.18 — each with a standard error, from the
-    /// log-likelihood's curvature, of 0.22 to 0.29 (0.11 at 0.5x, 0.025 at 3x). Todo topic 17.
-    #[test]
-    fn a_sample_with_too_few_markers_holding_two_reads_is_not_measured() {
+    /// Three groups at F_ST 0.25 of 16 samples each at 3x, and twelve more samples of group 0,
+    /// four each at 0.5x, 0.2x and 0.05x, on 5,000 markers, each sample inbred at `inbreeding(i)`;
+    /// each sample's (coefficient, standard error), in sample order.
+    fn coefficients_with_shallow_samples(inbreeding: impl Fn(usize) -> f64) -> Vec<(f64, f64)> {
         let mut truth: Vec<usize> = (0..48).map(|i| i / 16).collect();
         truth.extend(std::iter::repeat_n(0, 12));
         let depths: Vec<f64> = (0..60)
@@ -898,22 +885,63 @@ mod tests {
                 _ => 0.05,
             })
             .collect();
-        let table = drawn_cohort_with_depths(&truth, 3, 0.25, &depths, 5000, 61);
+        let f: Vec<f64> = (0..60).map(inbreeding).collect();
+        let table = drawn_cohort_with_depths(&truth, 3, 0.25, &depths, &f, 5000, 61);
         let fit = fit_genetic_groups(&table, &GroupFitConfig::default());
         let GroupOutcome::Groups { inbreeding, .. } = &fit.outcome else {
             panic!("groups expected: {:?}", fit.outcome)
         };
-        let shallow: Vec<Option<(f64, usize)>> = inbreeding[48..]
+        let out: Vec<(f64, f64)> = inbreeding
             .iter()
-            .map(|f| f.map(|f| ((f.coefficient * 1e3).round() / 1e3, f.informative_markers)))
+            .map(|f| (f.coefficient, f.standard_error))
             .collect();
-        println!("shallow samples' (F, informative markers), 0.5x, 0.2x, 0.05x: {shallow:?}");
-        assert!(shallow[8..].iter().all(Option::is_none), "{shallow:?}");
-        assert!(
-            shallow[..4].iter().flatten().all(|(f, _)| *f < 0.2),
-            "{shallow:?}"
-        );
-        assert!(shallow[..8].iter().all(Option::is_some), "{shallow:?}");
+        let rounded: Vec<String> = out[44..]
+            .iter()
+            .map(|(f, se)| format!("{f:.3} ± {se:.3}"))
+            .collect();
+        println!("last four 3x samples, then 0.5x, 0.2x, 0.05x: {rounded:?}");
+        out
+    }
+
+    /// **An outbred shallow sample is not measured as inbred.** Each sample's own maximum put the
+    /// 0.2x samples at F 0.29, 0.25, 0 and 0.18 and one 0.05x sample at 0.99 (review,
+    /// 2026-12-21); under the cohort's prior every sample comes out below 0.02.
+    #[test]
+    fn outbred_shallow_samples_take_the_cohorts_outbred_coefficient() {
+        let measured = coefficients_with_shallow_samples(|_| 0.0);
+        for (i, (f, _)) in measured.iter().enumerate() {
+            assert!(*f < 0.05, "sample {i}: {f}");
+        }
+    }
+
+    /// **Nor an inbred one as outbred**: every sample drawn at F 0.9, and every shallow one, the 0.05x
+    /// samples included, comes out within 0.01 of it. The 3x samples average within 0.01 of it too;
+    /// one of them, sample 31, comes out at 0.86 ± 0.016 from its own reads, which show both alleles
+    /// at 252 of its markers with two or more reads where the other 3x samples show 182 to 218.
+    #[test]
+    fn inbred_shallow_samples_take_the_cohorts_inbred_coefficient() {
+        let measured = coefficients_with_shallow_samples(|_| 0.9);
+        for (i, (f, _)) in measured.iter().enumerate().skip(48) {
+            assert!((f - 0.9).abs() < 0.01, "sample {i}: {f}");
+        }
+        let deep = measured[..48].iter().map(|(f, _)| f).sum::<f64>() / 48.0;
+        assert!((deep - 0.9).abs() < 0.01, "{deep}");
+    }
+
+    /// **Selfers beside outcrossers**: alternate samples at F 0.9 and 0. The prior has mass at
+    /// both, so a sample whose reads can tell the two apart — every one at 0.5x and 0.2x here —
+    /// comes out at its own; at 0.05x, with four or five markers holding two reads, they cannot,
+    /// and the coefficient lands between with a standard error that says so.
+    #[test]
+    fn a_mixed_cohorts_shallow_samples_land_on_their_own_kind_where_reads_allow() {
+        let truth = |i: usize| if i.is_multiple_of(2) { 0.9 } else { 0.0 };
+        let measured = coefficients_with_shallow_samples(truth);
+        for (i, (f, _)) in measured.iter().enumerate().take(56) {
+            assert!((f - truth(i)).abs() < 0.1, "sample {i}: {f}");
+        }
+        for (i, (_, se)) in measured.iter().enumerate().skip(56) {
+            assert!(*se > 0.2, "sample {i}: standard error {se}");
+        }
     }
 }
 

@@ -163,7 +163,8 @@ the markers:
 
 - the sample's likelihood at each marker, with prior Hardy–Weinberg at its own leave-one-out
   frequency from step 3's group frequencies and its Q, mixed with identity by descent at F;
-- maximised over F in [0, 0.99].
+- taken on a grid of F over [0, 0.99]; the coefficient is the sample's posterior mean under the
+  cohort's own distribution of F, fitted from every sample's likelihood (owner, 2026-12-21; §10.2).
 
 This is what the report did (`inbreeding_against`). The joint fit's internal excess is left alone:
 there it is a nuisance parameter of the error model's fit, not the prior's coefficient. With G = 1
@@ -386,14 +387,30 @@ which is `n_i · f′_i(a)`. `c = POOLED_PULL_CHROMOSOMES = 10`.
 
 - each sample's frequency at a marker is `Σ_g Q_ig · F_g`, with its own expected copies taken out of
   each group's (credited as the share fit credits them);
-- `F` maximises the sum of `log Σ_G L(G) · P(G | π, F)` over `[0, 0.99]`, by golden-section search
-  (the log-likelihood is concave in `F`);
-- a sample with fewer than 50 markers holding two or more reads gets none (owner, 2026-12-21; a
-  marker with one read adds the same to the log-likelihood whatever `F`).
+- each sample's log-likelihood, the sum of `log Σ_G L(G) · P(G | π, F)`, is taken at `F` = 0, 0.01,
+  …, 0.99;
+- the cohort's distribution of `F` over those points is the one that makes every sample's
+  likelihood together most probable, fitted by EM from a flat start; each sample's coefficient is
+  its posterior mean under it, and its standard error the posterior's spread (owner, 2026-12-21).
+  A deep sample's reads decide its own coefficient; a shallow sample, whose likelihood is nearly
+  flat (a marker with one read adds the same whatever `F`), takes what the cohort shows. Every
+  sample gets one.
+
+Why (review, 2026-12-21). Each sample's own maximum put outbred simulated samples at 0.2 reads a
+marker at F 0.29, 0.25, 0 and 0.18 (standard errors about 0.25) and one at 0.05 reads at 0.99. The
+joint fit's coefficient is no fallback where there are groups: on 2,000,000 positions it gives the
+same 0.2x samples 0.12 to 0.25, because the groups inflate every sample's excess (its 3x samples
+average 0.18). Under the cohort's prior: every shallow sample of that outbred cohort below 0.02;
+every sample of a cohort at F 0.9 within 0.01 of it at 0.5x and below; in a cohort of selfers
+(0.9) alternating with outcrossers (0), the 0.5x and 0.2x samples within 0.1 of their own value
+and the 0.05x ones in between with standard errors above 0.2. On tomato (63 samples, 323 markers)
+three samples the maximum put at 0, 0.23 and 0.57 come out at 0.91, 0.92 and 0.90, in line with the
+joint fit's excess for them on about 13,000 positions (0.88, 0.97, 0.98), and the samples at the
+0.99 cap come out a little below it (median of all 63: 0.96, from 0.99).
 
 `estimate-parameters` offers these to calling in place of the homozygote excess, through
 `fitted_inbreeding_with_groups`: the middle rung of the inbreeding ladder, so a supplied coefficient
-still wins, and a sample the group fit could not measure keeps its homozygote excess. The file
+still wins; every sample of a cohort with groups gets one, with its standard error. The file
 writes `inbreeding_against_groups = true` in `[population_structure]`; the homozygote excess stays
 in `[snp_indel_fit]`'s rows.
 

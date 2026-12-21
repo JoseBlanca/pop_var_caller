@@ -694,11 +694,8 @@ fn the_population_structure_report(fit: &GroupFit) -> PopulationStructure {
             .unwrap_or_default(),
         rounds,
         converged,
-        inbreeding_against_groups: matches!(
-            &fit.outcome,
-            GroupOutcome::Groups { inbreeding, .. } if inbreeding.iter().all(Option::is_some)
-        )
-        .then_some(true),
+        inbreeding_against_groups: matches!(&fit.outcome, GroupOutcome::Groups { .. })
+            .then_some(true),
         merged: (fit.merged > 0).then(|| u32::try_from(fit.merged).expect("a handful of merges")),
         // Three decimals: an F_ST from a few thousand markers.
         fst_between_groups: fit
