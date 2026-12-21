@@ -258,17 +258,57 @@ pub fn reread_spellings_cut_short<R>(
 where
     R: RefSeq,
 {
-    reread_spellings_cut_short_with(
+    let setting = crate::read::indel_read_end::IndelReadEndSetting::from_environment();
+    reread_spellings_cut_short_under(
         reference,
         observation,
         scratch,
-        one_base_reread_from_environment(),
+        one_base_reread_under(setting),
+        longer_reread_under(setting),
     )
+}
+
+/// What [`reread_spellings_cut_short`] does with a spelling **two bases or more** apart in length
+/// from the allele it would be cut from.
+///
+/// The rule as written re-reads such a spelling in every sample once the allele it would be cut
+/// from has at least as many complete reads across the cohort. That count guard leans on the
+/// reads cut short themselves: they are counted for the spelling, so a haplotype of its own
+/// (a SNP on the other chromosome copy from the indel) usually outnumbers the indel and is left
+/// alone. **With the read-level rule on ([`crate::read::indel_read_end`]) the guard no longer
+/// holds**: the reads cut short have been moved to the indel or clipped away, the indel's count
+/// rises and the spelling's falls, and what is left of the spelling is re-read whole. At GIAB
+/// HG06807 chr14:73937068 (`CATA`, a `CA` deletion on one copy and the SNP `CACA` on the other,
+/// 16 and 20 reads) four of the SNP's reads were clipped as ambiguous, the counts tied at 16, and
+/// the 16 remaining SNP reads were re-read as the deletion cut short: `1|2` became `1/1`
+/// (`doc/devel/reports/day_2026-12-21_readend2.md`).
+///
+/// What tells the two apart is where the reads lie, as for the one-base case
+/// ([`OneBaseReread`]): a read cut short stops within the indel's length of the locus, so it
+/// lies on one side of it; a haplotype's reads lie on both sides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LongerReread {
+    /// The rule as it is by default: re-read in every sample.
+    EverySample,
+    /// Re-read only **in the samples** where at least [`ON_THE_CUT_SIDE_OF_FOUR`] in four of the
+    /// spelling's complete reads lie on the side a read cut short lies on. In force with the
+    /// read-level rule (`PVC_INDEL_READ_END=reads` or `reads-only`).
+    WhereTheReadsLieOnTheCutSide,
+}
+
+/// The re-read of spellings two bases or more apart a `PVC_INDEL_READ_END` setting gives.
+fn longer_reread_under(setting: crate::read::indel_read_end::IndelReadEndSetting) -> LongerReread {
+    if setting.rereads_ends_in_the_stream() {
+        LongerReread::WhereTheReadsLieOnTheCutSide
+    } else {
+        LongerReread::EverySample
+    }
 }
 
 /// Whether [`reread_spellings_cut_short`] also re-reads a spelling one base apart in length from
 /// the allele it was cut from: **yes, since 2026-12-20** (`read_likelihoods.md`, "A spelling one
-/// base apart"; measured in `doc/devel/reports/day_2026-12-19_indels.md` §6). Read once a process.
+/// base apart"; measured in `doc/devel/reports/day_2026-12-19_indels.md` §6). Read once a process, in
+/// [`crate::read::indel_read_end::IndelReadEndSetting::from_environment`].
 ///
 /// `PVC_INDEL_READ_END=off` restores the rule as it was, for a comparison run. So does
 /// `PVC_INDEL_READ_END=reads-only`, which runs the read-level rule
@@ -276,10 +316,7 @@ where
 /// read-level rule changes a read before the walk counts it, so the spelling's rows this rule
 /// meets hold only the reads that rule left alone (no read of the sample wrote the indel with a
 /// gap), and no read is re-read twice.
-fn one_base_reread_from_environment() -> OneBaseReread {
-    one_base_reread_under(crate::read::indel_read_end::IndelReadEndSetting::from_environment())
-}
-
+///
 /// The one-base re-read a `PVC_INDEL_READ_END` setting gives.
 fn one_base_reread_under(
     setting: crate::read::indel_read_end::IndelReadEndSetting,
@@ -399,12 +436,33 @@ fn alleles_the_record_writes<'a>(
 }
 
 /// [`reread_spellings_cut_short`] with the one-base case's setting given, not read from the
-/// environment.
+/// environment, and the longer case as it is by default.
+#[cfg(test)]
 pub(crate) fn reread_spellings_cut_short_with<R>(
     reference: &R,
     observation: &mut CohortObservation,
     scratch: &mut ReferenceBesideScratch,
     one_base: OneBaseReread,
+) -> Result<(), RefSeqError>
+where
+    R: RefSeq,
+{
+    reread_spellings_cut_short_under(
+        reference,
+        observation,
+        scratch,
+        one_base,
+        LongerReread::EverySample,
+    )
+}
+
+/// [`reread_spellings_cut_short`] with both settings given, not read from the environment.
+pub(crate) fn reread_spellings_cut_short_under<R>(
+    reference: &R,
+    observation: &mut CohortObservation,
+    scratch: &mut ReferenceBesideScratch,
+    one_base: OneBaseReread,
+    longer_reread: LongerReread,
 ) -> Result<(), RefSeqError>
 where
     R: RefSeq,
@@ -450,6 +508,10 @@ where
     // The allele each such spelling was matched against: a sample's own reads of it decide, below,
     // whether that sample's reads of the spelling can be its carriers' reads cut short.
     let mut cut_from = vec![0_usize; observation.alleles.len()];
+    // The spellings two bases or more apart whose re-read each sample's reads decide the same way
+    // ([`LongerReread::WhereTheReadsLieOnTheCutSide`]): `(right, left)`, the border they fit.
+    let mut by_side = vec![(false, false); observation.alleles.len()];
+    let longer_by_side = longer_reread == LongerReread::WhereTheReadsLieOnTheCutSide;
     for (spelling, bases) in observation.alleles.iter().enumerate().skip(1) {
         // **Never a spelling shorter than the reference.** A deletion's own allele is a prefix of
         // the reference's whenever it removes the locus's last bases, and a read carrying it
@@ -515,6 +577,7 @@ where
             if at_the_right && !one_base_here {
                 cut_short[spelling] = Some(LocusBorder::Right);
                 one_base_apart[spelling] = (false, false);
+                by_side[spelling] = (longer_by_side, false);
                 break;
             }
             let at_the_left = carrier_sequence_ends_with(&scratch.before, allele, bases)
@@ -539,6 +602,7 @@ where
                 }
                 cut_short[spelling] = Some(border);
                 one_base_apart[spelling] = (false, false);
+                by_side[spelling] = (false, longer_by_side);
                 break;
             }
         }
@@ -551,7 +615,10 @@ where
         .expect("an ordinary locus is bounded by --max-locus-span, far inside u16");
     let whole_locus = WitnessedLocusPositions::one_run_from_offset_and_length(0, positions)
         .expect("a locus covers at least its reference base, and its length fits in u16");
-    let any_one_base_apart = one_base_apart.iter().any(|&(right, left)| right || left);
+    let any_one_base_apart = one_base_apart
+        .iter()
+        .chain(&by_side)
+        .any(|&(right, left)| right || left);
     // Per allele, this sample's complete reads and how many of them lie mostly left of the locus.
     let mut reads_and_left = vec![(0.0_f64, 0.0_f64); observation.alleles.len()];
     for sample in &mut observation.per_sample {
@@ -567,6 +634,22 @@ where
             let Some(mut border) = cut_short[row.allele] else {
                 return true;
             };
+            // Cut at the right border, the read ends just past the locus and lies left of it;
+            // cut at the left border, it starts just before and lies right of it.
+            let enough = |on_the_cut_side: f64, reads: f64| {
+                on_the_cut_side * 4.0 >= ON_THE_CUT_SIDE_OF_FOUR * reads
+            };
+            // **Two bases or more apart, under the read-level rule**: this sample's reads of the
+            // spelling stay as they stand unless they lie on the side a read cut short lies on
+            // ([`LongerReread`]).
+            let (side_right, side_left) = by_side[row.allele];
+            if side_right || side_left {
+                let (reads, left) = reads_and_left[row.allele];
+                let on_the_cut_side = if side_right { left } else { reads - left };
+                if !enough(on_the_cut_side, reads) {
+                    return true;
+                }
+            }
             let (fits_right, fits_left) = one_base_apart[row.allele];
             if fits_right || fits_left {
                 let (reads, left) = reads_and_left[row.allele];
@@ -581,13 +664,9 @@ where
                 if reads_and_left[cut_from[row.allele]].0 < reads {
                     return true;
                 }
-                // Cut at the right border, the read ends just past the locus and lies left of it;
-                // cut at the left border, it starts just before and lies right of it.
-                let enough =
-                    |on_the_cut_side: f64| on_the_cut_side * 4.0 >= ON_THE_CUT_SIDE_OF_FOUR * reads;
-                border = if fits_right && enough(left) {
+                border = if fits_right && enough(left, reads) {
                     LocusBorder::Right
-                } else if fits_left && enough(reads - left) {
+                } else if fits_left && enough(reads - left, reads) {
                     LocusBorder::Left
                 } else {
                     return true;

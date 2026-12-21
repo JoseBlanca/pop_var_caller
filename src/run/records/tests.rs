@@ -1758,6 +1758,103 @@ fn a_spelling_with_an_unknown_base_counts_for_the_one_written_allele_it_agrees_w
 }
 
 // ---------------------------------------------------------------------
+// Spellings cut short, two bases or more apart, under the read-level rule
+// (`PVC_INDEL_READ_END=reads`): each sample's reads decide by where they lie.
+// ---------------------------------------------------------------------
+
+/// The `TAAAAAG` locus of the tests above (6..=12): the deletion `T` and the `G>A` spelling
+/// `TAAAAAA`, which is the deletion cut short at the right border. One sample per entry, its
+/// complete reads `(allele, reads, reads lying mostly left of the locus)`.
+fn longer_locus(samples: &[&[(usize, u32, u32)]], longer: LongerReread) -> CohortObservation {
+    const CONTIG: &[u8] = b"CCCCCTAAAAAGAAAAAAAAAAAAAAACCCC";
+    let samples = samples
+        .iter()
+        .enumerate()
+        .map(|(sample, rows)| one_base_sample(sample, rows))
+        .collect();
+    let mut observation = observed(&[b"TAAAAAG", b"T", b"TAAAAAA"], samples);
+    observation.region = region(6, 12);
+    reread_spellings_cut_short_under(
+        &reference_of(CONTIG),
+        &mut observation,
+        &mut ReferenceBesideScratch::default(),
+        OneBaseReread::WhereTheReadsLieOnTheCutSide,
+        longer,
+    )
+    .expect("the fixture reference serves every flank");
+    observation
+}
+
+/// **A SNP on the other chromosome copy from a deletion keeps its reads** under the read-level
+/// rule: 16 reads of the deletion and 16 of the SNP, the SNP's lying on both sides of the locus as
+/// a haplotype's reads do. The shape of GIAB HG06807 chr14:73937068, where the read-level rule had
+/// clipped four ambiguous SNP reads, the counts tied, and the 16 left were re-read as the deletion
+/// cut short: a true `1|2` called `1/1`. By default the same rows are re-read, as before.
+#[test]
+fn under_the_read_level_rule_a_snp_whose_reads_lie_on_both_sides_is_not_reread_as_a_deletion() {
+    let rows: &[(usize, u32, u32)] = &[(1, 16, 8), (2, 16, 8)];
+    let kept = longer_locus(&[rows], LongerReread::WhereTheReadsLieOnTheCutSide);
+    assert!(kept.per_sample[0].partials.is_empty(), "{kept:?}");
+    assert_eq!(kept.per_sample[0].supported.len(), 2);
+
+    let by_default = longer_locus(&[rows], LongerReread::EverySample);
+    let partials = &by_default.per_sample[0].partials;
+    assert_eq!(partials.len(), 1, "{partials:?}");
+    assert_eq!(&*partials[0].bases, b"TAAAAAA");
+}
+
+/// **Reads that lie where a read cut short lies are still re-read** under the read-level rule:
+/// the deletion is cut at the right border, so a read cut short ends just past the locus and lies
+/// left of it. Three of four there is enough, two of four is not, and reads lying right of the
+/// locus are the wrong side.
+#[test]
+fn under_the_read_level_rule_a_spelling_on_the_cut_side_is_reread() {
+    for (left, reread) in [(4, true), (3, true), (2, false), (0, false)] {
+        let observation = longer_locus(
+            &[&[(1, 9, 4), (2, 4, left)]],
+            LongerReread::WhereTheReadsLieOnTheCutSide,
+        );
+        let partials = &observation.per_sample[0].partials;
+        assert_eq!(partials.len(), usize::from(reread), "{left} of 4 left");
+        if reread {
+            assert_eq!(
+                partials[0].sequence_may_run_on_past,
+                Some(LocusBorder::Right)
+            );
+        }
+    }
+}
+
+/// **Each sample's reads decide for that sample**: in a cohort the count guard is cohort-wide, and
+/// one sample's SNP haplotype must not be re-read because another sample's reads were cut short.
+#[test]
+fn under_the_read_level_rule_each_sample_is_judged_by_its_own_reads() {
+    let observation = longer_locus(
+        &[&[(1, 10, 5), (2, 10, 5)], &[(1, 10, 5), (2, 3, 3)]],
+        LongerReread::WhereTheReadsLieOnTheCutSide,
+    );
+    assert!(observation.per_sample[0].partials.is_empty());
+    assert_eq!(observation.per_sample[1].partials.len(), 1);
+}
+
+/// **Which settings judge the longer case by side**: the two that run the read-level rule.
+#[test]
+fn the_longer_reread_is_judged_by_side_only_with_the_read_level_rule() {
+    use crate::read::indel_read_end::IndelReadEndSetting;
+    let longer = |value| IndelReadEndSetting::parse(value).map(longer_reread_under);
+    for value in [None, Some("on"), Some("off")] {
+        assert_eq!(longer(value), Ok(LongerReread::EverySample), "{value:?}");
+    }
+    for value in ["reads", "reads-only"] {
+        assert_eq!(
+            longer(Some(value)),
+            Ok(LongerReread::WhereTheReadsLieOnTheCutSide),
+            "{value}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------
 // Spellings cut short, one base apart (off under `PVC_INDEL_READ_END=off`).
 // ---------------------------------------------------------------------
 
