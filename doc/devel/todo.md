@@ -487,13 +487,15 @@ removing a worktree loses no commit.
   summing to one, no NaN at markers without reads, 1 to 14 samples one group, the parameters file
   read back reproducing the run. Fixed: a pair with a zero break-even never merged (ac0789a8);
   group numbering following sample order (89fb8642).
-- **needs a decision, inbreeding against the groups at very low depth:** a sample's coefficient
-  is measured once it has reads at 50 markers, but a marker read once says nothing about
-  inbreeding. Outbred simulated samples at 0.2 reads a marker came out at F 0.29, 0.25, 0 and
-  0.18, one at 0.05 at 0.99; at 0.5, at most 0.078. Options: require 50 markers with two or more
-  reads, otherwise keep the joint fit's coefficient (cheap); or a standard error from the
-  likelihood's curvature, falling back when it is too wide. Changes calls only for such samples.
-- **needs a decision, uneven depth and the axes:** the rule that keeps axes above noise assumes
+- **inbreeding against the groups at very low depth, half done:** a sample's coefficient was
+  measured once it had reads at 50 markers, but a marker read once says nothing about inbreeding.
+  Owner, 2026-12-21: count only markers with two or more reads, else keep the joint fit's
+  coefficient; built (`min_markers_for_inbreeding`). That fixed the 0.05x simulated sample
+  measured at F 0.99, **not the 0.2x ones**: on 5,000 markers each still has 74 to 98 markers with
+  two reads, and comes out at F 0.29, 0.25, 0 and 0.18 with standard errors of 0.22 to 0.29 (0.11
+  at 0.5x, 0.025 at 3x). Next decision: gate on that standard error instead of a marker count.
+- **uneven depth and the axes, left as is (owner, 2026-12-21), revisit if a real mixed-depth cohort
+  shows a false split:** the rule that keeps axes above noise assumes
   every sample is equally noisy. In one unstructured simulated population with a few deep
   samples among many shallow ones (for example 10 at 30x among 390 at 3x), an axis appeared in
   19 of 26 runs, up to 2.7 times the noise edge; the merge step then removed every resulting

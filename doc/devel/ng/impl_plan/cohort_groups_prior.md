@@ -388,7 +388,8 @@ which is `n_i · f′_i(a)`. `c = POOLED_PULL_CHROMOSOMES = 10`.
   each group's (credited as the share fit credits them);
 - `F` maximises the sum of `log Σ_G L(G) · P(G | π, F)` over `[0, 0.99]`, by golden-section search
   (the log-likelihood is concave in `F`);
-- a sample with reads at fewer than 50 markers gets none.
+- a sample with fewer than 50 markers holding two or more reads gets none (owner, 2026-12-21; a
+  marker with one read adds the same to the log-likelihood whatever `F`).
 
 `estimate-parameters` offers these to calling in place of the homozygote excess, through
 `fitted_inbreeding_with_groups`: the middle rung of the inbreeding ladder, so a supplied coefficient

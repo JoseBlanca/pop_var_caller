@@ -100,8 +100,8 @@ pub fn fitted_inbreeding_with_groups<'a>(
                     value: InbreedingF::try_new(measured.coefficient.min(FITTED_INBREEDING_CAP))
                         .expect("a coefficient in [0, 0.99]"),
                     provenance: crate::parameter_estimation::Provenance::FittedHere,
-                    // The group markers its reads covered: positions, as the excess counts.
-                    observations: measured.markers_with_reads as u64,
+                    // The group markers its reads say something about its inbreeding at.
+                    observations: measured.informative_markers as u64,
                     standard_error: None,
                 },
             );

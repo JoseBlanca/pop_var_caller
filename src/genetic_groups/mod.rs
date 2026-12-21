@@ -113,6 +113,29 @@ impl MarkerLikelihoods {
         counts
     }
 
+    /// **How many markers each sample's reads say something about its inbreeding at**: those where
+    /// its heterozygote's likelihood is not the mean of its two homozygotes'.
+    ///
+    /// Where it is the mean, the likelihood of the reads under the inbreeding prior,
+    /// `(1−F)·[L(0)q² + L(1)·2pq + L(2)p²] + F·[L(0)q + L(2)p]`, has the same value in both brackets,
+    /// so does not depend on `F`. That is so at every marker with one read (the read is equally
+    /// likely from either copy of a heterozygote) and with none; with two or more reads it is not.
+    /// The margin, a thousandth of the triple's largest, is far above `f32` rounding and far below
+    /// the quarter a second read opens.
+    #[must_use]
+    pub fn markers_informative_about_inbreeding(&self) -> Vec<usize> {
+        let mut counts = vec![0; self.samples];
+        for marker in 0..self.markers() {
+            for (count, l) in counts.iter_mut().zip(self.of_marker(marker)) {
+                let largest = l[0].max(l[1]).max(l[2]);
+                if (l[1] - 0.5 * (l[0] + l[2])).abs() > 1e-3 * largest {
+                    *count += 1;
+                }
+            }
+        }
+        counts
+    }
+
     /// The same markers for `samples` only, in that order.
     #[must_use]
     pub fn of_samples(&self, samples: &[usize]) -> Self {
@@ -171,6 +194,12 @@ pub struct GroupFitConfig {
     /// a sample with no reads sits at the centre of the axes, lowers the noise edge, and is handed
     /// whichever group k-means puts it in — a confident share in an arbitrary group.
     pub min_markers_with_reads: usize,
+    /// **A sample's inbreeding coefficient against its groups is measured only from at least this
+    /// many markers its reads say something about it at** — in practice, with two or more reads
+    /// ([`MarkerLikelihoods::markers_informative_about_inbreeding`]) (owner, 2026-12-21). Below it
+    /// the sample keeps the joint fit's coefficient. Counted on markers with any reads, as before,
+    /// outbred samples at 0.2 reads a marker came out at F up to 0.29, and one at 0.05 at 0.99.
+    pub min_markers_for_inbreeding: usize,
     /// The EM stops after this many rounds…
     pub max_rounds: u32,
     /// …or once a round raises the log-likelihood by less than this fraction of itself.
@@ -194,6 +223,7 @@ impl Default for GroupFitConfig {
             min_samples: 15,
             min_markers: 100,
             min_markers_with_reads: 50,
+            min_markers_for_inbreeding: 50,
             max_rounds: 500,
             tolerance: 1e-6,
             kmeans_starts: 20,
@@ -476,7 +506,7 @@ pub fn fit_genetic_groups(table: &MarkerLikelihoods, config: &GroupFitConfig) ->
         &fit.shares,
         &fit.frequencies,
         groups,
-        config.min_markers_with_reads,
+        config.min_markers_for_inbreeding,
     );
     GroupFit {
         markers: Some(markers),
@@ -768,6 +798,123 @@ mod tests {
         assert_eq!(one.group_count(), 2);
         assert_eq!(one, at(4));
     }
+
+    /// A cohort whose samples are read at their own depths, `depths[i]` reads a marker on average;
+    /// otherwise drawn as [`drawn_cohort`] draws one at F_ST `fst` above zero.
+    fn drawn_cohort_with_depths(
+        truth: &[usize],
+        groups: usize,
+        fst: f64,
+        depths: &[f64],
+        markers: usize,
+        seed: u64,
+    ) -> MarkerLikelihoods {
+        let mut draws = Draws(seed);
+        let error = 0.01;
+        let samples = truth.len();
+        let mut table = MarkerLikelihoods::new(samples);
+        let mut row = vec![[0.0_f32; 3]; samples];
+        while table.markers() < markers {
+            let ancestral = draws.beta(0.3, 0.3).clamp(0.005, 0.995);
+            let frequencies: Vec<f64> = (0..groups)
+                .map(|_| {
+                    let a = ancestral * (1.0 - fst) / fst;
+                    let b = (1.0 - ancestral) * (1.0 - fst) / fst;
+                    draws.beta(a, b)
+                })
+                .collect();
+            let (mut alt_total, mut depth_total) = (0_u32, 0_u32);
+            for (i, &g) in truth.iter().enumerate() {
+                let copies = u32::from(draws.uniform() < frequencies[g])
+                    + u32::from(draws.uniform() < frequencies[g]);
+                let n = draws.poisson(depths[i]);
+                let k = (0..n)
+                    .filter(|_| draws.uniform() < read_share(copies, error))
+                    .count() as u32;
+                alt_total += k;
+                depth_total += n;
+                row[i] = binomial_likelihoods(k, n, error);
+            }
+            let pooled = f64::from(alt_total) / f64::from(depth_total.max(1));
+            if (0.05..=0.95).contains(&pooled) {
+                table.push(pooled, &row);
+            }
+        }
+        table
+    }
+
+    fn read_share(copies: u32, error: f64) -> f64 {
+        match copies {
+            0 => error,
+            1 => 0.5,
+            _ => 1.0 - error,
+        }
+    }
+
+    /// `k` reads on the allele among `n`, under zero, one and two copies, scaled to a largest of 1.
+    fn binomial_likelihoods(k: u32, n: u32, error: f64) -> [f32; 3] {
+        let likelihood = |p: f64| float::powi(p, k as i32) * float::powi(1.0 - p, (n - k) as i32);
+        let raw = [0, 1, 2].map(|c| likelihood(read_share(c, error)));
+        let top = raw.iter().copied().fold(0.0_f64, f64::max);
+        raw.map(|x| (x / top) as f32)
+    }
+
+    #[test]
+    fn a_marker_says_something_about_inbreeding_only_with_two_or_more_reads() {
+        let mut table = MarkerLikelihoods::new(1);
+        for (k, n) in [
+            (0, 0),
+            (0, 1),
+            (1, 1),
+            (0, 2),
+            (1, 2),
+            (2, 2),
+            (0, 30),
+            (15, 30),
+        ] {
+            table.push(0.5, &[binomial_likelihoods(k, n, 0.01)]);
+        }
+        assert_eq!(table.markers_with_reads(), vec![7]);
+        assert_eq!(table.markers_informative_about_inbreeding(), vec![5]);
+    }
+
+    /// Three groups at F_ST 0.25 of 16 outbred samples each at 3x, and twelve more outbred samples
+    /// of group 0, four each at 0.5x, 0.2x and 0.05x, on 5,000 markers. Counted on markers with any
+    /// reads, one 0.05x sample was measured at F 0.99 (review, 2026-12-21); its 30 or so markers
+    /// with two reads now leave it at the joint fit's coefficient.
+    ///
+    /// **Not yet solved, and not asserted: the 0.2x samples.** Each has 74 to 98 markers with two
+    /// reads, so is measured, at F 0.29, 0.25, 0 and 0.18 — each with a standard error, from the
+    /// log-likelihood's curvature, of 0.22 to 0.29 (0.11 at 0.5x, 0.025 at 3x). Todo topic 17.
+    #[test]
+    fn a_sample_with_too_few_markers_holding_two_reads_is_not_measured() {
+        let mut truth: Vec<usize> = (0..48).map(|i| i / 16).collect();
+        truth.extend(std::iter::repeat_n(0, 12));
+        let depths: Vec<f64> = (0..60)
+            .map(|i| match i {
+                0..48 => 3.0,
+                48..52 => 0.5,
+                52..56 => 0.2,
+                _ => 0.05,
+            })
+            .collect();
+        let table = drawn_cohort_with_depths(&truth, 3, 0.25, &depths, 5000, 61);
+        let fit = fit_genetic_groups(&table, &GroupFitConfig::default());
+        let GroupOutcome::Groups { inbreeding, .. } = &fit.outcome else {
+            panic!("groups expected: {:?}", fit.outcome)
+        };
+        let shallow: Vec<Option<(f64, usize)>> = inbreeding[48..]
+            .iter()
+            .map(|f| f.map(|f| ((f.coefficient * 1e3).round() / 1e3, f.informative_markers)))
+            .collect();
+        println!("shallow samples' (F, informative markers), 0.5x, 0.2x, 0.05x: {shallow:?}");
+        assert!(shallow[8..].iter().all(Option::is_none), "{shallow:?}");
+        assert!(
+            shallow[..4].iter().flatten().all(|(f, _)| *f < 0.2),
+            "{shallow:?}"
+        );
+        assert!(shallow[..8].iter().all(Option::is_some), "{shallow:?}");
+    }
 }
 
 #[cfg(test)]
@@ -861,7 +1008,7 @@ mod margin_probe {
         }
         let mut used = vec![false; groups];
         let mut matched = vec![0; groups];
-        for g in 0..groups {
+        for (g, slot) in matched.iter_mut().enumerate() {
             let h = (0..groups)
                 .filter(|&h| !used[h])
                 .min_by(|&x, &y| {
@@ -874,7 +1021,7 @@ mod margin_probe {
                 })
                 .unwrap();
             used[h] = true;
-            matched[g] = h;
+            *slot = h;
         }
         Some(
             (0..samples)
