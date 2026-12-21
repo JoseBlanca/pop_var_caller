@@ -49,13 +49,18 @@ pub struct GroupPair {
 }
 
 impl GroupPair {
-    /// How many times its break-even the pair's F_ST is.
+    /// How many times its break-even the pair's F_ST is. Where the break-even is zero — no
+    /// marker tells the two groups' frequencies apart better than the merged one's — a pair whose
+    /// F_ST is at or below zero, groups differing by no more than their noise, counts as 0 and so
+    /// is merged; one with a positive F_ST as infinitely far apart, as before.
     #[must_use]
     pub fn over_break_even(&self) -> f64 {
         if self.break_even > 0.0 {
             self.fst / self.break_even
-        } else {
+        } else if self.fst > 0.0 {
             f64::INFINITY
+        } else {
+            0.0
         }
     }
 }
@@ -246,6 +251,40 @@ mod tests {
         assert!(
             pair.fst > 0.99 && pair.over_break_even() > 100.0,
             "{pair:?}"
+        );
+    }
+
+    /// **A pair whose groups differ by less than their noise is merged even where its break-even
+    /// is zero.** Two samples, one a group, each with one read at alternate markers: every
+    /// variance is the 1/4 cap, so the break-even is 0, and their frequencies are equal, so the
+    /// F_ST is below zero. Before, the pair counted as infinitely far apart and was never merged.
+    #[test]
+    fn a_pair_whose_fst_is_below_zero_is_not_kept_apart() {
+        // Two samples, one a group, each with one read at alternate markers and none at the other:
+        // at every marker one sample carries 3.84 units of information and the other none.
+        let markers = 400;
+        let mut table = MarkerLikelihoods::new(2);
+        let one_alt_read = [0.01_f32 / 0.5, 1.0, 0.99 / 0.5];
+        let top = one_alt_read.iter().copied().fold(0.0_f32, f32::max);
+        let read = one_alt_read.map(|x| x / top);
+        for m in 0..markers {
+            let row = if m % 2 == 0 {
+                [read, [1.0; 3]]
+            } else {
+                [[1.0; 3], read]
+            };
+            table.push(0.5, &row);
+        }
+        let shares = [1.0, 0.0, 0.0, 1.0];
+        // Both groups' frequencies equal at every marker: no difference at all.
+        let frequencies: Vec<f64> = (0..markers).flat_map(|_| [0.5, 0.5]).collect();
+        let pair = group_pairs(&table, &shares, &frequencies, 2)[0];
+        println!("{pair:?}, over break-even {}", pair.over_break_even());
+        assert!(pair.fst < 0.0, "the noise is taken off: {pair:?}");
+        assert!(
+            pair.over_break_even() < 1.0,
+            "a pair that differs by less than its noise is merged: {pair:?}, over break-even {}",
+            pair.over_break_even()
         );
     }
 }
