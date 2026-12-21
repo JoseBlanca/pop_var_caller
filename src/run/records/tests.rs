@@ -2087,8 +2087,20 @@ fn the_calling_rules_switches_refuse_a_value_they_do_not_name() {
         Ok(OneBaseReread::WhereTheReadsLieOnTheCutSide)
     );
     assert_eq!(one_base(Some("off")), Ok(OneBaseReread::Never));
-    assert_eq!(one_base(Some("reads")), Ok(OneBaseReread::Never));
-    for typo in ["Off", "of", "0", "false", "read"] {
+    // `reads` adds the read-level rule to the default; `reads-only` is that rule alone.
+    assert_eq!(
+        one_base(Some("reads")),
+        Ok(OneBaseReread::WhereTheReadsLieOnTheCutSide)
+    );
+    assert_eq!(one_base(Some("reads-only")), Ok(OneBaseReread::Never));
+    let in_the_stream =
+        |value| IndelReadEndSetting::parse(value).map(IndelReadEndSetting::rereads_ends_in_the_stream);
+    assert_eq!(in_the_stream(None), Ok(false));
+    assert_eq!(in_the_stream(Some("on")), Ok(false));
+    assert_eq!(in_the_stream(Some("off")), Ok(false));
+    assert_eq!(in_the_stream(Some("reads")), Ok(true));
+    assert_eq!(in_the_stream(Some("reads-only")), Ok(true));
+    for typo in ["Off", "of", "0", "false", "read", "reads_only", "both"] {
         assert!(one_base(Some(typo)).is_err(), "PVC_INDEL_READ_END={typo}");
     }
     assert_eq!(low_base_quality_for_snps_only_under(None), Ok(true));

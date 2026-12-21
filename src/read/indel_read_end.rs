@@ -1,5 +1,5 @@
 //! **A read that ends a few bases past an indel, read again against the indel other reads
-//! write** — a measurement switch, off unless `PVC_INDEL_READ_END=reads`
+//! write** — a measurement switch, off unless `PVC_INDEL_READ_END=reads` (or `reads-only`)
 //! (`doc/devel/reports/day_2026-12-19_indels.md`, part 10).
 //!
 //! # The mistake
@@ -93,8 +93,14 @@ pub(crate) enum IndelReadEndSetting {
     OneBaseAtCalling,
     /// `off`: neither rule, as before 2026-12-20.
     Off,
-    /// `reads`: this module's rule in the read stream, in the one-base re-read's place.
+    /// `reads`: this module's rule in the read stream **and** the one-base re-read at calling.
+    /// The two act on different reads: an end this module rewrites or clips never reaches the
+    /// calling as a complete read of the spelling the one-base re-read looks at, so no read end
+    /// is handled twice ([`Self::rereads_ends_in_the_stream`]).
     Reads,
+    /// `reads-only`: this module's rule alone, the one-base re-read off — what `reads` meant
+    /// until 2026-12-21, kept for a comparison run.
+    ReadsOnly,
 }
 
 impl IndelReadEndSetting {
@@ -109,8 +115,9 @@ impl IndelReadEndSetting {
             None | Some("" | "on") => Ok(Self::OneBaseAtCalling),
             Some("off") => Ok(Self::Off),
             Some("reads") => Ok(Self::Reads),
+            Some("reads-only") => Ok(Self::ReadsOnly),
             Some(other) => Err(format!(
-                "PVC_INDEL_READ_END={other} names no setting: on, off or reads"
+                "PVC_INDEL_READ_END={other} names no setting: on, off, reads or reads-only"
             )),
         }
     }
@@ -126,12 +133,23 @@ impl IndelReadEndSetting {
             Self::parse(value.as_deref()).unwrap_or_else(|message| panic!("{message}"))
         })
     }
+
+    /// Whether this module's rule runs in the read stream.
+    pub(crate) fn rereads_ends_in_the_stream(self) -> bool {
+        matches!(self, Self::Reads | Self::ReadsOnly)
+    }
+
+    /// Whether the calling re-reads a spelling one base apart in length from the allele it was
+    /// cut from (`run::records::OneBaseReread`).
+    pub(crate) fn rereads_one_base_at_calling(self) -> bool {
+        matches!(self, Self::OneBaseAtCalling | Self::Reads)
+    }
 }
 
-/// Whether the rule is on: `PVC_INDEL_READ_END=reads`. Read once a process.
+/// Whether the rule is on: `PVC_INDEL_READ_END=reads` or `reads-only`. Read once a process.
 #[must_use]
 pub fn in_force_from_environment() -> bool {
-    IndelReadEndSetting::from_environment() == IndelReadEndSetting::Reads
+    IndelReadEndSetting::from_environment().rereads_ends_in_the_stream()
 }
 
 /// Base index 0 to 3 for `A`, `C`, `G`, `T` in either case, 4 for anything else.

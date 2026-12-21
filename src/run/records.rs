@@ -271,8 +271,11 @@ where
 /// base apart"; measured in `doc/devel/reports/day_2026-12-19_indels.md` §6). Read once a process.
 ///
 /// `PVC_INDEL_READ_END=off` restores the rule as it was, for a comparison run. So does
-/// `PVC_INDEL_READ_END=reads`, which turns on the read-level rule
-/// ([`crate::read::indel_read_end`]) in this one's place: the two have only been measured apart.
+/// `PVC_INDEL_READ_END=reads-only`, which runs the read-level rule
+/// ([`crate::read::indel_read_end`]) without this one. `PVC_INDEL_READ_END=reads` runs both: the
+/// read-level rule changes a read before the walk counts it, so the spelling's rows this rule
+/// meets hold only the reads that rule left alone (no read of the sample wrote the indel with a
+/// gap), and no read is re-read twice.
 fn one_base_reread_from_environment() -> OneBaseReread {
     one_base_reread_under(crate::read::indel_read_end::IndelReadEndSetting::from_environment())
 }
@@ -281,10 +284,10 @@ fn one_base_reread_from_environment() -> OneBaseReread {
 fn one_base_reread_under(
     setting: crate::read::indel_read_end::IndelReadEndSetting,
 ) -> OneBaseReread {
-    use crate::read::indel_read_end::IndelReadEndSetting;
-    match setting {
-        IndelReadEndSetting::OneBaseAtCalling => OneBaseReread::WhereTheReadsLieOnTheCutSide,
-        IndelReadEndSetting::Off | IndelReadEndSetting::Reads => OneBaseReread::Never,
+    if setting.rereads_one_base_at_calling() {
+        OneBaseReread::WhereTheReadsLieOnTheCutSide
+    } else {
+        OneBaseReread::Never
     }
 }
 
