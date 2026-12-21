@@ -493,7 +493,16 @@ removing a worktree loses no commit.
   coefficient; built (`min_markers_for_inbreeding`). That fixed the 0.05x simulated sample
   measured at F 0.99, **not the 0.2x ones**: on 5,000 markers each still has 74 to 98 markers with
   two reads, and comes out at F 0.29, 0.25, 0 and 0.18 with standard errors of 0.22 to 0.29 (0.11
-  at 0.5x, 0.025 at 3x). Next decision: gate on that standard error instead of a marker count.
+  at 0.5x, 0.025 at 3x). **The fallback is no better in a cohort with groups** (measured
+  2026-12-21, `the_joint_fits_coefficient_for_shallow_samples_in_groups`, 2 M positions): the joint
+  fit gives the 0.2x samples 0.12 to 0.25 ± 0.09 at F_ST 0.25, because every sample's excess is
+  inflated by the groups (3x samples average 0.18); with no groups it gives 0 to 0.10. So a
+  standard-error gate that falls back to it trades noise for bias. **Probed instead, not built: a
+  pooled prior** — the cohort's distribution of F fitted on a grid from every sample's likelihood
+  curve (EM), each sample given its posterior mean. Same simulated cohort: every shallow sample
+  0.006 (truth 0); all samples at F 0.9: every one 0.894, 0.05x included; alternate samples at 0.9
+  and 0: 0.5x and 0.2x samples land on their own value (one at 0.86), 0.05x ones in between (0.19 to
+  0.59, spread 0.4). Awaiting the owner.
 - **uneven depth and the axes, left as is (owner, 2026-12-21), revisit if a real mixed-depth cohort
   shows a false split:** the rule that keeps axes above noise assumes
   every sample is equally noisy. In one unstructured simulated population with a few deep
