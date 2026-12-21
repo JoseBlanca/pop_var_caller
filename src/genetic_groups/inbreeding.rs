@@ -33,16 +33,19 @@ const STEPS: usize = 40;
 /// Frequencies are held this far inside `(0, 1)`.
 const FLOOR: f64 = 1e-6;
 
-/// One sample's coefficient against its groups, and how many markers its reads covered.
+/// One sample's coefficient against its groups, and how many markers it was measured from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SampleInbreeding {
     pub coefficient: f64,
-    pub markers_with_reads: usize,
+    /// The markers its reads say something about its inbreeding at: with two or more reads
+    /// ([`MarkerLikelihoods::markers_informative_about_inbreeding`]). A marker with one read adds
+    /// the same to the log-likelihood whatever `F`, so these are the markers the number rests on.
+    pub informative_markers: usize,
 }
 
 /// **Each sample's inbreeding coefficient against its groups' frequencies**, in sample order;
-/// `None` for a sample with reads at fewer than `min_markers_with_reads` markers, which is too
-/// little to measure it from.
+/// `None` for a sample with fewer than `min_informative_markers` markers its reads say something
+/// about its inbreeding at, which is too little to measure it from.
 ///
 /// `shares` and `frequencies` come from the same share fit; the frequencies are one half-round
 /// ahead of the shares (the EM's last update), which at convergence differ negligibly.
@@ -54,7 +57,7 @@ pub fn inbreeding_against_groups(
     shares: &[f64],
     frequencies: &[f64],
     groups: usize,
-    min_markers_with_reads: usize,
+    min_informative_markers: usize,
 ) -> Vec<Option<SampleInbreeding>> {
     let samples = table.samples();
     let markers = table.markers();
@@ -68,11 +71,11 @@ pub fn inbreeding_against_groups(
         .for_each(|(marker, column)| {
             leave_one_out_frequencies(table, shares, frequencies, groups, marker, column);
         });
-    let with_reads = table.markers_with_reads();
+    let informative = table.markers_informative_about_inbreeding();
     (0..samples)
         .into_par_iter()
         .map(|sample| {
-            (with_reads[sample] >= min_markers_with_reads).then(|| {
+            (informative[sample] >= min_informative_markers).then(|| {
                 let log_likelihood = |f: f64| -> f64 {
                     (0..markers)
                         .map(|marker| {
@@ -88,7 +91,7 @@ pub fn inbreeding_against_groups(
                 };
                 SampleInbreeding {
                     coefficient: golden_section_maximum(log_likelihood, 0.0, LARGEST),
-                    markers_with_reads: with_reads[sample],
+                    informative_markers: informative[sample],
                 }
             })
         })
