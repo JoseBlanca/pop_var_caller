@@ -318,6 +318,22 @@ impl GroupFit {
     }
 }
 
+/// **The order to number `groups` groups in**, `order[new] = old`: by each group's allele
+/// frequency summed over the markers, lowest first. One number a group, so the order is a total
+/// one; two distinct groups' sums differ by far more than the last bits a different order of the
+/// samples moves them by.
+fn order_by_frequencies(frequencies: &[f64], groups: usize) -> Vec<usize> {
+    let mut sums = vec![0.0; groups];
+    for row in frequencies.chunks(groups) {
+        for (sum, frequency) in sums.iter_mut().zip(row) {
+            *sum += frequency;
+        }
+    }
+    let mut order: Vec<usize> = (0..groups).collect();
+    order.sort_by(|&a, &b| sums[a].total_cmp(&sums[b]));
+    order
+}
+
 /// **The cohort's genetic groups and each sample's shares**, from `table`.
 #[must_use]
 pub fn fit_genetic_groups(table: &MarkerLikelihoods, config: &GroupFitConfig) -> GroupFit {
@@ -382,7 +398,7 @@ pub fn fit_genetic_groups(table: &MarkerLikelihoods, config: &GroupFitConfig) ->
         start[sample] = Some(group);
     }
     let mut merged = 0;
-    let (fit, pairs) = loop {
+    let (mut fit, mut pairs) = loop {
         let fit =
             admixture::fit_admixture(table, &start, groups, config.max_rounds, config.tolerance);
         let pairs = separation::group_pairs(table, &fit.shares, &fit.frequencies, groups);
@@ -415,6 +431,24 @@ pub fn fit_genetic_groups(table: &MarkerLikelihoods, config: &GroupFitConfig) ->
         }
         groups -= 1;
     };
+    // **The groups are numbered by their frequencies, not by the order the samples came in.**
+    // k-means starts from samples in the run's order, so the same cohort listed another way found
+    // the same groups under other numbers, and the parameters file's membership columns and pairs'
+    // F_ST came out permuted (review `genetic_groups_2026-12-21.md`, test B2).
+    let order = order_by_frequencies(&fit.frequencies, groups);
+    if order.iter().enumerate().any(|(new, &old)| new != old) {
+        fit.shares = fit
+            .shares
+            .chunks(groups)
+            .flat_map(|row| order.iter().map(|&old| row[old]))
+            .collect();
+        fit.frequencies = fit
+            .frequencies
+            .chunks(groups)
+            .flat_map(|row| order.iter().map(|&old| row[old]))
+            .collect();
+        pairs = separation::group_pairs(table, &fit.shares, &fit.frequencies, groups);
+    }
     // **Four decimals**: a share is an estimate from a few thousand markers, and the digits past
     // the fourth are noise a reader of the parameters file would have to look past. Rounding moves
     // a row's sum by at most `groups × 0.00005`, inside the tolerance a membership allows.
@@ -801,5 +835,127 @@ mod margin_probe {
                 );
             }
         }
+    }
+
+    /// The fit of `table` with its samples listed in `order`.
+    fn fitted_in_order(table: &MarkerLikelihoods, order: &[usize]) -> GroupFit {
+        fit_genetic_groups(&table.of_samples(order), &GroupFitConfig::default())
+    }
+
+    /// The largest difference between two fits' shares, sample by sample, with fit `b`'s samples in
+    /// `order` and its groups matched to `a`'s by least total difference; `None` where the group
+    /// counts differ.
+    fn largest_share_difference(a: &GroupFit, b: &GroupFit, order: &[usize]) -> Option<f64> {
+        if a.group_count() != b.group_count() {
+            return None;
+        }
+        let (Some(ma), Some(mb)) = (a.membership(), b.membership()) else {
+            return Some(0.0);
+        };
+        let groups = ma.group_count();
+        let samples = order.len();
+        // b's row for a's sample s is at the position of s in `order`.
+        let mut position = vec![0; samples];
+        for (at, &s) in order.iter().enumerate() {
+            position[s] = at;
+        }
+        let mut used = vec![false; groups];
+        let mut matched = vec![0; groups];
+        for g in 0..groups {
+            let h = (0..groups)
+                .filter(|&h| !used[h])
+                .min_by(|&x, &y| {
+                    let d = |h: usize| -> f64 {
+                        (0..samples)
+                            .map(|s| (ma.shares_of(s)[g] - mb.shares_of(position[s])[h]).abs())
+                            .sum()
+                    };
+                    d(x).total_cmp(&d(y))
+                })
+                .unwrap();
+            used[h] = true;
+            matched[g] = h;
+        }
+        Some(
+            (0..samples)
+                .flat_map(|s| {
+                    let matched = &matched;
+                    let position = &position;
+                    (0..groups).map(move |g| {
+                        (ma.shares_of(s)[g] - mb.shares_of(position[s])[matched[g]]).abs()
+                    })
+                })
+                .fold(0.0, f64::max),
+        )
+    }
+
+    #[test]
+    fn the_same_cohort_in_another_order_gets_the_same_groups() {
+        let mut differences = Vec::new();
+        for (sizes, fst, seed) in [
+            (&[20_usize, 16, 12][..], 0.25, 11_u64),
+            (&[16, 16, 16][..], 0.05, 21),
+            (&[40, 40][..], 0.10, 15),
+            (&[30, 10, 8][..], 0.04, 31),
+        ] {
+            let (table, _) = drawn_cohort(sizes, fst, 3.0, 3000, seed);
+            let n = table.samples();
+            let identity: Vec<usize> = (0..n).collect();
+            let reversed: Vec<usize> = (0..n).rev().collect();
+            // A fixed shuffle: multiply by a unit modulo n.
+            let step = (1..n)
+                .find(|s| (n % s != 0) && gcd(*s, n) == 1 && *s > n / 3)
+                .unwrap();
+            let shuffled: Vec<usize> = (0..n).map(|i| (i * step + 7) % n).collect();
+            let base = fitted_in_order(&table, &identity);
+            for (name, order) in [("reversed", &reversed), ("shuffled", &shuffled)] {
+                let other = fitted_in_order(&table, order);
+                let diff = largest_share_difference(&base, &other, order);
+                println!(
+                    "{sizes:?} fst {fst}: {name}: groups {} vs {}, merged {} vs {}, largest share difference {diff:?}, pairs {:?} vs {:?}",
+                    base.group_count(),
+                    other.group_count(),
+                    base.merged,
+                    other.merged,
+                    base.membership().map(|m| m.fst_between_groups().to_vec()),
+                    other.membership().map(|m| m.fst_between_groups().to_vec()),
+                );
+                differences.push((sizes.to_vec(), name, diff));
+            }
+        }
+        assert!(
+            differences.iter().all(|(_, _, d)| *d == Some(0.0)),
+            "{differences:?}"
+        );
+    }
+
+    fn gcd(a: usize, b: usize) -> usize {
+        if b == 0 { a } else { gcd(b, a % b) }
+    }
+
+    #[test]
+    fn the_groups_are_numbered_the_same_whatever_the_sample_order() {
+        let (table, _) = drawn_cohort(&[20, 16, 12], 0.25, 3.0, 3000, 11);
+        let n = table.samples();
+        let identity: Vec<usize> = (0..n).collect();
+        // A fixed shuffle: i ↦ (17·i + 7) mod 48.
+        let shuffled: Vec<usize> = (0..n).map(|i| (i * 17 + 7) % n).collect();
+        let base = fitted_in_order(&table, &identity);
+        let other = fitted_in_order(&table, &shuffled);
+        let (a, b) = (base.membership().unwrap(), other.membership().unwrap());
+        // Sample `shuffled[k]` of the base is row `k` of the other.
+        let first_row_differing = (0..n).find(|&k| a.shares_of(shuffled[k]) != b.shares_of(k));
+        println!(
+            "pairs' F_ST {:?} vs {:?}; first row differing: {:?}",
+            a.fst_between_groups(),
+            b.fst_between_groups(),
+            first_row_differing
+                .map(|k| (a.shares_of(shuffled[k]).to_vec(), b.shares_of(k).to_vec()))
+        );
+        assert_eq!(
+            first_row_differing, None,
+            "each sample's row, group by group"
+        );
+        assert_eq!(a.fst_between_groups(), b.fst_between_groups());
     }
 }

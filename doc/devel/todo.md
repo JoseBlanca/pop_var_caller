@@ -422,19 +422,15 @@ removing a worktree loses no commit.
   parameters file holds, including those an earlier first pass wrote: now stated in
   `read_stray.md` §3.3, no code change; (17) re-thinning now takes the read-stray mode from the
   psp's header (2a5d852d).
-- **a repeat straddling the gap between two BED lines is written twice** (found by the
-  invariance oracle on 63 tomato accessions, psps walked from a four-line BED with one-base gaps
-  between lines): the STR record at SL4.0ch01:3,431,897 (REF `TAAAAT`, repeat 3,431,889–3,431,896,
-  the bundle's locus from 3,431,883) is written by the run over the first line, which holds the
-  locus's first base (the line ends at 3,431,886), and also by the run over the second line, whose
-  ground starts at 3,431,888, after it. The whole-BED run writes it once. So the builder's rule
-  that discards a locus opened before its own ground (`call_from_psps_regions.md` §5.2) did not
-  apply here. Checked: the psp stores the bundle once (`pvc dev inspect-psp`, one locus
-  3,431,883–3,431,902); the second run builds it at 1 thread and at 6, and its `--explain-loci`
-  shows the locus starting at 3,431,883 while its log gives its analysed ground as
-  3,431,888–3,456,886. So something hands that builder ground reaching back to the tract's start;
-  the segmentation, which keeps a repeat tract whole, is the first suspect. Only arises when the psps' own regions have gaps inside a contig and the split follows
-  those gaps; one region per chromosome, the documented recipe, does not hit it.
+- **a repeat straddling the gap between two BED lines is written twice: by design.** Two runs
+  whose regions meet inside one repeat region both call it, because each analysed region grows
+  over any repeat region it touches (`grown_over_str_ground`, `src/run/segments.rs`, a rule from
+  2026-12-05 so that a BED edge a few bases into a repeat does not lose the repeat, as GIAB
+  HG002's regions do). Seen by the invariance oracle on 63 tomato accessions split at
+  SL4.0ch01:3,431,887, inside the repeat bundle 3,431,883–3,431,902: one duplicate record. The
+  impl plan `call_from_psps_regions.md` §5.2 still says split runs write each locus once; that
+  holds only where no cut falls inside a repeat region. Splitting by whole chromosomes, the
+  documented recipe, never does.
 - **before adopting `PVC_INDEL_READ_END=reads` or `PVC_CLIP_MISMATCH`** (25; review
   `day_ports_indel_read_end_and_clips_2026-12-20.md`, tests A1–A3 and B1 there): a clip at the far
   end of a repeat is not spared by the gap inside it; an end whose clip matches the reference is
@@ -464,6 +460,46 @@ removing a worktree loses no commit.
 - **checked sound:** one group gives exactly what the two-allele core gives, at two alleles and at
   three or more; the single-group path stays finite beside 2,000 reference-only samples at the
   narrowest drift.
+
+### 16. Review of the base-quality recalibration (2026-12-21)
+
+- **status:** closed 2026-12-21. **Owner's decision: the thresholds read whichever quality is at hand
+  where the rule is applied; the difference is expected to be small.** At all seven places that is
+  the recalibrated quality, since the run-class correction rewrites the read's qualities in place,
+  so the code stays as it is. Review: `doc/devel/reports/reviews/base_quality_recalibration_2026-12-21.md`;
+  the counting, the tables and the two routes were found sound (3,000 random cohorts: every table
+  monotone, quality 0 charged an error of exactly 1).
+- **what was decided:** the run-class correction rewrites a base's quality in place
+  (`read/quality_errors.rs`, called from `read/left_align.rs`), and seven places that compare a
+  quality with 20 then read the rewritten value: the low-base-quality penalty's test
+  (`locus_generation/mod.rs`, used in `open_record.rs`, `fast_column.rs`,
+  `clipped_snp_evidence.rs`), the misplacement comparison (`read/misplacement.rs`) and the indel
+  read-end rule (`indel_read_end.rs`). With HG002's correction for a base extending a run of 4 or
+  5, stated qualities 20 to 24 become 13 to 17, so such a base now counts as low quality: its
+  variant is charged once by the larger error in the likelihood and again by the low-base-quality
+  QUAL penalty. Those thresholds were set on stated qualities; reading the stated ones would mean
+  keeping a second copy of every read's qualities.
+
+### 17. Review of the genetic groups (2026-12-21): two decisions
+
+- **status:** open, for the owner. Review: `doc/devel/reports/reviews/genetic_groups_2026-12-21.md`.
+  Found sound: the same groups at any thread count and sample order, shares never negative and
+  summing to one, no NaN at markers without reads, 1 to 14 samples one group, the parameters file
+  read back reproducing the run. Fixed: a pair with a zero break-even never merged (ac0789a8);
+  group numbering following sample order (89fb8642).
+- **needs a decision, inbreeding against the groups at very low depth:** a sample's coefficient
+  is measured once it has reads at 50 markers, but a marker read once says nothing about
+  inbreeding. Outbred simulated samples at 0.2 reads a marker came out at F 0.29, 0.25, 0 and
+  0.18, one at 0.05 at 0.99; at 0.5, at most 0.078. Options: require 50 markers with two or more
+  reads, otherwise keep the joint fit's coefficient (cheap); or a standard error from the
+  likelihood's curvature, falling back when it is too wide. Changes calls only for such samples.
+- **needs a decision, uneven depth and the axes:** the rule that keeps axes above noise assumes
+  every sample is equally noisy. In one unstructured simulated population with a few deep
+  samples among many shallow ones (for example 10 at 30x among 390 at 3x), an axis appeared in
+  19 of 26 runs, up to 2.7 times the noise edge; the merge step then removed every resulting
+  split, the narrowest at F_ST 0.17 against a break-even of 0.19. Scaling each sample's dosages by
+  its own noise would fix the cause but changes the axes of every cohort, so the simulations and
+  tomato1/tomato2 would need rerunning.
 
 ## Robustness table: every module against every kind of error
 

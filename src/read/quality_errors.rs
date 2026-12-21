@@ -225,8 +225,53 @@ impl RecalibrationTable {
 /// class from the shape.
 #[derive(Debug, Clone, Default)]
 pub struct SampleQualityErrors {
-    by_read_group: Vec<Option<Arc<RecalibrationTable>>>,
-    shapes: Vec<Option<ReadGroupShape>>,
+    by_read_group: ByReadGroup<Arc<RecalibrationTable>>,
+    shapes: ByReadGroup<ReadGroupShape>,
+}
+
+/// **One value a read group, indexed from the sample's lowest read-group number.** A run numbers
+/// read groups across all its samples, so indexing from 0 made every sample's vectors as long as
+/// the run's read-group count: 16 bytes × N² over N samples of one read group (8 for a table
+/// pointer, 8 for a shape), 400 MB at 5,000 (review `base_quality_recalibration_2026-12-21.md`).
+/// A sample's read groups are numbered together, so the span from its lowest to its highest is
+/// its own count, and the lookup stays an index.
+#[derive(Debug, Clone)]
+struct ByReadGroup<T> {
+    first: usize,
+    slots: Vec<Option<T>>,
+}
+
+impl<T> Default for ByReadGroup<T> {
+    fn default() -> Self {
+        Self {
+            first: 0,
+            slots: Vec::new(),
+        }
+    }
+}
+
+impl<T: Clone> ByReadGroup<T> {
+    fn insert(&mut self, read_group: ReadGroupId, value: T) {
+        let id = read_group.get() as usize;
+        if self.slots.is_empty() {
+            self.first = id;
+        } else if id < self.first {
+            let mut grown = vec![None; self.first - id];
+            grown.append(&mut self.slots);
+            self.slots = grown;
+            self.first = id;
+        }
+        let at = id - self.first;
+        if at >= self.slots.len() {
+            self.slots.resize(at + 1, None);
+        }
+        self.slots[at] = Some(value);
+    }
+
+    fn get(&self, read_group: ReadGroupId) -> Option<&T> {
+        let at = (read_group.get() as usize).checked_sub(self.first)?;
+        self.slots.get(at)?.as_ref()
+    }
 }
 
 impl SampleQualityErrors {
@@ -235,17 +280,13 @@ impl SampleQualityErrors {
     pub fn from_tables(
         tables: impl IntoIterator<Item = (ReadGroupId, RecalibrationTable)>,
     ) -> Self {
-        let mut by_read_group: Vec<Option<Arc<RecalibrationTable>>> = Vec::new();
+        let mut by_read_group = ByReadGroup::default();
         for (read_group, table) in tables {
-            let at = read_group.get() as usize;
-            if at >= by_read_group.len() {
-                by_read_group.resize(at + 1, None);
-            }
-            by_read_group[at] = Some(Arc::new(table));
+            by_read_group.insert(read_group, Arc::new(table));
         }
         Self {
             by_read_group,
-            shapes: Vec::new(),
+            shapes: ByReadGroup::default(),
         }
     }
 
@@ -256,11 +297,7 @@ impl SampleQualityErrors {
         shapes: impl IntoIterator<Item = (ReadGroupId, ReadGroupShape)>,
     ) -> Self {
         for (read_group, shape) in shapes {
-            let at = read_group.get() as usize;
-            if at >= self.shapes.len() {
-                self.shapes.resize(at + 1, None);
-            }
-            self.shapes[at] = Some(shape);
+            self.shapes.insert(read_group, shape);
         }
         self
     }
@@ -270,18 +307,17 @@ impl SampleQualityErrors {
     #[must_use]
     pub fn shape_of(&self, read_group: ReadGroupId) -> ReadGroupShape {
         self.shapes
-            .get(read_group.get() as usize)
+            .get(read_group)
             .copied()
-            .flatten()
             .unwrap_or(ReadGroupShape::FALLBACK)
     }
 
     /// The table a read of `read_group` is charged by.
     #[must_use]
     pub fn of(&self, read_group: ReadGroupId) -> Arc<RecalibrationTable> {
-        match self.by_read_group.get(read_group.get() as usize) {
-            Some(Some(table)) => Arc::clone(table),
-            _ => RecalibrationTable::shared_identity(),
+        match self.by_read_group.get(read_group) {
+            Some(table) => Arc::clone(table),
+            None => RecalibrationTable::shared_identity(),
         }
     }
 }
@@ -289,6 +325,28 @@ impl SampleQualityErrors {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A sample's lookups hold its own read groups, not the run's**, and answer for each as
+    /// before: read groups numbered 4,995 to 4,997 in a run of 5,000 take three slots, not 4,998;
+    /// one added below the first still answers; one never given takes the identity table and the
+    /// fallback shape.
+    #[test]
+    fn a_samples_lookups_span_its_own_read_groups() {
+        let id = ReadGroupId;
+        let errors = SampleQualityErrors::from_tables([
+            (id(4_997), RecalibrationTable::identity()),
+            (id(4_995), RecalibrationTable::identity()),
+        ])
+        .with_shapes([(id(4_996), ReadGroupShape::FALLBACK)]);
+        assert_eq!(errors.by_read_group.slots.len(), 3);
+        assert_eq!(errors.shapes.slots.len(), 1);
+        assert!(errors.by_read_group.get(id(4_995)).is_some());
+        assert!(errors.by_read_group.get(id(4_996)).is_none());
+        assert!(errors.by_read_group.get(id(4_997)).is_some());
+        assert!(errors.by_read_group.get(id(4_998)).is_none());
+        assert!(errors.by_read_group.get(id(0)).is_none());
+        assert_eq!(errors.shape_of(id(7)), ReadGroupShape::FALLBACK);
+    }
 
     #[test]
     fn a_base_extends_the_run_read_just_before_it_in_its_own_direction() {

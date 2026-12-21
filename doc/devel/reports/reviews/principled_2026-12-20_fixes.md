@@ -103,5 +103,21 @@ HG06807: false SNPs 2,768 → 2,767, missed SNPs 7,987 → 7,989, indels unchang
 3,587 missed). So at one sample the fixes neither help nor hurt measurably; as §3 says, fix 2 needs
 a cohort to act at all.
 
-Still open: the whole-genome comparison of the `[misplacement]` rows (fix 3) waits for the other
-session's whole-genome psps; the chain that runs it is `chain_genome.sh` on rick.
+**Fix 3, whole genome** (run `rv-fix-genome` against `re-base-genome` on rick, the same
+whole-genome psps, 2026-12-21). HG06807's `[misplacement]` rows are identical. HG002's differ in
+four rows, all for unpaired reads of read group 0, the classes whose reads, multiplied by the
+sites' sampling weights, came to 700 to 1,350 but were fewer than 100 reads seen. Each now takes
+the rate pooled with the paired reads of its MAPQ part instead of a rate of its own:
+
+| MAPQ part | before | after |
+|---|---|---|
+| 2 | 0.089, fitted on its own | 0.030, pooled over mates |
+| 3 | 3.5 in 10,000, stated by MAPQ | 107 in 10,000, pooled over mates |
+| 4 | 3.5 in 100,000, stated | 39 in 10,000, pooled |
+| 5 | 3.5 in 1,000,000, stated | 24 in 10,000, pooled |
+
+Accuracy over the whole genome, genotype mode, fixed against before: HG002 false SNPs 7,419 →
+7,420, missed SNPs 27,495 → 27,497, indels unchanged (3,966 false, 8,557 missed); HG06807 false
+SNPs 18,760 → 18,752, missed SNPs 53,032 → 53,042, indels unchanged (8,988 false, 25,495 missed).
+HG06807's 8 fewer false and 10 more missed SNPs are 14 of 18 in repeats; its tables did not
+change, so they come from the other fixes (5 and 6 act at loci with indel alleles).
