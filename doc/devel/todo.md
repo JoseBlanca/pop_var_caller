@@ -487,13 +487,14 @@ removing a worktree loses no commit.
   summing to one, no NaN at markers without reads, 1 to 14 samples one group, the parameters file
   read back reproducing the run. Fixed: a pair with a zero break-even never merged (ac0789a8);
   group numbering following sample order (89fb8642).
-- **inbreeding against the groups at very low depth, half done:** a sample's coefficient was
-  measured once it had reads at 50 markers, but a marker read once says nothing about inbreeding.
-  Owner, 2026-12-21: count only markers with two or more reads, else keep the joint fit's
-  coefficient; built (`min_markers_for_inbreeding`). That fixed the 0.05x simulated sample
-  measured at F 0.99, **not the 0.2x ones**: on 5,000 markers each still has 74 to 98 markers with
-  two reads, and comes out at F 0.29, 0.25, 0 and 0.18 with standard errors of 0.22 to 0.29 (0.11
-  at 0.5x, 0.025 at 3x). Next decision: gate on that standard error instead of a marker count.
+- **inbreeding against the groups at very low depth, done (owner, 2026-12-21):** each sample's
+  coefficient against its groups is now its posterior mean under the cohort's own distribution of
+  F, fitted from every sample's likelihood on a grid (`genetic_groups::inbreeding`; the plan's
+  §10.2 has the figures). It replaced each sample's own maximum, which put outbred simulated
+  samples at 0.2x at F up to 0.29 and one at 0.05x at 0.99, and the two-read floor built before it
+  the same day; the joint fit was measured as a fallback and found inflated by the groups
+  (`the_joint_fits_coefficient_for_shallow_samples_in_groups`). Tomato: three samples move from 0,
+  0.23 and 0.57 to about 0.9, where the joint fit puts them; the median moves from 0.99 to 0.96.
 - **uneven depth and the axes, left as is (owner, 2026-12-21), revisit if a real mixed-depth cohort
   shows a false split:** the rule that keeps axes above noise assumes
   every sample is equally noisy. In one unstructured simulated population with a few deep

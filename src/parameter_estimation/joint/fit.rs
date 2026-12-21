@@ -4800,6 +4800,7 @@ pub mod bench_fixtures {
             hom_excess,
             duplicated_share,
             CarrierFrequency::TomatoCounts,
+            None,
             seed,
         )
     }
@@ -4850,6 +4851,42 @@ pub mod bench_fixtures {
             hom_excess,
             duplicated_share,
             carriers,
+            None,
+            seed,
+        )
+    }
+
+    /// **A cohort split into genetic groups**: sample `s` belongs to group `groups_of_samples[s]`,
+    /// and at each segregating position each group's frequency is drawn from a Beta around the
+    /// position's ancestral one, at `fst` (Balding–Nichols). No mismapped positions, no
+    /// duplications; each sample read at its own depth.
+    pub fn draw_cohort_in_groups(
+        depths: &[f64],
+        groups_of_samples: &[usize],
+        fst: f64,
+        positions: usize,
+        density: FrequencyDensity,
+        seed: u64,
+    ) -> DrawnCohort {
+        let libraries: Vec<Vec<DrawnLibrary>> = depths
+            .iter()
+            .map(|&mean_depth| {
+                vec![DrawnLibrary {
+                    clean: 0.004,
+                    noisy: 0.06,
+                    mean_depth,
+                }]
+            })
+            .collect();
+        draw_cohort_carried_by(
+            &libraries,
+            0.0,
+            positions,
+            density,
+            0.0,
+            0.0,
+            CarrierFrequency::TomatoCounts,
+            Some((groups_of_samples, fst)),
             seed,
         )
     }
@@ -4866,9 +4903,15 @@ pub mod bench_fixtures {
         hom_excess: f64,
         duplicated_share: f64,
         carriers: CarrierFrequency,
+        structure: Option<(&[usize], f64)>,
         seed: u64,
     ) -> DrawnCohort {
         let samples = libraries_of_each_sample.len();
+        let group_count = structure.map_or(0, |(groups, _)| {
+            assert_eq!(groups.len(), samples, "one group a sample");
+            groups.iter().max().map_or(0, |g| g + 1)
+        });
+        let mut group_frequencies = vec![0.0; group_count];
         let every_library: Vec<DrawnLibrary> =
             libraries_of_each_sample.iter().flatten().copied().collect();
         let mut numbered = 0_usize;
@@ -4916,6 +4959,15 @@ pub mod bench_fixtures {
                 1 => 1.0,
                 _ => draw.beta(density.a, density.b),
             };
+            if let Some((_, fst)) = structure {
+                for g in &mut group_frequencies {
+                    *g = if branch == 2 {
+                        draw.beta(f * (1.0 - fst) / fst, (1.0 - f) * (1.0 - fst) / fst)
+                    } else {
+                        f
+                    };
+                }
+            }
             let (duplicated, carrier_frequency) = if duplicated_share > 0.0 {
                 let duplicated = draw.uniform() < duplicated_share;
                 let carrier_frequency = match carriers {
@@ -4946,7 +4998,10 @@ pub mod bench_fixtures {
                     match branch {
                         0 => 0_usize,
                         1 => 2,
-                        _ => draw.pick(&genotype_frequencies(f, excess[sample])),
+                        _ => draw.pick(&genotype_frequencies(
+                            structure.map_or(f, |(groups, _)| group_frequencies[groups[sample]]),
+                            excess[sample],
+                        )),
                     }
                 };
                 if genotype == 1 && !duplicated {
@@ -7099,5 +7154,81 @@ mod whole_fit_tests {
         assert_eq!(density.determined.share_above.standard_error, None);
         assert_eq!(density.expected_heterozygosity.standard_error, None);
         assert_eq!(density.expected_alternative_frequency.standard_error, None);
+    }
+
+    /// **What the joint fit gives a shallow outbred sample as its coefficient** (review of the
+    /// genetic groups, 2026-12-21): the coefficient a sample keeps where the group fit cannot
+    /// measure one against its groups. Three groups of 16 outbred samples at 3x, and twelve more
+    /// outbred samples of group 0, four each at 0.5x, 0.2x and 0.05x; unstructured, then at F_ST
+    /// 0.25. Printed, not asserted.
+    ///
+    /// Measured 2026-12-21 at 2,000,000 positions, 3 in 100 segregating (`PROBE_POSITIONS`;
+    /// about 18 minutes for both): **no groups**, the 3x samples average 0.003 and the 0.2x ones
+    /// come out 0, 0.03, 0.04 and 0.10, each ± about 0.09; **at F_ST 0.25** every sample is
+    /// inflated by the groups (Wahlund): the 3x samples average 0.18, the 0.2x ones 0.12 to 0.25 ±
+    /// 0.09. At the default 100,000 positions the 0.2x samples come out up to 0.72 ± 0.30 even
+    /// with no groups.
+    #[test]
+    #[ignore = "a measurement, printed"]
+    fn the_joint_fits_coefficient_for_shallow_samples_in_groups() {
+        use super::bench_fixtures::draw_cohort_in_groups;
+        let positions: usize = std::env::var("PROBE_POSITIONS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(100_000);
+        let mut groups: Vec<usize> = (0..48).map(|i| i / 16).collect();
+        groups.extend(std::iter::repeat_n(0, 12));
+        let depths: Vec<f64> = (0..60)
+            .map(|i| match i {
+                0..48 => 3.0,
+                48..52 => 0.5,
+                52..56 => 0.2,
+                _ => 0.05,
+            })
+            .collect();
+        let density = FrequencyDensity {
+            p_invariant: 0.97,
+            p_fixed_alt: 0.002,
+            a: 0.3,
+            b: 1.2,
+        };
+        for fst in [1e-9, 0.25] {
+            let cohort = draw_cohort_in_groups(&depths, &groups, fst, positions, density, 0x6A0F);
+            let started = std::time::Instant::now();
+            let fit = fit_jointly(
+                &mut as_cohort(&cohort.samples),
+                &JointFitConfig {
+                    duplicated_positions: false,
+                    contamination_batches: None,
+                    ..JointFitConfig::default()
+                },
+            )
+            .expect("the drawn cohort fits");
+            let of = |s: usize| {
+                let e = &fit.hom_excess[format!("s{s}").as_str()];
+                (
+                    e.value.get(),
+                    e.standard_error.unwrap_or(f64::NAN),
+                    cohort.positions_with_two_reads[s],
+                )
+            };
+            let deep: Vec<f64> = (0..48).map(|s| of(s).0).collect();
+            println!(
+                "F_ST {fst}: {positions} positions, fitted in {:.0?}; 3x samples' excess mean {:.3}, \
+                 largest {:.3}",
+                started.elapsed(),
+                deep.iter().sum::<f64>() / 48.0,
+                deep.iter().copied().fold(0.0, f64::max)
+            );
+            for (label, range) in [("0.5x", 48..52), ("0.2x", 52..56), ("0.05x", 56..60)] {
+                let shown: Vec<String> = range
+                    .map(|s| {
+                        let (f, se, two) = of(s);
+                        format!("{f:.3} ± {se:.3} ({two} positions with two reads)")
+                    })
+                    .collect();
+                println!("  {label}: {}", shown.join("; "));
+            }
+        }
     }
 }

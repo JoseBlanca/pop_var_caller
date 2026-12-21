@@ -75,8 +75,9 @@ pub fn fitted_inbreeding_of(
 /// **The coefficients offered to calling where the cohort splits into genetic groups**: each
 /// sample's measured against its own groups' frequencies at the group fit's markers
 /// ([`crate::genetic_groups::inbreeding`]), in place of the homozygote excess, which the pooled
-/// frequencies inflate (`cohort_groups_prior.md` §5). A sample the group fit could not measure, and
-/// every sample of a cohort with one group, keeps [`fitted_inbreeding_of`]'s.
+/// frequencies inflate (`cohort_groups_prior.md` §5). Every sample of a cohort with groups gets one,
+/// its posterior mean under the cohort's prior; every sample of a cohort with one group keeps
+/// [`fitted_inbreeding_of`]'s.
 ///
 /// `sample_names` is the cohort's sample order, the one the group fit numbers its samples in.
 #[must_use]
@@ -93,19 +94,17 @@ pub fn fitted_inbreeding_with_groups<'a>(
         return fitted;
     };
     for (name, measured) in sample_names.zip(inbreeding) {
-        if let Some(measured) = measured {
-            fitted.insert(
-                name.into(),
-                Estimate {
-                    value: InbreedingF::try_new(measured.coefficient.min(FITTED_INBREEDING_CAP))
-                        .expect("a coefficient in [0, 0.99]"),
-                    provenance: crate::parameter_estimation::Provenance::FittedHere,
-                    // The group markers its reads say something about its inbreeding at.
-                    observations: measured.informative_markers as u64,
-                    standard_error: None,
-                },
-            );
-        }
+        fitted.insert(
+            name.into(),
+            Estimate {
+                value: InbreedingF::try_new(measured.coefficient.min(FITTED_INBREEDING_CAP))
+                    .expect("a coefficient in [0, 0.99]"),
+                provenance: crate::parameter_estimation::Provenance::FittedHere,
+                // The group markers its reads say something about its inbreeding at.
+                observations: measured.informative_markers as u64,
+                standard_error: Some(measured.standard_error),
+            },
+        );
     }
     fitted
 }
