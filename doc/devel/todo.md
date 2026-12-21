@@ -422,19 +422,15 @@ removing a worktree loses no commit.
   parameters file holds, including those an earlier first pass wrote: now stated in
   `read_stray.md` §3.3, no code change; (17) re-thinning now takes the read-stray mode from the
   psp's header (2a5d852d).
-- **a repeat straddling the gap between two BED lines is written twice** (found by the
-  invariance oracle on 63 tomato accessions, psps walked from a four-line BED with one-base gaps
-  between lines): the STR record at SL4.0ch01:3,431,897 (REF `TAAAAT`, repeat 3,431,889–3,431,896,
-  the bundle's locus from 3,431,883) is written by the run over the first line, which holds the
-  locus's first base (the line ends at 3,431,886), and also by the run over the second line, whose
-  ground starts at 3,431,888, after it. The whole-BED run writes it once. So the builder's rule
-  that discards a locus opened before its own ground (`call_from_psps_regions.md` §5.2) did not
-  apply here. Checked: the psp stores the bundle once (`pvc dev inspect-psp`, one locus
-  3,431,883–3,431,902); the second run builds it at 1 thread and at 6, and its `--explain-loci`
-  shows the locus starting at 3,431,883 while its log gives its analysed ground as
-  3,431,888–3,456,886. So something hands that builder ground reaching back to the tract's start;
-  the segmentation, which keeps a repeat tract whole, is the first suspect. Only arises when the psps' own regions have gaps inside a contig and the split follows
-  those gaps; one region per chromosome, the documented recipe, does not hit it.
+- **a repeat straddling the gap between two BED lines is written twice: by design.** Two runs
+  whose regions meet inside one repeat region both call it, because each analysed region grows
+  over any repeat region it touches (`grown_over_str_ground`, `src/run/segments.rs`, a rule from
+  2026-12-05 so that a BED edge a few bases into a repeat does not lose the repeat, as GIAB
+  HG002's regions do). Seen by the invariance oracle on 63 tomato accessions split at
+  SL4.0ch01:3,431,887, inside the repeat bundle 3,431,883–3,431,902: one duplicate record. The
+  impl plan `call_from_psps_regions.md` §5.2 still says split runs write each locus once; that
+  holds only where no cut falls inside a repeat region. Splitting by whole chromosomes, the
+  documented recipe, never does.
 - **before adopting `PVC_INDEL_READ_END=reads` or `PVC_CLIP_MISMATCH`** (25; review
   `day_ports_indel_read_end_and_clips_2026-12-20.md`, tests A1–A3 and B1 there): a clip at the far
   end of a repeat is not spared by the gap inside it; an end whose clip matches the reference is

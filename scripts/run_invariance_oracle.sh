@@ -18,6 +18,9 @@
 #             whose segments are fitted over the ground called. Not on the direct route: it
 #             measures the base-quality recalibration and the fragment bound on the reads it
 #             calls, so one BED line is scored with numbers measured on that line alone.
+#             BED lines that meet inside a repeat region each call that repeat (by design,
+#             `grown_over_str_ground`), so the joined runs then hold it twice: cut the BED
+#             outside repeats.
 #
 # **Several thread counts, not one.** How the ground is cut into building regions depends on the
 # thread count (`round_shape_for`), so a defect at a region's edge shows at some counts and not
