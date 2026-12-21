@@ -480,6 +480,27 @@ removing a worktree loses no commit.
   QUAL penalty. Those thresholds were set on stated qualities; reading the stated ones would mean
   keeping a second copy of every read's qualities.
 
+### 17. Review of the genetic groups (2026-12-21): two decisions
+
+- **status:** open, for the owner. Review: `doc/devel/reports/reviews/genetic_groups_2026-12-21.md`.
+  Found sound: the same groups at any thread count and sample order, shares never negative and
+  summing to one, no NaN at markers without reads, 1 to 14 samples one group, the parameters file
+  read back reproducing the run. Fixed: a pair with a zero break-even never merged (ac0789a8);
+  group numbering following sample order (89fb8642).
+- **needs a decision, inbreeding against the groups at very low depth:** a sample's coefficient
+  is measured once it has reads at 50 markers, but a marker read once says nothing about
+  inbreeding. Outbred simulated samples at 0.2 reads a marker came out at F 0.29, 0.25, 0 and
+  0.18, one at 0.05 at 0.99; at 0.5, at most 0.078. Options: require 50 markers with two or more
+  reads, otherwise keep the joint fit's coefficient (cheap); or a standard error from the
+  likelihood's curvature, falling back when it is too wide. Changes calls only for such samples.
+- **needs a decision, uneven depth and the axes:** the rule that keeps axes above noise assumes
+  every sample is equally noisy. In one unstructured simulated population with a few deep
+  samples among many shallow ones (for example 10 at 30x among 390 at 3x), an axis appeared in
+  19 of 26 runs, up to 2.7 times the noise edge; the merge step then removed every resulting
+  split, the narrowest at F_ST 0.17 against a break-even of 0.19. Scaling each sample's dosages by
+  its own noise would fix the cause but changes the axes of every cohort, so the simulations and
+  tomato1/tomato2 would need rerunning.
+
 ## Robustness table: every module against every kind of error
 
 Each step of pvc has to stay right under every kind of error in the data, not only the module built
