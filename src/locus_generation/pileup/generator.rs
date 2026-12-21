@@ -1084,6 +1084,10 @@ impl<R: RawRefSeq, P: ReadPreparer> RegionReadSource for PreparedSampleReads<R, 
         self.done = false;
         self.prepared_ended = false;
         self.misplacement.reset();
+        // The read-end rule re-reads no end against a deletion the walk would cut at the
+        // segment's edge (`IndelReadEnds::walk_within`).
+        self.misplacement
+            .walk_read_ends_within(segment.start.get(), segment.end.get());
         self.left.begin(segment.start.get());
         self.recent.begin(segment.start.get());
         Ok(())

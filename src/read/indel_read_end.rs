@@ -216,6 +216,9 @@ pub struct IndelReadEnds {
     latest_start: u32,
     spare: Vec<Vec<u8>>,
     counts: RereadCounts,
+    /// The first and last base the walk fed by this stream writes records for
+    /// ([`walk_within`](Self::walk_within)); `None` for no bound.
+    ground: Option<(u32, u32)>,
 }
 
 impl Default for IndelReadEnds {
@@ -238,6 +241,7 @@ impl IndelReadEnds {
             latest_start: 0,
             spare: Vec::new(),
             counts: RereadCounts::default(),
+            ground: None,
         }
     }
 
@@ -250,6 +254,32 @@ impl IndelReadEnds {
         self.depth.clear();
         self.judged.clear();
         self.latest_start = 0;
+    }
+
+    /// **The stretch the walk fed by this stream writes records for**, 1-based and inclusive: a
+    /// read end is not re-read against a deletion that reaches outside it.
+    ///
+    /// The walk stops a deletion at the last base of its own ground
+    /// (`locus_generation::pileup::open_record`, `clamped_to_region`) and leaves the rest to the
+    /// tandem-repeat path beyond, which fetches its own reads and classifies them as the mapper
+    /// wrote them. A read this rule rewrote carries the deletion only here, so the repeat path
+    /// would not see it and the walk's piece would be written alone: at GIAB HG002
+    /// chr19:49,469,604 the last 9 bases of a 19-base deletion, with 16 reads
+    /// (`doc/devel/reports/day_2026-12-21_delrepeat.md` §3). **Both paths must read one alignment
+    /// of a read.** Until the repeat path is given the rewritten reads, such an end is left as
+    /// the mapper wrote it, which is what both paths see without this rule.
+    ///
+    /// Insertions are not bounded: an insertion lies between two bases and the walk does not cut
+    /// it.
+    pub fn walk_within(&mut self, first: u32, last: u32) {
+        self.ground = Some((first, last));
+    }
+
+    /// Whether a deletion of the bases after `anchor` through `last_deleted` lies inside the
+    /// walk's ground, its anchor included.
+    fn deletion_is_the_walks(&self, anchor: u32, last_deleted: u32) -> bool {
+        self.ground
+            .is_none_or(|(first, last)| anchor >= first && last_deleted <= last)
     }
 
     #[must_use]
@@ -465,6 +495,9 @@ impl IndelReadEnds {
             .events
             .range((lowest, 0, 0, 0)..=(last, u32::MAX, u32::MAX, u64::MAX))
         {
+            if deleted > 0 && !self.deletion_is_the_walks(anchor, anchor + deleted) {
+                continue;
+            }
             let tail_from = read_at(anchor) + 1;
             let tail = &read.seq[tail_from..];
             if tail.is_empty() || (trail == 0 && last_mismatch.is_none_or(|p| p <= anchor)) {
@@ -623,6 +656,9 @@ impl IndelReadEnds {
             }
             let pivot = written_pivot + slide;
             if pivot < first || (lead == 0 && pivot == first) {
+                continue;
+            }
+            if deleted > 0 && !self.deletion_is_the_walks(anchor, anchor + slide + deleted) {
                 continue;
             }
             if lead == 0 && first_mismatch.is_none_or(|p| p >= pivot) {
@@ -912,10 +948,21 @@ mod tests {
     }
 
     /// Drive the look-ahead with the rule on, as the stream does; the reads as handed on.
-    fn judged(mut reads: Vec<PreparedRead>) -> Vec<PreparedRead> {
+    fn judged(reads: Vec<PreparedRead>) -> Vec<PreparedRead> {
+        judged_within(reads, None)
+    }
+
+    /// [`judged`] with the walk's ground given, as the stream gives its segment.
+    fn judged_within(
+        mut reads: Vec<PreparedRead>,
+        ground: Option<(u64, u64)>,
+    ) -> Vec<PreparedRead> {
         reads.sort_by_key(|r| r.alignment_start);
         let reference = InMemoryRefSeq::from_contigs(vec![bases()]);
         let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL).with_read_ends(true);
+        if let Some((first, last)) = ground {
+            lookahead.walk_read_ends_within(first, last);
+        }
         let mut out = Vec::new();
         for r in reads {
             lookahead.hold(r, &reference).expect("in range");
@@ -992,6 +1039,49 @@ mod tests {
         assert_eq!((left.alignment_start, left.alignment_end), (147, 250));
         assert!(left.differences.is_empty());
         assert_eq!(named(&out, "gapped").cigar.len(), 3, "untouched");
+    }
+
+    /// **A deletion that reaches outside the walk's ground is not rewritten into a read end**: the
+    /// walk would write only the part inside, and the repeat path beyond would not see the read
+    /// carry it. The same reads as above, with the ground ending on the anchor (the deleted base
+    /// is the first base of a repeat), starting on the deleted base, and holding both.
+    #[test]
+    fn an_end_is_not_reread_against_a_deletion_that_leaves_the_walks_ground() {
+        let reads = || {
+            let mut seq = stretch(60, ANCHOR);
+            seq.extend(stretch(ANCHOR + 2, ANCHOR + 4));
+            let right = read("right", 60, vec![CigarOp::Match(93)], seq);
+            let mut seq = stretch(147, ANCHOR);
+            seq.extend(stretch(ANCHOR + 2, 250));
+            let left = read("left", 148, vec![CigarOp::Match(103)], seq);
+            vec![gapped("gapped", 100, 200), right, left]
+        };
+        let anchor = u64::from(ANCHOR);
+        for ground in [(1, anchor), (anchor + 1, 400)] {
+            let out = judged_within(reads(), Some(ground));
+            assert_eq!(
+                named(&out, "right").cigar,
+                vec![CigarOp::Match(93)],
+                "{ground:?}"
+            );
+            assert_eq!(
+                named(&out, "left").cigar,
+                vec![CigarOp::Match(103)],
+                "{ground:?}"
+            );
+            assert_eq!(named(&out, "left").alignment_start, 148);
+        }
+        let out = judged_within(reads(), Some((anchor, anchor + 1)));
+        assert_eq!(
+            named(&out, "right").cigar.len(),
+            3,
+            "the deletion lies inside"
+        );
+        assert_eq!(
+            named(&out, "left").cigar.len(),
+            3,
+            "the deletion lies inside"
+        );
     }
 
     /// Without a read that writes the indel nothing is changed, and an end that matches the
@@ -1124,13 +1214,34 @@ mod tests {
         assert!(lookahead.release().is_some());
     }
 
-    /// **`PVC_INDEL_READ_END`'s values**: the read-level rule only under `reads`.
+    /// **`PVC_INDEL_READ_END`'s values**: the read-level rule only under `reads` and
+    /// `reads-only`; the one-base re-read at calling under everything but `off` and `reads-only`.
     #[test]
     fn the_read_level_rule_is_on_only_under_reads() {
         assert_eq!(
             IndelReadEndSetting::parse(Some("reads")),
             Ok(IndelReadEndSetting::Reads)
         );
+        assert_eq!(
+            IndelReadEndSetting::parse(Some("reads-only")),
+            Ok(IndelReadEndSetting::ReadsOnly)
+        );
+        for (value, in_the_stream, one_base) in [
+            (None, false, true),
+            (Some(""), false, true),
+            (Some("on"), false, true),
+            (Some("off"), false, false),
+            (Some("reads"), true, true),
+            (Some("reads-only"), true, false),
+        ] {
+            let setting = IndelReadEndSetting::parse(value).expect("a named setting");
+            assert_eq!(
+                setting.rereads_ends_in_the_stream(),
+                in_the_stream,
+                "{value:?}"
+            );
+            assert_eq!(setting.rereads_one_base_at_calling(), one_base, "{value:?}");
+        }
         for value in [None, Some(""), Some("on"), Some("off")] {
             assert_ne!(
                 IndelReadEndSetting::parse(value),

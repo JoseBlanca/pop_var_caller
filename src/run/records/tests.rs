@@ -2190,8 +2190,9 @@ fn the_calling_rules_switches_refuse_a_value_they_do_not_name() {
         Ok(OneBaseReread::WhereTheReadsLieOnTheCutSide)
     );
     assert_eq!(one_base(Some("reads-only")), Ok(OneBaseReread::Never));
-    let in_the_stream =
-        |value| IndelReadEndSetting::parse(value).map(IndelReadEndSetting::rereads_ends_in_the_stream);
+    let in_the_stream = |value| {
+        IndelReadEndSetting::parse(value).map(IndelReadEndSetting::rereads_ends_in_the_stream)
+    };
     assert_eq!(in_the_stream(None), Ok(false));
     assert_eq!(in_the_stream(Some("on")), Ok(false));
     assert_eq!(in_the_stream(Some("off")), Ok(false));

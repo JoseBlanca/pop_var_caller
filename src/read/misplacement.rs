@@ -497,6 +497,15 @@ impl MisplacementLookahead {
         }
     }
 
+    /// Tell the read-end rule which stretch the walk fed by this stream writes records for
+    /// ([`IndelReadEnds::walk_within`]), 1-based and inclusive. Nothing when the rule is off.
+    pub fn walk_read_ends_within(&mut self, first: u64, last: u64) {
+        if let Some(ends) = self.read_ends.as_mut() {
+            let bound = |position: u64| u32::try_from(position).unwrap_or(u32::MAX);
+            ends.walk_within(bound(first), bound(last));
+        }
+    }
+
     /// The next read the read-end rule has judged, in start order; `None` when none is ready
     /// (with `ended`, when none is left) or the rule is off.
     pub fn pop_read_end(&mut self, ended: bool) -> Option<PreparedRead> {
