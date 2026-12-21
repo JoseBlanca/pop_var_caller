@@ -231,10 +231,10 @@ pub struct SampleQualityErrors {
 
 /// **One value a read group, indexed from the sample's lowest read-group number.** A run numbers
 /// read groups across all its samples, so indexing from 0 made every sample's vectors as long as
-/// the run's read-group count: about 20 bytes × N² over N samples of one read group, 500 MB at
-/// 5,000 (review `base_quality_recalibration_2026-12-21.md`). A sample's read groups are numbered
-/// together, so the span from its lowest to its highest is its own count, and the lookup stays an
-/// index.
+/// the run's read-group count: 16 bytes × N² over N samples of one read group (8 for a table
+/// pointer, 8 for a shape), 400 MB at 5,000 (review `base_quality_recalibration_2026-12-21.md`).
+/// A sample's read groups are numbered together, so the span from its lowest to its highest is
+/// its own count, and the lookup stays an index.
 #[derive(Debug, Clone)]
 struct ByReadGroup<T> {
     first: usize,
