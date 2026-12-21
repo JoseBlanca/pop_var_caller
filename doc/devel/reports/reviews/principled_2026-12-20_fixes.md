@@ -119,5 +119,5 @@ the rate pooled with the paired reads of its MAPQ part instead of a rate of its 
 Accuracy over the whole genome, genotype mode, fixed against before: HG002 false SNPs 7,419 →
 7,420, missed SNPs 27,495 → 27,497, indels unchanged (3,966 false, 8,557 missed); HG06807 false
 SNPs 18,760 → 18,752, missed SNPs 53,032 → 53,042, indels unchanged (8,988 false, 25,495 missed).
-HG06807's 8 fewer false and 10 more missed SNPs are 15 of 18 in repeats; its tables did not
+HG06807's 8 fewer false and 10 more missed SNPs are 14 of 18 in repeats; its tables did not
 change, so they come from the other fixes (5 and 6 act at loci with indel alleles).
