@@ -1,5 +1,5 @@
 //! **A read that ends a few bases past an indel, read again against the indel other reads
-//! write** — a measurement switch, off unless `PVC_INDEL_READ_END=reads` (or `reads-only`)
+//! write** — on by default since 2026-12-22; `PVC_INDEL_READ_END=one-base` or `off` turns it off
 //! (`doc/devel/reports/day_2026-12-19_indels.md`, part 10).
 //!
 //! # The mistake
@@ -97,11 +97,16 @@ const MAX_SLIDE: u32 = 100;
 /// rule, and the one-base re-read at calling (`run::records::OneBaseReread`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IndelReadEndSetting {
-    /// Unset, empty or `on`: the one-base re-read at calling, the default since 2026-12-20.
+    /// `one-base`: the one-base re-read at calling alone, the default from 2026-12-20 to
+    /// 2026-12-22, kept for a comparison run.
     OneBaseAtCalling,
     /// `off`: neither rule, as before 2026-12-20.
     Off,
-    /// `reads`: this module's rule in the read stream **and** the one-base re-read at calling.
+    /// Unset, empty, `on` or `reads`: this module's rule in the read stream **and** the one-base
+    /// re-read at calling. **The default since 2026-12-22**, made so by the owner "at least
+    /// temporarily" on the genome measurement at 30x in two human samples
+    /// (`doc/devel/reports/day_2026-12-22_readend2_genome.md`); the open defects are in
+    /// `doc/devel/todo.md`, topic 25.
     /// The two act on different reads: an end this module rewrites or clips never reaches the
     /// calling as a complete read of the spelling the one-base re-read looks at, so no read end
     /// is handled twice ([`Self::rereads_ends_in_the_stream`]).
@@ -120,12 +125,12 @@ impl IndelReadEndSetting {
     /// finding 11).
     pub(crate) fn parse(value: Option<&str>) -> Result<Self, String> {
         match value {
-            None | Some("" | "on") => Ok(Self::OneBaseAtCalling),
+            None | Some("" | "on" | "reads") => Ok(Self::Reads),
+            Some("one-base") => Ok(Self::OneBaseAtCalling),
             Some("off") => Ok(Self::Off),
-            Some("reads") => Ok(Self::Reads),
             Some("reads-only") => Ok(Self::ReadsOnly),
             Some(other) => Err(format!(
-                "PVC_INDEL_READ_END={other} names no setting: on, off, reads or reads-only"
+                "PVC_INDEL_READ_END={other} names no setting: on, reads, one-base, off or reads-only"
             )),
         }
     }
@@ -154,7 +159,8 @@ impl IndelReadEndSetting {
     }
 }
 
-/// Whether the rule is on: `PVC_INDEL_READ_END=reads` or `reads-only`. Read once a process.
+/// Whether the rule is on: it is unless `PVC_INDEL_READ_END` is `one-base` or `off`. Read once a
+/// process.
 #[must_use]
 pub fn in_force_from_environment() -> bool {
     IndelReadEndSetting::from_environment().rereads_ends_in_the_stream()
@@ -1570,6 +1576,69 @@ mod tests {
         assert_eq!((ends.depth_origin, ends.depth.as_slice()), (500, &[9][..]));
     }
 
+    /// **The rule holds reads over a bounded stretch, never the region.** A rewritten read can
+    /// start up to [`MAX_START_SHIFT`] bases left of where it was laid, so a judged read waits
+    /// until the stream has passed that far; with a 100-base read every 40 bases over 20,000
+    /// bases, the first read is handed on after a bounded number have gone in, and the number
+    /// held never grows with the region. The generator's own test of this
+    /// (`the_query_is_pulled_as_the_walk_advances_not_collected_up_front`) has a 200-base
+    /// fixture, which is inside the rule's reach.
+    #[test]
+    fn the_rule_holds_a_bounded_stretch_of_reads_not_the_region() {
+        const LENGTH: u32 = 20_000;
+        const READ: u32 = 100;
+        const STEP: u32 = 40;
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let contig: Vec<u8> = (0..LENGTH)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                b"ACGT"[(state >> 33) as usize % 4]
+            })
+            .collect();
+        let reads: Vec<PreparedRead> = (1..=LENGTH - READ)
+            .step_by(STEP as usize)
+            .map(|start| {
+                let seq = contig[(start - 1) as usize..(start - 1 + READ) as usize].to_vec();
+                read(&format!("r{start}"), start, vec![CigarOp::Match(READ)], seq)
+            })
+            .collect();
+        let total = reads.len();
+        // Every read starting within a read length, the reach and the start shift of the oldest.
+        let bound = ((READ + END_REACH + MAX_EVENT_LEN + MAX_START_SHIFT) / STEP + 2) as usize;
+        assert!(
+            bound * 10 < total,
+            "the region is far longer than the bound"
+        );
+
+        let reference = InMemoryRefSeq::from_contigs(vec![contig]);
+        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL).with_read_ends(true);
+        let (mut gone_in, mut handed_on, mut most_held) = (0_usize, 0_usize, 0_usize);
+        for r in reads {
+            lookahead.hold(r, &reference).expect("in range");
+            gone_in += 1;
+            while lookahead.oldest_is_ready(false) {
+                lookahead.release_to_read_ends(&reference);
+            }
+            while lookahead.pop_read_end(false).is_some() {
+                handed_on += 1;
+            }
+            most_held = most_held.max(gone_in - handed_on);
+        }
+        while lookahead.oldest_is_ready(true) {
+            lookahead.release_to_read_ends(&reference);
+        }
+        while lookahead.pop_read_end(true).is_some() {
+            handed_on += 1;
+        }
+        assert_eq!(handed_on, total, "every read is handed on once");
+        assert!(
+            most_held <= bound,
+            "{most_held} reads held at once of {total}; the bound is {bound}"
+        );
+    }
+
     /// With the rule off the look-ahead hands reads on as before.
     #[test]
     fn off_nothing_is_queued() {
@@ -1583,10 +1652,10 @@ mod tests {
         assert!(lookahead.release().is_some());
     }
 
-    /// **`PVC_INDEL_READ_END`'s values**: the read-level rule only under `reads` and
-    /// `reads-only`; the one-base re-read at calling under everything but `off` and `reads-only`.
+    /// **`PVC_INDEL_READ_END`'s values**: the read-level rule under everything but `one-base` and
+    /// `off`; the one-base re-read at calling under everything but `off` and `reads-only`.
     #[test]
-    fn the_read_level_rule_is_on_only_under_reads() {
+    fn the_read_level_rule_is_on_unless_one_base_or_off() {
         assert_eq!(
             IndelReadEndSetting::parse(Some("reads")),
             Ok(IndelReadEndSetting::Reads)
@@ -1596,9 +1665,10 @@ mod tests {
             Ok(IndelReadEndSetting::ReadsOnly)
         );
         for (value, in_the_stream, one_base) in [
-            (None, false, true),
-            (Some(""), false, true),
-            (Some("on"), false, true),
+            (None, true, true),
+            (Some(""), true, true),
+            (Some("on"), true, true),
+            (Some("one-base"), false, true),
             (Some("off"), false, false),
             (Some("reads"), true, true),
             (Some("reads-only"), true, false),
@@ -1611,8 +1681,8 @@ mod tests {
             );
             assert_eq!(setting.rereads_one_base_at_calling(), one_base, "{value:?}");
         }
-        for value in [None, Some(""), Some("on"), Some("off")] {
-            assert_ne!(
+        for value in [None, Some(""), Some("on")] {
+            assert_eq!(
                 IndelReadEndSetting::parse(value),
                 Ok(IndelReadEndSetting::Reads)
             );

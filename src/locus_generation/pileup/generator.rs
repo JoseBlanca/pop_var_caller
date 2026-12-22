@@ -4620,8 +4620,18 @@ mod tests {
         // The misplacement look-ahead holds each read until the stream has passed its last
         // base, so releasing the peeked read costs one pull more: still a read length ahead of
         // the walk, never the region (`crate::read::misplacement`).
+        // The read-end rule, on by default since 2026-12-22, holds a read until none can still
+        // be rewritten to start before it, about 460 bases: more than this 200-base fixture, so
+        // here it leaves the first locus nothing to show. Its own bound is tested on 20,000
+        // bases in `indel_read_end`
+        // (`the_rule_holds_a_bounded_stretch_of_reads_not_the_region`).
+        let streamed = if crate::read::indel_read_end::in_force_from_environment() {
+            5
+        } else {
+            3
+        };
         assert!(
-            after_first <= 3,
+            after_first <= streamed,
             "the first locus needs the read under the walker, the one peeked ahead and the \
              read past the peeked one's end (the misplacement look-ahead), not the region's \
              whole read set; {after_first} of 5 were pulled"

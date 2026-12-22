@@ -426,8 +426,8 @@ pub struct MisplacementLookahead {
     /// Holding it back changes no charge: it covers none of the columns of the reads released
     /// before it goes in.
     incoming: Option<HeldRead>,
-    /// **The read-end rule** ([`crate::read::indel_read_end`]), present only under
-    /// `PVC_INDEL_READ_END=reads`: it is shown every read's indels and substitutions as the
+    /// **The read-end rule** ([`crate::read::indel_read_end`]), present unless
+    /// `PVC_INDEL_READ_END` is `one-base` or `off`: it is shown every read's indels and substitutions as the
     /// read goes in, and judges each read as it comes out.
     read_ends: Option<Box<IndelReadEnds>>,
 }

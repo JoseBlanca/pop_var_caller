@@ -431,7 +431,11 @@ removing a worktree loses no commit.
   impl plan `call_from_psps_regions.md` §5.2 still says split runs write each locus once; that
   holds only where no cut falls inside a repeat region. Splitting by whole chromosomes, the
   documented recipe, never does.
-- **before adopting `PVC_INDEL_READ_END=reads` or `PVC_CLIP_MISMATCH`** (25; review
+- **the read-level indel rule is the default since 2026-12-22, "at least temporarily" (owner)**,
+  on the genome measurement at 30x in HG002 and HG06807 (dv-gap's
+  `doc/devel/reports/day_2026-12-22_readend_merged.md`); `PVC_INDEL_READ_END=one-base` gives the
+  default before it. Not measured on a cohort. A psp written before it holds reads the rule never
+  saw (see 14). Still open, from **before adopting `PVC_INDEL_READ_END=reads` or `PVC_CLIP_MISMATCH`** (25; review
   `day_ports_indel_read_end_and_clips_2026-12-20.md`, tests A1–A3 and B1 there): a clip at the far
   end of a repeat is not spared by the gap inside it; an end whose clip matches the reference is
   rewritten to an indel; right ends do not slide through a repeat; the queue of judged reads has no

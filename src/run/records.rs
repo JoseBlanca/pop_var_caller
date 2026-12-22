@@ -292,7 +292,8 @@ pub(crate) enum LongerReread {
     EverySample,
     /// Re-read only **in the samples** where at least [`ON_THE_CUT_SIDE_OF_FOUR`] in four of the
     /// spelling's complete reads lie on the side a read cut short lies on. In force with the
-    /// read-level rule (`PVC_INDEL_READ_END=reads` or `reads-only`).
+    /// read-level rule, so by default since 2026-12-22 (not under `PVC_INDEL_READ_END=one-base`
+    /// or `off`).
     WhereTheReadsLieOnTheCutSide,
 }
 
@@ -312,7 +313,8 @@ fn longer_reread_under(setting: crate::read::indel_read_end::IndelReadEndSetting
 ///
 /// `PVC_INDEL_READ_END=off` restores the rule as it was, for a comparison run. So does
 /// `PVC_INDEL_READ_END=reads-only`, which runs the read-level rule
-/// ([`crate::read::indel_read_end`]) without this one. `PVC_INDEL_READ_END=reads` runs both: the
+/// ([`crate::read::indel_read_end`]) without this one. The default runs both, and
+/// `PVC_INDEL_READ_END=one-base` runs this one alone: the
 /// read-level rule changes a read before the walk counts it, so the spelling's rows this rule
 /// meets hold only the reads that rule left alone (no read of the sample wrote the indel with a
 /// gap), and no read is re-read twice.

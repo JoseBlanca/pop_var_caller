@@ -1123,11 +1123,17 @@ fn cut_short_locus(alleles: &[&[u8]], rows: &[(usize, u32)]) -> CohortObservatio
     observation
 }
 
+/// The re-read **as it is without the read-level rule** (`PVC_INDEL_READ_END=one-base`): these
+/// fixtures give the cohort's counts only, and the rule's default since 2026-12-22 also asks
+/// where each sample's reads lie, which the tests from
+/// `the_longer_reread_is_judged_by_side_only_with_the_read_level_rule` on cover.
 fn reread(observation: &mut CohortObservation) {
-    reread_spellings_cut_short(
+    reread_spellings_cut_short_under(
         &reference_of(CUT_SHORT_CONTIG),
         observation,
         &mut ReferenceBesideScratch::default(),
+        OneBaseReread::WhereTheReadsLieOnTheCutSide,
+        LongerReread::EverySample,
     )
     .expect("the fixture reference serves every flank");
 }
@@ -1409,10 +1415,13 @@ fn a_spelling_that_is_a_deletion_followed_by_the_reference_is_reread() {
         )],
     );
     observation.region = region(6, 11);
-    reread_spellings_cut_short(
+    reread_spellings_cut_short_under(
         &reference_of(CONTIG),
         &mut observation,
         &mut ReferenceBesideScratch::default(),
+        // Without the read-level rule, as in `reread` above.
+        OneBaseReread::WhereTheReadsLieOnTheCutSide,
+        LongerReread::EverySample,
     )
     .expect("the fixture reference serves every flank");
     let partials = &observation.per_sample[0].partials;
@@ -1439,10 +1448,13 @@ fn a_substitution_spelling_a_deletion_cut_short_is_reread_however_many_reads_it_
         vec![covering(0, vec![row(1, 9, 540), row(2, 7, 420)])],
     );
     observation.region = region(6, 12);
-    reread_spellings_cut_short(
+    reread_spellings_cut_short_under(
         &reference_of(CONTIG),
         &mut observation,
         &mut ReferenceBesideScratch::default(),
+        // Without the read-level rule, as in `reread` above.
+        OneBaseReread::WhereTheReadsLieOnTheCutSide,
+        LongerReread::EverySample,
     )
     .expect("the fixture reference serves every flank");
     let partials = &observation.per_sample[0].partials;
@@ -1469,10 +1481,13 @@ fn a_snp_against_a_deletion_with_few_complete_reads_is_reread() {
             )],
         );
         observation.region = region(6, 12);
-        reread_spellings_cut_short(
+        reread_spellings_cut_short_under(
             &reference_of(CONTIG),
             &mut observation,
             &mut ReferenceBesideScratch::default(),
+            // Without the read-level rule, as in `reread` above.
+            OneBaseReread::WhereTheReadsLieOnTheCutSide,
+            LongerReread::EverySample,
         )
         .expect("the fixture reference serves every flank");
         let partials = &observation.per_sample[0].partials;
@@ -1837,19 +1852,20 @@ fn under_the_read_level_rule_each_sample_is_judged_by_its_own_reads() {
     assert_eq!(observation.per_sample[1].partials.len(), 1);
 }
 
-/// **Which settings judge the longer case by side**: the two that run the read-level rule.
+/// **Which settings judge the longer case by side**: those that run the read-level rule, the
+/// default among them.
 #[test]
 fn the_longer_reread_is_judged_by_side_only_with_the_read_level_rule() {
     use crate::read::indel_read_end::IndelReadEndSetting;
     let longer = |value| IndelReadEndSetting::parse(value).map(longer_reread_under);
-    for value in [None, Some("on"), Some("off")] {
+    for value in [Some("one-base"), Some("off")] {
         assert_eq!(longer(value), Ok(LongerReread::EverySample), "{value:?}");
     }
-    for value in ["reads", "reads-only"] {
+    for value in [None, Some("on"), Some("reads"), Some("reads-only")] {
         assert_eq!(
-            longer(Some(value)),
+            longer(value),
             Ok(LongerReread::WhereTheReadsLieOnTheCutSide),
-            "{value}"
+            "{value:?}"
         );
     }
 }
@@ -2184,7 +2200,12 @@ fn the_calling_rules_switches_refuse_a_value_they_do_not_name() {
         Ok(OneBaseReread::WhereTheReadsLieOnTheCutSide)
     );
     assert_eq!(one_base(Some("off")), Ok(OneBaseReread::Never));
-    // `reads` adds the read-level rule to the default; `reads-only` is that rule alone.
+    // `one-base` is the one-base re-read without the read-level rule; `reads-only` is the
+    // read-level rule alone.
+    assert_eq!(
+        one_base(Some("one-base")),
+        Ok(OneBaseReread::WhereTheReadsLieOnTheCutSide)
+    );
     assert_eq!(
         one_base(Some("reads")),
         Ok(OneBaseReread::WhereTheReadsLieOnTheCutSide)
@@ -2193,8 +2214,9 @@ fn the_calling_rules_switches_refuse_a_value_they_do_not_name() {
     let in_the_stream = |value| {
         IndelReadEndSetting::parse(value).map(IndelReadEndSetting::rereads_ends_in_the_stream)
     };
-    assert_eq!(in_the_stream(None), Ok(false));
-    assert_eq!(in_the_stream(Some("on")), Ok(false));
+    assert_eq!(in_the_stream(None), Ok(true));
+    assert_eq!(in_the_stream(Some("on")), Ok(true));
+    assert_eq!(in_the_stream(Some("one-base")), Ok(false));
     assert_eq!(in_the_stream(Some("off")), Ok(false));
     assert_eq!(in_the_stream(Some("reads")), Ok(true));
     assert_eq!(in_the_stream(Some("reads-only")), Ok(true));
