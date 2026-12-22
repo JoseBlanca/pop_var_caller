@@ -36,8 +36,10 @@
 //!      read the same way**: when its bases, laid straight on from the aligned end, are all the
 //!      reference's or such substitutions, the end fits the haplotype the other reads show as
 //!      well as it fits the indel.
-//!    - **An indel has one position, the one other reads write it at.** A read that begins
-//!      inside an insertion as written there (it has no base at the anchor) stops inside the
+//!    - **An insertion is written where other reads write it.** A read that begins inside
+//!      the inserted bases as written there (it has no base at the anchor) carries the
+//!      insertion after its own first base only when that placement's record lies inside the
+//!      written one's, so that both are one allele of one locus; otherwise it stops inside the
 //!      inserted bases, and is clipped where the insertion is written.
 //!
 //! Nothing is taken back in the walk and no candidate is withdrawn, because the read is changed
@@ -782,16 +784,25 @@ impl IndelReadEnds {
                     .all(|(m, &base)| same_base(base, inserted_at(m)));
                 same && matches_until(rest, slid_anchor)
             };
-            // **One insertion has one position, the one other reads write it at.** A read with
-            // no base at or before that anchor cannot carry it there: it begins inside the
-            // inserted bases (`before_written` of them are its own), which is the read stopping
-            // inside the insertion. Before 2026-12-22 such a read was given the insertion after
-            // its own first base, as far right as the repeat let it slide: in a tandem
-            // duplication the same insertion then stood at one position per read start, the
-            // locus chained across them, and a SNP 41 bases on was lost inside it (HG06807
-            // chr3:69,128,075, `doc/devel/reports/day_2026-12-22_readend3.md`).
-            let inside = deleted == 0 && before_written <= inserted_len as usize;
-            if !fit || (inside && (before_written == 0 || first == anchor + 1)) {
+            // **One insertion is one allele of one locus.** A read with no base at or before
+            // the written anchor cannot carry the insertion there: it begins inside the inserted
+            // bases (`before_written` of them are its own). It can carry it after its own first
+            // base, which is the same haplotype written further along the repeat. Before
+            // 2026-12-22 every such read was rewritten so. In a tandem duplication the same
+            // insertion then stood at one position per read start, each with a record of its
+            // own length, the locus chained across them, and a SNP 41 bases on was lost inside
+            // it (HG06807 chr3:69,128,075, `doc/devel/reports/day_2026-12-22_readend3.md`).
+            //
+            // The walk's record for an insertion of `len` bases covers its anchor, the bases it
+            // can slide over and one more, and never fewer than `len + 1`
+            // (`locus_generation::pileup::open_record::indel_record_span`). The record of the
+            // read's own placement ends no later than the record of the written one exactly when
+            // the read has two insertion lengths of bases before the end of the slide: then both
+            // are one locus and the read shows the same allele in it. Otherwise the read is the
+            // rule's "stops inside the inserted bases": clipped where the insertion is written.
+            let begins_inside = deleted == 0 && before_written <= inserted_len as usize;
+            let inside = begins_inside && head.len() < 2 * inserted_len as usize;
+            if !fit || (begins_inside && before_written == 0) || (inside && first == anchor + 1) {
                 // No fit; or no base of the insertion in the read; or a read already clipped
                 // where the insertion is written, which the walk takes as a partial read of it.
                 continue;
@@ -879,9 +890,9 @@ impl IndelReadEnds {
                 else {
                     return;
                 };
-                let Some(before) = (anchor + 1).checked_sub(start).filter(|&b| b >= 1) else {
-                    return;
-                };
+                // Written where other reads write it, or after the read's first base when it
+                // begins past that and its own placement stays in the same locus (`judge_left`).
+                let before = anchor.max(start) - start + 1;
                 (
                     [
                         Some(CigarOp::Match(before)),
@@ -1070,12 +1081,18 @@ mod tests {
     }
 
     /// [`judged`] with the walk's ground given, as the stream gives its segment.
-    fn judged_within(
+    fn judged_within(reads: Vec<PreparedRead>, ground: Option<(u64, u64)>) -> Vec<PreparedRead> {
+        judged_on(bases(), reads, ground)
+    }
+
+    /// [`judged_within`] on a reference of the test's own.
+    fn judged_on(
+        contig: Vec<u8>,
         mut reads: Vec<PreparedRead>,
         ground: Option<(u64, u64)>,
     ) -> Vec<PreparedRead> {
         reads.sort_by_key(|r| r.alignment_start);
-        let reference = InMemoryRefSeq::from_contigs(vec![bases()]);
+        let reference = InMemoryRefSeq::from_contigs(vec![contig]);
         let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL).with_read_ends(true);
         if let Some((first, last)) = ground {
             lookahead.walk_read_ends_within(first, last);
@@ -1483,6 +1500,57 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// **Inside a longer repeat a read may carry the insertion at a place of its own.** The
+    /// reference has five copies of `TTTG` after the anchor and the sample six, which one read
+    /// writes as an insertion after the anchor. A read that begins with the last two bases of
+    /// the first copy, clipped, shows five whole copies after them: one more than the reference
+    /// has from there on. It has 22 bases before the repeat ends, more than two insertion
+    /// lengths, so the insertion after its own first base opens a record inside the written
+    /// one's, and the read is rewritten to carry it.
+    #[test]
+    fn inside_a_longer_repeat_a_read_carries_the_insertion_after_its_own_first_base() {
+        let mut contig = bases();
+        contig[ANCHOR as usize - 1] = b'A';
+        contig[ANCHOR as usize..ANCHOR as usize + 20].copy_from_slice(&b"TTTG".repeat(5));
+        contig[ANCHOR as usize + 20] = b'C';
+        let of = |from: u32, to: u32| contig[(from - 1) as usize..to as usize].to_vec();
+        let mut seq = of(100, ANCHOR);
+        seq.extend_from_slice(b"TTTG");
+        seq.extend(of(ANCHOR + 1, 200));
+        let writer = read(
+            "writer",
+            100,
+            vec![
+                CigarOp::Match(50),
+                CigarOp::Insertion(4),
+                CigarOp::Match(51),
+            ],
+            seq,
+        );
+        let mut seq = b"TG".to_vec();
+        seq.extend(of(ANCHOR + 1, ANCHOR + 120));
+        let inside = read(
+            "inside",
+            ANCHOR + 1,
+            vec![CigarOp::SoftClip(2), CigarOp::Match(120)],
+            seq,
+        );
+        let out = judged_on(contig.clone(), vec![writer, inside], None);
+        let inside = named(&out, "inside");
+        assert_eq!(
+            inside.cigar,
+            vec![
+                CigarOp::Match(1),
+                CigarOp::Insertion(4),
+                CigarOp::Match(117)
+            ]
+        );
+        assert_eq!(
+            (inside.alignment_start, inside.alignment_end),
+            (ANCHOR + 3, ANCHOR + 120)
+        );
     }
 
     /// The depths of the positions before a read's first base stay from the reads judged
