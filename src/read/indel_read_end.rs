@@ -32,7 +32,13 @@
 //!      aligned is one the sample carries**, judged from the reads that show it at
 //!      [`INTERIOR_MARGIN`] bases or more from both their ends (those cannot be ends cut
 //!      short) by the look-ahead's own one-column test
-//!      ([`column_calls_variant`](super::misplacement::column_calls_variant)).
+//!      ([`column_calls_variant`](super::misplacement::column_calls_variant)). **A soft clip is
+//!      read the same way**: when its bases, laid straight on from the aligned end, are all the
+//!      reference's or such substitutions, the end fits the haplotype the other reads show as
+//!      well as it fits the indel.
+//!    - **An indel has one position, the one other reads write it at.** A read that begins
+//!      inside an insertion as written there (it has no base at the anchor) stops inside the
+//!      inserted bases, and is clipped where the insertion is written.
 //!
 //! Nothing is taken back in the walk and no candidate is withdrawn, because the read is changed
 //! before the walk sees it: the substitution allele a cut end would have made is never minted.
@@ -204,7 +210,9 @@ pub struct IndelReadEnds {
     /// `(position, base index)` → reads showing that substitution at base quality 20 or more:
     /// all of them, and those showing it [`INTERIOR_MARGIN`] bases or more from both ends.
     shown: BTreeMap<(u32, u32), (u32, u32)>,
-    /// Reads covering each position of the read being judged, from `depth_origin` on.
+    /// Reads covering each position from `depth_origin` on: the columns of the read being
+    /// judged, [`INTERIOR_MARGIN`] positions before its first aligned base (from the reads
+    /// judged before it) and as many after its last (for a soft clip laid straight on).
     depth: Vec<u32>,
     depth_origin: u32,
     reference: Vec<u8>,
@@ -343,12 +351,37 @@ impl IndelReadEnds {
         }
     }
 
-    /// The depth of each position the next read to be judged covers, from its first aligned
-    /// base on: the look-ahead's columns, which are complete when it releases the read.
+    /// The depth of each position from the first aligned base of the next read to be judged
+    /// to [`INTERIOR_MARGIN`] bases past its last: the look-ahead's columns. Those the read
+    /// covers are complete when it is released; those past its end lack only the reads that
+    /// start after the newest read the stream has handed in.
+    ///
+    /// **The columns of the [`INTERIOR_MARGIN`] positions before `origin` are kept from the
+    /// reads judged before**, for a leading soft clip laid straight on
+    /// ([`clip_shows_carried_substitutions`](Self::clip_shows_carried_substitutions)): the
+    /// look-ahead has dropped them by now. A column only grows while the look-ahead holds it,
+    /// so of two counts for one position the larger is the later one.
     pub fn note_depth(&mut self, origin: u32, depth: impl Iterator<Item = u32>) {
-        self.depth_origin = origin;
-        self.depth.clear();
-        self.depth.extend(depth);
+        let keep_from = origin.saturating_sub(INTERIOR_MARGIN);
+        let kept_until = self.depth_origin.saturating_add(self.depth.len() as u32);
+        if self.depth.is_empty() || keep_from >= kept_until || origin < self.depth_origin {
+            self.depth.clear();
+            self.depth_origin = origin;
+        } else if keep_from > self.depth_origin {
+            self.depth.drain(..(keep_from - self.depth_origin) as usize);
+            self.depth_origin = keep_from;
+        }
+        let first = (origin - self.depth_origin) as usize;
+        // No read judged so far covered the positions between what is kept and `origin`.
+        if self.depth.len() < first {
+            self.depth.resize(first, 0);
+        }
+        for (at, reads) in (first..).zip(depth) {
+            match self.depth.get_mut(at) {
+                Some(kept) => *kept = (*kept).max(reads),
+                None => self.depth.push(reads),
+            }
+        }
     }
 
     /// Judge a read the look-ahead released, and queue it in start order.
@@ -359,7 +392,9 @@ impl IndelReadEnds {
             self.reread(&mut read, reference);
         }
         self.latest_start = self.latest_start.max(original_start);
-        // Nothing before this is asked about again: reads are judged in start order.
+        // Nothing before this is asked about again: reads are judged in start order. A
+        // substitution is asked about up to `INTERIOR_MARGIN` bases before a read's first
+        // aligned base, under its soft clip.
         let keep_from = original_start.saturating_sub(MAX_EVENT_LEN + MAX_SLIDE + 2);
         while self
             .events
@@ -373,7 +408,7 @@ impl IndelReadEnds {
         while self
             .shown
             .first_key_value()
-            .is_some_and(|(&(at, _), _)| at < original_start)
+            .is_some_and(|(&(at, _), _)| at.saturating_add(INTERIOR_MARGIN) < original_start)
         {
             self.shown.pop_first();
         }
@@ -471,6 +506,49 @@ impl IndelReadEnds {
         column_calls_variant(f64::from(witnesses), f64::from(others.max(witnesses)))
     }
 
+    /// **Whether a soft clip, laid straight on from the aligned end, reads as substitutions the
+    /// sample carries**: every clipped base is the reference's or a substitution that
+    /// [`substitution_is_carried`](Self::substitution_is_carried), and at least one is the
+    /// latter. `from` is the position the clip's first base would take, `read_from` that base's
+    /// index in the read.
+    ///
+    /// An aligner clips a read's last few bases when they hold two substitutions as readily as
+    /// when they lie past an indel. Such an end fits the indel and fits the haplotype the
+    /// sample's other reads show, so it is ambiguous exactly as an end left aligned with those
+    /// substitutions is. At HG06807 chr4:59,270,752 (`AC` to `GT` on both copies, inside a `GT`
+    /// run) two ends clipped by 2 and 3 bases were rewritten to a 2-base deletion that 2 reads
+    /// wrote, against 20 reads of the substitutions: `1/1` became `1/2`
+    /// (`doc/devel/reports/day_2026-12-22_readend3.md`).
+    ///
+    /// **Every base, not any**: the aligner did not choose this reading, so it has to hold for
+    /// the whole clip before it stands beside the indel's. A clip longer than
+    /// [`INTERIOR_MARGIN`] is not asked: past a read's last base the witnesses of a substitution
+    /// (reads showing it that far from their own ends) have all been seen only up to that
+    /// distance, and bwa-mem does not clip that many bases for substitutions alone.
+    fn clip_shows_carried_substitutions(
+        &self,
+        read: &PreparedRead,
+        from: u32,
+        read_from: usize,
+        len: u32,
+    ) -> bool {
+        if len == 0 || len > INTERIOR_MARGIN || read_from + len as usize > read.seq.len() {
+            return false;
+        }
+        let mut carried = false;
+        for offset in 0..len {
+            let (position, read_at) = (from + offset, read_from + offset as usize);
+            if same_base(read.seq[read_at], self.ref_at(i64::from(position))) {
+                continue;
+            }
+            if !self.substitution_is_carried(read, position, read_at) {
+                return false;
+            }
+            carried = true;
+        }
+        carried
+    }
+
     /// The right end: the last aligned run and the soft clip after it.
     fn judge_right(&self, read: &PreparedRead) -> Option<Outcome> {
         let (run_at, trail) = last_run(&read.cigar)?;
@@ -556,9 +634,15 @@ impl IndelReadEnds {
         let carried = (anchor + 1..=last).any(|p| {
             !same_base(read.seq[read_at(p)], self.ref_at(i64::from(p)))
                 && self.substitution_is_carried(read, p, read_at(p))
-        });
+        }) || self.clip_shows_carried_substitutions(
+            read,
+            last + 1,
+            bases - trail as usize,
+            trail,
+        );
         if fits > 1 || stops_inside || carried {
-            Some(Outcome::Clip { at: anchor })
+            // An end already clipped there stays as it is.
+            (anchor < last).then_some(Outcome::Clip { at: anchor })
         } else {
             Some(first)
         }
@@ -736,7 +820,8 @@ impl IndelReadEnds {
         let carried = (first..pivot).any(|p| {
             !same_base(read.seq[read_at(p)], self.ref_at(i64::from(p)))
                 && self.substitution_is_carried(read, p, read_at(p))
-        });
+        }) || (first > lead
+            && self.clip_shows_carried_substitutions(read, first - lead, 0, lead));
         let clip_at = if fits > 1 {
             // Clipped at the pivot furthest right, so that no fitting indel's bases are kept.
             rightmost_pivot
@@ -1233,6 +1318,105 @@ mod tests {
         assert_eq!((left.alignment_start, left.alignment_end), (147, 249));
     }
 
+    /// **A soft clip that reads as substitutions the sample carries is not taken for the indel.**
+    /// The reference has `G` after the anchor. One read writes the deletion of that `G`. A read
+    /// whose last base the aligner clipped shows there the base after the `G`, so it fits the
+    /// deletion; a read whose first base was clipped shows the anchor's base, and fits it too.
+    /// Without more they are rewritten. When two reads show those same bases in their middle,
+    /// as substitutions of the `G`, each clipped end fits both readings and stays as it was.
+    #[test]
+    fn a_clipped_end_that_fits_substitutions_the_sample_carries_is_left_alone() {
+        let site = (ANCHOR + 1) as usize; // 1-based position of the `G`
+        let (before, after) = (bases()[site - 2], bases()[site]);
+        // Right end: bases 60..=149, then the base at 151, clipped.
+        let mut seq = stretch(60, ANCHOR);
+        seq.push(after);
+        let right = read(
+            "right",
+            60,
+            vec![CigarOp::Match(90), CigarOp::SoftClip(1)],
+            seq,
+        );
+        // Left end: the base at 149, clipped, then 151..=250.
+        let mut seq = vec![before];
+        seq.extend(stretch(ANCHOR + 2, 250));
+        let left = read(
+            "left",
+            ANCHOR + 2,
+            vec![CigarOp::SoftClip(1), CigarOp::Match(100)],
+            seq,
+        );
+        let out = judged(vec![
+            gapped("gapped", 100, 200),
+            right.clone(),
+            left.clone(),
+        ]);
+        assert_eq!(
+            named(&out, "right").cigar,
+            vec![CigarOp::Match(90), CigarOp::Deletion(1), CigarOp::Match(1)]
+        );
+        assert_eq!(
+            named(&out, "left").cigar,
+            vec![CigarOp::Match(1), CigarOp::Deletion(1), CigarOp::Match(100)]
+        );
+
+        let snp = |name: &str, from: u32, base: u8| {
+            let mut seq = stretch(from, from + 99);
+            seq[site - from as usize] = base;
+            read(name, from, vec![CigarOp::Match(100)], seq)
+        };
+        for (end, base, kept) in [("right", after, &right), ("left", before, &left)] {
+            let out = judged(vec![
+                gapped("gapped", 100, 200),
+                right.clone(),
+                left.clone(),
+                snp("snp1", 90, base),
+                snp("snp2", 110, base),
+            ]);
+            let judged = named(&out, end);
+            assert_eq!(judged.cigar, kept.cigar, "{end}");
+            assert_eq!(
+                (judged.alignment_start, judged.alignment_end),
+                (kept.alignment_start, kept.alignment_end),
+                "{end}"
+            );
+        }
+    }
+
+    /// **A clip is taken for the sample's substitutions only when every clipped base fits.** As
+    /// above at the right end, with two bases clipped: the base after the `G` and the one after
+    /// that. Laid straight on, the first is the carried substitution and the second differs
+    /// from the reference without any read showing it, so the straight reading does not hold
+    /// and the end is rewritten to the deletion.
+    #[test]
+    fn a_clip_with_a_base_no_reading_but_the_indel_explains_is_rewritten() {
+        let site = (ANCHOR + 1) as usize;
+        let mut seq = stretch(60, ANCHOR);
+        seq.extend(stretch(ANCHOR + 2, ANCHOR + 3));
+        assert_ne!(bases()[site + 1], bases()[site], "151 and 152 differ");
+        let right = read(
+            "right",
+            60,
+            vec![CigarOp::Match(90), CigarOp::SoftClip(2)],
+            seq,
+        );
+        let snp = |name: &str, from: u32| {
+            let mut seq = stretch(from, from + 99);
+            seq[site - from as usize] = bases()[site];
+            read(name, from, vec![CigarOp::Match(100)], seq)
+        };
+        let out = judged(vec![
+            gapped("gapped", 100, 200),
+            right,
+            snp("snp1", 90),
+            snp("snp2", 110),
+        ]);
+        assert_eq!(
+            named(&out, "right").cigar,
+            vec![CigarOp::Match(90), CigarOp::Deletion(1), CigarOp::Match(2)]
+        );
+    }
+
     /// **One insertion, one position.** The sample carries a second copy of the eight bases
     /// after the anchor (a tandem duplication), which one read writes as an insertion after the
     /// anchor. The same insertion can be written anywhere in the eight bases that follow.
@@ -1299,6 +1483,23 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// The depths of the positions before a read's first base stay from the reads judged
+    /// before it, [`INTERIOR_MARGIN`] bases back; the larger of two counts for a position wins.
+    #[test]
+    fn depths_before_a_read_are_kept_from_earlier_reads() {
+        let mut ends = IndelReadEnds::new();
+        ends.note_depth(100, [5; 10].into_iter());
+        ends.note_depth(105, [7, 7, 7, 7, 7, 3, 3].into_iter());
+        assert_eq!(ends.depth_origin, 100);
+        assert_eq!(ends.depth, [5, 5, 5, 5, 5, 7, 7, 7, 7, 7, 3, 3]);
+        ends.note_depth(100 + INTERIOR_MARGIN + 4, [2].into_iter());
+        assert_eq!(ends.depth_origin, 104);
+        assert_eq!(ends.depth.len(), INTERIOR_MARGIN as usize + 1);
+        assert_eq!((ends.depth[0], ends.depth[8], ends.depth[20]), (5, 0, 2));
+        ends.note_depth(500, [9].into_iter());
+        assert_eq!((ends.depth_origin, ends.depth.as_slice()), (500, &[9][..]));
     }
 
     /// With the rule off the look-ahead hands reads on as before.

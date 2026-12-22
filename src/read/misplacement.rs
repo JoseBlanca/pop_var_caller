@@ -100,7 +100,7 @@ use std::collections::{BTreeMap, VecDeque};
 use crate::bam::alignment_input::CigarOp;
 use crate::float;
 use crate::read::PreparedRead;
-use crate::read::indel_read_end::IndelReadEnds;
+use crate::read::indel_read_end::{self, IndelReadEnds};
 use crate::ref_seq::{RawRefSeq, RefSeqError};
 use crate::types::ContigId;
 
@@ -915,7 +915,11 @@ impl MisplacementLookahead {
         if let Some(mut ends) = self.read_ends.take() {
             ends.note_depth(
                 read.alignment_start,
-                (read.alignment_start..=read.alignment_end).map(|at| self.reads_at(at)),
+                (read.alignment_start
+                    ..=read
+                        .alignment_end
+                        .saturating_add(indel_read_end::INTERIOR_MARGIN))
+                    .map(|at| self.reads_at(at)),
             );
             self.read_ends = Some(ends);
         }
