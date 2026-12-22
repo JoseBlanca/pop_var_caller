@@ -677,25 +677,39 @@ impl IndelReadEnds {
             };
             let inserted_at =
                 |m: usize| event.inserted[(m + slide as usize) % inserted_len as usize];
-            let (fit, inside) = if deleted > 0 {
-                (matches_until(head, slid_anchor), false)
+            // The read's bases that lie before the indel where other reads write it, at
+            // `anchor`: the slide only finds where the read's bases stop following the
+            // reference, it does not say where the indel is.
+            let before_written = head.len().saturating_sub(slide as usize);
+            let fit = if deleted > 0 {
+                // A read with no base before the written anchor reads as the reference from
+                // its first base on: it does not show the deletion.
+                before_written > 0 && matches_until(head, slid_anchor)
             } else if head.len() <= inserted_len as usize {
                 let skipped = inserted_len as usize - head.len();
-                let already_clipped = lead as usize == head.len();
-                let same = head
-                    .iter()
+                head.iter()
                     .enumerate()
-                    .all(|(m, &base)| same_base(base, inserted_at(skipped + m)));
-                (same && !already_clipped, true)
+                    .all(|(m, &base)| same_base(base, inserted_at(skipped + m)))
             } else {
                 let (rest, inserted) = head.split_at(head.len() - inserted_len as usize);
                 let same = inserted
                     .iter()
                     .enumerate()
                     .all(|(m, &base)| same_base(base, inserted_at(m)));
-                (same && matches_until(rest, slid_anchor), false)
+                same && matches_until(rest, slid_anchor)
             };
-            if !fit {
+            // **One insertion has one position, the one other reads write it at.** A read with
+            // no base at or before that anchor cannot carry it there: it begins inside the
+            // inserted bases (`before_written` of them are its own), which is the read stopping
+            // inside the insertion. Before 2026-12-22 such a read was given the insertion after
+            // its own first base, as far right as the repeat let it slide: in a tandem
+            // duplication the same insertion then stood at one position per read start, the
+            // locus chained across them, and a SNP 41 bases on was lost inside it (HG06807
+            // chr3:69,128,075, `doc/devel/reports/day_2026-12-22_readend3.md`).
+            let inside = deleted == 0 && before_written <= inserted_len as usize;
+            if !fit || (inside && (before_written == 0 || first == anchor + 1)) {
+                // No fit; or no base of the insertion in the read; or a read already clipped
+                // where the insertion is written, which the walk takes as a partial read of it.
                 continue;
             }
             fits += 1;
@@ -723,16 +737,20 @@ impl IndelReadEnds {
             !same_base(read.seq[read_at(p)], self.ref_at(i64::from(p)))
                 && self.substitution_is_carried(read, p, read_at(p))
         });
-        if fits > 1 {
+        let clip_at = if fits > 1 {
             // Clipped at the pivot furthest right, so that no fitting indel's bases are kept.
-            Some(Outcome::Clip {
-                at: rightmost_pivot,
-            })
-        } else if stops_inside || carried {
-            Some(Outcome::Clip { at: pivot })
+            rightmost_pivot
+        } else if carried {
+            pivot
+        } else if let (true, Outcome::Insertion { anchor, .. }) = (stops_inside, outcome) {
+            // Clipped where the insertion is written: the read's bases from there on are the
+            // reference's, and those before are the end of the inserted bases.
+            anchor + 1
         } else {
-            Some(outcome)
-        }
+            return Some(outcome);
+        };
+        // An end already clipped there stays as it is.
+        (clip_at != first).then_some(Outcome::Clip { at: clip_at })
     }
 
     fn apply_left(&mut self, read: &mut PreparedRead, outcome: Outcome) {
@@ -751,8 +769,11 @@ impl IndelReadEnds {
                 let Some(start) = (anchor + slide + 1).checked_sub(head).filter(|&s| s >= 1) else {
                     return;
                 };
-                // Written where other reads write it, or as far left as the read reaches.
-                let before = anchor.max(start) - start + 1;
+                // Written where other reads write it: the read reaches the anchor
+                // (`judge_left`).
+                let Some(before) = (anchor + 1).checked_sub(start).filter(|&b| b >= 1) else {
+                    return;
+                };
                 (
                     [
                         Some(CigarOp::Match(before)),
@@ -773,7 +794,9 @@ impl IndelReadEnds {
                 else {
                     return;
                 };
-                let before = anchor.max(start) - start + 1;
+                let Some(before) = (anchor + 1).checked_sub(start).filter(|&b| b >= 1) else {
+                    return;
+                };
                 (
                     [
                         Some(CigarOp::Match(before)),
@@ -785,8 +808,17 @@ impl IndelReadEnds {
                 )
             }
             Outcome::Clip { at } => {
-                let head = lead + (at - first);
-                let rest = run - (at - first);
+                // `at` lies before `first` when a read clipped further right is laid back to
+                // where the insertion it begins inside is written.
+                let (Some(head), Some(rest)) = (
+                    (lead + at).checked_sub(first),
+                    (run + first).checked_sub(at),
+                ) else {
+                    return;
+                };
+                if head == 0 || rest == 0 {
+                    return;
+                }
                 (
                     [
                         Some(CigarOp::SoftClip(head)),
@@ -1199,6 +1231,74 @@ mod tests {
             ]
         );
         assert_eq!((left.alignment_start, left.alignment_end), (147, 249));
+    }
+
+    /// **One insertion, one position.** The sample carries a second copy of the eight bases
+    /// after the anchor (a tandem duplication), which one read writes as an insertion after the
+    /// anchor. The same insertion can be written anywhere in the eight bases that follow.
+    ///
+    /// - A read that begins two bases before the anchor, clipped by the aligner, is rewritten
+    ///   with the insertion after the anchor.
+    /// - A read that begins inside the first copy has no base at the anchor. Clipped where the
+    ///   insertion is written, it is left alone; aligned eight bases further right with the
+    ///   whole first copy in its clip, it is laid back there. Neither gets an insertion at a
+    ///   position of its own.
+    #[test]
+    fn a_read_that_begins_inside_a_duplication_gets_no_insertion_of_its_own() {
+        let copy = stretch(ANCHOR + 1, ANCHOR + 8);
+        let mut seq = stretch(100, ANCHOR);
+        seq.extend_from_slice(&copy);
+        seq.extend(stretch(ANCHOR + 1, 200));
+        let writer = read(
+            "writer",
+            100,
+            vec![
+                CigarOp::Match(50),
+                CigarOp::Insertion(8),
+                CigarOp::Match(51),
+            ],
+            seq,
+        );
+        let mut seq = stretch(ANCHOR - 1, ANCHOR);
+        seq.extend_from_slice(&copy);
+        seq.extend(stretch(ANCHOR + 1, ANCHOR + 98));
+        let reaches = read(
+            "reaches",
+            ANCHOR + 1,
+            vec![CigarOp::SoftClip(10), CigarOp::Match(98)],
+            seq,
+        );
+        // The last three bases of the first copy, then the second copy and on.
+        let mut seq = copy[5..].to_vec();
+        seq.extend(stretch(ANCHOR + 1, ANCHOR + 100));
+        let inside = read(
+            "inside",
+            ANCHOR + 1,
+            vec![CigarOp::SoftClip(3), CigarOp::Match(100)],
+            seq.clone(),
+        );
+        let further = read(
+            "further",
+            ANCHOR + 9,
+            vec![CigarOp::SoftClip(11), CigarOp::Match(92)],
+            seq,
+        );
+        let out = judged(vec![writer, reaches, inside.clone(), further]);
+        let reaches = named(&out, "reaches");
+        assert_eq!(
+            reaches.cigar,
+            vec![CigarOp::Match(2), CigarOp::Insertion(8), CigarOp::Match(98)]
+        );
+        assert_eq!(reaches.alignment_start, ANCHOR - 1);
+        for name in ["inside", "further"] {
+            let judged = named(&out, name);
+            assert_eq!(judged.cigar, inside.cigar, "{name}");
+            assert_eq!(
+                (judged.alignment_start, judged.alignment_end),
+                (inside.alignment_start, inside.alignment_end),
+                "{name}"
+            );
+        }
     }
 
     /// With the rule off the look-ahead hands reads on as before.
