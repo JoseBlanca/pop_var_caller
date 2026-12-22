@@ -22,20 +22,34 @@
 //! 2. **Which read ends.** Only an end that, as aligned, has a mismatch after the indel or a
 //!    soft clip. An end that matches the reference is never touched.
 //! 3. **The test.** Laid with the indel, every base of the read from the indel to its last
-//!    base, soft clip included, must equal the reference.
-//! 4. **What is done.**
-//!    - It fits one indel and nothing else speaks for the bases as aligned: the alignment is
-//!      rewritten to carry the indel, and the walk counts the read for it.
-//!    - It is ambiguous: the end is soft-clipped at the indel, so the read crosses neither
-//!      allele's locus and counts for neither. Ambiguous means one of: the read stops inside
-//!      the inserted bases; two different indels fit; or **a substitution the end shows as
-//!      aligned is one the sample carries**, judged from the reads that show it at
-//!      [`INTERIOR_MARGIN`] bases or more from both their ends (those cannot be ends cut
-//!      short) by the look-ahead's own one-column test
-//!      ([`column_calls_variant`](super::misplacement::column_calls_variant)). **A soft clip is
-//!      read the same way**: when its bases, laid straight on from the aligned end, are all the
-//!      reference's or such substitutions, the end fits the haplotype the other reads show as
-//!      well as it fits the indel.
+//!    base, soft clip included, must be the reference's base or a substitution the sample
+//!    carries. "Carries" is one test throughout: the reads that show the substitution at
+//!    [`INTERIOR_MARGIN`] bases or more from both their ends (those cannot be ends cut short),
+//!    put to the look-ahead's own one-column test
+//!    ([`column_calls_variant`](super::misplacement::column_calls_variant)) on the column's
+//!    depth. An indel is carried by the same test on the reads that write it with a gap.
+//! 4. **What is done.** An end that fits an indel has two or more readings: as the aligner
+//!    wrote it, and one for each indel it fits. **The sample's other reads weigh them**: a
+//!    reading made of variants the sample carries stands above one that needs a variant a
+//!    single read shows in a deep column.
+//!    - It fits one indel and no substitution the sample carries speaks for the bases as
+//!      aligned: the alignment is rewritten to carry the indel, and the walk counts the read
+//!      for it. One read writing the indel is enough here: nothing else explains the end.
+//!    - It fits several indels, the sample carries exactly one of them, and no carried
+//!      substitution speaks for the bases as aligned: it is rewritten to that one.
+//!    - **The sample's substitutions explain every base of the end as aligned** (each
+//!      mismatch is carried, and a soft clip laid straight on reads as carried substitutions)
+//!      **and the sample carries no indel the end fits: the end is left as the aligner wrote
+//!      it.** A read of the sample's SNP is not taken from it because one other read is
+//!      aligned with a gap nearby. Only when every indel it fits is shorter than
+//!      [`INTERIOR_MARGIN`]: past a longer one, the reads that show a substitution that far
+//!      from their ends can themselves be ends cut short (`witnesses_are_no_cut_ends_of`).
+//!    - Otherwise it is ambiguous: the end is soft-clipped at the indel, so the read crosses
+//!      neither allele's locus and counts for neither. That is: the read stops inside the
+//!      inserted bases; or it fits several indels and the sample carries none or more than
+//!      one of them; or a substitution the sample carries speaks for the bases as aligned
+//!      and the sample carries the indel too, or the indel is [`INTERIOR_MARGIN`] bases or
+//!      longer, or the substitutions explain only part of the end.
 //!    - **An insertion is written where other reads write it.** A read that begins inside
 //!      the inserted bases as written there (it has no base at the anchor) carries the
 //!      insertion after its own first base only when that placement's record lies inside the
@@ -47,11 +61,21 @@
 //!
 //! # Depth and cohort
 //!
-//! No count threshold depends on depth: one read writing the indel suffices, and the
-//! substitution test is a likelihood comparison on the column's own depth (one witness in a
-//! column of one is a call, one in thirty is not). **Only this sample's reads are seen**: a
-//! shallow sample in which no read writes the indel is left as it was, even when the cohort
-//! shows the indel. An indel shown only by soft clips is not proposed.
+//! No count is fitted to a depth: one read writing the indel suffices to propose it, and
+//! "the sample carries it" is a likelihood comparison on the column's own depth (one read in a
+//! column of one is a call; two in a column of up to 13; four are needed in a column of 30).
+//! So what the weighing of readings does changes with depth, by itself:
+//!
+//! - **At 3 reads a position** hardly any variant is carried by that test (two reads must show
+//!   it away from their ends), so no reading stands above another: the rule rewrites an end
+//!   that fits one indel and clips one that fits two, as it did before the weighing.
+//! - **At 10** a variant two reads show is carried, and the weighing begins to act.
+//! - **At 30 and above** an indel one or two reads write is told from one the sample shows
+//!   throughout.
+//!
+//! **Only this sample's reads are seen**: a shallow sample in which no read writes the indel is
+//! left as it was, even when the cohort shows the indel. An indel shown only by soft clips is
+//! not proposed.
 //!
 //! # Order
 //!
@@ -190,6 +214,57 @@ type EventKey = (u32, u32, u32, u64);
 struct Event {
     /// The inserted bases; empty for a deletion.
     inserted: Vec<u8>,
+    /// The reads whose alignment writes this indel with a gap.
+    writers: u32,
+}
+
+/// An indel a read end fits.
+#[derive(Debug, Clone, Copy)]
+struct Fit {
+    /// The rewrite that gives the read this indel.
+    outcome: Outcome,
+    /// The first reference base after the indel, slid as far as the read takes it (left end).
+    pivot: u32,
+    /// The read stops inside the inserted bases.
+    inside: bool,
+    /// The sample carries the indel ([`IndelReadEnds::indel_is_carried`]).
+    carried: bool,
+}
+
+impl Fit {
+    fn anchor(&self) -> u32 {
+        match self.outcome {
+            Outcome::Deletion { anchor, .. } | Outcome::Insertion { anchor, .. } => anchor,
+            Outcome::Clip { at } => at,
+        }
+    }
+}
+
+/// **Which of the indels an end fits it is read with, if one**: the only one; or, of several, the
+/// only one the sample carries, when nothing the sample carries speaks for the end as aligned
+/// (`as_aligned_carried`). `None` when the sample's reads do not tell the fits apart.
+///
+/// Two indels that both explain an end are two hypotheses about one read, and the sample's other
+/// reads weigh them: an indel many reads write beside one a single read writes is the sample's
+/// haplotype beside one read's alignment. At HG002 chr7:143,341,599 the sample carries a 3-base
+/// deletion (28 reads write it) and, 28 bases on, a substitution on the same copies; one read
+/// that ends there is aligned with a 4-base deletion instead, which explains its own last bases
+/// without the substitution. An end that fits both is the 3-base deletion's
+/// (`doc/devel/reports/day_2026-12-23_readend4.md`).
+fn chosen_of(
+    fits: u32,
+    first: Fit,
+    carried_fits: u32,
+    the_carried: Option<Fit>,
+    as_aligned_carried: bool,
+) -> Option<Fit> {
+    if fits == 1 {
+        Some(first)
+    } else if carried_fits == 1 && !as_aligned_carried {
+        the_carried
+    } else {
+        None
+    }
 }
 
 /// What is done with one end of a read.
@@ -329,19 +404,31 @@ impl IndelReadEnds {
                         && ref_pos > read.alignment_start
                     {
                         let key = (ref_pos - 1, 0, n, hash_of(bases));
-                        if !self.events.contains_key(&key) {
+                        if let Some(event) = self.events.get_mut(&key) {
+                            event.writers += 1;
+                        } else {
                             let mut inserted = self.spare.pop().unwrap_or_default();
                             inserted.extend_from_slice(bases);
-                            self.events.insert(key, Event { inserted });
+                            self.events.insert(
+                                key,
+                                Event {
+                                    inserted,
+                                    writers: 1,
+                                },
+                            );
                         }
                     }
                     read_pos += n as usize;
                 }
                 CigarOp::Deletion(n) => {
                     if n <= MAX_EVENT_LEN && ref_pos > read.alignment_start {
-                        self.events.entry((ref_pos - 1, n, 0, 0)).or_insert(Event {
-                            inserted: Vec::new(),
-                        });
+                        self.events
+                            .entry((ref_pos - 1, n, 0, 0))
+                            .or_insert(Event {
+                                inserted: Vec::new(),
+                                writers: 0,
+                            })
+                            .writers += 1;
                     }
                     ref_pos += n;
                 }
@@ -514,6 +601,95 @@ impl IndelReadEnds {
         column_calls_variant(f64::from(witnesses), f64::from(others.max(witnesses)))
     }
 
+    /// The reads covering `position`, where the rule was told ([`note_depth`](Self::note_depth)).
+    fn depth_at(&self, position: u32) -> Option<u32> {
+        position
+            .checked_sub(self.depth_origin)
+            .and_then(|at| self.depth.get(at as usize).copied())
+    }
+
+    /// **Whether the sample carries the substitution to the read's base `read_at` at `position`,
+    /// a position the read's alignment does not give that base**: the base laid with an indel, so
+    /// shifted from where the aligner put it. The test of
+    /// [`substitution_is_carried`](Self::substitution_is_carried); the read is left out of the
+    /// witnesses when its own alignment shows the same substitution there. Never where the
+    /// column's depth is not known, which is further than [`INTERIOR_MARGIN`] bases outside the
+    /// read as aligned: there the witnesses have not all been seen.
+    fn shifted_base_is_carried(&self, read: &PreparedRead, position: u32, read_at: usize) -> bool {
+        let base = u32::from(base_index(read.seq[read_at]));
+        let Some(&(all, interior)) = self.shown.get(&(position, base)) else {
+            return false;
+        };
+        let own = is_interior(read, position) && read.differences.contains(&(position, base));
+        let witnesses = interior.saturating_sub(u32::from(own));
+        let Some(depth) = self.depth_at(position) else {
+            return false;
+        };
+        if witnesses == 0 {
+            return false;
+        }
+        let others = depth.saturating_sub(all - interior);
+        column_calls_variant(f64::from(witnesses), f64::from(others.max(witnesses)))
+    }
+
+    /// **Whether the read's bases from `read_from` on, `len` of them, laid from `position` on,
+    /// are each the reference's or a substitution the sample carries.** This is what "the end
+    /// fits the indel" asks of the bases beyond the indel.
+    ///
+    /// Until 2026-12-23 it asked for the reference's base alone. A read end that carries an
+    /// indel and, beyond it, a substitution of the same chromosome copy then did not fit its own
+    /// indel, and was free to fit another: at HG06807 chr3:118,599,729 (a 1-base deletion and,
+    /// four bases on, `C>A`, both on both copies) an end was rewritten to a 3-base deletion one
+    /// other read wrote, which put the reference's `C` under its last base, and the substitution
+    /// went from `1/1` to `0/1` (`doc/devel/reports/day_2026-12-22_readend3.md` §1.4).
+    fn fits_from(&self, read: &PreparedRead, read_from: usize, len: usize, position: i64) -> bool {
+        position >= 1
+            && (0..len).all(|j| {
+                let at = position + j as i64;
+                same_base(read.seq[read_from + j], self.ref_at(at))
+                    || u32::try_from(at)
+                        .is_ok_and(|at| self.shifted_base_is_carried(read, at, read_from + j))
+            })
+    }
+
+    /// **Whether the sample carries an indel `writers` reads write**, by the one-column test the
+    /// substitutions are judged by ([`column_calls_variant`]), on the depth at `near` — the
+    /// indel's anchor, or the read's nearest aligned base when the anchor lies outside the read.
+    ///
+    /// The depth counts every read there, also those that end too close to the indel to write
+    /// it, so the test asks more of an indel than of a substitution; it is used only to tell an
+    /// indel one or two reads write in a deep column from one the sample shows throughout.
+    fn indel_is_carried(&self, read: &PreparedRead, writers: u32, near: u32) -> bool {
+        let near = near.clamp(
+            read.alignment_start,
+            read.alignment_end.max(read.alignment_start),
+        );
+        let depth = self.depth_at(near).unwrap_or(0).max(writers);
+        column_calls_variant(f64::from(writers), f64::from(depth))
+    }
+
+    /// The substitutions a rewritten end keeps beyond its indel, for the read's list of
+    /// differences: the aligned bases from `from` on, `len` of them starting at the read's base
+    /// `read_from`, that differ from the reference at base quality [`MIN_COUNTED_QUALITY`] or
+    /// more.
+    fn differences_of(
+        &self,
+        read: &PreparedRead,
+        read_from: usize,
+        len: usize,
+        from: u32,
+    ) -> impl Iterator<Item = (u32, u32)> {
+        (0..len).filter_map(move |j| {
+            let position = from + j as u32;
+            let base = base_index(*read.seq.get(read_from + j)?);
+            let reference = base_index(self.ref_at(i64::from(position)));
+            let counted =
+                read.bq_baq.get(read_from + j).copied().unwrap_or(0) >= MIN_COUNTED_QUALITY;
+            (counted && base < 4 && reference < 4 && base != reference)
+                .then_some((position, u32::from(base)))
+        })
+    }
+
     /// **Whether a soft clip, laid straight on from the aligned end, reads as substitutions the
     /// sample carries**: every clipped base is the reference's or a substitution that
     /// [`substitution_is_carried`](Self::substitution_is_carried), and at least one is the
@@ -575,8 +751,10 @@ impl IndelReadEnds {
         }
         let lowest = run_start.max(last.saturating_sub(END_REACH));
         let mut fits = 0u32;
-        let mut first: Option<Outcome> = None;
-        let mut stops_inside = false;
+        let mut first: Option<Fit> = None;
+        let mut carried_fits = 0u32;
+        let mut the_carried: Option<Fit> = None;
+        let mut longest_fit = 0u32;
         for (&(anchor, deleted, inserted_len, _), event) in self
             .events
             .range((lowest, 0, 0, 0)..=(last, u32::MAX, u32::MAX, u64::MAX))
@@ -590,13 +768,9 @@ impl IndelReadEnds {
                 continue;
             }
             let after = i64::from(anchor) + 1;
-            let matches_from = |tail: &[u8], position: i64| {
-                tail.iter()
-                    .enumerate()
-                    .all(|(j, &base)| same_base(base, self.ref_at(position + j as i64)))
-            };
             let (fit, inside) = if deleted > 0 {
-                (matches_from(tail, after + i64::from(deleted)), false)
+                let fit = self.fits_from(read, tail_from, tail.len(), after + i64::from(deleted));
+                (fit, false)
             } else if tail.len() <= inserted_len as usize {
                 let already_clipped = trail as usize == tail.len();
                 let same = tail
@@ -610,49 +784,75 @@ impl IndelReadEnds {
                     .iter()
                     .zip(&event.inserted)
                     .all(|(&a, &b)| same_base(a, b));
-                (same && matches_from(rest, after), false)
+                let rest_from = tail_from + inserted_len as usize;
+                (
+                    same && self.fits_from(read, rest_from, rest.len(), after),
+                    false,
+                )
             };
             if !fit {
                 continue;
             }
+            let outcome = if deleted > 0 {
+                Outcome::Deletion {
+                    anchor,
+                    len: deleted,
+                    slide: 0,
+                }
+            } else {
+                Outcome::Insertion {
+                    anchor,
+                    len: inserted_len,
+                    slide: 0,
+                }
+            };
+            let fit = Fit {
+                outcome,
+                pivot: anchor + 1 + deleted,
+                inside,
+                carried: self.indel_is_carried(read, event.writers, anchor),
+            };
             fits += 1;
+            longest_fit = longest_fit.max(deleted.max(inserted_len));
             if first.is_none() {
-                stops_inside = inside;
-                first = Some(if deleted > 0 {
-                    Outcome::Deletion {
-                        anchor,
-                        len: deleted,
-                        slide: 0,
-                    }
-                } else {
-                    Outcome::Insertion {
-                        anchor,
-                        len: inserted_len,
-                        slide: 0,
-                    }
-                });
+                first = Some(fit);
+            }
+            if fit.carried {
+                carried_fits += 1;
+                the_carried = Some(fit);
             }
         }
-        let first = first?;
-        let anchor = match first {
-            Outcome::Deletion { anchor, .. } | Outcome::Insertion { anchor, .. } => anchor,
-            Outcome::Clip { at } => at,
-        };
         // Events are visited in position order, so the first fit is the leftmost.
-        let carried = (anchor + 1..=last).any(|p| {
-            !same_base(read.seq[read_at(p)], self.ref_at(i64::from(p)))
-                && self.substitution_is_carried(read, p, read_at(p))
-        }) || self.clip_shows_carried_substitutions(
+        let first = first?;
+        let anchor = first.anchor();
+        // The end as aligned, from the leftmost indel it fits on: its substitutions, and its
+        // soft clip laid straight on.
+        let mut substitutions = (anchor + 1..=last)
+            .filter(|&p| !same_base(read.seq[read_at(p)], self.ref_at(i64::from(p))))
+            .map(|p| self.substitution_is_carried(read, p, read_at(p)));
+        let clip_carried =
+            self.clip_shows_carried_substitutions(read, last + 1, bases - trail as usize, trail);
+        let any_carried = substitutions.clone().any(|carried| carried) || clip_carried;
+        let all_carried =
+            any_carried && substitutions.all(|carried| carried) && (trail == 0 || clip_carried);
+        log_why(
             read,
-            last + 1,
-            bases - trail as usize,
-            trail,
+            "right",
+            first,
+            fits,
+            carried_fits,
+            any_carried,
+            all_carried,
         );
-        if fits > 1 || stops_inside || carried {
+        if all_carried && carried_fits == 0 && witnesses_are_no_cut_ends_of(longest_fit) {
+            // The sample's own substitutions explain the end, and no indel it fits is one the
+            // sample carries: it is what the aligner wrote.
+            return None;
+        }
+        match chosen_of(fits, first, carried_fits, the_carried, any_carried) {
+            Some(fit) if !fit.inside && !any_carried => Some(fit.outcome),
             // An end already clipped there stays as it is.
-            (anchor < last).then_some(Outcome::Clip { at: anchor })
-        } else {
-            Some(first)
+            _ => (anchor < last).then_some(Outcome::Clip { at: anchor }),
         }
     }
 
@@ -694,6 +894,20 @@ impl IndelReadEnds {
         );
         read.alignment_end = end;
         read.differences.retain(|&(at, _)| at <= anchor);
+        // A rewritten end can keep a substitution the sample carries beyond the indel.
+        let kept = match outcome {
+            Outcome::Deletion { anchor, len, .. } => Some(anchor + len + 1),
+            Outcome::Insertion { anchor, .. } => Some(anchor + 1),
+            Outcome::Clip { .. } => None,
+        };
+        if let Some(from) = kept.filter(|&from| from <= end) {
+            let len = (end - from + 1) as usize;
+            if let Some(read_from) = read.seq.len().checked_sub(len) {
+                let mut differences = std::mem::take(&mut read.differences);
+                differences.extend(self.differences_of(read, read_from, len, from));
+                read.differences = differences;
+            }
+        }
         self.count(outcome);
     }
 
@@ -717,8 +931,10 @@ impl IndelReadEnds {
         }
         let lowest = first.saturating_sub(MAX_EVENT_LEN + MAX_SLIDE + 1);
         let mut fits = 0u32;
-        let mut found: Option<(Outcome, u32)> = None;
-        let mut stops_inside = false;
+        let mut found: Option<Fit> = None;
+        let mut carried_fits = 0u32;
+        let mut the_carried: Option<Fit> = None;
+        let mut longest_fit = 0u32;
         let mut rightmost_pivot = 0u32;
         for (&(anchor, deleted, inserted_len, _), event) in self
             .events
@@ -758,15 +974,10 @@ impl IndelReadEnds {
             }
             let head = &read.seq[..read_at(pivot)];
             let slid_anchor = i64::from(anchor + slide);
-            // Whether `bases` equal the reference ending at `last` (1-based, inclusive).
-            let matches_until = |bases: &[u8], last: i64| {
-                let from = last + 1 - bases.len() as i64;
-                from >= 1
-                    && bases
-                        .iter()
-                        .enumerate()
-                        .all(|(j, &base)| same_base(base, self.ref_at(from + j as i64)))
-            };
+            // Whether the read's first `len` bases, laid to end at `last` (1-based, inclusive),
+            // are each the reference's or a substitution the sample carries.
+            let fits_until =
+                |len: usize, last: i64| self.fits_from(read, 0, len, last + 1 - len as i64);
             let inserted_at =
                 |m: usize| event.inserted[(m + slide as usize) % inserted_len as usize];
             // The read's bases that lie before the indel where other reads write it, at
@@ -776,7 +987,7 @@ impl IndelReadEnds {
             let fit = if deleted > 0 {
                 // A read with no base before the written anchor reads as the reference from
                 // its first base on: it does not show the deletion.
-                before_written > 0 && matches_until(head, slid_anchor)
+                before_written > 0 && fits_until(head.len(), slid_anchor)
             } else if head.len() <= inserted_len as usize {
                 let skipped = inserted_len as usize - head.len();
                 head.iter()
@@ -788,7 +999,7 @@ impl IndelReadEnds {
                     .iter()
                     .enumerate()
                     .all(|(m, &base)| same_base(base, inserted_at(m)));
-                same && matches_until(rest, slid_anchor)
+                same && fits_until(rest.len(), slid_anchor)
             };
             // **One insertion is one allele of one locus.** A read with no base at or before
             // the written anchor cannot carry the insertion there: it begins inside the inserted
@@ -813,43 +1024,84 @@ impl IndelReadEnds {
                 // where the insertion is written, which the walk takes as a partial read of it.
                 continue;
             }
+            let outcome = if deleted > 0 {
+                Outcome::Deletion {
+                    anchor,
+                    len: deleted,
+                    slide,
+                }
+            } else {
+                Outcome::Insertion {
+                    anchor,
+                    len: inserted_len,
+                    slide,
+                }
+            };
+            let fit = Fit {
+                outcome,
+                pivot,
+                inside,
+                carried: self.indel_is_carried(read, event.writers, anchor),
+            };
             fits += 1;
+            longest_fit = longest_fit.max(deleted.max(inserted_len));
             rightmost_pivot = rightmost_pivot.max(pivot);
             if found.is_none() {
-                stops_inside = inside;
-                let outcome = if deleted > 0 {
-                    Outcome::Deletion {
-                        anchor,
-                        len: deleted,
-                        slide,
-                    }
-                } else {
-                    Outcome::Insertion {
-                        anchor,
-                        len: inserted_len,
-                        slide,
-                    }
-                };
-                found = Some((outcome, pivot));
+                found = Some(fit);
+            }
+            if fit.carried {
+                carried_fits += 1;
+                the_carried = Some(fit);
             }
         }
-        let (outcome, pivot) = found?;
-        let carried = (first..pivot).any(|p| {
-            !same_base(read.seq[read_at(p)], self.ref_at(i64::from(p)))
-                && self.substitution_is_carried(read, p, read_at(p))
-        }) || (first > lead
-            && self.clip_shows_carried_substitutions(read, first - lead, 0, lead));
-        let clip_at = if fits > 1 {
+        let found = found?;
+        // The end as aligned, up to the rightmost indel it fits: its substitutions, and its soft
+        // clip laid straight on.
+        let clip_carried =
+            first > lead && self.clip_shows_carried_substitutions(read, first - lead, 0, lead);
+        let mut first_carried: Option<u32> = None;
+        let mut every_carried = true;
+        for p in first..rightmost_pivot {
+            if same_base(read.seq[read_at(p)], self.ref_at(i64::from(p))) {
+                continue;
+            }
+            if self.substitution_is_carried(read, p, read_at(p)) {
+                first_carried.get_or_insert(p);
+            } else {
+                every_carried = false;
+            }
+        }
+        let any_carried_before =
+            |pivot: u32| clip_carried || first_carried.is_some_and(|p| p < pivot);
+        let any_carried = any_carried_before(rightmost_pivot);
+        let all_carried = any_carried && every_carried && (lead == 0 || clip_carried);
+        log_why(
+            read,
+            "left",
+            found,
+            fits,
+            carried_fits,
+            any_carried,
+            all_carried,
+        );
+        if all_carried && carried_fits == 0 && witnesses_are_no_cut_ends_of(longest_fit) {
+            // The sample's own substitutions explain the end, and no indel it fits is one the
+            // sample carries: it is what the aligner wrote.
+            return None;
+        }
+        let chosen = chosen_of(fits, found, carried_fits, the_carried, any_carried);
+        let clip_at = match chosen {
             // Clipped at the pivot furthest right, so that no fitting indel's bases are kept.
-            rightmost_pivot
-        } else if carried {
-            pivot
-        } else if let (true, Outcome::Insertion { anchor, .. }) = (stops_inside, outcome) {
+            None => rightmost_pivot,
+            Some(fit) if any_carried_before(fit.pivot) => fit.pivot,
             // Clipped where the insertion is written: the read's bases from there on are the
             // reference's, and those before are the end of the inserted bases.
-            anchor + 1
-        } else {
-            return Some(outcome);
+            Some(Fit {
+                inside: true,
+                outcome: Outcome::Insertion { anchor, .. },
+                ..
+            }) => anchor + 1,
+            Some(fit) => return Some(fit.outcome),
         };
         // An end already clipped there stays as it is.
         (clip_at != first).then_some(Outcome::Clip { at: clip_at })
@@ -936,6 +1188,34 @@ impl IndelReadEnds {
         read.cigar.splice(from..=run_at, ops.into_iter().flatten());
         read.alignment_start = start;
         read.differences.retain(|&(at, _)| at >= pivot);
+        // A rewritten end can keep a substitution the sample carries before the indel: the bases
+        // laid anew are those before the gap and those from it to the pivot.
+        if let [
+            Some(CigarOp::Match(before)),
+            Some(gap),
+            Some(CigarOp::Match(_)),
+        ] = ops
+        {
+            let (read_gap, reference_gap) = match gap {
+                CigarOp::Insertion(len) => (len, 0),
+                CigarOp::Deletion(len) => (0, len),
+                _ => (0, 0),
+            };
+            let resumes = start + before + reference_gap;
+            let mut differences: Vec<(u32, u32)> = self
+                .differences_of(read, 0, before as usize, start)
+                .chain(self.differences_of(
+                    read,
+                    (before + read_gap) as usize,
+                    pivot.saturating_sub(resumes) as usize,
+                    resumes,
+                ))
+                .collect();
+            if !differences.is_empty() {
+                differences.append(&mut read.differences);
+                read.differences = differences;
+            }
+        }
         self.count(outcome);
     }
 
@@ -966,15 +1246,55 @@ impl Drop for IndelReadEnds {
 // A measurement's diagnostic, printed only when asked for by name.
 #[allow(clippy::print_stderr)]
 fn log_each(read: &PreparedRead, end: &str, outcome: Outcome) {
-    static EACH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *EACH
-        .get_or_init(|| std::env::var("PVC_INDEL_READ_END_LOG").is_ok_and(|value| value == "each"))
-    {
+    if logs_each() {
         eprintln!(
             "indel read end\t{}\t{}\t{}\t{}\t{end}\t{outcome:?}\t{:?}",
             read.qname, read.chrom_id, read.alignment_start, read.alignment_end, read.cigar
         );
     }
+}
+
+/// **Whether a read that shows a substitution [`INTERIOR_MARGIN`] bases from its end cannot be
+/// the cut end of an indel of `len` bases**: only for an indel shorter than that margin.
+///
+/// bwa-mem writes a gap of `len` bases when the read goes on for more than about `len` bases
+/// past it (a gap costs 6 and 1 a base, a matching base earns 1, and leaving the end out of the
+/// alignment costs 5). So past a 24-base insertion a read that ends 22 bases on is still laid
+/// without the gap, and shows the inserted bases as substitutions 20 bases from its end: it
+/// looks like a witness of those substitutions and is a cut end of the insertion. Where the
+/// witnesses can be such ends they do not say that the sample carries the substitution apart
+/// from the indel, and an end is not left as aligned on their word. Measured on five
+/// chromosomes at 30x before this was asked: a 22-base and a 24-base insertion and a 32-base
+/// deletion were lost, each read as substitutions
+/// (`doc/devel/reports/day_2026-12-23_readend4.md`).
+fn witnesses_are_no_cut_ends_of(len: u32) -> bool {
+    len < INTERIOR_MARGIN
+}
+
+/// With `PVC_INDEL_READ_END_LOG=each`, one line per read end that fits an indel: what was
+/// weighed.
+// A measurement's diagnostic, printed only when asked for by name.
+#[allow(clippy::print_stderr)]
+fn log_why(
+    read: &PreparedRead,
+    end: &str,
+    first: Fit,
+    fits: u32,
+    carried_fits: u32,
+    any_carried: bool,
+    all_carried: bool,
+) {
+    if logs_each() {
+        eprintln!(
+            "indel read end fits\t{}\t{}\t{}\t{}\t{end}\t{first:?}\tfits={fits}\tcarried_fits={carried_fits}\tsubstitution_carried={any_carried}\tall_carried={all_carried}",
+            read.qname, read.chrom_id, read.alignment_start, read.alignment_end
+        );
+    }
+}
+
+fn logs_each() -> bool {
+    static EACH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *EACH.get_or_init(|| std::env::var("PVC_INDEL_READ_END_LOG").is_ok_and(|value| value == "each"))
 }
 
 /// Whether `position` lies [`INTERIOR_MARGIN`] bases or more from both aligned ends of `read`.
@@ -1247,10 +1567,11 @@ mod tests {
 
     /// The reference has `G` after the anchor and `T` after that. A read ending on the `G`'s
     /// position showing `T` fits the deletion; but two reads show the same `T` in their middle,
-    /// with the `C` beyond it in place, so the sample carries a `G>T` SNP there. The end is
-    /// soft-clipped at the deletion and counts for neither.
+    /// with the `C` beyond it in place, so the sample carries a `G>T` SNP there. Two reads write
+    /// the deletion, in a column of five: the sample carries that too. The end is soft-clipped
+    /// at the deletion and counts for neither.
     #[test]
-    fn an_end_that_also_fits_a_snp_the_sample_carries_is_clipped() {
+    fn an_end_that_fits_a_snp_and_an_indel_the_sample_both_carries_is_clipped() {
         let mut seq = stretch(60, ANCHOR);
         seq.push(bases()[ANCHOR as usize + 1]);
         let cut = read("cut", 60, vec![CigarOp::Match(91)], seq);
@@ -1261,6 +1582,7 @@ mod tests {
         };
         let out = judged(vec![
             gapped("gapped", 100, 200),
+            gapped("gapped2", 95, 205),
             cut.clone(),
             snp("snp1", 90),
             snp("snp2", 110),
@@ -1277,6 +1599,288 @@ mod tests {
             named(&out, "cut").cigar,
             vec![CigarOp::Match(90), CigarOp::Deletion(1), CigarOp::Match(1)]
         );
+    }
+
+    /// A contig holding a stretch of the genome between two unstructured flanks of 200 bases:
+    /// the genome's base `first` is the contig's base 201.
+    fn around(real: &[u8]) -> Vec<u8> {
+        let flanks = bases();
+        [&flanks[..200], real, &flanks[200..]].concat()
+    }
+
+    /// 1-based inclusive stretch of `sequence`.
+    fn piece(sequence: &[u8], from: u32, to: u32) -> Vec<u8> {
+        sequence[(from - 1) as usize..to as usize].to_vec()
+    }
+
+    /// **An end the sample's own SNP explains stays as aligned when a single read writes the
+    /// indel it also fits** — HG06807 chr6:41,643,532, `G>A` on both copies inside a
+    /// `GGAA`/`GGAG` repeat. One read is aligned with an 8-base insertion nine bases before the
+    /// SNP. A read with the SNP that ends 8 to 20 bases past it has the same bases as a read
+    /// with that insertion and no SNP. Six reads show the SNP in their middle; in a column of
+    /// eleven one read's insertion is not the sample's. Until 2026-12-23 the four ends were
+    /// soft-clipped at the insertion, and the SNP lost them (13 reads to 9, `1/1` to `0/1`).
+    #[test]
+    fn an_end_the_samples_snp_explains_stays_when_one_read_writes_the_indel() {
+        const FIRST: u32 = 41_643_480;
+        let contig = around(
+            b"TGGGTGCCTCGTAGGTGCTTAATAAATGTTAAACCACACAGCACAGGAAGGAGGGAAGGAGGGAAGGAGG\
+              GAAGGAAGGAAGGAAGGAAGGAAGGAAGGAGGGAGGGAGGGAGGGAGGGAGGGAAGGAGGGAAGGAAGGAA",
+        );
+        let at = |position: u32| position - FIRST + 201;
+        let (anchor, snp) = (at(41_643_523), at(41_643_532));
+        let mut sample = contig.clone();
+        sample[(snp - 1) as usize] = b'A';
+        let mut seq = piece(&contig, anchor - 40, anchor);
+        seq.extend_from_slice(b"AGGAAGGA");
+        seq.extend(piece(&contig, anchor + 1, anchor + 60));
+        let writer = read(
+            "writer",
+            anchor - 40,
+            vec![
+                CigarOp::Match(41),
+                CigarOp::Insertion(8),
+                CigarOp::Match(60),
+            ],
+            seq,
+        );
+        // The four ends of the site: 8, 11, 12 and 20 bases past the SNP.
+        let ends: Vec<PreparedRead> = [540, 543, 544, 552]
+            .into_iter()
+            .map(|last| {
+                let last = at(41_643_000 + last);
+                let name = format!("end{last}");
+                let seq = piece(&sample, last - 89, last);
+                read(&name, last - 89, vec![CigarOp::Match(90)], seq)
+            })
+            .collect();
+        let witnesses = (0..6).map(|i| {
+            let from = snp - 25 - 10 * i;
+            let name = format!("witness{i}");
+            let seq = piece(&sample, from, from + 99);
+            read(&name, from, vec![CigarOp::Match(100)], seq)
+        });
+        let mut reads = vec![writer.clone()];
+        reads.extend(ends.iter().cloned());
+        reads.extend(witnesses);
+        let out = judged_on(contig.clone(), reads, None);
+        for end in &ends {
+            let judged = named(&out, &end.qname);
+            assert_eq!(judged.cigar, vec![CigarOp::Match(90)], "{}", end.qname);
+            assert_eq!(judged.alignment_end, end.alignment_end, "{}", end.qname);
+            assert_eq!(judged.differences, vec![(snp, 0)], "{}", end.qname);
+        }
+        // With no read showing the SNP in its middle nothing speaks for the ends as aligned, and
+        // they take the insertion the one read writes.
+        let mut reads = vec![writer];
+        reads.extend(ends.iter().cloned());
+        let out = judged_on(contig, reads, None);
+        for end in &ends {
+            let before = anchor - end.alignment_start + 1;
+            assert_eq!(
+                named(&out, &end.qname).cigar,
+                vec![
+                    CigarOp::Match(before),
+                    CigarOp::Insertion(8),
+                    CigarOp::Match(90 - before - 8)
+                ],
+                "{}",
+                end.qname
+            );
+        }
+    }
+
+    /// **Past a long insertion the reads that show its bases as a substitution are cut ends too,
+    /// and an end is not left as aligned on their word.** The sample carries a 24-base insertion
+    /// after the anchor: a second copy of the 24 bases that follow, with one base changed. One
+    /// read writes it. Four reads that end 28 bases past the anchor are laid without the gap and
+    /// show the changed base as a substitution 23 bases from their end, where it counts as
+    /// shown "in their middle". A read that ends 10 bases past the anchor shows the same
+    /// substitution and nothing else: it stops inside the inserted bases and is clipped at the
+    /// insertion, as before the readings were weighed.
+    #[test]
+    fn past_a_long_insertion_an_end_is_not_left_as_aligned_on_the_word_of_other_cut_ends() {
+        let contig = bases();
+        let mut inserted = stretch(ANCHOR + 1, ANCHOR + 24);
+        inserted[4] = if inserted[4] == b'A' { b'C' } else { b'A' };
+        let mut sample = stretch(1, ANCHOR);
+        sample.extend_from_slice(&inserted);
+        sample.extend(stretch(ANCHOR + 1, 400));
+        let mut seq = stretch(100, ANCHOR);
+        seq.extend_from_slice(&inserted);
+        seq.extend(stretch(ANCHOR + 1, 200));
+        let writer = read(
+            "writer",
+            100,
+            vec![
+                CigarOp::Match(50),
+                CigarOp::Insertion(24),
+                CigarOp::Match(51),
+            ],
+            seq,
+        );
+        // Laid without the gap, a read of the sample has the sample's own coordinates.
+        let straight = |name: &str, from: u32, to: u32| {
+            read(
+                name,
+                from,
+                vec![CigarOp::Match(to - from + 1)],
+                piece(&sample, from, to),
+            )
+        };
+        let mut reads = vec![writer, straight("end", 60, ANCHOR + 10)];
+        reads.extend((0..4).map(|i| straight(&format!("cut{i}"), 40 + 5 * i, ANCHOR + 28)));
+        let out = judged_on(contig, reads, None);
+        let end = named(&out, "end");
+        assert_eq!(
+            end.cigar,
+            vec![CigarOp::Match(ANCHOR - 59), CigarOp::SoftClip(10)]
+        );
+        assert_eq!(end.alignment_end, ANCHOR);
+    }
+
+    /// **Of two indels an end fits, the one the sample carries is taken, and the end keeps the
+    /// sample's SNP beyond it** — HG002 chr7:143,341,599. Both copies carry a 3-base deletion
+    /// inside an `AAT` repeat and, 28 bases on, `T>A`. Six reads write the deletion and show the
+    /// SNP. One read that ends in the repeat is aligned with a 4-base deletion 21 bases further
+    /// on, which explains its last 9 bases without the SNP. Three ends the aligner soft-clipped
+    /// fit that 4-base deletion with every base the reference's, and fit the 3-base deletion
+    /// with one base the sample's SNP. Until 2026-12-23 only the first counted as a fit: the
+    /// ends were rewritten to the 4-base deletion and put the reference's `T` on the SNP
+    /// (reference reads 1 to 4 of 37, `1/1` to `0/1` at QUAL 993).
+    #[test]
+    fn of_two_indels_an_end_fits_the_one_the_sample_carries_is_taken_with_its_snp() {
+        const FIRST: u32 = 143_341_540;
+        let contig = around(
+            b"CAGAGTGAGACTCTGCCTCAAATAATAATAATTAATAATAATAATAATAATAATAATTTTAAAAAATAAT\
+              AAAATAAAATGCTCAGTGAATAATCATCCAA",
+        );
+        let at = |position: u32| position - FIRST + 201;
+        // The anchors of the two deletions, the SNP, and the last base an end reaches as aligned.
+        let (three, four, snp, last) = (
+            at(143_341_571),
+            at(143_341_592),
+            at(143_341_599),
+            at(143_341_593),
+        );
+        // The sample's sequence: the three bases after `three` gone, `A` at the SNP. Before the
+        // deletion its coordinates are the contig's.
+        let mut sample = contig.clone();
+        sample[(snp - 1) as usize] = b'A';
+        sample.drain(three as usize..(three + 3) as usize);
+        let carrier = |i: u32| {
+            let (from, to) = (three - 40 - 5 * i, snp + 30 + 5 * i);
+            read(
+                &format!("carrier{i}"),
+                from,
+                vec![
+                    CigarOp::Match(three - from + 1),
+                    CigarOp::Deletion(3),
+                    CigarOp::Match(to - three - 3),
+                ],
+                piece(&sample, from, to - 3),
+            )
+        };
+        // Laid straight on, the sample's bases match the repeat up to `last`; the read with the
+        // 4-base deletion goes on from there.
+        let other = |i: u32| {
+            let from = four - 60 - 3 * i;
+            let aligned = four - from + 1;
+            read(
+                &format!("other{i}"),
+                from,
+                vec![
+                    CigarOp::Match(aligned),
+                    CigarOp::Deletion(4),
+                    CigarOp::Match(9),
+                ],
+                piece(&sample, from, from + aligned + 8),
+            )
+        };
+        let from = last - 99;
+        let ends: Vec<PreparedRead> = [4, 5, 7]
+            .into_iter()
+            .map(|clip| {
+                read(
+                    &format!("end{clip}"),
+                    from,
+                    vec![CigarOp::Match(100), CigarOp::SoftClip(clip)],
+                    piece(&sample, from, last + clip),
+                )
+            })
+            .collect();
+        let mut reads: Vec<PreparedRead> = (0..6).map(carrier).collect();
+        reads.push(other(0));
+        reads.extend(ends.iter().cloned());
+        let out = judged_on(contig.clone(), reads.clone(), None);
+        for (end, clip) in ends.iter().zip([4, 5, 7]) {
+            let judged = named(&out, &end.qname);
+            assert_eq!(
+                judged.cigar,
+                vec![
+                    CigarOp::Match(three - from + 1),
+                    CigarOp::Deletion(3),
+                    CigarOp::Match(last - three + clip)
+                ],
+                "{}",
+                end.qname
+            );
+            assert_eq!(judged.alignment_end, last + 3 + clip, "{}", end.qname);
+            assert_eq!(judged.differences, vec![(snp, 0)], "the SNP is kept");
+        }
+        // When the sample carries the 4-base deletion as well (six reads write it), its reads do
+        // not tell the two apart, and the ends are clipped at the first of them.
+        reads.extend((1..6).map(other));
+        let out = judged_on(contig, reads, None);
+        for end in &ends {
+            let judged = named(&out, &end.qname);
+            assert_eq!(judged.alignment_end, three, "{}", end.qname);
+            assert_eq!(
+                judged.cigar.first(),
+                Some(&CigarOp::Match(three - from + 1)),
+                "{}",
+                end.qname
+            );
+            assert!(matches!(judged.cigar.last(), Some(CigarOp::SoftClip(_))));
+        }
+    }
+
+    /// **A left end that carries the indel and, before it, a SNP of the same copy is rewritten
+    /// and keeps the SNP.** Three reads write the one-base deletion after the anchor and show a
+    /// substitution two bases before it. A read that starts four bases before the deletion,
+    /// laid one base to the right without the gap, fits the deletion once the substitution is
+    /// taken for the sample's. Until 2026-12-23 every base before the indel had to be the
+    /// reference's, and this end was left as aligned.
+    #[test]
+    fn a_left_end_with_the_samples_snp_before_its_indel_is_rewritten_and_keeps_it() {
+        let snp = ANCHOR - 2;
+        let reference = bases()[(snp - 1) as usize];
+        let shown = if reference == b'A' { b'C' } else { b'A' };
+        let carrier = |name: &str, from: u32, to: u32| {
+            let mut carrier = gapped(name, from, to);
+            carrier.seq[(snp - from) as usize] = shown;
+            carrier
+        };
+        let mut seq = stretch(ANCHOR - 3, ANCHOR);
+        seq[1] = shown;
+        seq.extend(stretch(ANCHOR + 2, 250));
+        let left = read("left", ANCHOR - 2, vec![CigarOp::Match(104)], seq);
+        let out = judged(vec![
+            carrier("carrier1", 100, 200),
+            carrier("carrier2", 105, 210),
+            carrier("carrier3", 110, 220),
+            left,
+        ]);
+        let left = named(&out, "left");
+        assert_eq!(
+            left.cigar,
+            vec![CigarOp::Match(4), CigarOp::Deletion(1), CigarOp::Match(100)]
+        );
+        assert_eq!(
+            (left.alignment_start, left.alignment_end),
+            (ANCHOR - 3, 250)
+        );
+        assert_eq!(left.differences, vec![(snp, u32::from(base_index(shown)))]);
     }
 
     /// An insertion of four bases one read writes. A carrier whose last seven bases were
