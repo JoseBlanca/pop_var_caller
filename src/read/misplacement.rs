@@ -100,7 +100,7 @@ use std::collections::{BTreeMap, VecDeque};
 use crate::bam::alignment_input::CigarOp;
 use crate::float;
 use crate::read::PreparedRead;
-use crate::read::indel_read_end::IndelReadEnds;
+use crate::read::indel_read_end::{self, IndelReadEnds};
 use crate::ref_seq::{RawRefSeq, RefSeqError};
 use crate::types::ContigId;
 
@@ -494,6 +494,15 @@ impl MisplacementLookahead {
             && let Some(ends) = self.read_ends.as_mut()
         {
             ends.take(read, reference);
+        }
+    }
+
+    /// Tell the read-end rule which stretch the walk fed by this stream writes records for
+    /// ([`IndelReadEnds::walk_within`]), 1-based and inclusive. Nothing when the rule is off.
+    pub fn walk_read_ends_within(&mut self, first: u64, last: u64) {
+        if let Some(ends) = self.read_ends.as_mut() {
+            let bound = |position: u64| u32::try_from(position).unwrap_or(u32::MAX);
+            ends.walk_within(bound(first), bound(last));
         }
     }
 
@@ -906,7 +915,11 @@ impl MisplacementLookahead {
         if let Some(mut ends) = self.read_ends.take() {
             ends.note_depth(
                 read.alignment_start,
-                (read.alignment_start..=read.alignment_end).map(|at| self.reads_at(at)),
+                (read.alignment_start
+                    ..=read
+                        .alignment_end
+                        .saturating_add(indel_read_end::INTERIOR_MARGIN))
+                    .map(|at| self.reads_at(at)),
             );
             self.read_ends = Some(ends);
         }
