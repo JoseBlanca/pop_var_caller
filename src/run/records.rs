@@ -288,7 +288,8 @@ where
 /// lies on one side of it; a haplotype's reads lie on both sides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LongerReread {
-    /// The rule as it is by default: re-read in every sample.
+    /// The rule as written above: re-read in every sample. In force without the read-level rule
+    /// (`PVC_INDEL_READ_END=one-base` or `off`), which was the default until 2026-12-22.
     EverySample,
     /// Re-read only **in the samples** where at least [`ON_THE_CUT_SIDE_OF_FOUR`] in four of the
     /// spelling's complete reads lie on the side a read cut short lies on. In force with the
@@ -438,7 +439,7 @@ fn alleles_the_record_writes<'a>(
 }
 
 /// [`reread_spellings_cut_short`] with the one-base case's setting given, not read from the
-/// environment, and the longer case as it is by default.
+/// environment, and the longer case re-read in every sample ([`LongerReread::EverySample`]).
 #[cfg(test)]
 pub(crate) fn reread_spellings_cut_short_with<R>(
     reference: &R,

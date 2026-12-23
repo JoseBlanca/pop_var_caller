@@ -1804,7 +1804,7 @@ fn longer_locus(samples: &[&[(usize, u32, u32)]], longer: LongerReread) -> Cohor
 /// rule: 16 reads of the deletion and 16 of the SNP, the SNP's lying on both sides of the locus as
 /// a haplotype's reads do. The shape of GIAB HG06807 chr14:73937068, where the read-level rule had
 /// clipped four ambiguous SNP reads, the counts tied, and the 16 left were re-read as the deletion
-/// cut short: a true `1|2` called `1/1`. By default the same rows are re-read, as before.
+/// cut short: a true `1|2` called `1/1`. Without the read-level rule the same rows are re-read.
 #[test]
 fn under_the_read_level_rule_a_snp_whose_reads_lie_on_both_sides_is_not_reread_as_a_deletion() {
     let rows: &[(usize, u32, u32)] = &[(1, 16, 8), (2, 16, 8)];
@@ -1812,8 +1812,8 @@ fn under_the_read_level_rule_a_snp_whose_reads_lie_on_both_sides_is_not_reread_a
     assert!(kept.per_sample[0].partials.is_empty(), "{kept:?}");
     assert_eq!(kept.per_sample[0].supported.len(), 2);
 
-    let by_default = longer_locus(&[rows], LongerReread::EverySample);
-    let partials = &by_default.per_sample[0].partials;
+    let in_every_sample = longer_locus(&[rows], LongerReread::EverySample);
+    let partials = &in_every_sample.per_sample[0].partials;
     assert_eq!(partials.len(), 1, "{partials:?}");
     assert_eq!(&*partials[0].bases, b"TAAAAAA");
 }

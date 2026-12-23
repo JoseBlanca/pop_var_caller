@@ -390,8 +390,12 @@ struct HeldRead {
 ///
 /// Reads go in in stream order ([`hold`](Self::hold)) and come out in the same order
 /// ([`release`](Self::release)), each with its [`ln_placed`](PreparedRead::ln_placed) set.
-/// Nothing else about a read changes. Reads that only fill columns go in through
-/// [`add_context`](Self::add_context) and never come out.
+/// Nothing else about a read changes, **unless the read-end rule is on, which it is by default**
+/// ([`with_read_ends`](Self::with_read_ends)): then a read comes out through
+/// [`release_to_read_ends`](Self::release_to_read_ends) and
+/// [`pop_read_end`](Self::pop_read_end), its alignment may have been rewritten at either end,
+/// and the reads come out in the order of their starts as rewritten. Reads that only fill
+/// columns go in through [`add_context`](Self::add_context) and never come out.
 pub struct MisplacementLookahead {
     model: MisplacementModel,
     /// Whether MAPQ stays in the read ([`ReadStray::Off`]) or leaves it for the table.

@@ -94,7 +94,7 @@ use crate::ref_seq::{RawRefSeq, RefSeqError};
 use crate::types::ContigId;
 
 /// How far from a read's aligned end an indel is looked for, in reference bases: the reach of
-/// the experiment this rule was measured against (`tmp/day/indels/endfix.py`), longer than the
+/// the experiment this rule was measured against (the report the module documentation names, part 10), longer than the
 /// tail bwa-mem leaves ungapped or clipped past a deletion of 50 bases.
 pub const END_REACH: u32 = 60;
 
