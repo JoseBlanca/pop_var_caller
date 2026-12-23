@@ -658,7 +658,14 @@ impl GroupedExactPosteriorScratch {
             let p = 1.0 - end_width * s[j];
             let lw = float::ln(w[j]) + b * float::ln(end_width) - float::ln(b)
                 + (a - 1.0) * float::ln(p);
-            self.add_ancestral_point(p, lw, lw);
+            // **A point that rounds to 1 keeps its distance from 1.** Under a seed whose
+            // reference concentration is tiny (an STR allele at the seed's floor of 1e-12) the
+            // rule's first nodes are that small, `1 − e·s` is exactly 1, and a drift Beta whose
+            // second parameter is `(1 − p₀)·c = 0` has no density: `lgamma(0)` stopped the run.
+            // The distance is `e·s`, known exactly. Every point below 1 keeps `1 − p₀` and its
+            // bits.
+            let complement = if p < 1.0 { 1.0 - p } else { end_width * s[j] };
+            self.add_ancestral_point_at(p, complement, lw, lw);
         }
 
         // 3, first half: the scan.
@@ -793,6 +800,18 @@ impl GroupedExactPosteriorScratch {
 
     /// Add an ancestral point: every group's drift densities, end moments and `ln I_g` there.
     fn add_ancestral_point(&mut self, p0: f64, log_weight: f64, scan: f64) -> usize {
+        self.add_ancestral_point_at(p0, 1.0 - p0, log_weight, scan)
+    }
+
+    /// [`Self::add_ancestral_point`] with `1 − p₀` given, for a point so near 1 that the
+    /// subtraction would lose it.
+    fn add_ancestral_point_at(
+        &mut self,
+        p0: f64,
+        complement: f64,
+        log_weight: f64,
+        scan: f64,
+    ) -> usize {
         for (g, group) in self.groups.iter_mut().enumerate() {
             let c = self.drift_concentration[g];
             let start = group.log_drift.len();
@@ -806,6 +825,7 @@ impl GroupedExactPosteriorScratch {
                 &group.end_log_evidence,
                 group.end_width,
                 p0,
+                complement,
                 c,
                 Some(&mut group.log_drift[start..]),
             );
@@ -832,6 +852,7 @@ impl GroupedExactPosteriorScratch {
                 &group.end_log_evidence,
                 group.end_width,
                 p0,
+                1.0 - p0,
                 self.drift_concentration[g],
                 None,
             )
@@ -1262,7 +1283,7 @@ impl GroupedExactPosteriorScratch {
 /// density at each of the group's points is written there.
 #[allow(
     clippy::too_many_arguments,
-    reason = "one group's points, its ends, and the ancestral frequency"
+    reason = "one group's points, its ends, and the ancestral frequency with its distance from 1"
 )]
 fn log_drift_integral(
     frequency: &[f64],
@@ -1273,11 +1294,12 @@ fn log_drift_integral(
     end_log_evidence: &[f64; 4],
     end_width: f64,
     p0: f64,
+    complement: f64,
     concentration: f64,
     mut drift: Option<&mut [f64]>,
 ) -> (f64, [f64; 2 * MOMENTS]) {
     let a = p0 * concentration;
-    let b = (1.0 - p0) * concentration;
+    let b = complement * concentration;
     let log_beta = lgamma(a) + lgamma(b) - lgamma(concentration);
     let reference = log_evidence
         .iter()

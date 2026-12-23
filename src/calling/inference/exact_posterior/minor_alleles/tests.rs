@@ -451,3 +451,88 @@ fn normalised_share_moments_stay_those_of_a_share() {
     normalise_share_moments(&mut mean, &mut second);
     assert_eq!(second, [0.3, 0.1, 0.05]);
 }
+
+/// [`run`] with the seed and each row's inbreeding given.
+fn run_with(
+    logs: &[Vec<LogProb>],
+    allele_count: usize,
+    shares: &[Vec<f64>],
+    drift_fst: &[f64],
+    seed: &[f64],
+) -> MinorAllelesScratch {
+    let table = GenotypeTable::build(Ploidy::DIPLOID, allele_count);
+    let mut scratch = MinorAllelesScratch::default();
+    scratch.compute(
+        logs.iter()
+            .zip(shares)
+            .enumerate()
+            .map(|(row, (l, s))| MultiAlleleRow {
+                log_likelihoods: l,
+                inbreeding: inbreeding(row),
+                shares: s,
+            }),
+        &table.view(),
+        seed,
+        drift_fst,
+    );
+    scratch
+}
+
+/// A cohort of `rows` samples in two groups at an STR-like locus of three alleles: two in three
+/// show 20 reads of the reference allele, one in three 20 reads of allele 1, and sample 1 shows
+/// `carrier` and has `carrier_shares` in the two groups. Allele 2's seed is the floor an STR
+/// seed gives a length its fit put no mass on (`genotype_prior::seed_ssr`), 1e-12.
+fn floor_allele_cohort(
+    rows: usize,
+    carrier: [u32; 3],
+    carrier_shares: [f64; 2],
+) -> (Vec<Vec<LogProb>>, Vec<Vec<f64>>, [f64; 3]) {
+    let mut counts = vec![[20_u32, 0, 0]; rows];
+    for (row, c) in counts.iter_mut().enumerate() {
+        if row % 3 == 0 {
+            *c = [0, 20, 0];
+        }
+    }
+    counts[1] = carrier;
+    let logs = counts.iter().map(|c| log_likelihoods(c)).collect();
+    let shares = (0..rows)
+        .map(|row| {
+            if row == 1 {
+                carrier_shares.to_vec()
+            } else if row % 2 == 0 {
+                vec![1.0, 0.0]
+            } else {
+                vec![0.0, 1.0]
+            }
+        })
+        .collect();
+    (logs, shares, [5.0, 0.3, 1e-12])
+}
+
+/// The genotypes of a diploid three-allele table, in its order.
+const HOM_REF: usize = 0;
+const HOM_FIRST: usize = 2;
+const REF_SECOND: usize = 3;
+const HOM_SECOND: usize = 5;
+
+#[test]
+fn an_allele_seeded_at_the_floor_does_not_stop_a_cohort_in_groups() {
+    // Every sample wholly in one of two groups, none carrying allele 2, whose seed is 1e-12.
+    // The integral over allele 1's share among the minor alleles then has a Beta seed of
+    // (1e-12, 0.3), its end rule's last point rounds to a frequency of exactly 1, and the drift
+    // Beta there had a second parameter of 0: `lgamma requires x > 0, got 0` stopped the run.
+    let rows = 12;
+    let (logs, shares, seed) = floor_allele_cohort(rows, [20, 0, 0], [0.0, 1.0]);
+    let scratch = run_with(&logs, 3, &shares, &[0.2, 0.2], &seed);
+    for row in 0..rows {
+        let posterior = scratch.posterior(row);
+        let total: f64 = posterior.iter().sum();
+        assert!((total - 1.0).abs() < 1e-12, "row {row}: {posterior:?}");
+        let called = if row % 3 == 0 && row != 1 {
+            HOM_FIRST
+        } else {
+            HOM_REF
+        };
+        assert!(posterior[called] > 0.99, "row {row}: {posterior:?}");
+    }
+}
