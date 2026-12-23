@@ -197,14 +197,14 @@ impl<R: RefSeq> LeftAlignPreparer<R> {
         scratch: &mut LeftAlignScratch,
         prior: f64,
     ) -> Result<(), ReadPrepError> {
-        use crate::read::shift_check::{MAX_SHIFT, cap_shift_explained_bases};
+        use crate::read::shift_check::{cap_shift_explained_bases, max_shift};
         use crate::ref_seq::RefSeqError;
         let span = u64::from(cigar_ref_span(&read.cigar));
         if span == 0 || read.qual.len() != read.seq.len() {
             return Ok(());
         }
         let contig = ContigId(u32::try_from(read.ref_id).expect("ref_id fits u32"));
-        let margin = MAX_SHIFT as u64;
+        let margin = max_shift() as u64;
         let start = read.pos.saturating_sub(margin).max(1);
         let mut length = read.pos + span + margin - start;
         match self
@@ -228,7 +228,7 @@ impl<R: RefSeq> LeftAlignPreparer<R> {
             &scratch.shift_window,
             start,
             prior,
-            crate::read::shift_check::MIN_SHIFTED_SPAN,
+            crate::read::shift_check::min_shifted_span(),
             &mut scratch.shift,
         );
         Ok(())

@@ -84,6 +84,38 @@ pub fn shift_prior_phred() -> Option<f64> {
     })
 }
 
+/// The reach in force: [`MAX_SHIFT`], unless `PVC_SHIFT_REACH` names another number of bases
+/// (1 to 2,000). **An experiment's switch, not an interface**: it exists to measure a longer reach
+/// against the same build, for copies of a unit longer than 60 bases
+/// (`doc/devel/reports/day_2026-12-23_repsnp.md` in the dv-gap worktree).
+#[must_use]
+pub fn max_shift() -> i64 {
+    static REACH: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *REACH.get_or_init(|| {
+        std::env::var("PVC_SHIFT_REACH")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|x| (1..=2000).contains(x))
+            .unwrap_or(MAX_SHIFT)
+    })
+}
+
+/// The fewest aligned bases of a moved part in force: [`MIN_SHIFTED_SPAN`], unless
+/// `PVC_SHIFT_MIN_SPAN` names another (1 to 50). An experiment's switch like [`max_shift`]: a
+/// longer reach tries more shifts, so a short part matches one of them by chance more often
+/// (about `2 · reach · 4^-span`), and the floor has to rise with the reach.
+#[must_use]
+pub fn min_shifted_span() -> usize {
+    static SPAN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *SPAN.get_or_init(|| {
+        std::env::var("PVC_SHIFT_MIN_SPAN")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|x| (1..=50).contains(x))
+            .unwrap_or(MIN_SHIFTED_SPAN)
+    })
+}
+
 /// **Eight bases**: the fewest aligned bases the moved part of a read may have.
 ///
 /// Without a floor the check could move a read's last (or first) base alone. Any base matches the
@@ -127,8 +159,8 @@ pub struct BestShift {
 
 /// Cap the quality of the bases a shifted alignment would explain, in place. `window` is the
 /// reference from 1-based `window_start`; it must cover the read's aligned span widened by
-/// [`MAX_SHIFT`] on each side where the contig allows. Returns the best shift when one was
-/// applied.
+/// the reach in force ([`max_shift`]) on each side where the contig allows. Returns the best
+/// shift when one was applied.
 #[allow(clippy::too_many_arguments)] // the read, the reference window it is checked against, the prior, scratch
 pub fn cap_shift_explained_bases(
     cigar: &[CigarOp],
@@ -139,6 +171,36 @@ pub fn cap_shift_explained_bases(
     window_start: u64,
     prior_phred: f64,
     min_span: usize,
+    scratch: &mut ShiftScratch,
+) -> Option<BestShift> {
+    cap_bases_explained_within(
+        cigar,
+        read_pos,
+        seq,
+        qual,
+        window,
+        window_start,
+        prior_phred,
+        min_span,
+        max_shift(),
+        scratch,
+    )
+}
+
+/// [`cap_shift_explained_bases`] with the reach given: shifts of 1 to `reach` bases either way
+/// are tried. `window` must cover the read's aligned span widened by `reach` on each side where
+/// the contig allows.
+#[allow(clippy::too_many_arguments)] // as above, plus the reach
+pub fn cap_bases_explained_within(
+    cigar: &[CigarOp],
+    read_pos: u64,
+    seq: &[u8],
+    qual: &mut [u8],
+    window: &[u8],
+    window_start: u64,
+    prior_phred: f64,
+    min_span: usize,
+    reach: i64,
     scratch: &mut ShiftScratch,
 ) -> Option<BestShift> {
     let pairs = &mut scratch.pairs;
@@ -185,7 +247,7 @@ pub fn cap_shift_explained_bases(
     }));
     let mut best: Option<BestShift> = None;
     let dw = &mut scratch.delta_weight;
-    for d in (-MAX_SHIFT..=MAX_SHIFT).filter(|d| *d != 0) {
+    for d in (-reach..=reach).filter(|d| *d != 0) {
         let first = pairs[0].1 as i64 + d;
         let last = pairs[n - 1].1 as i64 + d;
         if first < 0 || last >= window.len() as i64 || pairs[n - 1].1 >= window.len() {
@@ -321,6 +383,66 @@ mod tests {
             &mut scratch,
         );
         (qual, best)
+    }
+
+    /// GRCh38 chr15:91270651-91271050: unique sequence, then an array of a 27-base unit
+    /// (`GGTGAATCCTGTGGATGATGGGGGGAT`) whose copies differ from one another at a few bases.
+    const CHR15_ARRAY: &[u8] = b"GGCAGAAAGTGGAGACTTTTGATCCACTCTGTCATTTTAACTTTGCTCAGCTTCTCCGGGCTTTCAGCAAACTGCTGGGTGGGAGTGAGGAGGAAACAGGGGCTGAAGAAAGCAGTGTTGAATCCTGTGGATGATGGGGGGATGGTGAATCCTGTGGATGATGGGGGGATGGTGAATCCTGTGGATGATGGGGGGACGGTGAATCCTGTGGATGATGGGCGGACGGTGAATCTTGTGGATGATGGGAGGACGGTGAGTCCTGTGGACGATGGGAGGACGGTGAGTCCTGTGGACGATGGGAGGACGGTGAGTCCTGTGGATGATGGGCGGACGGTGAGTCCTGTGGATGATGGGAGGACGGTGAGTCCTGTGGATGATCGGAGGACGGTGAGTCCTGTGG";
+    const CHR15_ARRAY_START: u64 = 91_270_651;
+
+    /// A read of HG06807 (30x, bwa-mem2) placed at chr15:91270728 as `151M`. The sample lacks
+    /// three copies of the unit there (81 bases), the aligner wrote the read without the gap, and
+    /// the read shows `G>A` at 91270816, `T>C` at 91270820 and `A>G` at 91270826: the bases of
+    /// the copy 81 bases to the right. pvc 77d516b1 called all three as heterozygous SNPs.
+    const CHR15_READ: &[u8] = b"GGTGGGAGTGAGGAGGAAACAGGGGCTGAAGAAAGCAGTGTTGAATCCTGTGGATGATGGGGGGATGGTGAATCCTGTGGATGATGGGAGGACGGTGAGTCCTGTGGATGATGGGAGGACGGTGAGTCCTGTGGATGATGGGAGGACGGTG";
+    const CHR15_READ_START: u64 = 91_270_728;
+
+    fn chr15_qualities_after(reach: i64, min_span: usize) -> (Vec<u8>, Option<BestShift>) {
+        let mut qual = vec![35u8; CHR15_READ.len()];
+        let cigar = [CigarOp::Match(CHR15_READ.len() as u32)];
+        let best = cap_bases_explained_within(
+            &cigar,
+            CHR15_READ_START,
+            CHR15_READ,
+            &mut qual,
+            CHR15_ARRAY,
+            CHR15_ARRAY_START,
+            SHIFT_PRIOR_PHRED,
+            min_span,
+            reach,
+            &mut ShiftScratch::default(),
+        );
+        (qual, best)
+    }
+
+    fn chr15_quality_at(qual: &[u8], position: u64) -> u8 {
+        qual[(position - CHR15_READ_START) as usize]
+    }
+
+    #[test]
+    fn a_read_three_copies_off_is_explained_only_when_the_reach_covers_81_bases() {
+        let false_snps = [91_270_816u64, 91_270_820, 91_270_826];
+        // A copy a whole number of units along, past 60 bases, explains the three bases, so they
+        // are capped near zero. (The copy three units along explains these three; the one five
+        // units along explains the read's later bases too, and is the best.)
+        let (qual, best) = chr15_qualities_after(500, 10);
+        let best = best.expect("a shift within 500 bases explains the read's end");
+        assert!(
+            best.shift > MAX_SHIFT && best.shift % 27 == 0,
+            "shift {}",
+            best.shift
+        );
+        for p in false_snps {
+            assert!(chr15_quality_at(&qual, p) <= 2, "base at {p} still counts");
+        }
+        // The part of the read before the array is not touched.
+        assert!(qual[..80].iter().all(|&q| q == 35));
+        // Within 60 bases no copy explains all three.
+        let (qual, _) = chr15_qualities_after(MAX_SHIFT, MIN_SHIFTED_SPAN);
+        assert!(
+            false_snps.iter().any(|&p| chr15_quality_at(&qual, p) >= 20),
+            "the 60-base reach already explained the read"
+        );
     }
 
     #[test]
