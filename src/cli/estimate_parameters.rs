@@ -686,6 +686,11 @@ fn fit_and_assemble(
         &parameters.view(),
     )
     .map_err(|source| EstimateParametersCliError::MisplacementSites { source })?;
+    for line in
+        misplacement::lines_for_what_was_not_fitted(&misplacement_shapes, misplacement.as_ref())
+    {
+        crate::parameter_estimation::progress::note(line);
+    }
     if let Some(section) = &misplacement {
         crate::parameter_estimation::progress::note(format!(
             "misplacement: {} read group(s) of {} deep sample(s) fitted from the census in \

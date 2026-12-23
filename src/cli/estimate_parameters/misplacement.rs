@@ -30,8 +30,8 @@ use crate::parameter_estimation::joint::contamination::ContaminationEstimate;
 use crate::parameter_estimation::joint::fit::JointFit;
 use crate::parameter_estimation::joint::reference_in_foreign::ReferenceInForeign;
 use crate::parameter_estimation::misplacement_table::{
-    FitSite, MapqSpan, ReadGroupFit, SampleRoute, SampledSites, SitePrior, fit_own_reads,
-    foreign_share, table_of,
+    FitSite, MIN_CLASS_READS, MIN_MEAN_DEPTH_FOR_OWN_READS, MapqSpan, ReadGroupFit, SampleRoute,
+    SampledSites, SitePrior, fit_own_reads, foreign_share, table_of,
 };
 use crate::read::read_class::ReadGroupShape;
 use crate::run::{OpenPspCohort, SampleMisplacementShape};
@@ -304,6 +304,62 @@ fn rows_of(
     }
 }
 
+/// **What the log says about each table this run did not fit** (review 2026-12-23), one line
+/// each; empty where every deep read group got its table. Before it, a cohort with no sample of
+/// 15 reads a position or more ran through `estimate-parameters` without a word about
+/// misplacement, and a deep read group left without a table showed only its count of sites.
+///
+/// - **No deep sample**: no table is fitted here. Which numbers calling then uses depends on the
+///   cohort: a sample alone is scored at the mapping quality its aligner states; in a cohort,
+///   `call-from-psps`'s first pass fits each sample from the sites the other samples settle.
+/// - **Deep samples whose censuses keep no sites** (`section` is `None`): psps walked without the
+///   read-stray model.
+/// - **A deep read group without a floor** (`no_floor`): its reads of the top mapping quality at
+///   the fit's sites were under [`MIN_CLASS_READS`], so its excesses cannot be read off.
+pub(super) fn lines_for_what_was_not_fitted(
+    shapes: &[SampleMisplacementShape],
+    section: Option<&Misplacement>,
+) -> Vec<String> {
+    let deep = shapes
+        .iter()
+        .filter(|sample| sample.route == SampleRoute::OwnReads)
+        .count();
+    if deep == 0 {
+        let then = if shapes.len() == 1 {
+            "the sample is alone, so calling scores its reads at the mapping quality the aligner \
+             states"
+        } else {
+            "call-from-psps's first pass fits each sample's table from the sites the other \
+             samples settle"
+        };
+        return vec![format!(
+            "misplacement: no sample has {MIN_MEAN_DEPTH_FOR_OWN_READS} reads a position or more, \
+             so no misplacement table and no foreign share is fitted here; {then}"
+        )];
+    }
+    let Some(section) = section else {
+        return vec![format!(
+            "misplacement: {deep} sample(s) have {MIN_MEAN_DEPTH_FOR_OWN_READS} reads a position \
+             or more, but their psps keep no sites for the fit (psps written without the \
+             read-stray model), so no misplacement table is fitted"
+        )];
+    };
+    section
+        .read_groups
+        .iter()
+        .filter(|row| row.floor.is_none())
+        .map(|row| {
+            format!(
+                "misplacement: sample {}, read group {}: no table. Its reads of the top mapping \
+                 quality at the {} site(s) the fit read are under the {MIN_CLASS_READS} a floor \
+                 needs; calling scores its reads at the mapping quality the aligner states, and \
+                 it gets no foreign share from the floor",
+                row.sample, row.read_group, row.sites
+            )
+        })
+        .collect()
+}
+
 /// **Research aid, not a feature**: with `PVC_MISPLACEMENT_DUMP=<path>` set, each deep read
 /// group's fit sites are appended to that file as TSV (site, weight, prior, class, reference
 /// reads, alternative reads, base error), one line a class at a site, so fit variants can be tried
@@ -502,5 +558,59 @@ mod tests {
             "every class row belongs to a row"
         );
         assert!(!section.classes.is_empty());
+    }
+
+    /// **A run that fits no table says so, and why** (review 2026-12-23): a lone shallow sample,
+    /// a shallow cohort, deep samples whose psps keep no sites, and a deep read group without a
+    /// floor each get a line; a deep read group with its table gets none.
+    #[test]
+    fn the_log_names_each_table_that_was_not_fitted() {
+        use crate::calling::parameters_file::tests_support::an_estimate_parameters_row;
+        let sample = |route| SampleMisplacementShape {
+            route,
+            read_groups: vec![(ReadGroupId(0), ReadGroupShape::FALLBACK)],
+            lowest_mapq: 20,
+        };
+        let alone = lines_for_what_was_not_fitted(&[sample(SampleRoute::ShallowAlone)], None);
+        assert_eq!(alone.len(), 1);
+        assert!(alone[0].contains("no sample has 15 reads a position or more"));
+        assert!(alone[0].contains("the mapping quality the aligner states"));
+
+        let cohort = lines_for_what_was_not_fitted(
+            &[
+                sample(SampleRoute::SettledSites),
+                sample(SampleRoute::SettledSites),
+            ],
+            None,
+        );
+        assert_eq!(cohort.len(), 1);
+        assert!(cohort[0].contains("first pass fits each sample's table"));
+
+        let deep = [
+            sample(SampleRoute::OwnReads),
+            sample(SampleRoute::SettledSites),
+        ];
+        let without_sites = lines_for_what_was_not_fitted(&deep, None);
+        assert_eq!(without_sites.len(), 1);
+        assert!(without_sites[0].contains("keep no sites for the fit"));
+
+        let with_floor = an_estimate_parameters_row();
+        assert!(with_floor.floor.is_some(), "the fixture's row has a floor");
+        let mut without_floor = an_estimate_parameters_row();
+        without_floor.sample = "floorless".to_owned();
+        without_floor.read_group = 3;
+        without_floor.fitted_from = "no_floor".to_owned();
+        without_floor.sites = 7;
+        without_floor.floor = None;
+        without_floor.foreign_share = None;
+        let section = Misplacement {
+            read_groups: vec![with_floor, without_floor],
+            classes: Vec::new(),
+        };
+        let lines = lines_for_what_was_not_fitted(&deep, Some(&section));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("sample floorless, read group 3: no table"));
+        assert!(lines[0].contains("7 site(s)"));
+        assert!(lines[0].contains("under the 100 a floor needs"));
     }
 }
