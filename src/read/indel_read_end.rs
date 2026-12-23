@@ -1230,14 +1230,10 @@ impl IndelReadEnds {
                 let pivot = anchor + slide + len + 1;
                 let head = lead + (pivot - first);
                 let rest = run - (pivot - first);
-                let Some(start) = (anchor + slide + 1).checked_sub(head).filter(|&s| s >= 1) else {
-                    return None;
-                };
+                let start = (anchor + slide + 1).checked_sub(head).filter(|&s| s >= 1)?;
                 // Written where other reads write it: the read reaches the anchor
                 // (`judge_left`).
-                let Some(before) = (anchor + 1).checked_sub(start).filter(|&b| b >= 1) else {
-                    return None;
-                };
+                let before = (anchor + 1).checked_sub(start).filter(|&b| b >= 1)?;
                 (
                     [
                         Some(CigarOp::Match(before)),
@@ -1252,12 +1248,9 @@ impl IndelReadEnds {
                 let pivot = anchor + slide + 1;
                 let head = lead + (pivot - first);
                 let rest = run - (pivot - first);
-                let Some(start) = (anchor + slide + 1)
+                let start = (anchor + slide + 1)
                     .checked_sub(head - len)
-                    .filter(|&s| s >= 1)
-                else {
-                    return None;
-                };
+                    .filter(|&s| s >= 1)?;
                 // Written where other reads write it, or after the read's first base when it
                 // begins past that and its own placement stays in the same locus (`judge_left`).
                 let before = anchor.max(start) - start + 1;
