@@ -90,7 +90,7 @@ use std::collections::{BTreeMap, VecDeque};
 use crate::bam::alignment_input::CigarOp;
 use crate::read::PreparedRead;
 use crate::read::misplacement::{MAX_HELD_READS, MIN_COUNTED_QUALITY, column_calls_variant};
-use crate::ref_seq::RawRefSeq;
+use crate::ref_seq::{RawRefSeq, RefSeqError};
 use crate::types::ContigId;
 
 /// How far from a read's aligned end an indel is looked for, in reference bases: the reach of
@@ -568,18 +568,28 @@ impl IndelReadEnds {
         let origin = read.alignment_start.saturating_sub(reach).max(1);
         let span = |last: u32| u64::from(last - origin + 1);
         let contig = ContigId(read.chrom_id);
-        // Past a contig's end the widest window is refused: narrower ones are tried, down to
-        // the read's own span.
-        let fetched = [reach, 128, 16, 0].into_iter().any(|beyond| {
-            reference
-                .fetch_raw_into(
-                    contig,
-                    u64::from(origin),
-                    span(read.alignment_end.saturating_add(beyond)),
-                    &mut self.reference,
-                )
-                .is_ok()
-        });
+        // A window that runs past the contig's end is refused, and the refusal says where the
+        // contig ends: the window is then taken up to its last base. Before 2026-12-23 narrower
+        // windows were tried instead (128, 16 and 0 bases past the read), so within 602 bases of
+        // a contig's end a right end was compared against too little reference to fit a deletion.
+        let wanted = span(read.alignment_end.saturating_add(reach));
+        let fetched = match reference.fetch_raw_into(
+            contig,
+            u64::from(origin),
+            wanted,
+            &mut self.reference,
+        ) {
+            Ok(()) => true,
+            Err(RefSeqError::OutOfBounds { contig_length, .. }) => {
+                let available = (contig_length + 1).saturating_sub(u64::from(origin));
+                available > 0
+                    && available < wanted
+                    && reference
+                        .fetch_raw_into(contig, u64::from(origin), available, &mut self.reference)
+                        .is_ok()
+            }
+            Err(_) => false,
+        };
         if !fetched {
             return;
         }
@@ -2467,5 +2477,41 @@ mod tests {
             named(&out, "end").cigar,
             vec![CigarOp::Match(90), CigarOp::Insertion(2), CigarOp::Match(4)]
         );
+    }
+
+    /// **A right end near a contig's end is compared with the contig's last bases** (review
+    /// 2026-12-23, finding 6). The contig has 400 bases; one read writes the deletion of base
+    /// 395, and a second read of the same molecule is laid without the gap on 310..=399. Carrying
+    /// the deletion it ends on base 400. Before, the reference past the read was not fetched this
+    /// close to the contig's end, nothing could be compared with base 400, and the end was left.
+    #[test]
+    fn a_right_end_near_the_contigs_end_is_reread_against_its_last_bases() {
+        let contig = bases();
+        let at = |from: u32, to: u32| contig[(from - 1) as usize..to as usize].to_vec();
+        let mut seq = at(300, 394);
+        seq.extend(at(396, 400));
+        let writer = read(
+            "writer",
+            300,
+            vec![CigarOp::Match(95), CigarOp::Deletion(1), CigarOp::Match(5)],
+            seq,
+        );
+        let mut seq = at(310, 394);
+        seq.extend(at(396, 400));
+        let cut = read("cut", 310, vec![CigarOp::Match(90)], seq);
+        // A carrier that would end past the contig's last base fits nothing: the molecule lacks
+        // base 395 and the read, laid on 311..=400, would end on base 401.
+        let mut seq = at(311, 394);
+        seq.extend(at(396, 400));
+        seq.push(b'A');
+        let past = read("past", 311, vec![CigarOp::Match(90)], seq);
+        let out = judged(vec![writer, cut, past]);
+        let cut = named(&out, "cut");
+        assert_eq!(
+            cut.cigar,
+            vec![CigarOp::Match(85), CigarOp::Deletion(1), CigarOp::Match(5)]
+        );
+        assert_eq!(cut.alignment_end, 400);
+        assert_eq!(named(&out, "past").cigar, vec![CigarOp::Match(90)]);
     }
 }
