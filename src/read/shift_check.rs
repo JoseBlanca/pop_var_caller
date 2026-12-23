@@ -430,7 +430,7 @@ mod tests {
         let mut qual = vec![35u8; read_seq.len()];
         let cigar = [CigarOp::Match(read_seq.len() as u32)];
         let mut scratch = ShiftScratch::default();
-        let best = cap_shift_explained_bases(
+        let best = cap_bases_explained_within(
             &cigar,
             read_pos_1,
             read_seq,
@@ -439,6 +439,7 @@ mod tests {
             1,
             prior,
             MIN_SHIFTED_SPAN,
+            MAX_SHIFT,
             &mut scratch,
         );
         (qual, best)
@@ -590,8 +591,8 @@ mod tests {
         }
     }
 
-    /// Run the check on a read aligned without gaps from 0-based `start` of `reference`, with
-    /// `min_span`; how many of the bases `at` were capped.
+    /// Run the check on a read aligned without gaps from 0-based `start` of `reference`, at the
+    /// 60-base reach ([`MAX_SHIFT`]) with `min_span`; how many of the bases `at` were capped.
     fn capped_among(
         reference: &[u8],
         start: usize,
@@ -599,11 +600,25 @@ mod tests {
         min_span: usize,
         at: &[usize],
     ) -> usize {
+        capped_among_within(reference, start, read, MAX_SHIFT, min_span, at)
+    }
+
+    /// [`capped_among`] at a reach of `reach`, the window that reach either side of the read as
+    /// the caller hands it over. The reach is named, not read from `PVC_SHIFT_REACH`, so a
+    /// switch left set in the environment does not change what a test checks.
+    fn capped_among_within(
+        reference: &[u8],
+        start: usize,
+        read: &[u8],
+        reach: i64,
+        min_span: usize,
+        at: &[usize],
+    ) -> usize {
         let mut qual = vec![35u8; read.len()];
         let mut scratch = ShiftScratch::default();
-        let wstart = start.saturating_sub(MAX_SHIFT as usize);
-        let wend = (start + read.len() + MAX_SHIFT as usize).min(reference.len());
-        cap_shift_explained_bases(
+        let wstart = start.saturating_sub(reach as usize);
+        let wend = (start + read.len() + reach as usize).min(reference.len());
+        cap_bases_explained_within(
             &[CigarOp::Match(read.len() as u32)],
             (start + 1) as u64,
             read,
@@ -612,14 +627,21 @@ mod tests {
             (wstart + 1) as u64,
             SHIFT_PRIOR_PHRED,
             min_span,
+            reach,
             &mut scratch,
         );
         at.iter().filter(|&&i| qual[i] < 35).count()
     }
 
     /// 4,000 reads of 150 bases from random sequence, each with a true SNP `offset` bases from
-    /// one of its ends (alternately the first and the last): how many SNP bases are capped.
+    /// one of its ends (alternately the first and the last): how many SNP bases are capped at
+    /// the 60-base reach.
     fn true_snps_capped_in_random_sequence(offset: usize, min_span: usize) -> usize {
+        true_snps_capped_within(MAX_SHIFT, offset, min_span)
+    }
+
+    /// [`true_snps_capped_in_random_sequence`] at a reach of `reach`.
+    fn true_snps_capped_within(reach: i64, offset: usize, min_span: usize) -> usize {
         let mut rng = Rng(0x1234_5678_9abc_def1);
         let reference: Vec<u8> = (0..400_000).map(|_| rng.base()).collect();
         let len = 150;
@@ -629,9 +651,42 @@ mod tests {
                 let mut read = reference[start..start + len].to_vec();
                 let at = if t % 2 == 0 { offset } else { len - 1 - offset };
                 read[at] = other(read[at]);
-                capped_among(&reference, start, &read, min_span, &[at])
+                capped_among_within(&reference, start, &read, reach, min_span, &[at])
             })
             .sum()
+    }
+
+    #[test]
+    fn at_the_default_reach_a_true_snp_on_a_read_end_is_capped_about_once_in_a_thousand() {
+        // 2 · 500 · 4^-10 is 1 in 1,000: 4 of 4,000 reads. Measured 3, 2 and 5.
+        for offset in [0, 1, 3] {
+            let capped = true_snps_capped_within(DEFAULT_REACH, offset, DEFAULT_MIN_SHIFTED_SPAN);
+            assert!(capped <= 12, "offset {offset}: {capped} of 4000 capped");
+        }
+        assert_eq!(
+            true_snps_capped_within(DEFAULT_REACH, 75, DEFAULT_MIN_SHIFTED_SPAN),
+            0
+        );
+        // The eight bases of the 60-base reach are too few at 500: 2 · 500 · 4^-8 is 15 in
+        // 1,000. Measured 55 of 4,000, which is why the floor rose with the reach.
+        let with_eight = true_snps_capped_within(DEFAULT_REACH, 0, MIN_SHIFTED_SPAN);
+        assert!(with_eight > 25, "{with_eight} of 4000 capped");
+    }
+
+    #[test]
+    fn at_the_default_reach_a_read_end_a_copy_off_is_still_capped() {
+        // The reads of `read_ends_a_copy_off_in_arrays_…`, at the pair the caller ships with:
+        // the longer reach and the higher floor together lose few of them.
+        for over in [2, 8] {
+            let (any_span, n) = shifted_read_ends_capped_within(MAX_SHIFT, over, 1, 500);
+            let (at_defaults, _) =
+                shifted_read_ends_capped_within(DEFAULT_REACH, over, DEFAULT_MIN_SHIFTED_SPAN, 500);
+            assert!(any_span * 10 >= n * 8, "over {over}: {any_span} of {n}");
+            assert!(
+                at_defaults * 10 >= any_span * 8,
+                "over {over}: {at_defaults} at the defaults against {any_span} with no floor"
+            );
+        }
     }
 
     #[test]
@@ -699,8 +754,18 @@ mod tests {
 
     /// Reads of 150 bases from `array_missing_a_copy` (period 2 to 30, 3 to 8 copies), written
     /// without the gap, each ending `over` bases past the odd base: how many of `trials` have
-    /// a base capped.
+    /// a base capped at the 60-base reach.
     fn shifted_read_ends_capped(over: usize, min_span: usize, trials: usize) -> (usize, usize) {
+        shifted_read_ends_capped_within(MAX_SHIFT, over, min_span, trials)
+    }
+
+    /// [`shifted_read_ends_capped`] at a reach of `reach`.
+    fn shifted_read_ends_capped_within(
+        reach: i64,
+        over: usize,
+        min_span: usize,
+        trials: usize,
+    ) -> (usize, usize) {
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
         let (mut capped, mut n) = (0, 0);
         for _ in 0..trials {
@@ -714,7 +779,7 @@ mod tests {
             let start = end - 150;
             let all: Vec<usize> = (0..150).collect();
             n += 1;
-            if capped_among(&reference, start, &hap[start..end], min_span, &all) > 0 {
+            if capped_among_within(&reference, start, &hap[start..end], reach, min_span, &all) > 0 {
                 capped += 1;
             }
         }
