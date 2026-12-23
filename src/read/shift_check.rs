@@ -22,10 +22,10 @@
 //!
 //! # What is computed
 //!
-//! For a read with at least one mismatch it asks: is there a shift `d` (1 to [`MAX_SHIFT`] bases
+//! For a read with at least one mismatch it asks: is there a shift `d` (1 to [`max_shift`] bases
 //! either way) and a split point such that the part of the read on one side of the split, moved
 //! `d` bases along the reference, matches better? The moved part must span at least
-//! [`MIN_SHIFTED_SPAN`] aligned bases, so that a chance match of a base or two near a read's end
+//! [`min_shifted_span`] aligned bases, so that a chance match of a base or two near a read's end
 //! does not pass for a shift. "Better" is a log-likelihood ratio in Phred: each
 //! mismatch the shift removes adds its base quality plus `10 log10 3` (it no longer needs one
 //! particular misread), each mismatch it creates subtracts the same. The shifted alignment then
@@ -41,9 +41,30 @@
 //! and no indel is invented.
 use crate::bam::alignment_input::CigarOp;
 
-/// How far along the reference a part of a read may be moved: one copy of a unit up to 60
-/// bases, which covers the short and medium minisatellites where the error is seen.
+/// The reach the check was built with: one copy of a unit up to 60 bases, which covers the short
+/// and medium minisatellites. **No longer the default** (see [`DEFAULT_REACH`]); `PVC_SHIFT_REACH=60`
+/// with `PVC_SHIFT_MIN_SPAN=8` gives it back.
 pub const MAX_SHIFT: i64 = 60;
+
+/// **500 bases**: how far along the reference a part of a read may be moved by default.
+///
+/// A read of a haplotype with a long insertion or deletion in an array of a long unit is often
+/// written by the aligner without the gap, and its bases past the gap then look like SNPs; 60
+/// bases does not reach the copy that explains them. Measured on HG002 and HG06807 at 30x over
+/// the genome against a reach of 60 (dv-gap's `doc/devel/reports/day_2026-12-23_repsnp.md`): false
+/// SNP records −250 and −1,066, missed −111 and +70, indels unchanged. On five chromosomes at 10x
+/// and 3x the false SNPs removed are three to six times the true ones lost. The true SNPs lost
+/// are haplotypes that carry the bases of a neighbouring copy, which fit a gap as well as a real
+/// one does; pair length, the sample's other reads, depth and clipped reads were each measured
+/// and do not tell the two apart (`day_2026-12-23_pairlen.md`, `day_2026-12-23_shiftevent.md`).
+/// Collecting reads takes about 15% longer. Not measured on a cohort.
+pub const DEFAULT_REACH: i64 = 500;
+
+/// **Ten bases**: the fewest aligned bases of a moved part at [`DEFAULT_REACH`]. A part of `n`
+/// bases matches some shift within reach by chance with probability about `2 · reach · 4^-n`, so
+/// the floor rises with the reach: 1 in 1,000 at ten bases and 500, against 2 in 1,000 at eight
+/// and 60 ([`MIN_SHIFTED_SPAN`]). The genome measurement above was made with ten.
+pub const DEFAULT_MIN_SHIFTED_SPAN: usize = 10;
 
 /// Base qualities below this count neither as a mismatch removed nor as one created: such a
 /// base is already charged as near-noise downstream.
@@ -84,10 +105,9 @@ pub fn shift_prior_phred() -> Option<f64> {
     })
 }
 
-/// The reach in force: [`MAX_SHIFT`], unless `PVC_SHIFT_REACH` names another number of bases
-/// (1 to 2,000). **An experiment's switch, not an interface**: it exists to measure a longer reach
-/// against the same build, for copies of a unit longer than 60 bases
-/// (`doc/devel/reports/day_2026-12-23_repsnp.md` in the dv-gap worktree).
+/// The reach in force: [`DEFAULT_REACH`], unless `PVC_SHIFT_REACH` names another number of bases
+/// (1 to 2,000). **An experiment's switch, not an interface**: it exists to measure one reach
+/// against another on the same build.
 #[must_use]
 pub fn max_shift() -> i64 {
     static REACH: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
@@ -96,11 +116,11 @@ pub fn max_shift() -> i64 {
             .ok()
             .and_then(|v| v.parse::<i64>().ok())
             .filter(|x| (1..=2000).contains(x))
-            .unwrap_or(MAX_SHIFT)
+            .unwrap_or(DEFAULT_REACH)
     })
 }
 
-/// The fewest aligned bases of a moved part in force: [`MIN_SHIFTED_SPAN`], unless
+/// The fewest aligned bases of a moved part in force: [`DEFAULT_MIN_SHIFTED_SPAN`], unless
 /// `PVC_SHIFT_MIN_SPAN` names another (1 to 50). An experiment's switch like [`max_shift`]: a
 /// longer reach tries more shifts, so a short part matches one of them by chance more often
 /// (about `2 · reach · 4^-span`), and the floor has to rise with the reach.
@@ -112,11 +132,13 @@ pub fn min_shifted_span() -> usize {
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|x| (1..=50).contains(x))
-            .unwrap_or(MIN_SHIFTED_SPAN)
+            .unwrap_or(DEFAULT_MIN_SHIFTED_SPAN)
     })
 }
 
-/// **Eight bases**: the fewest aligned bases the moved part of a read may have.
+/// **Eight bases**: the fewest aligned bases the moved part of a read may have at a reach of
+/// [`MAX_SHIFT`]. The default reach uses [`DEFAULT_MIN_SHIFTED_SPAN`]; what follows is how eight
+/// was chosen at 60.
 ///
 /// Without a floor the check could move a read's last (or first) base alone. Any base matches the
 /// reference at a given shift one time in four, so among the 120 shifts within [`MAX_SHIFT`] one
