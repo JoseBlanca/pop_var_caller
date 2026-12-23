@@ -50,11 +50,11 @@ fn cigar_has_indel(cigar: &[CigarOp]) -> bool {
 
 /// Reused buffers for [`LeftAlignPreparer`] — allocated once per worker, never per read.
 ///
-/// It holds one thing, and holding it is the whole reason the scratch exists:
-/// [`ReadPreparer::prepare_read`] takes `&self`, and
-/// [`RefSeq::fetch_into`] writes the window into a buffer the *caller* owns — so without a
-/// scratch every indel-bearing read would allocate one. **Reads with no indel never touch it**:
-/// they need no reference at all.
+/// Holding these is the whole reason the scratch exists: [`ReadPreparer::prepare_read`] takes
+/// `&self`, and [`RefSeq::fetch_into`] writes the window into a buffer the *caller* owns — so
+/// without a scratch every read would allocate one. A read with no indel leaves
+/// `reference_window` alone; **every read fills `shift_window`** while the shift check is on
+/// ([`crate::read::shift_check`]), which it is by default.
 ///
 /// Buffers only. Nothing here may change a result, which is what makes `Default` a safe way to
 /// build it: whatever `Default` picks is invisible at every call site. When the gated re-align
@@ -241,10 +241,12 @@ impl<R: RefSeq + EvictableRefSeq> ReadPreparer for LeftAlignPreparer<R> {
     /// Prepare one read: canonicalise its indels if it has any, otherwise hand back what the
     /// record already says.
     ///
-    /// **A read with no indel costs one CIGAR scan.** No reference is fetched, the scratch is
-    /// never touched, and nothing can fail — which is most reads. That is not an optimisation
-    /// bolted on afterwards; it is what makes the reference's *only* consumer here the
-    /// left-alignment of the minority of reads that carry a gap (spec §5).
+    /// **A read with no indel is not left-aligned**: one CIGAR scan decides it, which is most
+    /// reads. It is not free of the reference, though. While the shift check is on, which is the
+    /// default, every read fetches its footprint widened by the check's reach either side (500
+    /// bases, [`crate::read::shift_check::max_shift`]): a copy from the resident window, 0.3
+    /// microseconds a read. Only with `PVC_SHIFT_PRIOR_PHRED=off` does a read with no indel
+    /// fetch nothing.
     fn prepare_read(
         &self,
         mut read: AlignedRead,
@@ -284,9 +286,9 @@ impl<R: RefSeq + EvictableRefSeq> ReadPreparer for LeftAlignPreparer<R> {
 
     /// Release the reference bases already left behind — see the trait method.
     ///
-    /// This preparer fetches only for reads that carry an indel, so its window is sparse and
-    /// grows more slowly than the walk's. It still grows: two indels a kilobase apart leave
-    /// the kilobase between them resident.
+    /// With the shift check on this preparer fetches for every read, 500 bases either side of
+    /// it, so its window follows the walk's; with the check off it fetches only for reads that
+    /// carry an indel and its window is sparse. Either way it grows until released.
     fn evict_reference_before(&self, pos: u64) {
         self.reference.evict_before(pos);
     }

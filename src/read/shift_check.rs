@@ -18,7 +18,8 @@
 //! On HG002's tandem-repeat benchmark at 30x, at pvc's false heterozygous SNPs where the truth
 //! has no variant, 31 in 100 of the reads showing the variant base fit the reference better with
 //! part of the read moved by up to 60 bases; at true heterozygous SNPs, 4 in 100 of the variant
-//! reads do.
+//! reads do. (60 bases was the reach then. It is 500 now, [`DEFAULT_REACH`], which also reaches
+//! the copies of the long units.)
 //!
 //! # What is computed
 //!
@@ -41,9 +42,11 @@
 //! and no indel is invented.
 use crate::bam::alignment_input::CigarOp;
 
-/// The reach the check was built with: one copy of a unit up to 60 bases, which covers the short
-/// and medium minisatellites. **No longer the default** (see [`DEFAULT_REACH`]); `PVC_SHIFT_REACH=60`
-/// with `PVC_SHIFT_MIN_SPAN=8` gives it back.
+/// **Not the reach in force**, which is [`max_shift`] and 500 by default ([`DEFAULT_REACH`]).
+/// This is the reach the check was built and first measured with: one copy of a unit up to 60
+/// bases, which covers the short and medium minisatellites. It is kept for the measurements made
+/// at it ([`MIN_SHIFTED_SPAN`]'s text) and the tests that repeat them; `PVC_SHIFT_REACH=60` with
+/// `PVC_SHIFT_MIN_SPAN=8` runs the caller at it.
 pub const MAX_SHIFT: i64 = 60;
 
 /// **500 bases**: how far along the reference a part of a read may be moved by default.
@@ -70,10 +73,15 @@ pub const DEFAULT_MIN_SHIFTED_SPAN: usize = 10;
 /// base is already charged as near-noise downstream.
 const MIN_COUNTED_QUALITY: u8 = 10;
 
-/// The cheap pre-test's neighbourhood: aligned bases either side of a mismatch.
+/// The cheap pre-test's neighbourhood: aligned bases either side of a mismatch. It has nothing
+/// to do with how far a part is moved ([`max_shift`]) and did not change when that went from 60
+/// to 500: it asks whether the 17 bases around a mismatch fit the shifted reference.
 const LOCAL_REACH: usize = 8;
 
-/// The cheap pre-test's tolerance: misfits against the shifted reference within the reach.
+/// The cheap pre-test's tolerance: misfits against the shifted reference within
+/// [`LOCAL_REACH`] bases of the mismatch. Away from a read's ends, a neighbourhood of random
+/// sequence passes with probability about 1 in 15 million a shift (`1,129 / 4^17`), so a longer reach lets few more shifts through to
+/// the full pass.
 const LOCAL_MISFITS: usize = 2;
 
 /// `10 log10 3`: a mismatch that becomes a match no longer needs one particular misread of three.
@@ -197,9 +205,10 @@ fn whole_number_switch(
     }
 }
 
-/// **Eight bases**: the fewest aligned bases the moved part of a read may have at a reach of
-/// [`MAX_SHIFT`]. The default reach uses [`DEFAULT_MIN_SHIFTED_SPAN`]; what follows is how eight
-/// was chosen at 60.
+/// **Not the floor in force**, which is [`min_shifted_span`] and ten by default
+/// ([`DEFAULT_MIN_SHIFTED_SPAN`]). **Eight bases** is the fewest aligned bases the moved part of
+/// a read may have at a reach of [`MAX_SHIFT`], 60 bases; what follows is how eight was chosen
+/// there, and it is the reasoning the ten of the 500-base reach repeats.
 ///
 /// Without a floor the check could move a read's last (or first) base alone. Any base matches the
 /// reference at a given shift one time in four, so among the 120 shifts within [`MAX_SHIFT`] one
