@@ -143,6 +143,20 @@ pub const MAX_HELD_READS: usize = 20_000;
 /// allocation per read, few enough that a deep pileup's high-water mark is given back.
 const SPARE_KEPT: usize = 256;
 
+impl HeldRead {
+    /// **The read's differences go with it**, for the walk's shared-difference count
+    /// (`crate::locus_generation::pileup::shared_differences`): they were found here already,
+    /// and finding them again in the walk would compare every base twice. A read with none keeps
+    /// its own empty list, and the emptied buffer is reused.
+    fn hand_differences_to_the_read(&mut self) {
+        if self.differences.is_empty() {
+            self.read.differences.clear();
+        } else {
+            self.read.differences = std::mem::take(&mut self.differences);
+        }
+    }
+}
+
 /// The model's constants.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct MisplacementModel {
@@ -370,6 +384,9 @@ struct ClipCharge {
 /// A released read's two buffers, emptied: its differences and its compared positions.
 type SpareBuffers = (Vec<(u32, u32)>, Vec<u32>);
 
+/// Every position: the stretch a read is weighed over when the read-end rule left it whole.
+const WHOLE_READ: (u32, u32) = (0, u32::MAX);
+
 struct HeldRead {
     read: PreparedRead,
     /// `(1-based position, base index)` of each counted substitution.
@@ -493,12 +510,36 @@ impl MisplacementLookahead {
     }
 
     /// Release the oldest held read into the read-end rule, which judges it and queues it.
+    /// Nothing when the rule is off.
+    ///
+    /// **The rule judges the read before the read is weighed**, and only the part of the read
+    /// the rule left as the aligner wrote it is counted. A read moved to a deletion no longer
+    /// has the substitutions the deletion explains; weighed first, it kept them as unexplained
+    /// differences: with six of them, a weight of 0.9973 and an error floored at 1 in 1,000,
+    /// where the same molecule aligned with the gap by the mapper gets 0.99996 and 1 in 28,000
+    /// (review 2026-12-23, finding 2). The bases of an end the rule soft-clipped are not counted
+    /// either, as those of a clip the aligner made are not.
     pub fn release_to_read_ends<R: RawRefSeq + ?Sized>(&mut self, reference: &R) {
-        if let Some(read) = self.release()
-            && let Some(ends) = self.read_ends.as_mut()
-        {
-            ends.take(read, reference);
-        }
+        let Some(mut ends) = self.read_ends.take() else {
+            return;
+        };
+        let Some(mut held) = self.held.pop_front() else {
+            self.read_ends = Some(ends);
+            return;
+        };
+        let (original_start, original_end) = (held.read.alignment_start, held.read.alignment_end);
+        held.hand_differences_to_the_read();
+        // The rule needs the columns' depths before they go.
+        ends.note_depth(
+            original_start,
+            (original_start..=original_end.saturating_add(indel_read_end::INTERIOR_MARGIN))
+                .map(|at| self.reads_at(at)),
+        );
+        let as_aligned = ends.judge(&mut held.read, reference);
+        self.weigh(&mut held, as_aligned);
+        let read = self.pass_on(held, original_end);
+        ends.queue(read, original_start);
+        self.read_ends = Some(ends);
     }
 
     /// Tell the read-end rule which stretch the walk fed by this stream writes records for
@@ -842,15 +883,35 @@ impl MisplacementLookahead {
         }
     }
 
-    /// Release the oldest held read, its chance of belonging here set.
+    /// Release the oldest held read, its chance of belonging here set. With the read-end rule
+    /// on, [`release_to_read_ends`](Self::release_to_read_ends) is the way out instead.
     pub fn release(&mut self) -> Option<PreparedRead> {
-        let HeldRead {
-            mut read,
-            mut differences,
-            mut covered,
-            clips,
-            gaps,
-        } = self.held.pop_front()?;
+        let mut held = self.held.pop_front()?;
+        let end = held.read.alignment_end;
+        held.hand_differences_to_the_read();
+        self.weigh(&mut held, WHOLE_READ);
+        Some(self.pass_on(held, end))
+    }
+
+    /// Set a popped read's chance of belonging here and floor its error, from its differences
+    /// and compared bases at the positions `as_aligned` (1-based, inclusive): the whole read
+    /// ([`WHOLE_READ`]), or what the read-end rule left as the aligner wrote it.
+    fn weigh(&self, held: &mut HeldRead, as_aligned: (u32, u32)) {
+        let (from, to) = as_aligned;
+        let whole = as_aligned == WHOLE_READ;
+        // Both lists ascend by position, so the stretch is a slice of each.
+        let within = |positions: &[u32]| {
+            let first = positions.partition_point(|&at| at < from);
+            let end = positions.partition_point(|&at| at <= to);
+            first..end.max(first)
+        };
+        let covered = &held.covered[within(&held.covered)];
+        let differences = {
+            let all = &held.read.differences;
+            let first = all.partition_point(|&(at, _)| at < from);
+            let end = all.partition_point(|&(at, _)| at <= to);
+            &all[first..end.max(first)]
+        };
         let table = confirmation_table();
         let unexplained: f64 = differences
             .iter()
@@ -862,17 +923,23 @@ impl MisplacementLookahead {
             .map(|&position| confirmation_at(table, self.reads_at(position)))
             .sum();
         let unexplained = if self.reference_at_homozygous_variants {
-            unexplained + self.reference_at_homozygous_variants(&differences, &covered, table)
+            unexplained + self.reference_at_homozygous_variants(differences, covered, table)
         } else {
             unexplained
         };
         // Research (`PVC_CLIP_MISMATCH=on`): the mismatches the aligner hid in a soft clip count
         // as the aligned ones do. Both terms are zero with the switch off.
         // Under `confirmed`, a clip another read's insertion or deletion explains adds nothing.
-        let (clip_differences, clip_compared) = clips
+        // A clip at an end the read-end rule changed is that rule's to read, and adds nothing.
+        let (clip_differences, clip_compared) = held
+            .clips
             .iter()
-            .filter(|clip| clip.compared > 0.0)
-            .filter(|clip| !(self.clip_gap_confirmed && self.gap_confirms(clip.boundary, &gaps)))
+            .zip([whole || from == WHOLE_READ.0, whole || to == WHOLE_READ.1])
+            .filter(|&(clip, as_the_aligner_wrote)| as_the_aligner_wrote && clip.compared > 0.0)
+            .map(|(clip, _)| clip)
+            .filter(|clip| {
+                !(self.clip_gap_confirmed && self.gap_confirms(clip.boundary, &held.gaps))
+            })
             .fold((0.0, 0.0), |(d, n), clip| {
                 (d + clip.differences, n + clip.compared)
             });
@@ -881,6 +948,7 @@ impl MisplacementLookahead {
         // **The read's chance of having come from elsewhere travels beside it**, and the
         // likelihood weighs the read by it (`read_likelihoods.md` §2.1). **Its error keeps that
         // chance as a floor, up to one in a thousand** ([`error_floor_from_misplacement`]).
+        let read = &mut held.read;
         match self.read_stray {
             ReadStray::Off => {
                 read.ln_placed = self.model.ln_placed(read.mapq, unexplained, counted);
@@ -900,32 +968,23 @@ impl MisplacementLookahead {
                 );
             }
         }
-        // **The read's differences go with it**, for the walk's shared-difference count
-        // (`crate::locus_generation::pileup::shared_differences`): they were found here
-        // already, and finding them again in the walk would compare every base twice. A read
-        // with none hands its empty buffer back for reuse, as before.
-        if differences.is_empty() {
-            read.differences.clear();
-        } else {
-            read.differences = std::mem::take(&mut differences);
-        }
+    }
+
+    /// Hand a weighed read on: give its buffers back for reuse, forget the columns no read
+    /// still held covers, and let the incoming read in. `end` is the read's last base as the
+    /// aligner wrote it.
+    fn pass_on(&mut self, held: HeldRead, end: u32) -> PreparedRead {
+        let HeldRead {
+            read,
+            mut differences,
+            mut covered,
+            ..
+        } = held;
         self.spare.truncate(self.held.len() + SPARE_KEPT);
         if self.spare.len() < self.held.len() + SPARE_KEPT {
             differences.clear();
             covered.clear();
             self.spare.push((differences, covered));
-        }
-        // The read-end rule judges the read next, and needs its columns' depths before they go.
-        if let Some(mut ends) = self.read_ends.take() {
-            ends.note_depth(
-                read.alignment_start,
-                (read.alignment_start
-                    ..=read
-                        .alignment_end
-                        .saturating_add(indel_read_end::INTERIOR_MARGIN))
-                    .map(|at| self.reads_at(at)),
-            );
-            self.read_ends = Some(ends);
         }
         // Columns before the next read's first base are never asked about again: reads come out
         // in the order they went in, which is the stream's start order.
@@ -933,7 +992,7 @@ impl MisplacementLookahead {
             let keep_from = next.read.alignment_start;
             self.forget_before(keep_from);
         } else {
-            self.forget_before(read.alignment_end.saturating_add(1));
+            self.forget_before(end.saturating_add(1));
         }
         // The incoming read goes in once no held read ends before it.
         let admits = self.incoming.as_ref().is_some_and(|incoming| {
@@ -944,7 +1003,7 @@ impl MisplacementLookahead {
         if admits && let Some(incoming) = self.incoming.take() {
             self.admit(incoming);
         }
-        Some(read)
+        read
     }
 
     /// **The read's reference bases where the other reads of its column show a homozygous

@@ -511,10 +511,30 @@ impl IndelReadEnds {
     /// Judge a read the look-ahead released, and queue it in start order.
     pub fn take<R: RawRefSeq + ?Sized>(&mut self, mut read: PreparedRead, reference: &R) {
         let original_start = read.alignment_start;
+        self.judge(&mut read, reference);
+        self.queue(read, original_start);
+    }
+
+    /// **Judge a read's two ends, rewriting its alignment in place.** Returns the stretch of the
+    /// reference, 1-based and inclusive, over which the read is still laid as the aligner wrote
+    /// it: every position (`(0, u32::MAX)`) when neither end changed; up to the indel or the
+    /// new clip at a changed right end; from the first base after it at a changed left end. The
+    /// look-ahead weighs the read by its bases in that stretch alone.
+    pub fn judge<R: RawRefSeq + ?Sized>(
+        &mut self,
+        read: &mut PreparedRead,
+        reference: &R,
+    ) -> (u32, u32) {
         self.counts.reads += 1;
-        if !self.events.is_empty() {
-            self.reread(&mut read, reference);
+        if self.events.is_empty() {
+            (0, u32::MAX)
+        } else {
+            self.reread(read, reference)
         }
+    }
+
+    /// Queue a judged read in start order; `original_start` is its start before it was judged.
+    pub fn queue(&mut self, read: PreparedRead, original_start: u32) {
         self.latest_start = self.latest_start.max(original_start);
         // Nothing before this is asked about again: reads are judged in start order. A
         // substitution is asked about up to `INTERIOR_MARGIN` bases before a read's first
@@ -559,7 +579,13 @@ impl IndelReadEnds {
         }
     }
 
-    fn reread<R: RawRefSeq + ?Sized>(&mut self, read: &mut PreparedRead, reference: &R) {
+    /// [`judge`](Self::judge) for a read with an indel written near it.
+    fn reread<R: RawRefSeq + ?Sized>(
+        &mut self,
+        read: &mut PreparedRead,
+        reference: &R,
+    ) -> (u32, u32) {
+        let mut as_aligned = (0, u32::MAX);
         let reach = MAX_START_SHIFT + MAX_EVENT_LEN + MAX_SLIDE + 2;
         let lowest = read.alignment_start.saturating_sub(END_REACH + reach);
         let nearby = self
@@ -568,7 +594,7 @@ impl IndelReadEnds {
             .next()
             .is_some();
         if !nearby || read.alignment_end < read.alignment_start {
-            return;
+            return as_aligned;
         }
         let origin = read.alignment_start.saturating_sub(reach).max(1);
         let span = |last: u32| u64::from(last - origin + 1);
@@ -596,24 +622,26 @@ impl IndelReadEnds {
             Err(_) => false,
         };
         if !fetched {
-            return;
+            return as_aligned;
         }
         self.reference_origin = origin;
-        let mut changed = false;
         if let Some(outcome) = self.judge_right(read) {
             log_each(read, "right", outcome);
-            self.apply_right(read, outcome);
-            changed = true;
+            if let Some(last_as_aligned) = self.apply_right(read, outcome) {
+                as_aligned.1 = last_as_aligned;
+            }
         }
         if let Some(outcome) = self.judge_left(read) {
             log_each(read, "left", outcome);
-            self.apply_left(read, outcome);
-            changed = true;
+            if let Some(first_as_aligned) = self.apply_left(read, outcome) {
+                as_aligned.0 = first_as_aligned;
+            }
         }
         debug_assert!(
-            !changed || read.length().is_ok(),
+            as_aligned == (0, u32::MAX) || read.length().is_ok(),
             "a rewritten CIGAR keeps the length"
         );
+        as_aligned
     }
 
     /// The reference base at a 1-based position; 0 (which equals no base) outside the window.
@@ -943,13 +971,11 @@ impl IndelReadEnds {
         }
     }
 
-    fn apply_right(&mut self, read: &mut PreparedRead, outcome: Outcome) {
-        let Some((run_at, trail)) = last_run(&read.cigar) else {
-            return;
-        };
-        let Some(run) = aligned_len(&read.cigar[run_at]) else {
-            return;
-        };
+    /// Rewrite the right end. The last base the read keeps as the aligner laid it; `None` when
+    /// nothing was changed.
+    fn apply_right(&mut self, read: &mut PreparedRead, outcome: Outcome) -> Option<u32> {
+        let (run_at, trail) = last_run(&read.cigar)?;
+        let run = aligned_len(&read.cigar[run_at])?;
         let run_start = read.alignment_end + 1 - run;
         let (anchor, middle, end) = match outcome {
             Outcome::Deletion { anchor, len, .. } => {
@@ -996,6 +1022,7 @@ impl IndelReadEnds {
             }
         }
         self.count(outcome);
+        Some(anchor)
     }
 
     /// The left end: the first aligned run and the soft clip before it.
@@ -1192,13 +1219,11 @@ impl IndelReadEnds {
         (clip_at != first).then_some(Outcome::Clip { at: clip_at })
     }
 
-    fn apply_left(&mut self, read: &mut PreparedRead, outcome: Outcome) {
-        let Some((run_at, lead)) = first_run(&read.cigar) else {
-            return;
-        };
-        let Some(run) = aligned_len(&read.cigar[run_at]) else {
-            return;
-        };
+    /// Rewrite the left end. The first base the read keeps as the aligner laid it; `None` when
+    /// nothing was changed.
+    fn apply_left(&mut self, read: &mut PreparedRead, outcome: Outcome) -> Option<u32> {
+        let (run_at, lead) = first_run(&read.cigar)?;
+        let run = aligned_len(&read.cigar[run_at])?;
         let first = read.alignment_start;
         let (ops, start, pivot) = match outcome {
             Outcome::Deletion { anchor, len, slide } => {
@@ -1206,12 +1231,12 @@ impl IndelReadEnds {
                 let head = lead + (pivot - first);
                 let rest = run - (pivot - first);
                 let Some(start) = (anchor + slide + 1).checked_sub(head).filter(|&s| s >= 1) else {
-                    return;
+                    return None;
                 };
                 // Written where other reads write it: the read reaches the anchor
                 // (`judge_left`).
                 let Some(before) = (anchor + 1).checked_sub(start).filter(|&b| b >= 1) else {
-                    return;
+                    return None;
                 };
                 (
                     [
@@ -1231,7 +1256,7 @@ impl IndelReadEnds {
                     .checked_sub(head - len)
                     .filter(|&s| s >= 1)
                 else {
-                    return;
+                    return None;
                 };
                 // Written where other reads write it, or after the read's first base when it
                 // begins past that and its own placement stays in the same locus (`judge_left`).
@@ -1253,10 +1278,10 @@ impl IndelReadEnds {
                     (lead + at).checked_sub(first),
                     (run + first).checked_sub(at),
                 ) else {
-                    return;
+                    return None;
                 };
                 if head == 0 || rest == 0 {
-                    return;
+                    return None;
                 }
                 (
                     [
@@ -1272,7 +1297,7 @@ impl IndelReadEnds {
         if start < self.handed_on_start {
             // Only past [`MAX_WAITING_READS`]: a read that starts later has been handed on
             // already, and the reads go to the walk in start order.
-            return;
+            return None;
         }
         let from = run_at - usize::from(lead > 0);
         read.cigar.splice(from..=run_at, ops.into_iter().flatten());
@@ -1307,6 +1332,7 @@ impl IndelReadEnds {
             }
         }
         self.count(outcome);
+        Some(pivot)
     }
 
     fn count(&mut self, outcome: Outcome) {
@@ -2903,5 +2929,93 @@ mod tests {
             )
         );
         assert_eq!(named(&out, "far").cigar, vec![CigarOp::Match(155)]);
+    }
+
+    /// **A read the rule moves to an indel is weighed as it then stands** (review 2026-12-23,
+    /// finding 2). One read writes the one-base deletion; a second read of the same molecule ends
+    /// six bases past it and is laid without the gap, so its last six bases are laid one base
+    /// off. The rule rewrites it to carry the deletion. Weighed before the rewrite, as it was
+    /// until this fix, it kept those bases as unexplained differences: an error floored at 1 in
+    /// 1,000 (`mq_log_err` -6.91) and `ln_placed` -0.0027. Given to the caller already aligned
+    /// with the gap, the same molecule gets -10.25 and -0.000035, and the rewritten read now
+    /// gets nearly the same: it differs only by the six bases after the gap, which are not
+    /// counted.
+    #[test]
+    fn a_read_the_rule_rewrites_is_weighed_as_it_then_stands() {
+        let mut seq = stretch(60, ANCHOR);
+        seq.extend(stretch(ANCHOR + 2, ANCHOR + 7));
+        let laid_off = stretch(ANCHOR + 1, ANCHOR + 6);
+        assert!(
+            seq[90..]
+                .iter()
+                .zip(&laid_off)
+                .filter(|(a, b)| a != b)
+                .count()
+                >= 4,
+            "laid without the gap, the end differs from the reference"
+        );
+        let gapped_cigar = vec![CigarOp::Match(90), CigarOp::Deletion(1), CigarOp::Match(6)];
+        let cut = read("cut", 60, vec![CigarOp::Match(96)], seq.clone());
+        let out = judged(vec![gapped("gapped", 100, 200), cut]);
+        let rewritten = named(&out, "cut");
+        assert_eq!(rewritten.cigar, gapped_cigar);
+
+        let by_the_mapper = read("cut", 60, gapped_cigar, seq);
+        let out = judged(vec![gapped("gapped", 100, 200), by_the_mapper]);
+        let by_the_mapper = named(&out, "cut");
+        assert!(
+            by_the_mapper.mq_log_err < -10.0,
+            "{}",
+            by_the_mapper.mq_log_err
+        );
+        assert!(
+            (rewritten.mq_log_err - by_the_mapper.mq_log_err).abs() < 0.25,
+            "error {} against {}",
+            rewritten.mq_log_err,
+            by_the_mapper.mq_log_err
+        );
+        assert!(
+            (rewritten.ln_placed - by_the_mapper.ln_placed).abs() < 1e-5,
+            "weight {} against {}",
+            rewritten.ln_placed,
+            by_the_mapper.ln_placed
+        );
+    }
+
+    /// **An end the rule soft-clips is weighed as an end the aligner clipped.** The fixture of
+    /// `an_end_that_fits_a_snp_and_an_indel_the_sample_both_carries_is_clipped`: the read's last
+    /// base is clipped by the rule. The same read given already clipped there gets the same
+    /// weight and error, to the bit.
+    #[test]
+    fn an_end_the_rule_clips_is_weighed_as_an_end_the_aligner_clipped() {
+        let mut seq = stretch(60, ANCHOR);
+        seq.push(bases()[ANCHOR as usize + 1]);
+        let snp = |name: &str, from: u32| {
+            let mut seq = stretch(from, from + 99);
+            seq[(ANCHOR + 1 - from) as usize] = bases()[ANCHOR as usize + 1];
+            read(name, from, vec![CigarOp::Match(100)], seq)
+        };
+        let with = |cut: PreparedRead| {
+            let out = judged(vec![
+                gapped("gapped", 100, 200),
+                gapped("gapped2", 95, 205),
+                cut,
+                snp("snp1", 90),
+                snp("snp2", 110),
+            ]);
+            named(&out, "cut").clone()
+        };
+        let clipped = vec![CigarOp::Match(90), CigarOp::SoftClip(1)];
+        let by_the_rule = with(read("cut", 60, vec![CigarOp::Match(91)], seq.clone()));
+        assert_eq!(by_the_rule.cigar, clipped);
+        let by_the_aligner = with(read("cut", 60, clipped, seq));
+        assert_eq!(
+            by_the_rule.ln_placed.to_bits(),
+            by_the_aligner.ln_placed.to_bits()
+        );
+        assert_eq!(
+            by_the_rule.mq_log_err.to_bits(),
+            by_the_aligner.mq_log_err.to_bits()
+        );
     }
 }
