@@ -89,7 +89,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use crate::bam::alignment_input::CigarOp;
 use crate::read::PreparedRead;
-use crate::read::misplacement::{MIN_COUNTED_QUALITY, column_calls_variant};
+use crate::read::misplacement::{MAX_HELD_READS, MIN_COUNTED_QUALITY, column_calls_variant};
 use crate::ref_seq::RawRefSeq;
 use crate::types::ContigId;
 
@@ -116,6 +116,19 @@ pub const INTERIOR_MARGIN: u32 = 20;
 
 /// How far an indel is slid right through a repeat to meet a read's left end.
 const MAX_SLIDE: u32 = 100;
+
+/// **More judged reads waiting than this and the oldest is handed on**, whatever may still come:
+/// the look-ahead's own limit ([`MAX_HELD_READS`]), for the same reason. A judged read waits for
+/// the stream to move [`MAX_START_SHIFT`] bases on, so the queue holds about 400 × depth / read
+/// length reads: 80 at 30 reads a position and 150-base reads, 27,000 at 10,000. Reached only
+/// above about 7,500 reads a position. There a read judged later is not given a start before a
+/// read already handed on: its left end stays as the aligner wrote it
+/// ([`IndelReadEnds::apply_left`]).
+pub const MAX_WAITING_READS: usize = MAX_HELD_READS;
+
+/// How many queue slots a [`reset`](IndelReadEnds::reset) keeps: ordinary depth without a fresh
+/// allocation, and a deep pileup's high-water mark given back.
+const JUDGED_KEPT: usize = 256;
 
 /// **What `PVC_INDEL_READ_END` asks for**, the one switch two rules read: this module's read-level
 /// rule, and the one-base re-read at calling (`run::records::OneBaseReread`).
@@ -305,6 +318,8 @@ pub struct IndelReadEnds {
     /// The original start of the last read judged: no later read starts
     /// [`MAX_START_SHIFT`] before it.
     latest_start: u32,
+    /// The start of the last read handed on: no read is given a start before it.
+    handed_on_start: u32,
     spare: Vec<Vec<u8>>,
     counts: RereadCounts,
     /// The first and last base the walk fed by this stream writes records for
@@ -330,6 +345,7 @@ impl IndelReadEnds {
             reference_origin: 0,
             judged: VecDeque::new(),
             latest_start: 0,
+            handed_on_start: 0,
             spare: Vec::new(),
             counts: RereadCounts::default(),
             ground: None,
@@ -344,7 +360,10 @@ impl IndelReadEnds {
         self.shown.clear();
         self.depth.clear();
         self.judged.clear();
+        // What a deep pileup grew is given back, as the look-ahead's reset does.
+        self.judged.shrink_to(JUDGED_KEPT);
         self.latest_start = 0;
+        self.handed_on_start = 0;
     }
 
     /// **The stretch the walk fed by this stream writes records for**, 1-based and inclusive: a
@@ -515,10 +534,15 @@ impl IndelReadEnds {
     }
 
     /// The next read in start order, once no read still to come can start before it; with
-    /// `ended`, whatever is left.
+    /// `ended`, whatever is left. With more than [`MAX_WAITING_READS`] waiting, the oldest
+    /// whatever may still come.
     pub fn pop(&mut self, ended: bool) -> Option<PreparedRead> {
         let front = self.judged.front()?;
-        if ended || front.alignment_start.saturating_add(MAX_START_SHIFT) <= self.latest_start {
+        if ended
+            || front.alignment_start.saturating_add(MAX_START_SHIFT) <= self.latest_start
+            || self.judged.len() > MAX_WAITING_READS
+        {
+            self.handed_on_start = front.alignment_start;
             self.judged.pop_front()
         } else {
             None
@@ -1184,6 +1208,11 @@ impl IndelReadEnds {
                 )
             }
         };
+        if start < self.handed_on_start {
+            // Only past [`MAX_WAITING_READS`]: a read that starts later has been handed on
+            // already, and the reads go to the walk in start order.
+            return;
+        }
         let from = run_at - usize::from(lead > 0);
         read.cigar.splice(from..=run_at, ops.into_iter().flatten());
         read.alignment_start = start;
@@ -2292,5 +2321,84 @@ mod tests {
             );
         }
         assert!(IndelReadEndSetting::parse(Some("Reads")).is_err());
+    }
+
+    /// **The reads waiting to be handed on are capped** (review 2026-12-23, finding 1). 100 reads
+    /// of 30 bases start at each of 300 positions, about 10,000 reads a position. Without a cap
+    /// all 27,000 judged reads waited at once and none was handed on before the stream ended.
+    /// Every read still comes out once, in start order.
+    #[test]
+    fn the_reads_waiting_to_be_handed_on_are_capped() {
+        let reference = InMemoryRefSeq::from_contigs(vec![bases()]);
+        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL).with_read_ends(true);
+        let (mut judged, mut most_waiting) = (0_usize, 0_usize);
+        let mut starts = Vec::new();
+        for i in 0..30_000_u32 {
+            let start = 1 + i / 100;
+            let r = read(
+                &format!("r{i}"),
+                start,
+                vec![CigarOp::Match(30)],
+                stretch(start, start + 29),
+            );
+            lookahead.hold(r, &reference).expect("in range");
+            while lookahead.oldest_is_ready(false) {
+                lookahead.release_to_read_ends(&reference);
+                judged += 1;
+            }
+            while let Some(r) = lookahead.pop_read_end(false) {
+                starts.push(r.alignment_start);
+            }
+            most_waiting = most_waiting.max(judged - starts.len());
+        }
+        assert!(
+            most_waiting <= MAX_WAITING_READS,
+            "{most_waiting} judged reads waited at once"
+        );
+        assert!(
+            most_waiting > MAX_WAITING_READS / 2,
+            "the fixture reaches the cap: {most_waiting} waited"
+        );
+        while lookahead.oldest_is_ready(true) {
+            lookahead.release_to_read_ends(&reference);
+        }
+        while let Some(r) = lookahead.pop_read_end(true) {
+            starts.push(r.alignment_start);
+        }
+        assert_eq!(starts.len(), 30_000, "every read is handed on once");
+        assert!(starts.is_sorted(), "in start order");
+    }
+
+    /// **Past the cap a left end is not rewritten to start before a read already handed on.**
+    /// A read is handed on early at start 148; a carrier of the deletion judged after it, laid at
+    /// 148 one base to the right, would be rewritten to start at 147. Its left end stays as the
+    /// aligner wrote it; its right end, and the same read below the cap, are rewritten as ever.
+    #[test]
+    fn past_the_cap_a_left_end_keeps_the_start_the_aligner_gave_it() {
+        let reference = InMemoryRefSeq::from_contigs(vec![bases()]);
+        let left = || {
+            let mut seq = stretch(147, ANCHOR);
+            seq.extend(stretch(ANCHOR + 2, 250));
+            read("left", 148, vec![CigarOp::Match(103)], seq)
+        };
+        let mut ends = IndelReadEnds::new();
+        ends.observe(&gapped("gapped", 100, 200), &[]);
+        ends.take(left(), &reference);
+        assert_eq!(ends.pop(true).expect("queued").alignment_start, 147);
+
+        let mut ends = IndelReadEnds::new();
+        ends.observe(&gapped("gapped", 100, 200), &[]);
+        ends.take(
+            read("first", 148, vec![CigarOp::Match(50)], stretch(148, 197)),
+            &reference,
+        );
+        // As the cap does: the oldest is handed on before the stream has moved on.
+        ends.handed_on_start = ends.judged.pop_front().expect("queued").alignment_start;
+        ends.take(left(), &reference);
+        let kept = ends.pop(true).expect("queued");
+        assert_eq!(
+            (kept.alignment_start, kept.cigar.clone()),
+            (148, vec![CigarOp::Match(103)])
+        );
     }
 }
