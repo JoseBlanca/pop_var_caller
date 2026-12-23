@@ -339,3 +339,97 @@ review's area; that switch is still off by default.
 The tests that reproduce findings 1, 2, 4, 5, 6, 7 and 8 are added to `read::indel_read_end::tests` with the
 commit that fixes each; each fails at 9b47eaa5 with the output quoted in its finding. The tests of the cases under
 "Checked and found sound" are added in one commit of their own.
+
+## Fixes applied (2026-12-23, branch `review-readend`, on top of 9b47eaa5)
+
+**Nine of the twelve findings are fixed, each in its own commit with a test that fails without it.** Six of the
+nine do not change a call on real data, and that was checked: the build with those six gives the same VCF records
+as 9b47eaa5, byte for byte. The other three change calls; measured on rick they move fewer than ten error records
+out of about 21,000 at 30 reads a position, in either direction. Three findings are left for the owner: the psp
+header (3), the reference window copied for most reads (9) and the missing specification (10).
+
+| finding | commit | what changed | changes calls? |
+|---|---|---|---|
+| 1. queue without a cap | 7e28d167 | the rule holds at most 20,000 judged reads (the limit the step before it has); past that the oldest read is handed on, and a later read is no longer moved to before a read already handed on. `reset` gives back the queue's memory above 256 reads | only above about 7,500 reads a position |
+| 7. zero-length insertion or deletion | a549070e | ignored instead of dividing by zero | no |
+| 8. insertion a read ends in | 97f0f436 | not proposed to other reads | no (bwa-mem never writes one) |
+| 6. contig end | 290a939d | when the reference window runs past the contig's last base, it is fetched again up to that base | only within 602 bases of a contig's end |
+| 12. missing tests | c96bd514 | tests for the contig start, hard clips, a read with no aligned bases, a reset between segments, the order of reads that start together | no |
+| 11. stale doc comments | 3d0c88a4 | five comments say what is in force now | no |
+| 4. right end whose clip matches the reference | fe17fbd9 | left alone, as a left end already was | yes |
+| 5. right end and a deletion at the start of a repeat | 897bd2c3 | the right end slides the indel through the repeat as the left end does (one shared function for both ends) | yes |
+| 2. weight of a read the rule changes | e9821333 | the rule now judges a read before the read is weighed, and the weight is computed from the stretch that still stands as the mapper aligned it: substitutions the indel explains and bases the rule clipped are no longer counted against the read | yes |
+| — | 925ded2b | three early returns written with `?` (a clippy warning the previous commit introduced) | no |
+
+**Tests.** `cargo test --lib --tests` in the dev container, without `--release`, at the last commit: 5,933 tests
+passed, 0 failed, 16 ignored (5,862 of them in the library). The rule's own module went from 17 tests to 31.
+`cargo clippy --lib --tests` reports nothing in the files touched.
+
+### Measurements of the three fixes that change calls
+
+*Data and method.* HG002 and HG06807, bwa-mem2 alignments, the five chromosomes of the day's quick set, at 30, 10
+and 3 reads a position. Each run reads the alignments (`generate-psps`) and calls (`call-from-psps`) with one
+parameters file per sample and depth, fitted once and never refitted, and with `PVC_READ_STRAY=on`. Truth is each
+sample's dipcall assembly inside GIAB's HG002 v4.2.1 region. An error is counted in genotype mode: a right allele
+with a wrong genotype is one false call and one missed call. Runs are under `~/dv-gap-day/harness/runs/` on rick:
+`rvs-before-quick` (9b47eaa5 at 30x, run by the review of the shift check from an identical source tree),
+`rvr-0-quick-10x` and `-3x` (9b47eaa5), `rvr-a-*` (the six fixes that should not change calls, 3d0c88a4),
+`rvr-b-*` (plus findings 4 and 5, 897bd2c3), `rvr-c-*` (plus finding 2, e9821333).
+
+**The six fixes that should not change calls do not.** At 30x the records are identical in both samples (475,502
+and 583,193 records); at 3x also (244,861 and 306,154). Not run at 10x.
+
+**Findings 4 and 5 together (right ends), against 9b47eaa5.** Change in false / missed calls:
+
+| depth | sample | SNP false | SNP missed | indel false | indel missed | 9b47eaa5's errors (SNP false, missed; indel false, missed) |
+|---|---|---|---|---|---|---|
+| 30x | HG002 | −1 | 0 | 0 | +1 | 1,109, 3,380; 522, 1,112 |
+| 30x | HG06807 | 0 | 0 | +1 | +1 | 2,485, 8,057; 1,162, 3,401 |
+| 10x | HG002 | 0 | 0 | +1 | −2 | 5,407, 19,290; 2,616, 7,314 |
+| 10x | HG06807 | 0 | +1 | 0 | −2 | 8,865, 24,513; 3,784, 11,737 |
+| 3x | HG002 | 0 | 0 | 0 | 0 | 21,232, 170,688; 4,220, 31,554 |
+| 3x | HG06807 | 0 | 0 | 0 | −1 | 30,063, 217,119; 6,388, 45,090 |
+
+Error by error over both samples: at 30x 7 errors of 9b47eaa5 are gone and 9 are new; at 10x 6 gone and 4 new; at
+3x 1 gone and none new. The genotype differs at 17 and 20 records at 30x, at 9 and 4 at 10x, at none at 3x. The two
+fixes were not measured apart.
+
+**Finding 2 (the weight), against the build with findings 4 and 5.**
+
+| depth | sample | SNP false | SNP missed | indel false | indel missed | records whose QUAL moves by 1 or more | genotypes that differ |
+|---|---|---|---|---|---|---|---|
+| 30x | HG002 | 0 | 0 | 0 | −1 | 1,001 of 475,511 | 8 |
+| 30x | HG06807 | −1 | 0 | 0 | 0 | 774 of 583,197 | 16 |
+| 10x | HG002 | 0 | 0 | 0 | 0 | 381 of 450,095 | 10 |
+| 10x | HG06807 | −2 | −1 | 0 | 0 | 326 of 559,736 | 3 |
+| 3x | HG002 | 0 | 0 | 0 | 0 | 116 of 244,863 | 6 |
+| 3x | HG06807 | 0 | 0 | 0 | 0 | 104 of 306,156 | 9 |
+
+Error by error over both samples: at 30x 2 gone and none new; at 10x 4 gone and 1 new; at 3x none either way.
+
+**What the measurements say.** None of the three fixes is an accuracy gain or loss that these runs can see: the
+largest change is 9 error records among about 21,000. They are corrections of behaviour that was inconsistent (a
+right end treated differently from a left end; a read weighed for substitutions the rule itself had just
+explained), and they cost nothing measurable. These are two human samples from one aligner on five chromosomes;
+nothing here was measured on a cohort or on another species.
+
+*In every comparison several thousand further records differ only in the last printed digit of `PARALOG_LR` or
+`PARALOG_POST`, the two INFO fields of the hidden-duplication check, which are computed from quantities taken
+over the whole chromosome.*
+
+### Not fixed
+
+- **3. The psp does not record the rule** (todo topic 14, item 14). Recommended: write the setting among the
+  psp header's parameters, as the read filter's settings already are (`src/run/read_filter_provenance.rs`), and
+  have calling take each sample's treatment from its own psp, as 2a5d852d did for the read-stray mode. A psp
+  without the key was written before the rule existed and gets the one-base treatment. This changes the calls of
+  every psp written before 2026-12-22, back to what they were, so it is the owner's decision.
+- **9. The reference window copied for most reads.** A performance change that keeps the output; worth doing only
+  with a timing before and after, which this review did not make.
+- **10. No specification.** The module documentation can be moved into `doc/devel/ng/spec/` nearly as it is.
+- **From the earlier review, still open:** a rewrite can depend on where a segment boundary falls; clipped bases
+  weigh 1 against about ½ for aligned ones at 2 to 3 reads a position; a clip at the far end of a repeat is not
+  spared by the gap inside it. None was reproduced as a wrong call here.
+- **No test at the level of the pileup.** Every test of the rule feeds reads to the rule or to the look-ahead that
+  drives it; none runs a whole locus through the pileup generator with the rule on. The generator's test fixtures
+  use an all-`A` reference, on which an indel has no single position, so such a test needs a fixture of its own.
