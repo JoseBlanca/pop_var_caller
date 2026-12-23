@@ -418,8 +418,10 @@ impl IndelReadEnds {
                 }
                 CigarOp::Insertion(n) => {
                     let bases = read.seq.get(read_pos..read_pos + n as usize);
+                    // A zero-length operation is no indel (and would divide by zero where an
+                    // insertion is slid through a repeat).
                     if let Some(bases) = bases
-                        && n <= MAX_EVENT_LEN
+                        && (1..=MAX_EVENT_LEN).contains(&n)
                         && ref_pos > read.alignment_start
                     {
                         let key = (ref_pos - 1, 0, n, hash_of(bases));
@@ -440,7 +442,7 @@ impl IndelReadEnds {
                     read_pos += n as usize;
                 }
                 CigarOp::Deletion(n) => {
-                    if n <= MAX_EVENT_LEN && ref_pos > read.alignment_start {
+                    if (1..=MAX_EVENT_LEN).contains(&n) && ref_pos > read.alignment_start {
                         self.events
                             .entry((ref_pos - 1, n, 0, 0))
                             .or_insert(Event {
@@ -2400,5 +2402,30 @@ mod tests {
             (kept.alignment_start, kept.cigar.clone()),
             (148, vec![CigarOp::Match(103)])
         );
+    }
+
+    /// **A zero-length insertion or deletion in a CIGAR proposes nothing** (review 2026-12-23,
+    /// finding 7). Left-alignment drops such operations, but a read prepared otherwise can carry
+    /// one; recorded as an insertion of no bases, it stopped the walk with a division by zero
+    /// when a left end near it was judged.
+    #[test]
+    fn a_zero_length_indel_operation_proposes_nothing() {
+        for gap in [CigarOp::Insertion(0), CigarOp::Deletion(0)] {
+            let writer = read(
+                "writer",
+                100,
+                vec![CigarOp::Match(50), gap, CigarOp::Match(51)],
+                stretch(100, 200),
+            );
+            let mut seq = stretch(148, 250);
+            seq[0] = if seq[0] == b'A' { b'C' } else { b'A' };
+            let left = read("left", 148, vec![CigarOp::Match(103)], seq);
+            let mut seq = stretch(60, 152);
+            seq[92] = if seq[92] == b'A' { b'C' } else { b'A' };
+            let right = read("right", 60, vec![CigarOp::Match(93)], seq);
+            let out = judged(vec![writer, left, right]);
+            assert_eq!(named(&out, "left").cigar, vec![CigarOp::Match(103)]);
+            assert_eq!(named(&out, "right").cigar, vec![CigarOp::Match(93)]);
+        }
     }
 }
