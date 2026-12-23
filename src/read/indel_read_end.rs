@@ -20,7 +20,8 @@
 //!    of [`MAX_EVENT_LEN`] bases or fewer, that lie inside the read's last (first) aligned run
 //!    within [`END_REACH`] bases of its aligned end. One read writing the indel is enough.
 //! 2. **Which read ends.** Only an end that, as aligned, has a mismatch after the indel or a
-//!    soft clip. An end that matches the reference is never touched.
+//!    soft clip that differs from the reference where it would lie, laid straight on. An end
+//!    that matches the reference is never touched, clipped or not.
 //! 3. **The test.** Laid with the indel, every base of the read from the indel to its last
 //!    base, soft clip included, must be the reference's base or a substitution the sample
 //!    carries. "Carries" is one test throughout: the reads that show the substitution at
@@ -94,8 +95,9 @@ use crate::ref_seq::{RawRefSeq, RefSeqError};
 use crate::types::ContigId;
 
 /// How far from a read's aligned end an indel is looked for, in reference bases: the reach of
-/// the experiment this rule was measured against (the report the module documentation names, part 10), longer than the
-/// tail bwa-mem leaves ungapped or clipped past a deletion of 50 bases.
+/// the experiment this rule was measured against (the report the module documentation names,
+/// part 10), longer than the tail bwa-mem leaves ungapped or clipped past a deletion of 50
+/// bases.
 pub const END_REACH: u32 = 60;
 
 /// The longest insertion or deletion a read end is re-read against: the generic path's widest
@@ -785,7 +787,15 @@ impl IndelReadEnds {
         let last_mismatch = (run_start..=last)
             .rev()
             .find(|&p| !same_base(read.seq[read_at(p)], self.ref_at(i64::from(p))));
-        if trail == 0 && last_mismatch.is_none() {
+        // A soft clip that equals the reference where it would lie, laid straight on, shows
+        // nothing an indel could explain: the end matches the reference, as one without a clip.
+        // Inside a run of one base such a clip fits with the indel and without it.
+        let clip_from = bases - trail as usize;
+        let clip_differs = (0..trail).any(|j| {
+            let position = i64::from(last) + 1 + i64::from(j);
+            !same_base(read.seq[clip_from + j as usize], self.ref_at(position))
+        });
+        if !clip_differs && last_mismatch.is_none() {
             return None;
         }
         let lowest = run_start.max(last.saturating_sub(END_REACH));
@@ -803,7 +813,7 @@ impl IndelReadEnds {
             }
             let tail_from = read_at(anchor) + 1;
             let tail = &read.seq[tail_from..];
-            if tail.is_empty() || (trail == 0 && last_mismatch.is_none_or(|p| p <= anchor)) {
+            if tail.is_empty() || (!clip_differs && last_mismatch.is_none_or(|p| p <= anchor)) {
                 continue;
             }
             let after = i64::from(anchor) + 1;
@@ -965,7 +975,15 @@ impl IndelReadEnds {
         }
         let first_mismatch = (first..=run_end)
             .find(|&p| !same_base(read.seq[read_at(p)], self.ref_at(i64::from(p))));
-        if lead == 0 && first_mismatch.is_none() {
+        // As at the right end: a clip that equals the reference where it would lie shows nothing.
+        // A clip that would begin before the contig's first base does not equal it.
+        let clip_differs = lead > 0
+            && (first <= lead
+                || (0..lead).any(|j| {
+                    let position = i64::from(first - lead + j);
+                    !same_base(read.seq[j as usize], self.ref_at(position))
+                }));
+        if !clip_differs && first_mismatch.is_none() {
             return None;
         }
         let lowest = first.saturating_sub(MAX_EVENT_LEN + MAX_SLIDE + 1);
@@ -1008,7 +1026,7 @@ impl IndelReadEnds {
             if deleted > 0 && !self.deletion_is_the_walks(anchor, anchor + slide + deleted) {
                 continue;
             }
-            if lead == 0 && first_mismatch.is_none_or(|p| p >= pivot) {
+            if !clip_differs && first_mismatch.is_none_or(|p| p >= pivot) {
                 continue;
             }
             let head = &read.seq[..read_at(pivot)];
@@ -2738,5 +2756,67 @@ mod tests {
         assert_eq!(least(13), Some(2));
         assert_eq!(least(14), Some(3));
         assert_eq!(least(30), Some(4));
+    }
+
+    /// 400 bases of `C`, `G` and `T` only, with the 1-based stretch `run` set to `A`.
+    fn with_a_run(run: std::ops::RangeInclusive<u32>) -> Vec<u8> {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut bases: Vec<u8> = (0..400)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                b"CGT"[(state >> 33) as usize % 3]
+            })
+            .collect();
+        bases[(*run.start() - 1) as usize..*run.end() as usize].fill(b'A');
+        bases
+    }
+
+    /// **An end whose soft clip matches the reference is left alone** (review 2026-12-23,
+    /// finding 4). Ten `A` at 150..=159; one read writes the deletion of one of them. A read
+    /// laid on 60..=154 with three more bases clipped, the reference's own `A` at 155..=157, says
+    /// nothing about the deletion: its bases fit with it and without it. Before, it was rewritten
+    /// to carry the deletion. The mirror read at the left end was already left alone. A clip
+    /// that differs from the reference is still re-read (`soft_clipped_ends_take_the_insertion…`).
+    #[test]
+    fn an_end_whose_clip_matches_the_reference_is_left_alone() {
+        let contig = with_a_run(150..=159);
+        let at = |from: u32, to: u32| contig[(from - 1) as usize..to as usize].to_vec();
+        let mut seq = at(100, 149);
+        seq.extend(at(151, 200));
+        let writer = read(
+            "writer",
+            100,
+            vec![CigarOp::Match(50), CigarOp::Deletion(1), CigarOp::Match(50)],
+            seq,
+        );
+        let right = read(
+            "right",
+            60,
+            vec![CigarOp::Match(95), CigarOp::SoftClip(3)],
+            at(60, 157),
+        );
+        let left = read(
+            "left",
+            155,
+            vec![CigarOp::SoftClip(3), CigarOp::Match(100)],
+            at(152, 254),
+        );
+        let out = judged_on(
+            contig.clone(),
+            vec![writer, right.clone(), left.clone()],
+            None,
+        );
+        for kept in [&right, &left] {
+            let judged = named(&out, &kept.qname);
+            assert_eq!(judged.cigar, kept.cigar, "{}", kept.qname);
+            assert_eq!(
+                (judged.alignment_start, judged.alignment_end),
+                (kept.alignment_start, kept.alignment_end),
+                "{}",
+                kept.qname
+            );
+        }
     }
 }
