@@ -431,6 +431,20 @@ removing a worktree loses no commit.
   impl plan `call_from_psps_regions.md` §5.2 still says split runs write each locus once; that
   holds only where no cut falls inside a repeat region. Splitting by whole chromosomes, the
   documented recipe, never does.
+- **review of 2026-12-23, the psp route** (merged e97230b0; review
+  `doc/devel/reports/reviews/psp_route_2026-12-23.md`). Done: every `PVC_*` switch that is set is
+  checked and written to the run log when a command starts (a value its switch does not take stops
+  the run; `src/cli/environment_switches.rs`); thinning keeps each read pair's mask with its pair.
+  Closed: two psp files of one build and input differ only in the header's creation time. The
+  invariance oracle is clean at 9b47eaa5; `call-from-psps` holds about 1 MiB a sample (255 cloned
+  tomato samples). Open, for the owner: **a psp records neither the twelve read-preparation
+  settings nor the build that wrote it** (16 tomato samples, 100 kb: 1,780 against 1,783 records
+  between last week's settings and today's; recommendation in the review, section 1; harness runs
+  with `FROM=psp` on psps stored before 2026-12-23 carry older reads); **the large-cohort recipe in
+  `doc/user/recipes.md` step 4 is out of date** since the estimating lock (proposed text and a
+  command-line option for the inbreeding-segments mode in the review, section 3); whether an
+  unknown `PVC_*` name warns (now) or refuses. Unmeasured on the psp route: thousands of real
+  samples, 300 reads a position. Harness scripts must drop `PVC_FIXA=ref-only`.
 - **review of 2026-12-23, shift check and the cohort abort** (merged bddb4976; review
   `doc/devel/reports/reviews/shift_check_and_group_posterior_abort_2026-12-23.md`). Fixed: the stop
   "posterior has no mass" in `call-from-psps` on a cohort in genetic groups (a sample with shares in
