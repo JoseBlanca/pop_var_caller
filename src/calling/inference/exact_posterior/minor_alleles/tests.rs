@@ -587,3 +587,18 @@ fn a_mixed_sample_alone_in_carrying_an_allele_is_called_in_a_cohort_of_thousands
     let posterior = carrier_posterior(4000, [15, 0, 15], summing_just_above_one);
     assert!(posterior[REF_SECOND] > 0.99, "{posterior:?}");
 }
+
+#[test]
+fn in_one_group_a_sample_alone_in_carrying_an_allele_is_called_in_a_cohort_of_thousands() {
+    // No groups at all, the same cohort that was called wrong with a mixed sample
+    // ([`a_mixed_sample_alone_in_carrying_an_allele_is_called_in_a_cohort_of_thousands`]). This
+    // path was right before that fix and is pinned here because the fix changed how the second
+    // minor allele's share is summed on it too.
+    for (carrier, called) in [([15, 0, 15], REF_SECOND), ([0, 0, 30], HOM_SECOND)] {
+        let (logs, _, seed) = floor_allele_cohort(4000, carrier, [1.0, 0.0]);
+        let shares = vec![vec![1.0]; logs.len()];
+        let scratch = run_with(&logs, 3, &shares, &[], &seed);
+        let posterior = scratch.posterior(1);
+        assert!(posterior[called] > 0.99, "{carrier:?}: {posterior:?}");
+    }
+}
