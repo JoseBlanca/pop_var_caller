@@ -7151,6 +7151,7 @@ mod tests {
     #[test]
     fn subtract_contribution_saturates_u32_fields_to_zero_in_release() {
         let mut s = AlleleSupportStats {
+            misplacement: crate::types::MisplacementTally::default(),
             num_obs: 1,
             q_sum: -1.0,
             fwd: 1,
@@ -7160,6 +7161,7 @@ mod tests {
             mapq_sum_sq: 0,
         };
         let c = AlleleSupportStats {
+            misplacement: crate::types::MisplacementTally::default(),
             num_obs: 5,
             q_sum: -1.0,
             fwd: 5,
