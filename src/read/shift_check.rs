@@ -165,6 +165,10 @@ pub struct ShiftScratch {
     delta_weight: Vec<f64>,
     /// Indices into `pairs` of the counted mismatches.
     mismatches: Vec<usize>,
+    /// One entry a shift tried, lowest first: whether it passes the cheap test.
+    passes_cheap_test: Vec<bool>,
+    /// The counted bases around one mismatch: `(base, reference index into the window)`.
+    near: Vec<(u8, usize)>,
 }
 
 /// The best shift found for one read.
@@ -267,36 +271,69 @@ pub fn cap_bases_explained_within(
     mismatches.extend((0..n).filter(|&j| {
         counted(pairs[j].0) && pairs[j].1 < window.len() && mismatch(pairs[j].0, pairs[j].1)
     }));
+    // Every shift tried moves the whole read's footprint inside the window.
+    let first = pairs[0].1 as i64;
+    let last = pairs[n - 1].1 as i64;
+    if last >= window.len() as i64 {
+        return None;
+    }
+    let lowest = (-reach).max(-first);
+    let highest = reach.min(window.len() as i64 - 1 - last);
+    if lowest > highest {
+        return None;
+    }
+    // **A cheap test first**: a shift can only pay where it turns some mismatch into a match
+    // and the read around that mismatch still fits the shifted reference — at most
+    // [`LOCAL_MISFITS`] other misfits within [`LOCAL_REACH`] aligned bases. Most shifts fail
+    // it at once, and the full pass below runs only for the rest.
+    //
+    // It runs mismatch by mismatch, each against every shift in turn: the mismatch's base and
+    // its counted neighbours are gathered once, and the shifts are then a walk along the
+    // window. Shift by shift with the mismatches inside, the same test took four times as
+    // long at a reach of 500 (1,000 shifts a read).
+    let passes = &mut scratch.passes_cheap_test;
+    passes.clear();
+    passes.resize((highest - lowest + 1) as usize, false);
+    let near = &mut scratch.near;
+    for &j in mismatches.iter() {
+        let (qi, ri) = pairs[j];
+        let base = seq[qi];
+        near.clear();
+        let lo = j.saturating_sub(LOCAL_REACH);
+        let hi = (j + LOCAL_REACH + 1).min(n);
+        for &(qk, rk) in &pairs[lo..hi] {
+            // The mismatch itself fits wherever the test gets past its first line, and an `N`
+            // in the read is a misfit nowhere.
+            if rk != ri && counted(qk) && seq[qk] != b'N' {
+                near.push((seq[qk], rk));
+            }
+        }
+        let own = &window[(ri as i64 + lowest) as usize..=(ri as i64 + highest) as usize];
+        for (slot, (&shifted, pass)) in own.iter().zip(passes.iter_mut()).enumerate() {
+            if *pass || (shifted != base && shifted != b'N') {
+                continue;
+            }
+            let d = lowest + slot as i64;
+            // At most `LOCAL_MISFITS` misfits: counting stops at the first one past that many,
+            // which in sequence that does not fit comes within a few bases.
+            let mut misfits = 0;
+            for &(b, rk) in near.iter() {
+                let rb = window[(rk as i64 + d) as usize];
+                if b != rb && rb != b'N' {
+                    misfits += 1;
+                    if misfits > LOCAL_MISFITS {
+                        break;
+                    }
+                }
+            }
+            *pass = misfits <= LOCAL_MISFITS;
+        }
+    }
     let mut best: Option<BestShift> = None;
     let dw = &mut scratch.delta_weight;
-    for d in (-reach..=reach).filter(|d| *d != 0) {
-        let first = pairs[0].1 as i64 + d;
-        let last = pairs[n - 1].1 as i64 + d;
-        if first < 0 || last >= window.len() as i64 || pairs[n - 1].1 >= window.len() {
-            continue;
-        }
-        // **A cheap test first**: a shift can only pay where it turns some mismatch into a match
-        // and the read around that mismatch still fits the shifted reference — at most
-        // [`LOCAL_MISFITS`] other misfits within [`LOCAL_REACH`] aligned bases. Most shifts fail
-        // it at once, and the full pass below runs only for the rest.
-        let fits_somewhere = mismatches.iter().any(|&j| {
-            let (qi, ri) = pairs[j];
-            if mismatch(qi, (ri as i64 + d) as usize) {
-                return false;
-            }
-            let lo = j.saturating_sub(LOCAL_REACH);
-            let hi = (j + LOCAL_REACH + 1).min(n);
-            // At most `LOCAL_MISFITS` misfits: no misfit past that many. Counting stops at the
-            // first one past it, which in sequence that does not fit comes within a few bases.
-            (lo..hi)
-                .filter(|&k| {
-                    let (qk, rk) = pairs[k];
-                    counted(qk) && mismatch(qk, (rk as i64 + d) as usize)
-                })
-                .nth(LOCAL_MISFITS)
-                .is_none()
-        });
-        if !fits_somewhere {
+    for (slot, _) in passes.iter().enumerate().filter(|(_, pass)| **pass) {
+        let d = lowest + slot as i64;
+        if d == 0 {
             continue;
         }
         dw.clear();
@@ -722,5 +759,263 @@ mod tests {
                 .collect();
             println!("over {over:2}: {}", row.join(" "));
         }
+    }
+
+    /// [`cap_bases_explained_within`] as it stood until 2026-12-23, its cheap test run shift by
+    /// shift with the mismatches inside: what the faster order has to reproduce, bit for bit.
+    #[allow(clippy::too_many_arguments)]
+    fn cap_bases_shift_by_shift(
+        cigar: &[CigarOp],
+        read_pos: u64,
+        seq: &[u8],
+        qual: &mut [u8],
+        window: &[u8],
+        window_start: u64,
+        prior_phred: f64,
+        min_span: usize,
+        reach: i64,
+        scratch: &mut ShiftScratch,
+    ) -> Option<BestShift> {
+        let pairs = &mut scratch.pairs;
+        pairs.clear();
+        let mut q = 0usize;
+        let mut r = read_pos;
+        for op in cigar {
+            match *op {
+                CigarOp::Match(l) | CigarOp::SeqMatch(l) | CigarOp::SeqMismatch(l) => {
+                    for i in 0..l as usize {
+                        let rp = r + i as u64;
+                        if rp >= window_start {
+                            pairs.push((q + i, (rp - window_start) as usize));
+                        }
+                    }
+                    q += l as usize;
+                    r += u64::from(l);
+                }
+                CigarOp::Insertion(l) | CigarOp::SoftClip(l) => q += l as usize,
+                CigarOp::Deletion(l) | CigarOp::Skip(l) => r += u64::from(l),
+                CigarOp::HardClip(_) | CigarOp::Padding(_) => {}
+            }
+        }
+        if pairs.is_empty() {
+            return None;
+        }
+        let counted = |qi: usize| qual.get(qi).is_some_and(|&b| b >= MIN_COUNTED_QUALITY);
+        let mismatch = |qi: usize, ri: usize| -> bool {
+            let b = seq[qi];
+            let rb = window[ri];
+            b != rb && b != b'N' && rb != b'N'
+        };
+        if !pairs
+            .iter()
+            .any(|&(qi, ri)| counted(qi) && ri < window.len() && mismatch(qi, ri))
+        {
+            return None;
+        }
+        let n = pairs.len();
+        let mismatches = &mut scratch.mismatches;
+        mismatches.clear();
+        mismatches.extend((0..n).filter(|&j| {
+            counted(pairs[j].0) && pairs[j].1 < window.len() && mismatch(pairs[j].0, pairs[j].1)
+        }));
+        let mut best: Option<BestShift> = None;
+        let dw = &mut scratch.delta_weight;
+        for d in (-reach..=reach).filter(|d| *d != 0) {
+            let first = pairs[0].1 as i64 + d;
+            let last = pairs[n - 1].1 as i64 + d;
+            if first < 0 || last >= window.len() as i64 || pairs[n - 1].1 >= window.len() {
+                continue;
+            }
+            // **A cheap test first**: a shift can only pay where it turns some mismatch into a match
+            // and the read around that mismatch still fits the shifted reference — at most
+            // [`LOCAL_MISFITS`] other misfits within [`LOCAL_REACH`] aligned bases. Most shifts fail
+            // it at once, and the full pass below runs only for the rest.
+            let fits_somewhere = mismatches.iter().any(|&j| {
+                let (qi, ri) = pairs[j];
+                if mismatch(qi, (ri as i64 + d) as usize) {
+                    return false;
+                }
+                let lo = j.saturating_sub(LOCAL_REACH);
+                let hi = (j + LOCAL_REACH + 1).min(n);
+                // At most `LOCAL_MISFITS` misfits: no misfit past that many. Counting stops at the
+                // first one past it, which in sequence that does not fit comes within a few bases.
+                (lo..hi)
+                    .filter(|&k| {
+                        let (qk, rk) = pairs[k];
+                        counted(qk) && mismatch(qk, (rk as i64 + d) as usize)
+                    })
+                    .nth(LOCAL_MISFITS)
+                    .is_none()
+            });
+            if !fits_somewhere {
+                continue;
+            }
+            dw.clear();
+            let mut any_saved = false;
+            for &(qi, ri) in pairs.iter() {
+                if !counted(qi) {
+                    dw.push(0.0);
+                    continue;
+                }
+                let now = mismatch(qi, ri);
+                let then = mismatch(qi, (ri as i64 + d) as usize);
+                let w = f64::from(qual[qi]) + SPREAD_PHRED;
+                dw.push(match (now, then) {
+                    (true, false) => {
+                        any_saved = true;
+                        w
+                    }
+                    (false, true) => -w,
+                    _ => 0.0,
+                });
+            }
+            if !any_saved {
+                continue;
+            }
+            // Prefix shifted: bases 0..=k, at least `min_span` of them.
+            let mut cum = 0.0;
+            for (k, w) in dw.iter().enumerate() {
+                cum += w;
+                if k + 1 >= min_span && best.is_none_or(|b| cum > b.gain_phred) {
+                    best = Some(BestShift {
+                        gain_phred: cum,
+                        shift: d,
+                        from: 0,
+                        to: k + 1,
+                    });
+                }
+            }
+            // Suffix shifted: bases k..n, at least `min_span` of them.
+            let mut cum = 0.0;
+            for k in (0..n).rev() {
+                cum += dw[k];
+                if n - k >= min_span && best.is_none_or(|b| cum > b.gain_phred) {
+                    best = Some(BestShift {
+                        gain_phred: cum,
+                        shift: d,
+                        from: k,
+                        to: n,
+                    });
+                }
+            }
+        }
+        let best = best.filter(|b| b.gain_phred > 0.0)?;
+        // p = LR·π / (1 + LR·π); the cap is −10 log10 p.
+        let x = (best.gain_phred - prior_phred) / 10.0; // log10(LR·π)
+        let cap_phred = 10.0 * crate::float::log10(1.0 + crate::float::powf(10.0, -x));
+        let cap = cap_phred.round().clamp(0.0, 93.0) as u8;
+        let mut changed = false;
+        for &(qi, ri) in &pairs[best.from..best.to] {
+            let shifted = (ri as i64 + best.shift) as usize;
+            let is_counted = qual.get(qi).is_some_and(|&b| b >= MIN_COUNTED_QUALITY);
+            if is_counted && mismatch(qi, ri) && !mismatch(qi, shifted) && qual[qi] > cap {
+                qual[qi] = cap;
+                changed = true;
+            }
+        }
+        changed.then_some(best)
+    }
+
+    #[test]
+    fn the_cheap_test_mismatch_by_mismatch_gives_what_shift_by_shift_gave() {
+        use CigarOp::{Deletion, Insertion, Match, SoftClip};
+        // A reference of random stretches and tandem arrays (units of 1 to 40 bases, some
+        // copies differing at a base), with a few `N`.
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let mut reference = Vec::new();
+        while reference.len() < 20_000 {
+            for _ in 0..50 + rng.next() % 200 {
+                reference.push(rng.base());
+            }
+            let period = 1 + (rng.next() % 40) as usize;
+            let unit: Vec<u8> = (0..period).map(|_| rng.base()).collect();
+            for _ in 0..2 + rng.next() % 12 {
+                let mut copy = unit.clone();
+                if rng.next().is_multiple_of(3) {
+                    let i = rng.next() as usize % period;
+                    copy[i] = other(copy[i]);
+                }
+                reference.extend(copy);
+            }
+        }
+        for _ in 0..40 {
+            let i = rng.next() as usize % reference.len();
+            reference[i] = b'N';
+        }
+        let mut reads_capped = 0;
+        for _ in 0..3000 {
+            // A read that lacks up to 44 reference bases somewhere along it, written without
+            // the gap, with errors, `N`s and bases of low quality.
+            let len = 40 + (rng.next() % 120) as usize;
+            let start = rng.next() as usize % (reference.len() - len - 60);
+            let gap = (rng.next() % 45) as usize;
+            let cut = rng.next() as usize % len;
+            let mut read = reference[start..start + cut].to_vec();
+            read.extend_from_slice(&reference[start + cut + gap..start + len + gap]);
+            for b in &mut read {
+                if rng.next().is_multiple_of(50) {
+                    *b = other(*b);
+                }
+                if rng.next().is_multiple_of(200) {
+                    *b = b'N';
+                }
+            }
+            let qual: Vec<u8> = (0..len)
+                .map(|_| match rng.next() % 10 {
+                    0 => 5,
+                    1 => 12,
+                    _ => 35,
+                })
+                .collect();
+            let aligned = len as u32;
+            let cigar = match rng.next() % 4 {
+                0 => vec![Match(aligned)],
+                1 => vec![SoftClip(5), Match(aligned - 5)],
+                2 => vec![Match(20), Insertion(3), Match(aligned - 23)],
+                _ => vec![Match(20), Deletion(4), Match(aligned - 20)],
+            };
+            for (reach, min_span) in [(60_i64, 8_usize), (500, 10), (7, 1)] {
+                // The window the caller hands over: the reach either side, cut at the
+                // reference's two ends.
+                let window_start = start.saturating_sub(reach as usize);
+                let window_end = (start + len + 4 + reach as usize).min(reference.len());
+                let window = &reference[window_start..window_end];
+                let mut scratch = ShiftScratch::default();
+                let mut now = qual.clone();
+                let best_now = cap_bases_explained_within(
+                    &cigar,
+                    (start + 1) as u64,
+                    &read,
+                    &mut now,
+                    window,
+                    (window_start + 1) as u64,
+                    SHIFT_PRIOR_PHRED,
+                    min_span,
+                    reach,
+                    &mut scratch,
+                );
+                let mut before = qual.clone();
+                let best_before = cap_bases_shift_by_shift(
+                    &cigar,
+                    (start + 1) as u64,
+                    &read,
+                    &mut before,
+                    window,
+                    (window_start + 1) as u64,
+                    SHIFT_PRIOR_PHRED,
+                    min_span,
+                    reach,
+                    &mut scratch,
+                );
+                assert_eq!(
+                    best_now, best_before,
+                    "read at {start}, reach {reach}, {cigar:?}"
+                );
+                assert_eq!(now, before, "read at {start}, reach {reach}, {cigar:?}");
+                reads_capped += usize::from(now != qual);
+            }
+        }
+        // The comparison is of reads the check acts on, not of reads it leaves alone.
+        assert!(reads_capped > 1000, "{reads_capped} reads capped");
     }
 }
