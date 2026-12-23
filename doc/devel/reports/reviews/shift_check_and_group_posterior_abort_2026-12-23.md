@@ -34,8 +34,9 @@ input behind it; one marked *read, not demonstrated* was found by reading and no
   window is right at both ends of a contig and on contigs shorter than the margin, the
   reference cache is not re-read, and the cost grows in proportion to the reach, not faster.
   What it found is a cost that can be halved with no change of output (finding 3), one defect
-  that predates the longer reach (finding 4), and tests, switches and comments that still
-  describe a reach of 60 (findings 5, 6, 10).
+  that predates the longer reach and whose fix, measured, made calls slightly worse and is not
+  proposed (finding 4), and tests, switches and comments that still describe a reach of 60
+  (findings 5, 6, 10).
 - Three questions are for the owner and nothing was built for them (findings 7, 8, 9).
 
 ## Findings
@@ -45,7 +46,7 @@ input behind it; one marked *read, not demonstrated* was found by reading and no
 | 1 | critical | `calling/inference/exact_posterior/groups.rs:1216`, `:1225`; `minor_alleles.rs:625-626` | A sample in several groups gets a negative likelihood at a three-allele site: the run stops, or the sample is called wrong | demonstrated |
 | 2 | critical | `groups.rs:658`, `:1281` | `lgamma requires x > 0, got 0` at a three-allele site with one allele's prior at 1e-12 | demonstrated |
 | 3 | medium | `read/shift_check.rs:272-301` | The check's first, cheap test costs twice what it needs to | demonstrated (timing) |
-| 4 | medium | `read/shift_check.rs:328`, `:341` | Bases of quality below 10 count towards the shortest part of a read that may be moved, so a real SNP beside a low-quality read end is capped every time | demonstrated in simulation; 2 reads in 54,378 on real reads |
+| 4 | medium | `read/shift_check.rs:328`, `:341` | Bases of quality below 10 count towards the shortest part of a read that may be moved, so a real SNP beside a low-quality read end is capped every time | demonstrated in simulation; the fix measured worse on real reads and is not proposed |
 | 5 | medium | `read/shift_check.rs:99-137` | A mistyped value of a shift-check switch is not reported: a mistyped prior turns the check off | demonstrated |
 | 6 | medium | `read/shift_check.rs:387-411`, `:558-583`, `:601-613` | No test runs the check at the default reach and shortest moved part (500 and 10) | read |
 | 7 | medium, owner's decision | `cli/generate_psps.rs:908`; `psp/header.rs` | A psp file does not record the reach it was written with | read |
@@ -296,12 +297,39 @@ from the end: 2,732 of 4,000 at a reach of 60, 4,000 at 500. With every base at 
 
 **How much it matters on real reads.** Counting only bases of quality 10 or more towards the
 ten: on the 54,378 HG002 reads the number of reads with a capped base goes from 249 to 247.
-Two reads in 54,378, on data whose read ends are mostly of good quality. It will be larger on
-data with long low-quality read ends.
+Two reads in 54,378.
 
-This changes calls, so it is built as its own commit and measured on five chromosomes of
-HG002 and HG06807 against the same build without it; the figures are in the section
-"What was built" at the end of this file.
+**Built, measured, and not proposed.** Counting only bases of quality 10 or more changes
+calls, so it was built as its own commit and measured on rick against the same build without
+it: five chromosomes (16, 19, 20, 21, 22), both samples, one parameters file for both builds.
+Records, genotype mode:
+
+| depth | sample | false SNPs added | false SNPs removed | missed SNPs | indels |
+|---|---|---|---|---|---|
+| 30x | HG002 | 6 | 0 | no change | no change |
+| 10x | HG002 | 9 | 2 | no change | no change |
+| 3x | HG002 | 9 | 0 | no change | no change |
+| 30x, 10x, 3x | HG06807 | 0 | 0 | no change | no change |
+
+(HG002's false SNPs before the change: 1,109 at 30x, 5,407 at 10x, 21,232 at 3x.) No true
+SNP was gained at any depth. On HG06807 not one scored call differs.
+
+So on real reads the defect *helps*, by a handful of calls, and the reason is visible in the
+reads. At chr22:44594658 in HG002 at 30x the reference is T, the truth has no variant, and 3
+of 14 reads show G. In each of the three the G has a passable quality (18, 20, 31) and sits
+where the read's qualities have collapsed: most of the 14 bases either side of it are at
+quality 5 to 10. Of the 24 false SNPs added over the three depths, 12 are T>G and 5 more A>C or C>G.
+This is a known sequencing artefact, a base read as G inside a read end that has lost its
+signal, and nothing else in the caller charges it. The shift check charges it by accident:
+the unscored bases make the G a part that some shift explains.
+
+**Recommendation:** leave the rule as it is, and say so beside the constant (done, comment
+only). The simulated input stands, and a true SNP in such a read end is capped the same way,
+but none was found among the calls of two samples at three depths. The right place for the
+artefact is a term of its own: a base whose neighbours' qualities have collapsed is worth
+less than its stated quality. That belongs with the base-quality recalibration, which
+already has a class for a base that extends a run. The commit is kept on the branch
+`review-shift-scored-bases` (`488508d6`), not on `review-shift`.
 
 ### Finding 5 (medium): a mistyped switch is not reported
 
@@ -412,3 +440,60 @@ was measured on short reads only.
 The prior that a read's end is misplaced (1 in a million a read) was chosen when the check
 tried 120 moves; it now tries 1,000 and the prior was not changed. `day_2026-12-23_repsnp.md`
 measured priors of 66 and 69 at a reach of 250 and 500 and discusses it.
+
+---
+
+## What was built
+
+Branch `review-shift`, from `principled` at `9b47eaa5`. One commit a finding.
+
+| Finding | Commit | Test that fails before and passes after |
+|---|---|---|
+| 12, release-only test | `235a5dfb` | `cargo test --release --lib` did not compile; it does |
+| 2, `lgamma(0)` | `63cb9865` | `an_allele_seeded_at_the_floor_does_not_stop_a_cohort_in_groups` |
+| 1, mixed sample | `2493955a` | `a_mixed_sample_whose_membership_row_sums_above_one_is_called`, `a_mixed_sample_alone_in_carrying_an_allele_is_called_in_a_cohort_of_thousands` |
+| 3, cost of the cheap test | `f9dbca03` | `the_cheap_test_mismatch_by_mismatch_gives_what_shift_by_shift_gave` (an equivalence test: it passes on both sides by construction) |
+| 6, tests at the defaults | `2cb93492` | two new tests at (500, 10); they pass before too, the finding is a gap in the tests |
+| 5, mistyped switches | `6fa85ca8` | `a_mistyped_switch_is_an_error_not_the_default` (the functions it tests did not exist before) |
+| 10, comments | `ef57ec3b` | none, comments only |
+| 1, guard for the one-group path | `27f24172` | passes on both sides; pins a path the fix of finding 1 also touched |
+| 4, scored bases | `488508d6` on branch `review-shift-scored-bases` | `bases_too_poor_to_be_scored_do_not_count_towards_the_shortest_moved_part`; **measured worse, not proposed** |
+
+Not built, with a recommendation each: findings 7, 8, 9 (owner's decisions), 11 and 13.
+
+**The whole test suite** (`cargo test --lib --tests`, in the container) at the head of
+`review-shift`: 5,927 passed, 0 failed, 16 ignored (5,928 with the commit of finding 4). `cargo clippy --lib --tests` reports
+nothing in the crate.
+
+**No output changes outside cohorts with groups.** The commits on `review-shift` change calls
+only where a sample has shares in several genetic groups, or at three-allele sites in the
+last digits of a share. For reads and psp files, checked on rick: chromosome 21 of HG002 and
+of HG06807 at 10x was written to a psp file with the build of `9b47eaa5`, twice, and with the
+build of `review-shift`, and called with one parameters file.
+
+| sample | records called | calls from the three psp files |
+|---|---|---|
+| HG002 | 61,936 | identical, every field of every record |
+| HG06807 | 80,009 | identical, every field of every record |
+
+The three psp files of a sample have the same size to the byte (303,967,959 and 261,992,679)
+but not the same bytes, and that is so between the two files written by the *same* build as
+well: a psp file carries something that differs from run to run, so the files themselves
+cannot be compared, and the calls made from them were. (The build compared was the branch's
+code before two edits that silence lint warnings, one of them inside a test.)
+
+**Time in the shift check**, laptop, release build, 54,378 reads of HG002 (30x, chr20), one
+thread, best of three:
+
+| reach, shortest moved part | `9b47eaa5` | `review-shift` |
+|---|---|---|
+| 60, 8 | 0.67 µs a read | 0.45 µs |
+| 250, 10 | 1.88 µs | 1.04 µs |
+| 500, 10 (the default) | 3.41 µs | 1.80 µs |
+| 2,000, 10 | 12.60 µs | 6.34 µs |
+
+The digest of every quality the check leaves on those reads is the same on both sides at each
+setting. The time of a whole `generate-psps` was not measured: the laptop has no human
+reference catalog, and rick was running the accuracy suite, so nothing was timed there. The
+15% that the longer reach added to read collection (`day_2026-12-23_repsnp.md`) should fall
+to about half of that; that is an expectation, not a measurement.

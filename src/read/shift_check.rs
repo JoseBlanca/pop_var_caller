@@ -67,6 +67,18 @@ pub const DEFAULT_REACH: i64 = 500;
 /// bases matches some shift within reach by chance with probability about `2 · reach · 4^-n`, so
 /// the floor rises with the reach: 1 in 1,000 at ten bases and 500, against 2 in 1,000 at eight
 /// and 60 ([`MIN_SHIFTED_SPAN`]). The genome measurement above was made with ten.
+///
+/// **Aligned bases, whatever their quality, and that is a known gap in the arithmetic.** A base
+/// below [`MIN_COUNTED_QUALITY`] is not scored, so it fits every shift, and ten of them are a
+/// part that matches anywhere: a true SNP of quality 35 on a read's end base beside eleven bases
+/// of quality 5 is capped in 4,000 simulated reads of 4,000. Counting only scored bases was
+/// built and measured (2026-12-23, branch `review-shift-scored-bases`, five chromosomes, 30x,
+/// 10x and 3x): on HG002 it added 6, 9 and 9 false SNPs and removed 0, 2 and 0, with no true SNP
+/// gained or lost; on HG06807 not one call changed. The bases this gap caps on real reads are
+/// mostly `G` read inside a read end whose qualities have collapsed, a sequencing artefact that
+/// nothing else in the caller charges, so the rule was left as it is until that artefact has a
+/// term of its own (`doc/devel/reports/reviews/shift_check_and_group_posterior_abort_2026-12-23.md`,
+/// finding 4).
 pub const DEFAULT_MIN_SHIFTED_SPAN: usize = 10;
 
 /// Base qualities below this count neither as a mismatch removed nor as one created: such a
