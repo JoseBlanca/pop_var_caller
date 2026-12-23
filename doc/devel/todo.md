@@ -431,6 +431,20 @@ removing a worktree loses no commit.
   impl plan `call_from_psps_regions.md` §5.2 still says split runs write each locus once; that
   holds only where no cut falls inside a repeat region. Splitting by whole chromosomes, the
   documented recipe, never does.
+- **review of 2026-12-23, shift check and the cohort abort** (merged bddb4976; review
+  `doc/devel/reports/reviews/shift_check_and_group_posterior_abort_2026-12-23.md`). Fixed: the stop
+  "posterior has no mass" in `call-from-psps` on a cohort in genetic groups (a sample with shares in
+  several groups got a negative probability at a three-allele site, 2493955a; commit cfc4c59c was
+  not this), and a second stop, `lgamma(0)` (63cb9865). **Still to do: rerun the 300-accession
+  tomato cohort with the fix**, which was not checked on the real data. Open, for the owner: write a
+  degenerate sample as not called instead of stopping the run; divide membership rows by their sum
+  at load; record in a psp file the settings its reads were prepared with (a psp written before
+  2026-12-23 carries the shift check's reach of 60). Also: the shift check's first test is twice as
+  fast with the same output (f9dbca03), its 15% on read collection to be re-measured; counting only
+  bases of quality 10 or more towards the moved part was measured and rejected (branch
+  `review-shift-scored-bases`); a base, mostly G, read where a read's qualities have collapsed is
+  over-trusted (HG002 chr22:44594658), a matter for base-quality recalibration; two psp files from
+  the same build and input differ in bytes.
 - **the read-level indel rule is the default since 2026-12-22, "at least temporarily" (owner)**,
   on the genome measurement at 30x in HG002 and HG06807 (dv-gap's
   `doc/devel/reports/day_2026-12-22_readend_merged.md`); `PVC_INDEL_READ_END=one-base` gives the
