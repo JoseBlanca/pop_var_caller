@@ -18,7 +18,10 @@
 //!
 //! 1. **Which indels.** Those another read of this sample writes with a gap in its alignment,
 //!    of [`MAX_EVENT_LEN`] bases or fewer, that lie inside the read's last (first) aligned run
-//!    within [`END_REACH`] bases of its aligned end. One read writing the indel is enough.
+//!    within [`END_REACH`] bases of its aligned end. Reads write an indel at the leftmost of
+//!    its equivalent places, so inside a repeat the place is the repeat's start: the distance
+//!    is taken from the place nearest the read's end, the indel slid through the repeat by up
+//!    to 100 bases, at both ends. One read writing the indel is enough.
 //! 2. **Which read ends.** Only an end that, as aligned, has a mismatch after the indel or a
 //!    soft clip that differs from the reference where it would lie, laid straight on. An end
 //!    that matches the reference is never touched, clipped or not.
@@ -116,7 +119,7 @@ pub const MAX_START_SHIFT: u32 = MAX_EVENT_LEN + MAX_LEAD_CLIP;
 /// open the gap.
 pub const INTERIOR_MARGIN: u32 = 20;
 
-/// How far an indel is slid right through a repeat to meet a read's left end.
+/// How far an indel is slid right through a repeat to meet a read's end.
 const MAX_SLIDE: u32 = 100;
 
 /// **More judged reads waiting than this and the oldest is handed on**, whatever may still come:
@@ -693,6 +696,30 @@ impl IndelReadEnds {
             })
     }
 
+    /// **How many bases the indel written after `anchor` can be moved right through the repeat
+    /// it lies in**, `most` at most: a deletion of `deleted` bases moves one base on while the
+    /// base it would take in equals the base it would give back; an insertion (`deleted` 0)
+    /// while the next reference base is the inserted base it rotates past. Every such place is
+    /// the same haplotype.
+    fn slide_through_repeat(&self, anchor: u32, deleted: u32, inserted: &[u8], most: u32) -> u32 {
+        let mut slide = 0u32;
+        while slide < most {
+            let next = i64::from(anchor + slide + 1);
+            let repeats = if deleted > 0 {
+                same_base(self.ref_at(next), self.ref_at(next + i64::from(deleted)))
+            } else if inserted.is_empty() {
+                false
+            } else {
+                same_base(self.ref_at(next), inserted[slide as usize % inserted.len()])
+            };
+            if !repeats {
+                break;
+            }
+            slide += 1;
+        }
+        slide
+    }
+
     /// **Whether the sample carries an indel `writers` reads write**, by the one-column test the
     /// substitutions are judged by ([`column_calls_variant`]), on the depth at `near` — the
     /// indel's anchor, or the read's nearest aligned base when the anchor lies outside the read.
@@ -798,7 +825,12 @@ impl IndelReadEnds {
         if !clip_differs && last_mismatch.is_none() {
             return None;
         }
-        let lowest = run_start.max(last.saturating_sub(END_REACH));
+        // An indel written further back than the reach is tried when, slid right through the
+        // repeat it lies in, it comes within reach: a deletion in a run of 70 `A` is written at
+        // the run's start, 70 bases before a read that ends just past the run. The fit below
+        // needs no slide: it lays every base of the read from the written place on.
+        let within_reach = last.saturating_sub(END_REACH);
+        let lowest = run_start.max(within_reach.saturating_sub(MAX_SLIDE));
         let mut fits = 0u32;
         let mut first: Option<Fit> = None;
         let mut carried_fits = 0u32;
@@ -810,6 +842,12 @@ impl IndelReadEnds {
         {
             if deleted > 0 && !self.deletion_is_the_walks(anchor, anchor + deleted) {
                 continue;
+            }
+            if anchor < within_reach {
+                let needed = within_reach - anchor;
+                if self.slide_through_repeat(anchor, deleted, &event.inserted, needed) < needed {
+                    continue;
+                }
             }
             let tail_from = read_at(anchor) + 1;
             let tail = &read.seq[tail_from..];
@@ -1003,22 +1041,12 @@ impl IndelReadEnds {
                 continue;
             }
             // Slid right through the repeat as far as it goes inside the run.
-            let mut slide = 0u32;
-            while slide < MAX_SLIDE && written_pivot + slide < run_end {
-                let next = i64::from(anchor + slide + 1);
-                let repeats = if deleted > 0 {
-                    same_base(self.ref_at(next), self.ref_at(next + i64::from(deleted)))
-                } else {
-                    same_base(
-                        self.ref_at(next),
-                        event.inserted[(slide % inserted_len) as usize],
-                    )
-                };
-                if !repeats {
-                    break;
-                }
-                slide += 1;
-            }
+            let slide = self.slide_through_repeat(
+                anchor,
+                deleted,
+                &event.inserted,
+                MAX_SLIDE.min(run_end - written_pivot),
+            );
             let pivot = written_pivot + slide;
             if pivot < first || (lead == 0 && pivot == first) {
                 continue;
@@ -2818,5 +2846,62 @@ mod tests {
                 kept.qname
             );
         }
+    }
+
+    /// **Both ends reach a deletion written at the start of a long repeat** (review 2026-12-23,
+    /// finding 5). 70 `A` at 141..=210, and one read writing the deletion of one `A`, which
+    /// left-alignment puts after base 140. A read that starts two bases before the run, laid
+    /// without the gap, was always rewritten: the left end slides the deletion to the run's far
+    /// end. A read that ends two bases past the run is 71 bases from the written place, past the
+    /// 60-base reach, and was left; it is the same read end mirrored, and is rewritten too. A
+    /// read that ends 64 bases past the run is out of reach from every place the deletion can
+    /// take, and stays.
+    #[test]
+    fn both_ends_reach_a_deletion_written_at_the_start_of_a_long_repeat() {
+        let contig = with_a_run(141..=210);
+        let at = |from: u32, to: u32| contig[(from - 1) as usize..to as usize].to_vec();
+        let mut seq = at(100, 140);
+        seq.extend(at(142, 260));
+        let writer = read(
+            "writer",
+            100,
+            vec![
+                CigarOp::Match(41),
+                CigarOp::Deletion(1),
+                CigarOp::Match(119),
+            ],
+            seq,
+        );
+        // The molecule lacks one `A`: laid without the gap on 60..=211, it differs at 210, 211.
+        let mut seq = at(60, 140);
+        seq.extend(at(142, 212));
+        let right = read("right", 60, vec![CigarOp::Match(152)], seq);
+        // The mirror: laid on 140..=300, it differs at 140.
+        let mut seq = at(139, 140);
+        seq.extend(at(142, 300));
+        let left = read("left", 140, vec![CigarOp::Match(161)], seq);
+        // Ends 64 bases past the run, laid without the gap: no place the deletion can take is
+        // within 60 bases of its end.
+        let mut seq = at(120, 140);
+        seq.extend(at(142, 275));
+        let far = read("far", 120, vec![CigarOp::Match(155)], seq);
+        let out = judged_on(contig.clone(), vec![writer, right, left, far], None);
+        let left = named(&out, "left");
+        assert_eq!(
+            (left.alignment_start, left.cigar.clone()),
+            (
+                139,
+                vec![CigarOp::Match(2), CigarOp::Deletion(1), CigarOp::Match(159)]
+            )
+        );
+        let right = named(&out, "right");
+        assert_eq!(
+            (right.alignment_end, right.cigar.clone()),
+            (
+                212,
+                vec![CigarOp::Match(81), CigarOp::Deletion(1), CigarOp::Match(71)]
+            )
+        );
+        assert_eq!(named(&out, "far").cigar, vec![CigarOp::Match(155)]);
     }
 }
