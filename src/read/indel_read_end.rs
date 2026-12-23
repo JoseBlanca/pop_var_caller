@@ -2514,4 +2514,229 @@ mod tests {
         assert_eq!(cut.alignment_end, 400);
         assert_eq!(named(&out, "past").cigar, vec![CigarOp::Match(90)]);
     }
+
+    /// **The outcome does not depend on the order reads that start together arrive in** (review
+    /// 2026-12-23). Four reads start at 100 (two write the deletion, two show a SNP at the deleted
+    /// base), three at 60 (two cut ends and a clean read) and two at 148 (a cut left end and a
+    /// clean read). Fed in one order and in the reverse, every read comes out with the same
+    /// alignment, differences, weight and error, to the bit.
+    #[test]
+    fn the_outcome_does_not_depend_on_the_order_of_reads_that_start_together() {
+        let reads = || {
+            let snp = |name: &str| {
+                let mut seq = stretch(100, 199);
+                seq[(ANCHOR + 1 - 100) as usize] = bases()[ANCHOR as usize + 1];
+                read(name, 100, vec![CigarOp::Match(100)], seq)
+            };
+            let mut seq = stretch(60, ANCHOR);
+            seq.push(bases()[ANCHOR as usize + 1]);
+            let cut1 = read("cut1", 60, vec![CigarOp::Match(91)], seq);
+            let mut seq = stretch(60, ANCHOR);
+            seq.extend(stretch(ANCHOR + 2, ANCHOR + 4));
+            let cut3 = read("cut3", 60, vec![CigarOp::Match(93)], seq);
+            let clean = read("clean", 60, vec![CigarOp::Match(93)], stretch(60, 152));
+            let mut seq = stretch(147, ANCHOR);
+            seq.extend(stretch(ANCHOR + 2, 250));
+            let left = read("left", 148, vec![CigarOp::Match(103)], seq);
+            let left_clean = read(
+                "left_clean",
+                148,
+                vec![CigarOp::Match(103)],
+                stretch(148, 250),
+            );
+            vec![
+                gapped("g1", 100, 200),
+                gapped("g2", 100, 205),
+                snp("s1"),
+                snp("s2"),
+                cut1,
+                cut3,
+                clean,
+                left,
+                left_clean,
+            ]
+        };
+        // `judged` sorts by start and keeps the given order among reads that start together.
+        let by_name = |mut out: Vec<PreparedRead>| {
+            out.sort_by(|a, b| a.qname.cmp(&b.qname));
+            out.into_iter()
+                .map(|r| {
+                    (
+                        r.qname.to_string(),
+                        (r.alignment_start, r.alignment_end),
+                        r.cigar,
+                        r.differences,
+                        (r.ln_placed.to_bits(), r.mq_log_err.to_bits()),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let forward = by_name(judged(reads()));
+        let mut reversed = reads();
+        reversed.reverse();
+        assert_eq!(forward, by_name(judged(reversed)));
+        // The fixture exercises the rule at both ends.
+        let cigar_of = |name: &str| {
+            let read = forward.iter().find(|r| r.0 == name).expect("handed on");
+            read.2.clone()
+        };
+        assert_eq!(
+            cigar_of("cut3"),
+            vec![CigarOp::Match(90), CigarOp::SoftClip(3)]
+        );
+        assert_eq!(
+            cigar_of("left"),
+            vec![CigarOp::Match(3), CigarOp::Deletion(1), CigarOp::Match(100)]
+        );
+    }
+
+    /// **At a contig's first bases a left end is rewritten where the contig has the bases, and
+    /// left alone where it does not.** One read writes the deletion of base 5. A carrier clipped
+    /// by two bases is laid back to start at base 3. A carrier clipped by six bases would start
+    /// before base 1: it fits nothing and stays as it was.
+    #[test]
+    fn at_a_contigs_first_bases_a_left_end_never_starts_before_base_one() {
+        let contig = bases();
+        let at = |from: u32, to: u32| contig[(from - 1) as usize..to as usize].to_vec();
+        let mut seq = at(1, 4);
+        seq.extend(at(6, 101));
+        let writer = read(
+            "writer",
+            1,
+            vec![CigarOp::Match(4), CigarOp::Deletion(1), CigarOp::Match(96)],
+            seq,
+        );
+        let mut seq = at(3, 4);
+        seq.extend(at(6, 105));
+        let short_clip = read(
+            "short_clip",
+            6,
+            vec![CigarOp::SoftClip(2), CigarOp::Match(100)],
+            seq,
+        );
+        let mut seq = b"ACGT".to_vec();
+        seq.extend(at(3, 4));
+        seq.extend(at(6, 105));
+        let long_clip = read(
+            "long_clip",
+            6,
+            vec![CigarOp::SoftClip(6), CigarOp::Match(100)],
+            seq,
+        );
+        let out = judged(vec![writer, short_clip, long_clip.clone()]);
+        let short_clip = named(&out, "short_clip");
+        assert_eq!(short_clip.alignment_start, 3);
+        assert_eq!(
+            short_clip.cigar,
+            vec![CigarOp::Match(2), CigarOp::Deletion(1), CigarOp::Match(100)]
+        );
+        let judged = named(&out, "long_clip");
+        assert_eq!(judged.cigar, long_clip.cigar);
+        assert_eq!(judged.alignment_start, 6);
+    }
+
+    /// **Hard clips stay where they are, and a read with nothing to re-read passes through.** A
+    /// cut right end and a cut left end, each between two hard clips, are rewritten inside them.
+    /// A read that is all soft clip, and a record without bases (`SEQ *`), come out unchanged.
+    #[test]
+    fn hard_clips_are_kept_and_reads_without_aligned_bases_pass_through() {
+        let mut seq = stretch(60, ANCHOR);
+        seq.extend(stretch(ANCHOR + 2, ANCHOR + 4));
+        let cut = read(
+            "cut",
+            60,
+            vec![
+                CigarOp::HardClip(5),
+                CigarOp::Match(93),
+                CigarOp::HardClip(7),
+            ],
+            seq,
+        );
+        let mut seq = stretch(147, ANCHOR);
+        seq.extend(stretch(ANCHOR + 2, 250));
+        let left = read(
+            "left",
+            148,
+            vec![
+                CigarOp::HardClip(5),
+                CigarOp::Match(103),
+                CigarOp::HardClip(7),
+            ],
+            seq,
+        );
+        let all_clip = read("all_clip", 150, vec![CigarOp::SoftClip(40)], stretch(1, 40));
+        let out = judged(vec![
+            gapped("gapped", 100, 200),
+            cut,
+            left,
+            all_clip.clone(),
+        ]);
+        assert_eq!(
+            named(&out, "cut").cigar,
+            vec![
+                CigarOp::HardClip(5),
+                CigarOp::Match(90),
+                CigarOp::Deletion(1),
+                CigarOp::Match(3),
+                CigarOp::HardClip(7)
+            ]
+        );
+        assert_eq!(
+            named(&out, "left").cigar,
+            vec![
+                CigarOp::HardClip(5),
+                CigarOp::Match(3),
+                CigarOp::Deletion(1),
+                CigarOp::Match(100),
+                CigarOp::HardClip(7)
+            ]
+        );
+        assert_eq!(named(&out, "all_clip").cigar, all_clip.cigar);
+        // A record without bases goes to the rule directly: the helper above asserts that CIGAR
+        // and bases agree, which they do not for such a record.
+        let no_bases = read("no_bases", 151, vec![CigarOp::Match(30)], Vec::new());
+        let reference = InMemoryRefSeq::from_contigs(vec![bases()]);
+        let mut ends = IndelReadEnds::new();
+        ends.observe(&gapped("gapped", 100, 200), &[]);
+        ends.take(no_bases.clone(), &reference);
+        assert_eq!(ends.pop(true).expect("queued").cigar, no_bases.cigar);
+    }
+
+    /// **A reset forgets the indels seen**: an indel one segment's reads write is not proposed to
+    /// the next segment's reads. The same two reads without the reset are the first test above,
+    /// where the cut end is rewritten.
+    #[test]
+    fn a_reset_forgets_the_indels_seen() {
+        let reference = InMemoryRefSeq::from_contigs(vec![bases()]);
+        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL).with_read_ends(true);
+        lookahead
+            .hold(gapped("gapped", 100, 200), &reference)
+            .expect("in range");
+        lookahead.reset();
+        let mut seq = stretch(60, ANCHOR);
+        seq.extend(stretch(ANCHOR + 2, ANCHOR + 4));
+        lookahead
+            .hold(read("cut", 60, vec![CigarOp::Match(93)], seq), &reference)
+            .expect("in range");
+        while lookahead.oldest_is_ready(true) {
+            lookahead.release_to_read_ends(&reference);
+        }
+        let cut = lookahead.pop_read_end(true).expect("the one read held");
+        assert_eq!(cut.cigar, vec![CigarOp::Match(93)]);
+        assert!(lookahead.pop_read_end(true).is_none());
+    }
+
+    /// **The module documentation's figures for "the sample carries it"**: one read in a column
+    /// of one is a call, two suffice up to a column of 13, and four are needed in a column of 30.
+    #[test]
+    fn the_column_test_asks_for_the_reads_the_documentation_states() {
+        let least = |depth: u32| {
+            (0..=depth).find(|&shown| column_calls_variant(f64::from(shown), f64::from(depth)))
+        };
+        assert_eq!(least(1), Some(1));
+        assert_eq!(least(2), Some(2));
+        assert_eq!(least(13), Some(2));
+        assert_eq!(least(14), Some(3));
+        assert_eq!(least(30), Some(4));
+    }
 }
