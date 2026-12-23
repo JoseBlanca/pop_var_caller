@@ -435,7 +435,10 @@ removing a worktree loses no commit.
   on the genome measurement at 30x in HG002 and HG06807 (dv-gap's
   `doc/devel/reports/day_2026-12-22_readend_merged.md`); `PVC_INDEL_READ_END=one-base` gives the
   default before it. Not measured on a cohort. A psp written before it holds reads the rule never
-  saw (see 14). Still open, from **before adopting `PVC_INDEL_READ_END=reads` or `PVC_CLIP_MISMATCH`** (25; review
+  saw (see 14). Since 2026-12-23 (240d60b8) the rule weighs each reading of a read end by how many
+  of the sample's reads stand behind it; over the genome at 30x that removes 106 and 143 SNP errors
+  and 66 and 140 indel errors more (dv-gap's `day_2026-12-23_readend4.md`). Left by that change:
+  ends where the sample carries both an indel and a substitution. Still open, from **before adopting `PVC_INDEL_READ_END=reads` or `PVC_CLIP_MISMATCH`** (25; review
   `day_ports_indel_read_end_and_clips_2026-12-20.md`, tests A1–A3 and B1 there): a clip at the far
   end of a repeat is not spared by the gap inside it; an end whose clip matches the reference is
   rewritten to an indel; right ends do not slide through a repeat; the queue of judged reads has no
