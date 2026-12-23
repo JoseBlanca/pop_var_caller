@@ -88,6 +88,7 @@ pub fn thin_to_read_cap(
     let mut groups: Vec<_> = record.observations.iter().map(|o| o.read_group).collect();
     groups.sort_unstable();
     groups.dedup();
+    let mask_pairs = pairs_of_the_masks(&record.observations);
     let mut removed = 0u64;
     for group in groups {
         let reads: u64 = record
@@ -101,10 +102,11 @@ pub fn thin_to_read_cap(
         }
         let share = f64::from(cap) / reads as f64;
         let cutoff = (share * u64::MAX as f64) as u64;
-        for observation in record
+        for (observation, pairs) in record
             .observations
             .iter_mut()
-            .filter(|o| o.read_group == group)
+            .zip(&mask_pairs)
+            .filter(|(o, _)| o.read_group == group)
         {
             let before = observation.num_obs;
             let fraction = if observation.chain_ids.is_empty() {
@@ -112,6 +114,16 @@ pub fn thin_to_read_cap(
             } else {
                 let named = observation.chain_ids.len();
                 observation.chain_ids.retain(|id| splitmix64(*id) < cutoff);
+                // A mask goes with its read pair, so the list stays one entry a kept pair.
+                if !pairs.is_empty() {
+                    observation.shared_difference_masks = observation
+                        .shared_difference_masks
+                        .iter()
+                        .zip(pairs)
+                        .filter(|&(_, &pair)| splitmix64(pair) < cutoff)
+                        .map(|(&mask, _)| mask)
+                        .collect();
+                }
                 observation.chain_ids.len() as f64 / named as f64
             };
             scale(observation, fraction, read_stray);
@@ -123,6 +135,41 @@ pub fn thin_to_read_cap(
         .reads_discarded_by_cap
         .saturating_add(u32::try_from(removed).unwrap_or(u32::MAX));
     Thinned { reads: removed }
+}
+
+/// **The read pair each shared-difference mask belongs to**, one list an observation, empty where
+/// the observation has no masks.
+///
+/// [`SequenceObservation::shared_difference_masks`] holds one mask a read pair, in the order of
+/// the observation's `chain_ids`, and leaves out a pair already listed at an earlier observation
+/// of the same bases (`pileup::shared_differences`). So an observation's masks belong, in order,
+/// to its pairs that no earlier observation of its bases names. Where that count is not the
+/// masks' (a file some other rule wrote), the list is empty and the masks are left as they are.
+fn pairs_of_the_masks(observations: &[SequenceObservation]) -> Vec<Vec<u64>> {
+    observations
+        .iter()
+        .enumerate()
+        .map(|(at, observation)| {
+            if observation.shared_difference_masks.is_empty() {
+                return Vec::new();
+            }
+            let pairs: Vec<u64> = observation
+                .chain_ids
+                .iter()
+                .copied()
+                .filter(|pair| {
+                    !observations[..at].iter().any(|earlier| {
+                        earlier.bases == observation.bases && earlier.chain_ids.contains(pair)
+                    })
+                })
+                .collect();
+            if pairs.len() == observation.shared_difference_masks.len() {
+                pairs
+            } else {
+                Vec::new()
+            }
+        })
+        .collect()
 }
 
 /// Keep `fraction` of `observation`'s reads: every count and sum scaled by it, the counts
@@ -334,6 +381,46 @@ mod tests {
         thin_to_read_cap(&mut thinned, 1_000, ReadStray::On);
         assert_eq!(thinned.observations[0].num_obs, 750);
         assert_eq!(thinned.observations[1].num_obs, 250);
+    }
+
+    /// **A thinned observation keeps the shared-difference masks of the read pairs it keeps, and
+    /// no others**: the list is one mask a pair (`SequenceObservation::shared_difference_masks`),
+    /// and the share-of-pairs rule counts its entries as the allele's pairs. 4,000 pairs, every
+    /// even one carrying the shared difference, capped at 1,000; a second observation of the same
+    /// bases names 100 of the same pairs again and so lists none of them.
+    #[test]
+    fn the_shared_difference_masks_are_thinned_with_their_read_pairs() {
+        let mut first = observation(0, b"A", 0..4_000);
+        first.shared_differences = vec![17].into_boxed_slice();
+        first.shared_difference_masks =
+            (0..4_000u32).map(|pair| u32::from(pair % 2 == 0)).collect();
+        let mut again = observation(0, b"A", 3_900..4_100);
+        again.shared_differences = vec![17].into_boxed_slice();
+        again.shared_difference_masks = vec![1; 100].into_boxed_slice();
+        let mut thinned = record(vec![first, again]);
+        thin_to_read_cap(&mut thinned, 1_000, ReadStray::On);
+        let first = &thinned.observations[0];
+        assert!(first.chain_ids.len() < 1_200, "{}", first.chain_ids.len());
+        assert_eq!(
+            first.shared_difference_masks.len(),
+            first.chain_ids.len(),
+            "one mask a kept pair"
+        );
+        for (pair, mask) in first.chain_ids.iter().zip(&first.shared_difference_masks) {
+            assert_eq!(
+                *mask,
+                u32::from(pair % 2 == 0),
+                "pair {pair} keeps its own mask"
+            );
+        }
+        // The second observation's masks are those of its pairs the first does not name.
+        let again = &thinned.observations[1];
+        let own = again
+            .chain_ids
+            .iter()
+            .filter(|pair| **pair >= 4_000)
+            .count();
+        assert_eq!(again.shared_difference_masks.len(), own);
     }
 
     /// **Nothing moves under the cap.**
