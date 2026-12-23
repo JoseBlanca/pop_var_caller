@@ -2961,6 +2961,27 @@ pub(crate) mod tests {
         read.validate().expect("the section is valid");
     }
 
+    /// **A `[misplacement]` number that is not a number is refused by name, not left unreadable**
+    /// (review 2026-12-23). The section's writer spelled its floats as Rust does, so a `NaN`
+    /// chance was written `NaN`, which TOML does not read: the file failed to parse, far from
+    /// its cause. Spelled `nan`, it parses and `validate` names the key.
+    #[test]
+    fn a_misplacement_number_that_is_not_a_number_is_refused_by_name() {
+        let mut file = a_file_using_every_shape();
+        let mut section = super::tests_support::a_misplacement_section();
+        section.classes[0].chance = f64::NAN;
+        file.misplacement = Some(section);
+        let text = file.to_toml();
+        assert!(text.contains("chance = nan"), "the class row in: {text}");
+        let read = ParametersFile::from_toml(&text).expect("the text parses");
+        match read.validate() {
+            Err(ParametersFileError::Meaningless { field, .. }) => {
+                assert_eq!(field, "misplacement.classes[0].chance");
+            }
+            other => panic!("a NaN chance was not refused by name: {other:?}"),
+        }
+    }
+
     /// **Format 15's keys survive the text** (`read_stray_floor_in_census.md` §4.5): a row
     /// `estimate-parameters` wrote keeps its `fitted_by`, its `E[1 − p]` and the positions that
     /// rests on, beside first-pass rows written as they always were, without `fitted_by`.

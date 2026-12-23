@@ -1943,7 +1943,9 @@ fn the_word_for_start_outcome(ended: StartOutcome) -> &'static str {
     }
 }
 
-/// One read group of `[misplacement]`, on one line.
+/// One read group of `[misplacement]`, on one line. Its floats go through [`a_toml_float`], so
+/// one that is not a number is spelled as TOML spells it and the reader can refuse it by name;
+/// written as Rust spells it (`NaN`), the file could not be parsed at all.
 fn a_misplacement_read_group_row(row: &super::MisplacementReadGroupRow) -> String {
     let mut fields = vec![
         ("sample", a_toml_string(&row.sample)),
@@ -1955,10 +1957,10 @@ fn a_misplacement_read_group_row(row: &super::MisplacementReadGroupRow) -> Strin
         ("sites", a_toml_integer(row.sites)),
     ];
     if let Some(floor) = row.floor {
-        fields.push(("floor", format!("{floor:?}")));
+        fields.push(("floor", a_toml_float(floor)));
     }
     if let Some(share) = row.foreign_share {
-        fields.push(("foreign_share", format!("{share:?}")));
+        fields.push(("foreign_share", a_toml_float(share)));
     }
     fields.push(("foreign_share_from", a_toml_string(&row.foreign_share_from)));
     // Written only where another command than the first pass wrote the row, so a first-pass row
@@ -1967,7 +1969,7 @@ fn a_misplacement_read_group_row(row: &super::MisplacementReadGroupRow) -> Strin
         fields.push(("fitted_by", a_toml_string(&row.fitted_by)));
     }
     if let Some(expected) = row.expected_reference_in_foreign {
-        fields.push(("expected_reference_in_foreign", format!("{expected:?}")));
+        fields.push(("expected_reference_in_foreign", a_toml_float(expected)));
     }
     if let Some(positions) = row.reference_in_foreign_positions {
         fields.push(("reference_in_foreign_positions", a_toml_integer(positions)));
@@ -1988,9 +1990,9 @@ fn a_misplacement_class_row(row: &super::MisplacementClassRow) -> String {
         fields.push(("fingerprint", "true".to_owned()));
     }
     fields.extend([
-        ("chance", format!("{:?}", row.chance)),
+        ("chance", a_toml_float(row.chance)),
         ("warrant", a_toml_string(&row.warrant)),
-        ("reads", format!("{:?}", row.reads)),
+        ("reads", a_toml_float(row.reads)),
     ]);
     an_inline_table(&fields)
 }

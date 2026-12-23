@@ -171,7 +171,11 @@ sites of extreme depth can set a class's rate: in a test, 300 such sites among 2
   and a rate is a ratio of sums that are positive where it is taken. The finding is the missing
   guard, shown on a section built in a test.
 - **Fix (built):** `validate` refuses a floor or a chance that is not in [0, 1], a share not in
-  [0, ½], a negative count of reads, and any of them `NaN` or infinite, naming the key.
+  [0, ½], a negative count of reads, and any of them `NaN` or infinite, naming the key. The
+  section's writer spells its floats as the rest of the file does, so a `NaN` is written `nan`
+  and read back to that refusal; this matters for `call-from-psps`'s first pass, which writes its
+  rows into the file without validating it first (`call_from_psps/misplacement.rs:242–247`). A
+  number that is a number is written in the same bytes as before.
 
 ### 5. [Nit] A scan of every read group for each read group
 

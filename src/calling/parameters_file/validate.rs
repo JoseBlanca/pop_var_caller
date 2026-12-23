@@ -129,6 +129,7 @@ impl ParametersFile {
         self.the_autozygosity_section_is_not_older_than_its_format()?;
         self.the_misplacement_section_is_not_older_than_its_format()?;
         self.the_misplacement_rows_say_who_wrote_them()?;
+        self.the_misplacement_numbers_are_in_range()?;
         Ok(())
     }
 
@@ -1344,6 +1345,53 @@ impl ParametersFile {
                         format!("is `{other}`, and is `estimate_parameters` or `first_pass`"),
                     ));
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// **Each number of `[misplacement]` is a number in its range**: a floor and a class's chance
+    /// are probabilities, a foreign share is at most one half (the cap
+    /// [`foreign_share`](crate::parameter_estimation::misplacement_table::foreign_share) applies
+    /// and calling's reader asks for), and a class's reads are a count.
+    ///
+    /// **Checked here, though calling's reader checks the chance and the share again**, for two
+    /// reasons. This is the check `estimate-parameters` runs on a file before it writes it, and
+    /// the section's writer spells a float as Rust does: a `NaN` comes out as `NaN`, which TOML
+    /// does not read, so a fit that produced one would leave a file no run can open, after
+    /// passing every check. And calling never reads the floor's value or a class's reads, so
+    /// nothing else would notice a wrong one.
+    fn the_misplacement_numbers_are_in_range(&self) -> Result<(), ParametersFileError> {
+        let Some(section) = &self.misplacement else {
+            return Ok(());
+        };
+        for (at, row) in section.read_groups.iter().enumerate() {
+            if let Some(floor) = row.floor {
+                a_share(&format!("misplacement.read_groups[{at}].floor"), floor)?;
+            }
+            if let Some(share) = row.foreign_share {
+                let field = format!("misplacement.read_groups[{at}].foreign_share");
+                finite(field.clone(), share)?;
+                if !(0.0..=0.5).contains(&share) {
+                    return Err(refuse(
+                        field,
+                        format!(
+                            "is {share}, and a read group's share of reads from another \
+                             individual is in [0, 0.5]"
+                        ),
+                    ));
+                }
+            }
+        }
+        for (at, class) in section.classes.iter().enumerate() {
+            a_share(&format!("misplacement.classes[{at}].chance"), class.chance)?;
+            let field = format!("misplacement.classes[{at}].reads");
+            finite(field.clone(), class.reads)?;
+            if class.reads < 0.0 {
+                return Err(refuse(
+                    field,
+                    format!("is {}, and a count of reads is not negative", class.reads),
+                ));
             }
         }
         Ok(())
@@ -2891,6 +2939,65 @@ mod tests {
         }));
         assert_eq!(field, at);
         assert!(problem.contains("second row"), "{problem}");
+    }
+
+    /// **Each number of `[misplacement]` is a number in its range, or the file is refused naming
+    /// the key** (review 2026-12-23): a floor and a class's chance are probabilities, a foreign
+    /// share is at most one half, a class's reads are not negative, and none is `NaN` or infinite.
+    /// Until then nothing here checked them. Calling refused a chance or a share out of range,
+    /// later and without the key's place in the file, and never looked at the floor or the reads;
+    /// and a `NaN` among them was written as `NaN`, which is not TOML, so the file
+    /// `estimate-parameters` had just checked and written could not be read back.
+    #[test]
+    fn a_misplacement_number_out_of_its_range_is_refused() {
+        use crate::calling::parameters_file::tests_support::a_misplacement_section;
+        use crate::calling::parameters_file::{MisplacementClassRow, MisplacementReadGroupRow};
+        let row = |edit: fn(&mut MisplacementReadGroupRow)| {
+            move |file: &mut ParametersFile| {
+                let mut section = a_misplacement_section();
+                edit(&mut section.read_groups[0]);
+                file.misplacement = Some(section);
+            }
+        };
+        let class = |edit: fn(&mut MisplacementClassRow)| {
+            move |file: &mut ParametersFile| {
+                let mut section = a_misplacement_section();
+                edit(&mut section.classes[0]);
+                file.misplacement = Some(section);
+            }
+        };
+        accepted(row(|row| row.floor = Some(0.0)));
+        accepted(class(|class| class.chance = 1.0));
+        accepted(class(|class| class.reads = 0.0));
+        type RowEdit = fn(&mut MisplacementReadGroupRow);
+        let rows: [(RowEdit, &str); 5] = [
+            (|row| row.floor = Some(f64::NAN), "floor"),
+            (|row| row.floor = Some(1.5), "floor"),
+            (|row| row.floor = Some(-0.1), "floor"),
+            (|row| row.foreign_share = Some(f64::NAN), "foreign_share"),
+            (|row| row.foreign_share = Some(0.6), "foreign_share"),
+        ];
+        for (edit, key) in rows {
+            let (field, _) = refused(|file| {
+                row(edit)(file);
+                // A format in which a first-pass row may hold a share, so the share's own value
+                // is what is refused.
+                file.format_version = 14;
+            });
+            assert_eq!(field, format!("misplacement.read_groups[0].{key}"));
+        }
+        type ClassEdit = fn(&mut MisplacementClassRow);
+        let classes: [(ClassEdit, &str); 5] = [
+            (|class| class.chance = f64::NAN, "chance"),
+            (|class| class.chance = 1.5, "chance"),
+            (|class| class.reads = f64::INFINITY, "reads"),
+            (|class| class.reads = f64::NAN, "reads"),
+            (|class| class.reads = -1.0, "reads"),
+        ];
+        for (edit, key) in classes {
+            let (field, _) = refused(class(edit));
+            assert_eq!(field, format!("misplacement.classes[0].{key}"));
+        }
     }
 
     /// **From format 15, a `first_pass` row is a shallow sample's** (`read_stray_floor_in_census.md`
