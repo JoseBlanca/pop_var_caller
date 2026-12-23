@@ -536,3 +536,54 @@ fn an_allele_seeded_at_the_floor_does_not_stop_a_cohort_in_groups() {
         assert!(posterior[called] > 0.99, "row {row}: {posterior:?}");
     }
 }
+
+/// Sample 1's posterior in [`floor_allele_cohort`].
+fn carrier_posterior(rows: usize, carrier: [u32; 3], carrier_shares: [f64; 2]) -> Vec<f64> {
+    let (logs, shares, seed) = floor_allele_cohort(rows, carrier, carrier_shares);
+    let scratch = run_with(&logs, 3, &shares, &[0.2, 0.2], &seed);
+    for value in &scratch.fixed_shares {
+        assert!(
+            (0.0..=1.0).contains(value),
+            "a share outside [0, 1]: {value}"
+        );
+    }
+    scratch.posterior(1).to_vec()
+}
+
+#[test]
+fn a_mixed_sample_whose_membership_row_sums_above_one_is_called() {
+    // 0.6005 + 0.4 = 1.0005: a membership file is accepted with rows that sum to one within
+    // 0.001. The sample's mixed frequency then had a mean above 1, the other minor allele a
+    // share of −0.0005, the sample's likelihood of one copy of it a negative number, and the
+    // run stopped with "sample row 1's posterior has no mass: -2634570195105352000000000".
+    for rows in [12, 300, 1000] {
+        let posterior = carrier_posterior(rows, [15, 0, 15], [0.6005, 0.4]);
+        assert!(
+            posterior[REF_SECOND] > 0.99,
+            "{rows} samples: {posterior:?}"
+        );
+        let posterior = carrier_posterior(rows, [0, 0, 30], [0.6005, 0.4]);
+        assert!(
+            posterior[HOM_SECOND] > 0.99,
+            "{rows} samples: {posterior:?}"
+        );
+    }
+}
+
+#[test]
+fn a_mixed_sample_alone_in_carrying_an_allele_is_called_in_a_cohort_of_thousands() {
+    // The share of an allele that only this sample carries, without the sample's own reads, is
+    // its seed over the cohort's minor copies: 2e-15 at 300 samples, 2e-16 at 4,000. It was
+    // computed as one less the other minor allele's share, which at that size is 0, or the
+    // rounding of a row that sums to one within 2e-16.
+    let summing_just_above_one = [0.600_000_000_000_000_2, 0.4];
+    // Stopped the run: "posterior has no mass: -1.9e49".
+    let posterior = carrier_posterior(1000, [0, 0, 30], summing_just_above_one);
+    assert!(posterior[HOM_SECOND] > 0.99, "{posterior:?}");
+    // Was called allele 1 / allele 2 with a posterior of 1.
+    let posterior = carrier_posterior(2000, [0, 0, 30], [0.6, 0.4]);
+    assert!(posterior[HOM_SECOND] > 0.99, "{posterior:?}");
+    // Was called homozygous reference with a posterior of 0.99997.
+    let posterior = carrier_posterior(4000, [15, 0, 15], summing_just_above_one);
+    assert!(posterior[REF_SECOND] > 0.99, "{posterior:?}");
+}

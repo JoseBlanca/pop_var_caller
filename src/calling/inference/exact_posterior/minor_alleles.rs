@@ -546,7 +546,8 @@ impl MinorAllelesScratch {
         self.share_mean.resize(self.rows * allele_count, 0.0);
         self.share_second.clear();
         self.share_second.resize(self.rows * allele_count, 0.0);
-        // At three alleles the second minor allele's share is one less the first's.
+        // At three alleles the second minor allele's share is one less the first's: one
+        // integral gives both.
         let integrated = if allele_count == 3 {
             &minors[..1]
         } else {
@@ -606,25 +607,32 @@ impl MinorAllelesScratch {
                 };
                 let mut mean = 0.0;
                 let mut second = 0.0;
+                // The same two moments of `1 − v`, summed from the prior's other end: at three
+                // alleles they are the other minor allele's, and `1 − mean` would be the
+                // rounding of `mean` wherever that allele's share is below 1e-16.
+                let mut rest_mean = 0.0;
+                let mut rest_second = 0.0;
                 for (j, r) in prior.iter().enumerate() {
+                    let rest = degree - j;
                     mean += j as f64 / degree as f64 * r;
                     second += (j * j.saturating_sub(1)) as f64 / pairs * r;
+                    rest_mean += rest as f64 / degree as f64 * r;
+                    rest_second += (rest * rest.saturating_sub(1)) as f64 / pairs * r;
                 }
                 self.share_mean[row * allele_count + allele] = mean;
                 self.share_second[row * allele_count + allele] = second;
                 if allele_count == 3 {
                     self.share_prior.extend_from_slice(prior);
+                    let other = minors[1];
+                    self.share_mean[row * allele_count + other] = rest_mean;
+                    self.share_second[row * allele_count + other] = rest_second;
                 }
             }
         }
-        for row in 0..self.rows {
-            let mean = &mut self.share_mean[row * allele_count..(row + 1) * allele_count];
-            let second = &mut self.share_second[row * allele_count..(row + 1) * allele_count];
-            if allele_count == 3 {
-                let (first, other) = (minors[0], minors[1]);
-                mean[other] = 1.0 - mean[first];
-                second[other] = 1.0 - 2.0 * mean[first] + second[first];
-            } else {
+        if allele_count > 3 {
+            for row in 0..self.rows {
+                let mean = &mut self.share_mean[row * allele_count..(row + 1) * allele_count];
+                let second = &mut self.share_second[row * allele_count..(row + 1) * allele_count];
                 normalise_share_moments(mean, second);
             }
         }

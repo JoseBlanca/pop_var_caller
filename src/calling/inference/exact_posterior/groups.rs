@@ -1049,14 +1049,26 @@ impl GroupedExactPosteriorScratch {
         self.groups[g] = taken;
     }
 
-    /// A sample with shares in several groups: the first two moments of its mixed frequency,
-    /// with its own tempered evidence taken out of every group it has a share in.
+    /// A sample with shares in several groups: the second moments of its mixed frequency `π` and
+    /// of `1 − π`, with its own tempered evidence taken out of every group it has a share in.
+    ///
+    /// **Three moments, each a sum of terms never negative**: `E[π²]`, `E[π(1 − π)]` and
+    /// `E[(1 − π)²]`. The means follow by addition, `E[π] = E[π²] + E[π(1 − π)]`, and nothing is
+    /// ever taken as one minus something else. Until 2026-12-23 only `E[π]` and `E[π²]` were
+    /// kept and the reference side was `1 − 2E[π] + E[π²]`: where the alternative is all but
+    /// fixed (a share integral whose other allele has the seed's floor of 1e-12), that
+    /// difference is the rounding of its terms, zero or negative, and the sample that alone
+    /// carries the other allele was given a prior of nothing for it, or a negative likelihood
+    /// that stopped the run (`shift_check_and_group_posterior_abort_2026-12-23.md`).
     fn fill_mixed(&mut self, row: usize, alternative_copies: &[u32]) {
+        /// What is kept for each group at each ancestral point: `ln Z`, then `E[p²]`,
+        /// `E[p(1 − p)]` and `E[(1 − p)²]` of the group's frequency.
+        const KEPT: usize = 4;
         let group_count = self.groups.len();
         let ancestral = self.ancestral_frequency.len();
         let mut log_z = std::mem::take(&mut self.work_second);
         log_z.clear();
-        log_z.resize(ancestral * group_count * 3, 0.0); // ln Z, mean, second moment
+        log_z.resize(ancestral * group_count * KEPT, 0.0);
         for (g, group) in self.groups.iter().enumerate() {
             let share = self.shares[row * group_count + g];
             // Members are pushed in row order ([`Self::finish_rows`]), so the list is sorted: a
@@ -1064,8 +1076,10 @@ impl GroupedExactPosteriorScratch {
             let index = group.members.binary_search(&row).ok();
             let members = group.members.len();
             let points = group.frequency.len();
+            let w = group.end_width;
             for t in 0..ancestral {
-                let out = &mut log_z[(t * group_count + g) * 3..(t * group_count + g) * 3 + 3];
+                let at = (t * group_count + g) * KEPT;
+                let out = &mut log_z[at..at + KEPT];
                 if share == 0.0 || index.is_none() || !self.ancestral_log_weight[t].is_finite() {
                     out[0] = group.log_integral[t];
                     continue;
@@ -1082,70 +1096,74 @@ impl GroupedExactPosteriorScratch {
                     |k: usize| group.log_drift[t * points + k] + group.log_weight[k] + evidence(k);
                 let m = &group.end_moments[t];
                 let n = &m[MOMENTS..];
-                // ln Z, the mean and the second moment, each relative to exp(reference).
-                let sums = |reference: f64| {
-                    let (mut z, mut first, mut second) = (0.0, 0.0, 0.0);
+                // Each end's evidence is a straight line in `x` (`x = p` on the lower end,
+                // `x = 1 − p` on the upper), so the integral of the line times a polynomial is
+                // `α·lead + β·next`: the polynomial's own moment and its moment times `x`. In
+                // the order kept: 1, p², p(1 − p), (1 − p)².
+                let lower = [
+                    (m[0], m[1]),
+                    (m[2], m[3]),
+                    (m[1] - m[2], m[2] - m[3]),
+                    (m[0] - 2.0 * m[1] + m[2], m[1] - 2.0 * m[2] + m[3]),
+                ];
+                let upper = [
+                    (n[0], n[1]),
+                    (n[0] - 2.0 * n[1] + n[2], n[1] - 2.0 * n[2] + n[3]),
+                    (n[1] - n[2], n[2] - n[3]),
+                    (n[2], n[3]),
+                ];
+                let interior = |reference: f64| {
+                    let mut sums = [0.0; KEPT];
                     for k in 0..points {
                         if !group.log_weight[k].is_finite() {
                             continue;
                         }
                         let e = float::exp(term(k) - reference);
                         let p = group.frequency[k];
-                        z += e;
-                        first += e * p;
-                        second += e * p * p;
+                        let q = 1.0 - p;
+                        sums[0] += e;
+                        sums[1] += e * p * p;
+                        sums[2] += e * p * q;
+                        sums[3] += e * q * q;
                     }
-                    let e0 = float::exp(end_evidence(0) - reference);
-                    let ee = float::exp(end_evidence(1) - reference);
-                    let (alpha, beta) = (e0, (ee - e0) / group.end_width);
-                    z += alpha * m[0] + beta * m[1];
-                    first += alpha * m[1] + beta * m[2];
-                    second += alpha * m[2] + beta * m[3];
-                    let e1 = float::exp(end_evidence(3) - reference);
-                    let e1e = float::exp(end_evidence(2) - reference);
-                    let (alpha, beta) = (e1, (e1e - e1) / group.end_width);
-                    z += alpha * n[0] + beta * n[1];
-                    first += alpha * (n[0] - n[1]) + beta * (n[1] - n[2]);
-                    second +=
-                        alpha * (n[0] - 2.0 * n[1] + n[2]) + beta * (n[1] - 2.0 * n[2] + n[3]);
-                    (z, first, second)
+                    sums
                 };
                 let reference = (0..points)
                     .filter(|&k| group.log_weight[k].is_finite())
                     .map(term)
                     .chain((0..4).map(end_evidence))
                     .fold(f64::NEG_INFINITY, f64::max);
-                let (mut z, mut first, mut second) = sums(reference);
+                let mut sums = interior(reference);
+                {
+                    let e0 = float::exp(end_evidence(0) - reference);
+                    let ee = float::exp(end_evidence(1) - reference);
+                    let (alpha, beta) = (e0, (ee - e0) / w);
+                    for (sum, (lead, next)) in sums.iter_mut().zip(lower) {
+                        *sum += alpha * lead + beta * next;
+                    }
+                    let e1 = float::exp(end_evidence(3) - reference);
+                    let e1e = float::exp(end_evidence(2) - reference);
+                    let (alpha, beta) = (e1, (e1e - e1) / w);
+                    for (sum, (lead, next)) in sums.iter_mut().zip(upper) {
+                        *sum += alpha * lead + beta * next;
+                    }
+                }
                 let mut reference = reference;
                 // **Where every term underflowed against that reference**, scale by the largest
                 // term with the drift's mass at the ends counted. The reference above takes the
                 // ends' evidence without the drift: where a narrow drift puts almost no mass at
                 // an end whose evidence is large (a large group showing one allele, F_ST near its
-                // 0.001 floor), every term fell below e^−745, `z` was 0 and the moments 0 / 0,
+                // 0.001 floor), every term fell below e^−745, `Z` was 0 and the moments 0 / 0,
                 // which stopped the run (review 2026-12-20,
                 // `exact_posterior_groups_multiallelic_2026-12-20.md`). An end contributes
-                // `e_end · (m₀ − m₁/w) + e_in · m₁/w`, two terms never negative; the larger is
-                // within a factor 2 of the whole. Only this case is rescaled, so every sum that
-                // was normal keeps its bits.
-                if !z.is_normal() {
+                // `e_end · (lead − next/w) + e_in · next/w`, two terms never negative; the larger
+                // is within a factor 2 of the whole. Only this case is rescaled, so every `Z`
+                // that was normal keeps its bits.
+                if !sums[0].is_normal() {
                     // Each end as sums of terms never negative, each `exp(ln e + ln c − ref)`:
                     // the drift's end moments can be subnormal, and a factor `e^(ln e − ref)`
-                    // taken on its own then overflows. On the lower end `x = p`, the line
-                    // `α + βx` through `e_end` at 0 and `e_in` at `w` integrates `x^r` to
-                    // `e_end · (m_r − m_{r+1}/w) + e_in · m_{r+1}/w`; on the upper end `x = 1 − p`
-                    // with `(1 − x)^r` expanded the same way.
-                    let w = group.end_width;
-                    let near_far = |c: [f64; MOMENTS]| {
-                        let r = |i: usize| (c[i] - c[i + 1] / w, c[i + 1] / w);
-                        [r(0), r(1), r(2)]
-                    };
-                    let lower = near_far([m[0], m[1], m[2], m[3]]);
-                    let upper_z = (n[0] - n[1] / w, n[1] / w);
-                    let upper_first = (n[0] - n[1] - (n[1] - n[2]) / w, (n[1] - n[2]) / w);
-                    let upper_second = (
-                        n[0] - 2.0 * n[1] + n[2] - (n[1] - 2.0 * n[2] + n[3]) / w,
-                        (n[1] - 2.0 * n[2] + n[3]) / w,
-                    );
+                    // taken on its own then overflows.
+                    let near_far = |(lead, next): (f64, f64)| (lead - next / w, next / w);
                     let ln_or_none = |x: f64| {
                         if x > 0.0 {
                             float::ln(x)
@@ -1155,12 +1173,13 @@ impl GroupedExactPosteriorScratch {
                     };
                     let (lo_end, lo_in) = (end_evidence(0), end_evidence(1));
                     let (up_end, up_in) = (end_evidence(3), end_evidence(2));
+                    let (lower_z, upper_z) = (near_far(lower[0]), near_far(upper[0]));
                     let rescaled = (0..points)
                         .filter(|&k| group.log_weight[k].is_finite())
                         .map(term)
                         .chain([
-                            lo_end + ln_or_none(lower[0].0),
-                            lo_in + ln_or_none(lower[0].1),
+                            lo_end + ln_or_none(lower_z.0),
+                            lo_in + ln_or_none(lower_z.1),
                             up_end + ln_or_none(upper_z.0),
                             up_in + ln_or_none(upper_z.1),
                         ])
@@ -1174,79 +1193,88 @@ impl GroupedExactPosteriorScratch {
                                 0.0
                             }
                         };
-                        let pair = |(near, far): (f64, f64), ln_end: f64, ln_in: f64| {
-                            piece(ln_end, near) + piece(ln_in, far)
-                        };
-                        (z, first, second) = (0.0, 0.0, 0.0);
-                        for k in 0..points {
-                            if !group.log_weight[k].is_finite() {
-                                continue;
-                            }
-                            let e = float::exp(term(k) - reference);
-                            let p = group.frequency[k];
-                            z += e;
-                            first += e * p;
-                            second += e * p * p;
+                        sums = interior(reference);
+                        for ((sum, lower), upper) in sums.iter_mut().zip(lower).zip(upper) {
+                            let (near, far) = near_far(lower);
+                            *sum += piece(lo_end, near) + piece(lo_in, far);
+                            let (near, far) = near_far(upper);
+                            *sum += piece(up_end, near) + piece(up_in, far);
                         }
-                        z += pair(lower[0], lo_end, lo_in) + pair(upper_z, up_end, up_in);
-                        first += pair(lower[1], lo_end, lo_in) + pair(upper_first, up_end, up_in);
-                        second += pair(lower[2], lo_end, lo_in) + pair(upper_second, up_end, up_in);
                     }
                 }
+                let z = sums[0];
                 out[0] = reference + float::ln(z.max(f64::MIN_POSITIVE));
-                out[1] = first / z;
-                out[2] = second / z;
+                // A moment is never negative; a rounding below zero is zero.
+                out[1] = (sums[1] / z).max(0.0);
+                out[2] = (sums[2] / z).max(0.0);
+                out[3] = (sums[3] / z).max(0.0);
             }
         }
-        // Average E[π | p₀] and E[π² | p₀] over p₀.
+        // Average the moments of π = Σ_g Q_g·p_g over p₀. The groups are independent given p₀,
+        // so a product's mean is the means' product across two groups and the group's own
+        // second moment within one: `(Σ a)(Σ b) − Σ a·b + Σ own`, the cross terms of two sums.
         let weight = |t: usize| {
             self.ancestral_log_weight[t]
                 + (0..group_count)
-                    .map(|g| log_z[(t * group_count + g) * 3])
+                    .map(|g| log_z[(t * group_count + g) * KEPT])
                     .sum::<f64>()
         };
         let largest = (0..ancestral)
             .filter(|&t| self.ancestral_log_weight[t].is_finite())
             .map(weight)
             .fold(f64::NEG_INFINITY, f64::max);
-        let (mut total, mut mean, mut square) = (0.0, 0.0, 0.0);
         let shares = &self.shares[row * group_count..(row + 1) * group_count];
+        // The shares as weights that sum to one: a membership file is accepted with rows that
+        // sum to one within a tolerance, and a mixed frequency is an average.
+        let share_total: f64 = shares.iter().sum();
+        let (mut total, mut alternative, mut reference) = (0.0, 0.0, 0.0);
+        let (mut both_alternative, mut one_of_each, mut both_reference) = (0.0, 0.0, 0.0);
         for t in 0..ancestral {
             if !self.ancestral_log_weight[t].is_finite() {
                 continue;
             }
             let w = float::exp(weight(t) - largest);
-            let (mut m1, mut cross, mut own) = (0.0, 0.0, 0.0);
-            for g in 0..group_count {
-                let q = shares[g];
-                if q == 0.0 {
+            let (mut p, mut q) = (0.0, 0.0);
+            let (mut pp, mut pq, mut qq) = (0.0, 0.0, 0.0);
+            for (g, &share) in shares.iter().enumerate() {
+                if share == 0.0 {
                     continue;
                 }
-                let slot = &log_z[(t * group_count + g) * 3..(t * group_count + g) * 3 + 3];
-                m1 += q * slot[1];
-                cross += q * q * slot[1] * slot[1];
-                own += q * q * slot[2];
+                let share = share / share_total;
+                let at = (t * group_count + g) * KEPT;
+                let (own_pp, own_pq, own_qq) = (log_z[at + 1], log_z[at + 2], log_z[at + 3]);
+                let (own_p, own_q) = (own_pp + own_pq, own_pq + own_qq);
+                p += share * own_p;
+                q += share * own_q;
+                pp += share * share * (own_pp - own_p * own_p);
+                pq += share * share * (own_pq - own_p * own_q);
+                qq += share * share * (own_qq - own_q * own_q);
             }
             total += w;
-            mean += w * m1;
-            square += w * (m1 * m1 - cross + own);
+            alternative += w * p;
+            reference += w * q;
+            both_alternative += w * (p * p + pp).max(0.0);
+            one_of_each += w * (p * q + pq).max(0.0);
+            both_reference += w * (q * q + qq).max(0.0);
         }
-        let (mean, square) = (mean / total, square / total);
+        self.work_second = log_z;
         let f = self.inbreeding[row];
         let prior = [
-            (1.0 - f) * (1.0 - 2.0 * mean + square) + f * (1.0 - mean),
-            (1.0 - f) * 2.0 * (mean - square),
-            (1.0 - f) * square + f * mean,
+            ((1.0 - f) * both_reference + f * reference) / total,
+            (1.0 - f) * 2.0 * one_of_each / total,
+            ((1.0 - f) * both_alternative + f * alternative) / total,
         ];
-        self.work_second = log_z;
         let likelihood = self.row_likelihood(row).by_copies;
         let uninformative = self.uninformative[row];
         self.write_posterior(row, prior, likelihood, uninformative, alternative_copies);
-        self.random_mating_prior[row * GENOTYPES..(row + 1) * GENOTYPES].copy_from_slice(&[
-            1.0 - 2.0 * mean + square,
-            2.0 * (mean - square),
-            square,
-        ]);
+        let random_mating = [both_reference, 2.0 * one_of_each, both_alternative];
+        let weights: f64 = random_mating.iter().sum();
+        for (slot, value) in self.random_mating_prior[row * GENOTYPES..(row + 1) * GENOTYPES]
+            .iter_mut()
+            .zip(random_mating)
+        {
+            *slot = value / weights;
+        }
     }
 
     fn write_posterior(
