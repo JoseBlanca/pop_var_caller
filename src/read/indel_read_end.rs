@@ -419,10 +419,13 @@ impl IndelReadEnds {
                 CigarOp::Insertion(n) => {
                     let bases = read.seq.get(read_pos..read_pos + n as usize);
                     // A zero-length operation is no indel (and would divide by zero where an
-                    // insertion is slid through a repeat).
+                    // insertion is slid through a repeat). An insertion with no aligned base
+                    // before it or after it may be only part of a longer one: the read begins or
+                    // ends inside it.
                     if let Some(bases) = bases
                         && (1..=MAX_EVENT_LEN).contains(&n)
                         && ref_pos > read.alignment_start
+                        && ref_pos <= read.alignment_end
                     {
                         let key = (ref_pos - 1, 0, n, hash_of(bases));
                         if let Some(event) = self.events.get_mut(&key) {
@@ -2427,5 +2430,42 @@ mod tests {
             assert_eq!(named(&out, "left").cigar, vec![CigarOp::Match(103)]);
             assert_eq!(named(&out, "right").cigar, vec![CigarOp::Match(93)]);
         }
+    }
+
+    /// **An insertion a read's alignment ends in is not proposed to other reads** (review
+    /// 2026-12-23, finding 8). A read laid `50M2I` shows two inserted bases and stops: the
+    /// insertion may be longer. Before, a second read crossing the place was rewritten to carry
+    /// those two bases as a whole insertion.
+    #[test]
+    fn an_insertion_a_read_ends_in_is_not_proposed_to_other_reads() {
+        let mut seq = stretch(100, ANCHOR);
+        seq.extend_from_slice(b"CC");
+        let writer = read(
+            "writer",
+            100,
+            vec![CigarOp::Match(50), CigarOp::Insertion(2)],
+            seq.clone(),
+        );
+        let mut seq = stretch(60, ANCHOR);
+        seq.extend_from_slice(b"CC");
+        seq.extend(stretch(ANCHOR + 1, ANCHOR + 4));
+        let end = read("end", 60, vec![CigarOp::Match(96)], seq);
+        let out = judged(vec![writer, end.clone()]);
+        assert_eq!(named(&out, "end").cigar, vec![CigarOp::Match(96)]);
+        // The same two bases written with an aligned base after them are an insertion.
+        let mut seq = stretch(100, ANCHOR);
+        seq.extend_from_slice(b"CC");
+        seq.extend(stretch(ANCHOR + 1, ANCHOR + 1));
+        let writer = read(
+            "writer",
+            100,
+            vec![CigarOp::Match(50), CigarOp::Insertion(2), CigarOp::Match(1)],
+            seq,
+        );
+        let out = judged(vec![writer, end]);
+        assert_eq!(
+            named(&out, "end").cigar,
+            vec![CigarOp::Match(90), CigarOp::Insertion(2), CigarOp::Match(4)]
+        );
     }
 }
