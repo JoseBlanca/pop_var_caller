@@ -39,14 +39,16 @@ states.
 ## 2. Summary
 
 **Nothing found here changes a call of a default run. One finding is a weakness of the fit that
-moves calls when the parameters are fitted on part of a genome, and it is not fixed because the
-fix is a design choice.** The misplacement fit gives every read the same say, so a few hundred
-sites of extreme depth can set a class's rate: in a test, 300 such sites among 20,300 move the
-20–29 band's chance from 0.020 to 0.081.
+moves calls when the parameters are fitted on part of a genome, and it is not fixed: the fix
+that was tried, measured in §6, did not make the table steady.** The misplacement fit gives every
+read the same say, so a few hundred sites of extreme depth can set a class's rate: in a test, 300
+such sites among 20,300 move the 20–29 band's chance from 0.020 to 0.081. Leaving such sites out
+by their depth removes that, but on real data the table fitted on five chromosomes still differs
+from the genome's by up to a factor of two, so the piles are only part of why the table moves.
 
 | # | severity | finding | where | shown by | fixed |
 |---|---|---|---|---|---|
-| 1 | Major | A class's rate is the ratio of two read counts over every site, so sites with many reads of a class decide it; nothing bounds what one site or one region contributes, and the rule that sets sites aside judges them against a fit they have already moved | `misplacement_table.rs:265–294`, `:434–486`, `:494–514` | probe test (fails) | no: §5, a design choice |
+| 1 | Major | A class's rate is the ratio of two read counts over every site, so sites with many reads of a class decide it; nothing bounds what one site or one region contributes, and the rule that sets sites aside judges them against a fit they have already moved | `misplacement_table.rs:265–294`, `:434–486`, `:494–514` | probe test (fails) | no: a fix was built and measured (§6), kept off this branch |
 | 2 | Minor | A band's stated chance is read at the middle of 0–9, 10–19, …, whatever the lowest mapping quality the walk admitted. Under `PVC_MIN_MAPQ=5` the band of 5–9 is held at 0.35, above the 0.32 the aligner states for its worst read | `misplacement_table.rs:599–608`, `:641–644`; `census_site_copies.rs:368–377` | probe test (fails) | yes |
 | 3 | Minor | `estimate-parameters` writes nothing in its log about misplacement when it fits no table: a cohort with no deep sample, or a deep read group left without a floor | `cli/estimate_parameters.rs:689–701`; `estimate_parameters/misplacement.rs:206–217` | test of the new lines | yes |
 | 4 | Minor | No number of `[misplacement]` is checked when the file is validated, and the section's writer spells a `NaN` as `NaN`, which TOML cannot read. I found no legal input that produces one | `parameters_file/validate.rs:1245–1350`; `to_toml.rs:1957–1993` | test (fails) | yes |
@@ -113,7 +115,9 @@ sites of extreme depth can set a class's rate: in a test, 300 such sites among 2
   the log says). *Cost:* not a concern. HG002's genome fit read 77,911 census sites and took 0.5 s
   (rick, run `rs-s500-genome`, `estimate.stderr`); the sites are capped at 100,000 a read group
   and decoded eight samples at a time, so 5,000 deep samples are about 40 minutes of one core.
-- **Not fixed.** See §5 for the options and a recommendation.
+- **Not fixed on this branch.** A depth rule was built and measured (§6). It does what the test
+  asks, and on real data it helps one sample and hurts the other, so it is parked on branch
+  `review-params-depth-rule` (one commit, marked not for merge). §5 has the recommendation.
 
 ### 2. [Minor] A band's stated chance ignores the lowest mapping quality admitted
 
@@ -189,7 +193,9 @@ Left as it is.
 
 1. **The 0.35 of the 5–9 band** is finding 2: a defect outside the default, fixed without moving
    a default value.
-2. **The table moving with the region** is finding 1. The log question is finding 3.
+2. **The table moving with the region** is finding 1, and §6 measures it: with the same build,
+   HG06807's chance for the 20–29 band is 0.013 fitted on five chromosomes and 0.029 fitted on
+   the genome. Deep piles are one cause and not the only one. The log question is finding 3.
 3. **The limit of 15 reads a position.** One function decides it for both commands
    (`OpenPspCohort::misplacement_shapes`, `run/psp_caller.rs:288`), from the mean depth written in
    the psp's header, and `generate-psps` stores the census sites for every sample whatever its
@@ -221,19 +227,26 @@ and got identical files.
 
 ## 5. Questions for the owner
 
-1. **How should the misplacement fit be protected from one pile of reads?** Options:
-   (a) *Leave out sites far deeper than the read group's usual site.* A site with several times
-   the usual number of reads is, by pvc's own reasoning elsewhere, not one copy, and the overview
-   (§7) already says sites fed by a second copy must not teach the fit. The census site keeps its
-   reads, so `estimate-parameters` can apply it with no change to the psp. It needs one number
-   (how many times the usual depth) and a measurement.
+1. **What should be done about a misplacement table that depends on the region it was fitted
+   on?** Measured in §6: a band's chance fitted on five chromosomes is between 0.4 and 2.3 times
+   the genome's. Three options were considered.
+   (a) *Leave out sites far deeper than the read group's usual site.* Built and measured (§6).
+   It removes the piles (on HG06807's genome, 3 sites in 100, which held 27 in 100 of the 20–29 band's
+   reads), but the five-chromosome table is then no closer to the genome's on both samples, and
+   the calls moved in opposite directions: HG002 lost 73 SNP errors, HG06807 gained 73.
    (b) *Start the set-aside test from a fit that cannot be poisoned,* the "proposed next step" of
-   the overview §7: judge sites first against the aligner's stated chances, then refit.
-   (c) *Fit only on the genome.* True today in practice, and free, but a run on a few chromosomes
-   or on an exome then carries a table set by its worst region.
-   **Recommendation: (a)**, measured first on the five chromosomes and on the genome, because it
-   uses a signal the fit ignores today (depth) and removes exactly the sites that moved the table.
-   §6 holds what was measured for it.
+   the overview §7. Not built. It answers the same piles as (a), so the same measurement
+   suggests it would not steady the table either.
+   (c) *Treat a parameters file as valid for the region it was fitted on, and fit on the genome
+   for genome calls.* True today in practice, and free.
+   **Recommendation: (c) now, and do not merge (a) as it stands.** What §6 shows is that a mapping
+   quality band does not have one misplacement chance over a genome: the chance depends on which
+   repeats and duplications the region holds. That is a question about the model (should the
+   chance depend on the region kind, or on what the census says of each site?), not about which
+   sites to drop, and it belongs with topic 13 in `todo.md`. If (a) is wanted for its own sake
+   (a site with twice the usual depth is not one copy, whatever it does to the scores), it needs
+   the genome calls measured first: on the genome it doubles two of the mate-elsewhere classes of
+   HG06807 (§6), and that run was not made here.
 2. **What should a band be held to at least?** Today (and after the fix): the stated chance at the
    middle of the band. A band of 5–9 spans stated chances from 0.32 to 0.13, so any single number
    over- or under-states some of its reads. Two alternatives: the stated chance at the band's top
@@ -244,4 +257,81 @@ and got identical files.
 
 ## 6. Measured on rick
 
-See the end of this file; added after the review was first committed.
+All runs: HG002 and HG06807 at 30x (bwa-mem2), chr16, 19, 20, 21 and 22 (311 Mb), misplacement
+model on (`PVC_READ_STRAY=on`), one thread, the harness of `~/dv-gap-day/harness/` and its
+scoring against each sample's dipcall truth. The psp files were written once, by `principled`
+29ed3dc4, and every build below read the same ones. Run directories:
+`~/dv-gap-day/harness/runs/rvq-{0,a,b}-quick-{HG002,HG06807}`.
+
+### 6.1 The three fixes change no fitted value and no call
+
+`principled` 29ed3dc4 against this branch at 32d24ecc (findings 2, 3 and 4 fixed):
+
+| sample | parameters file as fitted | parameters file after calling | VCF records | VCF without its `##` lines |
+|---|---|---|---|---|
+| HG002 | identical bytes | identical bytes | 475,544 in both | identical bytes |
+| HG06807 | identical bytes | identical bytes | 583,517 in both | identical bytes |
+
+This is all five chromosomes, not only chr21. "Identical bytes" is an equal SHA-256.
+
+### 6.2 The depth rule (branch `review-params-depth-rule`, not on this branch)
+
+The rule: `estimate-parameters` leaves out of a deep read group's misplacement fit every census
+site holding more reads than the larger of twice the read group's typical site and the count one
+copy exceeds 1 time in 1,000 (the repeat fit's own depth rule). At 30x that is a site of more
+than 50 to 56 reads.
+
+**What it leaves out.**
+
+| sample | fitted on | census sites | left out as too deep | reads of the 20–29 band, mate in place, before → after |
+|---|---|---|---|---|
+| HG002 | five chromosomes | 64,762 | 2,780 | 50,109 → 32,441 |
+| HG002 | genome | 77,939 | 1,350 | 499,022 → 320,087 |
+| HG06807 | five chromosomes | 60,324 | 4,409 | 60,656 → 36,102 |
+| HG06807 | genome | 76,755 | 2,329 | 419,700 → 305,907 |
+
+So 2 to 7 sites in 100 held 27 to 40 in 100 of that band's reads: the concentration finding 1
+describes is real on both samples and on the genome too.
+
+**The calls, five chromosomes, against the same build without the rule** (records; a right
+allele with a wrong genotype counts as one false and one missed):
+
+| sample | type | false without → with | missed without → with | change in false | change in missed |
+|---|---|---|---|---|---|
+| HG002 | SNP | 1,114 → 1,105 | 3,377 → 3,313 | −9 | −64 |
+| HG002 | indel | 523 → 524 | 1,112 → 1,109 | +1 | −3 |
+| HG06807 | SNP | 2,519 → 2,488 | 8,023 → 8,127 | −31 | +104 |
+| HG06807 | indel | 1,166 → 1,164 | 3,402 → 3,400 | −2 | −2 |
+
+Counting only whether the allele is present: HG002 SNP −6 false, −61 missed; HG06807 SNP −23
+false, +113 missed; indels within 3 either way. Of HG06807's 137 newly missed SNPs, 91 are in
+segmental duplications and 43 in low-mappability regions; of its 108 false SNPs removed, 85 are in
+segmental duplications. HG002 gets better by 73 SNP errors and HG06807 worse by 73.
+
+**Does the rule make the five-chromosome table the genome's?** The chance of the four bands below
+the top one, mate in place, fitted on five chromosomes and on the genome (the genome psp files
+are those of run `rv-psps-genome`; only `estimate-parameters` was run on them, no calling):
+
+| sample | band | five chr., without | genome, without | ratio | five chr., with | genome, with | ratio |
+|---|---|---|---|---|---|---|---|
+| HG06807 | 20–29 | 0.0131 | 0.0286 | 0.46 | 0.0239 | 0.0299 | 0.80 |
+| HG06807 | 30–39 | 0.0069 | 0.0094 | 0.74 | 0.0120 | 0.0089 | 1.35 |
+| HG06807 | 40–49 | 0.00081 | 0.00202 | 0.40 | 0.00115 | 0.00125 | 0.93 |
+| HG06807 | 50–59 | 0.0027 | 0.0012 | 2.28 | 0.0018 | 0.0008 | 2.23 |
+| HG002 | 20–29 | 0.0291 | 0.0284 | 1.03 | 0.0480 | 0.0338 | 1.42 |
+| HG002 | 30–39 | 0.0113 | 0.0102 | 1.11 | 0.0121 | 0.0133 | 0.91 |
+| HG002 | 40–49 | 0.0049 | 0.0035 | 1.41 | 0.0020 | 0.0021 | 0.96 |
+| HG002 | 50–59 | 0.0012 | 0.0023 | 0.53 | 0.00085 | 0.0024 | 0.36 |
+
+A ratio of 1 would be a table that does not depend on the region. With the rule the ratio is
+nearer 1 in five rows of eight and farther in three; the worst row stays near 2.2 and HG002's
+20–29 band goes from 1.03 to 1.42. **The rule does not make the table steady.** The classes hold
+13,000 to 145,000 reads on five chromosomes, so differences of this size are not sampling noise:
+the chance that a read of a given mapping quality is misplaced differs between these five
+chromosomes and the rest of the genome.
+
+**On the genome the rule also moves the table:** HG06807's mate-elsewhere classes go from 0.043 to
+0.085 (band 20–29) and from 0.021 to 0.042 (band 30–39), and its 40–49 mate-elsewhere class falls
+back to the aligner's stated value. What that does to genome calls was not measured.
+
+**Not measured:** genome calls with the rule; any depth other than 30x; a cohort.
