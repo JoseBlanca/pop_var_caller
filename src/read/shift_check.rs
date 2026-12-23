@@ -92,48 +92,109 @@ const SPREAD_PHRED: f64 = 4.771_212_547_196_624;
 pub const SHIFT_PRIOR_PHRED: f64 = 60.0;
 
 /// The prior in force: [`SHIFT_PRIOR_PHRED`], unless `PVC_SHIFT_PRIOR_PHRED` names another Phred
-/// value, or `off` to skip the check. **An experiment's switch, not an interface**: it exists so
-/// the check can be measured against the same build without it, and goes when the check is
-/// adopted or dropped.
+/// value, or `off` to skip the check. **A research switch, not an interface**: it exists so the
+/// check can be measured against the same build without it, or with another prior. Read once.
+///
+/// # Panics
+/// On a value that names no setting: a mistyped switch must not run as the default, and before
+/// 2026-12-23 a mistyped prior ran with the check off.
 #[must_use]
 pub fn shift_prior_phred() -> Option<f64> {
     static PRIOR: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
-    *PRIOR.get_or_init(|| match std::env::var("PVC_SHIFT_PRIOR_PHRED") {
-        Ok(v) if v == "off" => None,
-        Ok(v) => v.parse::<f64>().ok().filter(|x| *x >= 0.0),
-        Err(_) => Some(SHIFT_PRIOR_PHRED),
+    *PRIOR.get_or_init(|| {
+        let value = std::env::var("PVC_SHIFT_PRIOR_PHRED").ok();
+        shift_prior_of(value.as_deref()).unwrap_or_else(|message| panic!("{message}"))
     })
 }
 
+/// What a value of `PVC_SHIFT_PRIOR_PHRED` asks for, `None` for unset: the prior in Phred, or
+/// `None` to skip the check.
+///
+/// # Errors
+/// A value that is neither `off` nor a finite number of 0 or more.
+fn shift_prior_of(value: Option<&str>) -> Result<Option<f64>, String> {
+    match value {
+        None | Some("") => Ok(Some(SHIFT_PRIOR_PHRED)),
+        Some("off") => Ok(None),
+        Some(text) => match text.parse::<f64>() {
+            Ok(prior) if prior.is_finite() && prior >= 0.0 => Ok(Some(prior)),
+            _ => Err(format!(
+                "PVC_SHIFT_PRIOR_PHRED={text} names no setting: off, or a Phred value of 0 or more"
+            )),
+        },
+    }
+}
+
+/// The largest reach `PVC_SHIFT_REACH` may name: the check's time grows in proportion to it.
+const LARGEST_REACH: i64 = 2000;
+
+/// The largest shortest moved part `PVC_SHIFT_MIN_SPAN` may name.
+const LARGEST_MIN_SHIFTED_SPAN: i64 = 50;
+
 /// The reach in force: [`DEFAULT_REACH`], unless `PVC_SHIFT_REACH` names another number of bases
-/// (1 to 2,000). **An experiment's switch, not an interface**: it exists to measure one reach
-/// against another on the same build.
+/// (1 to 2,000). **A research switch, not an interface**: it exists to measure one reach against
+/// another on the same build. Read once.
+///
+/// # Panics
+/// On a value that is not a whole number in that range: a mistyped switch must not run as the
+/// default.
 #[must_use]
 pub fn max_shift() -> i64 {
     static REACH: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
     *REACH.get_or_init(|| {
-        std::env::var("PVC_SHIFT_REACH")
-            .ok()
-            .and_then(|v| v.parse::<i64>().ok())
-            .filter(|x| (1..=2000).contains(x))
-            .unwrap_or(DEFAULT_REACH)
+        let value = std::env::var("PVC_SHIFT_REACH").ok();
+        whole_number_switch(
+            "PVC_SHIFT_REACH",
+            value.as_deref(),
+            LARGEST_REACH,
+            DEFAULT_REACH,
+        )
+        .unwrap_or_else(|message| panic!("{message}"))
     })
 }
 
 /// The fewest aligned bases of a moved part in force: [`DEFAULT_MIN_SHIFTED_SPAN`], unless
-/// `PVC_SHIFT_MIN_SPAN` names another (1 to 50). An experiment's switch like [`max_shift`]: a
+/// `PVC_SHIFT_MIN_SPAN` names another (1 to 50). A research switch like [`max_shift`]: a
 /// longer reach tries more shifts, so a short part matches one of them by chance more often
 /// (about `2 · reach · 4^-span`), and the floor has to rise with the reach.
+///
+/// # Panics
+/// On a value that is not a whole number in that range.
 #[must_use]
 pub fn min_shifted_span() -> usize {
     static SPAN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *SPAN.get_or_init(|| {
-        std::env::var("PVC_SHIFT_MIN_SPAN")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .filter(|x| (1..=50).contains(x))
-            .unwrap_or(DEFAULT_MIN_SHIFTED_SPAN)
+        let value = std::env::var("PVC_SHIFT_MIN_SPAN").ok();
+        whole_number_switch(
+            "PVC_SHIFT_MIN_SPAN",
+            value.as_deref(),
+            LARGEST_MIN_SHIFTED_SPAN,
+            DEFAULT_MIN_SHIFTED_SPAN as i64,
+        )
+        .unwrap_or_else(|message| panic!("{message}")) as usize
     })
+}
+
+/// What a value of the switch `name` asks for, `None` for unset: a whole number from 1 to
+/// `largest`, `default` where unset.
+///
+/// # Errors
+/// A value that is not a whole number in that range.
+fn whole_number_switch(
+    name: &str,
+    value: Option<&str>,
+    largest: i64,
+    default: i64,
+) -> Result<i64, String> {
+    match value {
+        None | Some("") => Ok(default),
+        Some(text) => match text.parse::<i64>() {
+            Ok(number) if (1..=largest).contains(&number) => Ok(number),
+            _ => Err(format!(
+                "{name}={text} names no setting: a whole number from 1 to {largest}"
+            )),
+        },
+    }
 }
 
 /// **Eight bases**: the fewest aligned bases the moved part of a read may have at a reach of
@@ -1082,5 +1143,28 @@ mod tests {
         }
         // The comparison is of reads the check acts on, not of reads it leaves alone.
         assert!(reads_capped > 1000, "{reads_capped} reads capped");
+    }
+
+    #[test]
+    fn a_mistyped_switch_is_an_error_not_the_default() {
+        // Unset, or set to nothing: the defaults.
+        assert_eq!(shift_prior_of(None), Ok(Some(SHIFT_PRIOR_PHRED)));
+        assert_eq!(shift_prior_of(Some("")), Ok(Some(SHIFT_PRIOR_PHRED)));
+        assert_eq!(shift_prior_of(Some("off")), Ok(None));
+        assert_eq!(shift_prior_of(Some("69")), Ok(Some(69.0)));
+        // `6O`, with the letter O, ran with the check off; so did `OFF`, by the same route.
+        for mistyped in ["6O", "OFF", "-1", "inf", "NaN"] {
+            let message = shift_prior_of(Some(mistyped)).expect_err(mistyped);
+            assert!(message.contains(mistyped), "{message}");
+        }
+        let reach = |value| whole_number_switch("PVC_SHIFT_REACH", value, LARGEST_REACH, 500);
+        assert_eq!(reach(None), Ok(500));
+        assert_eq!(reach(Some("60")), Ok(60));
+        assert_eq!(reach(Some("2000")), Ok(2000));
+        // Each of these ran at the default reach.
+        for mistyped in ["5000", "0", "-60", "60.0", "sixty"] {
+            let message = reach(Some(mistyped)).expect_err(mistyped);
+            assert!(message.contains("PVC_SHIFT_REACH"), "{message}");
+        }
     }
 }
