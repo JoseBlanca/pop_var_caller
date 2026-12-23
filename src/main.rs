@@ -28,6 +28,7 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 
 use clap::{CommandFactory, FromArgMatches};
 use pop_var_caller::cli::command_line::settings_of;
+use pop_var_caller::cli::environment_switches;
 use pop_var_caller::cli::run_output;
 use pop_var_caller::cli::{
     Cli, DevCommand, PopVarCallerCommand, run_call_from_alignments, run_call_from_psps,
@@ -49,7 +50,25 @@ fn main() {
     let _profiler = dhat::Profiler::new_heap();
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
-    run_output::install(cli.quiet, settings_of(&matches));
+    // **The `PVC_*` switches of the environment are settings of the run too**: recorded in the
+    // log beside the options, and judged here, before anything is read, so that a mistyped value
+    // stops the run now and not where its switch is first read.
+    let switches = environment_switches::set_in_the_environment();
+    let mut settings = settings_of(&matches);
+    settings.extend(environment_switches::as_settings(&switches));
+    run_output::install(cli.quiet, settings);
+    match environment_switches::check(&switches) {
+        Ok(warnings) => {
+            for warning in warnings {
+                tracing::warn!("{warning}");
+            }
+        }
+        Err(refusal) => {
+            tracing::error!("{refusal}");
+            run_output::close_log(1);
+            process::exit(1);
+        }
+    }
     // **A panic is recorded in the log before the process stops**: a release build aborts on a
     // panic, so nothing after it runs. Rust's own message still goes to the terminal.
     let print_the_panic = std::panic::take_hook();
