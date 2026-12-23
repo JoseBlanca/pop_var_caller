@@ -30,8 +30,8 @@ use crate::parameter_estimation::joint::contamination::ContaminationEstimate;
 use crate::parameter_estimation::joint::fit::JointFit;
 use crate::parameter_estimation::joint::reference_in_foreign::ReferenceInForeign;
 use crate::parameter_estimation::misplacement_table::{
-    FitSite, ReadGroupFit, SampleRoute, SampledSites, SitePrior, fit_own_reads, foreign_share,
-    table_of,
+    FitSite, MapqSpan, ReadGroupFit, SampleRoute, SampledSites, SitePrior, fit_own_reads,
+    foreign_share, table_of,
 };
 use crate::read::read_class::ReadGroupShape;
 use crate::run::{OpenPspCohort, SampleMisplacementShape};
@@ -59,6 +59,8 @@ struct DeepReadGroup {
     /// Its index in its psp header: what the file names it by.
     header_index: u32,
     shape: ReadGroupShape,
+    /// The mapping qualities its reads span: from the lowest its walk admitted to its top.
+    mapqs: MapqSpan,
     /// What the read group's contamination fit gave, where batches were declared.
     contamination_measured: bool,
 }
@@ -133,6 +135,7 @@ pub(super) fn section_from_the_census(
                 id: *id,
                 header_index: header_index as u32,
                 shape: shapes[s].read_groups[header_index].1,
+                mapqs: shapes[s].mapqs_of(header_index),
                 contamination_measured: contamination.is_some_and(|estimates| {
                     estimates.iter().any(|(group, estimate)| {
                         group == id && matches!(estimate, ContaminationEstimate::Estimated { .. })
@@ -178,7 +181,7 @@ pub(super) fn section_from_the_census(
                                 group.id,
                                 CensusSite {
                                     reads: &site.reads,
-                                    top_mapq: group.shape.top_mapq,
+                                    mapqs: group.mapqs,
                                     typical_error,
                                 },
                             )
@@ -193,7 +196,7 @@ pub(super) fn section_from_the_census(
                     let stands_for: f64 = sites.iter().map(|site| site.weight).sum();
                     Fitted {
                         at,
-                        fit: fit_own_reads(&sites, group.shape.top_mapq),
+                        fit: fit_own_reads(&sites, group.mapqs),
                         sites: stands_for.round() as u64,
                         offered: offered_count,
                         kept: sites.len(),
@@ -251,12 +254,7 @@ fn rows_of(
             .filter(|other| read_groups[other.at].sample == group.sample)
             .map(|other| &other.fit)
             .collect();
-        let table = table_of(
-            &one.fit,
-            &siblings,
-            group.shape.top_mapq,
-            group.shape.paired,
-        );
+        let table = table_of(&one.fit, &siblings, group.mapqs, group.shape.paired);
         let expected = reference_in_foreign
             .get(group.sample)
             .copied()
@@ -450,13 +448,14 @@ mod tests {
             id: ReadGroupId(header_index),
             header_index,
             shape,
+            mapqs: MapqSpan::up_to(shape.top_mapq),
             contamination_measured: false,
         };
         let read_groups = vec![group(1, 0), group(0, 1), group(0, 0)];
         let fitted = (0..3)
             .map(|at| Fitted {
                 at,
-                fit: fit_own_reads(&sites, 60),
+                fit: fit_own_reads(&sites, MapqSpan::up_to(60)),
                 sites: 2_000,
                 offered: 2_000,
                 kept: 2_000,

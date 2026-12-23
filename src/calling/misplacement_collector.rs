@@ -8,8 +8,8 @@
 
 use crate::float;
 use crate::parameter_estimation::misplacement_table::{
-    ClassReads, MisplacementTable, ReadGroupFit, SampleRoute, SettledTally, add_class_reads,
-    group_prior, table_of,
+    ClassReads, MapqSpan, MisplacementTable, ReadGroupFit, SampleRoute, SettledTally,
+    add_class_reads, group_prior, table_of,
 };
 use crate::types::ReadGroupId;
 
@@ -151,20 +151,27 @@ impl FirstPassCollector {
 
     /// **Fit every shallow read group and read off its table** (spec §3.2, §3.3): one outcome for
     /// each read group of a sample whose route is not [`SampleRoute::OwnReads`], in read-group
-    /// order. `shapes` is each read group's shape.
+    /// order. `shapes` is each read group's shape and `lowest_mapq` the lowest MAPQ its sample's
+    /// walk admitted ([`MapqSpan`]).
     ///
     /// # Panics
     ///
-    /// When `shapes` is not one a read group.
+    /// When `shapes` or `lowest_mapq` is not one a read group.
     #[must_use]
     pub fn finish(
         self,
         shapes: &[crate::read::read_class::ReadGroupShape],
+        lowest_mapq: &[u8],
     ) -> Vec<ReadGroupOutcome> {
         assert_eq!(
             shapes.len(),
             self.sample_of_read_group.len(),
             "one shape a read group"
+        );
+        assert_eq!(
+            lowest_mapq.len(),
+            self.sample_of_read_group.len(),
+            "one lowest MAPQ a read group"
         );
         let Self {
             routes,
@@ -188,8 +195,11 @@ impl FirstPassCollector {
                     .collect();
                 let (table, sites) = match &fits[at] {
                     Some((own, sites)) => {
-                        let table =
-                            table_of(own, &siblings, shapes[at].top_mapq, shapes[at].paired);
+                        let mapqs = MapqSpan {
+                            lowest: lowest_mapq[at],
+                            top: shapes[at].top_mapq,
+                        };
+                        let table = table_of(own, &siblings, mapqs, shapes[at].paired);
                         (table.floor.is_some().then_some(table), *sites)
                     }
                     None => (None, 0),
@@ -271,7 +281,7 @@ mod tests {
             });
         }
         let shapes = [crate::read::read_class::ReadGroupShape::FALLBACK; 2];
-        let outcomes = collector.finish(&shapes);
+        let outcomes = collector.finish(&shapes, &vec![0; shapes.len()]);
         for outcome in &outcomes {
             assert_eq!(outcome.route, SampleRoute::SettledSites);
             assert_eq!(outcome.sites, 3_000);
@@ -285,7 +295,7 @@ mod tests {
         }
 
         let alone = FirstPassCollector::new(vec![SampleRoute::of(3.0, 1)], vec![0.0], vec![0]);
-        let outcomes = alone.finish(&shapes[..1]);
+        let outcomes = alone.finish(&shapes[..1], &[0]);
         assert_eq!(outcomes[0].route, SampleRoute::ShallowAlone);
         assert_eq!(outcomes[0].table, None);
     }
@@ -317,7 +327,7 @@ mod tests {
             });
         }
         let shapes = [crate::read::read_class::ReadGroupShape::FALLBACK];
-        let outcomes = collector.finish(&shapes);
+        let outcomes = collector.finish(&shapes, &vec![0; shapes.len()]);
         assert_eq!(outcomes[0].sites, 0);
     }
 
@@ -354,7 +364,7 @@ mod tests {
             });
         }
         let shapes = [crate::read::read_class::ReadGroupShape::FALLBACK; 2];
-        let outcomes = collector.finish(&shapes);
+        let outcomes = collector.finish(&shapes, &vec![0; shapes.len()]);
         assert_eq!(outcomes.len(), 1, "{outcomes:?}");
         assert_eq!(outcomes[0].read_group, ReadGroupId(1));
         assert_eq!(outcomes[0].route, SampleRoute::SettledSites);

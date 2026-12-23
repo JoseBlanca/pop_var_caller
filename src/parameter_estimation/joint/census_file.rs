@@ -2507,7 +2507,7 @@ mod tests {
     #[test]
     fn the_fit_from_a_decoded_section_is_the_fit_from_the_sites_before() {
         use crate::parameter_estimation::misplacement_table::{
-            ClassReads, IN_PLACE, TOP_MAPQ_PART, class_index, fit_own_reads,
+            ClassReads, IN_PLACE, MapqSpan, TOP_MAPQ_PART, class_index, fit_own_reads,
         };
         let top = class_index(TOP_MAPQ_PART, IN_PLACE);
         let low = class_index(3, IN_PLACE);
@@ -2558,8 +2558,8 @@ mod tests {
         else {
             panic!("a misplacement section decodes to one");
         };
-        let before = fit_own_reads(&sites.fit_sites(), 60);
-        let after = fit_own_reads(&decoded.fit_sites(), 60);
+        let before = fit_own_reads(&sites.fit_sites(), MapqSpan::up_to(60));
+        let after = fit_own_reads(&decoded.fit_sites(), MapqSpan::up_to(60));
         assert!(before.classes[top].reads > 0.0 && before.classes[low].reads > 0.0);
         assert_eq!(after, before);
     }

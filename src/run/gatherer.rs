@@ -2485,7 +2485,7 @@ mod census_tests {
                     run_wide,
                     CensusSite {
                         reads: &site.reads,
-                        top_mapq: 60,
+                        mapqs: crate::parameter_estimation::misplacement_table::MapqSpan::up_to(60),
                         typical_error,
                     },
                 )

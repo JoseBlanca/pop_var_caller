@@ -107,6 +107,9 @@ pub(super) struct MisplacementPlan {
     /// Each read group's index among its sample's read groups, in its psp header's order.
     pub index_in_sample: Vec<u32>,
     pub shapes: Vec<ReadGroupShape>,
+    /// The lowest MAPQ each read group's sample's walk admitted, by run-wide read-group id
+    /// ([`SampleMisplacementShape::lowest_mapq`]).
+    pub lowest_mapq: Vec<u8>,
     /// Whether the run's contamination fit measured each read group (`c` from markers it put
     /// reads on), by run-wide read-group id.
     pub contamination_measured: Vec<bool>,
@@ -127,12 +130,15 @@ impl MisplacementPlan {
     ) -> Self {
         let read_groups = cohort.read_groups();
         let mut shapes = vec![ReadGroupShape::FALLBACK; read_groups.len()];
+        let mut lowest_mapq = vec![0; read_groups.len()];
         let mut sample_of_read_group = vec![0; read_groups.len()];
         let mut index_in_sample = vec![0; read_groups.len()];
         let mut routes = Vec::with_capacity(cohort.sample_count());
         for (sample, of_sample) in cohort.misplacement_shapes().into_iter().enumerate() {
             routes.push(of_sample.route);
+            let lowest = of_sample.lowest_mapq;
             for (index, (read_group, shape)) in of_sample.read_groups.into_iter().enumerate() {
+                lowest_mapq[read_group.get() as usize] = lowest;
                 sample_of_read_group[read_group.get() as usize] = sample;
                 index_in_sample[read_group.get() as usize] = index as u32;
                 shapes[read_group.get() as usize] = shape;
@@ -145,6 +151,7 @@ impl MisplacementPlan {
             sample_of_read_group,
             index_in_sample,
             shapes,
+            lowest_mapq,
             contamination_measured,
             estimated,
         }
@@ -329,6 +336,7 @@ mod tests {
             sample_of_read_group: vec![0, 0, 1],
             index_in_sample: vec![0, 1, 0],
             shapes: vec![ReadGroupShape::FALLBACK; 3],
+            lowest_mapq: vec![0; 3],
             contamination_measured: if batched { vec![true; 3] } else { Vec::new() },
             estimated: Misplacement {
                 read_groups: vec![row(0), row(1)],
@@ -407,10 +415,12 @@ mod tests {
                     (ReadGroupId(0), ReadGroupShape::FALLBACK),
                     (ReadGroupId(1), ReadGroupShape::FALLBACK),
                 ],
+                lowest_mapq: 20,
             },
             SampleMisplacementShape {
                 route: SampleRoute::SettledSites,
                 read_groups: vec![(ReadGroupId(2), ReadGroupShape::FALLBACK)],
+                lowest_mapq: 20,
             },
         ]
     }

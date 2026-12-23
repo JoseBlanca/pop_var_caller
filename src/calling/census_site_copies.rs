@@ -75,7 +75,9 @@ use crate::cohort_observation::{AlleleSupport, SupportedAllele};
 use crate::locus_generation::LocusKind;
 use crate::parameter_estimation::joint::sequencing_batches::SequencingBatches;
 use crate::parameter_estimation::joint::stratum_fits::StratumFits;
-use crate::parameter_estimation::misplacement_table::{ClassReads, TOP_MAPQ_PART, mapq_part_of};
+use crate::parameter_estimation::misplacement_table::{
+    ClassReads, MapqSpan, mapq_part_of, middle_mapq,
+};
 use crate::read::read_class::{self, ReadClassCode, ReadClassSplit};
 use crate::types::{AlleleId, ContigId, GenomeRegion, InbreedingF, Ploidy, Position, ReadGroupId};
 
@@ -304,15 +306,15 @@ impl CensusSiteScorer {
 pub struct CensusSite<'a> {
     /// Its reads by class.
     pub reads: &'a [ClassReads],
-    /// The read group's top MAPQ.
-    pub top_mapq: u8,
+    /// The mapping qualities the read group's reads span.
+    pub mapqs: MapqSpan,
     /// The read group's typical base error ([`typical_read_error`]).
     pub typical_error: f64,
 }
 
 /// **One allele's merge row built from a census site's class reads**: the reads of each class
 /// showing the reference (or the alternative), each at its allele's share of the class's error
-/// ([`split_class_error`]) and at its class's middle MAPQ ([`class_mapq`]); `None` where no class
+/// ([`split_class_error`]) and at its class's middle MAPQ ([`middle_mapq`]); `None` where no class
 /// has such a read.
 fn row_of(
     site: CensusSite<'_>,
@@ -336,7 +338,7 @@ fn row_of(
         } else {
             reference_error
         };
-        let mapq = class_mapq(class.class, site.top_mapq);
+        let mapq = middle_mapq(mapq_part_of(class.class), site.mapqs);
         let mapq_sum = (f64::from(count) * mapq).round() as u32;
         support.num_reads += count;
         support.num_fragments += count;
@@ -360,20 +362,6 @@ fn row_of(
         support,
         classes: ReadClassSplit::from_entries(classes),
     })
-}
-
-/// **The MAPQ a read of class `class` is put at**: the read group's top MAPQ for the top class,
-/// otherwise the middle of the class's band of ten, kept below the top
-/// ([`stated_chance`](crate::parameter_estimation::misplacement_table::stated_chance)'s middle).
-fn class_mapq(class: usize, top_mapq: u8) -> f64 {
-    let part = mapq_part_of(class);
-    if part == TOP_MAPQ_PART {
-        f64::from(top_mapq)
-    } else {
-        let low = (part * 10) as f64;
-        let high = (low + 9.0).min(f64::from(top_mapq) - 1.0);
-        (low + high) / 2.0
-    }
 }
 
 #[cfg(test)]

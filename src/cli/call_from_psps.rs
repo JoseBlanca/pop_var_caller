@@ -1107,7 +1107,7 @@ fn first_pass_over(
     let counts = walked.map_err(|source| CallFromPspsCliError::Run { source })?;
     let stats = writer.finish().map_err(AutozygosityStepError::from)?;
     let misplacement = misplacement_plan.zip(collector).map(|(plan, collector)| {
-        let outcomes = collector.finish(&plan.shapes);
+        let outcomes = collector.finish(&plan.shapes, &plan.lowest_mapq);
         misplacement::section_of(&plan, &outcomes)
     });
     Ok(FirstPassOutcome {

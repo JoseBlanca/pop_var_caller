@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::calling::run_parameters::RunParameters;
-use crate::parameter_estimation::misplacement_table::{IN_PLACE, class_index};
+use crate::parameter_estimation::misplacement_table::{IN_PLACE, TOP_MAPQ_PART, class_index};
 
 /// The defaults' parameters over one sample whose read groups have these calibrations: the seed's
 /// bottom rung, nothing contaminated.
@@ -28,7 +28,7 @@ fn with_calibrations<R>(
 fn at(reads: &[ClassReads], phred: f64) -> CensusSite<'_> {
     CensusSite {
         reads,
-        top_mapq: 60,
+        mapqs: MapqSpan::up_to(60),
         typical_error: crate::float::powf(10.0, -phred / 10.0),
     }
 }
@@ -173,7 +173,7 @@ fn an_error_like_site_is_dropped_once_its_mean_error_is_split_back() {
         let mut scorer = CensusSiteScorer::new(parameters, &[ReadGroupId(0)]);
         let site = |typical_error| CensusSite {
             reads: &reads,
-            top_mapq: 60,
+            mapqs: MapqSpan::up_to(60),
             typical_error,
         };
         let at_the_mean = scorer.alternative_copies(ReadGroupId(0), site(mean));

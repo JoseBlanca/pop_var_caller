@@ -431,7 +431,7 @@ pub fn settled_site_teaches(prior: [f64; 3], reads: &[ClassReads]) -> bool {
 /// stay. Measured on HG002 30x mixed with HG003: a fixed 5 % share set aside the contaminated
 /// sites, and the foreign share stopped near 1.4 % whatever the contamination.
 #[must_use]
-pub fn fit_own_reads(sites: &[FitSite], top_mapq: u8) -> ReadGroupFit {
+pub fn fit_own_reads(sites: &[FitSite], mapqs: MapqSpan) -> ReadGroupFit {
     let mut fit = fit_read_group(sites);
     let mut set_aside_before = 0;
     let mut unfingerprinted = Vec::new();
@@ -442,7 +442,7 @@ pub fn fit_own_reads(sites: &[FitSite], top_mapq: u8) -> ReadGroupFit {
             .iter()
             .filter_map(|site| {
                 if whole {
-                    if site_improbable_under_aa(&site.reads, &fit, top_mapq) {
+                    if site_improbable_under_aa(&site.reads, &fit, mapqs) {
                         set_aside += 1;
                         return None;
                     }
@@ -450,7 +450,7 @@ pub fn fit_own_reads(sites: &[FitSite], top_mapq: u8) -> ReadGroupFit {
                 }
                 unfingerprinted.clear();
                 unfingerprinted.extend(site.reads.iter().filter(|r| !is_fingerprinted(r.class)));
-                if !site_improbable_under_aa(&unfingerprinted, &fit, top_mapq) {
+                if !site_improbable_under_aa(&unfingerprinted, &fit, mapqs) {
                     return Some(site.clone());
                 }
                 set_aside += 1;
@@ -491,7 +491,7 @@ pub fn fit_own_reads(sites: &[FitSite], top_mapq: u8) -> ReadGroupFit {
 /// plus a third of its base error, summed; a class the fit holds fewer than [`MIN_CLASS_READS`]
 /// reads of counts at its stated chance. The tail is Poisson in that sum.
 #[must_use]
-pub fn site_improbable_under_aa(reads: &[ClassReads], fit: &ReadGroupFit, top_mapq: u8) -> bool {
+pub fn site_improbable_under_aa(reads: &[ClassReads], fit: &ReadGroupFit, mapqs: MapqSpan) -> bool {
     let reference: u32 = reads.iter().map(|r| r.reference).sum();
     let alternative: u32 = reads.iter().map(|r| r.alternative).sum();
     let total = f64::from(reference + alternative);
@@ -505,7 +505,7 @@ pub fn site_improbable_under_aa(reads: &[ClassReads], fit: &ReadGroupFit, top_ma
             let rate = if class.reads_seen >= MIN_CLASS_READS {
                 class.rate
             } else {
-                stated_chance(mapq_part_of(r.class), top_mapq)
+                stated_chance(mapq_part_of(r.class), mapqs)
             };
             f64::from(r.reference + r.alternative) * (rate + r.error / 3.0)
         })
@@ -593,28 +593,71 @@ pub struct MisplacementTable {
     pub floor: Option<f64>,
 }
 
-/// The aligner's stated chance at the middle of MAPQ part `mapq_part` in a read group whose top
-/// MAPQ is `top_mapq`.
+/// **The mapping qualities a read group's reads span**: none above its top MAPQ, and none below
+/// the lowest the walk's read filter admitted (`read-filter-min-mapq` in the psp's header, 20
+/// unless a walk was told otherwise).
+///
+/// **The lowest matters to the band it falls in.** A band is ten mapping qualities, and its
+/// stated chance is read at the middle of the ones it can hold ([`middle_mapq`]). Without the
+/// lowest, a walk that admitted reads from MAPQ 5 had its band 0–9 read at 4.5, a stated chance
+/// of 0.35, though the band held only reads of 5 to 9, whose own stated chances are 0.32 to 0.13;
+/// and since no class is fitted below its stated value, every such read was scored as misplaced
+/// more often than the aligner itself says (HG002 30x under `PVC_MIN_MAPQ=5`,
+/// `day_2026-12-23_mapq.md` §5; review 2026-12-23).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapqSpan {
+    /// The lowest MAPQ a read of the read group can have; 0 where the walk dropped none.
+    pub lowest: u8,
+    /// The read group's highest MAPQ, which defines its top class.
+    pub top: u8,
+}
+
+impl MapqSpan {
+    /// A read group whose reads go from MAPQ 0 to `top`: no read was dropped for its MAPQ.
+    #[must_use]
+    pub fn up_to(top: u8) -> Self {
+        Self { lowest: 0, top }
+    }
+
+    /// Whether no read can fall in MAPQ part `mapq_part`: a band at or above the top MAPQ, whose
+    /// reads are the top class's, or one wholly below the lowest MAPQ admitted.
+    #[must_use]
+    pub fn leaves_out(self, mapq_part: usize) -> bool {
+        mapq_part != TOP_MAPQ_PART
+            && (mapq_part * 10 >= usize::from(self.top)
+                || mapq_part * 10 + 9 < usize::from(self.lowest))
+    }
+}
+
+/// **The MAPQ a read of MAPQ part `mapq_part` is taken to have**: the read group's top MAPQ for
+/// the top class, otherwise the middle of the mapping qualities its band of ten can hold, which
+/// stop one below the top and start at the lowest admitted.
 #[must_use]
-pub fn stated_chance(mapq_part: usize, top_mapq: u8) -> f64 {
-    let middle = if mapq_part == TOP_MAPQ_PART {
-        f64::from(top_mapq)
-    } else {
-        let low = (mapq_part * 10) as f64;
-        let high = (low + 9.0).min(f64::from(top_mapq) - 1.0);
-        (low + high) / 2.0
-    };
-    float::powf(10.0, -middle / 10.0)
+pub fn middle_mapq(mapq_part: usize, mapqs: MapqSpan) -> f64 {
+    if mapq_part == TOP_MAPQ_PART {
+        return f64::from(mapqs.top);
+    }
+    let low = (mapq_part * 10) as f64;
+    let high = (low + 9.0).min(f64::from(mapqs.top) - 1.0);
+    let low = low.max(f64::from(mapqs.lowest)).min(high);
+    (low + high) / 2.0
+}
+
+/// The aligner's stated chance at the middle of MAPQ part `mapq_part` in a read group whose reads
+/// span `mapqs` ([`middle_mapq`]).
+#[must_use]
+pub fn stated_chance(mapq_part: usize, mapqs: MapqSpan) -> f64 {
+    float::powf(10.0, -middle_mapq(mapq_part, mapqs) / 10.0)
 }
 
 /// **The table of one read group** from its fit (`own`), its sample's read groups' fits
-/// (`sample`, `own` among them or not; used only for the last fallback), its top MAPQ and whether
-/// it is paired (spec §3.2, §3.3).
+/// (`sample`, `own` among them or not; used only for the last fallback), the mapping qualities its
+/// reads span and whether it is paired (spec §3.2, §3.3).
 #[must_use]
 pub fn table_of(
     own: &ReadGroupFit,
     sample: &[&ReadGroupFit],
-    top_mapq: u8,
+    mapqs: MapqSpan,
     paired: bool,
 ) -> MisplacementTable {
     let floor_placement = if paired { IN_PLACE } else { UNPAIRED };
@@ -638,10 +681,10 @@ pub fn table_of(
     let all_fingerprinted = pooled(own.classes[FINGERPRINTED..].iter().copied());
     for (offset, fingerprinted) in [(0, false), (FINGERPRINTED, true)] {
         for mapq_part in 0..=TOP_MAPQ_PART {
-            if mapq_part != TOP_MAPQ_PART && mapq_part * 10 >= usize::from(top_mapq) {
+            if mapqs.leaves_out(mapq_part) {
                 continue;
             }
-            let stated = stated_chance(mapq_part, top_mapq);
+            let stated = stated_chance(mapq_part, mapqs);
             let over_mates =
                 pooled((0..PLACEMENTS).map(|p| own.classes[offset + class_index(mapq_part, p)]));
             for placement in 0..PLACEMENTS {
@@ -1324,6 +1367,21 @@ mod tests {
         assert_eq!(SampleRoute::of(3.0, 1), SampleRoute::ShallowAlone);
     }
 
+    /// **A sample at exactly 15 reads a position is deep**, and one just under it is not,
+    /// whatever the cohort's size (review 2026-12-23): the limit is inclusive, and only what a
+    /// shallower sample gets depends on whether it has company.
+    #[test]
+    fn a_sample_at_exactly_fifteen_reads_a_position_is_deep() {
+        assert_eq!(MIN_MEAN_DEPTH_FOR_OWN_READS, 15.0);
+        for samples in [1, 2, 5_000] {
+            assert_eq!(SampleRoute::of(15.0, samples), SampleRoute::OwnReads);
+        }
+        let just_under = 15.0 - 1e-9;
+        assert_eq!(SampleRoute::of(just_under, 1), SampleRoute::ShallowAlone);
+        assert_eq!(SampleRoute::of(just_under, 2), SampleRoute::SettledSites);
+        assert_eq!(SampleRoute::of(0.0, 1), SampleRoute::ShallowAlone);
+    }
+
     fn phred(rate: f64) -> f64 {
         -10.0 * float::log10(rate)
     }
@@ -1431,7 +1489,7 @@ mod tests {
             (low, 5_000.0, 0.054),
             (mid, 5_000.0, 0.004),
         ]);
-        let table = table_of(&fit, &[&fit], 60, true);
+        let table = table_of(&fit, &[&fit], MapqSpan::up_to(60), true);
         assert_eq!(table.floor, Some(0.004));
         let entry = table.entries[low].expect("fitted");
         assert!((entry.chance - 0.05).abs() < 1e-12);
@@ -1463,7 +1521,7 @@ mod tests {
             (low_f, 400.0, 0.4),
             (thin_f, 10.0, 0.5),
         ]);
-        let table = table_of(&fit, &[&fit], 60, true);
+        let table = table_of(&fit, &[&fit], MapqSpan::up_to(60), true);
         // (99 + 301) / 100,000 = 0.004.
         let floor = table.floor.expect("a floor");
         assert!((floor - 0.004).abs() < 1e-12, "{floor}");
@@ -1507,7 +1565,7 @@ mod tests {
         let mut sites: Vec<FitSite> = (0..3_000).map(|_| aa(vec![])).collect();
         sites.extend((0..200).map(|_| aa(vec![reads(top, 4, 0), reads(top_f, 4, 1)])));
         sites.extend((0..200).map(|_| aa(vec![reads(top, 4, 0)])));
-        let fit = fit_own_reads(&sites, 60);
+        let fit = fit_own_reads(&sites, MapqSpan::up_to(60));
         // The fingerprinted class learns from the sites set aside: 4 reads in 5 misplaced.
         let f = fit.classes[top_f];
         assert!(f.reads > 900.0, "{f:?}");
@@ -1521,7 +1579,10 @@ mod tests {
     fn without_fingerprinted_reads_the_floor_is_the_top_class_rate() {
         let top = class_index(TOP_MAPQ_PART, IN_PLACE);
         let fit = fit_with(&[(top, 12_345.0, 0.000_7)]);
-        assert_eq!(table_of(&fit, &[&fit], 60, true).floor, Some(0.000_7));
+        assert_eq!(
+            table_of(&fit, &[&fit], MapqSpan::up_to(60), true).floor,
+            Some(0.000_7)
+        );
     }
 
     /// A thin class borrows its MAPQ class over the mate placements, then over the read groups;
@@ -1536,7 +1597,7 @@ mod tests {
             (thin, 20.0, 0.5),
             (thick, 2_000.0, 0.031),
         ]);
-        let table = table_of(&fit, &[&fit], 60, true);
+        let table = table_of(&fit, &[&fit], MapqSpan::up_to(60), true);
         let entry = table.entries[thin].expect("borrowed");
         assert_eq!(entry.warrant, ClassWarrant::PooledOverMates);
         let pooled_rate = (20.0 * 0.5 + 2_000.0 * 0.031) / 2_020.0;
@@ -1544,23 +1605,108 @@ mod tests {
 
         let thin_alone = fit_with(&[(top, 100_000.0, 0.001), (thin, 20.0, 0.5)]);
         let other = fit_with(&[(thin, 5_000.0, 0.101)]);
-        let table = table_of(&thin_alone, &[&thin_alone, &other], 60, true);
+        let table = table_of(
+            &thin_alone,
+            &[&thin_alone, &other],
+            MapqSpan::up_to(60),
+            true,
+        );
         let entry = table.entries[thin].expect("borrowed from the sample");
         assert_eq!(entry.warrant, ClassWarrant::PooledOverReadGroups);
 
         let floorless = fit_with(&[(top, 50.0, 0.001), (thick, 2_000.0, 0.031)]);
-        let table = table_of(&floorless, &[&floorless], 60, true);
+        let table = table_of(&floorless, &[&floorless], MapqSpan::up_to(60), true);
         assert_eq!(table.floor, None);
         assert!(table.entries.iter().all(Option::is_none));
     }
 
     #[test]
     fn the_stated_chance_is_at_the_class_s_middle_mapq() {
-        assert!((stated_chance(2, 60) - float::powf(10.0, -2.45)).abs() < 1e-15);
-        assert!((stated_chance(6, 70) - float::powf(10.0, -6.45)).abs() < 1e-15);
+        assert!((stated_chance(2, MapqSpan::up_to(60)) - float::powf(10.0, -2.45)).abs() < 1e-15);
+        assert!((stated_chance(6, MapqSpan::up_to(70)) - float::powf(10.0, -6.45)).abs() < 1e-15);
         // Bowtie2's top of 42: the band 40-49 stops at 41.
-        assert!((stated_chance(4, 42) - float::powf(10.0, -4.05)).abs() < 1e-15);
-        assert!((stated_chance(TOP_MAPQ_PART, 70) - 1e-7).abs() < 1e-20);
+        assert!((stated_chance(4, MapqSpan::up_to(42)) - float::powf(10.0, -4.05)).abs() < 1e-15);
+        assert!((stated_chance(TOP_MAPQ_PART, MapqSpan::up_to(70)) - 1e-7).abs() < 1e-20);
+    }
+
+    /// **A band's stated chance is read at the middle of the mapping qualities it can hold**
+    /// (review 2026-12-23). A walk that admits reads from MAPQ 5 fills the band 0–9 with reads of
+    /// 5 to 9, middle 7, a stated chance of 0.2; read at 4.5 it was 0.35, above the 0.32 the
+    /// aligner states for the worst read the band holds. Under the default filter, which admits
+    /// from 20, every band that can hold a read keeps the value it had, to the bit.
+    #[test]
+    fn a_band_s_stated_chance_starts_at_the_lowest_mapq_admitted() {
+        let from_5 = MapqSpan { lowest: 5, top: 60 };
+        assert!((stated_chance(0, from_5) - float::powf(10.0, -0.7)).abs() < 1e-15);
+        assert!(stated_chance(0, from_5) < float::powf(10.0, -0.5));
+        assert_eq!(
+            stated_chance(1, from_5).to_bits(),
+            stated_chance(1, MapqSpan::up_to(60)).to_bits()
+        );
+        // A band the lowest falls inside: 25 to 29, middle 27.
+        let from_25 = MapqSpan {
+            lowest: 25,
+            top: 60,
+        };
+        assert!((stated_chance(2, from_25) - float::powf(10.0, -2.7)).abs() < 1e-15);
+        // A lowest above a band cut short by the top: the band's one MAPQ.
+        let narrow = MapqSpan {
+            lowest: 41,
+            top: 42,
+        };
+        assert!((stated_chance(4, narrow) - float::powf(10.0, -4.1)).abs() < 1e-15);
+        let by_default = MapqSpan {
+            lowest: 20,
+            top: 60,
+        };
+        for mapq_part in (2..6).chain([TOP_MAPQ_PART]) {
+            assert_eq!(
+                stated_chance(mapq_part, by_default).to_bits(),
+                stated_chance(mapq_part, MapqSpan::up_to(60)).to_bits(),
+                "MAPQ part {mapq_part}"
+            );
+        }
+        assert!(by_default.leaves_out(0) && by_default.leaves_out(1) && by_default.leaves_out(6));
+        assert!(!by_default.leaves_out(2) && !by_default.leaves_out(TOP_MAPQ_PART));
+        assert!(!from_5.leaves_out(0));
+    }
+
+    /// **A class fitted between its band's stated chance and the old one keeps its fitted
+    /// value** (review 2026-12-23): reads of MAPQ 5 to 9 measured as misplaced 25 times in 100 are
+    /// scored at 0.25, not raised to the 0.35 of a MAPQ no read of the band has. And under the
+    /// default filter the table is what it was.
+    #[test]
+    fn a_class_fitted_above_its_band_s_stated_chance_keeps_its_rate() {
+        let top = class_index(TOP_MAPQ_PART, IN_PLACE);
+        let lowest_band = class_index(0, IN_PLACE);
+        let band_2 = class_index(2, IN_PLACE);
+        let fit = fit_with(&[
+            (top, 100_000.0, 0.000_5),
+            (lowest_band, 5_000.0, 0.250_5),
+            (band_2, 5_000.0, 0.030_5),
+        ]);
+        let from_5 = table_of(&fit, &[&fit], MapqSpan { lowest: 5, top: 60 }, true);
+        let entry = from_5.entries[lowest_band].expect("the band holds reads");
+        assert_eq!(entry.warrant, ClassWarrant::Fitted);
+        assert!((entry.chance - 0.25).abs() < 1e-12, "{entry:?}");
+        let before = table_of(&fit, &[&fit], MapqSpan::up_to(60), true);
+        let entry = before.entries[lowest_band].expect("the band holds reads");
+        assert_eq!(entry.warrant, ClassWarrant::Stated);
+        assert!((entry.chance - float::powf(10.0, -0.45)).abs() < 1e-15);
+        // The default filter: no read under 20, so the band has no entry, and the rest is as before.
+        let by_default = table_of(
+            &fit,
+            &[&fit],
+            MapqSpan {
+                lowest: 20,
+                top: 60,
+            },
+            true,
+        );
+        assert_eq!(by_default.entries[lowest_band], None);
+        assert_eq!(by_default.entries[band_2], before.entries[band_2]);
+        assert_eq!(by_default.entries[top], before.entries[top]);
+        assert_eq!(by_default.floor, before.floor);
     }
 
     #[test]
@@ -1595,7 +1741,7 @@ mod tests {
             weight,
         });
         let fit = fit_read_group(&sites);
-        let table = table_of(&fit, &[&fit], 60, true);
+        let table = table_of(&fit, &[&fit], MapqSpan::up_to(60), true);
         let entry = table.entries[thin];
         assert!(
             entry.is_none_or(|e| e.warrant == ClassWarrant::Stated),
@@ -1636,7 +1782,7 @@ mod tests {
             alternative: 1_700,
             error: 1e-3,
         }];
-        assert!(!site_improbable_under_aa(&reads, &fit, 60));
+        assert!(!site_improbable_under_aa(&reads, &fit, MapqSpan::up_to(60)));
     }
 
     /// **The tail agrees with its direct sum on both sides of the mean.**

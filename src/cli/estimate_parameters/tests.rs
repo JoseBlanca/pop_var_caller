@@ -1224,3 +1224,30 @@ fn a_deep_samples_read_groups_get_rows_and_a_shallow_samples_none() {
     );
     file.validate().expect("a calling run's reader accepts it");
 }
+
+/// **A psp says the lowest MAPQ its walk admitted, and the misplacement fit reads it from there**
+/// (review 2026-12-23): a walk under the default read filter gives 20 for every sample, which is
+/// where the bands of ten a table is fitted by start
+/// ([`MapqSpan`](crate::parameter_estimation::misplacement_table::MapqSpan)). Read from the
+/// environment instead, `estimate-parameters` would need the switch the walk was run with.
+#[test]
+fn the_lowest_mapq_a_walk_admitted_is_read_from_its_psp() {
+    use crate::bam::alignment_input::DEFAULT_MIN_MAPQ;
+    use crate::cli::test_fixtures::a_varying_cohort_with_sequencing_errors_on_disk;
+    let cohort = a_varying_cohort_with_sequencing_errors_on_disk();
+    let psps = walked_into(&cohort, "psps", false, false, MinCopies::default(), None);
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&psps)
+        .expect("the walk wrote the directory")
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "psp"))
+        .collect();
+    paths.sort();
+    let opened = OpenPspCohort::open(&paths).expect("the psps open as one cohort");
+    let shapes = opened.misplacement_shapes();
+    assert_eq!(shapes.len(), 2);
+    for shape in &shapes {
+        assert_eq!(shape.lowest_mapq, DEFAULT_MIN_MAPQ);
+        assert_eq!(shape.mapqs_of(0).lowest, DEFAULT_MIN_MAPQ);
+        assert_eq!(shape.mapqs_of(0).top, shape.read_groups[0].1.top_mapq);
+    }
+}

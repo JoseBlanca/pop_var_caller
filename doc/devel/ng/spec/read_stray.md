@@ -238,7 +238,10 @@ pooled. If those fall short too, it is absent. This is the same order of fallbac
 correction uses (`base_quality_recalibration.md` §3.5).
 
 **The table never claims a read is better placed than the aligner says.** Where the fit gives
-`t_k < 10^(−MAPQ_mid/10)` at the class's middle MAPQ, the stated value is kept. On HG002 at 30x
+`t_k < 10^(−MAPQ_mid/10)` at the class's middle MAPQ, the stated value is kept. The middle is taken
+over the mapping qualities the class can hold: its band of ten, cut at the read group's top MAPQ
+and at the lowest MAPQ the walk admitted (20 by default, recorded in the psp's header as
+`read-filter-min-mapq`), so a walk that admits reads from 5 has its band 0–9 read at 7, not 4.5. On HG002 at 30x
 every fitted class was above its stated value. On tomato, the classes that came out below it were
 within counting noise of zero excess. The rule stops a thin class from claiming better placement
 than the aligner does.

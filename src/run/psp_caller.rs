@@ -83,6 +83,27 @@ pub struct SampleMisplacementShape {
     /// Each read group's run-wide id in this cohort and its shape, in its psp header's order: entry
     /// `i` is the read group the parameters file names by index `i`.
     pub read_groups: Vec<(ReadGroupId, crate::read::read_class::ReadGroupShape)>,
+    /// **The lowest MAPQ the sample's walk admitted** (`read-filter-min-mapq` in its psp's
+    /// header): no read of the sample is below it, so the bands of ten its tables are fitted by
+    /// start there
+    /// ([`MapqSpan`](crate::parameter_estimation::misplacement_table::MapqSpan)). 0 where the
+    /// walk dropped no read for its MAPQ, or its header does not say.
+    pub lowest_mapq: u8,
+}
+
+impl SampleMisplacementShape {
+    /// The mapping qualities the reads of the sample's read group `index` (its place in the psp
+    /// header) span: from the lowest the walk admitted to the read group's top.
+    #[must_use]
+    pub fn mapqs_of(
+        &self,
+        index: usize,
+    ) -> crate::parameter_estimation::misplacement_table::MapqSpan {
+        crate::parameter_estimation::misplacement_table::MapqSpan {
+            lowest: self.lowest_mapq,
+            top: self.read_groups[index].1.top_mapq,
+        }
+    }
 }
 
 /// Every psp of a cohort, open, with what its headers agree on.
@@ -306,6 +327,7 @@ impl OpenPspCohort {
                 SampleMisplacementShape {
                     route: SampleRoute::of(recalibration.mean_depth, samples),
                     read_groups,
+                    lowest_mapq: lowest_mapq_admitted(header),
                 }
             })
             .collect()
@@ -1257,6 +1279,16 @@ impl StoredSample {
             .filter(|(key, _)| key.starts_with(READ_FILTER_PROVENANCE_PREFIX))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect()
+    }
+}
+
+/// **The lowest MAPQ a psp's walk admitted**, from the read filters its header records: the
+/// `read-filter-min-mapq` key, an integer where the filter was on. 0 where it was off, where the
+/// key is missing, or where its value is no MAPQ, each of which bounds nothing.
+fn lowest_mapq_admitted(header: &Header) -> u8 {
+    match header.writer.parameters.get("read-filter-min-mapq") {
+        Some(ParameterValue::Integer(lowest)) => u8::try_from(*lowest).unwrap_or(0),
+        _ => 0,
     }
 }
 
