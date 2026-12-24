@@ -772,10 +772,11 @@ merge — and not a second cut through the genome. Which axis is worth building 
   `src/cli/environment_switches.rs`), with defaults that move: two moved in the week of
   2026-12-22 with no new format number.
 
-  Twelve entries in `[writer.parameters]`, each beginning `read-preparation-`. **Each holds the
-  value the walk ran with, whether a switch set it or the default did**, so a default that moves
-  is recorded without anyone remembering to. Every walk writes all twelve; a setting that is off
-  is the string `"off"`, never an absent key.
+  Thirteen entries in `[writer.parameters]`, each beginning `read-preparation-` (twelve in the
+  files written on 2026-12-24 before `rewritten-ends-regain-quality` was added that day). **Each
+  holds the value the walk ran with, whether a switch set it or the default did**, so a default
+  that moves is recorded without anyone remembering to. Every walk writes all thirteen; a setting
+  that is off is the string `"off"`, never an absent key.
 
   | key (after `read-preparation-`) | switch | what it records | default on 2026-12-24 |
   |---|---|---|---|
@@ -882,10 +883,20 @@ of the build that wrote it and of how its reads were prepared
   several builds are not refused: a cohort assembled over months is what psp mode is for;
 - each read-preparation setting, with what this pvc would write where that differs:
   `read-preparation-shift-check-reach-bp = 60 (this pvc would write 500)`;
+- each setting this pvc records and none of the recording files does, as
+  `read-preparation-rewritten-ends-regain-quality = not recorded (this pvc would write true)`
+  (added 2026-12-25): the files were written by a build with a shorter list of settings, and
+  nothing in them says which value they were prepared under;
 - the read-end rule calling will re-read indels cut short by (below).
 
-A setting this pvc would write otherwise is also said on the terminal, as a note: files written
-under an earlier default are called as they are.
+A setting this pvc would write otherwise, or that the files do not record, is also said on the
+terminal, as a note: files written under an earlier default are called as they are.
+
+**A file that records some of the settings is a file with a record.** It is called by the
+read-end rule it records, and it is not among the files the warning about "settings not
+recorded" names. The twelve-setting files of 2026-12-24 are the case: called alone, they are
+called by their recorded rule, with the note above for the thirteenth setting; beside files that
+record thirteen they are refused (second row of the table below).
 
 *Refused*, with the setting, the values and the files named, at most five files a value and the
 rest counted:

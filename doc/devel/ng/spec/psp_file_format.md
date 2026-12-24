@@ -605,7 +605,7 @@ described where its design is. The constant's own documentation (`FORMAT_VERSION
   write it again with `generate-psps`.
 
 **Still 1.8 after 2026-12-24**, when the header gained two things in its text and nothing in its
-records: `commit` in `[writer]`, the build that wrote the file, and twelve `read-preparation-…`
+records: `commit` in `[writer]`, the build that wrote the file, and thirteen `read-preparation-…`
 entries in `[writer.parameters]`, the settings its reads were prepared with
 ([`run_streaming.md`](run_streaming.md) §6.1). A 1.8 psp without them still reads, and is
 reported as not recording them, which is why the number did not move. Two things follow from the

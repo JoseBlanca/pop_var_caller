@@ -13,9 +13,10 @@
 //! `PVC_*` research switch with a default. Recording the resolved value means a default that
 //! moves is recorded without anyone having to remember it.
 //!
-//! **Recorded, compared by the run report, refused over by nothing**: the same treatment as the
-//! read filters ([`read_filter_provenance`](super::read_filter_provenance)), in the same
-//! `[writer.parameters]` table, under a prefix of their own.
+//! **Recorded in the same `[writer.parameters]` table as the read filters**
+//! ([`read_filter_provenance`](super::read_filter_provenance)), under a prefix of their own.
+//! Unlike the read filters, a cohort whose files hold different values of one of them is refused
+//! ([`what_the_psp_files_record`]).
 
 use std::path::Path;
 
@@ -278,6 +279,9 @@ pub struct WhatThePspFilesRecord {
     /// or [`READ_END_RULE_WITHOUT_A_RECORD`] where none records it. Calling re-reads a spelling
     /// of an indel cut short by this, and not by its own environment (`indel_read_end.md` §5).
     pub read_end_rule: IndelReadEndSetting,
+    /// Whether [`read_end_rule`](Self::read_end_rule) is what the files record, and not what a
+    /// cohort that records none is taken to have been written under.
+    pub read_end_rule_is_recorded: bool,
 }
 
 /// **Why a cohort of psp files is not called together**: its reads were not prepared alike.
@@ -343,6 +347,10 @@ pub enum ReadPreparationRefusal {
 /// - **A setting on which the recording files agree** is a line of the log. Where this pvc
 ///   would write another value it is a note as well: files written under an earlier default are
 ///   called as they are.
+/// - **A setting this pvc records and none of the recording files does** is a line and a note
+///   too, as `not recorded`: the files were written by a build with a shorter list of settings,
+///   and the setting's value then may not be this pvc's. Such files are still called by the
+///   read-end rule they record.
 ///
 /// # Errors
 ///
@@ -364,6 +372,7 @@ pub fn what_the_psp_files_record<'a>(
         notes: Vec::new(),
         warnings: Vec::new(),
         read_end_rule: READ_END_RULE_WITHOUT_A_RECORD,
+        read_end_rule_is_recorded: false,
     };
     builds_of(&files, &mut said);
 
@@ -436,6 +445,32 @@ pub fn what_the_psp_files_record<'a>(
             None => format!("  {setting} = {value} (a setting this pvc does not have)"),
         });
     }
+    // **A setting this pvc records and none of the recording files does**: they were written
+    // by a build whose list of settings was shorter, so nothing in them says what value they
+    // were prepared under. Said like a value that differs from this run's, because it may be
+    // one: the files of 2026-12-24 that record twelve settings were written before a
+    // rewritten end regained its qualities, which this pvc does by default.
+    if !recording.is_empty() {
+        for (setting, now) in in_force {
+            let recorded_by_a_file = recording
+                .iter()
+                .any(|(_, header)| header.writer.parameters.contains_key(setting));
+            if recorded_by_a_file {
+                continue;
+            }
+            let now = as_the_header_spells_it(now);
+            said.notes.push(format!(
+                "the psp files that record their read-preparation settings do not record \
+                 {setting}: they were written by a build that did not have the setting, and \
+                 this pvc would write {now}; they are called as they are"
+            ));
+            agreed.push(format!(
+                "  {setting} = {NOT_RECORDED} (this pvc would write {now})"
+            ));
+        }
+        // In key order, as the recorded settings are.
+        agreed.sort_unstable();
+    }
 
     if let Some(spelled) = recorded_rule {
         let rule = IndelReadEndSetting::parse(Some(&spelled)).map_err(|_| {
@@ -455,6 +490,17 @@ pub fn what_the_psp_files_record<'a>(
             });
         }
         said.read_end_rule = rule;
+        said.read_end_rule_is_recorded = true;
+    } else if !recording.is_empty() {
+        // No build has written such a file. Should one meet it, the files are called as files
+        // with no record are, and that is said.
+        said.warnings.push(format!(
+            "the psp files that record read-preparation settings do not record the read-end \
+             rule ({READ_END_RULE_KEY}): {}. They are called as written before the read-level \
+             rule of 2026-12-22 (read-end rule `one-base`); if that is wrong for them, write \
+             them again with `pvc generate-psps`",
+            named(recording.iter().map(|(path, _)| *path))
+        ));
     }
 
     if !silent.is_empty() {
@@ -500,10 +546,10 @@ pub fn what_the_psp_files_record<'a>(
     said.lines.push(format!(
         "read-end rule calling re-reads indels cut short by: {}{}",
         said.read_end_rule.spelled(),
-        if recording.is_empty() {
-            " (no psp file records one)"
-        } else {
+        if said.read_end_rule_is_recorded {
             " (recorded in the psp files)"
+        } else {
+            " (no psp file records one)"
         }
     ));
     Ok(said)
@@ -850,6 +896,126 @@ mod tests {
         assert!(
             refusal.contains("read-preparation-a-later-rule is not recorded (a.psp) and 7 (b.psp)"),
             "{refusal}"
+        );
+    }
+
+    /// A header written by a build that recorded every setting of [`unusual`] but
+    /// `rewritten-ends-regain-quality`: the builds of 2026-12-24 between the first record
+    /// (twelve settings) and the thirteenth.
+    fn header_recording_twelve(settings: &ReadPreparation) -> Header {
+        let mut header = crate::psp::header::a_written_header_for_tests();
+        header.writer.commit = Some("abc123".to_owned());
+        header
+            .writer
+            .record_parameters(settings.parameters().into_iter().filter(|(key, _)| {
+                key != "read-preparation-rewritten-ends-regain-quality"
+            }));
+        header
+    }
+
+    /// **A file that records twelve of the thirteen settings is called by the read-end rule it
+    /// records**, not as a file with no record, and nothing warns that it should be written
+    /// again.
+    #[test]
+    fn files_recording_some_of_the_settings_are_called_by_the_rule_they_record() {
+        let twelve = header_recording_twelve(&unusual());
+        let said = said_of(&[("a.psp", &twelve), ("b.psp", &twelve)]).expect("one cohort");
+
+        assert_eq!(said.read_end_rule, IndelReadEndSetting::ReadsOnly);
+        assert!(said.read_end_rule_is_recorded);
+        assert_eq!(said.warnings, Vec::<String>::new());
+        assert_eq!(
+            said.lines.last().map(String::as_str),
+            Some(
+                "read-end rule calling re-reads indels cut short by: reads-only (recorded in \
+                 the psp files)"
+            )
+        );
+    }
+
+    /// **The setting those files do not record is said**, in the log's list and as a note,
+    /// with what this pvc would write: the files may have been prepared under another value
+    /// of it. Before 2026-12-25 the run listed the twelve and said nothing of the thirteenth.
+    #[test]
+    fn a_setting_no_file_records_is_listed_as_not_recorded() {
+        let twelve = header_recording_twelve(&unusual());
+        let said = said_of(&[("a.psp", &twelve), ("b.psp", &twelve)]).expect("one cohort");
+
+        assert_eq!(said.lines.len(), 2 + 13 + 1, "{:#?}", said.lines);
+        assert!(
+            said.lines.contains(
+                &"  read-preparation-rewritten-ends-regain-quality = not recorded (this pvc \
+                  would write false)"
+                    .to_owned()
+            ),
+            "{:#?}",
+            said.lines
+        );
+        assert_eq!(
+            said.notes,
+            vec![
+                "the psp files that record their read-preparation settings do not record \
+                 read-preparation-rewritten-ends-regain-quality: they were written by a build \
+                 that did not have the setting, and this pvc would write false; they are \
+                 called as they are"
+                    .to_owned()
+            ]
+        );
+        // Files with no record at all are warned about once, and not setting by setting.
+        let old = header_recording(None, None);
+        let said = said_of(&[("a.psp", &old)]).expect("an old file calls");
+        assert_eq!(said.notes, Vec::<String>::new());
+    }
+
+    /// A file of twelve settings beside one of thirteen is a mixed cohort: the thirteenth is
+    /// `not recorded` in one and a value in the other.
+    #[test]
+    fn files_recording_twelve_settings_beside_files_recording_thirteen_are_refused() {
+        let twelve = header_recording_twelve(&unusual());
+        let thirteen = header_recording(Some(&unusual()), Some("abc123"));
+        let refusal = said_of(&[("twelve.psp", &twelve), ("thirteen.psp", &thirteen)])
+            .expect_err("two lists of settings in one cohort")
+            .to_string();
+
+        assert!(
+            refusal.contains(
+                "read-preparation-rewritten-ends-regain-quality is not recorded (twelve.psp) \
+                 and false (thirteen.psp)"
+            ),
+            "{refusal}"
+        );
+    }
+
+    /// Files that record settings and not the read-end rule are called as files with no record
+    /// are, and a warning says so; the log's last line does not claim the rule was recorded.
+    #[test]
+    fn files_recording_settings_without_the_read_end_rule_are_warned_about() {
+        let mut header = crate::psp::header::a_written_header_for_tests();
+        header.writer.record_parameters(
+            unusual()
+                .parameters()
+                .into_iter()
+                .filter(|(key, _)| key != READ_END_RULE_KEY),
+        );
+        let said = said_of(&[("a.psp", &header)]).expect("one file");
+
+        assert_eq!(said.read_end_rule, IndelReadEndSetting::OneBaseAtCalling);
+        assert!(!said.read_end_rule_is_recorded);
+        assert_eq!(said.warnings.len(), 1, "{:#?}", said.warnings);
+        assert!(
+            said.warnings[0].starts_with(
+                "the psp files that record read-preparation settings do not record the \
+                 read-end rule (read-preparation-indel-read-end): a.psp."
+            ),
+            "{}",
+            said.warnings[0]
+        );
+        assert_eq!(
+            said.lines.last().map(String::as_str),
+            Some(
+                "read-end rule calling re-reads indels cut short by: one-base (no psp file \
+                 records one)"
+            )
         );
     }
 
