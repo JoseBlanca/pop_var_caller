@@ -404,9 +404,10 @@ removing a worktree loses no commit.
     a reference read there.
   - (14) ~~A psp records neither the mate rule nor `PVC_INDEL_READ_END=reads`~~: recorded since
     2026-12-24 (branch `psp-settings`, not merged), as `read-preparation-mate-overlap` and
-    `read-preparation-indel-read-end` in the psp header, and `call-from-psps` warns where the
-    read-end rule was recorded with another value than the calling run's. **Still open: calling
-    takes its half of the read-end rule from its own environment**, not from each file.
+    `read-preparation-indel-read-end` in the psp header. Calling takes its half of the read-end
+    rule from the files (owner, 2026-12-24), and a psp with no record is called as written under
+    `one-base`, the default before 2026-12-22. **Psps written between 2026-12-22 and 2026-12-24
+    carry reads the rule judged and do not say so: write them again.**
 - **needs measuring:** (18) decoding memory at 16-lane samples. (15), the misplacement fit's
   stopping rule, is measured and left as it is: stopping instead when no fitted value moves by
   more than 1 in a million moved HG002's floor from 5.315 to 5.305 in 10,000 and its one fitted
@@ -478,14 +479,17 @@ removing a worktree loses no commit.
   invariance oracle is clean at 9b47eaa5; `call-from-psps` holds about 1 MiB a sample (255 cloned
   tomato samples). **Built 2026-12-24 on branch `psp-settings` (not merged): a psp records the
   twelve read-preparation settings, by the values in force, and the commit of the build that wrote
-  it**; `call-from-psps` logs them, and warns of files that record none ("settings not recorded",
-  every psp written before that day), of a setting the files disagree on, and of a read-end rule
-  recorded with another value than the run's (`doc/devel/ng/spec/run_streaming.md` §6.1, §6.2;
-  no new format number; no call changes). Left for the owner from the review's section 1: whether
-  a cohort whose files disagree is refused, as the review recommends, and not only warned of;
-  whether calling takes its half of `PVC_INDEL_READ_END` from each file; whether the VCF header
-  names the settings too (it would move the recorded checksums). Harness runs with `FROM=psp` on
-  psps stored before 2026-12-23 carry older reads, and now say "settings not recorded". Open, for
+  it** (`doc/devel/ng/spec/run_streaming.md` §6.1, §6.2; no new format number). By the owner's
+  decisions of the same day: `call-from-psps` and `estimate-parameters` **refuse a cohort whose
+  files record different values of a setting**, naming the setting, the values and the files;
+  **calling takes the read-end rule from the files**, not from `PVC_INDEL_READ_END`; a psp with
+  no record (every psp written before that day) is not refused, is reported as "settings not
+  recorded", and is called as written under `one-base`; such psps beside psps written under the
+  read-level rule are refused. **Every stored psp has to be written again to be called with new
+  ones, or to be called under the read-level rule**: harness runs with `FROM=psp` on stored psps
+  are now runs under `one-base`. Files of several builds are a log line and no refusal. Left
+  open: whether the VCF header names the settings too (it would move the recorded checksums).
+  Open, for
   the owner: **the large-cohort recipe in
   `doc/user/recipes.md` step 4 is out of date** since the estimating lock (proposed text and a
   command-line option for the inbreeding-segments mode in the review, section 3); whether an

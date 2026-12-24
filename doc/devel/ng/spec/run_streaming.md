@@ -797,8 +797,8 @@ merge — and not a second cut through the genome. Which axis is worth building 
   between two routes to the same records; the rest write a side file and change no record.
 
   **A file with none of these keys was written before 2026-12-24**, by a build whose defaults the
-  file does not name. It reads as before, and a calling run reports its settings as not recorded.
-  Refused over by nothing (§6.2, "Reported and not refused").
+  file does not name. It still reads, and a run reports its settings as not recorded. Files
+  that do record a setting must agree on it (§6.2, "How the files were written").
 - **The build that wrote the file** (added 2026-12-24; review `psp_route_2026-12-23.md` §1), as
   `commit` in `[writer]`, beside `version`. The version alone says little: it has been `0.1.0`
   through every change of a default. The value is the last commit that changed anything the binary
@@ -812,9 +812,9 @@ merge — and not a second cut through the genome. Which axis is worth building 
   | `commit = "e416ac89…-dirty"` | built from that commit's sources with changes that were not committed; the commit alone does not rebuild it |
   | `commit = "unknown"` | the build could not ask git (no git, or no repository) |
 
-  A file with no `commit` line was written before the key existed, and a calling run reports its
-  build as not recorded. Compared by nothing and refused over by nothing: a calling run names the
-  builds in its log.
+  A file with no `commit` line was written before the key existed, and a run reports its build
+  as not recorded. Compared by nothing and refused over by nothing: a run names the builds in its
+  log, also where a cohort's files come from several.
 
   *How the build learns it.* `scripts/source_commit.sh` asks git. `scripts/dev.sh` runs it on the
   host and hands the answer to the container build in `POP_VAR_CALLER_SOURCE_COMMIT`, because a
@@ -869,41 +869,58 @@ and the command line.
   refused naming the samples. **This is what makes the file order irrelevant**, which is the point
   of recording the name at all.
 
-**Reported and not refused: how the files were written** (added 2026-12-24). When
-`call-from-psps` has opened its files it reads back what §6.1 says each records of the build that
-wrote it and of how its reads were prepared, and writes to the log:
+**How the files were written: reported, and refused where they differ** (added 2026-12-24;
+the refusal is the owner's decision of that day). When `call-from-psps` or `estimate-parameters`
+has opened its files, and before it reads the reference, it reads back what §6.1 says each records
+of the build that wrote it and of how its reads were prepared
+(`src/run/read_preparation_provenance.rs`).
 
-- the build, by its commit, or each build with its files where there are several;
-- each read-preparation setting the files agree on, with what this pvc would write where that
-  differs: `read-preparation-shift-check-reach-bp = 60 (this pvc would write 500)`.
+*Written to the log file, and not to the terminal*, as the command's options are:
 
-These lines go to the log alone, as the command's options do. A setting the files agree on and
-this pvc would write otherwise is also said on the terminal, as a note and not a warning: files
-written under an earlier default are called as they are.
+- the build, by its commit, or each build with its files where there are several. Files of
+  several builds are not refused: a cohort assembled over months is what psp mode is for;
+- each read-preparation setting, with what this pvc would write where that differs:
+  `read-preparation-shift-check-reach-bp = 60 (this pvc would write 500)`;
+- the read-end rule calling will re-read indels cut short by (below).
 
-It warns, and goes on, in three cases:
+A setting this pvc would write otherwise is also said on the terminal, as a note: files written
+under an earlier default are called as they are.
 
-| case | what the warning names |
+*Refused*, with the setting, the values and the files named, at most five files a value and the
+rest counted:
+
+| case | the refusal |
 |---|---|
-| a file records no read-preparation setting (written before 2026-12-24) | the files, once, as "settings not recorded"; they are left out of the comparison of single settings |
-| the files that record a setting hold different values of it | the setting, each value, and the files holding each |
-| the read-end rule (`read-preparation-indel-read-end`) is recorded with another value than the calling run's `PVC_INDEL_READ_END` | the files and both values |
+| the files that record a setting hold different values of it | `the psps were written under different read-preparation settings: read-preparation-shift-check-reach-bp is 500 (psps/today.psp) and 60 (psps/lastweek.psp); write them again under one, with pvc generate-psps` |
+| a file that records settings lacks one another file records (written by a build with another list of settings) | the same, with `not recorded` as that file's value |
+| files with no record beside files recording a read-end rule other than `one-base` | `the psps were written under different read-end rules: read-preparation-indel-read-end is reads in new.psp, while old.psp records no read-preparation settings and is taken as written before the read-level rule, as one-base; …` |
+| a recorded read-end rule this pvc does not have | names the first file and the value |
 
-The third is a warning even where every file agrees, because that rule acts twice: on the reads as
-they are collected, and again at calling, which re-reads a spelling one base apart and takes its
-setting from the calling run's environment (`src/run/records.rs`). A file written with `one-base`
-and called with `reads` gets a second half that does not match its first.
+The reason for refusing: the samples of one run are compared with each other at every site, and
+reads prepared two ways are not the same evidence. On 16 tomato samples over 100 kb, files written
+with the settings of the week before against the day's gave 1,780 against 1,783 records, and 2
+genotypes of the 1,779 shared sites differed (review `psp_route_2026-12-23.md` §1); a cohort of
+some of each was never measured. A mixed `read-stray` is refused in the same way.
 
-A line names at most five files and counts the rest.
+*Not refused: files that record no settings at all*, which is every psp written before
+2026-12-24. They are named once in a warning, as "settings not recorded", and left out of the
+comparison of single settings. Nothing says what their reach or their mate rule was.
 
-**Why a warning and not a refusal.** The header's convention for settings of the walk is
-*recorded, never compared*: the read filters are treated so, and a cohort assembled over months
-from files written under different defaults is what psp mode is for. A mixed cohort calls, on
-reads prepared differently, and the difference is small where it was measured (16 tomato samples
-over 100 kb, last week's settings against today's: 1,780 against 1,783 records, 2 genotypes of
-1,779 shared sites differ; review `psp_route_2026-12-23.md` §1). The same review recommends
-refusing, as a mixed `read-stray` is refused; that is the owner's to decide, and the warning is
-the choice that stops no run that ran before.
+**The read-end rule is taken from the files.** That rule acts twice: on the reads as they are
+collected, and again at calling, which re-reads an indel cut short in a way that depends on
+whether the first half ran ([`indel_read_end.md`](indel_read_end.md) §5). Calling from psp files
+takes the rule from `read-preparation-indel-read-end`, and the calling run's own
+`PVC_INDEL_READ_END` changes nothing there: the variable matters only where reads are collected,
+in `generate-psps` and `call-from-alignments`. **A file with no record is taken as written under
+`one-base`**, the default from 2026-12-20 to 2026-12-22, before the read-level rule. A psp of the
+format this pvc reads (1.8, since 2026-12-20) with no record was written between the 20th and the
+24th, so under `one-base` or, from the 22nd, under `reads`, and the file cannot say which;
+`one-base` reads it as written before the rule. For a file written on the 22nd or later that is
+the wrong reading, and the warning says to write it again.
+
+Since calling applies one rule to the whole cohort, files with no record are called together with
+files that record `one-base`, and are refused beside files that record `reads`, `reads-only` or
+`off` (third row of the table).
 
 **The read-group tables are merged rather than compared.** Two samples that numbered their read
 groups from zero are the normal case, not an error (§6.1), so the calling stage builds one run-wide

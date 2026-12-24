@@ -607,9 +607,12 @@ described where its design is. The constant's own documentation (`FORMAT_VERSION
 **Still 1.8 after 2026-12-24**, when the header gained two things in its text and nothing in its
 records: `commit` in `[writer]`, the build that wrote the file, and twelve `read-preparation-…`
 entries in `[writer.parameters]`, the settings its reads were prepared with
-([`run_streaming.md`](run_streaming.md) §6.1). A 1.8 psp without them reads as before and is
-reported as not recording them; no file is refused for lacking them, which is why the number did
-not move.
+([`run_streaming.md`](run_streaming.md) §6.1). A 1.8 psp without them still reads, and is
+reported as not recording them, which is why the number did not move. Two things follow from the
+record, both in [`run_streaming.md`](run_streaming.md) §6.2: files that record different values
+of a setting are refused as one cohort, and calling takes the read-end rule from the files, with
+a file that records none taken as written before the read-level rule of 2026-12-22. Files with no
+record are refused beside files written under that rule.
 
 #### Why a head and not a second stream
 

@@ -97,7 +97,10 @@ wrote them, so the rule changes no read there (§3.9, first limit). The rule nev
 or a base quality, never drops a read, and never consults another sample.
 
 **The switch.** `PVC_INDEL_READ_END`, an environment variable, checked when the command starts
-and read once. It also sets two re-reads made at calling (§5):
+and read once. It also sets two re-reads made at calling (§5). **It is read where reads are
+collected**: by `generate-psps`, which writes the value into the psp, and by
+`call-from-alignments`. `call-from-psps` does not read it: it takes the value its psp files
+record (§6).
 
 | value | the rule, while reads are collected | at calling: a spelling one base apart | at calling: a spelling two bases or more apart |
 |---|---|---|---|
@@ -527,29 +530,53 @@ the read-level rule left alone.
 ## 6. The psp file
 
 A psp holds, for one sample, what the pileup walk recorded: per position, the alleles seen and the
-reads counted for each. It holds no reads. The rule acts before the pileup walk, so **what a psp
-holds depends on whether the rule ran when it was written, and nothing in the file says whether
-it did** (no key in `src/psp/header.rs`; the psp format version did not change with the rule).
+reads counted for each. It holds no reads. The rule acts before the pileup walk, so what a psp
+holds depends on whether the rule ran when it was written.
 
-Calling takes the answer from the environment of the calling run (§5; `records.rs:261`). So, at
-e416ac89:
+**The psp records the rule it was written under** (since 2026-12-24): `generate-psps` writes the
+value of the switch in force, by name (`reads`, `reads-only`, `one-base` or `off`), as
+`read-preparation-indel-read-end` in the header's `[writer.parameters]`, among the settings its
+reads were prepared with ([`run_streaming.md`](run_streaming.md) §6.1;
+`src/run/read_preparation_provenance.rs`). The psp format version did not change.
 
-| the psp was written | it is called | what happens |
-|---|---|---|
-| before 2026-12-22, or with `one-base` or `off` | with today's defaults | its reads were never judged by the rule, and a spelling two bases or more apart is re-read only sample by sample, as if they had been. The every-sample re-read, in force when such a file was written, does not run |
-| with today's defaults | with `one-base` or `off` | the every-sample re-read runs on reads the rule already moved, which is the combination that made the wrong call at HG06807 chr14:73,937,068 (§5) |
-| some before and some after, in one cohort | with any setting | one setting for all the files |
+**Calling takes the rule from the files, not from its own environment.** `call-from-psps` reads
+the key from every file and hands the value to the re-read at calling
+(`CallingSettings::read_end_rule`, `src/run/callers.rs`; `reread_spellings_cut_short`,
+`src/run/records.rs`). `PVC_INDEL_READ_END` set for a `call-from-psps` run changes nothing. So
+the two halves of the table of §2 cannot disagree for a file that records the rule:
 
-None of the three is refused or reported. Reasoned from the code by the review (finding 3); not
-shown with a run.
+| the psp was written | it is called |
+|---|---|
+| with `reads` (the default) or `reads-only` | with a spelling two bases or more apart re-read sample by sample |
+| with `one-base` or `off` | with that spelling re-read in every sample, as when it was written |
+
+**A psp with no record is taken as written under `one-base`**, the default from 2026-12-20 to
+2026-12-22: the read-level rule off, the one-base re-read on, the longer re-read in every sample.
+Such a file was written before 2026-12-24. The format this pvc reads dates from 2026-12-20, so
+the file is from one of those four days, written under `one-base` or, from the 22nd, under
+`reads`; it cannot say which. `one-base` reads it as written before the rule, and for a file of
+the 22nd to the 24th that is wrong: the every-sample re-read then runs on reads the rule already
+moved, the combination that made the wrong call at HG06807 chr14:73,937,068 (§5). The run warns,
+naming the files, and says to write them again.
+
+**One rule for a cohort.** Calling re-reads a locus for all samples at once, so the files of one
+run must share the rule. Refused before anything is called, with the files named
+([`run_streaming.md`](run_streaming.md) §6.2):
+
+- files that record different rules;
+- files with no record beside files that record anything but `one-base`.
+
+Files with no record and files that record `one-base` are called together.
 
 **To get the rule's effect on a sample, its psp has to be written again from the alignments.**
-`call-from-alignments` collects and calls in one process and cannot disagree with itself.
+`call-from-alignments` collects and calls in one process, reads the switch once, and behaves as
+before this change.
 
-The owner approved on 2026-12-24 that a psp records the settings its reads were prepared with
-(`doc/devel/todo.md`; branch `psp-settings`). That is not in the code this document describes.
-The review's recommendation is that calling then takes each sample's treatment from its own psp,
-and that a psp without the key is treated as written before the rule.
+Shown by tests, not by a measurement on real data: the binary writes the psp of a sample with a
+deletion on one chromosome copy and, on the other, the substitution that spells the deletion cut
+short (16 reads each). Written under the default it is called with both alleles, also when the
+calling run is told `one-base`; written under `one-base`, or with its record taken away, the
+substitution is re-read and not called (`tests/call_from_psps_recorded_settings.rs`).
 
 ## 7. The shift check
 
@@ -789,9 +816,9 @@ one rule and weigh a read for what it shows after the change.
 
 ## 10. Open
 
-**The psp does not record whether the rule ran** (§6; review finding 3). Recording it is approved
-(owner, 2026-12-24) and not built at e416ac89. Open with it: what calling does with a psp that
-has no such record.
+**A psp written between 2026-12-22 and 2026-12-24 does not say the rule ran** (§6), and is
+called as written before it. Nothing in such a file can settle it; it has to be written again.
+(The record itself, and calling by it, are built: §6; owner, 2026-12-24.)
 
 **The rule is the default "at least temporarily"** (owner, 2026-12-22), on the 30× genome
 measurement of two human samples. It has not been measured on a cohort (§8.2).
