@@ -1344,4 +1344,63 @@ mod tests {
             assert!((b - d).abs() < 0.1, "{alt}/{total} at {rel}: {b} vs {d}");
         }
     }
+
+    /// **The score is a finite number from one sample to five thousand, at 3 reads a sample and
+    /// at 300.** The two hypotheses multiply one factor a sample; the products are kept from
+    /// underflowing by going back to logarithms every few samples, and this holds them to it at
+    /// the cohort sizes and depths the caller is meant for. A cohort where nobody carries the
+    /// variant, and one where every tenth sample is a heterozygote.
+    #[test]
+    fn the_score_is_finite_from_one_sample_to_thousands_at_3_and_300_reads() {
+        for cohort in [1usize, 2, 16, 17, 300, 5_000] {
+            for reads in [3u32, 300] {
+                for carrier_every in [usize::MAX, 10] {
+                    let samples: Vec<_> = (0..cohort)
+                        .map(|i| {
+                            let carries = carrier_every != usize::MAX && i % carrier_every == 0;
+                            let alt = if carries { reads / 2 } else { 0 };
+                            obs(1.0 + 0.05 * (i % 3) as f64, alt, reads, 0.0)
+                        })
+                        .collect();
+                    let scored = score(&samples);
+                    assert_eq!(scored.samples_used, cohort);
+                    for value in [
+                        scored.paralog_log_likelihood_ratio,
+                        scored.log_likelihood_real_variant,
+                        scored.log_likelihood_hidden_paralog,
+                    ] {
+                        assert!(
+                            value.is_finite(),
+                            "{cohort} samples at {reads} reads: {scored:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// **Listing the samples in another order moves the score only in its last digits.** The
+    /// samples are multiplied in the order given, so the score is not the same to the last bit;
+    /// `PARALOG_LR` is written to four decimals, and this holds the difference far below that.
+    /// (The frequency grid's lower end is set by the count of samples, not their order.)
+    #[test]
+    fn the_samples_order_moves_the_score_by_less_than_it_is_written_to() {
+        let samples: Vec<_> = (0..300u32)
+            .map(|i| {
+                let reads = 3 + (i * 7) % 40;
+                let alt = if i % 11 == 0 { reads / 2 } else { 0 };
+                obs(
+                    0.6 + 0.01 * (i % 90) as f64,
+                    alt,
+                    reads,
+                    0.1 * (i % 4) as f64,
+                )
+            })
+            .collect();
+        let reversed: Vec<_> = samples.iter().rev().copied().collect();
+        let (forward, backward) = (score(&samples), score(&reversed));
+        let moved =
+            (forward.paralog_log_likelihood_ratio - backward.paralog_log_likelihood_ratio).abs();
+        assert!(moved < 1e-9, "the ratio moved by {moved}");
+    }
 }

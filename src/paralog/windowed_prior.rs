@@ -716,4 +716,100 @@ mod tests {
             })
         );
     }
+
+    /// **A window stops at its contig's ends, and a contig shorter than a window is one window.**
+    /// Twenty records that look duplicated sit at the start of one contig, and one more at the
+    /// same coordinates of a second contig that holds nothing else. On its own contig that record
+    /// is alone in its window; were the two contigs one, it would share the twenty's window and
+    /// get their higher probability. The first record of each contig is at position 0, whose
+    /// window has no left half.
+    #[test]
+    fn a_window_does_not_reach_into_another_contig() {
+        let mut ratios = Vec::new();
+        let mut positions = Vec::new();
+        let mut contigs = Vec::new();
+        for i in 0..20u64 {
+            ratios.push(5.0);
+            positions.push(i * 400);
+            contigs.push(0u32);
+        }
+        ratios.push(5.0);
+        positions.push(0);
+        contigs.push(1);
+        for i in 0..2_000u64 {
+            ratios.push(-10.0);
+            positions.push(i * 1_000 + 500);
+            contigs.push(2);
+        }
+        let config = WindowedPriorConfig::for_window(50_000).expect("a window above zero");
+        let apart = windowed_verdicts(&ratios, &contigs, &positions, &[], 0.03, 0.01, &config);
+        let mut joined_contigs = contigs.clone();
+        joined_contigs[20] = 0;
+        let mut joined_positions = positions.clone();
+        joined_positions[20] = 8_100;
+        let joined = windowed_verdicts(
+            &ratios,
+            &joined_contigs,
+            &joined_positions,
+            &[],
+            0.03,
+            0.01,
+            &config,
+        );
+        assert!(apart.posteriors.iter().all(|p| p.is_finite()));
+        assert!(
+            apart.posteriors[20] < apart.posteriors[0],
+            "alone on its contig {} against among twenty {}",
+            apart.posteriors[20],
+            apart.posteriors[0]
+        );
+        assert!(
+            apart.posteriors[20] < joined.posteriors[20],
+            "alone {} against sharing the twenty's window {}",
+            apart.posteriors[20],
+            joined.posteriors[20]
+        );
+    }
+
+    /// **The order the records arrive in changes nothing**: the same records handed over last to
+    /// first get, each, the same probability to the last bit, and the same cut.
+    #[test]
+    fn the_records_order_does_not_change_a_probability() {
+        let mut ratios = Vec::new();
+        let mut positions = Vec::new();
+        let mut contigs = Vec::new();
+        for i in 0..3_000u64 {
+            ratios.push(if i % 97 < 6 {
+                4.0 + (i % 5) as f64
+            } else {
+                -8.0 + (i % 7) as f64
+            });
+            positions.push(i * 613 + 17);
+            contigs.push((i / 1_000) as u32);
+        }
+        let config = WindowedPriorConfig::for_window(50_000).expect("a window above zero");
+        let forward = windowed_verdicts(&ratios, &contigs, &positions, &[], 0.03, 0.01, &config);
+        let reversed = |values: &[f64]| values.iter().rev().copied().collect::<Vec<_>>();
+        let backward = windowed_verdicts(
+            &reversed(&ratios),
+            &contigs.iter().rev().copied().collect::<Vec<_>>(),
+            &positions.iter().rev().copied().collect::<Vec<_>>(),
+            &[],
+            0.03,
+            0.01,
+            &config,
+        );
+        let forward_bits: Vec<u64> = forward.posteriors.iter().map(|p| p.to_bits()).collect();
+        let backward_bits: Vec<u64> = backward
+            .posteriors
+            .iter()
+            .rev()
+            .map(|p| p.to_bits())
+            .collect();
+        assert_eq!(forward_bits, backward_bits);
+        assert_eq!(
+            forward.posterior_cut.map(f64::to_bits),
+            backward.posterior_cut.map(f64::to_bits)
+        );
+    }
 }
