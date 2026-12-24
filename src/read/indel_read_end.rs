@@ -314,6 +314,29 @@ pub struct RereadCounts {
     pub reads: u64,
     pub rewritten: u64,
     pub clipped: u64,
+    /// Reads judged that carry a base whose quality the shift check lowered
+    /// ([`PreparedRead::shift_lowered`]).
+    pub reads_lowered: u64,
+    /// Ends rewritten to an indel with such a base among the bases laid anew, and those bases.
+    pub rewritten_lowered: LoweredCounts,
+    /// Ends clipped with such a base among the bases clipped, and those bases.
+    pub clipped_lowered: LoweredCounts,
+}
+
+/// **The bases of changed read ends whose quality the shift check had lowered**
+/// ([`crate::read::shift_check`]): the check judged them against the alignment the read arrived
+/// with, and the rule then changed that alignment under them.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LoweredCounts {
+    /// Read ends with one such base or more.
+    pub ends: u64,
+    /// The bases.
+    pub bases: u64,
+    /// Those that are the reference's base where the changed alignment lays them (none at a
+    /// clipped end, whose bases lie nowhere).
+    pub matching: u64,
+    /// The Phred points the check had taken from the bases, summed: before less after.
+    pub phred_taken: u64,
 }
 
 /// The rule's state for one read stream — see the module documentation.
@@ -537,6 +560,7 @@ impl IndelReadEnds {
         reference: &R,
     ) -> (u32, u32) {
         self.counts.reads += 1;
+        self.counts.reads_lowered += u64::from(!read.shift_lowered.is_empty());
         if self.events.is_empty() {
             (0, u32::MAX)
         } else {
@@ -1011,6 +1035,7 @@ impl IndelReadEnds {
             }
         };
         let after_run = run_at + 1 + usize::from(trail > 0);
+        let before = as_it_was(read);
         read.cigar.splice(
             run_at..after_run,
             std::iter::once(CigarOp::Match(anchor - run_start + 1))
@@ -1018,6 +1043,10 @@ impl IndelReadEnds {
         );
         read.alignment_end = end;
         read.differences.retain(|&(at, _)| at <= anchor);
+        // The bases laid anew or clipped: every base of the read after the anchor's.
+        let after_anchor = (run - (anchor - run_start + 1) + trail) as usize;
+        let changed_from = read.seq.len().saturating_sub(after_anchor);
+        self.note_lowered(read, changed_from..read.seq.len(), outcome, "right", before);
         // A rewritten end can keep a substitution the sample carries beyond the indel.
         let kept = match outcome {
             Outcome::Deletion { anchor, len, .. } => Some(anchor + len + 1),
@@ -1304,9 +1333,14 @@ impl IndelReadEnds {
             return None;
         }
         let from = run_at - usize::from(lead > 0);
+        let before = as_it_was(read);
         read.cigar.splice(from..=run_at, ops.into_iter().flatten());
         read.alignment_start = start;
         read.differences.retain(|&(at, _)| at >= pivot);
+        // The bases laid anew or clipped: every base of the read before the pivot's. A pivot
+        // before the read's first aligned base (a clip laid back) leaves fewer than the lead.
+        let changed_until = (lead + pivot).saturating_sub(first) as usize;
+        self.note_lowered(read, 0..changed_until, outcome, "left", before);
         // A rewritten end can keep a substitution the sample carries before the indel: the bases
         // laid anew are those before the gap and those from it to the pivot.
         if let [
@@ -1339,6 +1373,60 @@ impl IndelReadEnds {
         Some(pivot)
     }
 
+    /// **Count the bases of an end just changed whose quality the shift check had lowered**:
+    /// `changed` is the read's bases the change laid anew or clipped, as indices into its
+    /// sequence. With `PVC_INDEL_READ_END_LOG` set, one line for each such end.
+    fn note_lowered(
+        &mut self,
+        read: &mut PreparedRead,
+        changed: std::ops::Range<usize>,
+        outcome: Outcome,
+        end: &str,
+        before: Option<(u32, Vec<CigarOp>)>,
+    ) {
+        let within = |at: u32| changed.contains(&(at as usize));
+        if !read.shift_lowered.iter().any(|&(at, _)| within(at)) {
+            return;
+        }
+        let clipped = matches!(outcome, Outcome::Clip { .. });
+        let mut counts = LoweredCounts {
+            ends: 1,
+            ..LoweredCounts::default()
+        };
+        let mut bases = String::new();
+        for &(at, quality_before) in read.shift_lowered.iter().filter(|&&(at, _)| within(at)) {
+            let at = at as usize;
+            let lowered_to = read.bq_baq.get(at).copied().unwrap_or(0);
+            let position = reference_position_of(read, at);
+            let reference = position.map_or(0, |position| self.ref_at(i64::from(position)));
+            counts.bases += 1;
+            counts.matching += u64::from(same_base(read.seq[at], reference));
+            counts.phred_taken += u64::from(quality_before.saturating_sub(lowered_to));
+            if before.is_some() {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    bases,
+                    " base {at} at {} read {} reference {} quality {lowered_to} was {quality_before};",
+                    position.map_or_else(|| "-".to_owned(), |position| position.to_string()),
+                    char::from(read.seq[at]),
+                    if reference == 0 { '-' } else { char::from(reference.to_ascii_uppercase()) },
+                );
+            }
+        }
+        let total = if clipped {
+            &mut self.counts.clipped_lowered
+        } else {
+            &mut self.counts.rewritten_lowered
+        };
+        total.ends += counts.ends;
+        total.bases += counts.bases;
+        total.matching += counts.matching;
+        total.phred_taken += counts.phred_taken;
+        if let Some((start, cigar)) = before {
+            log_lowered(read, end, outcome, start, &cigar, &bases);
+        }
+    }
+
     fn count(&mut self, outcome: Outcome) {
         match outcome {
             Outcome::Clip { .. } => self.counts.clipped += 1,
@@ -1357,8 +1445,85 @@ impl Drop for IndelReadEnds {
                 "indel read ends: {} reads judged, {} ends rewritten, {} ends clipped",
                 self.counts.reads, self.counts.rewritten, self.counts.clipped
             );
+            let (rewritten, clipped) = (self.counts.rewritten_lowered, self.counts.clipped_lowered);
+            if self.counts.reads_lowered > 0 {
+                eprintln!(
+                    "indel read ends, shift check: {} reads judged carry a lowered quality; \
+                     {} rewritten ends hold {} lowered bases ({} match the reference as rewritten, \
+                     {} Phred taken); {} clipped ends hold {} ({} Phred taken)",
+                    self.counts.reads_lowered,
+                    rewritten.ends,
+                    rewritten.bases,
+                    rewritten.matching,
+                    rewritten.phred_taken,
+                    clipped.ends,
+                    clipped.bases,
+                    clipped.phred_taken
+                );
+            }
         }
     }
+}
+
+/// The read's start and CIGAR before an end is changed, for the log's line: only when the log is
+/// asked for and the read carries a quality the shift check lowered.
+fn as_it_was(read: &PreparedRead) -> Option<(u32, Vec<CigarOp>)> {
+    (!read.shift_lowered.is_empty() && logs_lowered())
+        .then(|| (read.alignment_start, read.cigar.clone()))
+}
+
+fn logs_lowered() -> bool {
+    static LOGS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LOGS.get_or_init(|| std::env::var_os("PVC_INDEL_READ_END_LOG").is_some())
+}
+
+/// With `PVC_INDEL_READ_END_LOG` set, one line per changed read end that holds a base whose
+/// quality the shift check lowered: the read as it was, as it is, and those bases.
+// A measurement's diagnostic, printed only when asked for by name.
+#[allow(clippy::print_stderr)]
+fn log_lowered(
+    read: &PreparedRead,
+    end: &str,
+    outcome: Outcome,
+    start_before: u32,
+    cigar_before: &[CigarOp],
+    bases: &str,
+) {
+    eprintln!(
+        "indel read end lowered\t{}\t{}\t{end}\t{outcome:?}\twas {start_before} {cigar_before:?}\tis {} {:?}\t{}{bases}",
+        read.qname,
+        read.chrom_id,
+        read.alignment_start,
+        read.cigar,
+        if read.is_reverse_strand { "reverse" } else { "forward" },
+    );
+}
+
+/// The 1-based reference position the read's base `at` is aligned to; `None` for a base that is
+/// inserted, clipped or past the read.
+fn reference_position_of(read: &PreparedRead, at: usize) -> Option<u32> {
+    let mut position = read.alignment_start;
+    let mut read_at = 0usize;
+    for op in &read.cigar {
+        match *op {
+            CigarOp::Match(n) | CigarOp::SeqMatch(n) | CigarOp::SeqMismatch(n) => {
+                if at < read_at + n as usize {
+                    return Some(position + (at - read_at) as u32);
+                }
+                position += n;
+                read_at += n as usize;
+            }
+            CigarOp::Insertion(n) | CigarOp::SoftClip(n) => {
+                if at < read_at + n as usize {
+                    return None;
+                }
+                read_at += n as usize;
+            }
+            CigarOp::Deletion(n) | CigarOp::Skip(n) => position += n,
+            CigarOp::HardClip(_) | CigarOp::Padding(_) => {}
+        }
+    }
+    None
 }
 
 /// With `PVC_INDEL_READ_END_LOG=each`, one line per changed read end, as it was before the
@@ -1503,6 +1668,7 @@ mod tests {
             ln_placed: 0.0,
             quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
             differences: Vec::new(),
+            shift_lowered: Vec::new(),
             chrom_id: 0,
             alignment_start: start,
             alignment_end: end,

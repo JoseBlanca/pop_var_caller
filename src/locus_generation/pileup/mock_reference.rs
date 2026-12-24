@@ -320,6 +320,7 @@ mod tests {
                     quality_errors:
                         crate::read::quality_errors::RecalibrationTable::shared_identity(),
                     differences: Vec::new(),
+                    shift_lowered: Vec::new(),
                     chrom_id: 0,
                     alignment_start: 1,
                     alignment_end: 10,

@@ -255,6 +255,8 @@ impl<R: RefSeq + EvictableRefSeq> ReadPreparer for LeftAlignPreparer<R> {
         if cigar_has_indel(&read.cigar) {
             self.canonicalize(&mut read, scratch)?;
         }
+        // The check does not run on every read, and what it lowered is asked below.
+        scratch.shift.forget_lowered();
         if let Some(prior) = self.shift_prior {
             self.check_shift(&mut read, scratch, prior)?;
         }
@@ -263,6 +265,15 @@ impl<R: RefSeq + EvictableRefSeq> ReadPreparer for LeftAlignPreparer<R> {
         // rather than re-derived, which is what makes the parity fixture exact on every field this
         // step does not itself compute (spec §9, §11).
         let mut prepared = prepare_passthrough(read);
+        // The qualities the shift check overwrote, kept for the read-level indel rule
+        // ([`PreparedRead::shift_lowered`]). No allocation for a read the check left alone.
+        prepared.shift_lowered.extend(
+            scratch
+                .shift
+                .lowered()
+                .iter()
+                .map(|&(at, quality)| (at as u32, quality)),
+        );
         if let Some(tables) = &self.quality_errors {
             prepared.quality_errors = tables.of(prepared.read_group);
             // The read's class against its read group's shape (`read_stray.md` §2).
@@ -280,6 +291,17 @@ impl<R: RefSeq + EvictableRefSeq> ReadPreparer for LeftAlignPreparer<R> {
                 &mut prepared.bq_baq,
                 prepared.is_reverse_strand,
             );
+            // The kept qualities go through the same classes: each is what `bq_baq` would hold
+            // had the shift check not run.
+            for (at, quality) in &mut prepared.shift_lowered {
+                if let Some(class) = crate::read::quality_errors::run_extension_class(
+                    &prepared.seq,
+                    *at as usize,
+                    prepared.is_reverse_strand,
+                ) {
+                    *quality = table.run_extended_quality(class, *quality);
+                }
+            }
         }
         Ok(Some(prepared))
     }
@@ -364,6 +386,61 @@ mod tests {
             adaptor_boundary: None,
             read_group: PLACEHOLDER_READ_GROUP,
         }
+    }
+
+    /// **A prepared read remembers the qualities the shift check lowered**, and a read prepared
+    /// after it with the same scratch does not inherit them. The reference holds five 10-base
+    /// copies of a unit, the third differing at one base; the read comes from a haplotype
+    /// without the second copy and is laid without the gap, so it shows the odd copy's
+    /// neighbour as a mismatch that a 10-base shift removes.
+    #[test]
+    fn a_prepared_read_keeps_the_qualities_the_shift_check_lowered() {
+        let mut contig = b"GATTACAGGCTTAGCCATGAGTCCTA".to_vec();
+        for copy in [
+            b"ACGTTGCAAC",
+            b"ACGTTGCAAC",
+            b"ACGTAGCAAC",
+            b"ACGTTGCAAC",
+            b"ACGTTGCAAC",
+        ] {
+            contig.extend_from_slice(copy);
+        }
+        contig.extend_from_slice(b"TGGCATCCGATTGCATGGACTTCAGC");
+        let mut haplotype = contig[..36].to_vec();
+        haplotype.extend_from_slice(&contig[46..]);
+        let seq = haplotype[20..80].to_vec();
+        let clean = contig[20..80].to_vec();
+        let preparer = LeftAlignPreparer::new(InMemoryRefSeq::from_contigs(vec![contig]));
+        let mut scratch = LeftAlignScratch::default();
+        let prepared = preparer
+            .prepare_read(read_with(21, vec![CigarOp::Match(60)], &seq), &mut scratch)
+            .expect("in range")
+            .expect("kept");
+        assert!(
+            !prepared.shift_lowered.is_empty(),
+            "the check lowered a base"
+        );
+        for (at, quality) in prepared.bq_baq.iter().enumerate() {
+            match prepared
+                .shift_lowered
+                .iter()
+                .find(|&&(lowered, _)| lowered as usize == at)
+            {
+                Some(&(_, before)) => {
+                    assert_eq!(before, 30, "the stated quality is kept");
+                    assert!(*quality < 30, "and the one in force is lower");
+                }
+                None => assert_eq!(*quality, 30, "base {at} was not lowered"),
+            }
+        }
+        let prepared = preparer
+            .prepare_read(
+                read_with(21, vec![CigarOp::Match(60)], &clean),
+                &mut scratch,
+            )
+            .expect("in range")
+            .expect("kept");
+        assert!(prepared.shift_lowered.is_empty());
     }
 
     /// The scratch starts empty and allocates nothing: a preparer that never meets an

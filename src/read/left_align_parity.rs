@@ -279,6 +279,8 @@ fn assert_same_prepared_read(ours: &PreparedRead, production: &FrozenPreparedRea
         read_group: _,
         // Filled by the misplacement look-ahead, after preparation; production has none.
         differences: _,
+        // Filled by the shift check, which production has not.
+        shift_lowered: _,
         quality_errors: _,
         // Set by the misplacement look-ahead, after preparation; production has none.
         ln_placed: _,

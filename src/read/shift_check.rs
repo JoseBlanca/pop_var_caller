@@ -251,6 +251,23 @@ pub struct ShiftScratch {
     passes_cheap_test: Vec<bool>,
     /// The counted bases around one mismatch: `(base, reference index into the window)`.
     near: Vec<(u8, usize)>,
+    /// What the last check lowered: `(query index, the quality before)`, in read order.
+    lowered: Vec<(usize, u8)>,
+}
+
+impl ShiftScratch {
+    /// **The bases the last check lowered**, as `(index into the read's bases, the quality the
+    /// base had before)`, in read order; empty when it lowered none. The check overwrites the
+    /// quality in place, so this is the only record of what it was.
+    #[must_use]
+    pub fn lowered(&self) -> &[(usize, u8)] {
+        &self.lowered
+    }
+
+    /// Forget what the last check lowered: for a read the check is not run on.
+    pub fn forget_lowered(&mut self) {
+        self.lowered.clear();
+    }
 }
 
 /// The best shift found for one read.
@@ -268,7 +285,8 @@ pub struct BestShift {
 /// Cap the quality of the bases a shifted alignment would explain, in place. `window` is the
 /// reference from 1-based `window_start`; it must cover the read's aligned span widened by
 /// the reach in force ([`max_shift`]) on each side where the contig allows. Returns the best
-/// shift when one was applied.
+/// shift when one was applied; the bases lowered and what their qualities were are then in
+/// `scratch` ([`ShiftScratch::lowered`]).
 #[allow(clippy::too_many_arguments)] // the read, the reference window it is checked against, the prior, scratch
 pub fn cap_shift_explained_bases(
     cigar: &[CigarOp],
@@ -311,6 +329,7 @@ pub fn cap_bases_explained_within(
     reach: i64,
     scratch: &mut ShiftScratch,
 ) -> Option<BestShift> {
+    scratch.lowered.clear();
     let pairs = &mut scratch.pairs;
     pairs.clear();
     let mut q = 0usize;
@@ -477,6 +496,7 @@ pub fn cap_bases_explained_within(
         let shifted = (ri as i64 + best.shift) as usize;
         let is_counted = qual.get(qi).is_some_and(|&b| b >= MIN_COUNTED_QUALITY);
         if is_counted && mismatch(qi, ri) && !mismatch(qi, shifted) && qual[qi] > cap {
+            scratch.lowered.push((qi, qual[qi]));
             qual[qi] = cap;
             changed = true;
         }
@@ -622,6 +642,48 @@ mod tests {
                 "a capped base was a mismatch as written"
             );
         }
+    }
+
+    /// **The check keeps what it overwrote**: each base it lowers is listed with the quality it
+    /// had, in read order, and a read it leaves alone clears the list.
+    #[test]
+    fn the_bases_lowered_are_listed_with_the_quality_they_had() {
+        // The read of `a_read_end_placed_one_copy_off_has_the_other_copys_base_capped`.
+        let r = array_reference();
+        let array_start = 26;
+        let mut hap = r[..array_start + 10].to_vec();
+        hap.extend_from_slice(&r[array_start + 20..]);
+        let read = hap[20..20 + 60].to_vec();
+        let mut qual: Vec<u8> = (0..read.len()).map(|at| 30 + (at % 7) as u8).collect();
+        let stated = qual.clone();
+        let cigar = [CigarOp::Match(read.len() as u32)];
+        let mut scratch = ShiftScratch::default();
+        let check = |read: &[u8], qual: &mut [u8], scratch: &mut ShiftScratch| {
+            cap_bases_explained_within(
+                &cigar,
+                21,
+                read,
+                qual,
+                &r,
+                1,
+                40.0,
+                MIN_SHIFTED_SPAN,
+                MAX_SHIFT,
+                scratch,
+            )
+        };
+        check(&read, &mut qual, &mut scratch).expect("the deletion's footprint is found");
+        let changed: Vec<(usize, u8)> = (0..qual.len())
+            .filter(|&at| qual[at] != stated[at])
+            .map(|at| (at, stated[at]))
+            .collect();
+        assert!(!changed.is_empty());
+        assert_eq!(scratch.lowered(), changed);
+        // A read that matches the reference: nothing lowered, and nothing left from before.
+        let clean = r[20..80].to_vec();
+        let mut qual = vec![35u8; clean.len()];
+        assert!(check(&clean, &mut qual, &mut scratch).is_none());
+        assert!(scratch.lowered().is_empty());
     }
 
     #[test]

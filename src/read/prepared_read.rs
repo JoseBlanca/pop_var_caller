@@ -90,6 +90,7 @@ pub(crate) fn prepare_passthrough(read: AlignedRead) -> PreparedRead {
     PreparedRead {
         ln_placed: 0.0,
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id,
         alignment_start,
         alignment_end,
@@ -364,6 +365,18 @@ pub struct PreparedRead {
     /// sharing a difference no call explains mark a heterozygote made by another copy of the
     /// sequence (`doc/devel/ng/spec/hidden_paralog_filter.md` §12).
     pub differences: Vec<(u32, u32)>,
+    /// **The bases whose quality the shift check lowered**
+    /// ([`crate::read::shift_check`]), as `(index into seq, the quality the base would carry
+    /// without the check)`, in read order; empty for a read the check left alone, which most
+    /// reads are. The second value is what `bq_baq` would hold at that index had the check not
+    /// run: the stated quality, taken through the read group's run-extension classes where the
+    /// preparer applies them.
+    ///
+    /// The check lowers a quality in place and the stated one is otherwise gone. It is kept
+    /// because the lowering is a statement about the alignment the read arrived with, and the
+    /// read-level indel rule ([`crate::read::indel_read_end`]) can replace that alignment at a
+    /// read's end: the bases it lays anew are no longer the ones the check judged.
+    pub shift_lowered: Vec<(u32, u8)>,
     /// **The error each stated base quality of this read is charged**, as a natural log: its read
     /// group's base-quality recalibration table
     /// (`doc/devel/ng/spec/base_quality_recalibration.md` §3.4). The walk converts a quality to an
@@ -482,6 +495,7 @@ mod tests {
             ln_placed: 0.0,
             quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
             differences: Vec::new(),
+            shift_lowered: Vec::new(),
             chrom_id: 0,
             alignment_start: 10,
             alignment_end: 13,

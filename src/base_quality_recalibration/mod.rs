@@ -129,6 +129,7 @@ mod tests {
             ln_placed: 0.0,
             quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
             differences: Vec::new(),
+            shift_lowered: Vec::new(),
             chrom_id: 0,
             alignment_start: 1,
             alignment_end: reference_offset as u32,

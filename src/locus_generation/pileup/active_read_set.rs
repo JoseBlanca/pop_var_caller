@@ -693,6 +693,7 @@ mod tests {
             ln_placed: 0.0,
             quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
             differences: Vec::new(),
+            shift_lowered: Vec::new(),
             chrom_id,
             alignment_start,
             alignment_end: alignment_start + span - 1,
