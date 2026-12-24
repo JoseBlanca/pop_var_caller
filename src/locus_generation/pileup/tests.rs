@@ -2576,6 +2576,60 @@ fn agreeing_overlapping_mates_count_as_one_read_at_the_better_quality() {
     }
 }
 
+/// **With a measured recalibration table the overlap rule combines the errors the table
+/// charges, not the stated qualities** (`base_quality_recalibration.md` §3.4). Both mates carry
+/// a table that charges every quality 8 Phred units worse than it states.
+///
+/// - Agreeing mates stated at Phred 30 are charged Phred 22 each, so under the sum rule the pair
+///   is charged Phred 44. Summing the stated qualities first would charge it 60 − 8 = 52.
+/// - Disagreeing mates stated at 20 and 35: the better one is charged Phred 27, and keeps 0.8
+///   of that, 21.6, which the table can charge as 21. Taking 0.8 of the stated 35 first would
+///   charge it 28 − 8 = 20.
+///
+/// (Added by the review of the tests of 2026-12-25: every walk in the tests ran with the table
+/// that changes nothing, so the rule reading that table in place of each read's own passed.)
+#[test]
+fn overlapping_mates_are_combined_by_the_errors_their_table_charges() {
+    let mut errors = [0.0_f64; 256];
+    for (quality, error) in errors.iter_mut().enumerate().skip(1) {
+        *error = phred_to_nats((quality as f64 - 8.0).max(0.0));
+    }
+    let table = Arc::new(crate::read::quality_errors::RecalibrationTable::from_ln_errors(errors));
+    let mates = |bases, qualities| {
+        let mut mates = mates_at_one_base(bases, qualities);
+        for mate in &mut mates {
+            mate.quality_errors = Arc::clone(&table);
+        }
+        mates
+    };
+
+    let (records, _) = drive_walker_with_config(
+        mates((b'A', b'A'), (30, 30)),
+        MockFasta::new("A"),
+        &one_read_per_fragment(super::MateOverlapRule::SummedPair),
+    );
+    let reference = records[0].reference_observation();
+    assert_eq!(reference.num_obs, 2);
+    assert!(
+        (reference.q_sum.nats() - phred_to_nats(44.0)).abs() < 0.01,
+        "agreeing: got {}",
+        reference.q_sum
+    );
+
+    let (records, _) = drive_walker_with_config(
+        mates((b'C', b'A'), (20, 35)),
+        MockFasta::new("A"),
+        &one_read_per_fragment(super::MateOverlapRule::Fragment),
+    );
+    let reference = records[0].reference_observation();
+    assert_eq!(reference.num_obs, 1);
+    assert!(
+        (reference.q_sum.nats() - phred_to_nats(21.0)).abs() < 0.01,
+        "disagreeing: got {}",
+        reference.q_sum
+    );
+}
+
 /// The better mate is the second one here, so the choice is by quality and not by mate order.
 #[test]
 fn disagreeing_overlapping_mates_leave_no_observation_of_the_losing_base() {
