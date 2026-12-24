@@ -1250,4 +1250,174 @@ mod tests {
             assert!(message.contains("PVC_SHIFT_REACH"), "{message}");
         }
     }
+
+    // Tests added by the review of the tests of 2026-12-25: each fails under one deliberate
+    // wrong change to the check that no test noticed
+    // (`doc/devel/reports/reviews/tests_of_the_new_code_2026-12-25.md`).
+
+    /// **The largest number a switch may name is taken, and the next one is refused**, as is
+    /// the smallest, 1.
+    #[test]
+    fn a_switch_takes_the_largest_number_it_may_name_and_not_the_next() {
+        let reach = |value| whole_number_switch("PVC_SHIFT_REACH", Some(value), LARGEST_REACH, 500);
+        assert_eq!(reach("1"), Ok(1));
+        assert_eq!(reach("2000"), Ok(LARGEST_REACH));
+        assert!(reach("2001").is_err());
+        let span = |value| {
+            whole_number_switch(
+                "PVC_SHIFT_MIN_SPAN",
+                Some(value),
+                LARGEST_MIN_SHIFTED_SPAN,
+                10,
+            )
+        };
+        assert_eq!(span("50"), Ok(LARGEST_MIN_SHIFTED_SPAN));
+        assert!(span("51").is_err());
+    }
+
+    /// **With neither switch set the check runs at [`DEFAULT_REACH`] and
+    /// [`DEFAULT_MIN_SHIFTED_SPAN`]**, and the entry the caller uses tries shifts that far: the
+    /// chr15 read, whose end fits only 81 bases or more along, is explained through it.
+    ///
+    /// Each half is skipped in a process that sets the switch it is about: the switches are read
+    /// once a process, so a test cannot set them.
+    #[test]
+    fn with_no_switch_set_the_check_runs_at_its_default_reach_and_span() {
+        let reach_is_set = std::env::var("PVC_SHIFT_REACH").is_ok_and(|value| !value.is_empty());
+        let span_is_set = std::env::var("PVC_SHIFT_MIN_SPAN").is_ok_and(|value| !value.is_empty());
+        if !reach_is_set {
+            assert_eq!(max_shift(), DEFAULT_REACH);
+        }
+        if !span_is_set {
+            assert_eq!(min_shifted_span(), DEFAULT_MIN_SHIFTED_SPAN);
+        }
+        if max_shift() >= 135 {
+            let mut qual = vec![35u8; CHR15_READ.len()];
+            let best = cap_shift_explained_bases(
+                &[CigarOp::Match(CHR15_READ.len() as u32)],
+                CHR15_READ_START,
+                CHR15_READ,
+                &mut qual,
+                CHR15_ARRAY,
+                CHR15_ARRAY_START,
+                SHIFT_PRIOR_PHRED,
+                10,
+                &mut ShiftScratch::default(),
+            )
+            .expect("a shift within the reach in force explains the read's end");
+            assert!(best.shift > MAX_SHIFT, "shift {}", best.shift);
+            for position in [91_270_816u64, 91_270_820, 91_270_826] {
+                assert!(chr15_quality_at(&qual, position) <= 2, "base at {position}");
+            }
+        }
+    }
+
+    /// A reference that begins with a tandem array of four 10-base copies, the first of which
+    /// differs from the others at its first base, and the 20-base read of a chromosome without
+    /// that first copy, written from the reference's first base on with no gap: its first base
+    /// shows the second copy's `A` where the reference has `C`, and nothing else differs.
+    fn a_read_a_copy_off_at_the_first_base_of_the_reference() -> (Vec<u8>, Vec<u8>) {
+        let mut reference = b"CCGTTGCAAC".to_vec();
+        for _ in 0..3 {
+            reference.extend_from_slice(b"ACGTTGCAAC");
+        }
+        reference.extend_from_slice(b"TGGCATCCGATTGCATGGACTTCAGC");
+        (reference, b"ACGTTGCAACACGTTGCAAC".to_vec())
+    }
+
+    /// **A read that begins on the first base of the reference window has that base checked
+    /// like any other**: the window begins with the contig where the read lies within the reach
+    /// of the contig's start.
+    #[test]
+    fn the_first_base_of_the_window_is_checked() {
+        let (reference, read) = a_read_a_copy_off_at_the_first_base_of_the_reference();
+        let (qual, best) = run(&read, 1, &reference, 20.0);
+        let best = best.expect("the copy one unit along explains the first base");
+        assert_eq!(best.shift % 10, 0, "shift {}", best.shift);
+        assert!(qual[0] <= 1, "quality {}", qual[0]);
+        assert!(qual[1..].iter().all(|&quality| quality == 35));
+    }
+
+    /// **A base of quality [`MIN_COUNTED_QUALITY`] counts**, and one of a quality below it
+    /// does not: the same read, a copy off at its first base, is lowered there at quality 10
+    /// and left alone at quality 9.
+    #[test]
+    fn a_base_of_quality_ten_counts_and_one_of_nine_does_not() {
+        let (reference, read) = a_read_a_copy_off_at_the_first_base_of_the_reference();
+        let checked_at = |quality: u8| {
+            let mut qual = vec![quality; read.len()];
+            let best = cap_bases_explained_within(
+                &[CigarOp::Match(read.len() as u32)],
+                1,
+                &read,
+                &mut qual,
+                &reference,
+                1,
+                0.0,
+                MIN_SHIFTED_SPAN,
+                MAX_SHIFT,
+                &mut ShiftScratch::default(),
+            );
+            (qual[0], best.is_some())
+        };
+        // One mismatch explained, against a prior of 0: 10 + 4.77 Phred of evidence, so the
+        // shift is 30 times as likely as not, and the cap is 10 log10(1 + 1/30) = 0.14.
+        assert_eq!(checked_at(MIN_COUNTED_QUALITY), (0, true));
+        assert_eq!(checked_at(MIN_COUNTED_QUALITY - 1), (9, false));
+    }
+
+    /// **A shift that explains one mismatch and makes another, of the same quality, gains
+    /// nothing and lowers nothing.** The read lies in an array of 10-base copies; its first
+    /// base differs from the reference and matches one copy to the left, and its third base
+    /// matches the reference and differs one copy to the left. Every part of the read of eight
+    /// bases or more that holds the first base holds the third, so no part gains.
+    #[test]
+    fn a_shift_that_makes_as_many_mismatches_as_it_explains_lowers_nothing() {
+        let mut reference = b"GATTACAGGCTTAGCCATGAGTCCTA".to_vec();
+        for _ in 0..6 {
+            reference.extend_from_slice(b"ACGTTGCAAC");
+        }
+        reference.extend_from_slice(b"TGGCATCCGATTGCATGGACTTCAGC");
+        // The read is the third to fifth copies, 0-based bases 46..76, with `T` for its first
+        // base. One copy to the left (0-based 36..) the reference is made to have that `T`,
+        // and a `C` where the read's third base is `G`.
+        let mut read = reference[46..76].to_vec();
+        assert_eq!((read[0], read[2]), (b'A', b'G'));
+        read[0] = b'T';
+        reference[36] = b'T';
+        reference[38] = b'C';
+        let (qual, best) = run(&read, 47, &reference, 20.0);
+        assert_eq!(best, None);
+        assert!(qual.iter().all(|&quality| quality == 35), "{qual:?}");
+        // Without the mismatch it makes, the same shift explains the first base and lowers it.
+        reference[38] = b'G';
+        let (qual, best) = run(&read, 47, &reference, 20.0);
+        assert_eq!(best.map(|best| best.shift), Some(-10));
+        assert!(qual[0] < 35);
+    }
+
+    /// **[`ShiftScratch::forget_lowered`] empties the list of lowered bases**: the next read,
+    /// one the check is not run on, must not be given back qualities another read lost.
+    #[test]
+    fn forgetting_empties_the_list_of_lowered_bases() {
+        let (reference, read) = a_read_a_copy_off_at_the_first_base_of_the_reference();
+        let mut qual = vec![35u8; read.len()];
+        let mut scratch = ShiftScratch::default();
+        cap_bases_explained_within(
+            &[CigarOp::Match(read.len() as u32)],
+            1,
+            &read,
+            &mut qual,
+            &reference,
+            1,
+            20.0,
+            MIN_SHIFTED_SPAN,
+            MAX_SHIFT,
+            &mut scratch,
+        )
+        .expect("the first base is lowered");
+        assert_eq!(scratch.lowered(), [(0, 35)]);
+        scratch.forget_lowered();
+        assert!(scratch.lowered().is_empty());
+    }
 }
