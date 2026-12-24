@@ -604,6 +604,13 @@ described where its design is. The constant's own documentation (`FORMAT_VERSION
   read"). A 1.7 psp is refused, so that the two ways of counting are not mixed in one cohort:
   write it again with `generate-psps`.
 
+**Still 1.8 after 2026-12-24**, when the header gained two things in its text and nothing in its
+records: `commit` in `[writer]`, the build that wrote the file, and twelve `read-preparation-…`
+entries in `[writer.parameters]`, the settings its reads were prepared with
+([`run_streaming.md`](run_streaming.md) §6.1). A 1.8 psp without them reads as before and is
+reported as not recording them; no file is refused for lacking them, which is why the number did
+not move.
+
 #### Why a head and not a second stream
 
 **Because the alternative does not save what it appears to.** The obvious design — and the one this

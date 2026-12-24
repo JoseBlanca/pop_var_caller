@@ -561,6 +561,11 @@ pub const MAX_HEADER_BODY_BYTES: u64 = (16 * 1024 * 1024) - HEADER_FRAMING_BYTES
 /// read counts and summed errors hold is not: a 1.7 psp counts such a fragment as two reads, one
 /// at the mates' summed quality and one at Phred 0, and calling it beside 1.8 psps would mix the
 /// two countings in one cohort, so it is refused.
+///
+/// **Still 1.8 after 2026-12-24**, when the header's text gained the build's commit
+/// ([`WriterProvenance::commit`]) and the read-preparation settings
+/// (`run::read_preparation_provenance`). No record changed, and a 1.8 psp without them is read
+/// and reported as not recording them, so no number was needed to refuse it.
 pub const FORMAT_VERSION: (u16, u16) = (1, 8);
 
 /// The largest integer a TOML value can carry: TOML's integer is signed 64-bit.

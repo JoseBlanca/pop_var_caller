@@ -17,8 +17,10 @@
 //! read filters ([`read_filter_provenance`](super::read_filter_provenance)), in the same
 //! `[writer.parameters]` table, under a prefix of their own.
 
+use std::path::Path;
+
 use crate::locus_generation::pileup::{MateOverlapRule, PileupGeneratorConfig};
-use crate::psp::ParameterValue;
+use crate::psp::{Header, ParameterValue};
 use crate::read::indel_read_end::IndelReadEndSetting;
 use crate::read::misplacement::ReadStray;
 
@@ -226,10 +228,469 @@ impl ReadPreparation {
     }
 }
 
+/// **The one setting calling acts on as well**: the read-end rule's second half, the re-read of
+/// a spelling one base apart, runs at calling and takes its setting from the calling run's own
+/// environment (`run::records`), not from the files.
+const READ_AGAIN_AT_CALLING: &str = "read-preparation-indel-read-end";
+
+/// How many files a line names before it gives the rest as a count: a cohort is one sample to
+/// several thousand, and a line naming them all would not be read.
+const FILES_NAMED_IN_A_LINE: usize = 5;
+
+/// How a value that a file does not hold is given.
+const NOT_RECORDED: &str = "not recorded";
+
+/// **What a calling run says about how its psp files were written**: lines for the log, and
+/// warnings, which also reach the terminal of a quiet run.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct WhatThePspFilesRecord {
+    /// The build that wrote the files and the settings they agree on, one line each.
+    pub lines: Vec<String>,
+    /// One for each thing a person should not find out later: files that record no settings, a
+    /// setting the files disagree on, a setting calling reads again with another value.
+    pub warnings: Vec<String>,
+}
+
+/// **Read the record back from a cohort's headers and say what it holds.**
+///
+/// `files` are the psp files of one run, each with the path it was opened from, in the run's
+/// sample order. `in_force` is what this process would write
+/// (`ReadPreparation::parameters`).
+///
+/// It reports and never refuses, as the run report does for read filters. Three cases get a
+/// warning:
+///
+/// - **files that record no setting at all**, written before 2026-12-24. They are named once,
+///   as "settings not recorded", and left out of the comparison of single settings, which
+///   would otherwise repeat the same files twelve times;
+/// - **a setting the other files do not agree on**, with each value and the files that hold it;
+/// - **the read-end rule recorded with a value other than this run's**, because calling applies
+///   the rule's second half by its own environment.
+///
+/// A setting on which the files agree is a line, and says so where this pvc would write
+/// another value: files written under an earlier default are called without complaint.
+#[must_use]
+pub fn what_the_psp_files_record<'a>(
+    files: impl IntoIterator<Item = (&'a Path, &'a Header)>,
+    in_force: &[(String, ParameterValue)],
+) -> WhatThePspFilesRecord {
+    let files: Vec<(&Path, &Header)> = files.into_iter().collect();
+    let mut said = WhatThePspFilesRecord::default();
+    builds_of(&files, &mut said);
+
+    let records_settings = |header: &Header| {
+        header
+            .writer
+            .parameters
+            .keys()
+            .any(|key| key.starts_with(READ_PREPARATION_PROVENANCE_PREFIX))
+    };
+    let (recording, silent): (Vec<_>, Vec<_>) = files
+        .iter()
+        .copied()
+        .partition(|(_, header)| records_settings(header));
+    if !silent.is_empty() {
+        let its_reads = "the settings its reads were prepared with";
+        let which = match (recording.is_empty(), silent.len()) {
+            (true, 1) => format!("the psp file does not record {its_reads}"),
+            (true, count) => format!("none of the {count} psp files records {its_reads}"),
+            (false, 1) => format!(
+                "1 of the {} psp files does not record {its_reads}",
+                files.len()
+            ),
+            (false, count) => format!(
+                "{count} of the {} psp files do not record the settings their reads were \
+                 prepared with",
+                files.len()
+            ),
+        };
+        said.warnings.push(format!(
+            "{which} (settings {NOT_RECORDED}): {}. \
+             Such a file was written before 2026-12-24, and nothing in it says which shift-check \
+             reach, read-end rule or other read-preparation setting was in force",
+            named(silent.iter().map(|(path, _)| *path))
+        ));
+    }
+    if recording.is_empty() {
+        return said;
+    }
+
+    // **Keys from every file, not from this build's list**, so a setting another build
+    // recorded and this one does not know is compared too.
+    let mut settings: Vec<&str> = recording
+        .iter()
+        .flat_map(|(_, header)| header.writer.parameters.keys())
+        .filter(|key| key.starts_with(READ_PREPARATION_PROVENANCE_PREFIX))
+        .map(String::as_str)
+        .collect();
+    settings.sort_unstable();
+    settings.dedup();
+
+    let mut agreed: Vec<String> = Vec::new();
+    for setting in settings {
+        // Each value with the files that hold it, in the order the files were given.
+        let mut values: Vec<(String, Vec<&Path>)> = Vec::new();
+        for (path, header) in &recording {
+            let value = header
+                .writer
+                .parameters
+                .get(setting)
+                .map_or_else(|| NOT_RECORDED.to_owned(), as_the_header_spells_it);
+            match values.iter_mut().find(|(seen, _)| *seen == value) {
+                Some((_, holders)) => holders.push(path),
+                None => values.push((value, vec![path])),
+            }
+        }
+        let this_run = in_force
+            .iter()
+            .find(|(key, _)| key == setting)
+            .map(|(_, value)| as_the_header_spells_it(value));
+
+        if let [(value, _)] = values.as_slice() {
+            agreed.push(match &this_run {
+                Some(now) if now != value => {
+                    format!("  {setting} = {value} (this pvc would write {now})")
+                }
+                Some(_) => format!("  {setting} = {value}"),
+                None => format!("  {setting} = {value} (a setting this pvc does not have)"),
+            });
+        } else {
+            said.warnings.push(format!(
+                "the psp files were not prepared alike: {setting} is {}. Nothing refuses this, \
+                 and these samples are called together on reads prepared differently",
+                values
+                    .iter()
+                    .map(|(value, holders)| format!(
+                        "{value} in {}",
+                        named(holders.iter().copied())
+                    ))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
+
+        if setting == READ_AGAIN_AT_CALLING
+            && let Some(now) = &this_run
+        {
+            for (value, holders) in &values {
+                if value == now || value == NOT_RECORDED {
+                    continue;
+                }
+                said.warnings.push(format!(
+                    "{setting} is {value} in {} and {now} in this run (PVC_INDEL_READ_END). The \
+                     read-end rule acts twice, on the reads as they are collected and again at \
+                     calling, and calling takes its setting from this run: for those files the \
+                     two halves do not match",
+                    named(holders.iter().copied())
+                ));
+            }
+        }
+    }
+    if !agreed.is_empty() {
+        let whose = if silent.is_empty() && recording.len() == files.len() {
+            match files.len() {
+                1 => "the psp file".to_owned(),
+                count => format!("all {count} psp files"),
+            }
+        } else {
+            match recording.len() {
+                1 => "the one psp file that records them".to_owned(),
+                count => format!("the {count} psp files that record them"),
+            }
+        };
+        said.lines
+            .push(format!("read-preparation settings recorded in {whose}:"));
+        said.lines.extend(agreed);
+    }
+    said
+}
+
+/// The line, or lines, naming the build that wrote the files.
+fn builds_of(files: &[(&Path, &Header)], said: &mut WhatThePspFilesRecord) {
+    let mut builds: Vec<(&str, Vec<&Path>)> = Vec::new();
+    for (path, header) in files {
+        let build = header.writer.commit.as_deref().unwrap_or(NOT_RECORDED);
+        match builds.iter_mut().find(|(seen, _)| *seen == build) {
+            Some((_, holders)) => holders.push(path),
+            None => builds.push((build, vec![path])),
+        }
+    }
+    match builds.as_slice() {
+        [] => {}
+        [(NOT_RECORDED, _)] => said.lines.push(format!(
+            "build that wrote the psp files: {NOT_RECORDED} (written before 2026-12-24)"
+        )),
+        [(build, _)] => said
+            .lines
+            .push(format!("build that wrote the psp files: commit {build}")),
+        several => {
+            said.lines.push(format!(
+                "the psp files were written by {} builds:",
+                several.len()
+            ));
+            said.lines
+                .extend(several.iter().map(|(build, holders)| match *build {
+                    NOT_RECORDED => {
+                        format!("  {NOT_RECORDED}: {}", named(holders.iter().copied()))
+                    }
+                    commit => format!("  commit {commit}: {}", named(holders.iter().copied())),
+                }));
+        }
+    }
+}
+
+/// Files by name, the first [`FILES_NAMED_IN_A_LINE`] of them and then how many more.
+fn named<'a>(files: impl Iterator<Item = &'a Path>) -> String {
+    let files: Vec<&Path> = files.collect();
+    let shown: Vec<String> = files
+        .iter()
+        .take(FILES_NAMED_IN_A_LINE)
+        .map(|path| path.display().to_string())
+        .collect();
+    match files.len() - shown.len() {
+        0 => shown.join(", "),
+        more => format!("{} and {more} more", shown.join(", ")),
+    }
+}
+
+/// A recorded value as the header's own text shows it, a string without its quotation marks.
+fn as_the_header_spells_it(value: &ParameterValue) -> String {
+    match value {
+        ParameterValue::Integer(number) => number.to_string(),
+        ParameterValue::Float(number) => number.to_string(),
+        ParameterValue::Boolean(flag) => flag.to_string(),
+        ParameterValue::String(text) => text.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    /// A header that records `settings` and was written by the build `commit`.
+    fn header_recording(settings: Option<&ReadPreparation>, commit: Option<&str>) -> Header {
+        let mut header = crate::psp::header::a_written_header_for_tests();
+        header.writer.commit = commit.map(str::to_owned);
+        if let Some(settings) = settings {
+            header.writer.record_parameters(settings.parameters());
+        }
+        header
+    }
+
+    /// What is said of `files`, by a run whose own settings are [`unusual`].
+    fn said_of(files: &[(&str, &Header)]) -> WhatThePspFilesRecord {
+        let paths: Vec<PathBuf> = files.iter().map(|(name, _)| PathBuf::from(name)).collect();
+        what_the_psp_files_record(
+            paths
+                .iter()
+                .map(PathBuf::as_path)
+                .zip(files.iter().map(|(_, header)| *header)),
+            &unusual().parameters(),
+        )
+    }
+
+    /// Files that agree, written by one build, under this run's own settings: the build and the
+    /// twelve settings are listed, and nothing is warned of.
+    #[test]
+    fn files_that_agree_are_listed_and_nothing_is_warned_of() {
+        let header = header_recording(Some(&unusual()), Some("abc123"));
+        let said = said_of(&[("a.psp", &header), ("b.psp", &header)]);
+
+        assert_eq!(said.warnings, Vec::<String>::new());
+        assert_eq!(
+            said.lines[0],
+            "build that wrote the psp files: commit abc123"
+        );
+        assert_eq!(
+            said.lines[1],
+            "read-preparation settings recorded in all 2 psp files:"
+        );
+        assert_eq!(said.lines.len(), 2 + 12, "{:#?}", said.lines);
+        assert!(
+            said.lines
+                .contains(&"  read-preparation-shift-check-reach-bp = 61".to_owned()),
+            "{:#?}",
+            said.lines
+        );
+        assert!(
+            said.lines
+                .contains(&"  read-preparation-shift-check-prior-phred = 42.5".to_owned()),
+            "{:#?}",
+            said.lines
+        );
+    }
+
+    /// **Two files written with different reaches are warned of, by the setting and by file.**
+    /// The case of a cohort assembled from files written before and after 2026-12-23.
+    #[test]
+    fn a_setting_the_files_disagree_on_is_warned_of_by_name_and_by_file() {
+        let new = header_recording(Some(&unusual()), Some("abc123"));
+        let old = header_recording(
+            Some(&ReadPreparation {
+                shift_check_reach_bp: 60,
+                ..unusual()
+            }),
+            Some("abc123"),
+        );
+        let said = said_of(&[("a.psp", &new), ("b.psp", &old), ("c.psp", &new)]);
+
+        assert_eq!(said.warnings.len(), 1, "{:#?}", said.warnings);
+        let warning = &said.warnings[0];
+        assert!(
+            warning.contains(
+                "read-preparation-shift-check-reach-bp is 61 in a.psp, c.psp; 60 in b.psp"
+            ),
+            "{warning}"
+        );
+        // The eleven settings they agree on are still listed, and the one they do not is not.
+        assert_eq!(said.lines.len(), 2 + 11, "{:#?}", said.lines);
+        assert!(
+            !said
+                .lines
+                .iter()
+                .any(|line| line.contains("shift-check-reach-bp")),
+            "{:#?}",
+            said.lines
+        );
+    }
+
+    /// **A psp written before the record existed is reported as "settings not recorded"**, and
+    /// so is its build. Nothing is listed, because nothing is known.
+    #[test]
+    fn files_without_the_record_are_reported_as_settings_not_recorded() {
+        let old = header_recording(None, None);
+        let said = said_of(&[("a.psp", &old), ("b.psp", &old)]);
+
+        assert_eq!(
+            said.lines,
+            vec![
+                "build that wrote the psp files: not recorded (written before 2026-12-24)"
+                    .to_owned()
+            ]
+        );
+        assert_eq!(said.warnings.len(), 1, "{:#?}", said.warnings);
+        assert!(
+            said.warnings[0].starts_with(
+                "none of the 2 psp files records the settings its reads were prepared with \
+                 (settings not recorded): a.psp, b.psp."
+            ),
+            "{}",
+            said.warnings[0]
+        );
+    }
+
+    /// **Old and new files in one cohort**: the old ones are named once, not once a setting,
+    /// and the new ones' settings are listed as theirs. The two builds are told apart.
+    #[test]
+    fn a_cohort_of_old_and_new_files_names_the_old_ones_once() {
+        let old = header_recording(None, None);
+        let new = header_recording(Some(&unusual()), Some("abc123"));
+        let said = said_of(&[("old.psp", &old), ("new.psp", &new)]);
+
+        assert_eq!(said.warnings.len(), 1, "{:#?}", said.warnings);
+        assert!(
+            said.warnings[0].starts_with(
+                "1 of the 2 psp files does not record the settings its reads were prepared \
+                 with (settings not recorded): old.psp."
+            ),
+            "{}",
+            said.warnings[0]
+        );
+        assert_eq!(
+            &said.lines[..4],
+            [
+                "the psp files were written by 2 builds:",
+                "  not recorded: old.psp",
+                "  commit abc123: new.psp",
+                "read-preparation settings recorded in the one psp file that records them:",
+            ]
+        );
+    }
+
+    /// Files that agree with each other and not with this run are called without a warning,
+    /// and the line says what this pvc would write: an older file under a newer default.
+    #[test]
+    fn files_under_an_earlier_default_are_listed_with_what_this_pvc_would_write() {
+        let old = header_recording(
+            Some(&ReadPreparation {
+                shift_check_reach_bp: 60,
+                ..unusual()
+            }),
+            Some("abc123"),
+        );
+        let said = said_of(&[("a.psp", &old)]);
+
+        assert_eq!(said.warnings, Vec::<String>::new());
+        assert!(
+            said.lines.contains(
+                &"  read-preparation-shift-check-reach-bp = 60 (this pvc would write 61)"
+                    .to_owned()
+            ),
+            "{:#?}",
+            said.lines
+        );
+    }
+
+    /// **The read-end rule recorded with another value than this run's is a warning**, even
+    /// where every file agrees, because calling applies the rule's second half by the run's own
+    /// environment (review `read_level_indel_rule_2026-12-23.md`, finding 3).
+    #[test]
+    fn the_read_end_rule_under_another_value_than_this_runs_is_warned_of() {
+        let one_base = header_recording(
+            Some(&ReadPreparation {
+                indel_read_end: IndelReadEndSetting::OneBaseAtCalling,
+                ..unusual()
+            }),
+            Some("abc123"),
+        );
+        let said = said_of(&[("a.psp", &one_base)]);
+
+        assert_eq!(said.warnings.len(), 1, "{:#?}", said.warnings);
+        assert!(
+            said.warnings[0].starts_with(
+                "read-preparation-indel-read-end is one-base in a.psp and reads-only in this run"
+            ),
+            "{}",
+            said.warnings[0]
+        );
+    }
+
+    /// A line names five files and counts the rest: a cohort may hold thousands.
+    #[test]
+    fn a_long_list_of_files_is_cut_to_five_names_and_a_count() {
+        let old = header_recording(None, None);
+        let names: Vec<String> = (0..1_000).map(|index| format!("s{index}.psp")).collect();
+        let files: Vec<(&str, &Header)> = names.iter().map(|name| (name.as_str(), &old)).collect();
+        let said = said_of(&files);
+
+        assert!(
+            said.warnings[0].contains(": s0.psp, s1.psp, s2.psp, s3.psp, s4.psp and 995 more. "),
+            "{}",
+            said.warnings[0]
+        );
+    }
+
+    /// A setting a later build recorded and this one does not know is still compared.
+    #[test]
+    fn a_setting_this_build_does_not_know_is_still_compared() {
+        let plain = header_recording(Some(&unusual()), Some("abc123"));
+        let mut later = plain.clone();
+        later.writer.record_parameters([(
+            "read-preparation-a-later-rule".to_owned(),
+            ParameterValue::Integer(7),
+        )]);
+        let said = said_of(&[("a.psp", &plain), ("b.psp", &later)]);
+
+        assert_eq!(said.warnings.len(), 1, "{:#?}", said.warnings);
+        assert!(
+            said.warnings[0]
+                .contains("read-preparation-a-later-rule is not recorded in a.psp; 7 in b.psp"),
+            "{}",
+            said.warnings[0]
+        );
+    }
 
     /// A set of settings in which nothing is at its default and no two values are equal, so a
     /// value written under another setting's key cannot pass.

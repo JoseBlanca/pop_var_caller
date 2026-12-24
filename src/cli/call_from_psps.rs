@@ -72,6 +72,33 @@ use crate::run::{OpenPspCohort, PspVariantCaller, RunError, StoredCohortInputs};
 use crate::types::InbreedingF;
 use crate::vcf::writer::{VcfWriteError, VcfWriter, is_standard_output};
 
+/// **Put into the log what the cohort's psp files record of how they were written**
+/// (`run::read_preparation_provenance`): the build, the read-preparation settings the files
+/// agree on, and a warning for files that record none, for a setting they disagree on, and for
+/// the read-end rule recorded with another value than this run's. Nothing is refused.
+fn say_what_the_psp_files_record(cohort: &OpenPspCohort) {
+    use crate::run::read_preparation_provenance::{ReadPreparation, what_the_psp_files_record};
+
+    let in_force = ReadPreparation::in_force(
+        &crate::locus_generation::pileup::PileupGeneratorConfig::default(),
+    )
+    .parameters();
+    let said = what_the_psp_files_record(
+        cohort
+            .paths()
+            .iter()
+            .map(std::path::PathBuf::as_path)
+            .zip(cohort.headers()),
+        &in_force,
+    );
+    for line in said.lines {
+        tracing::info!("{line}");
+    }
+    for warning in said.warnings {
+        tracing::warn!("{warning}");
+    }
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -675,6 +702,12 @@ fn run_one_pass(
     // reference — each file is compared with the reference when the caller is built.
     let cohort =
         OpenPspCohort::open(&paths).map_err(|source| CallFromPspsCliError::Run { source })?;
+    // **What the files say of how they were written**: the build, and the settings their reads
+    // were prepared with, which calling cannot see in the reads themselves. Said once a
+    // command, not again by the calling pass that follows a first pass over the same files.
+    if reused_log.is_none() {
+        say_what_the_psp_files_record(&cohort);
+    }
     let analysed = ground_to_call(args, &cohort)?;
     // **What the psps cover, named once for the log and the report**: a job over one chromosome
     // of whole-genome psps says both what it called and what the files hold.

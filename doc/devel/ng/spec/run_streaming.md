@@ -869,6 +869,39 @@ and the command line.
   refused naming the samples. **This is what makes the file order irrelevant**, which is the point
   of recording the name at all.
 
+**Reported and not refused: how the files were written** (added 2026-12-24). When
+`call-from-psps` has opened its files it reads back what §6.1 says each records of the build that
+wrote it and of how its reads were prepared, and writes to the log:
+
+- the build, by its commit, or each build with its files where there are several;
+- each read-preparation setting the files agree on, with what this pvc would write where that
+  differs. Files written under an earlier default are called, and the line says so:
+  `read-preparation-shift-check-reach-bp = 60 (this pvc would write 500)`.
+
+It warns, and goes on, in three cases:
+
+| case | what the warning names |
+|---|---|
+| a file records no read-preparation setting (written before 2026-12-24) | the files, once, as "settings not recorded"; they are left out of the comparison of single settings |
+| the files that record a setting hold different values of it | the setting, each value, and the files holding each |
+| the read-end rule (`read-preparation-indel-read-end`) is recorded with another value than the calling run's `PVC_INDEL_READ_END` | the files and both values |
+
+The third is a warning even where every file agrees, because that rule acts twice: on the reads as
+they are collected, and again at calling, which re-reads a spelling one base apart and takes its
+setting from the calling run's environment (`src/run/records.rs`). A file written with `one-base`
+and called with `reads` gets a second half that does not match its first.
+
+A line names at most five files and counts the rest.
+
+**Why a warning and not a refusal.** The header's convention for settings of the walk is
+*recorded, never compared*: the read filters are treated so, and a cohort assembled over months
+from files written under different defaults is what psp mode is for. A mixed cohort calls, on
+reads prepared differently, and the difference is small where it was measured (16 tomato samples
+over 100 kb, last week's settings against today's: 1,780 against 1,783 records, 2 genotypes of
+1,779 shared sites differ; review `psp_route_2026-12-23.md` §1). The same review recommends
+refusing, as a mixed `read-stray` is refused; that is the owner's to decide, and the warning is
+the choice that stops no run that ran before.
+
 **The read-group tables are merged rather than compared.** Two samples that numbered their read
 groups from zero are the normal case, not an error (§6.1), so the calling stage builds one run-wide
 numbering from the tables it read and every sample's identifiers are remapped into it.
