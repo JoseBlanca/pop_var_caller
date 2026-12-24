@@ -1915,7 +1915,10 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             done: true,
             misplacement: MisplacementLookahead::new(DEFAULT_MODEL)
                 .with_read_stray(ReadStray::from_environment())
-                .with_read_ends(crate::read::indel_read_end::in_force_from_environment()),
+                .with_read_ends(crate::read::indel_read_end::in_force_from_environment())
+                .with_restored_qualities(
+                    crate::read::indel_read_end::restores_lowered_qualities_from_environment(),
+                ),
             prepared_ended: true,
             reference: Arc::clone(&self.reference),
             left: LeftContext::new(),

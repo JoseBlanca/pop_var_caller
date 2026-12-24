@@ -219,6 +219,37 @@ pub fn in_force_from_environment() -> bool {
     IndelReadEndSetting::from_environment().rereads_ends_in_the_stream()
 }
 
+/// **Whether a read end rewritten to an indel gets back the base qualities the shift check
+/// lowered** on the bases laid anew: `PVC_SHIFT_RESTORE=on`. Off unless asked, a switch for a
+/// comparison run ([`IndelReadEnds::restoring_lowered_qualities`] says what it does and why).
+/// Read once a process.
+///
+/// # Panics
+/// On a value that is neither `on` nor `off`: a mistyped switch must not run as the default.
+#[must_use]
+pub fn restores_lowered_qualities_from_environment() -> bool {
+    static RESTORES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *RESTORES.get_or_init(|| {
+        let value = std::env::var("PVC_SHIFT_RESTORE").ok();
+        restores_lowered_qualities_of(value.as_deref())
+            .unwrap_or_else(|message| panic!("{message}"))
+    })
+}
+
+/// What a value of `PVC_SHIFT_RESTORE` asks for, `None` for unset.
+///
+/// # Errors
+/// A value that is neither `on` nor `off`.
+fn restores_lowered_qualities_of(value: Option<&str>) -> Result<bool, String> {
+    match value {
+        None | Some("off") => Ok(false),
+        Some("on") => Ok(true),
+        Some(other) => Err(format!(
+            "PVC_SHIFT_RESTORE={other} names no setting: on or off"
+        )),
+    }
+}
+
 /// Base index 0 to 3 for `A`, `C`, `G`, `T` in either case, 4 for anything else.
 fn base_index(base: u8) -> u8 {
     match base {
@@ -364,6 +395,9 @@ pub struct IndelReadEnds {
     /// The first and last base the walk fed by this stream writes records for
     /// ([`walk_within`](Self::walk_within)); `None` for no bound.
     ground: Option<(u32, u32)>,
+    /// Whether a rewritten end gets back the qualities the shift check lowered
+    /// ([`restoring_lowered_qualities`](Self::restoring_lowered_qualities)).
+    restores_lowered: bool,
 }
 
 impl Default for IndelReadEnds {
@@ -388,7 +422,37 @@ impl IndelReadEnds {
             spare: Vec::new(),
             counts: RereadCounts::default(),
             ground: None,
+            restores_lowered: false,
         }
+    }
+
+    /// **The same rule, giving a rewritten end back the base qualities the shift check
+    /// lowered**, or not (`on`). Off in a rule just built.
+    ///
+    /// The shift check ([`crate::read::shift_check`]) runs first, on the read as the aligner
+    /// wrote it. Where part of the read fits the reference better moved along it, the check
+    /// lowers the quality of each mismatch the move would remove: the quality becomes the
+    /// chance that the base lies where the alignment says. That is a statement about that
+    /// alignment. When this rule then rewrites the end to carry an indel, the bases from the
+    /// indel to the read's end are laid somewhere else, on the evidence of another read that
+    /// writes the indel, and the statement no longer describes them: most now match the
+    /// reference, and the mismatch the check charged is gone. Left lowered, they are bases of a
+    /// read that supports the indel's haplotype, trusted less than the sequencer read them.
+    ///
+    /// With this on, every base the rewrite lays anew (from the indel to the read's end, the
+    /// inserted bases and a former soft clip included) takes back the quality it would carry
+    /// without the check ([`PreparedRead::shift_lowered`]), before the end's substitutions are
+    /// listed again. The read's other bases keep what the check gave them: they lie where the
+    /// aligner put them.
+    ///
+    /// **A clipped end is given nothing back.** Its bases leave the alignment, and the walk
+    /// reads a soft clip, where it reads one at all, laid straight on from the aligned end
+    /// (`crate::locus_generation::pileup::clipped_snp_evidence`): that is the aligner's
+    /// placement of those bases, the one the check judged.
+    #[must_use]
+    pub fn restoring_lowered_qualities(mut self, on: bool) -> Self {
+        self.restores_lowered = on;
+        self
     }
 
     /// Forget everything: a new region's stream starts afresh.
@@ -1375,7 +1439,9 @@ impl IndelReadEnds {
 
     /// **Count the bases of an end just changed whose quality the shift check had lowered**:
     /// `changed` is the read's bases the change laid anew or clipped, as indices into its
-    /// sequence. With `PVC_INDEL_READ_END_LOG` set, one line for each such end.
+    /// sequence. With `PVC_INDEL_READ_END_LOG` set, one line for each such end. **At a rewritten
+    /// end, under [`restoring_lowered_qualities`](Self::restoring_lowered_qualities), those
+    /// bases take back the quality they had**, and are no longer listed as lowered.
     fn note_lowered(
         &mut self,
         read: &mut PreparedRead,
@@ -1389,6 +1455,7 @@ impl IndelReadEnds {
             return;
         }
         let clipped = matches!(outcome, Outcome::Clip { .. });
+        let restores = self.restores_lowered && !clipped;
         let mut counts = LoweredCounts {
             ends: 1,
             ..LoweredCounts::default()
@@ -1409,7 +1476,11 @@ impl IndelReadEnds {
                     " base {at} at {} read {} reference {} quality {lowered_to} was {quality_before};",
                     position.map_or_else(|| "-".to_owned(), |position| position.to_string()),
                     char::from(read.seq[at]),
-                    if reference == 0 { '-' } else { char::from(reference.to_ascii_uppercase()) },
+                    if reference == 0 {
+                        '-'
+                    } else {
+                        char::from(reference.to_ascii_uppercase())
+                    },
                 );
             }
         }
@@ -1424,6 +1495,23 @@ impl IndelReadEnds {
         total.phred_taken += counts.phred_taken;
         if let Some((start, cigar)) = before {
             log_lowered(read, end, outcome, start, &cigar, &bases);
+        }
+        if restores {
+            let PreparedRead {
+                shift_lowered,
+                bq_baq,
+                ..
+            } = read;
+            shift_lowered.retain(|&(at, quality_before)| {
+                let at = at as usize;
+                if !changed.contains(&at) {
+                    return true;
+                }
+                if let Some(quality) = bq_baq.get_mut(at) {
+                    *quality = quality_before;
+                }
+                false
+            });
         }
     }
 
@@ -1495,7 +1583,11 @@ fn log_lowered(
         read.chrom_id,
         read.alignment_start,
         read.cigar,
-        if read.is_reverse_strand { "reverse" } else { "forward" },
+        if read.is_reverse_strand {
+            "reverse"
+        } else {
+            "forward"
+        },
     );
 }
 
@@ -1700,12 +1792,25 @@ mod tests {
     /// [`judged_within`] on a reference of the test's own.
     fn judged_on(
         contig: Vec<u8>,
+        reads: Vec<PreparedRead>,
+        ground: Option<(u64, u64)>,
+    ) -> Vec<PreparedRead> {
+        judged_restoring(contig, reads, ground, false)
+    }
+
+    /// [`judged_on`], the rule giving rewritten ends back the qualities the shift check
+    /// lowered (`restores`) or not.
+    fn judged_restoring(
+        contig: Vec<u8>,
         mut reads: Vec<PreparedRead>,
         ground: Option<(u64, u64)>,
+        restores: bool,
     ) -> Vec<PreparedRead> {
         reads.sort_by_key(|r| r.alignment_start);
         let reference = InMemoryRefSeq::from_contigs(vec![contig]);
-        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL).with_read_ends(true);
+        let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL)
+            .with_read_ends(true)
+            .with_restored_qualities(restores);
         if let Some((first, last)) = ground {
             lookahead.walk_read_ends_within(first, last);
         }
@@ -1785,6 +1890,163 @@ mod tests {
         assert_eq!((left.alignment_start, left.alignment_end), (147, 250));
         assert!(left.differences.is_empty());
         assert_eq!(named(&out, "gapped").cigar.len(), 3, "untouched");
+    }
+
+    /// A read's base the shift check lowered: the quality in force is `lowered_to`, and the
+    /// read remembers the 30 it was.
+    fn lowered(read: &mut PreparedRead, at: usize, lowered_to: u8) {
+        read.shift_lowered.push((at as u32, read.bq_baq[at]));
+        read.shift_lowered.sort_unstable();
+        read.bq_baq[at] = lowered_to;
+    }
+
+    /// The two cut ends of [`cut_ends_are_rewritten_to_the_deletion_one_read_writes`], each with
+    /// two bases the shift check lowered to quality 3: one among the three bases the rewrite
+    /// lays anew, one in the part of the read the rewrite leaves where it was.
+    fn cut_ends_with_lowered_bases() -> Vec<PreparedRead> {
+        // Right end: 93 bases; the rewrite lays its last three (90, 91, 92) anew.
+        let mut seq = stretch(60, ANCHOR);
+        seq.extend(stretch(ANCHOR + 2, ANCHOR + 4));
+        let mut right = read("right", 60, vec![CigarOp::Match(93)], seq);
+        lowered(&mut right, 40, 3);
+        lowered(&mut right, 91, 3);
+        // Left end: 103 bases; the rewrite lays its first three (0, 1, 2) anew.
+        let mut seq = stretch(147, ANCHOR);
+        seq.extend(stretch(ANCHOR + 2, 250));
+        let mut left = read("left", 148, vec![CigarOp::Match(103)], seq);
+        lowered(&mut left, 1, 3);
+        lowered(&mut left, 60, 3);
+        vec![gapped("gapped", 100, 200), right, left]
+    }
+
+    /// **A rewritten end takes back the qualities the shift check lowered, on the bases laid
+    /// anew and on no other.** The check lowered them because the end fitted the reference
+    /// better moved along it; the rewrite has moved it, and the bases now match the reference
+    /// where they lie. The base the check lowered in the part of the read the rewrite did not
+    /// touch stays lowered, and stays listed.
+    #[test]
+    fn a_rewritten_end_takes_back_the_qualities_the_shift_check_lowered() {
+        let out = judged_restoring(bases(), cut_ends_with_lowered_bases(), None, true);
+        let right = named(&out, "right");
+        assert_eq!(right.cigar.len(), 3, "rewritten");
+        assert_eq!(right.bq_baq[91], 30, "laid anew: as the sequencer read it");
+        assert_eq!(
+            right.bq_baq[40], 3,
+            "where the aligner put it: as the check left it"
+        );
+        assert_eq!(right.shift_lowered, vec![(40, 30)]);
+        let left = named(&out, "left");
+        assert_eq!(left.cigar.len(), 3, "rewritten");
+        assert_eq!(left.bq_baq[1], 30, "laid anew: as the sequencer read it");
+        assert_eq!(
+            left.bq_baq[60], 3,
+            "where the aligner put it: as the check left it"
+        );
+        assert_eq!(left.shift_lowered, vec![(60, 30)]);
+        assert!(
+            right
+                .bq_baq
+                .iter()
+                .filter(|&&quality| quality != 30)
+                .count()
+                == 1
+                && left.bq_baq.iter().filter(|&&quality| quality != 30).count() == 1,
+            "no other base is touched"
+        );
+    }
+
+    /// **Without the switch nothing is given back**: the rule as it stood. The ends are
+    /// rewritten and their bases keep the lowered qualities.
+    #[test]
+    fn without_the_switch_a_rewritten_end_keeps_the_lowered_qualities() {
+        let out = judged_restoring(bases(), cut_ends_with_lowered_bases(), None, false);
+        let right = named(&out, "right");
+        assert_eq!(right.cigar.len(), 3, "rewritten");
+        assert_eq!((right.bq_baq[91], right.bq_baq[40]), (3, 3));
+        assert_eq!(right.shift_lowered, vec![(40, 30), (91, 30)]);
+        let left = named(&out, "left");
+        assert_eq!(left.cigar.len(), 3, "rewritten");
+        assert_eq!((left.bq_baq[1], left.bq_baq[60]), (3, 3));
+        assert_eq!(left.shift_lowered, vec![(1, 30), (60, 30)]);
+    }
+
+    /// **The rule counts the lowered bases it lays anew, switch or no switch**: two ends, one
+    /// base each, both the reference's base as rewritten, 27 Phred points taken from each.
+    #[test]
+    fn the_lowered_bases_of_rewritten_ends_are_counted() {
+        for restores in [false, true] {
+            let reference = InMemoryRefSeq::from_contigs(vec![bases()]);
+            let mut ends = IndelReadEnds::new().restoring_lowered_qualities(restores);
+            let mut reads = cut_ends_with_lowered_bases();
+            reads.sort_by_key(|r| r.alignment_start);
+            for read in &reads {
+                ends.observe(read, &[]);
+            }
+            for mut read in reads {
+                ends.judge(&mut read, &reference);
+            }
+            let counts = ends.counts();
+            assert_eq!(counts.rewritten, 2);
+            assert_eq!(counts.reads_lowered, 2);
+            assert_eq!(
+                counts.rewritten_lowered,
+                LoweredCounts {
+                    ends: 2,
+                    bases: 2,
+                    matching: 2,
+                    phred_taken: 54,
+                },
+                "restores: {restores}"
+            );
+            assert_eq!(counts.clipped_lowered, LoweredCounts::default());
+        }
+    }
+
+    /// **A clipped end is given nothing back.** The end of
+    /// [`an_end_that_fits_a_snp_and_an_indel_the_sample_both_carries_is_clipped`], its last base
+    /// lowered by the shift check: the rule clips that base, which then lies nowhere, and a soft
+    /// clip is read, where it is read, laid straight on, as the aligner placed it and the check
+    /// judged it. The quality stays as the check left it, with the switch on.
+    #[test]
+    fn a_clipped_end_keeps_the_lowered_qualities() {
+        let mut seq = stretch(60, ANCHOR);
+        seq.push(bases()[ANCHOR as usize + 1]);
+        let mut cut = read("cut", 60, vec![CigarOp::Match(91)], seq);
+        lowered(&mut cut, 90, 12);
+        let snp = |name: &str, from: u32| {
+            let mut seq = stretch(from, from + 99);
+            seq[(ANCHOR + 1 - from) as usize] = bases()[ANCHOR as usize + 1];
+            read(name, from, vec![CigarOp::Match(100)], seq)
+        };
+        let out = judged_restoring(
+            bases(),
+            vec![
+                gapped("gapped", 100, 200),
+                gapped("gapped2", 95, 205),
+                cut,
+                snp("snp1", 90),
+                snp("snp2", 110),
+            ],
+            None,
+            true,
+        );
+        let clipped = named(&out, "cut");
+        assert_eq!(
+            clipped.cigar,
+            vec![CigarOp::Match(90), CigarOp::SoftClip(1)]
+        );
+        assert_eq!(clipped.bq_baq[90], 12);
+        assert_eq!(clipped.shift_lowered, vec![(90, 30)]);
+    }
+
+    /// `PVC_SHIFT_RESTORE`: off unless `on`, and a value that is neither is refused.
+    #[test]
+    fn the_restore_switch_is_off_unless_on() {
+        assert_eq!(restores_lowered_qualities_of(None), Ok(false));
+        assert_eq!(restores_lowered_qualities_of(Some("off")), Ok(false));
+        assert_eq!(restores_lowered_qualities_of(Some("on")), Ok(true));
+        let refused = restores_lowered_qualities_of(Some("yes")).expect_err("not a setting");
+        assert!(refused.contains("PVC_SHIFT_RESTORE=yes"), "{refused}");
     }
 
     /// **A deletion that reaches outside the walk's ground is not rewritten into a read end**: the

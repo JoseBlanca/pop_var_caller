@@ -180,6 +180,7 @@ const SWITCHES: &[(&str, Takes)] = &[
             or_nothing: true,
         },
     ),
+    ("PVC_SHIFT_RESTORE", ON_OR_OFF),
     (
         "PVC_SOFTCLIP",
         Takes::Words(&["on", "1", "off", "0", "capped"]),
@@ -467,6 +468,8 @@ mod tests {
             ("PVC_SHIFT_MIN_SPAN", "8"),
             ("PVC_SHIFT_PRIOR_PHRED", "40"),
             ("PVC_SHIFT_PRIOR_PHRED", "off"),
+            ("PVC_SHIFT_RESTORE", "on"),
+            ("PVC_SHIFT_RESTORE", "off"),
             ("PVC_FIXA", "off"),
             ("PVC_FIXA_SPREAD", "12.5"),
             ("PVC_READ_STRAY_SITE", "0.03"),

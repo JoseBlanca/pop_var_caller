@@ -511,6 +511,17 @@ impl MisplacementLookahead {
         self
     }
 
+    /// The same look-ahead, its read-end rule giving a rewritten end back the base qualities
+    /// the shift check lowered, or not
+    /// ([`IndelReadEnds::restoring_lowered_qualities`]). Nothing without the rule.
+    #[must_use]
+    pub fn with_restored_qualities(mut self, on: bool) -> Self {
+        self.read_ends = self
+            .read_ends
+            .map(|ends| Box::new(ends.restoring_lowered_qualities(on)));
+        self
+    }
+
     /// Whether released reads go through the read-end rule: then
     /// [`release_to_read_ends`](Self::release_to_read_ends) and
     /// [`pop_read_end`](Self::pop_read_end) replace [`release`](Self::release).
