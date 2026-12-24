@@ -104,7 +104,7 @@ removing a worktree loses no commit.
   `scripts/windowed_f/` are left as the record of how the measurements were run and no longer
   run against today's build (`scripts/windowed_f/README.md`)
 - **review of 2026-12-25** (`doc/devel/reports/reviews/segments_in_estimate_parameters_2026-12-25.md`,
-  branch `review-segments`, not merged): the old and the new sequence give the same bytes, also
+  merged into principled 2026-12-24, 7b1e66e7 to 8e622b78): the old and the new sequence give the same bytes, also
   on a cohort whose shallow samples' misplacement tables the pass fits. Five fixes that change
   no output. For the owner: whether an edited parameters file should be able to get segments
   (today it is called without them, by `--no-inbreeding-segments`); the parameters file's own
@@ -490,6 +490,23 @@ removing a worktree loses no commit.
     four debugging variables that take a path fail late; two vectors allocated per sample and
     iteration under contamination (`likelihood/generic.rs`); a quadratic scan over read groups in
     the misplacement fit; `PROJECT_STATUS.md` is from 2026-11-25.
+- **review of 2026-12-25, the recorded psp settings, the restored qualities and the membership
+  rows** (merged into principled 2026-12-24, a5c8896f to 2dc786c4; review
+  `doc/devel/reports/reviews/psp_settings_and_quality_restore_2026-12-25.md`). Fixed: a setting
+  this build records and no file of the cohort does is listed as "not recorded"; a caller over
+  psp files takes the read-end rule from the files itself, not from the environment; a
+  membership row within 1e-12 of one is held as written, so reading and writing a file no longer
+  changes it. A psp that records some of the settings is called by the read-end rule it records
+  (it is not treated as recording none). For the owner, with the review's recommendation: let
+  the caller of `scripts/dev.sh` hand in the build commit (it can be stale or `unknown`); write
+  the full list of files to the log on a refusal (five a value are named today); round the
+  shares in the group fit so each row sums to one; refuse a cohort mixing `PVC_MIN_MAPQ`
+  (reported, not refused, today). Design topic, not built: a read is judged by the read-level
+  rule once for each stretch between two repeats it reaches (8.1 million reads judged 22.6
+  million times on HG002 chr21, at most 50 s of 497 s; 337 of 29,697 changed ends changed two
+  ways). **The harness scripts on rick that call with a fixed parameters file must copy the
+  segments file too** (`~/dv-gap-day/merged3/lib.sh`, `fixed()`), or pass
+  `--no-inbreeding-segments`
 - **review of 2026-12-23, the psp route** (merged e97230b0; review
   `doc/devel/reports/reviews/psp_route_2026-12-23.md`). Done: every `PVC_*` switch that is set is
   checked and written to the run log when a command starts (a value its switch does not take stops
