@@ -875,8 +875,11 @@ wrote it and of how its reads were prepared, and writes to the log:
 
 - the build, by its commit, or each build with its files where there are several;
 - each read-preparation setting the files agree on, with what this pvc would write where that
-  differs. Files written under an earlier default are called, and the line says so:
-  `read-preparation-shift-check-reach-bp = 60 (this pvc would write 500)`.
+  differs: `read-preparation-shift-check-reach-bp = 60 (this pvc would write 500)`.
+
+These lines go to the log alone, as the command's options do. A setting the files agree on and
+this pvc would write otherwise is also said on the terminal, as a note and not a warning: files
+written under an earlier default are called as they are.
 
 It warns, and goes on, in three cases:
 

@@ -73,9 +73,10 @@ use crate::types::InbreedingF;
 use crate::vcf::writer::{VcfWriteError, VcfWriter, is_standard_output};
 
 /// **Put into the log what the cohort's psp files record of how they were written**
-/// (`run::read_preparation_provenance`): the build, the read-preparation settings the files
-/// agree on, and a warning for files that record none, for a setting they disagree on, and for
-/// the read-end rule recorded with another value than this run's. Nothing is refused.
+/// (`run::read_preparation_provenance`): the build and the read-preparation settings the files
+/// agree on. On the terminal as well: a note for a setting this pvc would write otherwise, and
+/// a warning for files that record none, for a setting they disagree on, and for the read-end
+/// rule recorded with another value than this run's. Nothing is refused.
 fn say_what_the_psp_files_record(cohort: &OpenPspCohort) {
     use crate::run::read_preparation_provenance::{ReadPreparation, what_the_psp_files_record};
 
@@ -91,8 +92,13 @@ fn say_what_the_psp_files_record(cohort: &OpenPspCohort) {
             .zip(cohort.headers()),
         &in_force,
     );
+    // The list is the same on every run of one cohort, so it goes to the log and not the
+    // terminal, as the command's own options do.
     for line in said.lines {
-        tracing::info!("{line}");
+        tracing::debug!("{line}");
+    }
+    for note in said.notes {
+        tracing::info!("{note}");
     }
     for warning in said.warnings {
         tracing::warn!("{warning}");

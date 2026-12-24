@@ -240,12 +240,17 @@ const FILES_NAMED_IN_A_LINE: usize = 5;
 /// How a value that a file does not hold is given.
 const NOT_RECORDED: &str = "not recorded";
 
-/// **What a calling run says about how its psp files were written**: lines for the log, and
-/// warnings, which also reach the terminal of a quiet run.
+/// **What a calling run says about how its psp files were written**: lines for the log alone,
+/// notes for the log and the terminal, and warnings, which reach the terminal of a quiet run
+/// too.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct WhatThePspFilesRecord {
-    /// The build that wrote the files and the settings they agree on, one line each.
+    /// The build that wrote the files and the settings they agree on, one line each. For the
+    /// log and not the terminal: fourteen lines that say the same on every run of one cohort.
     pub lines: Vec<String>,
+    /// One for each setting the files agree on and this pvc would write otherwise: files
+    /// written under an earlier default, which are called as they are.
+    pub notes: Vec<String>,
     /// One for each thing a person should not find out later: files that record no settings, a
     /// setting the files disagree on, a setting calling reads again with another value.
     pub warnings: Vec<String>,
@@ -267,8 +272,9 @@ pub struct WhatThePspFilesRecord {
 /// - **the read-end rule recorded with a value other than this run's**, because calling applies
 ///   the rule's second half by its own environment.
 ///
-/// A setting on which the files agree is a line, and says so where this pvc would write
-/// another value: files written under an earlier default are called without complaint.
+/// A setting on which the files agree is a line of the log. Where this pvc would write another
+/// value it is a note as well: files written under an earlier default are called as they are,
+/// and the run says so without a warning.
 #[must_use]
 pub fn what_the_psp_files_record<'a>(
     files: impl IntoIterator<Item = (&'a Path, &'a Header)>,
@@ -349,6 +355,10 @@ pub fn what_the_psp_files_record<'a>(
         if let [(value, _)] = values.as_slice() {
             agreed.push(match &this_run {
                 Some(now) if now != value => {
+                    said.notes.push(format!(
+                        "the psp files were written with {setting} = {value}, and this pvc \
+                         would write {now}; they are called as they are"
+                    ));
                     format!("  {setting} = {value} (this pvc would write {now})")
                 }
                 Some(_) => format!("  {setting} = {value}"),
@@ -499,6 +509,7 @@ mod tests {
         let said = said_of(&[("a.psp", &header), ("b.psp", &header)]);
 
         assert_eq!(said.warnings, Vec::<String>::new());
+        assert_eq!(said.notes, Vec::<String>::new());
         assert_eq!(
             said.lines[0],
             "build that wrote the psp files: commit abc123"
@@ -630,6 +641,14 @@ mod tests {
             ),
             "{:#?}",
             said.lines
+        );
+        assert_eq!(
+            said.notes,
+            vec![
+                "the psp files were written with read-preparation-shift-check-reach-bp = 60, \
+                 and this pvc would write 61; they are called as they are"
+                    .to_owned()
+            ]
         );
     }
 
