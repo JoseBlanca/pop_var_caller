@@ -598,12 +598,15 @@ How the two meet, in the code at e416ac89:
 - **The rule's counts use quality 20 or more.** A mismatch the shift check lowered below 20 is
   not counted among the reads that show a substitution, nor in the depth. So a read end the shift
   check recognised is no witness that the sample carries the substitution it shows.
-- **The rule does not restore a quality the shift check lowered, unless asked.** A read rewritten
-  to the indel keeps, on the bases that now match, the lowered qualities. About one rewritten end
-  in five holds such a base (chromosome 21, HG002 and HG06807, 30 reads a position). With
-  `PVC_SHIFT_RESTORE=on` the bases a rewrite lays anew take back the quality they would have
-  without the shift check; a clipped end is given nothing back. Off by default. Counts, the
-  reasoning and the measured effect on calls:
+- **The rule gives back a quality the shift check lowered, on the bases it lays anew** (the
+  default since 2026-12-24, owner). The lowered quality is the shift check's doubt about a
+  placement the read no longer has once the rule moves it. Without this, a read rewritten to the
+  indel kept, on the bases that now match, the lowered qualities: about one rewritten end in
+  five holds such a base (chromosome 21, HG002 and HG06807, 30 reads a position), and a read
+  whose anchor base was at quality 0 said nothing about the indel it shows. A clipped end is
+  given nothing back. `PVC_SHIFT_RESTORE=off` leaves the qualities lowered; a psp records which
+  (`read-preparation-rewritten-ends-regain-quality`). Counts, the reasoning and the measured
+  effect on calls:
   `doc/devel/reports/reviews/shift_check_qualities_on_rewritten_ends_2026-12-24.md`.
 - **Reach.** The shift check reaches 500 bases and any gap length, in repeats, with no need for
   another read. The rule reaches indels of 100 bases or fewer within 60 bases of a read's end,
@@ -865,10 +868,10 @@ to the look-ahead. None runs a whole locus through the pileup walk with reads th
   more;
 - a reference that cannot be read leaves the read unjudged without a word.
 
-**Qualities lowered by the shift check stay lowered on a rewritten end** (§7). Measured on
-2026-12-24, and a correction built behind `PVC_SHIFT_RESTORE=on`, off by default
-(`doc/devel/reports/reviews/shift_check_qualities_on_rewritten_ends_2026-12-24.md`). Open: whether
-it becomes the default.
+**Qualities lowered by the shift check are given back on a rewritten end** (§7), the default
+since 2026-12-24
+(`doc/devel/reports/reviews/shift_check_qualities_on_rewritten_ends_2026-12-24.md`). Measured on
+five chromosomes of two samples at 30 and 3 reads a position; not on the genome or a cohort.
 
 **`MAX_SLIDE`** (100 bases) has no stated reason in the code.
 

@@ -220,8 +220,10 @@ pub fn in_force_from_environment() -> bool {
 }
 
 /// **Whether a read end rewritten to an indel gets back the base qualities the shift check
-/// lowered** on the bases laid anew: `PVC_SHIFT_RESTORE=on`. Off unless asked, a switch for a
-/// comparison run ([`IndelReadEnds::restoring_lowered_qualities`] says what it does and why).
+/// lowered** on the bases laid anew. **It does, since 2026-12-24** (owner): the lowered quality is
+/// the shift check's doubt about a placement the read no longer has once the rule moves it.
+/// `PVC_SHIFT_RESTORE=off` leaves them lowered, for a comparison run
+/// ([`IndelReadEnds::restoring_lowered_qualities`] says what it does and why).
 /// Read once a process.
 ///
 /// # Panics
@@ -242,8 +244,8 @@ pub fn restores_lowered_qualities_from_environment() -> bool {
 /// A value that is neither `on` nor `off`.
 fn restores_lowered_qualities_of(value: Option<&str>) -> Result<bool, String> {
     match value {
-        None | Some("off") => Ok(false),
-        Some("on") => Ok(true),
+        None | Some("on") => Ok(true),
+        Some("off") => Ok(false),
         Some(other) => Err(format!(
             "PVC_SHIFT_RESTORE={other} names no setting: on or off"
         )),
@@ -2039,10 +2041,10 @@ mod tests {
         assert_eq!(clipped.shift_lowered, vec![(90, 30)]);
     }
 
-    /// `PVC_SHIFT_RESTORE`: off unless `on`, and a value that is neither is refused.
+    /// `PVC_SHIFT_RESTORE`: on unless `off`, and a value that is neither is refused.
     #[test]
-    fn the_restore_switch_is_off_unless_on() {
-        assert_eq!(restores_lowered_qualities_of(None), Ok(false));
+    fn the_restore_switch_is_on_unless_off() {
+        assert_eq!(restores_lowered_qualities_of(None), Ok(true));
         assert_eq!(restores_lowered_qualities_of(Some("off")), Ok(false));
         assert_eq!(restores_lowered_qualities_of(Some("on")), Ok(true));
         let refused = restores_lowered_qualities_of(Some("yes")).expect_err("not a setting");

@@ -259,7 +259,7 @@ fn without_the_record(psp: &Path, copy: &Path) {
             respelled += 1;
         }
     }
-    assert_eq!(respelled, 13, "twelve settings and the commit");
+    assert_eq!(respelled, 14, "thirteen settings and the commit");
     std::fs::write(copy, bytes).expect("the copy is written");
 }
 

@@ -30,8 +30,9 @@ pub const READ_PREPARATION_PROVENANCE_PREFIX: &str = "read-preparation-";
 
 #[cfg(test)]
 /// Every key [`ReadPreparation::parameters`] writes. All of them are written by every walk.
-pub const READ_PREPARATION_PROVENANCE_KEYS: [&str; 12] = [
+pub const READ_PREPARATION_PROVENANCE_KEYS: [&str; 13] = [
     "read-preparation-indel-read-end",
+    "read-preparation-rewritten-ends-regain-quality",
     "read-preparation-mate-overlap",
     "read-preparation-shift-check-prior-phred",
     "read-preparation-shift-check-reach-bp",
@@ -62,6 +63,9 @@ pub(crate) struct ReadPreparation {
     /// `PVC_INDEL_READ_END`: whether a read end that stops inside an indel is re-read while
     /// reads are collected, and whether calling re-reads a spelling one base apart.
     pub indel_read_end: IndelReadEndSetting,
+    /// `PVC_SHIFT_RESTORE`: whether a read end rewritten to an indel gets back the base
+    /// qualities the shift check lowered on the bases laid anew.
+    pub rewritten_ends_regain_quality: bool,
     /// `PVC_MATE_OVERLAP`: how the two reads of a pair are counted where they overlap.
     pub mate_overlap: MateOverlapRule,
     /// `PVC_SHIFT_PRIOR_PHRED`: the shift check's prior that a part of a read belongs some
@@ -114,6 +118,8 @@ impl ReadPreparation {
     pub(crate) fn in_force(generator: &PileupGeneratorConfig) -> Self {
         Self {
             indel_read_end: IndelReadEndSetting::from_environment(),
+            rewritten_ends_regain_quality:
+                crate::read::indel_read_end::restores_lowered_qualities_from_environment(),
             mate_overlap: MateOverlapRule::from_env(),
             shift_check_prior_phred: crate::read::shift_check::shift_prior_phred(),
             shift_check_reach_bp: crate::read::shift_check::max_shift(),
@@ -142,6 +148,7 @@ impl ReadPreparation {
         // unrecorded.
         let Self {
             indel_read_end,
+            rewritten_ends_regain_quality,
             mate_overlap,
             shift_check_prior_phred,
             shift_check_reach_bp,
@@ -178,6 +185,10 @@ impl ReadPreparation {
 
         [
             ("indel-read-end", text(indel_read_end.spelled())),
+            (
+                "rewritten-ends-regain-quality",
+                ParameterValue::Boolean(rewritten_ends_regain_quality),
+            ),
             ("mate-overlap", text(mate_overlap.spelled())),
             (
                 "shift-check-prior-phred",
@@ -585,7 +596,7 @@ mod tests {
     }
 
     /// Files that agree, written by one build, under this run's own settings: the build, the
-    /// twelve settings and the rule calling will use are listed, and nothing is warned of.
+    /// thirteen settings and the rule calling will use are listed, and nothing is warned of.
     #[test]
     fn files_that_agree_are_listed_and_nothing_is_warned_of() {
         let header = header_recording(Some(&unusual()), Some("abc123"));
@@ -847,6 +858,7 @@ mod tests {
     fn unusual() -> ReadPreparation {
         ReadPreparation {
             indel_read_end: IndelReadEndSetting::ReadsOnly,
+            rewritten_ends_regain_quality: false,
             mate_overlap: MateOverlapRule::SummedPair,
             shift_check_prior_phred: Some(42.5),
             shift_check_reach_bp: 61,
@@ -873,6 +885,10 @@ mod tests {
         let text = |value: &str| ParameterValue::String(value.to_owned());
         let expected: BTreeMap<String, ParameterValue> = [
             ("read-preparation-indel-read-end", text("reads-only")),
+            (
+                "read-preparation-rewritten-ends-regain-quality",
+                ParameterValue::Boolean(false),
+            ),
             ("read-preparation-mate-overlap", text("sum")),
             (
                 "read-preparation-shift-check-prior-phred",
@@ -993,6 +1009,6 @@ mod tests {
             in_force.partial_read_rescore_min_indel_bp,
             generator.clipped_partials_min_indel_len
         );
-        assert_eq!(in_force.parameters().len(), 12);
+        assert_eq!(in_force.parameters().len(), 13);
     }
 }

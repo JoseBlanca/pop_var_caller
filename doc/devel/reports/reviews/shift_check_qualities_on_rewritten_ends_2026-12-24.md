@@ -1,5 +1,10 @@
 # Review: the base qualities the shift check lowers, on read ends the indel rule rewrites
 
+*Added on merging, 2026-12-24: the owner made the correction the default. `PVC_SHIFT_RESTORE=off`
+gives the behaviour this report calls "off"; where the text below says "off by default" it
+describes the branch as measured. A psp records the setting as
+`read-preparation-rewritten-ends-regain-quality`.*
+
 Date: 2026-12-24. Code: branch `shift-restore`, two commits on top of `principled` at `d65fb00b`.
 Every count and every table below was measured for this review, on rick, with one binary built
 from that branch. Nothing is merged.

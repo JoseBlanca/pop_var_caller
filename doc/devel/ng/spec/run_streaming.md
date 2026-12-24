@@ -780,6 +780,7 @@ merge — and not a second cut through the genome. Which axis is worth building 
   | key (after `read-preparation-`) | switch | what it records | default on 2026-12-24 |
   |---|---|---|---|
   | `indel-read-end` | `PVC_INDEL_READ_END` | whether a read end that stops inside an indel is re-read as reads are collected (`reads`, `reads-only`), only at calling (`one-base`), or not at all (`off`) | `"reads"` |
+  | `rewritten-ends-regain-quality` | `PVC_SHIFT_RESTORE` | whether a read end rewritten to an indel gets back the base qualities the shift check lowered on the bases laid anew (`indel_read_end.md` §7) | `true` |
   | `mate-overlap` | `PVC_MATE_OVERLAP` | how the two reads of a pair are counted where they overlap: `fragment-posterior`, `fragment` or `sum` | `"fragment-posterior"` |
   | `shift-check-prior-phred` | `PVC_SHIFT_PRIOR_PHRED` | the shift check's prior, in Phred, that a part of a read belongs some bases along; `"off"` where the check did not run | `60.0` |
   | `shift-check-reach-bp` | `PVC_SHIFT_REACH` | how many bases to either side the shift check looks | `500` (60 before 2026-12-23) |
