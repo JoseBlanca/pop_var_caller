@@ -294,7 +294,7 @@ fn records_of(lines: &[String]) -> Vec<String> {
 
 /// The arguments of a calling run over the stored cohort, from a directory beside the psps,
 /// writing `<name>.vcf` and `<name>.log` there, followed by `more`.
-fn calling<'a>(name: &str, more: &[&'a str]) -> Vec<String> {
+fn calling(name: &str, more: &[&str]) -> Vec<String> {
     let mut arguments: Vec<String> = [
         "call-from-psps",
         "--reference",
