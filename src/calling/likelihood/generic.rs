@@ -5226,6 +5226,82 @@ mod tests {
             );
         }
 
+        /// **From a chance of misplacement of zero to one, variant reads never count against the
+        /// variant.** Four reference and four variant reads in one sample, the variant reads' class
+        /// fitted at each chance in turn. At zero the row is the one without the model; as the
+        /// chance rises, what the variant reads add to the heterozygote over the reference
+        /// homozygote falls and stays positive, also above one half, where no cap is applied and
+        /// none is needed; at one the variant reads say nothing and the row is still finite.
+        #[test]
+        fn variant_reads_of_any_misplacement_chance_never_count_against_the_variant() {
+            let alleles = locus(&[b"A", b"C"]);
+            let table = diploid(2);
+            let reads = [observation(0, 0, 4, -28.0), observation(1, 0, 4, -28.0)];
+            let hom_ref = genotype_carrying(&table, &[2, 0]).get() as usize;
+            let het = genotype_carrying(&table, &[1, 1]).get() as usize;
+            let rows = [
+                merge_row(
+                    &reads[0],
+                    ReadClassSplit::of_class(BAND_ONE_IN_PLACE, 4, 240, MisplacementSums::NONE),
+                ),
+                merge_row(
+                    &reads[1],
+                    ReadClassSplit::of_class(BAND_ONE_ELSEWHERE, 4, 240, MisplacementSums::NONE),
+                ),
+            ];
+            let observations = linked(&reads);
+            let evidence =
+                GenericSampleEvidence::new(&observations, 0.0, &[]).with_class_rows(&rows);
+            let support_for_the_heterozygote = |chance: f64| {
+                let scored = stray_row(
+                    &evidence,
+                    &alleles,
+                    &table,
+                    ContaminationMixture::uncontaminated(),
+                    &fitted(&[(BAND_ONE_IN_PLACE, 0.0), (BAND_ONE_ELSEWHERE, chance)])
+                        .with_uniform_elsewhere(),
+                );
+                assert!(
+                    scored.iter().all(|value| value.is_finite()),
+                    "at a chance of {chance}: {scored:?}"
+                );
+                (scored, chance)
+            };
+
+            let (at_zero, _) = support_for_the_heterozygote(0.0);
+            let without_the_model = row(
+                &GenericSampleEvidence::new(&reads, 0.0, &[]),
+                &alleles,
+                &table,
+                &uncalibrated(),
+            );
+            assert!(
+                close(&at_zero, &without_the_model, 1e-12),
+                "{at_zero:?} against {without_the_model:?}"
+            );
+
+            // At one, only the reference reads speak: each is half as likely under the
+            // heterozygote.
+            let (at_one, _) = support_for_the_heterozygote(1.0);
+            let reference_reads_alone = at_one[het] - at_one[hom_ref];
+            assert!(
+                (reference_reads_alone - 4.0 * float::ln(0.5)).abs() < 1e-2,
+                "{at_one:?}"
+            );
+
+            let mut previous = f64::INFINITY;
+            for chance in [0.0, 0.01, 0.3, 0.5, 0.6, 0.9, 0.999] {
+                let (scored, _) = support_for_the_heterozygote(chance);
+                let from_the_variant_reads = scored[het] - scored[hom_ref] - reference_reads_alone;
+                assert!(
+                    from_the_variant_reads > 0.0 && from_the_variant_reads < previous,
+                    "at a chance of {chance} the four variant reads favour the heterozygote by \
+                     {from_the_variant_reads}, after {previous}"
+                );
+                previous = from_the_variant_reads;
+            }
+        }
+
         /// **Test 2.** With a fitted table, a read's MAPQ enters once: the mapping-quality contrast
         /// is off, so reads whose MAPQs differ between alleles score as the same reads would at one
         /// MAPQ, with the table's chances as their misplacement weights. With the table absent the
