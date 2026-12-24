@@ -14,11 +14,6 @@ use crate::region_typing::segment_criteria::{
 use crate::region_typing::{DEFAULT_MAX_STR_BUNDLE_LEN, DEFAULT_MAX_STR_LEN};
 
 /// Parse an argument vector into this subcommand's arguments, refusing any other subcommand.
-/// The VCF a run of `args` writes.
-fn vcf_of(args: &CallFromPspsArgs) -> &Path {
-    args.output.as_deref().expect("the test names an output")
-}
-
 fn args_of(argv: &[&str]) -> CallFromPspsArgs {
     match Cli::parse_from(argv).cmd {
         PopVarCallerCommand::CallFromPsps(args) => args,
@@ -46,7 +41,7 @@ fn the_subcommand_is_spelled_call_from_psps() {
     let args = args_of(&a_defaults_run());
     assert_eq!(args.reference, PathBuf::from("ref.fa"));
     assert_eq!(args.psps, vec![PathBuf::from("zeta.psp")]);
-    assert_eq!(args.output, Some(PathBuf::from("calls.vcf")));
+    assert_eq!(args.output, PathBuf::from("calls.vcf"));
     assert!(
         Cli::try_parse_from(["pvc", SUBCOMMAND, "--help"])
             .expect_err("--help exits")
@@ -81,75 +76,6 @@ fn a_run_that_names_neither_a_parameters_file_nor_the_defaults_is_refused() {
     for named in ["--parameters", "--defaults", "pvc estimate-parameters"] {
         assert!(rendered.contains(named), "{named} missing from: {rendered}");
     }
-}
-
-/// **`--inbreeding-segments` takes its four words and no other, and is optional.**
-#[test]
-fn the_inbreeding_segments_option_takes_its_four_words() {
-    assert_eq!(args_of(&a_defaults_run()).inbreeding_segments, None);
-    for (word, taken) in [
-        ("estimate", InbreedingSegments::Estimate),
-        ("use", InbreedingSegments::Use),
-        ("estimate-and-call", InbreedingSegments::EstimateAndCall),
-        ("off", InbreedingSegments::Off),
-    ] {
-        let mut argv = a_defaults_run();
-        argv.extend(["--inbreeding-segments", word]);
-        assert_eq!(args_of(&argv).inbreeding_segments, Some(taken));
-    }
-    let mut argv = a_defaults_run();
-    argv.extend(["--inbreeding-segments", "on"]);
-    let refused = Cli::try_parse_from(argv)
-        .expect_err("`on` is not one of the four")
-        .to_string();
-    assert!(refused.contains("estimate-and-call"), "{refused}");
-}
-
-/// **`--output` may be left out only by a run that writes no calls.** The parser takes a
-/// command line without it, because it cannot tell an `estimate` run from the others; the
-/// command refuses the others before it reads anything (the psp named does not exist), and an
-/// `estimate` run gets as far as its own first check, the parameters file it needs.
-#[test]
-fn only_a_run_that_writes_no_calls_goes_without_an_output() {
-    let without_an_output = |more: &[&'static str]| {
-        let mut argv = vec![
-            "pvc",
-            "call-from-psps",
-            "--reference",
-            "ref.fa",
-            "--psp",
-            "zeta.psp",
-            "--defaults",
-        ];
-        argv.extend(more);
-        run_call_from_psps(&args_of(&argv)).expect_err("none of these runs can start")
-    };
-    for calls in [
-        &[][..],
-        &["--inbreeding-segments", "off"],
-        &["--inbreeding-segments", "use"],
-        &["--inbreeding-segments", "estimate-and-call"],
-    ] {
-        let refused = without_an_output(calls);
-        assert!(
-            matches!(refused, CallFromPspsCliError::NoOutput),
-            "{calls:?} got: {refused:?}"
-        );
-        let rendered = refused.to_string();
-        assert!(
-            rendered.contains("--output") && rendered.contains("--inbreeding-segments estimate"),
-            "{rendered}"
-        );
-    }
-    let refused = without_an_output(&["--inbreeding-segments", "estimate"]);
-    assert!(
-        matches!(
-            refused,
-            CallFromPspsCliError::Autozygosity(AutozygosityStepError::NeedsParametersFile)
-        ),
-        "got: {refused:?}"
-    );
-    assert!(refused.to_string().contains("--inbreeding-segments"));
 }
 
 /// **`--regions` parses, and is optional**: a run without it calls the psps' whole ground.
@@ -296,8 +222,8 @@ fn a_cohort_of_psps_walked_over(walked: Option<&str>) -> (ACohortOnDisk, CallFro
         reference: cohort.reference.clone(),
         catalog: Some(cohort.catalog.clone()),
         psps: vec![psp_path_for(&psps, "zeta"), psp_path_for(&psps, "alpha")],
-        output: Some(cohort.directory.path().join("calls.vcf")),
-        inbreeding_segments: None,
+        output: cohort.directory.path().join("calls.vcf"),
+        no_inbreeding_segments: false,
         regions: None,
         parameters: None,
         defaults: true,
@@ -328,16 +254,16 @@ fn the_command_writes_a_vcf_and_logs_its_parameters() {
 
     run_call_from_psps(&args).expect("a cohort of stored samples calls");
 
-    assert!(vcf_of(&args).is_file(), "the VCF is at {:?}", args.output);
+    assert!(args.output.is_file(), "the VCF is at {:?}", args.output);
     let parameters = crate::cli::calling_run::parameters_the_run_logged(
-        vcf_of(&args),
+        &args.output,
         args.calling.log.as_deref(),
     );
     assert!(
         parameters.is_file(),
         "the run's log holds its parameters, copied out to {parameters:?}",
     );
-    let vcf = std::fs::read_to_string(vcf_of(&args)).expect("the VCF reads");
+    let vcf = std::fs::read_to_string(&args.output).expect("the VCF reads");
     let columns = vcf
         .lines()
         .find(|line| line.starts_with("#CHROM"))
@@ -454,8 +380,8 @@ fn a_cohort_is_called_under_the_repeat_settings_its_psps_were_written_with() {
         catalog: Some(cohort.catalog.clone()),
         reference: cohort.reference.clone(),
         psps: vec![psp_path_for(&psps, "zeta"), psp_path_for(&psps, "alpha")],
-        output: Some(cohort.directory.path().join("pure.vcf")),
-        inbreeding_segments: None,
+        output: cohort.directory.path().join("pure.vcf"),
+        no_inbreeding_segments: false,
         calling: crate::cli::calling_run::CallingFlags {
             log: Some(cohort.directory.path().join("pure.log")),
             tmp_dir: None,
@@ -483,7 +409,7 @@ fn a_cohort_is_called_under_the_repeat_settings_its_psps_were_written_with() {
 #[test]
 fn an_output_that_names_a_directory_is_refused_by_the_command() {
     let (cohort, mut args) = a_cohort_of_psps();
-    args.output = Some(cohort.directory.path().to_path_buf());
+    args.output = cohort.directory.path().to_path_buf();
 
     let refused = run_call_from_psps(&args).expect_err("a directory is not somewhere for a VCF");
 
@@ -496,13 +422,11 @@ fn an_output_that_names_a_directory_is_refused_by_the_command() {
 #[test]
 fn an_output_in_a_missing_directory_is_refused_by_the_command() {
     let (cohort, mut args) = a_cohort_of_psps();
-    args.output = Some(
-        cohort
-            .directory
-            .path()
-            .join("no-such-directory")
-            .join("calls.vcf"),
-    );
+    args.output = cohort
+        .directory
+        .path()
+        .join("no-such-directory")
+        .join("calls.vcf");
 
     let refused = run_call_from_psps(&args).expect_err("there is no directory to write into");
 
@@ -535,7 +459,7 @@ fn regions_outside_the_psps_are_refused_before_the_reference_is_read() {
     std::fs::write(&asked, "chr1\t0\t100\nchr2\t0\t200\n").expect("the BED is written");
     args.regions = Some(asked.clone());
     args.reference = cohort.directory.path().join("no-such-reference.fa");
-    args.output = Some(cohort.directory.path().join("refused.vcf"));
+    args.output = cohort.directory.path().join("refused.vcf");
 
     let refused = run_call_from_psps(&args).expect_err("two pieces lie outside the psps");
 
@@ -559,9 +483,9 @@ Remove these regions from the BED, or write the psps again over regions that inc
             asked.display()
         ),
     );
-    assert!(!vcf_of(&args).exists(), "no VCF is written");
+    assert!(!args.output.exists(), "no VCF is written");
     assert!(
-        !PathBuf::from(format!("{}.tmp", vcf_of(&args).display())).exists(),
+        !PathBuf::from(format!("{}.tmp", args.output.display())).exists(),
         "nor begun"
     );
 }
@@ -579,7 +503,7 @@ fn a_line_that_is_part_of_a_psp_region_is_refused_before_the_reference_is_read()
     std::fs::write(&asked, "chr1\t0\t100\nchr2\t0\t150\n").expect("the BED is written");
     args.regions = Some(asked.clone());
     args.reference = cohort.directory.path().join("no-such-reference.fa");
-    args.output = Some(cohort.directory.path().join("refused.vcf"));
+    args.output = cohort.directory.path().join("refused.vcf");
 
     let refused = run_call_from_psps(&args).expect_err("line 2 is part of chr2");
 
@@ -600,7 +524,7 @@ To call that region, write the line as `chr2 0 200`.",
             asked.display()
         ),
     );
-    assert!(!vcf_of(&args).exists(), "no VCF is written");
+    assert!(!args.output.exists(), "no VCF is written");
 }
 
 /// **Psps written over a panel: a whole panel region is called, and a line cutting one is
@@ -613,14 +537,14 @@ fn a_panel_region_is_called_whole_and_a_cut_inside_it_is_refused() {
     let whole = cohort.directory.path().join("whole.bed");
     std::fs::write(&whole, "chr2\t50\t150\n").expect("the BED is written");
     args.regions = Some(whole);
-    args.output = Some(cohort.directory.path().join("chr2.vcf"));
+    args.output = cohort.directory.path().join("chr2.vcf");
     run_call_from_psps(&args).expect("a whole panel region calls");
-    assert!(vcf_of(&args).is_file(), "the VCF is written");
+    assert!(args.output.is_file(), "the VCF is written");
 
     let cut = cohort.directory.path().join("cut.bed");
     std::fs::write(&cut, "chr2\t50\t100\n").expect("the BED is written");
     args.regions = Some(cut.clone());
-    args.output = Some(cohort.directory.path().join("refused.vcf"));
+    args.output = cohort.directory.path().join("refused.vcf");
     let refused = run_call_from_psps(&args).expect_err("chr2 50 100 is part of chr2 50 150");
     assert_eq!(
         crate::error_render::format_error_chain(&refused),
@@ -632,7 +556,7 @@ To call that region, write the line as `chr2 50 150`.",
             cut.display()
         ),
     );
-    assert!(!vcf_of(&args).exists(), "no VCF is written");
+    assert!(!args.output.exists(), "no VCF is written");
 }
 
 /// **A `--regions` naming a contig the reference lacks is the BED reader's refusal**, the one
@@ -643,7 +567,7 @@ fn regions_naming_a_contig_the_reference_lacks_are_refused() {
     let asked = cohort.directory.path().join("asked.bed");
     std::fs::write(&asked, "chr1\t0\t100\nchr7\t0\t10\n").expect("the BED is written");
     args.regions = Some(asked);
-    args.output = Some(cohort.directory.path().join("refused.vcf"));
+    args.output = cohort.directory.path().join("refused.vcf");
 
     let refused = run_call_from_psps(&args).expect_err("there is no chr7");
 
@@ -652,7 +576,7 @@ fn regions_naming_a_contig_the_reference_lacks_are_refused() {
         rendered.contains("BED line 2: contig `chr7` is not in the reference contig list"),
         "and got: {rendered}"
     );
-    assert!(!vcf_of(&args).exists(), "no VCF is written");
+    assert!(!args.output.exists(), "no VCF is written");
 }
 
 /// **A `--regions` naming every region the psps cover calls exactly what a run without it
@@ -667,8 +591,8 @@ fn regions_equal_to_the_psps_ground_call_what_no_regions_calls() {
         .expect("the BED is written");
     let with_regions = CallFromPspsArgs {
         regions: Some(asked),
-        output: Some(cohort.directory.path().join("with_regions.vcf")),
-        inbreeding_segments: None,
+        output: cohort.directory.path().join("with_regions.vcf"),
+        no_inbreeding_segments: false,
         ..plain.clone()
     };
 
@@ -682,10 +606,7 @@ fn regions_equal_to_the_psps_ground_call_what_no_regions_calls() {
             .map(str::to_owned)
             .collect()
     };
-    assert_eq!(
-        comparable(vcf_of(&with_regions)),
-        comparable(vcf_of(&plain))
-    );
+    assert_eq!(comparable(&with_regions.output), comparable(&plain.output));
 }
 
 /// **A `--regions` naming one contig of what the psps cover calls that contig.** Whether the
@@ -697,11 +618,11 @@ fn one_contig_of_what_the_psps_cover_is_called() {
     let asked = cohort.directory.path().join("chr2.bed");
     std::fs::write(&asked, "chr2\t0\t200\n").expect("the BED is written");
     args.regions = Some(asked);
-    args.output = Some(cohort.directory.path().join("chr2.vcf"));
+    args.output = cohort.directory.path().join("chr2.vcf");
 
     run_call_from_psps(&args).expect("one contig of what the psps cover calls");
 
-    assert!(vcf_of(&args).is_file(), "the VCF is written");
+    assert!(args.output.is_file(), "the VCF is written");
 }
 
 /// **A `--ploidy` that disagrees with the parameters file is refused** — a file's numbers were
@@ -716,7 +637,7 @@ fn a_ploidy_that_is_not_the_parameters_files_is_refused_by_the_command() {
     let supplied = cohort.directory.path().join("supplied.parameters.toml");
     std::fs::rename(
         crate::cli::calling_run::parameters_the_run_logged(
-            vcf_of(&args),
+            &args.output,
             args.calling.log.as_deref(),
         ),
         &supplied,
@@ -746,7 +667,7 @@ fn the_parameters_a_previous_run_wrote_bind_to_this_cohort() {
     let supplied = cohort.directory.path().join("supplied.parameters.toml");
     std::fs::rename(
         crate::cli::calling_run::parameters_the_run_logged(
-            vcf_of(&args),
+            &args.output,
             args.calling.log.as_deref(),
         ),
         &supplied,
@@ -755,6 +676,9 @@ fn the_parameters_a_previous_run_wrote_bind_to_this_cohort() {
 
     args.parameters = Some(supplied);
     args.defaults = false;
+    // A file a calling run logged does not say whether inbreeding segments were estimated for
+    // it, and such a file is refused unless the run is told to call without them.
+    args.no_inbreeding_segments = true;
 
     run_call_from_psps(&args).expect("its own parameters bind to the cohort that produced them");
 }
@@ -769,7 +693,7 @@ fn parameters_that_name_another_cohorts_samples_are_refused() {
     let supplied = cohort.directory.path().join("supplied.parameters.toml");
     std::fs::rename(
         crate::cli::calling_run::parameters_the_run_logged(
-            vcf_of(&args),
+            &args.output,
             args.calling.log.as_deref(),
         ),
         &supplied,
@@ -803,7 +727,7 @@ fn a_run_asking_for_the_filter_writes_a_calibrated_file() {
 
     run_call_from_psps(&args).expect("the filter finishes a run now");
 
-    let written = std::fs::read_to_string(vcf_of(&args)).expect("the calls are on disk");
+    let written = std::fs::read_to_string(&args.output).expect("the calls are on disk");
     assert!(
         written.contains("##paralogFilter=target_fdr=0.0100;"),
         "the header must say what the filter was calibrated to: {}",
@@ -814,7 +738,7 @@ fn a_run_asking_for_the_filter_writes_a_calibrated_file() {
         "and it must declare the filter it may have applied"
     );
     assert!(
-        !std::path::Path::new(&format!("{}.paralog-spill.tmp", vcf_of(&args).display())).exists(),
+        !std::path::Path::new(&format!("{}.paralog-spill.tmp", args.output.display())).exists(),
         "the spill must not outlive the run"
     );
     drop(cohort);
@@ -878,7 +802,7 @@ fn a_paralog_target_that_is_not_a_fraction_is_refused() {
             "expected {asked} to be refused as not a fraction, got {refused:?}"
         );
         assert!(
-            !vcf_of(&args).exists(),
+            !args.output.exists(),
             "the run was refused after opening the output"
         );
     }
@@ -896,7 +820,7 @@ fn a_run_writes_back_the_starts_its_file_carried() {
     let supplied = cohort.directory.path().join("supplied.parameters.toml");
     let mut file = ParametersFile::from_toml(
         &std::fs::read_to_string(crate::cli::calling_run::parameters_the_run_logged(
-            vcf_of(&args),
+            &args.output,
             args.calling.log.as_deref(),
         ))
         .expect("the run wrote its file"),
@@ -923,16 +847,19 @@ fn a_run_writes_back_the_starts_its_file_carried() {
     file.fitted_from.snp_indel_fit_starts = Some(starts.clone());
     std::fs::write(&supplied, file.to_toml()).expect("the supplied file is written");
     std::fs::remove_file(crate::cli::calling_run::parameters_the_run_logged(
-        vcf_of(&args),
+        &args.output,
         args.calling.log.as_deref(),
     ))
     .expect("the first run's file is removed");
     args.parameters = Some(supplied);
     args.defaults = false;
+    // A file a calling run logged does not say whether inbreeding segments were estimated for
+    // it, and such a file is refused unless the run is told to call without them.
+    args.no_inbreeding_segments = true;
     run_call_from_psps(&args).expect("a run handed its own kind of file binds it");
     let written = ParametersFile::from_toml(
         &std::fs::read_to_string(crate::cli::calling_run::parameters_the_run_logged(
-            vcf_of(&args),
+            &args.output,
             args.calling.log.as_deref(),
         ))
         .expect("the run wrote its file"),
@@ -956,7 +883,7 @@ fn a_runs_logged_parameters_carry_the_informational_tables_its_file_held() {
     run_call_from_psps(&args).expect("a defaults run writes the parameters it scored with");
     let mut file = ParametersFile::from_toml(
         &std::fs::read_to_string(crate::cli::calling_run::parameters_the_run_logged(
-            vcf_of(&args),
+            &args.output,
             args.calling.log.as_deref(),
         ))
         .expect("the run logged its parameters"),
@@ -996,11 +923,14 @@ fn a_runs_logged_parameters_carry_the_informational_tables_its_file_held() {
     std::fs::write(&supplied, file.to_toml()).expect("the supplied file is written");
     args.parameters = Some(supplied);
     args.defaults = false;
-    args.output = Some(cohort.directory.path().join("with_tables.vcf"));
+    // A file a calling run logged does not say whether inbreeding segments were estimated for
+    // it, and such a file is refused unless the run is told to call without them.
+    args.no_inbreeding_segments = true;
+    args.output = cohort.directory.path().join("with_tables.vcf");
     args.calling.log = None;
     run_call_from_psps(&args).expect("a run handed a file with both tables binds it");
     let logged = std::fs::read_to_string(crate::cli::calling_run::parameters_the_run_logged(
-        vcf_of(&args),
+        &args.output,
         args.calling.log.as_deref(),
     ))
     .expect("the run logged its parameters");
@@ -1016,20 +946,20 @@ fn a_runs_logged_parameters_carry_the_informational_tables_its_file_held() {
 fn explaining_loci_writes_the_explanation_and_the_same_vcf() {
     let (cohort, plain) = a_cohort_of_psps();
     run_call_from_psps(&plain).expect("a cohort of stored samples calls");
-    let plain_vcf = std::fs::read_to_string(vcf_of(&plain)).expect("the VCF reads");
+    let plain_vcf = std::fs::read_to_string(&plain.output).expect("the VCF reads");
 
     let directory = cohort.directory.path();
     let bed = directory.join("explain.bed");
     let tsv = directory.join("explain.tsv");
     std::fs::write(&bed, "chr1\t0\t100\n").expect("the BED is written");
     let explained = CallFromPspsArgs {
-        output: Some(directory.join("explained.vcf")),
-        inbreeding_segments: None,
+        output: directory.join("explained.vcf"),
+        no_inbreeding_segments: false,
         explain_loci: Some(vec![bed, tsv.clone()]),
         ..plain.clone()
     };
     run_call_from_psps(&explained).expect("the same cohort calls while explaining");
-    let explained_vcf = std::fs::read_to_string(vcf_of(&explained)).expect("the VCF reads");
+    let explained_vcf = std::fs::read_to_string(&explained.output).expect("the VCF reads");
 
     let comparable = |vcf: &str| -> Vec<String> {
         vcf.lines()
@@ -1060,145 +990,6 @@ fn explaining_loci_writes_the_explanation_and_the_same_vcf() {
         assert_eq!(fields.len(), crate::run::explain::COLUMNS.len(), "{row}");
         assert_eq!(fields[0], "chr1", "{row}");
     }
-}
-
-/// **The first pass scores a deep sample with the foreign share `estimate-parameters` wrote for
-/// it** (`read_stray_floor_in_census.md` §5.1, §5.7), so the inbreeding segments are fitted under
-/// the contamination calling uses.
-///
-/// A cohort of a deep sample (`one`, about 18 reads a position, two read groups) and a shallow one
-/// (`two`, about five) is walked and fitted. Its file gives `one`'s read groups rows without a
-/// floor (the fixture's only site in `one` is a heterozygote), so no `s`. The first pass is run
-/// over that file, and again over the same file with `s = 0.3` planted on `one`'s two rows: the
-/// deep sample's emission likelihoods move, and the shallow sample's, scored from its own reads
-/// with every table absent, do not.
-#[test]
-fn the_first_pass_scores_a_deep_sample_with_its_foreign_share() {
-    use crate::calling::local_inbreeding::emission_file::read_samples;
-    use crate::calling::parameters_file::{FITTED_BY_ESTIMATE_PARAMETERS, ParametersFile};
-    use crate::cli::estimate_parameters::{EstimateParametersArgs, run_estimate_parameters};
-    use crate::cli::test_fixtures::{
-        AVaryingCohort, a_shallow_varying_cohort_with_sequencing_errors_on_disk,
-        a_varying_cohort_with_sequencing_errors_on_disk,
-    };
-    let deep = a_varying_cohort_with_sequencing_errors_on_disk();
-    let shallow = a_shallow_varying_cohort_with_sequencing_errors_on_disk();
-    let cohort = AVaryingCohort {
-        reference: deep.reference.clone(),
-        catalog: deep.catalog.clone(),
-        alignments: vec![deep.alignments[0].clone(), shallow.alignments[1].clone()],
-        samples: deep.samples.clone(),
-        directory: tempfile::tempdir().expect("a temporary directory"),
-        _files: Vec::new(),
-    };
-    let directory = cohort.directory.path();
-    let psps = directory.join("psps");
-    run_generate_psps(&GeneratePspsArgs {
-        call_satellites: false,
-        generic_path_only: false,
-        reference: cohort.reference.clone(),
-        catalog: Some(cohort.catalog.clone()),
-        alignments: cohort.alignments.clone(),
-        output_dir: psps.clone(),
-        regions: None,
-        force: false,
-        min_copies: MinCopies::default(),
-        min_period: DEFAULT_MIN_PERIOD,
-        max_period: DEFAULT_MAX_PERIOD,
-        max_str_len: DEFAULT_MAX_STR_LEN,
-        max_str_bundle_len: DEFAULT_MAX_STR_BUNDLE_LEN,
-        min_purity: DEFAULT_MIN_PURITY,
-        max_depth: crate::locus_generation::pileup::DEFAULT_MAX_READS_PER_POSITION,
-    })
-    .expect("the cohort walks into psps");
-    let fitted = directory.join("fitted.parameters.toml");
-    run_estimate_parameters(&EstimateParametersArgs {
-        reference: cohort.reference.clone(),
-        catalog: Some(cohort.catalog.clone()),
-        psps: vec![psps.clone()],
-        output: fitted.clone(),
-        force: false,
-        log: None,
-        ploidy: 2,
-        inbreeding: None,
-        str_param_estimates_at_once: None,
-        skip_contamination: false,
-        sequencing_batches: None,
-        start_from: None,
-        threads: 0,
-    })
-    .expect("the cohort fits");
-
-    let file = ParametersFile::from_toml(&std::fs::read_to_string(&fitted).expect("it reads"))
-        .expect("it parses");
-    let section = file.misplacement.clone().expect("the deep sample has rows");
-    assert_eq!(section.read_groups.len(), 2, "{section:#?}");
-    assert!(section.read_groups.iter().all(|row| row.sample == "one"
-        && row.fitted_by == FITTED_BY_ESTIMATE_PARAMETERS
-        && row.foreign_share.is_none()));
-    let mut planted = file.clone();
-    for row in &mut planted
-        .misplacement
-        .as_mut()
-        .expect("the section")
-        .read_groups
-    {
-        row.foreign_share = Some(0.3);
-        row.foreign_share_from = "floor".to_owned();
-    }
-    planted.validate().expect("the planted file is valid");
-    let with_share = directory.join("planted.parameters.toml");
-    std::fs::write(&with_share, planted.to_toml()).expect("the planted file writes");
-
-    let first_pass_over = |parameters: &Path, name: &str| {
-        let emission = directory.join(name);
-        run_one_pass(
-            &CallFromPspsArgs {
-                reference: cohort.reference.clone(),
-                catalog: Some(cohort.catalog.clone()),
-                psps: cohort
-                    .samples
-                    .iter()
-                    .map(|sample| psp_path_for(&psps, sample))
-                    .collect(),
-                output: Some(directory.join("unused.vcf")),
-                inbreeding_segments: None,
-                regions: None,
-                parameters: Some(parameters.to_path_buf()),
-                defaults: false,
-                locus_builder_regions_len: None,
-                psp_prefetch_bytes: crate::run::psp_prefetch::DEFAULT_PSP_PREFETCH_BUDGET_BYTES,
-                max_reads_per_position: None,
-                max_depth: crate::run::depth_ceiling::DEFAULT_MAX_READ_GROUP_DEPTH,
-                explain_loci: None,
-                // One log a pass: the first pass opens the run's log and refuses one already there.
-                calling: crate::cli::calling_run::CallingFlags {
-                    log: Some(directory.join(format!("{name}.log"))),
-                    ..crate::cli::calling_run::CallingFlags::for_tests()
-                },
-                advanced: crate::cli::calling_run::AdvancedCallingFlags::for_tests(),
-            },
-            Pass::First {
-                emission: &emission,
-                then_calls: false,
-            },
-        )
-        .expect("the first pass runs")
-        .expect("and returns its outcome");
-        read_samples(&emission, 2, &[0, 1]).expect("the emission file reads")
-    };
-    let without = first_pass_over(&fitted, "without.bin");
-    let with = first_pass_over(&with_share, "with.bin");
-    assert!(!without.headers.is_empty(), "the first pass scored a site");
-    assert_eq!(without.headers.len(), with.headers.len());
-    assert_ne!(
-        without.likelihoods[0], with.likelihoods[0],
-        "the deep sample is scored with its s"
-    );
-    assert_eq!(
-        without.likelihoods[1], with.likelihoods[1],
-        "the shallow sample is scored from its own reads, every table absent"
-    );
 }
 
 /// **A deep sample with no row `estimate-parameters` wrote is refused** by the command, naming the
@@ -1272,8 +1063,8 @@ fn a_file_without_the_deep_samples_rows_is_refused_by_the_command() {
             .iter()
             .map(|sample| psp_path_for(&psps, sample))
             .collect(),
-        output: Some(directory.join("calls.vcf")),
-        inbreeding_segments: None,
+        output: directory.join("calls.vcf"),
+        no_inbreeding_segments: false,
         regions: None,
         parameters: Some(fitted),
         defaults: false,

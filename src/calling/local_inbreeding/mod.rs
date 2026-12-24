@@ -1,7 +1,8 @@
 //! **A sample's inbreeding coefficient along its genome** (`doc/devel/ng/spec/local_autozygosity.md`).
 //!
-//! On by default in `call-from-psps` when it is given a parameters file at ploidy 2;
-//! `--inbreeding-segments off` turns it off.
+//! `estimate-parameters` estimates the segments after its fits, and `call-from-psps` calls with
+//! them when it is given that parameters file at ploidy 2; `--no-inbreeding-segments` calls
+//! without them.
 //! [`model`] is the two-state model; [`emission_file`] holds what the first pass over the psps
 //! writes; [`segments`] holds what calling reads. The coefficient a locus is called with reaches
 //! calling in the run's own parameters (`FrozenParameters::local_inbreeding`) and

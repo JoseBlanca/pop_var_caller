@@ -1,0 +1,629 @@
+//! **The inbreeding segments, as a person runs pvc**: the `pvc` binary itself, on a small cohort
+//! it stores and fits, following the large-cohort recipe of the user guide
+//! (`doc/user/recipes.md`, "A large cohort on a cluster"): one psp per sample, one
+//! `estimate-parameters` run, then one calling run per chromosome.
+//!
+//! What only the process can show: `estimate-parameters` leaves the parameters file and the
+//! segments file complete; `call-from-psps` reads both and changes neither; calling jobs that
+//! share them and run at the same time call what one run over everything calls; and a
+//! parameters file whose segments are missing, or that does not say whether they were
+//! estimated, is refused.
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use noodles_bam as bam;
+use noodles_csi::binning_index::Indexer;
+use noodles_csi::binning_index::index::reference_sequence::bin::Chunk;
+use noodles_csi::binning_index::index::reference_sequence::index::BinnedIndex;
+use noodles_sam as sam;
+use noodles_sam::alignment::Record as _;
+use noodles_sam::alignment::RecordBuf;
+use noodles_sam::alignment::io::Write as _;
+use noodles_sam::alignment::record::cigar::op::{Kind, Op};
+use noodles_sam::alignment::record::data::field::Tag;
+use noodles_sam::alignment::record::{Flags, MappingQuality};
+use noodles_sam::alignment::record_buf::data::field::Value;
+use noodles_sam::alignment::record_buf::{Cigar, QualityScores, Sequence};
+
+/// The two chromosomes of the reference, each of [`CONTIG_LENGTH`] bases.
+const CONTIGS: [&str; 2] = ["chr01", "chr02"];
+const CONTIG_LENGTH: usize = 600;
+/// A repeat of ten `GT`, so that the parameter fit has a repeat to read.
+const REPEAT: (usize, usize) = (200, 220);
+/// The samples, and the position at which each is heterozygous, on both chromosomes.
+const SAMPLES: [(&str, usize); 6] = [
+    ("s1", 60),
+    ("s2", 120),
+    ("s3", 300),
+    ("s4", 360),
+    ("s5", 420),
+    ("s6", 480),
+];
+
+/// The variables of the step that a test may set; each is unset unless the test sets it, whatever
+/// the test suite was started under.
+const STEP_VARIABLES: [&str; 2] = ["PVC_AUTOZYGOSITY", "PVC_AUTOZYGOSITY_PRIOR"];
+
+/// `pvc`, about to run from `directory` with `environment` added to its environment.
+fn pvc_command(directory: &Path, environment: &[(&str, &str)], arguments: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pvc"));
+    command.args(arguments).current_dir(directory);
+    for variable in STEP_VARIABLES {
+        command.env_remove(variable);
+    }
+    command.envs(environment.iter().copied());
+    command
+}
+
+/// Run `pvc` with `arguments`, from `directory`, with `environment` added to its environment.
+fn pvc(directory: &Path, environment: &[(&str, &str)], arguments: &[&str]) -> Output {
+    let output = pvc_command(directory, environment, arguments)
+        .output()
+        .expect("pvc starts");
+    assert!(
+        output.status.success(),
+        "pvc {} failed:\n{}",
+        arguments.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+/// The same, for a run that must be refused: what it printed.
+fn pvc_refused(directory: &Path, environment: &[(&str, &str)], arguments: &[&str]) -> String {
+    let output = pvc_command(directory, environment, arguments)
+        .output()
+        .expect("pvc starts");
+    assert!(
+        !output.status.success(),
+        "pvc {} must be refused",
+        arguments.join(" ")
+    );
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// One chromosome's bases: no base equal to the one before it, so nothing but [`REPEAT`] is a
+/// repeat.
+fn the_bases() -> Vec<u8> {
+    let mut bases = Vec::with_capacity(CONTIG_LENGTH);
+    let mut state: u32 = 0x5EED_1234;
+    while bases.len() < CONTIG_LENGTH {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let base = b"ACGT"[((state >> 16) & 3) as usize];
+        if bases.last() != Some(&base) {
+            bases.push(base);
+        }
+    }
+    for (offset, base) in bases[REPEAT.0..REPEAT.1].iter_mut().enumerate() {
+        *base = b"GT"[offset % 2];
+    }
+    bases
+}
+
+/// **One sample's alignment file, with its index**: reads of 100 bases starting every 5, on both
+/// chromosomes. Every second read carries another base at `site`, which makes the sample
+/// heterozygous there, and about one read in four carries one wrong base somewhere else, so that
+/// the fit has sequencing errors to measure.
+fn an_alignment_file(directory: &Path, sample: &str, site: usize, bases: &[u8]) -> PathBuf {
+    let header: sam::Header = format!(
+        "@HD\tVN:1.6\tSO:coordinate\n\
+         @SQ\tSN:{}\tLN:{CONTIG_LENGTH}\n\
+         @SQ\tSN:{}\tLN:{CONTIG_LENGTH}\n\
+         @RG\tID:rg-{sample}\tSM:{sample}\n",
+        CONTIGS[0], CONTIGS[1]
+    )
+    .parse()
+    .expect("the SAM header parses");
+    let another_base = |base: u8| match base {
+        b'A' => b'C',
+        b'C' => b'G',
+        b'G' => b'T',
+        _ => b'A',
+    };
+    let path = directory.join(format!("{sample}.bam"));
+    let mut writer = bam::io::Writer::new(File::create(&path).expect("the BAM is created"));
+    writer.write_header(&header).expect("the header is written");
+    for contig in 0..CONTIGS.len() {
+        for index in 0..CONTIG_LENGTH / 5 {
+            let start = index * 5;
+            let mut sequence = bases[start..(start + 100).min(CONTIG_LENGTH)].to_vec();
+            let carries_the_other_allele = index % 2 == 0;
+            if carries_the_other_allele && (start..start + sequence.len()).contains(&site) {
+                sequence[site - start] = another_base(bases[site]);
+            }
+            let mut hash = (index as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ sample.bytes().fold(0_u64, |hash, byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0xD1B5_4A32_D192_ED03)
+                });
+            hash ^= hash >> 29;
+            let offset = (hash % sequence.len() as u64) as usize;
+            if (hash >> 40).is_multiple_of(4) && start + offset != site {
+                sequence[offset] = another_base(sequence[offset]);
+            }
+            // Both strands, for each allele.
+            let forward = if carries_the_other_allele {
+                index % 8 != 6
+            } else {
+                index % 8 == 1
+            };
+            let mut record = RecordBuf::builder()
+                .set_name(format!("{sample}-c{contig}-r{index}").as_bytes())
+                .set_reference_sequence_id(contig)
+                .set_flags(if forward {
+                    Flags::empty()
+                } else {
+                    Flags::REVERSE_COMPLEMENTED
+                })
+                .set_mapping_quality(MappingQuality::new(60).expect("a mapping quality"))
+                .set_alignment_start(
+                    noodles_core::Position::try_from(start + 1).expect("a 1-based position"),
+                )
+                .set_cigar(Cigar::from(vec![Op::new(Kind::Match, sequence.len())]))
+                .set_quality_scores(QualityScores::from(vec![35_u8; sequence.len()]))
+                .set_sequence(Sequence::from(sequence))
+                .build();
+            record.data_mut().insert(
+                Tag::READ_GROUP,
+                Value::String(format!("rg-{sample}").into_bytes().into()),
+            );
+            writer
+                .write_alignment_record(&header, &record)
+                .expect("the read is written");
+        }
+    }
+    writer.try_finish().expect("the BAM is finished");
+
+    // pvc refuses an unindexed file and never builds an index itself.
+    let mut reader = bam::io::reader::Builder
+        .build_from_path(&path)
+        .expect("the BAM opens");
+    reader.read_header().expect("the header reads");
+    let mut indexer: Indexer<BinnedIndex> = Indexer::new(14, 6);
+    let mut chunk_start = reader.get_ref().virtual_position();
+    let mut record = bam::Record::default();
+    while reader.read_record(&mut record).expect("a read") != 0 {
+        let chunk_end = reader.get_ref().virtual_position();
+        let placed = (
+            record
+                .reference_sequence_id()
+                .expect("a chromosome")
+                .expect("it reads"),
+            record
+                .alignment_start()
+                .expect("a start")
+                .expect("it reads"),
+            record.alignment_end().expect("an end").expect("it reads"),
+            true,
+        );
+        indexer
+            .add_record(Some(placed), Chunk::new(chunk_start, chunk_end))
+            .expect("the read is indexed");
+        chunk_start = chunk_end;
+    }
+    noodles_csi::fs::write(
+        directory.join(format!("{sample}.bam.csi")),
+        &indexer.build(CONTIGS.len()),
+    )
+    .expect("the index is written");
+    path
+}
+
+/// **Steps 1 to 3 of the recipe, in `here`**: the reference `genome.fa` with its repeat
+/// catalogue, one psp per sample in `psps/`, the parameters file `cohort.parameters.toml` with the
+/// inbreeding segments beside it, and one BED per chromosome in `beds/`. `estimate-parameters`
+/// runs with `environment` added to its environment.
+fn a_cohort_stored_and_fitted(here: &Path, environment: &[(&str, &str)]) {
+    let bases = the_bases();
+    let text = std::str::from_utf8(&bases).expect("ACGT is text");
+    std::fs::write(
+        here.join("genome.fa"),
+        format!(">{}\n{text}\n>{}\n{text}\n", CONTIGS[0], CONTIGS[1]),
+    )
+    .expect("the reference is written");
+    pvc(here, &[], &["repeat-catalog", "--reference", "genome.fa"]);
+    for (sample, site) in SAMPLES {
+        an_alignment_file(here, sample, site, &bases);
+        pvc(
+            here,
+            &[],
+            &[
+                "generate-psps",
+                "--reference",
+                "genome.fa",
+                "--alignment",
+                &format!("{sample}.bam"),
+                "--output-dir",
+                "psps/",
+            ],
+        );
+    }
+    pvc(
+        here,
+        environment,
+        &[
+            "estimate-parameters",
+            "--reference",
+            "genome.fa",
+            "--psp",
+            "psps/",
+            "--output",
+            "cohort.parameters.toml",
+            "--threads",
+            "2",
+        ],
+    );
+    std::fs::create_dir(here.join("beds")).expect("the BED directory");
+    for contig in CONTIGS {
+        std::fs::write(
+            here.join(format!("beds/{contig}.bed")),
+            format!("{contig}\t0\t{CONTIG_LENGTH}\n"),
+        )
+        .expect("the BED is written");
+    }
+}
+
+const PARAMETERS: &str = "cohort.parameters.toml";
+const SEGMENTS: &str = "cohort.parameters.toml.autozygosity_segments.tsv";
+
+/// A VCF's lines without the one that records the command line, which is the only line two runs
+/// typed differently may differ in.
+fn without_the_command_line(vcf: &Path) -> Vec<String> {
+    let lines: Vec<String> = std::fs::read_to_string(vcf)
+        .expect("the VCF reads")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let kept: Vec<String> = lines
+        .iter()
+        .filter(|line| !line.starts_with("##commandline="))
+        .cloned()
+        .collect();
+    assert_eq!(kept.len() + 1, lines.len(), "one line records the command");
+    kept
+}
+
+fn records_of(lines: &[String]) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|line| !line.starts_with('#'))
+        .cloned()
+        .collect()
+}
+
+/// The arguments of a calling run over the stored cohort, from a directory beside the psps,
+/// writing `<name>.vcf` and `<name>.log` there, followed by `more`.
+fn calling<'a>(name: &str, more: &[&'a str]) -> Vec<String> {
+    let mut arguments: Vec<String> = [
+        "call-from-psps",
+        "--reference",
+        "../genome.fa",
+        "--psp",
+        "../psps/",
+        "--parameters",
+        "../cohort.parameters.toml",
+        "--threads",
+        "2",
+    ]
+    .iter()
+    .map(|&word| word.to_owned())
+    .collect();
+    arguments.extend([
+        "--output".to_owned(),
+        format!("{name}.vcf"),
+        "--log".to_owned(),
+        format!("{name}.log"),
+    ]);
+    arguments.extend(more.iter().map(|&word| word.to_owned()));
+    arguments
+}
+
+fn as_strs(arguments: &[String]) -> Vec<&str> {
+    arguments.iter().map(String::as_str).collect()
+}
+
+/// A new directory beside the psps for one test's calling runs, so that nothing a run writes
+/// lands beside the parameters file.
+fn a_directory_for_calls(here: &Path, name: &str) -> PathBuf {
+    let directory = here.join(name);
+    std::fs::create_dir(&directory).expect("the directory");
+    directory
+}
+
+/// The names of the files in `directory`, sorted.
+fn files_in(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(directory)
+        .expect("the directory lists")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// **`estimate-parameters` leaves the parameters file complete, and `call-from-psps` changes
+/// nothing beside it.**
+///
+/// After `estimate-parameters`: the segments file is beside the parameters file with a block a
+/// sample, the parameters file holds an `[autozygosity]` row a sample, and the scratch file of
+/// the pass over the psps is gone. After a calling run: both files hold the bytes they held, and
+/// the directory holds the files it held, so the run took no lock and left nothing there. Until
+/// 2026-12-24 the calling run estimated the segments and rewrote the parameters file.
+#[test]
+fn estimate_parameters_writes_the_segments_and_calling_leaves_them_untouched() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_stored_and_fitted(here, &[]);
+
+    let parameters = std::fs::read(here.join(PARAMETERS)).expect("the parameters file");
+    let segments = std::fs::read(here.join(SEGMENTS)).expect("the segments file is beside it");
+    let parameters_text = String::from_utf8_lossy(&parameters);
+    assert!(
+        parameters_text.contains("[autozygosity]"),
+        "the parameters file says its segments were estimated"
+    );
+    let segments_text = String::from_utf8_lossy(&segments);
+    for (sample, _) in SAMPLES {
+        assert!(
+            parameters_text.contains(&format!("{{ sample = \"{sample}\", autozygous_segment_bp")),
+            "{sample} has no [autozygosity] row"
+        );
+        assert!(
+            segments_text.contains(&format!("sample\t{sample}\t")),
+            "{sample} has no block in the segments file"
+        );
+    }
+    let left_by_the_estimate = files_in(here);
+    assert!(
+        !left_by_the_estimate
+            .iter()
+            .any(|name| name.contains("emissions") || name.ends_with(".partial")),
+        "estimate-parameters left scratch behind: {left_by_the_estimate:?}"
+    );
+
+    // The calls go to a directory of their own, made before the listing the run is held to.
+    let calls = a_directory_for_calls(here, "calls");
+    let beside_before = files_in(here);
+    pvc(&calls, &[], &as_strs(&calling("calls", &[])));
+    assert!(
+        !records_of(&without_the_command_line(&calls.join("calls.vcf"))).is_empty(),
+        "the fixture has variants"
+    );
+    let log = std::fs::read_to_string(calls.join("calls.log")).expect("the log");
+    assert!(
+        log.contains(&format!(
+            "inbreeding segments: 0 of {} samples are called with their segments",
+            SAMPLES.len()
+        )),
+        "the log says which samples are called with segments:\n{log}"
+    );
+
+    assert_eq!(
+        std::fs::read(here.join(PARAMETERS)).expect("the parameters file"),
+        parameters,
+        "call-from-psps changed the parameters file"
+    );
+    assert_eq!(
+        std::fs::read(here.join(SEGMENTS)).expect("the segments file"),
+        segments,
+        "call-from-psps changed the segments file"
+    );
+    assert_eq!(
+        files_in(here),
+        beside_before,
+        "call-from-psps wrote beside the parameters file"
+    );
+}
+
+/// **Per-chromosome calling runs, started together and given no option, call what one run over
+/// both chromosomes calls**: the recipe of the user guide.
+///
+/// Every sample is given segments (`PVC_AUTOZYGOSITY_PRIOR=segments` at `estimate-parameters`, a
+/// measurement switch: left to its own decision the step finds none of these six samples
+/// inbred), so the runs call with segments, and a run without them writes other records. The
+/// hidden-duplication filter is off in all of them, because it is fitted on what a run calls and
+/// so may differ between one chromosome and two (`doc/user/calling.md`, "Splitting a run by
+/// region").
+#[test]
+fn per_chromosome_runs_started_together_call_what_one_run_calls() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_stored_and_fitted(here, &[("PVC_AUTOZYGOSITY_PRIOR", "segments")]);
+    let calls = a_directory_for_calls(here, "calls");
+
+    pvc(
+        &calls,
+        &[],
+        &as_strs(&calling("one_run", &["--hidden-dup-fdr", "0"])),
+    );
+    let log = std::fs::read_to_string(calls.join("one_run.log")).expect("the log");
+    assert!(
+        log.contains(&format!(
+            "inbreeding segments: {0} of {0} samples are called with their segments",
+            SAMPLES.len()
+        )),
+        "{log}"
+    );
+
+    // Both chromosomes at once, as a cluster runs them.
+    let jobs: Vec<std::process::Child> = CONTIGS
+        .iter()
+        .map(|contig| {
+            let regions = format!("../beds/{contig}.bed");
+            let arguments = calling(contig, &["--hidden-dup-fdr", "0", "--regions", &regions]);
+            pvc_command(&calls, &[], &as_strs(&arguments))
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("pvc starts")
+        })
+        .collect();
+    for job in jobs {
+        let finished = job.wait_with_output().expect("the job ends");
+        assert!(
+            finished.status.success(),
+            "{}",
+            String::from_utf8_lossy(&finished.stderr)
+        );
+    }
+
+    let one_run = records_of(&without_the_command_line(&calls.join("one_run.vcf")));
+    let joined: Vec<String> = CONTIGS
+        .iter()
+        .flat_map(|contig| {
+            records_of(&without_the_command_line(
+                &calls.join(format!("{contig}.vcf")),
+            ))
+        })
+        .collect();
+    assert!(
+        one_run.len() >= 2 * SAMPLES.len(),
+        "each sample's site is called on both chromosomes: {} records",
+        one_run.len()
+    );
+    assert_eq!(joined, one_run);
+
+    // The segments are what these runs called with: without them the records differ.
+    pvc(
+        &calls,
+        &[],
+        &as_strs(&calling(
+            "without",
+            &["--hidden-dup-fdr", "0", "--no-inbreeding-segments"],
+        )),
+    );
+    assert_ne!(
+        records_of(&without_the_command_line(&calls.join("without.vcf"))),
+        one_run,
+        "calling with every sample's segments changed no record"
+    );
+}
+
+/// **A calling run never falls back to the genome-wide coefficients on its own**: it is refused
+/// where the segments file is missing and where the parameters file does not say whether its
+/// segments were estimated, each time naming `estimate-parameters` and the flag that calls
+/// without segments; and it calls without them where the flag is given, or where the parameters
+/// file says none were estimated.
+#[test]
+fn a_run_whose_segments_are_missing_is_refused_and_told_what_to_do() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_stored_and_fitted(here, &[]);
+    let calls = a_directory_for_calls(here, "calls");
+
+    // The segments file is not beside the parameters file.
+    std::fs::rename(here.join(SEGMENTS), here.join("moved_away.tsv")).expect("moved");
+    let refused = pvc_refused(&calls, &[], &as_strs(&calling("refused", &[])));
+    for part in [
+        SEGMENTS,
+        "pvc estimate-parameters",
+        "--no-inbreeding-segments",
+    ] {
+        assert!(
+            refused.contains(part),
+            "{part:?} is missing from: {refused}"
+        );
+    }
+    assert!(!calls.join("refused.vcf").exists(), "no VCF is written");
+    pvc(
+        &calls,
+        &[],
+        &as_strs(&calling("without", &["--no-inbreeding-segments"])),
+    );
+    let log = std::fs::read_to_string(calls.join("without.log")).expect("the log");
+    assert!(log.contains("inbreeding segments: not used"), "{log}");
+    std::fs::rename(here.join("moved_away.tsv"), here.join(SEGMENTS)).expect("moved back");
+
+    // The parameters file does not say whether its segments were estimated: the file as a pvc
+    // older than 2026-12-24 wrote it, without the section.
+    let complete = std::fs::read_to_string(here.join(PARAMETERS)).expect("the parameters file");
+    let section = complete.find("[autozygosity]").expect("the section");
+    let next = complete[section + 1..]
+        .find("\n[")
+        .map_or(complete.len(), |at| section + 1 + at + 1);
+    let silent = format!("{}{}", &complete[..section], &complete[next..]);
+    std::fs::write(here.join(PARAMETERS), &silent).expect("rewritten");
+    let refused = pvc_refused(&calls, &[], &as_strs(&calling("silent", &[])));
+    for part in [
+        "does not say whether the inbreeding segments were estimated",
+        "pvc estimate-parameters",
+        "--no-inbreeding-segments",
+    ] {
+        assert!(
+            refused.contains(part),
+            "{part:?} is missing from: {refused}"
+        );
+    }
+
+    // `estimate-parameters` told to leave the segments out says so in the file, writes no
+    // segments file and removes the one an earlier run left; calling then needs no flag.
+    pvc(
+        here,
+        &[("PVC_AUTOZYGOSITY", "off")],
+        &[
+            "estimate-parameters",
+            "--reference",
+            "genome.fa",
+            "--psp",
+            "psps/",
+            "--output",
+            PARAMETERS,
+            "--threads",
+            "2",
+            "--force",
+        ],
+    );
+    assert!(!here.join(SEGMENTS).exists(), "no segments were estimated");
+    let left_out = std::fs::read_to_string(here.join(PARAMETERS)).expect("the parameters file");
+    assert!(
+        left_out.contains("[autozygosity]") && left_out.contains("by_sample = []"),
+        "the file says its segments were not estimated"
+    );
+    pvc(&calls, &[], &as_strs(&calling("left_out", &[])));
+    let log = std::fs::read_to_string(calls.join("left_out.log")).expect("the log");
+    assert!(
+        log.contains("inbreeding segments: none were estimated"),
+        "{log}"
+    );
+
+    // The words that chose what a calling run did until 2026-12-24 are refused, not ignored.
+    let refused = pvc_refused(
+        &calls,
+        &[("PVC_AUTOZYGOSITY", "use")],
+        &as_strs(&calling("old_word", &[])),
+    );
+    assert!(refused.contains("PVC_AUTOZYGOSITY"), "{refused}");
+}
+
+/// **`call-from-psps` has one flag about the segments, and `--output` is required again**: the
+/// option that chose among estimating, using and both went with the move of the estimate into
+/// `estimate-parameters`.
+#[test]
+fn the_help_names_the_flag_and_the_output_is_required() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let help = pvc(kept.path(), &[], &["call-from-psps", "--help"]);
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(help.contains("--no-inbreeding-segments"), "{help}");
+    assert!(!help.contains("--inbreeding-segments <"), "{help}");
+    let refused = pvc_refused(
+        kept.path(),
+        &[],
+        &[
+            "call-from-psps",
+            "--reference",
+            "genome.fa",
+            "--psp",
+            "psps/",
+            "--defaults",
+        ],
+    );
+    assert!(refused.contains("--output"), "{refused}");
+    let help = pvc(kept.path(), &[], &["estimate-parameters", "--help"]);
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(help.contains("autozygosity_segments.tsv"), "{help}");
+}

@@ -18,6 +18,7 @@ pub mod environment_switches;
 pub mod estimate_contamination;
 pub mod estimate_parameters;
 pub mod generate_psps;
+pub mod inbreeding_segments;
 pub mod inspect_psp;
 #[cfg(test)]
 mod mode_equivalence;

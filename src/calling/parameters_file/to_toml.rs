@@ -640,7 +640,20 @@ impl ParametersFile {
         }
 
         // **Calling does not read this one**: it reads the segments file written beside this file.
-        if let Some(autozygosity) = &self.autozygosity {
+        // **With no rows the section says that the segments were not estimated**, which is
+        // not the same as a file without the section: `call-from-psps` refuses that one.
+        if let Some(autozygosity) = &self.autozygosity
+            && autozygosity.by_sample.is_empty()
+        {
+            section(&mut out, "autozygosity");
+            note(
+                &mut out,
+                &[
+                    "The inbreeding segments were not estimated for this file (doc/devel/ng/spec/local_autozygosity.md): `by_sample` holds no row and no segments file was written beside this one. Calling uses each sample's genome-wide coefficient (`[inbreeding]`) everywhere.",
+                ],
+            );
+            one_a_line(&mut out, "by_sample", std::iter::empty());
+        } else if let Some(autozygosity) = &self.autozygosity {
             section(&mut out, "autozygosity");
             note(
                 &mut out,

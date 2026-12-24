@@ -303,7 +303,7 @@ impl OpenPspCohort {
     /// where it has none.
     ///
     /// **The one place a sample is judged deep**: `estimate-parameters`, which fits the deep
-    /// samples' tables, and `call-from-psps`'s first pass, which fits the rest, both read it, so
+    /// samples' tables, and `estimate-parameters`' first pass, which fits the rest, both read it, so
     /// the two cannot disagree about which samples are which.
     #[must_use]
     pub fn misplacement_shapes(&self) -> Vec<SampleMisplacementShape> {

@@ -1663,7 +1663,34 @@ pub fn run_parameters(
             path: path.to_path_buf(),
             source,
         })?;
-    let file = ParametersFile::from_toml(&text).map_err(|source| CallingRunError::Parameters {
+    run_parameters_from_text(
+        path,
+        &text,
+        ploidy_flag,
+        read_groups,
+        with_checksums,
+        routing,
+    )
+}
+
+/// **[`run_parameters`] for a parameters file whose text is in hand**: `path` is where the file
+/// is or will be, named in refusals and never read. `estimate-parameters` binds the file it has
+/// just fitted this way, before it is written, to walk the psps with it
+/// (`doc/devel/ng/spec/local_autozygosity.md` §2). Going through the text, and not the fit's own
+/// numbers, makes that walk score with exactly the numbers a calling run reads from the file.
+///
+/// # Errors
+///
+/// As [`run_parameters`], for a supplied file.
+pub fn run_parameters_from_text(
+    path: &Path,
+    text: &str,
+    ploidy_flag: Option<u8>,
+    read_groups: &ReadGroups,
+    with_checksums: &ReferenceInfo,
+    routing: Option<&StrRepeatCriteria>,
+) -> Result<TheRunsNumbers, CallingRunError> {
+    let file = ParametersFile::from_toml(text).map_err(|source| CallingRunError::Parameters {
         path: path.to_path_buf(),
         source,
     })?;

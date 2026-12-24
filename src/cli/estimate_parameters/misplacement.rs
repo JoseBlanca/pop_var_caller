@@ -8,7 +8,8 @@
 //! sample's `E[1 − p]`, which the joint fit measured from the census positions
 //! ([`ReferenceInForeign`]). The answer is one `[misplacement]` row a deep read group, marked
 //! `fitted_by = "estimate_parameters"`. Shallow samples get no row: their tables need the other
-//! samples' genotypes, which only `call-from-psps`'s first pass has.
+//! samples' genotypes, which only the first pass over the psps has, later in the command
+//! (`inbreeding_segments.rs`).
 //!
 //! **Before a read group is fitted, its census sites go through the first pass's last test**
 //! ([`CensusSiteScorer`]): a site is kept where the sample, scored alone under this run's fitted
@@ -311,7 +312,7 @@ fn rows_of(
 ///
 /// - **No deep sample**: no table is fitted here. Which numbers calling then uses depends on the
 ///   cohort: a sample alone is scored at the mapping quality its aligner states; in a cohort,
-///   `call-from-psps`'s first pass fits each sample from the sites the other samples settle.
+///   `estimate-parameters`' first pass fits each sample from the sites the other samples settle.
 /// - **Deep samples whose censuses keep no sites** (`section` is `None`): psps walked without the
 ///   read-stray model.
 /// - **A deep read group without a floor** (`no_floor`): its reads of the top mapping quality at
@@ -329,8 +330,8 @@ pub(super) fn lines_for_what_was_not_fitted(
             "the sample is alone, so calling scores its reads at the mapping quality the aligner \
              states"
         } else {
-            "call-from-psps's first pass fits each sample's table from the sites the other \
-             samples settle"
+            "the first pass over the psps, later in this run, fits each sample's table from \
+             the sites the other samples settle"
         };
         return vec![format!(
             "misplacement: no sample has {MIN_MEAN_DEPTH_FOR_OWN_READS} reads a position or more, \
@@ -584,7 +585,7 @@ mod tests {
             None,
         );
         assert_eq!(cohort.len(), 1);
-        assert!(cohort[0].contains("first pass fits each sample's table"));
+        assert!(cohort[0].contains("fits each sample's table"));
 
         let deep = [
             sample(SampleRoute::OwnReads),

@@ -1,4 +1,4 @@
-//! **What `call-from-psps`'s first pass gathers for the misplacement fit, and the fit at its end**
+//! **What `estimate-parameters`' first pass gathers for the misplacement fit, and the fit at its end**
 //! (`doc/devel/ng/spec/read_stray.md` §3.3): the tables of the shallow samples of a cohort, fitted
 //! at the sites the rest of the cohort settles. The deep samples' tables are fitted
 //! earlier, by `estimate-parameters` from each psp's census

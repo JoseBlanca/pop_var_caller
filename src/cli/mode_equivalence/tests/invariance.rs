@@ -449,6 +449,9 @@ fn a_contig_called_in_two_halves_joins_into_the_whole_contigs_records() {
             if let Some(parameters) = supplied {
                 args.parameters = Some(parameters.clone());
                 args.defaults = false;
+                // The inbreeding segments beside the file were estimated from the whole
+                // contig's psps, and a half's psps are other files: calling refuses them.
+                args.no_inbreeding_segments = true;
             }
             run_call_from_psps(&args).expect("the psps call");
             records_of(&comparable(&output))

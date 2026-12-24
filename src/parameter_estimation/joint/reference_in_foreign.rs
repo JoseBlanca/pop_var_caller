@@ -6,7 +6,7 @@
 //! counts reference reads at the sample's alternative homozygotes, and a foreign read shows the
 //! reference there only where its owner has a reference copy.
 //!
-//! `call-from-psps`'s first pass averaged it over every two-allele site of the cohort. Here it is
+//! `estimate-parameters`' first pass averaged it over every two-allele site of the cohort. Here it is
 //! averaged over the census's kept positions, which every sample's census holds:
 //!
 //! 1. at each position, the cohort's common alternative base, and each sample's reads on it and

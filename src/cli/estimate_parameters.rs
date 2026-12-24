@@ -9,10 +9,15 @@
 //!
 //! # What it reads, and what it only checks
 //!
-//! It reads each psp's **census** — the small object in the file's tail — and none of its
-//! records. From each header it takes the ground the walk covered and the repeat-tract criteria it
-//! cut that ground with (`psp_census_pair.md` §5, §6); the census itself is read from the trailer
-//! the same header's footer points at, so nothing has to be paired with anything.
+//! **The fits read each psp's census** — the small object in the file's tail — and none of its
+//! records. From each header they take the ground the walk covered and the repeat-tract criteria
+//! it cut that ground with (`psp_census_pair.md` §5, §6); the census itself is read from the
+//! trailer the same header's footer points at, so nothing has to be paired with anything.
+//!
+//! **Then the psps' records are read once**, to estimate each sample's inbreeding segments under
+//! the numbers just fitted ([`inbreeding_segments`]; `local_autozygosity.md` §2). The segments
+//! go to a file beside the output, and the output says they were estimated, so that when this
+//! command ends the parameters file is complete: `call-from-psps` reads both and writes neither.
 //!
 //! # Why the reference and the catalog
 //!
@@ -79,6 +84,8 @@ use crate::run::{
 };
 use crate::types::{ContigId, InbreedingF, Ploidy, ReadGroupId};
 
+mod first_pass_misplacement;
+mod inbreeding_segments;
 mod misplacement;
 mod sequencing_batches_file;
 #[cfg(test)]
@@ -104,12 +111,17 @@ pub struct EstimateParametersArgs {
 
     /// A psp file, or a directory whose `.psp` files are all read. Repeat the option.
     ///
-    /// Only the fitting data stored at the end of each psp is read, not its records, so a fit is
-    /// much quicker than a call.
+    /// The fits read only the fitting data stored at the end of each psp. The records are then
+    /// read once, to find each sample's inbreeding segments.
     #[arg(long = "psp", required = true, num_args = 1..)]
     pub psps: Vec<PathBuf>,
 
     /// Where to write the parameters file, which `call-from-psps --parameters` reads.
+    ///
+    /// Each sample's inbreeding segments, the stretches of its genome where its two chromosome
+    /// copies are identical because both come from one recent ancestor, are written beside it,
+    /// as `<output>.autozygosity_segments.tsv`. Keep the two files together: `call-from-psps`
+    /// reads both.
     #[arg(long)]
     pub output: PathBuf,
 
@@ -413,15 +425,10 @@ pub enum EstimateParametersCliError {
         source: Box<ParametersFileError>,
     },
 
-    /// The output could not be written.
-    #[error("writing {}", path.display())]
-    Output {
-        /// The path.
-        path: PathBuf,
-        /// What the filesystem said.
-        #[source]
-        source: std::io::Error,
-    },
+    /// The inbreeding segments could not be estimated, or the parameters file or the segments
+    /// file could not be written.
+    #[error(transparent)]
+    InbreedingSegments(#[from] crate::cli::inbreeding_segments::AutozygosityStepError),
 }
 
 /// Fit `--psp`'s cohort and write `--output`.
@@ -441,12 +448,17 @@ pub fn run_estimate_parameters(
             .build_global();
     }
     // **Refused before the log opens**, so a run that would not write its answer leaves no log
-    // claiming it ran; `fit_and_assemble` makes the same check for its other callers.
+    // claiming it ran; `fit_the_cohort` makes the same check for its other callers.
     if !args.force && args.output.exists() {
         return Err(EstimateParametersCliError::OutputAlreadyThere {
             path: args.output.clone(),
         });
     }
+    use crate::cli::inbreeding_segments::{
+        STEP_VARIABLE, the_step_is_left_out, without_segments_estimated, write_replacing,
+    };
+    // Judged before the fit, so a word the variable does not take costs nothing.
+    let segments_left_out = the_step_is_left_out()?;
     let started = std::time::Instant::now();
     let log = args
         .log
@@ -455,17 +467,60 @@ pub fn run_estimate_parameters(
     crate::cli::run_output::open_log(&log, args.force)?;
     say_what_this_run_does(args, &log)?;
 
-    let (file, samples) = fit_and_assemble(args)?;
+    let FittedCohort {
+        file,
+        samples,
+        psps,
+        reference,
+        segmentation,
+    } = fit_the_cohort(args)?;
 
-    let toml = file.to_toml();
-    std::fs::write(&args.output, &toml).map_err(|source| EstimateParametersCliError::Output {
-        path: args.output.clone(),
-        source,
-    })?;
+    // **The inbreeding segments, estimated under the numbers just fitted**
+    // (`local_autozygosity.md` §2, §6). The file says which of the two happened, so a calling
+    // run never has to guess from whether a segments file is there.
+    let segments_path =
+        crate::calling::local_inbreeding::segments::segments_path_beside(&args.output);
+    let (file, segments_text) = if segments_left_out {
+        tracing::info!(
+            "inbreeding segments: not estimated ({STEP_VARIABLE}=off); the parameters file says \
+             so, and calling uses each sample's genome-wide coefficient"
+        );
+        (without_segments_estimated(file), None)
+    } else {
+        let estimated = inbreeding_segments::estimate_the_segments(
+            &file.to_toml(),
+            &args.output,
+            inbreeding_segments::WhatTheStepWalks {
+                psps: &psps,
+                reference,
+                segmentation,
+            },
+        )?;
+        (estimated.file, Some(estimated.segments_text))
+    };
+    let file = a_file_the_next_run_can_read(file)?;
+    // **The segments file first, then the parameters file, each whole or not at all**: a
+    // parameters file that says its segments were estimated is never there without them.
+    match &segments_text {
+        Some(text) => write_replacing(&segments_path, text.as_bytes())?,
+        // Segments an earlier run left beside this output belong to the file being replaced.
+        None => {
+            let _ = std::fs::remove_file(&segments_path);
+        }
+    }
+    write_replacing(&args.output, file.to_toml().as_bytes())?;
     tracing::info!(
-        "done: parameters of {samples} sample{} written to {} in {}",
+        "done: parameters of {samples} sample{} written to {}{} in {}",
         if samples == 1 { "" } else { "s" },
         args.output.display(),
+        if segments_text.is_some() {
+            format!(
+                ", and their inbreeding segments to {}",
+                segments_path.display()
+            )
+        } else {
+            String::new()
+        },
         crate::cli::run_output::elapsed_text(started.elapsed()),
     );
     tracing::info!("log: {}", log.display());
@@ -552,11 +607,34 @@ fn refuse_removed_options(args: &EstimateParametersArgs) -> Result<(), EstimateP
     Ok(())
 }
 
-/// The run itself, with the writing left to the caller — which is what lets a test read the file
-/// rather than parse it back off disk.
+/// What the fits hand on: the parameters file as they leave it, and what the step that estimates
+/// the inbreeding segments walks the psps with.
+struct FittedCohort {
+    /// The parameters file, without the inbreeding segments' section.
+    file: ParametersFile,
+    /// How many samples it was fitted from.
+    samples: usize,
+    /// The cohort's psps, every directory expanded.
+    psps: Vec<PathBuf>,
+    /// The reference, read with its checksums.
+    reference: std::sync::Arc<ReferenceInfo>,
+    /// The ground the psps were walked over, cut by their repeat criteria.
+    segmentation: Segmentation,
+}
+
+/// The fits alone, as a parameters file and its sample count — which is what lets a test read
+/// the file rather than parse it back off disk.
+#[cfg(test)]
 fn fit_and_assemble(
     args: &EstimateParametersArgs,
 ) -> Result<(ParametersFile, usize), EstimateParametersCliError> {
+    fit_the_cohort(args).map(|fitted| (fitted.file, fitted.samples))
+}
+
+/// The fits, with the writing and the inbreeding segments left to the caller.
+fn fit_the_cohort(
+    args: &EstimateParametersArgs,
+) -> Result<FittedCohort, EstimateParametersCliError> {
     refuse_removed_options(args)?;
     let ploidy =
         Ploidy::try_new(args.ploidy).map_err(|_| EstimateParametersCliError::NotAValue {
@@ -626,7 +704,7 @@ fn fit_and_assemble(
     }
     let mut generic = ordinary_position_config(ploidy, batches.as_ref());
     // **Each sample's route to its misplacement table**, read from its psp's header by the same
-    // function `call-from-psps`'s first pass reads it with. The deep samples' `E[1 − p]` is
+    // function `estimate-parameters`' first pass reads it with. The deep samples' `E[1 − p]` is
     // measured inside the joint fit, where the census positions are already lent.
     let misplacement_shapes = cohort.misplacement_shapes();
     generic.reference_in_foreign_for = misplacement::deep_samples(&misplacement_shapes);
@@ -715,7 +793,13 @@ fn fit_and_assemble(
         &fit.tracts_left_out,
     );
     file.misplacement = misplacement;
-    Ok((a_file_the_next_run_can_read(file)?, samples))
+    Ok(FittedCohort {
+        file: a_file_the_next_run_can_read(file)?,
+        samples,
+        psps: cohort.paths().to_vec(),
+        reference: with_checksums,
+        segmentation,
+    })
 }
 
 /// **The SNP/indel fit's numbers from an earlier run's file, matched to this run** — what

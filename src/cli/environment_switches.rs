@@ -62,12 +62,10 @@ const SWITCHES: &[(&str, Takes)] = &[
     ("PVC_ARTIFACT_ODDS", ON_OR_OFF),
     ("PVC_ARTIFACT_PENALTIES", ON_OR_OFF),
     ("PVC_ARTIFACT_PRIOR", Takes::OneRateOrFour),
-    // The older spelling of `call-from-psps --inbreeding-segments`, read where that option is
-    // not given; the two given and asking for different things are refused by the command.
-    (
-        "PVC_AUTOZYGOSITY",
-        Takes::Words(&["", "off", "estimate", "use", "estimate-and-call"]),
-    ),
+    // `off` makes `estimate-parameters` leave the inbreeding segments out. The words that chose
+    // what `call-from-psps` did until 2026-12-24 (`estimate`, `use`, `estimate-and-call`) are
+    // refused: a script still setting one is told.
+    ("PVC_AUTOZYGOSITY", Takes::Words(&["", "off"])),
     (
         "PVC_AUTOZYGOSITY_CLUSTERS",
         Takes::Words(&["", "on", "off"]),
@@ -479,7 +477,7 @@ mod tests {
             ("PVC_FOREIGN_SHARE", "nocall"),
             ("PVC_ARTIFACT_PRIOR", "0.01"),
             ("PVC_ARTIFACT_PRIOR", "0.01, 0.02,0.03,0.04"),
-            ("PVC_AUTOZYGOSITY", "estimate-and-call"),
+            ("PVC_AUTOZYGOSITY", "off"),
             ("PVC_AUTOZYGOSITY", ""),
             ("PVC_AUTOZYGOSITY_PRIOR", "not_inbred"),
             ("PVC_SOFTCLIP", "capped"),

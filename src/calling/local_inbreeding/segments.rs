@@ -193,8 +193,10 @@ pub struct SegmentsFingerprint {
 #[derive(Debug, thiserror::Error)]
 pub enum SegmentsFileError {
     #[error(
-        "no inbreeding-segments file at {path}: estimate the segments first \
-         (pvc call-from-psps --inbreeding-segments estimate ... --parameters <the same file>)"
+        "no inbreeding-segments file at {path}: the parameters file says its segments were \
+         estimated, and `pvc estimate-parameters` wrote them to this file, beside it. Put the two \
+         files in one directory, or run `pvc estimate-parameters` again; or give \
+         --no-inbreeding-segments to call with each sample's genome-wide inbreeding coefficient"
     )]
     Missing { path: PathBuf },
     #[error("reading {path}: {source}")]
@@ -211,7 +213,8 @@ pub enum SegmentsFileError {
     },
     #[error(
         "{path} was computed from {what} other than this run's (file {found:016x}, run {expected:016x}): \
-         estimate the segments again for this run"
+         run `pvc estimate-parameters` again for this run's psps, which writes the parameters \
+         file and its segments together"
     )]
     Mismatch {
         path: PathBuf,

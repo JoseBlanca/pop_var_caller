@@ -239,8 +239,8 @@ mod tests {
                 .iter()
                 .map(|sample| psp_path_for(psps, sample))
                 .collect::<Vec<PathBuf>>(),
-            output: Some(output.to_path_buf()),
-            inbreeding_segments: None,
+            output: output.to_path_buf(),
+            no_inbreeding_segments: false,
             regions: None,
             parameters: None,
             defaults: true,
@@ -533,7 +533,7 @@ mod tests {
         unbroken.advanced.refine_window_bytes =
             crate::neighbour_evidence::windows::DEFAULT_WINDOW_BYTES;
         unbroken.calling.keep_tmp_on_error = false;
-        unbroken.output = Some(cohort.directory.path().join("unbroken.vcf"));
+        unbroken.output = cohort.directory.path().join("unbroken.vcf");
         unbroken.calling.log = Some(cohort.directory.path().join("unbroken.log"));
         run_call_from_psps(&unbroken).expect("the same run at a budget refinement fits");
 
@@ -546,8 +546,7 @@ mod tests {
                 .collect()
         };
         let resumed = without_the_command_line(comparable(&resumed_output));
-        let unbroken =
-            without_the_command_line(comparable(unbroken.output.as_deref().expect("an output")));
+        let unbroken = without_the_command_line(comparable(&unbroken.output));
         assert!(
             records(&unbroken) >= WHAT_THE_FIXTURE_VARIES_AT,
             "the run must call something for the comparison to claim anything"
@@ -596,8 +595,7 @@ mod tests {
         run_call_from_psps(&args).expect("the run finishes");
 
         assert!(
-            records(&comparable(args.output.as_deref().expect("an output")))
-                >= WHAT_THE_FIXTURE_VARIES_AT,
+            records(&comparable(&args.output)) >= WHAT_THE_FIXTURE_VARIES_AT,
             "the run must have called something for its scratch to have held anything"
         );
         assert_eq!(what_the_tmp_dir_holds(&tmp_dir), vec![]);
@@ -1498,6 +1496,9 @@ mod tests {
         let mut args = psps_args(cohort, output, &psps, samples);
         args.parameters = Some(parameters.to_path_buf());
         args.defaults = false;
+        // The supplied file is built by the test and says nothing about inbreeding segments;
+        // the other route, `call-from-alignments`, calls without them too.
+        args.no_inbreeding_segments = true;
         run_call_from_psps(&args).expect("the stored cohort calls under the supplied numbers");
         assert!(
             output.is_file(),
@@ -1711,8 +1712,8 @@ mod tests {
             reference: reference.to_path_buf(),
             catalog: Some(catalog.to_path_buf()),
             psps: Vec::new(),
-            output: Some(output.to_path_buf()),
-            inbreeding_segments: None,
+            output: output.to_path_buf(),
+            no_inbreeding_segments: false,
             regions: None,
             parameters: None,
             defaults: true,
@@ -2121,6 +2122,8 @@ mod tests {
         ));
         args.parameters = Some(supplied);
         args.defaults = false;
+        // A file a calling run logged does not say whether inbreeding segments were estimated.
+        args.no_inbreeding_segments = true;
 
         run_call_from_psps(&args).expect("the whole genome's parameters bind to a one-contig job");
         assert!(records(&comparable(&output)) >= WHAT_THE_FIXTURE_VARIES_AT);

@@ -1,0 +1,735 @@
+//! **The inbreeding segments, estimated at the end of `estimate-parameters`**
+//! (`doc/devel/ng/spec/local_autozygosity.md` §2, §6).
+//!
+//! The segments need the fitted error model and each sample's genome-wide coefficient, so they
+//! come after the fits. Three things happen here, on the parameters file the fits have just
+//! built and before it is written:
+//!
+//! 1. **The first pass**: one walk over the psps' records, through calling's merge and candidate
+//!    selection, that stops at every two-allele SNP and writes each sample's genotype
+//!    likelihoods there to a scratch file beside the output. It is calling's own walk, run with
+//!    the built-in value of every calling option, so the likelihoods are the ones a calling run
+//!    with those values computes.
+//! 2. **The shallow samples' misplacement tables**, fitted from the same walk
+//!    (`read_stray.md` §3.3; [`first_pass_misplacement`](super::first_pass_misplacement)).
+//! 3. **The fit**: each sample's hidden Markov model, its segments, and its `[autozygosity]` row.
+//!
+//! **Until 2026-12-24 `call-from-psps` did this before it called**, and so wrote into its own
+//! input, held a lock against a second job doing the same, and needed an option to say which of
+//! several jobs sharing a parameters file estimated. `estimate-parameters` already runs once a
+//! cohort over the whole genome, which is what the segments need.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use rayon::prelude::*;
+
+use super::first_pass_misplacement::{self, MisplacementPlan};
+use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
+use crate::calling::local_inbreeding::emission_file::{
+    EmissionFileStats, EmissionFileWriter, LARGEST_PHRED, SiteHeader, SiteRow, likelihoods_of,
+    read_samples,
+};
+use crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods;
+use crate::calling::local_inbreeding::model::{
+    ChromosomeSites, Clusters, DecisionMeasures, FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES,
+    GenotypeFrequencySource, SampleInbreeding, evidence_of_inbreeding, fit_not_inbred, fit_sample,
+    frequency_without_sample, judge_sample, segment_model_parameters,
+};
+use crate::calling::local_inbreeding::segments::{
+    DECLARED, SampleSegments, segments_file_text, segments_path_beside,
+};
+use crate::calling::parameters_file::{
+    AutozygosityRow, FORMAT_THAT_ADDED_THE_MISPLACEMENT, ParametersFile, Warrant,
+};
+use crate::cli::calling_run;
+use crate::cli::inbreeding_segments::{
+    AutozygosityStepError, fingerprint_of, parsed, samples_by_outcome,
+    untrustworthy_samples_listing, with_autozygosity,
+};
+use crate::read::input::reference::OpenReference;
+use crate::reference_info::ReferenceInfo;
+use crate::run::{OpenPspCohort, PspVariantCaller, Segmentation, StoredCohortInputs};
+use crate::types::{GenomeRegion, InbreedingF};
+
+/// **How much memory the fit's batch of samples' likelihoods may take**, in bytes, which sets how
+/// many samples one read of the emission file serves (spec §4.1): at 3 bytes a site a sample,
+/// 2 GB holds 600 samples' likelihoods at a million sites.
+const FIT_BATCH_BYTES: usize = 2_000_000_000;
+
+/// **The variable that forces one outcome on every sample, for measurement only**: `segments` or
+/// `not_inbred`; unset, each sample's own fit decides (spec §3.6).
+const FORCED_PRIOR_VARIABLE: &str = "PVC_AUTOZYGOSITY_PRIOR";
+
+fn forced_outcome_from_environment() -> Result<Option<SampleInbreeding>, AutozygosityStepError> {
+    match std::env::var(FORCED_PRIOR_VARIABLE).ok().as_deref() {
+        None | Some("") => Ok(None),
+        Some("segments") => Ok(Some(SampleInbreeding::Segments)),
+        Some("not_inbred") => Ok(Some(SampleInbreeding::NotInbred)),
+        Some(other) => Err(AutozygosityStepError::UnknownValue {
+            variable: FORCED_PRIOR_VARIABLE,
+            value: other.to_owned(),
+            takes: "segments or not_inbred",
+        }),
+    }
+}
+
+/// **The variable that leaves the heterozygous-cluster state out, for measurement only**: `off`;
+/// unset, the model holds it (spec §3.3).
+const CLUSTERS_VARIABLE: &str = "PVC_AUTOZYGOSITY_CLUSTERS";
+
+fn clusters_from_environment() -> Result<Clusters, AutozygosityStepError> {
+    match std::env::var(CLUSTERS_VARIABLE).ok().as_deref() {
+        None | Some("") | Some("on") => Ok(Clusters::Modelled),
+        Some("off") => Ok(Clusters::Absent),
+        Some(other) => Err(AutozygosityStepError::UnknownValue {
+            variable: CLUSTERS_VARIABLE,
+            value: other.to_owned(),
+            takes: "on or off",
+        }),
+    }
+}
+
+/// **The variable that keeps the first pass's emission file, for diagnosis**: set to anything
+/// (`examples/autozygosity_probe.rs` reads the file). Unset, the file is removed after the fit.
+const KEEP_EMISSIONS_VARIABLE: &str = "PVC_AUTOZYGOSITY_KEEP_EMISSIONS";
+
+/// Where the first pass writes its emissions: beside the parameters file, removed after the fit.
+fn emission_path_beside(parameters: &Path) -> PathBuf {
+    let mut name = parameters
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(".autozygosity_emissions.bin");
+    parameters.with_file_name(name)
+}
+
+/// What the step needs besides the fitted file: the psps, and the reference and the cut of the
+/// ground that `estimate-parameters` has already read for its fits.
+pub(super) struct WhatTheStepWalks<'a> {
+    /// The psps as the run named them, every directory expanded. The walk takes them in
+    /// sample-name order, as the fits do, so the segments do not depend on the order typed.
+    pub psps: &'a [PathBuf],
+    /// The reference, read with its checksums.
+    pub reference: Arc<ReferenceInfo>,
+    /// The ground the psps were walked over, cut by their repeat criteria.
+    pub segmentation: Segmentation,
+}
+
+/// What the step hands back for `estimate-parameters` to write.
+pub(super) struct EstimatedSegments {
+    /// The parameters file, with the first pass's `[misplacement]` rows and the
+    /// `[autozygosity]` section.
+    pub file: ParametersFile,
+    /// The segments file's text, which goes beside the parameters file.
+    pub segments_text: String,
+}
+
+/// **Estimate every sample's inbreeding segments under the parameters file `fitted_text`**, the
+/// text `estimate-parameters` is about to write to `output`.
+///
+/// The walk binds the file from its text, as a calling run binds it from the disk, so its
+/// likelihoods are scored with the numbers calling will read. Nothing but the scratch emission
+/// file is written here.
+///
+/// # Errors
+///
+/// When the psps cannot be walked, the emission file cannot be written or read, or one of the
+/// measurement variables holds a word it does not take.
+pub(super) fn estimate_the_segments(
+    fitted_text: &str,
+    output: &Path,
+    walked: WhatTheStepWalks<'_>,
+) -> Result<EstimatedSegments, AutozygosityStepError> {
+    let emission_path = emission_path_beside(output);
+    let first = first_pass_over_the_psps(fitted_text, output, &emission_path, walked)?;
+
+    // **The first pass's misplacement rows go into the file before the fingerprint is taken**
+    // (`read_stray.md` §3.3). The fingerprint leaves them out and keeps the rows the census fit
+    // wrote, which shaped the segments. The file is carried as text between the steps, as it
+    // was when each step read it back from the disk, so the bytes written do not depend on
+    // which command runs the step.
+    let mut file = parsed(fitted_text, output)?;
+    if let Some(section) = first.misplacement {
+        for line in first_pass_misplacement::report_lines(&section) {
+            tracing::info!("{line}");
+        }
+        file.misplacement = Some(section);
+        file.format_version = file.format_version.max(FORMAT_THAT_ADDED_THE_MISPLACEMENT);
+        file = parsed(&file.to_toml(), output)?;
+    }
+    let fingerprint = fingerprint_of(file.clone(), &first.psps)?;
+    let fit = fit_every_sample(&emission_path, first.emission, &first.sample_names, &file)?;
+    // Kept for diagnosis where asked; otherwise it is scratch.
+    if std::env::var_os(KEEP_EMISSIONS_VARIABLE).is_none() {
+        let _ = std::fs::remove_file(&emission_path);
+    }
+
+    let segments_path = segments_path_beside(output);
+    let segments_text = segments_file_text(fingerprint, &fit.segments, &first.contig_names);
+    let total_segments: u64 = fit.rows.iter().map(|row| row.segments).sum();
+    tracing::info!(
+        "inbreeding segments: first pass {:.1} s over {} loci, {} two-allele SNP loci scored, {} \
+         sites kept, emission file {} bytes; fit {:.1} s in {} batch(es); {} segments, segments \
+         file {} ({} bytes)",
+        first.seconds,
+        first.loci,
+        first.scored,
+        first.emission.sites,
+        first.emission.bytes,
+        fit.seconds,
+        fit.batches,
+        total_segments,
+        segments_path.display(),
+        segments_text.len(),
+    );
+    tracing::info!(
+        "inbreeding segments: samples by outcome: {}",
+        samples_by_outcome(&fit.segments)
+    );
+    if let Some(listing) = untrustworthy_samples_listing(&fit.rows, &fit.segments) {
+        tracing::warn!("{listing}");
+    }
+    Ok(EstimatedSegments {
+        file: with_autozygosity(file, fit.rows),
+        segments_text,
+    })
+}
+
+/// What the first pass hands the fit.
+struct FirstPassOutcome {
+    emission: EmissionFileStats,
+    /// The samples, in the walk's order: by name.
+    sample_names: Vec<String>,
+    contig_names: Vec<String>,
+    psps: Vec<PathBuf>,
+    seconds: f64,
+    /// Loci the merge built, and of them the two-allele SNP loci scored.
+    loci: u64,
+    scored: u64,
+    /// The misplacement fit's section, where the cohort was walked under the read-stray model.
+    misplacement: Option<crate::calling::parameters_file::Misplacement>,
+}
+
+/// **The first pass** (spec §2): calling's own walk over the psps with every sample's coefficient
+/// set to 0, writing each two-allele SNP site's likelihoods to `emission` and calling nothing.
+///
+/// **Every calling option is at its built-in value**: the depth ceiling, the reads kept a
+/// position, the alleles a locus is called over, the widest locus and the low-base-quality
+/// weight. `estimate-parameters` takes none of them, and a calling run that changes one calls
+/// with segments estimated at the built-in value (spec §7). The read-end rule is the psps' own.
+///
+/// Under the read-stray model the deep samples' reads are scored with the tables and foreign
+/// shares the census fit has just written into `fitted_text`, and the shallow samples' with
+/// every table absent, which is where their tables are fitted.
+fn first_pass_over_the_psps(
+    fitted_text: &str,
+    output: &Path,
+    emission: &Path,
+    walked: WhatTheStepWalks<'_>,
+) -> Result<FirstPassOutcome, AutozygosityStepError> {
+    let calling = |source| AutozygosityStepError::Calling(Box::new(source));
+    let run = |source| AutozygosityStepError::Run(Box::new(source));
+    let started = Instant::now();
+    let candidate_selection = calling_run::candidate_selection_for(
+        crate::calling::allele_candidates::DEFAULT_MAX_CANDIDATE_ALLELES.get(),
+    )
+    .map_err(calling)?;
+    let merge_parameters = calling_run::merge_parameters_for(
+        crate::run::cohort_merge::DEFAULT_MAX_COHORT_LOCUS_SPAN,
+        None,
+        walked.psps.len(),
+        calling_run::ObservationsReadFrom::StoredFiles,
+    )
+    .map_err(calling)?;
+    // **Opened again, and not the cohort the fits read their censuses from**: the walk consumes
+    // it, and opening a psp reads its footer, index and header and decodes no block.
+    let cohort = OpenPspCohort::open(walked.psps)
+        .map_err(run)?
+        .in_sample_name_order();
+    let written = cohort.how_the_files_were_written().map_err(run)?;
+    let contigs = walked.reference.contig_list();
+    let reference = OpenReference::new(Arc::clone(&walked.reference));
+
+    let mut numbers = calling_run::run_parameters_from_text(
+        output,
+        fitted_text,
+        None,
+        cohort.read_groups(),
+        &walked.reference,
+        walked.segmentation.inputs().repeat_tract_criteria(),
+    )
+    .map_err(calling)?;
+    // **Scored under the read-stray model where the psps were walked under it** (`read_stray.md`
+    // §3.1, §3.3): with the rows the census fit wrote, the deep samples' tables and foreign
+    // shares, so the segments are fitted under them.
+    let read_stray_on =
+        cohort.read_stray().map_err(run)? == crate::read::misplacement::ReadStray::On;
+    if read_stray_on {
+        let read_groups = cohort.read_groups();
+        let tables = match &numbers.misplacement {
+            Some(section) => {
+                let samples: Vec<(&str, &[crate::types::ReadGroupId])> = read_groups
+                    .read_groups_per_sample()
+                    .iter()
+                    .map(|sample| (&*sample.sample, sample.read_groups.as_slice()))
+                    .collect();
+                crate::calling::read_stray::ReadStrayParameters::from_section(
+                    &section.fitted_by_estimate_parameters(),
+                    &samples,
+                )
+                .map_err(AutozygosityStepError::ReadStray)?
+            }
+            None => crate::calling::read_stray::ReadStrayParameters::absent(read_groups.len()),
+        };
+        numbers.parameters.set_read_stray(tables);
+    }
+    let inbreeding_by_sample: Vec<InbreedingF> = numbers
+        .parameters
+        .inbreeding_coefficient_by_sample()
+        .to_vec();
+    // **The misplacement fit's plan** (`read_stray.md` §3.3), built before the cohort moves into
+    // the caller.
+    let misplacement_plan = read_stray_on.then(|| {
+        MisplacementPlan::of(
+            &cohort,
+            &inbreeding_by_sample,
+            numbers
+                .parameters
+                .view()
+                .contamination_by_read_group()
+                .iter()
+                .map(crate::calling::likelihood::ContaminationView::was_measured)
+                .collect(),
+            numbers
+                .misplacement
+                .as_ref()
+                .map(crate::calling::parameters_file::Misplacement::fitted_by_estimate_parameters)
+                .unwrap_or_default(),
+        )
+    });
+
+    let max_depth = crate::run::depth_ceiling::DEFAULT_MAX_READ_GROUP_DEPTH;
+    let caller = PspVariantCaller::open(
+        cohort,
+        StoredCohortInputs {
+            reference: &reference,
+            reference_with_checksums: &walked.reference,
+        },
+        walked.segmentation,
+        numbers.parameters,
+        calling_run::calling_loop_config_for_this_run().map_err(calling)?,
+        candidate_selection,
+        merge_parameters,
+    )
+    .map_err(run)?
+    .with_psp_prefetch_budget(crate::run::psp_prefetch::DEFAULT_PSP_PREFETCH_BUDGET_BYTES)
+    .with_max_reads_per_position(max_depth)
+    .with_settings(crate::run::callers::CallingSettings {
+        // The read-end rule is the files' (`indel_read_end.md` §5, §6).
+        read_end_rule: written.read_end_rule,
+        ..calling_run::calling_settings(
+            max_depth,
+            None,
+            crate::run::records::DEFAULT_MIN_SITE_QUALITY,
+            crate::calling::quality::artifact_correction::DEFAULT_LOW_BASE_QUALITY_WEIGHT,
+        )
+    });
+    let sample_names: Vec<String> = caller.sample_names().map(str::to_owned).collect();
+    let contig_names: Vec<String> = contigs
+        .entries
+        .iter()
+        .map(|entry| entry.name.clone())
+        .collect();
+
+    let mut writer = EmissionFileWriter::create(emission, sample_names.len())?;
+    // **The writer's refusal is kept here and the walk told only that it stopped**: the walk's
+    // error type is the run's, and the emission file's is the step's.
+    let mut refused: Option<AutozygosityStepError> = None;
+    let mut collector = misplacement_plan.as_ref().map(MisplacementPlan::collector);
+    let walked_sites =
+        caller.walk_two_allele_snp_sites(&MarginalizedDirichletPrior, &mut |region, site| {
+            if let Some(collector) = collector.as_mut() {
+                collector.offer(&site);
+            }
+            match writer.push(site_row_of(region, &site)) {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    refused = Some(error.into());
+                    Err(crate::run::RunError::FirstPassStopped)
+                }
+            }
+        });
+    if let Some(error) = refused {
+        return Err(error);
+    }
+    let counts = walked_sites.map_err(run)?;
+    let stats = writer.finish()?;
+    let misplacement = misplacement_plan.zip(collector).map(|(plan, collector)| {
+        let outcomes = collector.finish(&plan.shapes, &plan.lowest_mapq);
+        first_pass_misplacement::section_of(&plan, &outcomes)
+    });
+    Ok(FirstPassOutcome {
+        misplacement,
+        emission: stats,
+        sample_names,
+        contig_names,
+        psps: walked.psps.to_vec(),
+        seconds: started.elapsed().as_secs_f64(),
+        loci: counts.loci,
+        scored: counts.scored,
+    })
+}
+
+/// What the fit found: each sample's segments and its `[autozygosity]` row, in the walk's sample
+/// order.
+struct EverySamplesFit {
+    segments: Vec<SampleSegments>,
+    rows: Vec<AutozygosityRow>,
+    batches: usize,
+    seconds: f64,
+}
+
+/// **Fit every sample from the emission file.** `file` is the parameters file the segments are
+/// fitted under, read for which samples' coefficients the user declared.
+///
+/// # Errors
+///
+/// When the emission file cannot be read, or a measurement variable holds a word it does not
+/// take.
+fn fit_every_sample(
+    emission_path: &Path,
+    emission: EmissionFileStats,
+    sample_names: &[String],
+    file: &ParametersFile,
+) -> Result<EverySamplesFit, AutozygosityStepError> {
+    let started = Instant::now();
+    let samples = sample_names.len();
+    let source = if samples >= FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES {
+        GenotypeFrequencySource::CohortFrequency
+    } else {
+        GenotypeFrequencySource::OwnGenotypeFrequencies
+    };
+    let sites = emission.sites.max(1) as usize;
+    let batch = (FIT_BATCH_BYTES / (sites * 3)).clamp(1, samples.max(1));
+    let mut segments: Vec<SampleSegments> = Vec::with_capacity(samples);
+    let mut rows: Vec<AutozygosityRow> = Vec::with_capacity(samples);
+    let mut batches = 0;
+    let forced_outcome = forced_outcome_from_environment()?;
+    // **A sample whose coefficient the user declared is not evaluated**: it keeps the declared
+    // value (`estimate-parameters --inbreeding`; `supplied` in the parameters file).
+    let declared: Vec<bool> = sample_names
+        .iter()
+        .map(|name| {
+            file.inbreeding.by_sample.iter().any(|row| {
+                &row.sample == name && row.inbreeding_coefficient.warrant == Warrant::Supplied
+            })
+        })
+        .collect();
+    let clusters = clusters_from_environment()?;
+    for first in (0..samples).step_by(batch) {
+        batches += 1;
+        let indices: Vec<usize> = (first..(first + batch).min(samples)).collect();
+        let read = read_samples(emission_path, samples, &indices)?;
+        let (headers, likelihoods) = (&read.headers, &read.likelihoods);
+        let fitted: Vec<(SampleSegments, AutozygosityRow)> = indices
+            .par_iter()
+            .zip(likelihoods.par_iter())
+            .map(|(&sample, phred)| {
+                let mut chromosomes: Vec<ChromosomeSites> = Vec::new();
+                for (header, &bytes) in headers.iter().zip(phred) {
+                    // A site where this sample's reads say nothing adds nothing.
+                    if bytes == [0, 0, 0] {
+                        continue;
+                    }
+                    if chromosomes
+                        .last()
+                        .is_none_or(|last| last.contig != header.contig)
+                    {
+                        chromosomes.push(ChromosomeSites {
+                            contig: header.contig,
+                            ..ChromosomeSites::default()
+                        });
+                    }
+                    let chromosome = chromosomes.last_mut().expect("pushed above");
+                    if chromosome
+                        .positions
+                        .last()
+                        .is_some_and(|&last| last >= header.position)
+                    {
+                        continue;
+                    }
+                    let likelihoods = likelihoods_of(bytes);
+                    chromosome.positions.push(header.position);
+                    chromosome.frequencies.push(frequency_without_sample(
+                        f64::from(header.alternative_frequency),
+                        f64::from(header.samples_scored),
+                        likelihoods,
+                    ));
+                    chromosome.likelihoods.push(likelihoods);
+                }
+                let result = fit_sample(&chromosomes, source, clusters);
+                let not_inbred = fit_not_inbred(&chromosomes, source);
+                let site_count: usize = chromosomes.iter().map(ChromosomeSites::len).sum();
+                let gain_per_site = (result.log_likelihood_over_all_sites
+                    - not_inbred.log_likelihood)
+                    / site_count.max(1) as f64;
+                let evidence = evidence_of_inbreeding(
+                    result.log_likelihood_over_all_sites,
+                    segment_model_parameters(clusters, source),
+                    &not_inbred,
+                    site_count,
+                );
+                let name = &sample_names[sample];
+                let outcome = forced_outcome.unwrap_or_else(|| {
+                    judge_sample(&DecisionMeasures {
+                        evidence_of_inbreeding: evidence,
+                        sites: site_count,
+                        expected_switches_per_mb: result.expected_switches_per_mb,
+                        decided_share: result.decided_share,
+                        source,
+                    })
+                });
+                let sample_segments = if declared[sample] {
+                    SampleSegments::without_segments(name, DECLARED)
+                } else if outcome == SampleInbreeding::Segments {
+                    SampleSegments::from_fit(name, &chromosomes, &result)
+                } else {
+                    SampleSegments::without_segments(name, outcome.word())
+                };
+                let row = AutozygosityRow {
+                    sample: name.clone(),
+                    autozygous_segment_bp: result.fit.autozygous_segment_bp,
+                    non_autozygous_segment_bp: result.fit.non_autozygous_segment_bp,
+                    autozygous_share: result.realised_autozygous_share,
+                    false_heterozygote_rate: result.fit.false_heterozygote_rate,
+                    cluster_share: result.realised_cluster_share,
+                    genotype_frequencies: match source {
+                        GenotypeFrequencySource::CohortFrequency => "cohort_frequency",
+                        GenotypeFrequencySource::OwnGenotypeFrequencies => {
+                            "own_genotype_frequencies"
+                        }
+                    }
+                    .to_owned(),
+                    sites: chromosomes.iter().map(|c| c.len() as u64).sum(),
+                    segments: sample_segments.segment_count() as u64,
+                    outcome: sample_segments.outcome.clone(),
+                    evidence_of_inbreeding: evidence,
+                    decided_share: result.decided_share,
+                    expected_switches_per_mb: result.expected_switches_per_mb,
+                    likelihood_gain_per_site: gain_per_site,
+                    sites_per_mb: result.sites_per_mb,
+                };
+                (sample_segments, row)
+            })
+            .collect();
+        for (sample_segments, row) in fitted {
+            segments.push(sample_segments);
+            rows.push(row);
+        }
+    }
+    Ok(EverySamplesFit {
+        segments,
+        rows,
+        batches,
+        seconds: started.elapsed().as_secs_f64(),
+    })
+}
+
+/// **The emission file's row for one site of the first pass**: each sample's likelihoods on the
+/// Phred scale relative to its most likely genotype, and the cohort's frequency at `F = 0`. A
+/// sample candidate selection ruled out at the locus says nothing (`[0, 0, 0]`).
+#[must_use]
+fn site_row_of(region: GenomeRegion, site: &TwoAlleleSiteLikelihoods) -> SiteRow {
+    let likelihood_phred = site
+        .log_likelihoods
+        .iter()
+        .map(|row| match row {
+            Some(log_likelihoods) => {
+                let best = log_likelihoods
+                    .iter()
+                    .copied()
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let mut out = [0u8; 3];
+                for (slot, &log_likelihood) in out.iter_mut().zip(log_likelihoods.iter()) {
+                    let phred = -10.0 * (log_likelihood - best) / std::f64::consts::LN_10;
+                    *slot = phred.round().clamp(0.0, LARGEST_PHRED) as u8;
+                }
+                out
+            }
+            None => [0, 0, 0],
+        })
+        .collect();
+    SiteRow {
+        header: SiteHeader {
+            contig: region.contig.get(),
+            position: region.start.get(),
+            alternative_frequency: (site.alternative_copies / site.copies_scored) as f32,
+            samples_scored: (site.copies_scored / 2.0) as f32,
+        },
+        likelihood_phred,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{ContigId, Position};
+
+    /// **A site's row: Phred against each sample's best genotype, the frequency the loop
+    /// settled on, and nothing for a sample selection ruled out.**
+    #[test]
+    fn a_first_pass_site_becomes_its_emission_row() {
+        let ln_10 = std::f64::consts::LN_10;
+        let site = TwoAlleleSiteLikelihoods {
+            alternative_copies: 1.5,
+            copies_scored: 6.0,
+            log_likelihoods: vec![
+                Some([-1.0, -1.0 - 2.0 * ln_10, -1.0 - 40.0 * ln_10]),
+                None,
+                Some([-5.0 - 0.3 * ln_10, -5.0, -5.0 - 0.04 * ln_10]),
+            ],
+            class_reads: Vec::new(),
+        };
+        let region = GenomeRegion {
+            contig: ContigId(2),
+            start: Position(1_234),
+            end: Position(1_234),
+        };
+        let row = site_row_of(region, &site);
+        assert_eq!(row.header.contig, 2);
+        assert_eq!(row.header.position, 1_234);
+        assert!((row.header.alternative_frequency - 0.25).abs() < 1e-6);
+        assert!((row.header.samples_scored - 3.0).abs() < 1e-6);
+        assert_eq!(
+            row.likelihood_phred,
+            vec![[0, 20, 255], [0, 0, 0], [3, 0, 0]]
+        );
+    }
+
+    /// **The first pass scores a deep sample with the foreign share the census fit wrote for
+    /// it** (`read_stray_floor_in_census.md` §5.1, §5.7), so the inbreeding segments are fitted
+    /// under the contamination calling uses.
+    ///
+    /// A cohort of a deep sample (`one`, about 18 reads a position, two read groups) and a
+    /// shallow one (`two`, about five) is walked and fitted. The fits give `one`'s read groups
+    /// rows without a floor (the fixture's only site in `one` is a heterozygote), so no `s`.
+    /// The first pass is run under that file, and again under the same file with `s = 0.3`
+    /// planted on `one`'s two rows: the deep sample's emission likelihoods move, and the shallow
+    /// sample's, scored from its own reads with every table absent, do not.
+    #[test]
+    fn the_first_pass_scores_a_deep_sample_with_its_foreign_share() {
+        use crate::calling::local_inbreeding::emission_file::read_samples;
+        use crate::calling::parameters_file::FITTED_BY_ESTIMATE_PARAMETERS;
+        use crate::cli::estimate_parameters::{
+            EstimateParametersArgs, OpenedCensuses, fit_and_assemble, open_the_censuses,
+        };
+        use crate::cli::generate_psps::{GeneratePspsArgs, run_generate_psps};
+        use crate::cli::test_fixtures::{
+            AVaryingCohort, a_shallow_varying_cohort_with_sequencing_errors_on_disk,
+            a_varying_cohort_with_sequencing_errors_on_disk,
+        };
+        use crate::region_typing::segment_criteria::{
+            DEFAULT_MAX_PERIOD, DEFAULT_MIN_PERIOD, DEFAULT_MIN_PURITY, MinCopies,
+        };
+        use crate::region_typing::{DEFAULT_MAX_STR_BUNDLE_LEN, DEFAULT_MAX_STR_LEN};
+        let deep = a_varying_cohort_with_sequencing_errors_on_disk();
+        let shallow = a_shallow_varying_cohort_with_sequencing_errors_on_disk();
+        let cohort = AVaryingCohort {
+            reference: deep.reference.clone(),
+            catalog: deep.catalog.clone(),
+            alignments: vec![deep.alignments[0].clone(), shallow.alignments[1].clone()],
+            samples: deep.samples.clone(),
+            directory: tempfile::tempdir().expect("a temporary directory"),
+            _files: Vec::new(),
+        };
+        let directory = cohort.directory.path();
+        let psps = directory.join("psps");
+        run_generate_psps(&GeneratePspsArgs {
+            call_satellites: false,
+            generic_path_only: false,
+            reference: cohort.reference.clone(),
+            catalog: Some(cohort.catalog.clone()),
+            alignments: cohort.alignments.clone(),
+            output_dir: psps.clone(),
+            regions: None,
+            force: false,
+            min_copies: MinCopies::default(),
+            min_period: DEFAULT_MIN_PERIOD,
+            max_period: DEFAULT_MAX_PERIOD,
+            max_str_len: DEFAULT_MAX_STR_LEN,
+            max_str_bundle_len: DEFAULT_MAX_STR_BUNDLE_LEN,
+            min_purity: DEFAULT_MIN_PURITY,
+            max_depth: crate::locus_generation::pileup::DEFAULT_MAX_READS_PER_POSITION,
+        })
+        .expect("the cohort walks into psps");
+        let fitted = directory.join("fitted.parameters.toml");
+        let args = EstimateParametersArgs {
+            reference: cohort.reference.clone(),
+            catalog: Some(cohort.catalog.clone()),
+            psps: vec![psps.clone()],
+            output: fitted.clone(),
+            force: false,
+            log: None,
+            ploidy: 2,
+            inbreeding: None,
+            str_param_estimates_at_once: None,
+            skip_contamination: false,
+            sequencing_batches: None,
+            start_from: None,
+            threads: 0,
+        };
+        let (file, _) = fit_and_assemble(&args).expect("the cohort fits");
+        let section = file.misplacement.clone().expect("the deep sample has rows");
+        assert_eq!(section.read_groups.len(), 2, "{section:#?}");
+        assert!(section.read_groups.iter().all(|row| row.sample == "one"
+            && row.fitted_by == FITTED_BY_ESTIMATE_PARAMETERS
+            && row.foreign_share.is_none()));
+        let mut planted = file.clone();
+        for row in &mut planted
+            .misplacement
+            .as_mut()
+            .expect("the section")
+            .read_groups
+        {
+            row.foreign_share = Some(0.3);
+            row.foreign_share_from = "floor".to_owned();
+        }
+        planted.validate().expect("the planted file is valid");
+
+        let first_pass_under = |file: &ParametersFile, name: &str| {
+            let emission = directory.join(name);
+            let OpenedCensuses {
+                cohort,
+                segmentation,
+                with_checksums,
+                ..
+            } = open_the_censuses(&args).expect("the censuses open");
+            first_pass_over_the_psps(
+                &file.to_toml(),
+                &fitted,
+                &emission,
+                WhatTheStepWalks {
+                    psps: cohort.paths(),
+                    reference: with_checksums,
+                    segmentation,
+                },
+            )
+            .expect("the first pass runs");
+            read_samples(&emission, 2, &[0, 1]).expect("the emission file reads")
+        };
+        let without = first_pass_under(&file, "without.bin");
+        let with = first_pass_under(&planted, "with.bin");
+        assert!(!without.headers.is_empty(), "the first pass scored a site");
+        assert_eq!(without.headers.len(), with.headers.len());
+        assert_ne!(
+            without.likelihoods[0], with.likelihoods[0],
+            "the deep sample is scored with its s"
+        );
+        assert_eq!(
+            without.likelihoods[1], with.likelihoods[1],
+            "the shallow sample is scored from its own reads, every table absent"
+        );
+    }
+}

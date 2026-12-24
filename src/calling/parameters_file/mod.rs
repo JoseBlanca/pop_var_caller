@@ -290,14 +290,16 @@ use serde::{Deserialize, Serialize};
 /// twice.
 ///
 /// **Version 13** adds `[autozygosity]`: each sample's fitted model of autozygosity along its
-/// genome, written only when the windowed inbreeding ran (`doc/devel/ng/spec/local_autozygosity.md`
-/// §4.3). No calling run reads it: calling reads the segments file beside this one. This build
+/// genome (`doc/devel/ng/spec/local_autozygosity.md` §4.3), written by `estimate-parameters`
+/// since 2026-12-24 and by `call-from-psps` before. Calling reads from it only whether the
+/// segments were estimated (a row a sample) or not (no row), and reads the segments themselves
+/// from the file beside this one. This build
 /// reads a version-12 file, which cannot carry the section; a version-12 build refuses a
 /// version-13 file.
 ///
 /// **Version 14** adds `[misplacement]`: each read group's misplacement table, its floor and its
 /// foreign share without batches (`doc/devel/ng/spec/read_stray.md` §6), written by
-/// `call-from-psps`'s first pass and read by calling. A file without it calls every read group
+/// `estimate-parameters`' first pass and read by calling. A file without it calls every read group
 /// with its table absent, as before the section existed.
 ///
 /// **Version 15** lets `estimate-parameters` write `[misplacement]` too: one row for each read
@@ -329,7 +331,7 @@ pub const FORMAT_THAT_ADDED_ESTIMATE_PARAMETERS_ROWS: u32 = 15;
 /// floor and foreign share, fitted from its census.
 pub const FITTED_BY_ESTIMATE_PARAMETERS: &str = "estimate_parameters";
 
-/// `fitted_by` on a `[misplacement]` row `call-from-psps`'s first pass wrote; what a row without
+/// `fitted_by` on a `[misplacement]` row `estimate-parameters`' first pass wrote; what a row without
 /// the key reads as.
 pub const FITTED_BY_FIRST_PASS: &str = "first_pass";
 
@@ -695,15 +697,16 @@ pub struct ParametersFile {
     /// under the built-in defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub misread_after_runs: Option<MisreadAfterRuns>,
-    /// **Each sample's model of autozygosity along its genome** (`local_autozygosity.md` §4.3) —
-    /// informational: calling reads the segments file beside this one, never this section. Absent
-    /// unless the autozygosity step ran; an older build refuses a file that carries it, as an
-    /// unknown key.
+    /// **Each sample's model of autozygosity along its genome** (`local_autozygosity.md` §4.3),
+    /// written by `estimate-parameters`. Calling reads the coefficients from the segments file
+    /// beside this one; from this section it reads only whether they were estimated: a row a
+    /// sample says they were, no row that they were not, and a file without the section does not
+    /// say, which `call-from-psps` refuses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autozygosity: Option<Autozygosity>,
     /// **Each read group's misplacement table** (`read_stray.md` §3, §5, §6) — read by both calling
     /// commands whenever the read-stray model is on, as it is by default. Written by
-    /// `estimate-parameters` for the deep samples' read groups and by `call-from-psps`'s first pass,
+    /// `estimate-parameters` for the deep samples' read groups and by `estimate-parameters`' first pass,
     /// each row saying which ([`MisplacementReadGroupRow::fitted_by`]). Absent where neither wrote
     /// it; then every read group's table is absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1483,7 +1486,7 @@ impl Misplacement {
         self.fitted_by(FITTED_BY_ESTIMATE_PARAMETERS)
     }
 
-    /// **The rows `call-from-psps`'s first pass wrote, with their classes.**
+    /// **The rows `estimate-parameters`' first pass wrote, with their classes.**
     #[must_use]
     pub fn fitted_by_first_pass(&self) -> Misplacement {
         self.fitted_by(FITTED_BY_FIRST_PASS)
@@ -1605,7 +1608,9 @@ pub struct MisplacementClassRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Autozygosity {
-    /// One row a sample, in the run's sample order.
+    /// One row a sample, in sample-name order. **No row says that the segments were not
+    /// estimated** (`estimate-parameters` was told to leave the step out), which
+    /// `call-from-psps` tells from a file without the section.
     pub by_sample: Vec<AutozygosityRow>,
 }
 
