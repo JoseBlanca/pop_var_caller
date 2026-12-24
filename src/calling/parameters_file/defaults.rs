@@ -39,7 +39,7 @@
 //!   fitted one**: every read was charged its read group's measured base-quality recalibration
 //!   table when it was walked (`base_quality_recalibration.md` §3.4), and a multiplier on top
 //!   would count the same errors twice. **The rest of this bullet is the history of the default
-//!   of two, which no run now takes**; a file written before then is of version 10 or older and
+//!   of two, which no run now takes**; a file written before then is of format 11 or older and
 //!   is refused.
 //!
 //!   **Until then the multiplier was two: every read's reported error probability was doubled**

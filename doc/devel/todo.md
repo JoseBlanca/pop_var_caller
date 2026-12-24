@@ -431,6 +431,42 @@ removing a worktree loses no commit.
   impl plan `call_from_psps_regions.md` §5.2 still says split runs write each locus once; that
   holds only where no cut falls inside a repeat region. Splitting by whole chromosomes, the
   documented recipe, never does.
+- **reviews of 2026-12-23/24, the rest of what `principled` adds** (merged 335469b9; every line
+  of program code `principled` adds over `main` has now been read by a review, and
+  `doc/devel/reports/reviews/coverage_and_remainder_2026-12-24.md` has the file-by-file map; 3,168
+  lines of test-only files have not). Reviews: `read_level_indel_rule_2026-12-23.md`,
+  `estimate_parameters_route_2026-12-23.md`, `dup_filter_and_local_inbreeding_2026-12-24.md`,
+  `quality_and_likelihood_2026-12-24.md`. Fixed there, from the read-level rule's open list below:
+  an end whose clip matches the reference is no longer rewritten; right ends slide through a repeat;
+  the queue of judged reads is capped at 20,000; a rewritten read is weighed as it then stands;
+  also the reference near a contig's end and two CIGAR shapes. The three that change calls moved
+  at most 9 errors of about 21,000 on five chromosomes of HG002 and HG06807 at 30x, 10x and 3x.
+  **Open, for the owner:**
+  - *the misplaced-read table depends on the region it was fitted on* (HG06807, MAPQ 20–29: 0.013
+    on five chromosomes, 0.029 on the genome); leaving out sites at twice the usual depth was
+    measured and does not steady it (branch `review-params-depth-rule`, not for merge). A model
+    question for topic 13: should the chance depend on the kind of region?
+  - *the hidden-duplication filter's frequency grids were sized for tens of samples*: at 5,000
+    samples a duplication carried by one sample scores −30.3 where a grid reaching 1 in 10,000
+    gives about +2.9. Changes calls; needs a cohort.
+  - *inbreeding along the genome, long gaps*: across a gap longer than both segment lengths the
+    chain swaps state; the exact two-state form is the recommendation. Also: the emission file
+    stays behind when the segment fit fails (`src/cli/call_from_psps.rs`); the mode needs a
+    command-line option (three readiness points in the review).
+  - *both stored oracle baselines are stale* (`code_quality_oracle.baseline` 59 of 69 outputs,
+    `promote_ng_oracle.baseline` 7 of 7): re-record the first on a quiet laptop; delete the second.
+    `scripts/precommit-check.sh` is the only thing that compiles the `dhat-heap` and
+    `bench-fixtures` code, and could not pass from at least 2026-12-01 until now: run it before
+    each merge to `main`.
+  - *the rule's specification* is not under `doc/devel/ng/spec/`; the rule copies about 1,350
+    reference bases for reads it cannot change (speed only).
+  - *for the record, penalties*: counting each read in the penalty tests with the weight the
+    likelihood gives it is the candidate if the penalties are opened again. The strand and
+    base-quality tests take 1.7 ms a site at 500,000 pooled variant reads.
+  - small: a cohort in groups with no marker of two or more reads gets 0.495 for every sample;
+    four debugging variables that take a path fail late; two vectors allocated per sample and
+    iteration under contamination (`likelihood/generic.rs`); a quadratic scan over read groups in
+    the misplacement fit; `PROJECT_STATUS.md` is from 2026-11-25.
 - **review of 2026-12-23, the psp route** (merged e97230b0; review
   `doc/devel/reports/reviews/psp_route_2026-12-23.md`). Done: every `PVC_*` switch that is set is
   checked and written to the run log when a command starts (a value its switch does not take stops
