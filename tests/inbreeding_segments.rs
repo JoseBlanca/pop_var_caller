@@ -626,6 +626,12 @@ fn the_help_names_the_flag_and_the_output_is_required() {
     let help = pvc(kept.path(), &[], &["estimate-parameters", "--help"]);
     let help = String::from_utf8_lossy(&help.stdout);
     assert!(help.contains("autozygosity_segments.tsv"), "{help}");
+    // `--force` replaces the segments file too, and says so.
+    let force = help
+        .find("--force")
+        .map(|at| &help[at..(at + 200).min(help.len())])
+        .expect("--force is listed");
+    assert!(force.contains("inbreeding-segments file"), "{force}");
 }
 
 /// **A parameters file edited after `estimate-parameters` wrote it is refused with its segments,

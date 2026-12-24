@@ -125,7 +125,8 @@ pub struct EstimateParametersArgs {
     #[arg(long)]
     pub output: PathBuf,
 
-    /// Replace the parameters file and the log if they are already there.
+    /// Replace the parameters file, the inbreeding-segments file beside it and the log if they
+    /// are already there.
     #[arg(long)]
     pub force: bool,
 
