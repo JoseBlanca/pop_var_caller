@@ -402,8 +402,11 @@ removing a worktree loses no commit.
   - (7) **Which mate stands for an overlapping pair across a wide record**: today the one that
     wins at the first contested position, which can drop a mate spanning a deletion record and lose
     a reference read there.
-  - (14) **A psp records neither the mate rule nor `PVC_INDEL_READ_END=reads`**: a header key, or
-    remove the switches after the 3x measurement.
+  - (14) ~~A psp records neither the mate rule nor `PVC_INDEL_READ_END=reads`~~: recorded since
+    2026-12-24 (branch `psp-settings`, not merged), as `read-preparation-mate-overlap` and
+    `read-preparation-indel-read-end` in the psp header, and `call-from-psps` warns where the
+    read-end rule was recorded with another value than the calling run's. **Still open: calling
+    takes its half of the read-end rule from its own environment**, not from each file.
 - **needs measuring:** (18) decoding memory at 16-lane samples. (15), the misplacement fit's
   stopping rule, is measured and left as it is: stopping instead when no fitted value moves by
   more than 1 in a million moved HG002's floor from 5.315 to 5.305 in 10,000 and its one fitted
@@ -473,10 +476,17 @@ removing a worktree loses no commit.
   the run; `src/cli/environment_switches.rs`); thinning keeps each read pair's mask with its pair.
   Closed: two psp files of one build and input differ only in the header's creation time. The
   invariance oracle is clean at 9b47eaa5; `call-from-psps` holds about 1 MiB a sample (255 cloned
-  tomato samples). Open, for the owner: **a psp records neither the twelve read-preparation
-  settings nor the build that wrote it** (16 tomato samples, 100 kb: 1,780 against 1,783 records
-  between last week's settings and today's; recommendation in the review, section 1; harness runs
-  with `FROM=psp` on psps stored before 2026-12-23 carry older reads); **the large-cohort recipe in
+  tomato samples). **Built 2026-12-24 on branch `psp-settings` (not merged): a psp records the
+  twelve read-preparation settings, by the values in force, and the commit of the build that wrote
+  it**; `call-from-psps` logs them, and warns of files that record none ("settings not recorded",
+  every psp written before that day), of a setting the files disagree on, and of a read-end rule
+  recorded with another value than the run's (`doc/devel/ng/spec/run_streaming.md` §6.1, §6.2;
+  no new format number; no call changes). Left for the owner from the review's section 1: whether
+  a cohort whose files disagree is refused, as the review recommends, and not only warned of;
+  whether calling takes its half of `PVC_INDEL_READ_END` from each file; whether the VCF header
+  names the settings too (it would move the recorded checksums). Harness runs with `FROM=psp` on
+  psps stored before 2026-12-23 carry older reads, and now say "settings not recorded". Open, for
+  the owner: **the large-cohort recipe in
   `doc/user/recipes.md` step 4 is out of date** since the estimating lock (proposed text and a
   command-line option for the inbreeding-segments mode in the review, section 3); whether an
   unknown `PVC_*` name warns (now) or refuses. Unmeasured on the psp route: thousands of real
@@ -492,8 +502,9 @@ removing a worktree loses no commit.
   load (approved, branch `normalise-membership`); the psp file records the settings its reads
   were prepared with (approved, branch `psp-settings`); the read-level rule's specification
   (approved, branch `readend-spec`) and the large-cohort recipe with its command-line option
-  (approved, not started). Recorded then as open: record in a psp file the settings its reads were prepared with (a psp written before
-  2026-12-23 carries the shift check's reach of 60). Also: the shift check's first test is twice as
+  (approved, not started). The psp record is built on branch `psp-settings` (not merged): a psp
+  written before 2026-12-23 carries the shift check's reach of 60 and does not say so. Also: the
+  shift check's first test is twice as
   fast with the same output (f9dbca03), its 15% on read collection to be re-measured; counting only
   bases of quality 10 or more towards the moved part was measured and rejected (branch
   `review-shift-scored-bases`); a base, mostly G, read where a read's qualities have collapsed is
@@ -503,7 +514,7 @@ removing a worktree loses no commit.
   on the genome measurement at 30x in HG002 and HG06807 (dv-gap's
   `doc/devel/reports/day_2026-12-22_readend_merged.md`); `PVC_INDEL_READ_END=one-base` gives the
   default before it. Not measured on a cohort. A psp written before it holds reads the rule never
-  saw (see 14). Since 2026-12-23 (240d60b8) the rule weighs each reading of a read end by how many
+  saw, and does not say so; one written from 2026-12-24 on records the rule (see 14). Since 2026-12-23 (240d60b8) the rule weighs each reading of a read end by how many
   of the sample's reads stand behind it; over the genome at 30x that removes 106 and 143 SNP errors
   and 66 and 140 indel errors more (dv-gap's `day_2026-12-23_readend4.md`). Left by that change:
   ends where the sample carries both an indel and a substitution. Still open, from **before adopting `PVC_INDEL_READ_END=reads` or `PVC_CLIP_MISMATCH`** (25; review
