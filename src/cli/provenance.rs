@@ -7,6 +7,17 @@
 use std::ffi::OsString;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// **The commit this pvc was built from**, which a psp file records as the build that wrote it.
+///
+/// The last commit that changed anything the binary is compiled from (the sources, the
+/// dependencies' versions, the toolchain), so a commit of documents or scripts alone does not
+/// change it. Followed by `-dirty` where one of those files had an uncommitted change when the
+/// binary was built: such a build cannot be rebuilt from the commit alone. `unknown` where the
+/// build could not ask git.
+///
+/// Set by `build.rs`, which says how the answer reaches it.
+pub const BUILD_COMMIT: &str = env!("POP_VAR_CALLER_SOURCE_COMMIT");
+
 /// Reconstruct the invoking process's command line as a single
 /// space-joined string suitable for `WriterProvenance.command_line`
 /// / VCF `##commandline=`. Lossy-UTF-8 for non-Unicode argv entries.
@@ -68,6 +79,18 @@ mod tests {
         assert_eq!(civil_from_days(10957), (2000, 1, 1));
         // 2024-02-29 — leap day
         assert_eq!(civil_from_days(19782), (2024, 2, 29));
+    }
+
+    /// The build's commit is a whole commit id, with `-dirty` after it or not, or the word
+    /// `unknown`: never empty, and never text that could not be one line of a psp header.
+    #[test]
+    fn the_build_commit_is_a_commit_id_or_unknown() {
+        let id = BUILD_COMMIT.strip_suffix("-dirty").unwrap_or(BUILD_COMMIT);
+        let is_a_commit_id = id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+        assert!(
+            is_a_commit_id || BUILD_COMMIT == "unknown",
+            "the build recorded {BUILD_COMMIT:?}"
+        );
     }
 
     #[test]

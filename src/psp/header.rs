@@ -173,6 +173,15 @@ pub struct WriterProvenance {
     pub tool: String,
     /// Its version string.
     pub version: String,
+    /// **The commit the program was built from**, as the build recorded it
+    /// (`cli::provenance::BUILD_COMMIT`): the last commit that changed anything the
+    /// binary is compiled from, followed by `-dirty` where a source had an uncommitted change,
+    /// or `unknown` where the build could not ask git. Written as `commit` in `[writer]`.
+    ///
+    /// `None` for a file that has no such key: one written before 2026-12-24, when the key was
+    /// added without a new format number. Recorded and compared by nothing; a calling run names
+    /// it in its log.
+    pub commit: Option<String>,
     /// Which subcommand of it wrote the file.
     pub subcommand: String,
     /// The alignment files the records were gathered from, **basenames only** — no
@@ -886,6 +895,9 @@ fn check_rules(header: &Header) -> Result<(), BrokenRule> {
     check_contigs(&header.contigs)?;
     check_read_groups(&header.read_groups)?;
     check_recalibration(&header.base_quality_recalibration, header.read_groups.len())?;
+    if let Some(commit) = &header.writer.commit {
+        check_no_control_characters("writer.commit", commit)?;
+    }
     check_basename("writer.input-reference", &header.writer.input_reference)?;
     for input in &header.writer.input_alignments {
         check_basename("writer.input-alignments", input)?;
@@ -1296,6 +1308,9 @@ struct WireContig {
 struct WireWriter {
     tool: String,
     version: String,
+    // Absent from a file written before the key existed, and read as "not recorded".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commit: Option<String>,
     subcommand: String,
     input_alignments: Vec<String>,
     input_reference: String,
@@ -1386,6 +1401,7 @@ impl From<&Header> for WireHeader {
             writer: WireWriter {
                 tool: writer.tool.clone(),
                 version: writer.version.clone(),
+                commit: writer.commit.clone(),
                 subcommand: writer.subcommand.clone(),
                 input_alignments: writer.input_alignments.clone(),
                 input_reference: writer.input_reference.clone(),
@@ -1488,6 +1504,7 @@ impl WireHeader {
             writer: WriterProvenance {
                 tool: self.writer.tool,
                 version: self.writer.version,
+                commit: self.writer.commit,
                 subcommand: self.writer.subcommand,
                 input_alignments: self.writer.input_alignments,
                 input_reference: self.writer.input_reference,
@@ -1787,6 +1804,7 @@ mod tests {
             writer: WriterProvenance {
                 tool: "ng".to_string(),
                 version: "0.1.0".to_string(),
+                commit: Some("0123456789abcdef0123456789abcdef01234567".to_string()),
                 subcommand: "pileup".to_string(),
                 input_alignments: vec!["SRR7279481.cram".to_string()],
                 input_reference: "S_lycopersicum_chromosomes.4.00.fa".to_string(),
@@ -2229,6 +2247,52 @@ mod tests {
         let body = body_of(&bytes);
         assert!(body.contains("depth-cap = 300"), "body was: {body}");
         assert!(body.contains("realign = true"), "body was: {body}");
+    }
+
+    /// The build that wrote the file is named in `[writer]`, beside the version, by its commit.
+    #[test]
+    fn the_commit_of_the_build_is_written_beside_the_version() {
+        let bytes = a_written_header().encode().expect("a valid header encodes");
+        let body = body_of(&bytes);
+        assert!(
+            body.contains(
+                "version = \"0.1.0\"\ncommit = \"0123456789abcdef0123456789abcdef01234567\"\n"
+            ),
+            "body was: {body}"
+        );
+    }
+
+    /// **A psp written before the commit was recorded still reads, and says it records none.**
+    /// The key was added on 2026-12-24 without a new format number, so every 1.8 file written
+    /// before that day has no `commit` line.
+    #[test]
+    fn a_header_without_the_commit_reads_as_not_recorded() {
+        let mut written = a_written_header();
+        let bytes = written.encode().expect("a valid header encodes");
+        let with_the_commit = body_of(&bytes);
+        let body = with_the_commit.replace(
+            "commit = \"0123456789abcdef0123456789abcdef01234567\"\n",
+            "",
+        );
+        assert_ne!(body, with_the_commit, "the fixture must carry the line");
+
+        let (read_back, _) = decoded(&framed(&body)).expect("the older header reads");
+        assert_eq!(read_back.writer.commit, None);
+        written.writer.commit = None;
+        assert_eq!(read_back, written, "nothing else of the header changes");
+        // And written again it has no such line: a file that records no commit is not given
+        // an invented one.
+        let again = read_back.encode().expect("encodes");
+        assert!(!body_of(&again).contains("commit = "));
+    }
+
+    /// A commit that could add lines to the header's text is refused, as any other string is.
+    #[test]
+    fn a_commit_holding_a_newline_is_refused() {
+        let mut header = a_written_header();
+        header.writer.commit = Some("abc\nsample = \"another\"".to_string());
+        let error = refusal(header.encode(), "a commit with a newline");
+        assert!(format!("{error}").contains("writer.commit"), "{error}");
     }
 
     /// Goal 5 is that the same sample gathered at any worker count gives the same bytes, so

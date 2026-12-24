@@ -4296,6 +4296,7 @@ mod tests {
             writer: WriterProvenance {
                 tool: "ng".to_string(),
                 version: "0.1.0".to_string(),
+                commit: None,
                 subcommand: "pileup".to_string(),
                 input_alignments: vec!["SRR7279481.cram".to_string()],
                 input_reference: "S_lycopersicum_chromosomes.4.00.fa".to_string(),

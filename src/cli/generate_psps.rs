@@ -55,7 +55,7 @@ use std::sync::Arc;
 use clap::Args;
 use thiserror::Error;
 
-use crate::cli::provenance::{current_command_line, rfc3339_now};
+use crate::cli::provenance::{BUILD_COMMIT, current_command_line, rfc3339_now};
 use crate::cli::run_ground::{self, GroundError};
 use crate::fasta::ContigList;
 use crate::locus_generation::LocusCounts;
@@ -900,6 +900,7 @@ fn provenance() -> Result<WriterProvenance, GeneratePspsCliError> {
     Ok(WriterProvenance {
         tool: "ng".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
+        commit: Some(BUILD_COMMIT.to_string()),
         subcommand: SUBCOMMAND.to_string(),
         // Both overwritten by the gatherer from the files it opens.
         input_alignments: Vec::new(),

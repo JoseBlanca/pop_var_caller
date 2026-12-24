@@ -181,6 +181,19 @@ while read -r forwarded_name; do
     esac
 done < <(compgen -e)
 
+# **The commit the sources are at, asked of git here on the host**, for the build
+# to record in the binary (`build.rs`; a psp file names the build that wrote it).
+# Asked here because the container often cannot: a git worktree's repository
+# lies outside the one directory mounted. Where git has no answer the variable
+# is left unset and the build records `unknown`.
+#
+# Not under the `PVC_` prefix: pvc reports every `PVC_*` variable set when it
+# runs as a switch of the run, and this one is read by the build alone.
+SOURCE_COMMIT_ENV=()
+if source_commit="$(sh "$PROJECT_DIR/scripts/source_commit.sh")"; then
+    SOURCE_COMMIT_ENV=(-e "POP_VAR_CALLER_SOURCE_COMMIT=$source_commit")
+fi
+
 # Empty-array expansions trip `set -u` on bash 3.2 (macOS default).
 # The `${arr[@]+"${arr[@]}"}` form expands to zero args when the
 # array is empty rather than erroring. TTY_FLAGS is always populated
@@ -194,6 +207,7 @@ exec "$RUNTIME" run --rm "${TTY_FLAGS[@]}" ${RESOURCE_FLAGS[@]+"${RESOURCE_FLAGS
     -v "$MOUNT_SPEC" ${EXTRA_MOUNTS[@]+"${EXTRA_MOUNTS[@]}"} \
     -w "$PROJECT_DIR" \
     ${FORWARDED_ENV[@]+"${FORWARDED_ENV[@]}"} \
+    ${SOURCE_COMMIT_ENV[@]+"${SOURCE_COMMIT_ENV[@]}"} \
     -e CARGO_TARGET_DIR="$PROJECT_DIR/target-container" \
     -e HOME="$HOME" \
     "$IMAGE" \

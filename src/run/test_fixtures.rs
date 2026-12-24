@@ -236,6 +236,7 @@ pub(crate) fn walk_provenance() -> crate::psp::WriterProvenance {
     WriterProvenance {
         tool: "ng".to_string(),
         version: "0.0.0-test".to_string(),
+        commit: Some("0000000000000000000000000000000000000000".to_string()),
         subcommand: "generate-psps".to_string(),
         input_alignments: vec!["to-be-overwritten".to_string()],
         input_reference: "to-be-overwritten".to_string(),

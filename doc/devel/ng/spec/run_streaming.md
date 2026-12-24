@@ -762,6 +762,27 @@ merge — and not a second cut through the genome. Which axis is worth building 
   built from different reads — which is the whole point of naming it
   ([`Freshness`](../../../../src/parameter_estimation/joint/census_file.rs) turns the
   comparison into *use it*, *rebuild it*, or *refuse*).
+- **The build that wrote the file** (added 2026-12-24; review `psp_route_2026-12-23.md` §1), as
+  `commit` in `[writer]`, beside `version`. The version alone says little: it has been `0.1.0`
+  through every change of a default. The value is the last commit that changed anything the binary
+  is compiled from (`src/`, `build.rs`, `Cargo.toml`, `Cargo.lock`, the toolchain file, `vendor/`,
+  `tools/`), so checking that commit out gives the sources of the build, and a commit of documents
+  or scripts alone does not change it. Three forms:
+
+  | written | meaning |
+  |---|---|
+  | `commit = "e416ac89a55041a0e6828de1e6922bc4e2d23e3d"` | built from that commit's sources |
+  | `commit = "e416ac89…-dirty"` | built from that commit's sources with changes that were not committed; the commit alone does not rebuild it |
+  | `commit = "unknown"` | the build could not ask git (no git, or no repository) |
+
+  A file with no `commit` line was written before the key existed, and a calling run reports its
+  build as not recorded. Compared by nothing and refused over by nothing: a calling run names the
+  builds in its log.
+
+  *How the build learns it.* `scripts/source_commit.sh` asks git. `scripts/dev.sh` runs it on the
+  host and hands the answer to the container build in `POP_VAR_CALLER_SOURCE_COMMIT`, because a
+  git worktree's repository lies outside the directory the container mounts; `build.rs` reads that
+  variable, and runs the script itself where the variable is not set (`cargo` on the host).
 - ~~How many records the file holds~~ — **dropped from the header (owner's ruling,
   2026-09-03).** The identity's second half travels *beside* the header rather than inside it:
   `PileupIdentity::of_header` already takes the count as its own argument, and the writer's

@@ -638,6 +638,24 @@ fn every_psp_records_the_command_that_wrote_it() {
     );
 }
 
+/// **And which build wrote it**: the commit the running pvc was built from, so that a psp can
+/// be told from one a build with other defaults wrote (review `psp_route_2026-12-23.md`, §1).
+#[test]
+fn every_psp_records_the_build_that_wrote_it() {
+    let (_reference_dir, _zeta_dir, _alpha_dir, args) = a_cohort_on_disk();
+
+    run_generate_psps(&args).expect("the cohort walks");
+
+    for sample in ["zeta", "alpha"] {
+        let reader =
+            PspReader::open(&psp_path_for(&args.output_dir, sample)).expect("a finished psp opens");
+        assert_eq!(
+            reader.header().writer.commit.as_deref(),
+            Some(crate::cli::provenance::BUILD_COMMIT),
+        );
+    }
+}
+
 /// **The output directory is created rather than demanded.** A walk is often the first thing
 /// run on a fresh machine, and refusing because a directory does not exist yet would be a
 /// refusal with nothing behind it.
