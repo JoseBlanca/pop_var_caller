@@ -384,6 +384,59 @@ fn pvc_refuses_psps_prepared_under_different_settings() {
     }
 }
 
+/// **Whether rewritten read ends regain their base qualities reaches the psp from the
+/// environment of the run that wrote it**: `true` by default, `false` under
+/// `PVC_SHIFT_RESTORE=off`, and a cohort of one file of each is refused by that setting's name.
+/// The library's tests cannot show this: the switch is read once a process, so in one test
+/// process it has one value.
+#[test]
+fn pvc_records_whether_rewritten_ends_regained_their_qualities() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let here = directory.path();
+    let reference = a_reference(here);
+    let reference = reference.to_str().expect("a UTF-8 path");
+    printed_by(&pvc(
+        here,
+        &[],
+        &["repeat-catalog", "--reference", reference],
+    ));
+    walk(here, reference, "regained", &[], &[], "psps");
+    walk(
+        here,
+        reference,
+        "lowered",
+        &[],
+        &[("PVC_SHIFT_RESTORE", "off")],
+        "psps",
+    );
+    let call = pvc(
+        here,
+        &[],
+        &[
+            "call-from-psps",
+            "--reference",
+            reference,
+            "--psp",
+            "psps/regained.psp",
+            "--psp",
+            "psps/lowered.psp",
+            "--defaults",
+            "--output",
+            "mixed.vcf",
+        ],
+    );
+    let printed = String::from_utf8_lossy(&call.stderr);
+    assert_eq!(call.status.code(), Some(1), "{printed}");
+    assert!(
+        printed.contains(
+            "read-preparation-rewritten-ends-regain-quality is true (psps/regained.psp) and \
+             false (psps/lowered.psp)"
+        ),
+        "call-from-psps prints:\n{printed}"
+    );
+    assert!(!here.join("mixed.vcf").exists(), "no VCF is written");
+}
+
 /// **Calling re-reads an indel cut short by the rule its psp files record, not by its own
 /// environment**, on a sample with a deletion on one chromosome copy and, on the other, the
 /// substitution that spells the deletion cut short.

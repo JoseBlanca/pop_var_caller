@@ -3252,6 +3252,47 @@ mod tests {
         assert_eq!(caller.settings.min_site_quality, crate::types::Phred::ZERO);
     }
 
+    /// **A caller is not opened over files whose reads were prepared under different
+    /// settings** (`run_streaming.md` §6.2), also by code that did not ask the cohort first:
+    /// `pvc call-from-psps` asks before it opens the caller, and a caller opened another way
+    /// has only this refusal. The second file records a shift-check reach of 60 bases and the
+    /// first one of 500.
+    #[test]
+    fn a_caller_is_not_opened_over_files_prepared_under_different_settings() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let segmentation = a_segmentation(ground(false));
+        let recording_a_reach_of = |reach: i64| {
+            move |header: &mut Header| {
+                header.writer.record_parameters([(
+                    "read-preparation-shift-check-reach-bp".to_owned(),
+                    ParameterValue::Integer(reach),
+                )]);
+            }
+        };
+        let paths = vec![
+            a_psp(&dir, "alpha", &segmentation, recording_a_reach_of(500)),
+            a_psp(&dir, "beta", &segmentation, recording_a_reach_of(60)),
+        ];
+        let (_reference_dir, reference) = fixture_reference_from_its_index();
+        let cohort = OpenPspCohort::open(&paths).expect("the headers agree on the cohort");
+        let parameters = parameters_for(cohort.read_groups());
+        let refused = open_the_caller(
+            cohort,
+            &reference,
+            Arc::try_unwrap(a_segmentation(ground(false))).expect("one handle"),
+            parameters,
+        )
+        .err()
+        .expect("a cohort prepared under two settings");
+        assert!(matches!(refused, RunError::ReadPreparation(_)), "{refused}");
+        let said = refused.to_string();
+        assert!(
+            said.contains("read-preparation-shift-check-reach-bp is 500")
+                && said.contains("and 60"),
+            "{said}"
+        );
+    }
+
     /// **A run told its output reads no fragments hands over the records a gathering run does,
     /// each with no fragments; a run told it does hands them over with the reads that link them**
     /// (read phase spec §2.4) — direct mode's

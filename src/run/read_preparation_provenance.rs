@@ -665,6 +665,13 @@ mod tests {
             "{:#?}",
             said.lines
         );
+        // A value with decimals keeps them.
+        assert!(
+            said.lines
+                .contains(&"  read-preparation-shift-check-prior-phred = 42.5".to_owned()),
+            "{:#?}",
+            said.lines
+        );
         assert_eq!(
             said.lines.last().map(String::as_str),
             Some(
@@ -905,11 +912,12 @@ mod tests {
     fn header_recording_twelve(settings: &ReadPreparation) -> Header {
         let mut header = crate::psp::header::a_written_header_for_tests();
         header.writer.commit = Some("abc123".to_owned());
-        header
-            .writer
-            .record_parameters(settings.parameters().into_iter().filter(|(key, _)| {
-                key != "read-preparation-rewritten-ends-regain-quality"
-            }));
+        header.writer.record_parameters(
+            settings
+                .parameters()
+                .into_iter()
+                .filter(|(key, _)| key != "read-preparation-rewritten-ends-regain-quality"),
+        );
         header
     }
 
@@ -950,6 +958,13 @@ mod tests {
             ),
             "{:#?}",
             said.lines
+        );
+        // In key order among the settings the files do record, not after them.
+        let settings = &said.lines[2..15];
+        assert!(settings.is_sorted(), "{settings:#?}");
+        assert!(
+            settings[12].starts_with("  read-preparation-shift-check-"),
+            "{settings:#?}"
         );
         assert_eq!(
             said.notes,
