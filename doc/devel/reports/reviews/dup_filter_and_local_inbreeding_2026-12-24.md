@@ -378,7 +378,40 @@ arguments:
   inbreeding step and `PVC_READ_STRAY=on`, built from f1916c5a and from the fixed branch; SHA-256
   of the VCF without its `##` lines.
 
-The figures are in the report that accompanies this branch and in the commit messages.
+### 3.1 The fixes and their measurements
+
+| finding | commit | test that fails before |
+|---|---|---|
+| 3, segments reader | 9673fc2b | `a_contig_named_sample_is_a_segment_line`, `a_block_longer_than_its_segment_count_is_refused`, `a_second_block_for_a_sample_is_refused` |
+| 2, lock message | 084baaa6 | `a_lock_that_cannot_be_created_says_what_to_do` |
+| tests at the ends of the range (no code change) | 6d5cdde8 | — (four tests that pass before and after) |
+| 1, order of the psps | 6a083b36 | `the_psp_set_digest_does_not_depend_on_the_order_of_the_psps` |
+
+**No call changed.**
+
+- **Tomato, the oracle's six cohorts** (16, 63 and 1 accession over 100,000 bases, the 3x and 15x
+  sets, and the HG002 fixture): 68 of the 69 output digests are the same at f1916c5a and at
+  6a083b36, every VCF among them. The one that differs is the segments file of the 16-accession
+  run, and in it one line, `##psp-set-digest=` (bb692e314529af09 → 070b5a383b8f3772): the
+  oracle names its psps in the order of the alignment files, which is not sample-name order. That
+  is the consequence of fix 1 stated in §2.1.
+- **Finding 1 end to end**, 16 tomato accessions: `PVC_AUTOZYGOSITY=estimate` with the psps in
+  one order, then `=use` with them reversed. The build at f1916c5a stops with *"… was computed
+  from a psp set other than this run's (file bb692e314529af09, run d3518e30da77915b): estimate the
+  segments again for this run"*. The fixed build calls, and its 1,782 records are those of the
+  default run once the sample columns are put in name order.
+- **Human, five chromosomes at 30x** (chr16, chr19, chr20, chr21, chr22; rick, stored psps, one
+  parameters file a sample, both builds):
+
+  | sample | records | SHA-256 of the VCF without `##` lines, f1916c5a | 6a083b36 |
+  |---|---|---|---|
+  | HG002 | 476,949 | 4d54dd37…fa4339 | the same |
+  | HG06807 | 585,312 | 0e7d95fc…56e9 | the same |
+
+  The two segments files are also byte-identical between the builds (one sample each, so fix 1
+  does not move their digest).
+- **The whole suite** (`cargo test --lib --tests`) at 6a083b36: 5,942 passed, 0 failed, 16
+  ignored.
 
 ## 4. What should change in documents this review may not edit
 
