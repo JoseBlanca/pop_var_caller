@@ -28,10 +28,16 @@ use super::run_output::Setting;
 enum Takes {
     /// One of these words. An empty word in the list means the variable may be set to nothing.
     Words(&'static [&'static str]),
-    /// A whole number from `from` to `to`, both included.
-    Whole { from: i64, to: i64 },
-    /// A number from `from` to `to`, or one of `words`. `ends_included` says whether `from` and
-    /// `to` themselves are taken.
+    /// A whole number from `from` to `to`, both included, written without a minus sign: the
+    /// switches read theirs as unsigned numbers, which take `+5` and `007` and stop on `-0`.
+    /// `or_nothing` says the switch reads an empty value as unset.
+    Whole {
+        from: u32,
+        to: u32,
+        or_nothing: bool,
+    },
+    /// A finite number from `from` to `to`, or one of `words`. `ends_included` says whether
+    /// `from` and `to` themselves are taken.
     Number {
         from: f64,
         to: f64,
@@ -112,7 +118,14 @@ const SWITCHES: &[(&str, Takes)] = &[
         "PVC_MATE_OVERLAP",
         Takes::Words(&["", "sum", "fragment", "fragment-posterior"]),
     ),
-    ("PVC_MIN_MAPQ", Takes::Whole { from: 0, to: 255 }),
+    (
+        "PVC_MIN_MAPQ",
+        Takes::Whole {
+            from: 0,
+            to: 255,
+            or_nothing: false,
+        },
+    ),
     ("PVC_MISPLACEMENT_DUMP", Takes::Anything),
     ("PVC_MISPLACEMENT_KEPT_SITES", Takes::Anything),
     ("PVC_MISPLACEMENT_SITES", Takes::Anything),
@@ -140,17 +153,31 @@ const SWITCHES: &[(&str, Takes)] = &[
     ),
     ("PVC_READ_WEIGHT", ON_OR_OFF_OR_DIGIT),
     ("PVC_READ_WEIGHT_U", Takes::Words(&["reference"])),
-    ("PVC_SHIFT_MIN_SPAN", Takes::Whole { from: 1, to: 50 }),
+    (
+        "PVC_SHIFT_MIN_SPAN",
+        Takes::Whole {
+            from: 1,
+            to: 50,
+            or_nothing: true,
+        },
+    ),
     (
         "PVC_SHIFT_PRIOR_PHRED",
         Takes::Number {
             from: 0.0,
             to: f64::INFINITY,
             ends_included: true,
-            words: &["off"],
+            words: &["", "off"],
         },
     ),
-    ("PVC_SHIFT_REACH", Takes::Whole { from: 1, to: 2_000 }),
+    (
+        "PVC_SHIFT_REACH",
+        Takes::Whole {
+            from: 1,
+            to: 2_000,
+            or_nothing: true,
+        },
+    ),
     (
         "PVC_SOFTCLIP",
         Takes::Words(&["on", "1", "off", "0", "capped"]),
@@ -161,6 +188,7 @@ const SWITCHES: &[(&str, Takes)] = &[
         Takes::Whole {
             from: 0,
             to: 1_000_000,
+            or_nothing: false,
         },
     ),
 ];
@@ -180,9 +208,16 @@ impl Takes {
     fn takes(self, value: &str) -> bool {
         match self {
             Takes::Words(words) => words.contains(&value),
-            Takes::Whole { from, to } => value
-                .parse::<i64>()
-                .is_ok_and(|number| (from..=to).contains(&number)),
+            Takes::Whole {
+                from,
+                to,
+                or_nothing,
+            } => {
+                (or_nothing && value.is_empty())
+                    || value
+                        .parse::<u32>()
+                        .is_ok_and(|number| (from..=to).contains(&number))
+            }
             Takes::Number {
                 from,
                 to,
@@ -191,7 +226,10 @@ impl Takes {
             } => {
                 words.contains(&value)
                     || value.parse::<f64>().is_ok_and(|number| {
-                        if ends_included {
+                        // `inf` parses as a number, and no switch takes it.
+                        if !number.is_finite() {
+                            false
+                        } else if ends_included {
                             number >= from && number <= to
                         } else {
                             number > from && number < to
@@ -227,7 +265,14 @@ impl Takes {
         };
         match self {
             Takes::Words(words) => listed(words),
-            Takes::Whole { from, to } => format!("a whole number from {from} to {to}"),
+            Takes::Whole {
+                from,
+                to,
+                or_nothing,
+            } => format!(
+                "a whole number from {from} to {to}{}",
+                if or_nothing { ", or nothing" } else { "" }
+            ),
             Takes::Number {
                 from,
                 to,
@@ -377,7 +422,7 @@ mod tests {
             (
                 "PVC_SHIFT_PRIOR_PHRED",
                 "sixty",
-                "a number, 0 or more, or `off`",
+                "a number, 0 or more, or nothing, `off`",
             ),
             ("PVC_MIN_MAPQ", "300", "a whole number from 0 to 255"),
             ("PVC_FIXA", "ref-only", "`on`, `1`, `off`, `0`"),
@@ -468,6 +513,36 @@ mod tests {
             "{}",
             warnings[1]
         );
+    }
+
+    /// **The table refuses what the switch's own reader stops on, and takes what that reader
+    /// takes.** Each value here passed the table and then met a reader that read it otherwise
+    /// (review `coverage_and_remainder_2026-12-24.md`): an infinite prior, which
+    /// `read::shift_check::shift_prior_of` refuses with a panic at the first read prepared; `-0`,
+    /// which the table read as the whole number 0 and `PVC_MIN_MAPQ`'s reader, parsing a `u8`,
+    /// stopped on, and `PVC_SOFTCLIP_MIN_MATCH`'s, parsing a `usize`, read as unset (1, not 0).
+    /// And the three shift switches read an empty value as unset, which the table refused.
+    #[test]
+    fn the_table_reads_a_value_as_its_switch_does() {
+        for (name, value) in [
+            ("PVC_SHIFT_PRIOR_PHRED", "inf"),
+            ("PVC_SHIFT_PRIOR_PHRED", "1e999"),
+            ("PVC_MIN_MAPQ", "-0"),
+            ("PVC_SOFTCLIP_MIN_MATCH", "-0"),
+        ] {
+            assert!(
+                check(&set(&[(name, value)])).is_err(),
+                "{name}={value} must be refused: its reader does not take it"
+            );
+        }
+        let taken = set(&[
+            ("PVC_SHIFT_MIN_SPAN", ""),
+            ("PVC_SHIFT_PRIOR_PHRED", ""),
+            ("PVC_SHIFT_REACH", ""),
+            ("PVC_MIN_MAPQ", "+5"),
+            ("PVC_MIN_MAPQ", "007"),
+        ]);
+        assert_eq!(check(&taken), Ok(Vec::new()));
     }
 
     /// **Each variable set becomes a line of the log**, named so that it cannot be taken for an
