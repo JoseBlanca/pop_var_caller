@@ -92,8 +92,8 @@ removing a worktree loses no commit.
 ### 4. Inbreeding segments (windowed inbreeding)
 
 - **status:** merged into principled (6a38fc0a), **on by default** (owner
-  2026-12-13: on, and decide again if it worsens the calls). **Since 2026-12-24 (owner; branch
-  `segments-in-estimate`, not merged) `estimate-parameters` estimates the segments and
+  2026-12-13: on, and decide again if it worsens the calls). **Since 2026-12-24 (owner; merged
+  into principled, 30508df1 to 695823dd) `estimate-parameters` estimates the segments and
   `call-from-psps` only reads them**; `call-from-psps --no-inbreeding-segments` calls without
   them. The option `--inbreeding-segments estimate|use|estimate-and-call|off` of that morning
   (branch `cohort-recipe`) and the estimating lock are gone; `PVC_AUTOZYGOSITY` takes only
@@ -103,6 +103,15 @@ removing a worktree loses no commit.
   be recorded again (one more step, `tomato16-estimate-with-segments`); the scripts under
   `scripts/windowed_f/` are left as the record of how the measurements were run and no longer
   run against today's build (`scripts/windowed_f/README.md`)
+- **review of 2026-12-25** (`doc/devel/reports/reviews/segments_in_estimate_parameters_2026-12-25.md`,
+  branch `review-segments`, not merged): the old and the new sequence give the same bytes, also
+  on a cohort whose shallow samples' misplacement tables the pass fits. Five fixes that change
+  no output. For the owner: whether an edited parameters file should be able to get segments
+  (today it is called without them, by `--no-inbreeding-segments`); the parameters file's own
+  comment on `[misplacement]` still names `call-from-psps`'s first pass, and correcting it moves
+  the bytes of every such file and the digest of existing segments files; the time and memory of
+  `estimate-parameters` at thousands of samples, not measured; three benchmark scripts the move
+  stops (review §11)
 - **branch:** `windowed-priors`, merged; built on `windowed-f` (laptop worktree
   `pop_var_caller-windowed-f`); older measurements on
   `windowed-f-on-error-model`
