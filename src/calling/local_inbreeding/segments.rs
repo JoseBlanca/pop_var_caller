@@ -328,12 +328,20 @@ pub fn read_segments_file(
     let mut current: Option<(SampleSegments, usize)> = None;
     for (number, line) in lines {
         let fields: Vec<&str> = line.split('\t').collect();
-        if fields.first() == Some(&"sample") {
+        // A segment line has three fields and a sample line five, so a contig that is itself named
+        // `sample` is still read as a segment.
+        if fields.first() == Some(&"sample") && fields.len() != 3 {
             if let Some((done, remaining)) = current.take() {
                 if remaining != 0 {
                     return Err(malformed(
                         number + 1,
                         "a block ends before its segment count",
+                    ));
+                }
+                if by_name.contains_key(&done.sample) {
+                    return Err(malformed(
+                        number + 1,
+                        &format!("a second block for the sample {:?}", done.sample),
                     ));
                 }
                 by_name.insert(done.sample.clone(), done);
@@ -395,13 +403,22 @@ pub fn read_segments_file(
             return Err(malformed(number + 1, "segments out of order"));
         }
         list.push((start, coefficient));
-        *remaining = remaining.saturating_sub(1);
+        *remaining = remaining
+            .checked_sub(1)
+            .ok_or_else(|| malformed(number + 1, "a block holds more segments than its count"))?;
     }
     if let Some((done, remaining)) = current.take() {
+        let last_line = text.lines().count();
         if remaining != 0 {
             return Err(malformed(
-                text.lines().count(),
+                last_line,
                 "the last block ends before its segment count",
+            ));
+        }
+        if by_name.contains_key(&done.sample) {
+            return Err(malformed(
+                last_line,
+                &format!("a second block for the sample {:?}", done.sample),
             ));
         }
         by_name.insert(done.sample.clone(), done);
@@ -594,5 +611,55 @@ mod tests {
             read_segments_file(&path, fingerprint_7_9(), &["plant".to_owned()], &index),
             Err(SegmentsFileError::Malformed { .. })
         ));
+    }
+
+    /// **A contig named `sample` is read as a segment.** Its line has three fields; a sample line
+    /// has five.
+    #[test]
+    fn a_contig_named_sample_is_a_segment_line() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let index: HashMap<String, u32> = [("sample".to_owned(), 0)].into();
+        let path = written_segments_file(
+            dir.path(),
+            "sample\tplant\t0.5\t2\tsegments\nsample\t1\t0.9\nsample\t500\t0.1\n",
+        );
+        let read = read_segments_file(&path, fingerprint_7_9(), &["plant".to_owned()], &index)
+            .expect("a contig may have any name");
+        assert_eq!(read[0].segment_count(), 2);
+    }
+
+    /// **A block with more segment lines than its count is refused**, as one with fewer is: the
+    /// count is the file's own check that no line was lost or added.
+    #[test]
+    fn a_block_longer_than_its_segment_count_is_refused() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let index: HashMap<String, u32> = [("chr1".to_owned(), 1)].into();
+        let path = written_segments_file(
+            dir.path(),
+            "sample\tplant\t0.5\t1\tsegments\nchr1\t1\t0.9\nchr1\t500\t0.1\n",
+        );
+        assert!(matches!(
+            read_segments_file(&path, fingerprint_7_9(), &["plant".to_owned()], &index),
+            Err(SegmentsFileError::Malformed { .. })
+        ));
+    }
+
+    /// **Two blocks for one sample are refused.** The second used to replace the first without a
+    /// word, so which coefficients the sample was called at depended on the order of the blocks.
+    #[test]
+    fn a_second_block_for_a_sample_is_refused() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let index: HashMap<String, u32> = [("chr1".to_owned(), 1)].into();
+        for text in [
+            "sample\tplant\t0.5\t1\tsegments\nchr1\t1\t0.9\nsample\tplant\t0.2\t0\tnot_inbred\n",
+            "sample\tplant\t0.5\t0\tnot_inbred\nsample\tplant\t0.2\t0\tnot_inbred\n\
+             sample\tother\t0.2\t0\tnot_inbred\n",
+        ] {
+            let path = written_segments_file(dir.path(), text);
+            assert!(matches!(
+                read_segments_file(&path, fingerprint_7_9(), &["plant".to_owned()], &index),
+                Err(SegmentsFileError::Malformed { .. })
+            ));
+        }
     }
 }
