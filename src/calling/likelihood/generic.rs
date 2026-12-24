@@ -1395,7 +1395,13 @@ fn score_partials(
         // (spec §2.1, amended 2026-12-11): the reads in their three groups, each at its geometric
         // mean of `1 − m`, a read from elsewhere showing `u` whatever the genotype.
         let stray = read_groups.read_stray();
-        let groups: ReadGroupsOfAnObservation = match stray {
+        // **A partial carries no MAPQ sum of its own, only its classes'.** Without classes there
+        // is no MAPQ to state the aligner's chance from, so its reads count as placed by the
+        // aligner and are weighed by their misplacement sums alone, as without the read-stray
+        // model. Asking the tables with a MAPQ sum of zero instead states MAPQ 0, a read surely
+        // from elsewhere. Every partial a walk under the read-stray model writes has classes.
+        let groups: ReadGroupsOfAnObservation = match stray.filter(|_| !partial.classes.is_empty())
+        {
             None => if read_weight_in_force() {
                 partial.misplacement.groups(partial.num_reads)
             } else {
@@ -1403,12 +1409,10 @@ fn score_partials(
             }
             .into_iter()
             .collect(),
-            // A partial carries no MAPQ sum of its own, only its classes'; without classes its
-            // reads count as placed by the aligner.
             Some(tables) => read_stray_groups(
                 tables,
                 partial.read_group,
-                (!partial.classes.is_empty()).then_some(&partial.classes),
+                Some(&partial.classes),
                 (partial.num_reads, 0, partial.misplacement),
             ),
         };
@@ -5174,6 +5178,51 @@ mod tests {
             assert!(
                 close(&classed, &principled, 1e-6),
                 "{classed:?} against {principled:?}"
+            );
+        }
+
+        /// **A partial read whose classes are not recorded counts as placed by the aligner.** A
+        /// partial carries no MAPQ sum of its own, so without classes there is no MAPQ to state a
+        /// chance from, and its reads are weighed by their misplacement sums alone: the row is the
+        /// one principled's model gives. Read as a MAPQ sum of zero, the three reads below were
+        /// taken as certainly placed here from elsewhere: under `u = 1` they said nothing about
+        /// the genotype (every genotype 0), and under the other-copy mixture each cost a genotype
+        /// that explains them 690 natural-log units.
+        #[test]
+        fn a_partial_without_classes_counts_as_placed_by_the_aligner() {
+            let alleles = locus(&[b"ACG", b"TTG"]);
+            let table = diploid(2);
+            let showing_the_variant = [partial(&[(0, 2)], b"TT", 3, -21.0)];
+            let evidence = GenericSampleEvidence::new(&[], 0.0, &showing_the_variant);
+            let principled = row(&evidence, &alleles, &table, &uncalibrated());
+            let hom_ref = genotype_carrying(&table, &[2, 0]).get() as usize;
+            let hom_alt = genotype_carrying(&table, &[0, 2]).get() as usize;
+            assert!(
+                principled[hom_alt] - principled[hom_ref] > 20.0,
+                "the fixture's reads tell the genotypes apart: {principled:?}"
+            );
+
+            let uniform = stray_row(
+                &evidence,
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &ReadStrayParameters::absent(4).with_uniform_elsewhere(),
+            );
+            assert_eq!(uniform, principled);
+
+            // Under the other-copy mixture a read placed here shows the same in both rows, so
+            // the mixture of two equal rows is the row.
+            let mixed = stray_row(
+                &evidence,
+                &alleles,
+                &table,
+                ContaminationMixture::uncontaminated(),
+                &ReadStrayParameters::absent(4),
+            );
+            assert!(
+                close(&mixed, &principled, 1e-12),
+                "{mixed:?} against {principled:?}"
             );
         }
 
