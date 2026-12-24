@@ -62,6 +62,8 @@ const SWITCHES: &[(&str, Takes)] = &[
     ("PVC_ARTIFACT_ODDS", ON_OR_OFF),
     ("PVC_ARTIFACT_PENALTIES", ON_OR_OFF),
     ("PVC_ARTIFACT_PRIOR", Takes::OneRateOrFour),
+    // The older spelling of `call-from-psps --inbreeding-segments`, read where that option is
+    // not given; the two given and asking for different things are refused by the command.
     (
         "PVC_AUTOZYGOSITY",
         Takes::Words(&["", "off", "estimate", "use", "estimate-and-call"]),

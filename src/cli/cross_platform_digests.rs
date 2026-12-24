@@ -2145,7 +2145,8 @@ mod tests {
                 .iter()
                 .map(|sample| psp_path_for(&psps, sample))
                 .collect(),
-            output: calls.clone(),
+            output: Some(calls.clone()),
+            inbreeding_segments: None,
             regions: None,
             parameters: Some(parameters.clone()),
             defaults: false,

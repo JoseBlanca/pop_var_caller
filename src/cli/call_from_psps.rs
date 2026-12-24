@@ -45,7 +45,7 @@ use clap::Args;
 
 mod autozygosity;
 mod misplacement;
-pub use autozygosity::AutozygosityStepError;
+pub use autozygosity::{AutozygosityStepError, InbreedingSegments};
 use thiserror::Error;
 
 use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
@@ -116,8 +116,10 @@ pub struct CallFromPspsArgs {
     /// A file appears whole or not at all: it is written as `<output>.tmp` and renamed when the
     /// last record is on disk. Standard output cannot be taken back: a run that fails part-way
     /// has sent part of a VCF, and its exit status says it failed.
+    ///
+    /// Required, except with `--inbreeding-segments estimate`, which writes no calls.
     #[arg(long)]
-    pub output: PathBuf,
+    pub output: Option<PathBuf>,
 
     /// A BED file of the regions to call, each one whole as the psps were written over. Without
     /// it, every region the psps cover.
@@ -144,6 +146,28 @@ pub struct CallFromPspsArgs {
     /// use built-in repeat stutter rates.
     #[arg(long)]
     pub defaults: bool,
+
+    /// What this run does about inbreeding segments. Give it only to call a cohort in several
+    /// runs, for example one per chromosome.
+    ///
+    /// An inbreeding segment is a stretch of a sample's genome where its two chromosome copies
+    /// are identical because both come from one recent ancestor. pvc finds each sample's
+    /// segments from the whole cohort, and calls heterozygotes inside a segment as less likely
+    /// than outside it.
+    ///
+    /// Without this option a run with `--parameters`, at ploidy 2, finds the segments and calls
+    /// with them (`estimate-and-call`); with `--defaults`, or at another ploidy, it calls
+    /// without them (`off`).
+    ///
+    /// To call a cohort in several runs that share one parameters file, run `estimate` once,
+    /// over everything those runs will call, and then give `use` to each calling run. The
+    /// segments are stored beside the parameters file, as
+    /// `<parameters>.autozygosity_segments.tsv`, and `estimate` also writes its results into
+    /// the parameters file itself. Only one run at a time may estimate with a parameters file.
+    /// `use` refuses segments that were estimated with another parameters file or for other
+    /// psps.
+    #[arg(long, value_enum, value_name = "WHAT")]
+    pub inbreeding_segments: Option<InbreedingSegments>,
 
     // The flags both calling commands share, in the order `--help` lists them.
     #[command(flatten)]
@@ -225,6 +249,12 @@ pub enum CallFromPspsCliError {
         "call-from-psps needs --parameters or --defaults: estimate the parameters with `pvc estimate-parameters`, or call with the built-in values with --defaults"
     )]
     NoParameterSource,
+
+    /// No `--output`, in a run that writes calls.
+    #[error(
+        "call-from-psps needs --output, the VCF to write: only a run with --inbreeding-segments estimate, which writes no calls, goes without it"
+    )]
+    NoOutput,
 
     /// The `--explain-loci` regions could not be read.
     #[error("reading the --explain-loci regions in {path}")]
@@ -355,7 +385,7 @@ pub enum CallFromPspsCliError {
     #[error(transparent)]
     Log(#[from] LogFileError),
 
-    /// The autozygosity step (`PVC_AUTOZYGOSITY`) was refused, or failed.
+    /// The autozygosity step (`--inbreeding-segments`) was refused, or failed.
     #[error(transparent)]
     Autozygosity(#[from] AutozygosityStepError),
     /// The parameters file's `[misplacement]` section does not fit this run.
@@ -372,6 +402,17 @@ pub enum CallFromPspsCliError {
         #[source]
         source: RunError,
     },
+}
+
+/// **Where the run's log goes when `--log` does not say**: `pvc_calls.log` beside the VCF. A run
+/// that only estimates the inbreeding segments may have no VCF, and its log goes where its
+/// results do, beside the parameters file, as `pvc_inbreeding_segments.log`.
+fn default_log_of(args: &CallFromPspsArgs) -> PathBuf {
+    match (&args.output, &args.parameters) {
+        (Some(output), _) => run_output::beside(output, "pvc_calls.log"),
+        (None, Some(parameters)) => run_output::beside(parameters, "pvc_inbreeding_segments.log"),
+        (None, None) => PathBuf::from("pvc_inbreeding_segments.log"),
+    }
 }
 
 /// **The psps this run calls, with every directory expanded** — the rule every psp-taking command
@@ -448,7 +489,7 @@ impl From<calling_run::RunTailError> for CallFromPspsCliError {
 /// then the rest of §6.2, every file against this run.
 pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCliError> {
     // **The autozygosity step runs by default wherever it can** — a parameters file and ploidy 2
-    // (`doc/devel/ng/spec/local_autozygosity.md`). `PVC_AUTOZYGOSITY=off`, or a run it cannot
+    // (`doc/devel/ng/spec/local_autozygosity.md`). `--inbreeding-segments off`, or a run it cannot
     // serve by default, is the command as it was before the step existed.
     let without_segments = || {
         run_one_pass(
@@ -460,7 +501,15 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         )
         .map(|_| ())
     };
-    let mode = match autozygosity::mode_from_environment()? {
+    let choice = autozygosity::mode_asked_for(args.inbreeding_segments)?;
+    // **Only a run that writes no calls may leave `--output` out**: asked here, not by the
+    // parser, which cannot tell that run from the others.
+    let writes_no_calls =
+        choice == autozygosity::ModeChoice::Asked(autozygosity::AutozygosityMode::Estimate);
+    if args.output.is_none() && !writes_no_calls {
+        return Err(CallFromPspsCliError::NoOutput);
+    }
+    let mode = match choice {
         autozygosity::ModeChoice::Asked(mode) => mode,
         autozygosity::ModeChoice::Off => return without_segments(),
         autozygosity::ModeChoice::Default => match args.parameters.as_deref() {
@@ -535,6 +584,18 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
             && !mode.calls()
         {
             tracing::warn!("{listing}");
+        }
+        if !mode.calls() {
+            tracing::info!(
+                "done: the inbreeding segments of {} sample{} written to {}",
+                first.sample_names.len(),
+                if first.sample_names.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                },
+                summary.segments_path.display(),
+            );
         }
         log_of_the_first_pass = Some(first.run_log);
     }
@@ -622,7 +683,9 @@ fn run_one_pass(
     let asked_ploidy = calling_run::ploidy_asked_for(args.calling.ploidy)?;
     let candidate_selection =
         calling_run::candidate_selection_for(args.advanced.max_generic_alleles)?;
-    calling_run::refuse_an_output_that_cannot_be_written(&args.output)?;
+    if let Some(output) = &args.output {
+        calling_run::refuse_an_output_that_cannot_be_written(output)?;
+    }
     calling_run::refuse_a_tmp_dir_that_is_not_a_directory(args.calling.tmp_dir.as_deref())?;
     let (first_pass, writes_the_output, reused_log) = match pass {
         Pass::First { then_calls, .. } => (true, then_calls, None),
@@ -634,14 +697,15 @@ fn run_one_pass(
     // **Judged before the first pass where the command calls after it**: refused after the step,
     // the run would have walked every psp for nothing. Not where the calling pass follows it, which
     // writes over nothing the first pass made.
-    if writes_the_output
+    if let Some(output) = &args.output
+        && writes_the_output
         && reused_log.is_none()
-        && !is_standard_output(&args.output)
-        && args.output.exists()
+        && !is_standard_output(output)
+        && output.exists()
         && !args.calling.force
     {
         return Err(CallFromPspsCliError::OutputAlreadyThere {
-            path: args.output.clone(),
+            path: output.clone(),
         });
     }
     let paths = psps_named_by(args)?;
@@ -661,7 +725,7 @@ fn run_one_pass(
         .calling
         .log
         .clone()
-        .unwrap_or_else(|| run_output::beside(&args.output, "pvc_calls.log"));
+        .unwrap_or_else(|| default_log_of(args));
     let run_log = match reused_log {
         Some(opened) => opened.clone(),
         None => run_output::open_log(&log, args.calling.force)?,
@@ -774,6 +838,13 @@ fn run_one_pass(
     if reused_log.is_none() {
         say_what_this_run_does(
             args,
+            matches!(
+                pass,
+                Pass::First {
+                    then_calls: false,
+                    ..
+                }
+            ),
             &paths,
             cohort.read_groups(),
             &analysed,
@@ -950,6 +1021,11 @@ fn run_one_pass(
             ..
         } => caller,
     };
+    // The first pass returned above; what is left writes calls.
+    let output: &Path = args
+        .output
+        .as_deref()
+        .expect("a run that writes calls was refused without --output");
 
     let read_groups = caller.read_groups().clone();
     let metadata = calling_run::header_for(
@@ -999,7 +1075,7 @@ fn run_one_pass(
     calling_run::warn_of_read_phase_without_the_duplication_filter(asked_for.is_some(), ploidy);
     let mut scratch = match asked_for {
         Some(_) => Some(calling_run::scratch_directory_for(
-            &args.output,
+            output,
             args.calling.tmp_dir.as_deref(),
             calling_run::ScratchOnFailure::from_keep_flag(args.calling.keep_tmp_on_error),
         )?),
@@ -1022,9 +1098,9 @@ fn run_one_pass(
         ))
     } else {
         CalledRecordSink::StraightToTheVcf(Box::new(
-            VcfWriter::create(&args.output, metadata.clone(), ploidy).map_err(|source| {
+            VcfWriter::create(output, metadata.clone(), ploidy).map_err(|source| {
                 CallFromPspsCliError::Output {
-                    path: args.output.clone(),
+                    path: output.to_path_buf(),
                     source,
                 }
             })?,
@@ -1049,7 +1125,7 @@ fn run_one_pass(
         calling_run::CalledRun::Stored(calling, stored),
         &mut scratch,
         calling_run::RunTail {
-            output: &args.output,
+            output,
             explain: explain.as_ref(),
             contigs: &contigs,
             sample_names: &sample_names,
@@ -1143,6 +1219,7 @@ fn first_pass_over(
 /// inputs by name (`doc/devel/ng/spec/command_line.md` §7.2, §7.3).
 fn say_what_this_run_does(
     args: &CallFromPspsArgs,
+    estimates_only: bool,
     psps: &[PathBuf],
     read_groups: &ReadGroups,
     analysed: &GenomeRegions,
@@ -1156,7 +1233,12 @@ fn say_what_this_run_does(
     let bases: u64 = analysed.iter().map(|region| region.len()).sum();
     let threads = rayon::current_num_threads();
     tracing::info!(
-        "pvc call-from-psps: calling {} sample{} from psp files over {}, {threads} thread{}",
+        "pvc call-from-psps: {} {} sample{} from psp files over {}, {threads} thread{}",
+        if estimates_only {
+            "estimating the inbreeding segments of"
+        } else {
+            "calling"
+        },
         samples.len(),
         if samples.len() == 1 { "" } else { "s" },
         run_output::size_of_ground(bases),
@@ -1184,6 +1266,9 @@ fn say_what_this_run_does(
     tracing::debug!("input: the psps cover {what_the_psps_cover}");
     tracing::debug!(
         "output: {}",
-        calling_run::where_the_calls_went(&args.output)
+        match &args.output {
+            Some(output) => calling_run::where_the_calls_went(output),
+            None => "no calls; the inbreeding segments, beside the parameters file".to_owned(),
+        }
     );
 }

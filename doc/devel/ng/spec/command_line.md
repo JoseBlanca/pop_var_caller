@@ -150,7 +150,7 @@ by the same sentence everywhere. These are the shared ones.
 | `--catalog` | all calling and fitting commands | `<reference>.repeats.parquet` | Where the repeat catalogue is | keep |
 | `--alignment` (repeated) | direct mode, `generate-psps` | required | BAM/CRAM files; samples named by `@RG SM` | keep |
 | `--psp` (repeated, file or directory) | `call-from-psps`, `estimate-parameters` | required | psp files | keep |
-| `--output` / `--output-dir` | all | required | Where the result goes | change: `-` writes the VCF to stdout (§7.4) |
+| `--output` / `--output-dir` | all | required; `call-from-psps --inbreeding-segments estimate` writes no calls and runs without it (§4.3.1) | Where the result goes | change: `-` writes the VCF to stdout (§7.4) |
 | `--log` | all user subcommands | `pvc_<output name>.log` beside the output | Where the log goes | new (§7.3) |
 | `--tmp-dir` | subcommands that write scratch files | the output's directory | Where scratch files go | new (§7.5) |
 | `--quiet` | all user subcommands | off | Terminal shows warnings and errors only | new (§7.1) |
@@ -176,6 +176,36 @@ by the same sentence everywhere. These are the shared ones.
 | `--explain-loci BED TSV` | off | Writes why each locus in the BED was called as it was | dev (§5.3) |
 | `--cohort-locus-builder-regions-len` | chosen from cohort size | How much genome one round of locus building covers; trades memory for speed | change: rename `--locus-builder-regions-len`; dev (§5.3) |
 | `--psp-prefetch-bytes` (psps only) | 8 GiB | How much of the psps to read ahead into the OS file cache | dev (§5.3) |
+| `--inbreeding-segments <WHAT>` (psps only) | not given: `estimate-and-call` with `--parameters` at ploidy 2, `off` anywhere else | What the run does about inbreeding segments, the stretches of a sample's genome where its two chromosome copies are identical because both come from one recent ancestor: `estimate` (find them, store them beside the parameters file, write no calls), `use` (call with the stored ones), `estimate-and-call`, `off` | new, 2026-12-24 (§4.3.1); main help |
+
+#### 4.3.1 `--inbreeding-segments`: one option, for a cohort called in several runs
+
+**Owner's approval, 2026-12-24.** `call-from-psps` finds each sample's inbreeding segments and
+calls with them in one run, with no option
+([`local_autozygosity.md`](local_autozygosity.md) §6). A cohort too large for one run is called
+by one job per chromosome, all sharing one parameters file, and those jobs cannot each estimate:
+the segments must come from the whole genome, and two jobs estimating at once would write over
+each other's files. So the work is split, and the user has to say which run does which part:
+
+```
+pvc call-from-psps ... --parameters cohort.parameters.toml --inbreeding-segments estimate
+pvc call-from-psps ... --parameters cohort.parameters.toml --inbreeding-segments use \
+    --regions beds/chr01.bed --output chr01.vcf.gz --log chr01.log
+```
+
+- **It is an option because no default can choose.** The run cannot tell a job that is one of
+  several from a run that is the only one, and guessing wrong calls with segments estimated for
+  other ground.
+- **It is not given in a single run.** The help says so in its first line, and the user guide
+  shows the option only in the large-cohort recipe.
+- **`--output` is required except with `estimate`**, which writes no calls. The parser cannot
+  express that, so `--output` is optional to the parser and the command refuses, first thing, a
+  run that writes calls and names no output. An `estimate` run with no `--output` writes its log
+  beside the parameters file, as `pvc_inbreeding_segments.log`.
+- **The four words are the ones the environment variable `PVC_AUTOZYGOSITY` took**, which chose
+  the mode until this option existed. The variable is still read where the option is not given,
+  for the measurement scripts, and is not in the user guide. Both given, asking for different
+  things, is refused.
 
 ### 4.4 What counts as a repeat
 

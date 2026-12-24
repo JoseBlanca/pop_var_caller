@@ -2,7 +2,7 @@
 
 *Design spec, 2026-12-06. **On by default in `call-from-psps` since 2026-12-13** (owner: on by
 default in principled, decided again if it worsens the calls), wherever the run has a parameters
-file and ploidy 2 (§6); `PVC_AUTOZYGOSITY=off` turns it off, and calling then uses one coefficient
+file and ploidy 2 (§6); `--inbreeding-segments off` turns it off, and calling then uses one coefficient
 per sample, as [`calling_priors.md`](calling_priors.md) §7 describes. Measured in
 `doc/devel/reports/windowed_inbreeding_2026-12-06.md` and `windowed_priors_2026-12-13.md`. The owner set the
 shape on 2026-12-06: a hidden Markov model over sites rather than fixed windows, marginalised over
@@ -87,7 +87,7 @@ genome-wide average.
 site the genotype prior is `Σ_s P(s | other sites) · P(genotype | s)`, the autozygous state with
 its own capped coefficient and the non-autozygous state at 0. The coefficient `estimate-parameters`
 fits per sample is not read for a sample with segments. It stays the prior for a sample the step
-finds not inbred (§3.6, revised 2026-12-13) and when the step is not run (`PVC_AUTOZYGOSITY=off`,
+finds not inbred (§3.6, revised 2026-12-13) and when the step is not run (`--inbreeding-segments off`,
 no parameters file, or ploidy other than 2), and is still used by the hidden-duplication filter and the refinement decision (§5). A
 sample whose coefficient the user declared (`estimate-parameters --inbreeding`) is not evaluated and
 keeps the declared value.
@@ -143,7 +143,7 @@ built**: only `call-from-psps` runs it.
 > `[misplacement]` section. At any other ploidy every table is absent.
 >
 > *Corrected 2026-12-20 to what the code does (review `windowed_inbreeding_2026-12-20.md`).* The
-> pass runs only where the step runs: with `PVC_AUTOZYGOSITY=off` the command returns before any
+> pass runs only where the step runs: with `--inbreeding-segments off` the command returns before any
 > first pass, so the shallow samples' tables are not fitted (whether `off` should still run the
 > pass for them is open, §7). **Its own likelihoods score the deep samples with the tables
 > `estimate-parameters` fitted, and the shallow samples with none** (commit be986714), so the
@@ -407,7 +407,7 @@ states are right at 83 sites in 100 (report §3.4).
 **A sample that fails step two is called at its genome-wide coefficient** (`[inbreeding]`), as a
 `not_inbred` sample is (revised 2026-12-14; until then it stopped the run). The log names every such
 sample with its two numbers, when calling reads the segments, or after the fit in an estimate-only
-run (`PVC_AUTOZYGOSITY=estimate`).
+run (`--inbreeding-segments estimate`).
 
 **What the output says.** Each sample's block in the segments file and its `[autozygosity]` row
 carry `outcome`: `segments`, `not_inbred`, `untrustworthy` or `declared`. The row also carries
@@ -526,15 +526,31 @@ a sample), so its effect on placement is not yet measured.
 
 ## 6. How it is run
 
-| `PVC_AUTOZYGOSITY` | what `call-from-psps` does |
+| `--inbreeding-segments` | what `call-from-psps` does |
 |---|---|
-| unset (the default) | `estimate-and-call` where the run has `--parameters` and the file's ploidy is 2; anywhere else, calls with each sample's genome-wide coefficient |
+| not given (the default) | `estimate-and-call` where the run has `--parameters` and the file's ploidy is 2; anywhere else, calls with each sample's genome-wide coefficient |
 | `off` | calls with each sample's genome-wide coefficient |
 | `estimate` | the first pass, the fit, the segments file, the `[autozygosity]` section; no calls |
 | `use` | calls with the segments file beside `--parameters`, refusing a missing or mismatched one; an `untrustworthy` sample is called at its genome-wide coefficient (§3.6) |
 | `estimate-and-call` | both, in one command |
 
 The three named modes need `--parameters` and refuse a run without it, or at another ploidy.
+
+**The option exists for a cohort called in several runs** (2026-12-24; until then the mode was
+chosen by the environment variable `PVC_AUTOZYGOSITY` alone). Runs that share a parameters file,
+one per chromosome on a cluster, cannot each estimate: the segments have to be estimated once,
+over everything, and then used by every run. No default can tell the two kinds of run apart. A
+run that used whatever segments file it found would, after a first job that estimated on its own
+chromosome, call every other chromosome with a file that holds no segments there, and the
+fingerprint, which leaves the regions out (§7), would accept it. So the user says which run is
+which: `estimate` once, then `use`. A cohort called in one run needs no option.
+
+- **`estimate` runs without `--output`**, since it writes no calls; every other run is refused
+  without one. Its log then goes beside the parameters file, as `pvc_inbreeding_segments.log`.
+  With `--output` given, nothing is written there and the log goes beside it, as before.
+- **`PVC_AUTOZYGOSITY` still takes the same four words**, and is read where the option is not
+  given, so the measurement scripts run unchanged. A run given both, asking for different
+  things, is refused before anything is read. The user guide names only the option.
 
 **One run at a time estimates with a parameters file** (2026-12-20). A run that estimates writes
 the emission, segments and parameters files under fixed names beside `--parameters` and reads them
@@ -580,13 +596,13 @@ step is not yet one of its own, run by both calling commands.
     its M-step for the lengths loses the one-dimensional form; restarting at the long-run share
     across every gap over 100 kb is cheap but throws away what a 200 kb gap keeps. Matters at the
     megabase gaps between a region-restricted run's regions. Needs a decision and an accuracy run.
-  - **The large-cohort recipe** (`doc/user/recipes.md`, one `call-from-psps` per chromosome sharing
-    one `--parameters`) is now refused at the second job with the step on (§6). The recipe needs
-    `PVC_AUTOZYGOSITY=estimate` once, then `use` per chromosome, or `off`.
+  - ~~**The large-cohort recipe** (`doc/user/recipes.md`, one `call-from-psps` per chromosome
+    sharing one `--parameters`) is refused at the second job with the step on (§6).~~ Done
+    2026-12-24: the recipe runs `--inbreeding-segments estimate` once, then `use` per chromosome.
   - **Below five samples every sample is `not_inbred`**, yet the default still runs the first pass
     and the six-start fit (HG002 chr20 alone: 14 s → 29 s, report of 2026-12-06 §8.1). Under the
     read-stray model the pass is still needed for the shallow samples' tables.
-  - **`PVC_AUTOZYGOSITY=off` fits no first-pass misplacement table** (§2): should it still run the
+  - **`--inbreeding-segments off` fits no first-pass misplacement table** (§2): should it still run the
     pass for them?
   - **The fit's memory grows with threads × sites**: about 73 bytes a site for each sample being
     fitted, one per thread (110 before 2026-12-20), outside the 2 GB batch budget; 7 million sites

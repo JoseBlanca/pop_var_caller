@@ -239,7 +239,8 @@ mod tests {
                 .iter()
                 .map(|sample| psp_path_for(psps, sample))
                 .collect::<Vec<PathBuf>>(),
-            output: output.to_path_buf(),
+            output: Some(output.to_path_buf()),
+            inbreeding_segments: None,
             regions: None,
             parameters: None,
             defaults: true,
@@ -532,7 +533,7 @@ mod tests {
         unbroken.advanced.refine_window_bytes =
             crate::neighbour_evidence::windows::DEFAULT_WINDOW_BYTES;
         unbroken.calling.keep_tmp_on_error = false;
-        unbroken.output = cohort.directory.path().join("unbroken.vcf");
+        unbroken.output = Some(cohort.directory.path().join("unbroken.vcf"));
         unbroken.calling.log = Some(cohort.directory.path().join("unbroken.log"));
         run_call_from_psps(&unbroken).expect("the same run at a budget refinement fits");
 
@@ -545,7 +546,8 @@ mod tests {
                 .collect()
         };
         let resumed = without_the_command_line(comparable(&resumed_output));
-        let unbroken = without_the_command_line(comparable(&unbroken.output));
+        let unbroken =
+            without_the_command_line(comparable(unbroken.output.as_deref().expect("an output")));
         assert!(
             records(&unbroken) >= WHAT_THE_FIXTURE_VARIES_AT,
             "the run must call something for the comparison to claim anything"
@@ -594,7 +596,8 @@ mod tests {
         run_call_from_psps(&args).expect("the run finishes");
 
         assert!(
-            records(&comparable(&args.output)) >= WHAT_THE_FIXTURE_VARIES_AT,
+            records(&comparable(args.output.as_deref().expect("an output")))
+                >= WHAT_THE_FIXTURE_VARIES_AT,
             "the run must have called something for its scratch to have held anything"
         );
         assert_eq!(what_the_tmp_dir_holds(&tmp_dir), vec![]);
@@ -1708,7 +1711,8 @@ mod tests {
             reference: reference.to_path_buf(),
             catalog: Some(catalog.to_path_buf()),
             psps: Vec::new(),
-            output: output.to_path_buf(),
+            output: Some(output.to_path_buf()),
+            inbreeding_segments: None,
             regions: None,
             parameters: None,
             defaults: true,

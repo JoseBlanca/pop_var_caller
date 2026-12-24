@@ -1,13 +1,17 @@
 //! **The autozygosity step around `call-from-psps`** (`doc/devel/ng/spec/local_autozygosity.md`
 //! §2): on by default wherever the run has `--parameters` at ploidy 2 (owner, 2026-12-13).
 //!
-//! | `PVC_AUTOZYGOSITY` | what the command does |
+//! | `--inbreeding-segments` | what the command does |
 //! |---|---|
-//! | unset | `estimate-and-call` where the run has `--parameters` at ploidy 2; elsewhere as `off` |
+//! | not given | `estimate-and-call` where the run has `--parameters` at ploidy 2; elsewhere as `off` |
 //! | `off` | calls with each sample's genome-wide coefficient |
 //! | `estimate` | the first pass over the psps, the fit, the segments file beside `--parameters`, and the `[autozygosity]` section written into `--parameters`; no calls |
 //! | `use` | calls with the segments file beside `--parameters`, refusing a missing or mismatched one |
 //! | `estimate-and-call` | both, in one command |
+//!
+//! The environment variable `PVC_AUTOZYGOSITY` takes the same four words and is read where the
+//! option is not given: the option's older spelling, kept for the measurement scripts. A run
+//! given both, saying different things, is refused ([`mode_asked_for`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -37,15 +41,55 @@ use crate::calling::parameters_file::{
 use crate::psp::{PspReadError, PspReader};
 use crate::types::GenomeRegion;
 
-/// The environment variable that chooses the step's mode, or turns it off.
+/// The option that chooses the step's mode, or turns it off.
+pub(super) const MODE_OPTION: &str = "--inbreeding-segments";
+
+/// The environment variable that says what [`MODE_OPTION`] says, read where the option is not
+/// given.
 pub(super) const MODE_VARIABLE: &str = "PVC_AUTOZYGOSITY";
+
+/// **What `--inbreeding-segments` takes**: what this run does about the inbreeding segments, the
+/// stretches of a sample's genome where its two chromosome copies are identical because both
+/// come from one recent ancestor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum InbreedingSegments {
+    /// Find the segments and store them beside the parameters file; write no calls
+    Estimate,
+    /// Call with the segments an earlier `estimate` run stored beside the parameters file
+    Use,
+    /// Find the segments, then call with them, in one run
+    EstimateAndCall,
+    /// Call without segments: each sample's genome-wide inbreeding coefficient everywhere
+    Off,
+}
+
+impl InbreedingSegments {
+    /// The word typed for this value, which is also the word `PVC_AUTOZYGOSITY` takes.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Estimate => "estimate",
+            Self::Use => "use",
+            Self::EstimateAndCall => "estimate-and-call",
+            Self::Off => "off",
+        }
+    }
+
+    fn choice(self) -> ModeChoice {
+        match self {
+            Self::Estimate => ModeChoice::Asked(AutozygosityMode::Estimate),
+            Self::Use => ModeChoice::Asked(AutozygosityMode::Use),
+            Self::EstimateAndCall => ModeChoice::Asked(AutozygosityMode::EstimateAndCall),
+            Self::Off => ModeChoice::Off,
+        }
+    }
+}
 
 /// **How much memory the fit's batch of samples' likelihoods may take**, in bytes, which sets how
 /// many samples one read of the emission file serves (spec §4.1): at 3 bytes a site a sample,
 /// 2 GB holds 600 samples' likelihoods at a million sites.
 const FIT_BATCH_BYTES: usize = 2_000_000_000;
 
-/// What `PVC_AUTOZYGOSITY` asks for.
+/// What a run that names a mode does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AutozygosityMode {
     Estimate,
@@ -71,8 +115,13 @@ pub enum AutozygosityStepError {
     )]
     UnknownMode { value: String },
     #[error(
-        "{MODE_VARIABLE} needs --parameters: the segments file is written beside the parameters \
-         file and fingerprints it"
+        "{MODE_OPTION} {asked} and the environment's {MODE_VARIABLE}={value} ask for different \
+         things: unset {MODE_VARIABLE}, which the option replaces"
+    )]
+    OptionAndVariableDisagree { asked: &'static str, value: String },
+    #[error(
+        "{MODE_OPTION} estimate, use and estimate-and-call need --parameters: the segments file \
+         is written beside the parameters file and fingerprints it"
     )]
     NeedsParametersFile,
     #[error("the autozygosity step runs at ploidy 2 only; this run's ploidy is {ploidy}")]
@@ -100,15 +149,15 @@ pub enum AutozygosityStepError {
         "another call-from-psps is estimating inbreeding segments with the parameters file \
          {parameters}: runs that share a parameters file would write over each other's emission, \
          segments and parameters files, and one could call with another's segments. Estimate once \
-         over every region ({MODE_VARIABLE}=estimate), then call each part with \
-         {MODE_VARIABLE}=use; or set {MODE_VARIABLE}=off"
+         over every region ({MODE_OPTION} estimate), then call each part with \
+         {MODE_OPTION} use; or give {MODE_OPTION} off"
     )]
     AnotherRunEstimates { parameters: PathBuf },
     #[error(
         "{action} {path}: {source}. A run that estimates inbreeding segments, which is the \
          default with --parameters at ploidy 2, writes its lock, its segments and the parameters \
          file itself beside the parameters file. Copy the parameters file to a directory this \
-         run can write to and lock; or set {MODE_VARIABLE}=off to call with each sample's \
+         run can write to and lock; or give {MODE_OPTION} off to call with each sample's \
          genome-wide coefficient and write nothing there"
     )]
     Lock {
@@ -175,35 +224,60 @@ pub(super) fn lock_for_estimating(
     }
 }
 
-/// **What `PVC_AUTOZYGOSITY` says**: a mode asked for by name, `off`, or nothing.
+/// **What the run was asked to do about the segments**: a mode asked for by name, `off`, or
+/// nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ModeChoice {
-    /// A mode named in the variable. It refuses a run it cannot serve: no parameters file, or a
-    /// ploidy other than 2.
+    /// A mode named by the option or the variable. It refuses a run it cannot serve: no
+    /// parameters file, or a ploidy other than 2.
     Asked(AutozygosityMode),
     /// `off`: the command as it was before the step existed.
     Off,
-    /// **Unset or empty: estimate and call, wherever the run can** — a parameters file given
+    /// **Neither given: estimate and call, wherever the run can** — a parameters file given
     /// and ploidy 2. Anywhere else the run calls with the genome-wide coefficients, as it did
     /// before the step existed (owner, 2026-12-13: on by default).
     Default,
 }
 
-/// What the environment asks for.
+/// **What the run was asked for**: by `--inbreeding-segments` where it was given, and by
+/// `PVC_AUTOZYGOSITY` where it was not.
 ///
 /// # Errors
 ///
-/// A value that is not `off` or one of the three modes.
-pub(super) fn mode_from_environment() -> Result<ModeChoice, AutozygosityStepError> {
-    match std::env::var(MODE_VARIABLE).ok().as_deref() {
-        None | Some("") => Ok(ModeChoice::Default),
-        Some("off") => Ok(ModeChoice::Off),
-        Some("estimate") => Ok(ModeChoice::Asked(AutozygosityMode::Estimate)),
-        Some("use") => Ok(ModeChoice::Asked(AutozygosityMode::Use)),
-        Some("estimate-and-call") => Ok(ModeChoice::Asked(AutozygosityMode::EstimateAndCall)),
-        Some(other) => Err(AutozygosityStepError::UnknownMode {
-            value: other.to_owned(),
-        }),
+/// A value of the variable that is not one of the option's four words; and both given, asking
+/// for different things.
+pub(super) fn mode_asked_for(
+    option: Option<InbreedingSegments>,
+) -> Result<ModeChoice, AutozygosityStepError> {
+    mode_of(option, std::env::var(MODE_VARIABLE).ok().as_deref())
+}
+
+/// [`mode_asked_for`], with the variable's value handed in. An empty value is an unset variable.
+fn mode_of(
+    option: Option<InbreedingSegments>,
+    variable: Option<&str>,
+) -> Result<ModeChoice, AutozygosityStepError> {
+    let from_the_variable = match variable {
+        None | Some("") => None,
+        Some(value) => Some(
+            <InbreedingSegments as clap::ValueEnum>::value_variants()
+                .iter()
+                .copied()
+                .find(|known| known.word() == value)
+                .ok_or_else(|| AutozygosityStepError::UnknownMode {
+                    value: value.to_owned(),
+                })?,
+        ),
+    };
+    match (option, from_the_variable) {
+        (Some(asked), Some(other)) if asked != other => {
+            Err(AutozygosityStepError::OptionAndVariableDisagree {
+                asked: asked.word(),
+                value: other.word().to_owned(),
+            })
+        }
+        (Some(asked), _) | (None, Some(asked)) => Ok(asked.choice()),
+        (None, None) => Ok(ModeChoice::Default),
     }
 }
 
@@ -677,6 +751,72 @@ mod tests {
     use crate::calling::parameters_file::tests::a_file_using_every_shape;
     use crate::types::{ContigId, Position};
 
+    /// **The option says what the run does about the segments, and the variable says it where
+    /// the option is not given.** Neither given is the default; an empty variable is an unset
+    /// one.
+    #[test]
+    fn the_option_chooses_the_mode_and_the_variable_does_where_it_is_not_given() {
+        use AutozygosityMode::{Estimate, EstimateAndCall, Use};
+        for (option, word, choice) in [
+            (
+                InbreedingSegments::Estimate,
+                "estimate",
+                ModeChoice::Asked(Estimate),
+            ),
+            (InbreedingSegments::Use, "use", ModeChoice::Asked(Use)),
+            (
+                InbreedingSegments::EstimateAndCall,
+                "estimate-and-call",
+                ModeChoice::Asked(EstimateAndCall),
+            ),
+            (InbreedingSegments::Off, "off", ModeChoice::Off),
+        ] {
+            assert_eq!(mode_of(Some(option), None).ok(), Some(choice), "{word}");
+            assert_eq!(mode_of(None, Some(word)).ok(), Some(choice), "{word}");
+            assert_eq!(
+                mode_of(Some(option), Some(word)).ok(),
+                Some(choice),
+                "{word}"
+            );
+            assert_eq!(mode_of(Some(option), Some("")).ok(), Some(choice), "{word}");
+            // The word typed is the one clap shows and parses.
+            assert_eq!(
+                <InbreedingSegments as clap::ValueEnum>::from_str(word, false),
+                Ok(option)
+            );
+        }
+        assert_eq!(mode_of(None, None).ok(), Some(ModeChoice::Default));
+        assert_eq!(mode_of(None, Some("")).ok(), Some(ModeChoice::Default));
+    }
+
+    /// **The option and the variable asking for different things is refused, naming both**: a
+    /// job script that exports `PVC_AUTOZYGOSITY=off` would otherwise decide what a command
+    /// typed with `--inbreeding-segments use` does, or the reverse, and the calls would not be
+    /// the ones asked for.
+    #[test]
+    fn the_option_and_the_variable_asking_for_different_things_is_refused() {
+        let refused = mode_of(Some(InbreedingSegments::Use), Some("off"))
+            .expect_err("two different answers")
+            .to_string();
+        for part in [
+            "--inbreeding-segments use",
+            "PVC_AUTOZYGOSITY=off",
+            "unset PVC_AUTOZYGOSITY",
+        ] {
+            assert!(
+                refused.contains(part),
+                "{part:?} is missing from: {refused}"
+            );
+        }
+        // A word the variable does not take is refused whatever the option says.
+        for option in [None, Some(InbreedingSegments::Off)] {
+            assert!(matches!(
+                mode_of(option, Some("on")),
+                Err(AutozygosityStepError::UnknownMode { .. })
+            ));
+        }
+    }
+
     /// **A format-12 file, as an older build fits it, takes the section, reads back, and keeps
     /// its fingerprint.** Found on rick (2026-12-13): the step wrote `[autozygosity]` into a
     /// format-12 file without raising its version, and the next read refused the file.
@@ -843,7 +983,7 @@ mod tests {
         };
         for part in [
             "beside the parameters file",
-            "PVC_AUTOZYGOSITY=off",
+            "--inbreeding-segments off",
             "cohort.parameters.toml.autozygosity.lock",
         ] {
             assert!(

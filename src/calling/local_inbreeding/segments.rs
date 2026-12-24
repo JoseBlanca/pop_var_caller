@@ -193,8 +193,8 @@ pub struct SegmentsFingerprint {
 #[derive(Debug, thiserror::Error)]
 pub enum SegmentsFileError {
     #[error(
-        "no autozygosity segments file at {path}: run the estimate step first \
-         (PVC_AUTOZYGOSITY=estimate pvc call-from-psps ... --parameters <the same file>)"
+        "no inbreeding-segments file at {path}: estimate the segments first \
+         (pvc call-from-psps --inbreeding-segments estimate ... --parameters <the same file>)"
     )]
     Missing { path: PathBuf },
     #[error("reading {path}: {source}")]
