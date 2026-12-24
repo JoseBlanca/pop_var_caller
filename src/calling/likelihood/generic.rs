@@ -1184,6 +1184,8 @@ fn assemble_row_with(
         // The same, unscaled — what an indel error is charged (spec §3.5, amended 2026-10-21).
         let minted_error = scratch.minted_error_of_supported(at).min(MAX_CHARGED_ERROR);
 
+        let placed_groups = chance_placed_here(groups);
+
         // **What one copy of each allele gives this read.** A copy of the read's own allele
         // produced it correctly, `1 − ε`; a copy of another allele produced it by an error,
         // charged as that allele pair's homozygote charges it — spread over the bases it could
@@ -1216,11 +1218,10 @@ fn assemble_row_with(
                 None => from_this_individual * own + from_somebody_else_carrying_this_allele,
                 Some(share) => (1.0 - share) * own + share * foreign_shown,
             };
-            for &(group_reads, ln_placed) in &groups {
+            for &(group_reads, placed) in &placed_groups {
                 if group_reads == 0 {
                     continue;
                 }
-                let placed = float::exp(ln_placed).max(LEAST_CHANCE_PLACED_HERE);
                 slot.0 += f64::from(group_reads)
                     * float::ln(
                         contrast_here * (placed * this_sample + (1.0 - placed) * misplaced_shows)
@@ -1300,6 +1301,17 @@ fn read_weight_groups(observation: &super::GenericObservation) -> [(u32, f64); 3
 /// An observation's reads as `(reads, ln(1 − m))` groups: three under principled's model, up to
 /// three per read class under the read-stray model. Inline for the common case of one class.
 type ReadGroupsOfAnObservation = smallvec::SmallVec<[(u32, f64); 3]>;
+
+/// **Each group's chance of having been placed here, `1 − m`, from its logarithm** — taken once
+/// for an observation, because no genotype changes it, and floored at
+/// [`LEAST_CHANCE_PLACED_HERE`]. The pairs come back as `(reads, chance)` where they went in as
+/// `(reads, ln chance)`, in the same buffer.
+fn chance_placed_here(mut groups: ReadGroupsOfAnObservation) -> ReadGroupsOfAnObservation {
+    for (_, placed) in &mut groups {
+        *placed = float::exp(*placed).max(LEAST_CHANCE_PLACED_HERE);
+    }
+    groups
+}
 
 /// **An observation's reads under the read-stray model** (`read_stray.md` §3.1): for each read
 /// class in `classes`, its reads in the misplacement sums' three groups, each at
@@ -1455,6 +1467,8 @@ fn score_partials(
             .charged_error_of_partial(partial_at)
             .min(MAX_CHARGED_ERROR);
 
+        let placed_groups = chance_placed_here(groups);
+
         // **The genotype matters only through how many compatible copies it carries**, so the
         // logarithm is taken once per copy count rather than once per genotype. A compatible
         // copy produced the read correctly, `1 − ε`; any other produced it by an error, with no
@@ -1474,11 +1488,10 @@ fn score_partials(
                 }
                 Some(share) => (1.0 - share) * own + share * foreign_shown,
             };
-            *log_term = groups
+            *log_term = placed_groups
                 .iter()
                 .filter(|&&(group_reads, _)| group_reads > 0)
-                .map(|&(group_reads, ln_placed)| {
-                    let placed = float::exp(ln_placed).max(LEAST_CHANCE_PLACED_HERE);
+                .map(|&(group_reads, placed)| {
                     f64::from(group_reads)
                         * float::ln(placed * this_sample + (1.0 - placed) * misplaced_shows)
                 })
