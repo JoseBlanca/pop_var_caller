@@ -104,6 +104,19 @@ pub enum AutozygosityStepError {
          {MODE_VARIABLE}=use; or set {MODE_VARIABLE}=off"
     )]
     AnotherRunEstimates { parameters: PathBuf },
+    #[error(
+        "{action} {path}: {source}. A run that estimates inbreeding segments, which is the \
+         default with --parameters at ploidy 2, writes its lock, its segments and the parameters \
+         file itself beside the parameters file. Copy the parameters file to a directory this \
+         run can write to and lock; or set {MODE_VARIABLE}=off to call with each sample's \
+         genome-wide coefficient and write nothing there"
+    )]
+    Lock {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 /// **Held by a run that estimates segments, so that only one does at a time for one parameters
@@ -133,8 +146,8 @@ fn lock_path_beside(parameters: &Path) -> PathBuf {
 ///
 /// # Errors
 ///
-/// [`AutozygosityStepError::AnotherRunEstimates`] when another run holds it; an I/O error when
-/// the lock file cannot be created or locked.
+/// [`AutozygosityStepError::AnotherRunEstimates`] when another run holds it;
+/// [`AutozygosityStepError::Lock`] when the lock file cannot be created or locked.
 pub(super) fn lock_for_estimating(
     parameters: &Path,
 ) -> Result<EstimatingLock, AutozygosityStepError> {
@@ -144,7 +157,7 @@ pub(super) fn lock_for_estimating(
         .write(true)
         .truncate(false)
         .open(&path)
-        .map_err(|source| AutozygosityStepError::Io {
+        .map_err(|source| AutozygosityStepError::Lock {
             action: "creating the lock",
             path: path.clone(),
             source,
@@ -154,7 +167,7 @@ pub(super) fn lock_for_estimating(
         Err(std::fs::TryLockError::WouldBlock) => Err(AutozygosityStepError::AnotherRunEstimates {
             parameters: parameters.to_path_buf(),
         }),
-        Err(std::fs::TryLockError::Error(source)) => Err(AutozygosityStepError::Io {
+        Err(std::fs::TryLockError::Error(source)) => Err(AutozygosityStepError::Lock {
             action: "locking",
             path,
             source,
@@ -802,5 +815,28 @@ mod tests {
         let _unrelated = lock_for_estimating(&other).expect("another parameters file is free");
         drop(first);
         lock_for_estimating(&parameters).expect("free again once the first run ended");
+    }
+
+    /// **A lock that cannot be taken says why the run wanted one and what to do.** The default
+    /// run writes beside `--parameters`; with the file in a directory the run cannot write to,
+    /// the bare "creating the lock: permission denied" named neither.
+    #[test]
+    fn a_lock_that_cannot_be_created_says_what_to_do() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let parameters = dir.path().join("no_such_directory/cohort.parameters.toml");
+        let message = match lock_for_estimating(&parameters) {
+            Ok(_) => panic!("there is no directory to create the lock in"),
+            Err(error) => error.to_string(),
+        };
+        for part in [
+            "beside the parameters file",
+            "PVC_AUTOZYGOSITY=off",
+            "cohort.parameters.toml.autozygosity.lock",
+        ] {
+            assert!(
+                message.contains(part),
+                "{part:?} is missing from: {message}"
+            );
+        }
     }
 }
