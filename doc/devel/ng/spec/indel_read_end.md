@@ -762,9 +762,10 @@ chr4:52,034,238, in a pile of poorly mapped reads).
 **Whole genome.** `deepvariant_gap_overview.md` §5 and `doc/devel/todo.md` give, at 30 reads a
 position against the rule as first merged: SNP false / missed −28 / −78 and −46 / −97; indel
 −18 / −48 and −15 / −125. With it DeepVariant stays ahead by 9,168 and 14,070 SNP records and
-3,127 and 3,311 indel records. The report those two documents cite for the figures,
-`day_2026-12-23_readend4.md`, says no genome run was made; the run behind them is not described
-in any report in the repository (§11).
+3,127 and 3,311 indel records. The run behind them was made after `day_2026-12-23_readend4.md`
+was written, which is why that report says no genome run was made: it is `r4-c-genome` in the
+harness on `rick` (`~/dv-gap-day/harness/runs/`), read on 2026-12-23 by the session that
+coordinated the work. The two documents above are its only record.
 
 ### 9.4 The corrections of the review
 
@@ -855,14 +856,9 @@ The code at e416ac89 is what this document describes. Differences found while ch
   `day_2026-12-21_delrepeat.md`, `day_2026-12-21_readend2.md`, `day_2026-12-22_readend2_genome.md`,
   `day_2026-12-22_readend3.md` and `day_2026-12-23_readend4.md`. None of these files exists on
   `principled`; they are on the branch `dv-gap`.
-- **"Topic 25" of the todo file.** The comment on the default setting (`indel_read_end.rs:150–151`)
-  sends the reader to `doc/devel/todo.md`, topic 25. The open defects are in topic 14 there, as
-  its item 25.
-- **28 or 29 reads at chr7:143,341,571.** The comment on `chosen_of` (`indel_read_end.rs:267–268`)
-  says 28 reads write the 3-base deletion; `day_2026-12-23_readend4.md` §2.2 says 29 reads are
-  aligned with it, and 28 is the number counted for the deletion with the rule off (§2.1 there).
 - **The genome figures for the weighing of readings** (§9.3) are in the overview and the todo
-  file, and the report they cite says no genome run was made.
+  file, and the report they cite says no genome run was made. The run was made after that report
+  was written (§9.3).
 - **The fourth read end at chr7:143,341,571.** `day_2026-12-23_readend4.md` §2.1 lists a read that
   begins at 143,341,447 as "148 bases to 143,341,594, no gap" and as rewritten with the 3-base
   deletion. Under §3.2 an end is examined only if it has a mismatch or a differing clip; the

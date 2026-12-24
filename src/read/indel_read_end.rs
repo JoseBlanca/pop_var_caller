@@ -148,7 +148,7 @@ pub(crate) enum IndelReadEndSetting {
     /// re-read at calling. **The default since 2026-12-22**, made so by the owner "at least
     /// temporarily" on the genome measurement at 30x in two human samples
     /// (`doc/devel/reports/day_2026-12-22_readend2_genome.md`); the open defects are in
-    /// `doc/devel/todo.md`, topic 25.
+    /// `doc/devel/todo.md`, topic 14, item 25.
     /// The two act on different reads: an end this module rewrites or clips never reaches the
     /// calling as a complete read of the spelling the one-base re-read looks at, so no read end
     /// is handled twice ([`Self::rereads_ends_in_the_stream`]).
@@ -265,7 +265,7 @@ impl Fit {
 /// Two indels that both explain an end are two hypotheses about one read, and the sample's other
 /// reads weigh them: an indel many reads write beside one a single read writes is the sample's
 /// haplotype beside one read's alignment. At HG002 chr7:143,341,599 the sample carries a 3-base
-/// deletion (28 reads write it) and, 28 bases on, a substitution on the same copies; one read
+/// deletion (29 reads write it) and, 28 bases on, a substitution on the same copies; one read
 /// that ends there is aligned with a 4-base deletion instead, which explains its own last bases
 /// without the substitution. An end that fits both is the 3-base deletion's
 /// (`doc/devel/reports/day_2026-12-23_readend4.md`).
