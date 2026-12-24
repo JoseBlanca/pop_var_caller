@@ -598,9 +598,13 @@ How the two meet, in the code at e416ac89:
 - **The rule's counts use quality 20 or more.** A mismatch the shift check lowered below 20 is
   not counted among the reads that show a substitution, nor in the depth. So a read end the shift
   check recognised is no witness that the sample carries the substitution it shows.
-- **The rule does not restore a quality the shift check lowered.** A read rewritten to the indel
-  keeps, on the bases that now match, the lowered qualities. Read from the code for this document;
-  its effect on calls has not been measured.
+- **The rule does not restore a quality the shift check lowered, unless asked.** A read rewritten
+  to the indel keeps, on the bases that now match, the lowered qualities. About one rewritten end
+  in five holds such a base (chromosome 21, HG002 and HG06807, 30 reads a position). With
+  `PVC_SHIFT_RESTORE=on` the bases a rewrite lays anew take back the quality they would have
+  without the shift check; a clipped end is given nothing back. Off by default. Counts, the
+  reasoning and the measured effect on calls:
+  `doc/devel/reports/reviews/shift_check_qualities_on_rewritten_ends_2026-12-24.md`.
 - **Reach.** The shift check reaches 500 bases and any gap length, in repeats, with no need for
   another read. The rule reaches indels of 100 bases or fewer within 60 bases of a read's end,
   anywhere, and needs one read that writes the gap.
@@ -861,8 +865,10 @@ to the look-ahead. None runs a whole locus through the pileup walk with reads th
   more;
 - a reference that cannot be read leaves the read unjudged without a word.
 
-**Qualities lowered by the shift check stay lowered on a rewritten end** (§7). Found while writing
-this document; not measured.
+**Qualities lowered by the shift check stay lowered on a rewritten end** (§7). Measured on
+2026-12-24, and a correction built behind `PVC_SHIFT_RESTORE=on`, off by default
+(`doc/devel/reports/reviews/shift_check_qualities_on_rewritten_ends_2026-12-24.md`). Open: whether
+it becomes the default.
 
 **`MAX_SLIDE`** (100 bases) has no stated reason in the code.
 

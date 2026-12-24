@@ -524,7 +524,13 @@ removing a worktree loses no commit.
   saw, and does not say so; one written from 2026-12-24 on records the rule (see 14). Since 2026-12-23 (240d60b8) the rule weighs each reading of a read end by how many
   of the sample's reads stand behind it; over the genome at 30x that removes 106 and 143 SNP errors
   and 66 and 140 indel errors more (dv-gap's `day_2026-12-23_readend4.md`). Left by that change:
-  ends where the sample carries both an indel and a substitution. Still open, from **before adopting `PVC_INDEL_READ_END=reads` or `PVC_CLIP_MISMATCH`** (25; review
+  ends where the sample carries both an indel and a substitution. **Measured 2026-12-24 (branch
+  `shift-restore`, not merged; `doc/devel/reports/reviews/shift_check_qualities_on_rewritten_ends_2026-12-24.md`):**
+  about one rewritten end in five keeps base qualities the shift check lowered; giving them back
+  (`PVC_SHIFT_RESTORE=on`, off by default) finds 15 and 32 missed indel records at 30x and 14 and
+  9 at 3x on five chromosomes of HG002 and HG06807, for 6 new false indel alleles in HG06807 at
+  30x; SNPs unchanged but for 6 fewer errors in one run. Recommended as the default; for the
+  owner. Not measured on the genome or a cohort. Still open, from **before adopting `PVC_INDEL_READ_END=reads` or `PVC_CLIP_MISMATCH`** (25; review
   `day_ports_indel_read_end_and_clips_2026-12-20.md`, tests A1–A3 and B1 there): a clip at the far
   end of a repeat is not spared by the gap inside it; an end whose clip matches the reference is
   rewritten to an indel; right ends do not slide through a repeat; the queue of judged reads has no
