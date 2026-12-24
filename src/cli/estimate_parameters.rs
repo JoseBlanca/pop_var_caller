@@ -875,6 +875,15 @@ pub fn open_the_censuses(
         OpenPspCohort::open(&paths).map_err(|source| EstimateParametersCliError::PspCohort {
             source: Box::new(source),
         })?;
+    // **A cohort whose reads were not prepared alike is refused here too**, and what the files
+    // record goes into the log (`run_streaming.md` §6.2): the fit is of the same reads the
+    // calling run will be refused over.
+    let written = cohort.how_the_files_were_written().map_err(|source| {
+        EstimateParametersCliError::PspCohort {
+            source: Box::new(source),
+        }
+    })?;
+    crate::cli::psp_inputs::say_how_the_psps_were_written(&written);
     // **Every psp of the cohort is judged, and only then does the run stop** (spec §4.1, §4.3).
     // A cohort with three stale censuses is a message about three samples and not about the first
     // one: rebuilding one census is a quarter of an hour, so a refusal that named them one at a

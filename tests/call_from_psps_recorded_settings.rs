@@ -273,8 +273,8 @@ fn records_of(vcf: &Path) -> Vec<String> {
         .collect()
 }
 
-/// **Two psps written with shift-check reaches of 500 and 60 are refused together** by
-/// `call-from-psps`: a failing exit status, the setting, both values
+/// **Two psps written with shift-check reaches of 500 and 60 are refused together**, by
+/// `call-from-psps` and by `estimate-parameters`: a failing exit status, the setting, both values
 /// and both files on the terminal, and no output file. Two written alike are called, with the
 /// settings in the log and not on the terminal.
 #[test]
@@ -325,6 +325,32 @@ fn pvc_refuses_psps_prepared_under_different_settings() {
         "call-from-psps prints:\n{printed}"
     );
     assert!(!here.join("mixed.vcf").exists(), "no VCF is written");
+
+    let fit = pvc(
+        here,
+        &[],
+        &[
+            "estimate-parameters",
+            "--reference",
+            reference,
+            "--psp",
+            "psps/today.psp",
+            "--psp",
+            "psps/lastweek.psp",
+            "--output",
+            "mixed.toml",
+        ],
+    );
+    let printed = String::from_utf8_lossy(&fit.stderr);
+    assert_eq!(fit.status.code(), Some(1), "{printed}");
+    assert!(
+        printed.contains(refusal),
+        "estimate-parameters prints:\n{printed}"
+    );
+    assert!(
+        !here.join("mixed.toml").exists(),
+        "no parameters file is written"
+    );
 
     std::fs::create_dir(here.join("alike")).expect("a directory for the second run");
     let printed = printed_by(&pvc(
