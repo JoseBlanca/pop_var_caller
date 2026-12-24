@@ -58,6 +58,7 @@ use crate::types::{Bp, ContigId, GenomeRegion, Position, ReadGroupId};
 
 use super::misplacement_sites::MisplacementSiteGatherer;
 use super::read_filter_provenance::read_filter_parameters;
+use super::read_preparation_provenance::ReadPreparation;
 use super::recalibration::recalibrate_sample;
 use super::walker::{WalkReference, run_generators};
 use super::{RunError, RunSegments, Segmentation, WalkProgress};
@@ -731,6 +732,11 @@ fn header_for(
         .collect();
     provenance.input_reference = reference_basename.clone();
     provenance.record_parameters(read_filter_parameters(&inputs.read_filters));
+    // **How the reads were prepared**, by the values in force and not by which switches were
+    // set, so that a file written under an earlier default says so.
+    provenance.record_parameters(
+        ReadPreparation::in_force(&inputs.locus_generator_settings).parameters(),
+    );
     // **The read cap the file was written under**, so a run reading it can tell whether its own
     // cap is tighter and has to be applied again as the records are decoded.
     provenance.record_parameters([(

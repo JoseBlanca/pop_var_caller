@@ -54,6 +54,7 @@ pub mod psp_prefetch;
 pub mod psp_source;
 pub mod psp_writer_line;
 pub mod read_filter_provenance;
+pub mod read_preparation_provenance;
 pub mod recalibration;
 pub mod records;
 pub mod report;

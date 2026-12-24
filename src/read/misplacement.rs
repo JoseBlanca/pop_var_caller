@@ -346,6 +346,16 @@ fn clip_mismatch_setting() -> (bool, bool) {
     })
 }
 
+/// **The setting of `PVC_CLIP_MISMATCH` in force, as the switch spells it**: `off`, `on` or
+/// `confirmed`. How a psp header records it.
+pub(crate) fn clip_mismatch_in_force() -> &'static str {
+    match clip_mismatch_setting() {
+        (false, _) => "off",
+        (true, false) => "on",
+        (true, true) => "confirmed",
+    }
+}
+
 /// What a value of `PVC_CLIP_MISMATCH` asks for, `None` for unset: `(compare clips, spare
 /// confirmed clips)`.
 ///

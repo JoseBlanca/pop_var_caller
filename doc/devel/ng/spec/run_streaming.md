@@ -762,6 +762,43 @@ merge — and not a second cut through the genome. Which axis is worth building 
   built from different reads — which is the whole point of naming it
   ([`Freshness`](../../../../src/parameter_estimation/joint/census_file.rs) turns the
   comparison into *use it*, *rebuild it*, or *refuse*).
+- **How the reads were prepared** (added 2026-12-24; reviews `psp_route_2026-12-23.md` §1,
+  `shift_check_and_group_posterior_abort_2026-12-23.md` finding 7,
+  `read_level_indel_rule_2026-12-23.md` finding 3). A psp holds reads after preparation: the shift
+  check has lowered the base qualities of a part of a read it judged misplaced, a read end that
+  stopped inside an indel has been re-read, two overlapping mates have become one read. Calling
+  neither undoes nor repeats any of it, so the settings those steps ran with are part of what the
+  file is. They are research switches read from the environment (`PVC_*`,
+  `src/cli/environment_switches.rs`), with defaults that move: two moved in the week of
+  2026-12-22 with no new format number.
+
+  Twelve entries in `[writer.parameters]`, each beginning `read-preparation-`. **Each holds the
+  value the walk ran with, whether a switch set it or the default did**, so a default that moves
+  is recorded without anyone remembering to. Every walk writes all twelve; a setting that is off
+  is the string `"off"`, never an absent key.
+
+  | key (after `read-preparation-`) | switch | what it records | default on 2026-12-24 |
+  |---|---|---|---|
+  | `indel-read-end` | `PVC_INDEL_READ_END` | whether a read end that stops inside an indel is re-read as reads are collected (`reads`, `reads-only`), only at calling (`one-base`), or not at all (`off`) | `"reads"` |
+  | `mate-overlap` | `PVC_MATE_OVERLAP` | how the two reads of a pair are counted where they overlap: `fragment-posterior`, `fragment` or `sum` | `"fragment-posterior"` |
+  | `shift-check-prior-phred` | `PVC_SHIFT_PRIOR_PHRED` | the shift check's prior, in Phred, that a part of a read belongs some bases along; `"off"` where the check did not run | `60.0` |
+  | `shift-check-reach-bp` | `PVC_SHIFT_REACH` | how many bases to either side the shift check looks | `500` (60 before 2026-12-23) |
+  | `shift-check-min-moved-bp` | `PVC_SHIFT_MIN_SPAN` | the fewest aligned bases of a part the shift check may move | `10` (8 before 2026-12-23) |
+  | `clip-mismatches` | `PVC_CLIP_MISMATCH` | whether mismatches inside a read's soft clips count among its unexplained differences: `off`, `on` or `confirmed` | `"off"` |
+  | `reference-at-homozygous-variants` | `PVC_MISPLACE_REF_AT_HOM`, else `PVC_READ_STRAY` | whether a read's reference bases at its column's homozygous variants count among its unexplained differences | `true` |
+  | `clipped-snp-evidence` | `PVC_SOFTCLIP` | whether soft-clipped bases give SNP evidence: `on`, `capped` (without the condition that an aligned read shows the reference base) or `off` | `"on"` |
+  | `clipped-snp-min-matching-bases` | `PVC_SOFTCLIP_MIN_MATCH` | the fewest other clipped bases that must match the reference; `"off"` with the rule | `1` |
+  | `clipped-snp-ends` | `PVC_SOFTCLIP_ENDS` | which clips are used: `both`, or `five` for the read's 5′ end only; `"off"` with the rule | `"both"` |
+  | `partial-read-rescore-min-indel-bp` | `PVC_EXP_PARTIAL` | the shortest indel whose partial reads are re-scored with their soft-clipped bases; `"off"` where none is | `10` |
+  | `own-variant-positions` | `PVC_FINGERPRINT_OWN` | how many positions the research list of the sample's own variants held; `"off"` without a list | `"off"` |
+
+  Switches that act on the walk and are not in the table: `PVC_MIN_MAPQ` is recorded already, as
+  `read-filter-min-mapq`; `PVC_READ_STRAY` as the header's `read-stray`; `PVC_FAST_COLUMN` chooses
+  between two routes to the same records; the rest write a side file and change no record.
+
+  **A file with none of these keys was written before 2026-12-24**, by a build whose defaults the
+  file does not name. It reads as before, and a calling run reports its settings as not recorded.
+  Refused over by nothing (§6.2, "Reported and not refused").
 - **The build that wrote the file** (added 2026-12-24; review `psp_route_2026-12-23.md` §1), as
   `commit` in `[writer]`, beside `version`. The version alone says little: it has been `0.1.0`
   through every change of a default. The value is the last commit that changed anything the binary

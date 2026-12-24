@@ -368,8 +368,10 @@ pub(crate) enum MateOverlapRule {
 
 impl MateOverlapRule {
     /// The rule `PVC_MATE_OVERLAP` names; [`FragmentPosterior`](Self::FragmentPosterior) when it
-    /// is unset. **A psp does not record the rule it was written under**, so a psp written under
-    /// another rule is a comparison run's file and nothing else.
+    /// is unset. A psp records the rule it was written under as
+    /// `read-preparation-mate-overlap` (`run::read_preparation_provenance`), and nothing at
+    /// calling reads it back except to report it: a psp written under another rule is a
+    /// comparison run's file.
     ///
     /// # Panics
     /// On a value that names no rule: a mistyped switch must not run as the default.
@@ -388,10 +390,29 @@ impl MateOverlapRule {
         })
     }
 
+    /// The rule as `PVC_MATE_OVERLAP` spells it, which is how a psp header records it.
+    pub(crate) fn spelled(self) -> &'static str {
+        match self {
+            Self::SummedPair => "sum",
+            Self::Fragment => "fragment",
+            Self::FragmentPosterior => "fragment-posterior",
+        }
+    }
+
     /// Whether an overlapping pair leaves one read at a position, not two.
     pub(crate) fn one_read_per_fragment(self) -> bool {
         self != Self::SummedPair
     }
+}
+
+/// **How many positions the research list of the sample's own variants holds**
+/// (`PVC_FINGERPRINT_OWN`), `None` where no list is named, which is every run but a research
+/// one. For the psp header, which records it among the read-preparation settings.
+///
+/// # Panics
+/// Where the list is named and cannot be read, as the walk itself does when it first asks.
+pub(crate) fn own_variant_positions_listed() -> Option<usize> {
+    shared_differences::fingerprint_own_positions().map(<[(u32, u32)]>::len)
 }
 
 /// The four limits the walk reads as it runs.

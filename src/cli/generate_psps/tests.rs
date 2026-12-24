@@ -656,6 +656,43 @@ fn every_psp_records_the_build_that_wrote_it() {
     }
 }
 
+/// **And how its reads were prepared**: every read-preparation setting, by the value the walk
+/// ran with, whether or not a switch set it (review `psp_route_2026-12-23.md`, §1). The values
+/// are what this process's own switches answer, so the test holds under any environment.
+#[test]
+fn every_psp_records_how_its_reads_were_prepared() {
+    use crate::run::read_preparation_provenance::{
+        READ_PREPARATION_PROVENANCE_KEYS, READ_PREPARATION_PROVENANCE_PREFIX, ReadPreparation,
+    };
+    let (_reference_dir, _zeta_dir, _alpha_dir, args) = a_cohort_on_disk();
+
+    run_generate_psps(&args).expect("the cohort walks");
+
+    let in_force = ReadPreparation::in_force(
+        &crate::locus_generation::pileup::PileupGeneratorConfig::default(),
+    )
+    .parameters();
+    for sample in ["zeta", "alpha"] {
+        let reader =
+            PspReader::open(&psp_path_for(&args.output_dir, sample)).expect("a finished psp opens");
+        let recorded: Vec<(String, crate::psp::ParameterValue)> = reader
+            .header()
+            .writer
+            .parameters
+            .iter()
+            .filter(|(key, _)| key.starts_with(READ_PREPARATION_PROVENANCE_PREFIX))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        assert_eq!(recorded.len(), READ_PREPARATION_PROVENANCE_KEYS.len());
+        for entry in &in_force {
+            assert!(
+                recorded.contains(entry),
+                "{entry:?} missing from {recorded:?}"
+            );
+        }
+    }
+}
+
 /// **The output directory is created rather than demanded.** A walk is often the first thing
 /// run on a fresh machine, and refusing because a directory does not exist yet would be a
 /// refusal with nothing behind it.

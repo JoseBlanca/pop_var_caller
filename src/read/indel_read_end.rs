@@ -189,6 +189,17 @@ impl IndelReadEndSetting {
         })
     }
 
+    /// The setting as `PVC_INDEL_READ_END` spells it, which is how a psp header records it.
+    /// The default is spelled `reads`, the more telling of its two names.
+    pub(crate) fn spelled(self) -> &'static str {
+        match self {
+            Self::OneBaseAtCalling => "one-base",
+            Self::Off => "off",
+            Self::Reads => "reads",
+            Self::ReadsOnly => "reads-only",
+        }
+    }
+
     /// Whether this module's rule runs in the read stream.
     pub(crate) fn rereads_ends_in_the_stream(self) -> bool {
         matches!(self, Self::Reads | Self::ReadsOnly)
