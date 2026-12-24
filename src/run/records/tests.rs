@@ -2342,3 +2342,31 @@ fn a_one_base_spelling_is_reread_in_a_sample_with_as_many_reads_of_the_deletion(
     assert_eq!(partials_with(1, 1), 1, "one read of each");
     assert_eq!(partials_with(1, 2), 0, "fewer reads of the deletion");
 }
+
+/// **The re-read of a one-base spelling follows the read-end rule it is handed**, as the longer
+/// one does (`the_reread_follows_the_read_end_rule_it_is_handed`): the site of
+/// `a_one_base_spelling_whose_reads_start_just_before_the_locus_is_reread` is re-read under
+/// `reads` and `one-base`, and left alone under `reads-only` and `off`.
+#[test]
+fn the_one_base_reread_follows_the_read_end_rule_it_is_handed() {
+    use crate::read::indel_read_end::IndelReadEndSetting;
+    for (value, reread) in [("reads", 1), ("one-base", 1), ("reads-only", 0), ("off", 0)] {
+        let mut observation = observed(
+            &[b"TG", b"T", b"TT"],
+            vec![one_base_sample(0, &[(1, 30, 15), (2, 4, 1)])],
+        );
+        observation.region = region(9, 10);
+        reread_spellings_cut_short(
+            &reference_of(ONE_BASE_CONTIG),
+            &mut observation,
+            &mut ReferenceBesideScratch::default(),
+            IndelReadEndSetting::parse(Some(value)).expect("a setting"),
+        )
+        .expect("the fixture reference serves every flank");
+        assert_eq!(
+            observation.per_sample[0].partials.len(),
+            reread,
+            "PVC_INDEL_READ_END={value}"
+        );
+    }
+}
