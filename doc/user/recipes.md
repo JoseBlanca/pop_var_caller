@@ -93,8 +93,8 @@ On a smaller machine, lower it.
 
 ## A large cohort on a cluster
 
-Each sample is processed on its own up to its psp file, the parameters are estimated once for
-the whole cohort, and each chromosome is then called on its own.
+Each sample is processed on its own up to its psp file, the parameters and the inbreeding segments
+are estimated once for the whole cohort, and each chromosome is then called on its own.
 
 1. One job per sample, writing that sample's psp over the whole genome:
 
@@ -120,17 +120,37 @@ mkdir -p beds
 awk -v OFS='\t' '{ print $1, 0, $2 > ("beds/" $1 ".bed") }' genome.fa.fai
 ```
 
-4. One calling job per chromosome, each reading the same psps:
+4. One job finding the inbreeding segments, over every psp and the whole genome. An inbreeding
+segment is a stretch of a sample's genome in which its two chromosome copies are identical,
+because both come from the same recent ancestor; inside one, pvc takes a heterozygote to be less
+likely. This job writes no VCF: it stores the segments beside the parameters file, and writes
+what it estimated into the parameters file.
 
 ```
 pvc call-from-psps --reference genome.fa --psp psps/ --parameters cohort.parameters.toml \
-    --regions beds/chr01.bed --output chr01.vcf.gz --log chr01.log --threads 48
+    --inbreeding-segments estimate --threads 48
+```
+
+Like the parameters, the segments are estimated once, from the whole genome. Wait for this job to
+finish before starting the calling jobs.
+
+5. One calling job per chromosome, each reading the same psps and using those segments:
+
+```
+pvc call-from-psps --reference genome.fa --psp psps/ --parameters cohort.parameters.toml \
+    --inbreeding-segments use --regions beds/chr01.bed \
+    --output chr01.vcf.gz --log chr01.log --threads 48
 ```
 
 Give each job its own `--log`, or its own output directory, so that no two jobs write to the
 same log. A job reads only its own chromosome's part of each psp.
 
-5. Join the chromosomes, in the reference's order:
+Do not leave `--inbreeding-segments use` out: without it each job would estimate the segments
+again, from its own chromosome only, and pvc refuses two such jobs running at the same time. If
+the psps or the parameters file change, repeat step 4: pvc refuses segments that were estimated
+for other psps or other parameters.
+
+6. Join the chromosomes, in the reference's order:
 
 ```
 bcftools concat -O z -o calls.vcf.gz chr01.vcf.gz chr02.vcf.gz ...

@@ -92,7 +92,8 @@ removing a worktree loses no commit.
 ### 4. Inbreeding segments (windowed inbreeding)
 
 - **status:** merged into principled (6a38fc0a), **on by default** in `call-from-psps` (owner
-  2026-12-13: on, and decide again if it worsens the calls); `PVC_AUTOZYGOSITY=off` turns it off
+  2026-12-13: on, and decide again if it worsens the calls); `--inbreeding-segments off` turns it off
+  (the option since 2026-12-24, branch `cohort-recipe`; the variable `PVC_AUTOZYGOSITY` still read)
 - **branch:** `windowed-priors`, merged; built on `windowed-f` (laptop worktree
   `pop_var_caller-windowed-f`); older measurements on
   `windowed-f-on-error-model`
@@ -477,7 +478,7 @@ removing a worktree loses no commit.
   the run; `src/cli/environment_switches.rs`); thinning keeps each read pair's mask with its pair.
   Closed: two psp files of one build and input differ only in the header's creation time. The
   invariance oracle is clean at 9b47eaa5; `call-from-psps` holds about 1 MiB a sample (255 cloned
-  tomato samples). **Built 2026-12-24 on branch `psp-settings` (not merged): a psp records the
+  tomato samples). **Built 2026-12-24: a psp records the
   twelve read-preparation settings, by the values in force, and the commit of the build that wrote
   it** (`doc/devel/ng/spec/run_streaming.md` §6.1, §6.2; no new format number). By the owner's
   decisions of the same day: `call-from-psps` and `estimate-parameters` **refuse a cohort whose
@@ -492,7 +493,8 @@ removing a worktree loses no commit.
   Open, for
   the owner: **the large-cohort recipe in
   `doc/user/recipes.md` step 4 is out of date** since the estimating lock (proposed text and a
-  command-line option for the inbreeding-segments mode in the review, section 3); whether an
+  command-line option for the inbreeding-segments mode in the review, section 3; **rewritten with
+  the option, 2026-12-24**); whether an
   unknown `PVC_*` name warns (now) or refuses. Unmeasured on the psp route: thousands of real
   samples, 300 reads a position. Harness scripts must drop `PVC_FIXA=ref-only`.
 - **review of 2026-12-23, shift check and the cohort abort** (merged bddb4976; review
@@ -503,10 +505,11 @@ removing a worktree loses no commit.
   tomato cohort with the fix**, which was not checked on the real data. **Owner, 2026-12-24: a
   sample whose genotype probabilities come out impossible keeps stopping the run, and each such
   stop is a bug to fix (no `./.` in its place)**; membership rows are divided by their sum at
-  load (approved, branch `normalise-membership`); the psp file records the settings its reads
-  were prepared with (approved, branch `psp-settings`); the read-level rule's specification
-  (approved, branch `readend-spec`) and the large-cohort recipe with its command-line option
-  (approved, not started). The psp record is built on branch `psp-settings` (not merged): a psp
+  load (built); the psp file records the settings its reads
+  were prepared with (built); the read-level rule's specification
+  (merged d65fb00b) and the large-cohort recipe with its command-line option,
+  `call-from-psps --inbreeding-segments estimate|use|estimate-and-call|off` (`doc/user/recipes.md`
+  now estimates the segments once and calls each chromosome with `use`). A psp
   written before 2026-12-23 carries the shift check's reach of 60 and does not say so. Also: the
   shift check's first test is twice as
   fast with the same output (f9dbca03), its 15% on read collection to be re-measured; counting only

@@ -90,6 +90,7 @@ are off by default, and they cannot be given together. A psp records the choice,
 | Option | Default | Change it when |
 |---|---|---|
 | `--regions` | everything the psps cover | you want to call some of the regions the psps cover, for example one chromosome per job on a cluster. Whole regions only: each BED line must be one region the psps were written over, which is a whole contig unless the psps were written with `--regions`. A line covering part of such a region, or a region the psps do not cover, is refused. See [Splitting a run by region](calling.md#splitting-a-run-by-region). |
+| `--inbreeding-segments` | with `--parameters` and ploidy 2, the run finds each sample's inbreeding segments and calls with them; otherwise it calls without them | you call one cohort in several runs that share a parameters file, for example one chromosome per job on a cluster: `estimate` once, over the whole genome, which writes no VCF, and then `use` in every calling run. `off` calls with each sample's genome-wide inbreeding coefficient. See [Recipes](recipes.md#a-large-cohort-on-a-cluster). |
 | `--psp-prefetch-bytes` | 8 GiB | the psps are on a slow disk. It is how much psp data is read ahead into the operating system's file cache; on a spinning disk with thousands of psps, more is faster. `0` turns it off. It changes no call. |
 
 ## Finishing a stopped run (`resume-calling`)
