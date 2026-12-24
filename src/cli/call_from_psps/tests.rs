@@ -242,6 +242,68 @@ fn a_cohort_of_psps_walked_over(walked: Option<&str>) -> (ACohortOnDisk, CallFro
     (cohort, args)
 }
 
+/// **A cohort that varies, walked into psps, and the arguments of a run over them with the
+/// built-in parameters**: `cohort` is one of `test_fixtures`' varying cohorts, whose samples
+/// carry substitutions a defaults run calls. [`a_cohort_of_psps`]'s samples show the reference
+/// everywhere, so a run over them writes a VCF with no record; a test that compares what two
+/// runs call needs this one.
+fn psps_of_a_cohort_that_varies(
+    cohort: &crate::cli::test_fixtures::AVaryingCohort,
+) -> CallFromPspsArgs {
+    let psps = cohort.directory.path().join("psps");
+    run_generate_psps(&GeneratePspsArgs {
+        call_satellites: false,
+        generic_path_only: false,
+        reference: cohort.reference.clone(),
+        catalog: Some(cohort.catalog.clone()),
+        alignments: cohort.alignments.clone(),
+        output_dir: psps.clone(),
+        regions: None,
+        force: false,
+        min_copies: MinCopies::default(),
+        min_period: DEFAULT_MIN_PERIOD,
+        max_period: DEFAULT_MAX_PERIOD,
+        max_str_len: DEFAULT_MAX_STR_LEN,
+        max_str_bundle_len: DEFAULT_MAX_STR_BUNDLE_LEN,
+        min_purity: DEFAULT_MIN_PURITY,
+        max_depth: crate::locus_generation::pileup::DEFAULT_MAX_READS_PER_POSITION,
+    })
+    .expect("the cohort walks into psps");
+    CallFromPspsArgs {
+        reference: cohort.reference.clone(),
+        catalog: Some(cohort.catalog.clone()),
+        psps: vec![psps],
+        output: cohort.directory.path().join("calls.vcf"),
+        no_inbreeding_segments: false,
+        regions: None,
+        parameters: None,
+        defaults: true,
+        locus_builder_regions_len: None,
+        psp_prefetch_bytes: crate::run::psp_prefetch::DEFAULT_PSP_PREFETCH_BUDGET_BYTES,
+        max_reads_per_position: None,
+        max_depth: crate::run::depth_ceiling::DEFAULT_MAX_READ_GROUP_DEPTH,
+        explain_loci: None,
+        calling: crate::cli::calling_run::CallingFlags {
+            force: true,
+            ..crate::cli::calling_run::CallingFlags::for_tests()
+        },
+        advanced: crate::cli::calling_run::AdvancedCallingFlags::for_tests(),
+    }
+}
+
+/// The lines of a VCF two runs over the same input must share: all but the two header lines
+/// that name the run's own command and log. The second value is how many of them are records.
+fn comparable_lines_of(vcf: &Path) -> (Vec<String>, usize) {
+    let lines: Vec<String> = std::fs::read_to_string(vcf)
+        .expect("the VCF reads")
+        .lines()
+        .filter(|line| !line.starts_with("##commandline") && !line.starts_with("##pvcLog"))
+        .map(str::to_owned)
+        .collect();
+    let records = lines.iter().filter(|line| !line.starts_with('#')).count();
+    (lines, records)
+}
+
 /// **The command writes a VCF and the parameters file beside it**, over psps another command
 /// wrote — which is the whole of psp mode reaching a person's terminal.
 ///
@@ -584,11 +646,19 @@ fn regions_naming_a_contig_the_reference_lacks_are_refused() {
 /// which the BED reader merges and cuts at the contig's end.
 #[test]
 fn regions_equal_to_the_psps_ground_call_what_no_regions_calls() {
-    let (cohort, plain) = a_cohort_of_psps();
+    use crate::cli::test_fixtures::{
+        SECOND_VARYING_CONTIG, VARYING_CONTIG, a_two_contig_varying_cohort_on_disk,
+    };
+    let cohort = a_two_contig_varying_cohort_on_disk();
+    let plain = psps_of_a_cohort_that_varies(&cohort);
     run_call_from_psps(&plain).expect("a cohort of stored samples calls");
     let asked = cohort.directory.path().join("whole.bed");
-    std::fs::write(&asked, "chr2\t0\t999999\nchr1\t0\t100\nchr1\t0\t100\n")
-        .expect("the BED is written");
+    let (first, length) = VARYING_CONTIG;
+    std::fs::write(
+        &asked,
+        format!("{SECOND_VARYING_CONTIG}\t0\t999999\n{first}\t0\t{length}\n{first}\t0\t{length}\n"),
+    )
+    .expect("the BED is written");
     let with_regions = CallFromPspsArgs {
         regions: Some(asked),
         output: cohort.directory.path().join("with_regions.vcf"),
@@ -598,15 +668,12 @@ fn regions_equal_to_the_psps_ground_call_what_no_regions_calls() {
 
     run_call_from_psps(&with_regions).expect("the whole ground calls");
 
-    let comparable = |path: &Path| -> Vec<String> {
-        std::fs::read_to_string(path)
-            .expect("the VCF reads")
-            .lines()
-            .filter(|line| !line.starts_with("##commandline") && !line.starts_with("##pvcLog"))
-            .map(str::to_owned)
-            .collect()
-    };
-    assert_eq!(comparable(&with_regions.output), comparable(&plain.output));
+    let (plain_lines, records) = comparable_lines_of(&plain.output);
+    assert!(
+        records >= 2,
+        "the cohort varies on both contigs, so the comparison is of records: {records}"
+    );
+    assert_eq!(comparable_lines_of(&with_regions.output).0, plain_lines);
 }
 
 /// **A `--regions` naming one contig of what the psps cover calls that contig.** Whether the
@@ -709,7 +776,7 @@ fn parameters_that_name_another_cohorts_samples_are_refused() {
 
     let rendered = crate::error_render::format_error_chain(&refused);
     assert!(
-        rendered.contains("zeta") || rendered.contains("someone-else"),
+        rendered.contains("zeta") && rendered.contains("someone-else"),
         "the refusal names a sample the two sides disagree about, and got: {rendered}",
     );
 }
@@ -944,14 +1011,16 @@ fn a_runs_logged_parameters_carry_the_informational_tables_its_file_held() {
 /// with the stated columns whose every row is a locus of the BED's.
 #[test]
 fn explaining_loci_writes_the_explanation_and_the_same_vcf() {
-    let (cohort, plain) = a_cohort_of_psps();
+    use crate::cli::test_fixtures::{VARYING_CONTIG, a_varying_cohort_on_disk};
+    let cohort = a_varying_cohort_on_disk();
+    let plain = psps_of_a_cohort_that_varies(&cohort);
     run_call_from_psps(&plain).expect("a cohort of stored samples calls");
-    let plain_vcf = std::fs::read_to_string(&plain.output).expect("the VCF reads");
 
     let directory = cohort.directory.path();
     let bed = directory.join("explain.bed");
     let tsv = directory.join("explain.tsv");
-    std::fs::write(&bed, "chr1\t0\t100\n").expect("the BED is written");
+    let (contig, length) = VARYING_CONTIG;
+    std::fs::write(&bed, format!("{contig}\t0\t{length}\n")).expect("the BED is written");
     let explained = CallFromPspsArgs {
         output: directory.join("explained.vcf"),
         no_inbreeding_segments: false,
@@ -959,15 +1028,13 @@ fn explaining_loci_writes_the_explanation_and_the_same_vcf() {
         ..plain.clone()
     };
     run_call_from_psps(&explained).expect("the same cohort calls while explaining");
-    let explained_vcf = std::fs::read_to_string(&explained.output).expect("the VCF reads");
 
-    let comparable = |vcf: &str| -> Vec<String> {
-        vcf.lines()
-            .filter(|line| !line.starts_with("##commandline") && !line.starts_with("##pvcLog"))
-            .map(str::to_owned)
-            .collect()
-    };
-    assert_eq!(comparable(&explained_vcf), comparable(&plain_vcf));
+    let (plain_lines, records) = comparable_lines_of(&plain.output);
+    assert!(
+        records >= 1,
+        "the cohort varies, so the comparison is of records"
+    );
+    assert_eq!(comparable_lines_of(&explained.output).0, plain_lines);
 
     let text = std::fs::read_to_string(&tsv).expect("the explanation reads");
     assert!(text.starts_with(&format!(
@@ -988,7 +1055,7 @@ fn explaining_loci_writes_the_explanation_and_the_same_vcf() {
     for row in &rows {
         let fields: Vec<&str> = row.split('\t').collect();
         assert_eq!(fields.len(), crate::run::explain::COLUMNS.len(), "{row}");
-        assert_eq!(fields[0], "chr1", "{row}");
+        assert_eq!(fields[0], contig, "{row}");
     }
 }
 
