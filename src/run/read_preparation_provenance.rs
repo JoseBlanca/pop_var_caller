@@ -612,7 +612,7 @@ mod tests {
             said.lines[1],
             "read-preparation settings recorded in all 2 psp files:"
         );
-        assert_eq!(said.lines.len(), 2 + 12 + 1, "{:#?}", said.lines);
+        assert_eq!(said.lines.len(), 2 + 13 + 1, "{:#?}", said.lines);
         assert!(
             said.lines
                 .contains(&"  read-preparation-shift-check-reach-bp = 61".to_owned()),
