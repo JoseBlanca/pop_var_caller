@@ -11,16 +11,18 @@
 //! (`doc/devel/ng/spec/calling_quality.md` §6.1).
 //!
 //! **The fix is to judge the shape rather than the amount**, because shape is the thing that gets
-//! *clearer* with depth at an artifact. Two tests, each a Phred subtracted from the site quality,
+//! *clearer* with depth at an artifact. Three tests, each a Phred subtracted from the site quality,
 //! summed as independent evidence that the site is an artifact (§6.2):
 //!
 //! - **allele balance** — does the variant-read fraction match what the *called genotypes* imply?
 //! - **strand and read position** — are the variant reads a fair sample of the site's reads, or do
 //!   they pile on one strand or at one end?
+//! - **low base quality** — do the variant reads carry more low base qualities than the reference
+//!   reads beside them (`doc/devel/ng/spec/low_base_quality.md`)?
 //!
 //! # What is here, and what is not
 //!
-//! Everything in this module is a function of the nine pooled counts
+//! Everything in this module is a function of the pooled counts
 //! ([`ArtifactTestCounts`]) the worker gathered while the evidence and
 //! the genotypes were both in hand. **The stage that calls them is not here.** Which stage runs
 //! the correction, the in-place overwrite of the called locus's one quality field, and the
@@ -431,10 +433,12 @@ fn allele_balance_step_applies(counts: &ArtifactTestCounts) -> bool {
 /// **The expected alternative share is held strictly inside `(0, 1)`**, because the binomial
 /// tail takes a logarithm at both ends.
 ///
-/// **Neither end can bind while the two guards above stand**, and saying so is worth more than
-/// the clamp: the deficit rule reaches the tail only where `alternative_reads` is below
-/// `expected_share × total_reads` with at least one alternative read, which puts the share above
-/// `1 / total_reads` — never at the floor; and [`ALLELE_BALANCE_SKIPPED_AT_OR_ABOVE`] returns
+/// **Neither end binds below a million pooled reads while the two guards above stand**, and
+/// saying so is worth more than the clamp: the deficit rule reaches the tail only where
+/// `alternative_reads` is below `expected_share × total_reads` with at least one alternative
+/// read, which puts the share above `1 / total_reads` — above the floor until the cohort's reads
+/// at the site pass a million, and there the floor moves a share that expected about one variant
+/// read, which charges nothing either way; and [`ALLELE_BALANCE_SKIPPED_AT_OR_ABOVE`] returns
 /// before any share reaches [`EXPECTED_SHARE_CEILING`]. Both are production's and both are kept,
 /// as the net under two constants somebody may move.
 const EXPECTED_SHARE_FLOOR: f64 = 1e-6;
@@ -2249,6 +2253,18 @@ mod tests {
         assert!(penalty < 40.0, "{penalty}");
     }
 
+    /// **With no reference read at all, variant reads on one strand are still weighed, against
+    /// the prior alone**: an even split worth [`EXPECTED_SHARE_PRIOR_READS`] reads. Seven of seven
+    /// forward has a chance of 29 in 1,000 under it, 58 in 1,000 for either strand, which is a
+    /// Phred of 12.4 and a penalty of four times that. What a site where every carrier is
+    /// homozygous and only seven reads deep is charged.
+    #[test]
+    fn seven_variant_reads_on_one_strand_and_no_reference_read_cost_about_fifty() {
+        let counts = counts_with((0.0, 0.0, 0.0), (7.0, 7.0, 3.5));
+        let penalty = strand_and_read_position_penalty(&counts).get();
+        assert!((penalty - 49.55).abs() < 0.1, "{penalty}");
+    }
+
     /// **One reference read does not set the expectation.** It is forward, and half of 200
     /// variant reads are: production clamped the expected share to 99 in 100 and charged
     /// hundreds; here the one read moves an even prior a little.
@@ -2379,6 +2395,76 @@ mod tests {
                 (phred - expected).abs() < 1e-9 * expected.max(1.0),
                 "{observed}/{total}: {phred} against {expected}"
             );
+        }
+    }
+
+    /// **From one read to a cohort's worth, every penalty is a finite number that is not
+    /// negative, and the corrected quality stays between zero and the uncorrected one.**
+    ///
+    /// The counts are pooled over the called samples, so a site in a cohort of thousands hands
+    /// these functions hundreds of thousands of reads, and a site in one shallow sample hands
+    /// them one. Every combination here is one a walk can produce: no reference reads (every
+    /// carrier homozygous), no variant reads, exactly the three and the seven variant reads the
+    /// strand and base-quality ramp turns on, all reads on one strand, every variant read of
+    /// low quality, and genotypes that expect none, half, all or twice the variant reads seen.
+    #[test]
+    fn every_penalty_is_finite_from_one_read_to_a_cohorts_worth() {
+        let read_counts = [0.0, 1.0, 3.0, 7.0, 30.0, 300_000.0];
+        for reference_reads in read_counts {
+            for alternative_reads in read_counts {
+                for one_sided_share in [0.0, 0.5, 1.0] {
+                    for expected_per_variant_read in [0.0, 0.5, 1.0, 2.0] {
+                        for low_quality_share in [0.0, 1.0] {
+                            let total_reads = reference_reads + alternative_reads;
+                            let counts = ArtifactTestCounts {
+                                primary_alternative: AlleleId(1),
+                                reference_reads,
+                                reference_forward_reads: reference_reads / 2.0,
+                                reference_placed_left_reads: reference_reads / 2.0,
+                                alternative_reads,
+                                alternative_forward_reads: alternative_reads * one_sided_share,
+                                alternative_placed_left_reads: alternative_reads
+                                    * (1.0 - one_sided_share),
+                                reference_low_quality_reads: 0.0,
+                                alternative_low_quality_reads: alternative_reads
+                                    * low_quality_share,
+                                alternative_fragments: alternative_reads,
+                                homozygous_carriers: 0.0,
+                                total_reads,
+                                genotype_expected_alternative_reads: (alternative_reads
+                                    * expected_per_variant_read)
+                                    .min(total_reads),
+                            };
+                            for baseline in [0.0_f32, 40.0, 30_000.0] {
+                                let baseline = Phred::try_new(baseline).unwrap();
+                                let (corrected, penalties) =
+                                    correct_site_quality(baseline, &counts, 1.0);
+                                let each = [
+                                    penalties.allele_balance.get(),
+                                    penalties.strand_and_read_position.get(),
+                                    penalties.low_base_quality.unwrap().get(),
+                                ];
+                                assert!(
+                                    each.iter().all(|p| p.is_finite() && *p >= 0.0),
+                                    "{counts:?}: penalties {each:?}"
+                                );
+                                assert!(
+                                    corrected.get() >= 0.0 && corrected.get() <= baseline.get(),
+                                    "{counts:?}: {baseline:?} corrected to {corrected:?}"
+                                );
+                                if alternative_reads <= BIAS_RAMP_NO_POWER_BELOW {
+                                    assert_eq!(
+                                        (each[1], each[2]),
+                                        (0.0, 0.0),
+                                        "{counts:?}: three variant reads or fewer are charged \
+                                         for neither their strand nor their base quality"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
