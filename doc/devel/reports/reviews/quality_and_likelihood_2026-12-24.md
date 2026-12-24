@@ -281,3 +281,28 @@ its prior. *Recommendation*: leave; each choice is defensible on its own and the
 - A new small item for finding 5, to be opened only when a cohort of thousands at high depth is
   run.
 - Nothing to close.
+
+## Fixes applied and how they were checked
+
+| Finding | Commit | Test |
+|---|---|---|
+| 1, partial read without classes | 22b91a6d | `a_partial_without_classes_counts_as_placed_by_the_aligner`: failed before (`[0, 0, 0]`), passes after |
+| lead 3, no code change | 4d91569d | `variant_reads_of_any_misplacement_chance_never_count_against_the_variant`: passes before and after |
+| 2, `exp` once per observation | 01e2a456 | no new test; the rows are pinned by the module's existing tests |
+| 3, comments; lead 1 tests | aa6e5617 | `every_penalty_is_finite_from_one_read_to_a_cohorts_worth` and `seven_variant_reads_on_one_strand_and_no_reference_read_cost_about_fifty`: pass before and after |
+
+**The calls are the same before and after, record for record.** On rick, psp files were written
+once for chromosomes 1, 2, 5, 17 and 20 of HG002 and of HG06807 at 30x with the build of
+f1916c5a, and one parameters file was fitted per sample with it. Both builds then called from
+those same files with that same parameters file (`PVC_READ_STRAY=on`, one thread a sample). The
+checksum is the sha256 of the VCF without its `##` header lines.
+
+| sample | records | f1916c5a | with the four commits |
+|---|---|---|---|
+| HG002 | 475,544 | `b996bfce…f375a9` | `b996bfce…f375a9` |
+| HG06807 | 583,517 | `ca150a10…090559` | `ca150a10…090559` |
+
+Since nothing changes a call, no accuracy was scored and nothing was run at 10x or 3x.
+
+Full suite on the laptop, `./scripts/dev.sh cargo test --lib --tests`: 5,937 passed, 0 failed,
+16 ignored. `cargo clippy --lib --tests`: no warning in the touched files.
