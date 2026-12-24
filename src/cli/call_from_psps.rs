@@ -699,18 +699,15 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
     .map_err(|source| CallFromPspsCliError::Run { source })?
     .with_psp_prefetch_budget(args.psp_prefetch_bytes)
     .with_max_reads_per_position(args.read_cap())
-    .with_settings(crate::run::callers::CallingSettings {
-        // **The read-end rule is the files', not this run's**: their reads were collected by
-        // another run, and calling has to re-read an indel cut short the way that fits how
-        // they were collected (`indel_read_end.md` §5, §6).
-        read_end_rule: written.read_end_rule,
-        ..calling_run::calling_settings(
-            args.max_depth,
-            explain.as_ref().map(|(regions, _)| regions),
-            args.calling.min_site_quality,
-            args.calling.low_base_quality_weight,
-        )
-    });
+    // **The read-end rule is the files', not this run's**, and the caller took it from them
+    // when it was opened (`PspVariantCaller::open`; `indel_read_end.md` §5, §6): these
+    // settings do not change it.
+    .with_settings(calling_run::calling_settings(
+        args.max_depth,
+        explain.as_ref().map(|(regions, _)| regions),
+        args.calling.min_site_quality,
+        args.calling.low_base_quality_weight,
+    ));
     let sample_names: Vec<String> = caller.sample_names().map(str::to_owned).collect();
     let contig_names: Vec<String> = contigs
         .entries

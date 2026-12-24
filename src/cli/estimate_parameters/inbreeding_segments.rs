@@ -264,7 +264,6 @@ fn first_pass_over_the_psps(
     let cohort = OpenPspCohort::open(walked.psps)
         .map_err(run)?
         .in_sample_name_order();
-    let written = cohort.how_the_files_were_written().map_err(run)?;
     let contigs = walked.reference.contig_list();
     let reference = OpenReference::new(Arc::clone(&walked.reference));
 
@@ -342,16 +341,14 @@ fn first_pass_over_the_psps(
     .map_err(run)?
     .with_psp_prefetch_budget(crate::run::psp_prefetch::DEFAULT_PSP_PREFETCH_BUDGET_BYTES)
     .with_max_reads_per_position(max_depth)
-    .with_settings(crate::run::callers::CallingSettings {
-        // The read-end rule is the files' (`indel_read_end.md` §5, §6).
-        read_end_rule: written.read_end_rule,
-        ..calling_run::calling_settings(
-            max_depth,
-            None,
-            crate::run::records::DEFAULT_MIN_SITE_QUALITY,
-            crate::calling::quality::artifact_correction::DEFAULT_LOW_BASE_QUALITY_WEIGHT,
-        )
-    });
+    // The read-end rule is the files', which the caller took from them when it was opened
+    // (`indel_read_end.md` §5, §6).
+    .with_settings(calling_run::calling_settings(
+        max_depth,
+        None,
+        crate::run::records::DEFAULT_MIN_SITE_QUALITY,
+        crate::calling::quality::artifact_correction::DEFAULT_LOW_BASE_QUALITY_WEIGHT,
+    ));
     let sample_names: Vec<String> = caller.sample_names().map(str::to_owned).collect();
     let contig_names: Vec<String> = contigs
         .entries

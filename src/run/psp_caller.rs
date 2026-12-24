@@ -631,7 +631,8 @@ impl PspVariantCaller {
     /// are not one genome; [`RunError::PspAgainstAnotherReference`] for a file whose contig
     /// table is not this run's; [`RunError::SegmentationInputsDiffer`] for one walked under
     /// a different catalog or different repeat-tract criteria; and
-    /// [`RunError::RegionsOutsideThePsp`] for a run whose regions reach outside a file's.
+    /// [`RunError::RegionsOutsideThePsp`] for a run whose regions reach outside a file's;
+    /// [`RunError::ReadPreparation`] for files whose reads were not prepared alike.
     pub fn open(
         cohort: OpenPspCohort,
         reference: StoredCohortInputs<'_>,
@@ -652,6 +653,12 @@ impl PspVariantCaller {
         // (plan step F1). What is left for a run to catch is parameters assembled for one
         // cohort handed to a caller opened over another, which is what this counts.
         refuse_parameters_assembled_for_another_cohort(&parameters, cohort.read_groups())?;
+        // **The read-end rule is the files', and it is read here and not left to the caller.**
+        // The files' reads were collected by another process, perhaps under another rule, and
+        // calling re-reads an indel cut short by the rule they were collected under
+        // (`indel_read_end.md` §5, §6). This is also where a cohort whose reads were not
+        // prepared alike is refused for a caller that did not ask first.
+        let read_end_rule = cohort.how_the_files_were_written()?.read_end_rule;
         refuse_a_split_cohort_that_is_not_diploid(&parameters, &calling_loop_config)?;
         refuse_two_references_that_are_not_one(reference.info(), reference_with_checksums)?;
         // **The reference is opened for reading bases here**, with direct mode's own refusal:
@@ -712,7 +719,10 @@ impl PspVariantCaller {
             merge_parameters,
             psp_prefetch_budget_bytes: DEFAULT_PSP_PREFETCH_BUDGET_BYTES,
             max_reads_per_position: crate::locus_generation::pileup::DEFAULT_MAX_READS_PER_POSITION,
-            settings: CallingSettings::default(),
+            settings: CallingSettings {
+                read_end_rule,
+                ..CallingSettings::default()
+            },
         })
     }
 
@@ -733,9 +743,17 @@ impl PspVariantCaller {
 
     /// **The same caller, configured with `settings`** — direct mode's
     /// [`with_settings`](super::callers::AlignedFilesVariantCaller::with_settings).
+    ///
+    /// **All of `settings` but its read-end rule**, which stays the one the files record
+    /// ([`open`](Self::open)): `CallingSettings::default()` holds this process's own rule, so a
+    /// caller that set one field and took the rest from the default would otherwise call the
+    /// files by the environment it happens to run in.
     #[must_use]
     pub fn with_settings(mut self, settings: CallingSettings) -> Self {
-        self.settings = settings;
+        self.settings = CallingSettings {
+            read_end_rule: self.settings.read_end_rule,
+            ..settings
+        };
         self
     }
 
@@ -3192,6 +3210,46 @@ mod tests {
             chain.contains("observation 1 stores a list of 0 reads and shows 3"),
             "names the observation and what disagrees: {chain}"
         );
+    }
+
+    /// **A caller over psp files calls by the read-end rule the files record, whatever settings
+    /// it is given.** These files record no settings, so they are taken as written under
+    /// `one-base` (`run_streaming.md` §6.2), which is not what a process without
+    /// `PVC_INDEL_READ_END` set collects its own reads under. Before 2026-12-25 the caller
+    /// started from this process's rule, and kept it unless the command set the files' by hand.
+    #[test]
+    fn the_caller_takes_the_read_end_rule_from_its_files() {
+        use crate::read::indel_read_end::IndelReadEndSetting;
+        let (_dir, _segmentation, paths) = a_cohort();
+        let (_reference_dir, reference) = fixture_reference_from_its_index();
+        let cohort = OpenPspCohort::open(&paths).expect("the two files agree");
+        let of_the_files = cohort
+            .how_the_files_were_written()
+            .expect("prepared alike")
+            .read_end_rule;
+        assert_eq!(of_the_files, IndelReadEndSetting::OneBaseAtCalling);
+        let parameters = parameters_for(cohort.read_groups());
+        let caller = open_the_caller_merging_under(
+            cohort,
+            &reference,
+            Arc::try_unwrap(a_segmentation(ground(false))).expect("one handle"),
+            parameters,
+            MergeParameters::DEFAULT,
+            the_loop_at_every_locus(),
+        )
+        .expect("the cohort matches the run");
+        assert_eq!(caller.settings.read_end_rule, of_the_files);
+
+        // Settings built from the default carry this process's rule; the caller keeps the
+        // files' and takes the rest.
+        let given = CallingSettings {
+            min_site_quality: crate::types::Phred::ZERO,
+            read_end_rule: IndelReadEndSetting::ReadsOnly,
+            ..CallingSettings::default()
+        };
+        let caller = caller.with_settings(given);
+        assert_eq!(caller.settings.read_end_rule, of_the_files);
+        assert_eq!(caller.settings.min_site_quality, crate::types::Phred::ZERO);
     }
 
     /// **A run told its output reads no fragments hands over the records a gathering run does,

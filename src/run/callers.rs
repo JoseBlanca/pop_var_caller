@@ -232,9 +232,11 @@ pub struct CallingSettings {
     /// **The read-end rule the cohort's reads were collected under** (`indel_read_end.md` §5),
     /// which sets how calling re-reads a spelling of an indel cut short
     /// ([`reread_spellings_cut_short`]). The default is this process's own
-    /// (`PVC_INDEL_READ_END`), which is right for a run that collects its reads itself. A run
-    /// from psp files sets it from what the files record: their reads were collected by another
-    /// process, perhaps under another rule.
+    /// (`PVC_INDEL_READ_END`), which is right for a run that collects its reads itself. **A run
+    /// from psp files does not take it from here**: their reads were collected by another
+    /// process, perhaps under another rule, so
+    /// [`PspVariantCaller`](super::psp_caller::PspVariantCaller) reads the rule from its files
+    /// when it is opened and keeps it whatever settings it is then given.
     pub read_end_rule: crate::read::indel_read_end::IndelReadEndSetting,
 }
 
