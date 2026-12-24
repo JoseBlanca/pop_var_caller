@@ -1,4 +1,5 @@
-//! **Research probe, branch `freq-loop` only: pvc's own frequency loop on supplied likelihoods.**
+//! **Research probe: pvc's own frequency loop on supplied likelihoods.** Written on branch
+//! `freq-loop` and merged with it; compiled for tests only, and ignored in the suite.
 //!
 //! Reads a table of two-allele diploid genotype log-likelihoods, runs each site through the same two
 //! functions the shipped driver runs (`run_frequency_loop`, then `summarise_final_pass`) with the
