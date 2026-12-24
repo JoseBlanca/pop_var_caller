@@ -731,3 +731,41 @@ fn the_variable_set_to_off_on_a_calling_run_is_refused_where_segments_would_be_u
     );
     pvc(&calls, &off, &as_strs(&calling("left_out", &[])));
 }
+
+/// **`call-from-alignments`, given a parameters file whose segments were estimated, says in its
+/// log that it does not use them.**
+///
+/// It has no segments by design (`local_autozygosity.md` §2), so the same parameters file gives
+/// other genotypes through `call-from-psps`. Until the review of 2026-12-25 its log did not
+/// mention them.
+#[test]
+fn call_from_alignments_says_that_it_does_not_use_the_segments() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_stored_and_fitted(here, &[]);
+    let mut arguments = vec![
+        "call-from-alignments",
+        "--reference",
+        "genome.fa",
+        "--parameters",
+        PARAMETERS,
+        "--output",
+        "direct.vcf",
+        "--log",
+        "direct.log",
+        "--threads",
+        "2",
+        "--alignment",
+    ];
+    let alignments: Vec<String> = SAMPLES
+        .iter()
+        .map(|(sample, _)| format!("{sample}.bam"))
+        .collect();
+    arguments.extend(alignments.iter().map(String::as_str));
+    pvc(here, &[], &arguments);
+    let log = std::fs::read_to_string(here.join("direct.log")).expect("the log");
+    assert!(
+        log.contains("inbreeding segments: not used") && log.contains("pvc call-from-psps"),
+        "{log}"
+    );
+}

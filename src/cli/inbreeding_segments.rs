@@ -339,6 +339,27 @@ pub(crate) fn samples_by_outcome(segments: &[SampleSegments]) -> String {
         .join(", ")
 }
 
+/// **What a calling command that has no segments says when its parameters file has them**
+/// (`call-from-alignments`; spec §2): the file's segments are not used, and which command uses
+/// them. `None` where the file holds none, or cannot be read here (the run has already bound it,
+/// or refused it, by then).
+///
+/// The same parameters file gives other genotypes through `call-from-psps`, so a run that leaves
+/// the segments out says so in its log (design principle 3).
+pub(crate) fn line_of_a_command_without_segments(
+    parameters: &Path,
+    command: &str,
+) -> Option<String> {
+    let file = read_parameters_file(parameters).ok()?;
+    (WhatTheFileSays::of(&file) == WhatTheFileSays::Estimated).then(|| {
+        format!(
+            "inbreeding segments: not used. {} has them, and {command} calls every sample at its \
+             genome-wide coefficient; `pvc call-from-psps` calls with the segments",
+            parameters.display()
+        )
+    })
+}
+
 /// What `call-from-psps` calls with, read from the files `estimate-parameters` wrote.
 #[derive(Debug)]
 pub(crate) struct SegmentsForCalling {
@@ -584,6 +605,37 @@ mod tests {
                 "{part:?} is missing from: {switched_off}"
             );
         }
+    }
+
+    /// **A command that has no segments says so only for a file that has them**: a line naming
+    /// the file and `call-from-psps` where `[autozygosity]` holds rows, and nothing where the
+    /// segments were not estimated or the file does not say.
+    #[test]
+    fn a_command_without_segments_says_so_for_a_file_that_has_them() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let parameters = dir.path().join("cohort.parameters.toml");
+        let line = |file: ParametersFile| {
+            std::fs::write(&parameters, file.to_toml()).expect("written");
+            line_of_a_command_without_segments(&parameters, "call-from-alignments")
+        };
+        let said = line(with_autozygosity(
+            a_file_using_every_shape(),
+            vec![a_row("plant_a")],
+        ))
+        .expect("the file has segments");
+        for part in [
+            "inbreeding segments: not used",
+            "cohort.parameters.toml",
+            "call-from-alignments",
+            "pvc call-from-psps",
+        ] {
+            assert!(said.contains(part), "{part:?} is missing from: {said}");
+        }
+        assert_eq!(
+            line(without_segments_estimated(a_file_using_every_shape())),
+            None
+        );
+        assert_eq!(line(a_file_using_every_shape()), None);
     }
 
     /// **A format-12 file, as an older build fits it, takes the section, reads back, and keeps

@@ -631,6 +631,17 @@ pub fn run_call_from_alignments(
     // one the model scored at; `run_parameters` has already refused a flag that disagrees with
     // it, so on either path this is the number the operator meant.
     let ploidy = numbers.parameters.ploidy();
+    // **This command calls without the inbreeding segments, and says so where the parameters
+    // file has them** (`local_autozygosity.md` §2): `call-from-psps` given the same file calls
+    // other genotypes inside a segment, so the log of this run records which of the two it was.
+    if let Some(parameters) = args.parameters.as_deref()
+        && let Some(line) = crate::cli::inbreeding_segments::line_of_a_command_without_segments(
+            parameters,
+            "call-from-alignments",
+        )
+    {
+        tracing::info!("{line}");
+    }
     // **Captured before the parameters move into the caller.** The filter reads one coefficient
     // a sample, in the run's sample order, and the caller consumes the parameters it lives on.
     let inbreeding_by_sample: Vec<InbreedingF> = numbers
