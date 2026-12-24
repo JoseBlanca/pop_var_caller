@@ -179,6 +179,13 @@ supplied file cannot be paired with a run at a different ploidy without saying s
 > fitted model of autozygosity along its genome, written only when the windowed inbreeding runs
 > ([`local_autozygosity.md`](local_autozygosity.md) §4.3). No calling run reads it. A run reads
 > format 12 and 13; a format-12 file carrying the section is refused, naming it.
+>
+> **Amended 2026-12-24.** `estimate-parameters` writes the section, since it now estimates the
+> inbreeding segments, and no calling run writes into a parameters file. The section also says
+> whether the segments were estimated: one row a sample when they were, `by_sample = []` when
+> `estimate-parameters` left the step out, and no section in a file written before that date,
+> which `call-from-psps` refuses at ploidy 2 unless it is told `--no-inbreeding-segments`
+> ([`local_autozygosity.md`](local_autozygosity.md) §4.3). The format number did not change.
 
 **One multiplier on each read's own reported error probability**, per read group, with its warrant
 and the number of observations behind it.
@@ -240,6 +247,10 @@ likelihood reads. The two side by side are a check of one estimate against the o
 - **the floor** `φ`, absent where the table is;
 - **the foreign share without batches** `s`, with which estimator filled the read group's foreign
   slot: `contamination` (then `s` is absent and §3.4 holds the share), `floor`, or neither.
+
+*Amended 2026-12-24: the first pass named below runs in `estimate-parameters`, after its fits,
+no longer in `call-from-psps`; both kinds of row are written by `estimate-parameters`, into its
+own output, and keep their `fitted_by` mark.*
 
 The section is written by `call-from-psps`'s first pass into the run's `--parameters` file, as
 `[autozygosity]` is. **A row names its read group by its sample and its index among that sample's

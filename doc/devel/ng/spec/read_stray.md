@@ -248,6 +248,15 @@ than the aligner does.
 
 ### 3.3 Where it is fitted
 
+> **Amendment, 2026-12-24 (owner's decision): the first pass runs in `estimate-parameters`.**
+> The walk over the psps described below, with the inbreeding segments it serves, moved from the
+> start of `call-from-psps` to the end of `estimate-parameters` (`local_autozygosity.md` §2, §6).
+> Where this document says "`call-from-psps`'s first pass" read "the first pass, which
+> `estimate-parameters` runs after its fits". What the pass computes did not change. Every
+> `[misplacement]` row, the deep samples' and the shallow ones', is now written by
+> `estimate-parameters`, and `call-from-psps` reads them all and writes none. The rows keep
+> their mark of what fitted them (`fitted_by`).
+
 **In `call-from-psps`'s first pass**, per read group. That is the walk over the psps that the
 windowed inbreeding already makes before calling (`local_autozygosity.md` §2; on by default since
 2026-12-13). It goes through calling's own merge, holds every two-allele SNP site of the cohort with
@@ -297,8 +306,8 @@ measurements ask for it.
 > `parameters_file.md` §3.4a).
 >
 > **A command that runs no first pass reads every row the file holds** (added 2026-12-20, review
-> finding 16): `call-from-psps` with `PVC_AUTOZYGOSITY=off`, and `call-from-alignments`, which has
-> no first pass at all. So the shallow samples' rows an earlier first pass wrote are used, and
+> finding 16): since 2026-12-24 that is every calling command, `call-from-psps` and
+> `call-from-alignments` alike. So the shallow samples' rows an earlier first pass wrote are used, and
 > where none was written a shallow read group is scored with its table absent. The rows are part of
 > the parameters file the user passes, each marked with what fitted it, so this is a property of
 > that input, not of the run's history: the same command over the same file and psps gives the same
@@ -838,7 +847,7 @@ Settled 2026-12-13; the owner delegated them. Each names the measurement that wo
 | mapping-quality contrast | `src/calling/likelihood/mapping_contrast.rs` | off where a table is fitted |
 | mate position | `src/read/aligned_read.rs:158-168` | read into the class |
 | first pass | `src/base_quality_recalibration/` | also measures `B` and the top MAPQ |
-| the fit's sites | deep samples: the census's site sample, gathered by `src/run/misplacement_sites.rs` and fitted in `src/cli/estimate_parameters/misplacement.rs`; shallow cohort samples: `call-from-psps`'s first pass (`src/cli/call_from_psps/autozygosity.rs`, `src/calling/local_inbreeding/first_pass.rs`) | keeps each sample's reads by class at two-allele SNP sites |
+| the fit's sites | deep samples: the census's site sample, gathered by `src/run/misplacement_sites.rs` and fitted in `src/cli/estimate_parameters/misplacement.rs`; shallow cohort samples: the first pass, run by `estimate-parameters` (`src/cli/estimate_parameters/inbreeding_segments.rs`, `src/calling/local_inbreeding/first_pass.rs`) | keeps each sample's reads by class at two-allele SNP sites |
 | genetic groups | not built: removed on `principled` 2026-12-14 (§3.3, amendment of 2026-12-20); the pooled `frequency_without_sample_unbounded` (`src/parameter_estimation/leave_one_out.rs`) stands in | will supply the leave-one-out group frequency |
 | writing a section into `--parameters` | `with_autozygosity`, `write_replacing` (`autozygosity.rs`) | the same for `[misplacement]` |
 | contamination fit | `src/parameter_estimation/joint/contamination.rs`, `fit.rs:2178` | unchanged; `s` fills the other branch |

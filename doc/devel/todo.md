@@ -91,9 +91,18 @@ removing a worktree loses no commit.
 
 ### 4. Inbreeding segments (windowed inbreeding)
 
-- **status:** merged into principled (6a38fc0a), **on by default** in `call-from-psps` (owner
-  2026-12-13: on, and decide again if it worsens the calls); `--inbreeding-segments off` turns it off
-  (the option since 2026-12-24, branch `cohort-recipe`; the variable `PVC_AUTOZYGOSITY` still read)
+- **status:** merged into principled (6a38fc0a), **on by default** (owner
+  2026-12-13: on, and decide again if it worsens the calls). **Since 2026-12-24 (owner; branch
+  `segments-in-estimate`, not merged) `estimate-parameters` estimates the segments and
+  `call-from-psps` only reads them**; `call-from-psps --no-inbreeding-segments` calls without
+  them. The option `--inbreeding-segments estimate|use|estimate-and-call|off` of that morning
+  (branch `cohort-recipe`) and the estimating lock are gone; `PVC_AUTOZYGOSITY` takes only
+  `off`, read by `estimate-parameters`. For the owner, from the move: the first pass now runs
+  at the built-in calling options whatever a calling run is given (`local_autozygosity.md` §7);
+  below five samples the step still runs in full; `scripts/code_quality_oracle.baseline` has to
+  be recorded again (one more step, `tomato16-estimate-with-segments`); the scripts under
+  `scripts/windowed_f/` are left as the record of how the measurements were run and no longer
+  run against today's build (`scripts/windowed_f/README.md`)
 - **branch:** `windowed-priors`, merged; built on `windowed-f` (laptop worktree
   `pop_var_caller-windowed-f`); older measurements on
   `windowed-f-on-error-model`
@@ -493,8 +502,8 @@ removing a worktree loses no commit.
   Open, for
   the owner: **the large-cohort recipe in
   `doc/user/recipes.md` step 4 is out of date** since the estimating lock (proposed text and a
-  command-line option for the inbreeding-segments mode in the review, section 3; **rewritten with
-  the option, 2026-12-24**); whether an
+  command-line option for the inbreeding-segments mode in the review, section 3; **rewritten
+  2026-12-24: `estimate-parameters` estimates the segments, the calling jobs take no option**); whether an
   unknown `PVC_*` name warns (now) or refuses. Unmeasured on the psp route: thousands of real
   samples, 300 reads a position. Harness scripts must drop `PVC_FIXA=ref-only`.
 - **review of 2026-12-23, shift check and the cohort abort** (merged bddb4976; review
@@ -507,9 +516,10 @@ removing a worktree loses no commit.
   stop is a bug to fix (no `./.` in its place)**; membership rows are divided by their sum at
   load (built); the psp file records the settings its reads
   were prepared with (built); the read-level rule's specification
-  (merged d65fb00b) and the large-cohort recipe with its command-line option,
-  `call-from-psps --inbreeding-segments estimate|use|estimate-and-call|off` (`doc/user/recipes.md`
-  now estimates the segments once and calls each chromosome with `use`). A psp
+  (merged d65fb00b) and the large-cohort recipe: `estimate-parameters` estimates the inbreeding
+  segments, so the recipe's calling jobs, one per chromosome, take no option
+  (`doc/user/recipes.md`; the option `--inbreeding-segments` built that morning was removed the
+  same day, topic 4). A psp
   written before 2026-12-23 carries the shift check's reach of 60 and does not say so. Also: the
   shift check's first test is twice as
   fast with the same output (f9dbca03), its 15% on read collection to be re-measured; counting only
