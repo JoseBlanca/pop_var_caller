@@ -95,6 +95,17 @@ pub enum AutozygosityStepError {
         #[source]
         source: std::io::Error,
     },
+    /// The scratch file of the pass over the psps does not hold the sites the pass wrote.
+    #[error(
+        "{path} holds {read} sites, and the pass over the psps wrote {written} to it: the file \
+         changed while this run was using it, so no segments were estimated from it. Check that \
+         no other process writes there, and run `pvc estimate-parameters` again"
+    )]
+    EmissionsChanged {
+        path: PathBuf,
+        written: u64,
+        read: u64,
+    },
     #[error("opening the psp {path} to fingerprint it: {source}")]
     Psp {
         path: PathBuf,
@@ -274,11 +285,21 @@ fn psp_set_digest_of(psps: &[PathBuf]) -> Result<u64, AutozygosityStepError> {
     Ok(xxhash_rust::xxh3::xxh3_64(&identities.concat()))
 }
 
+/// **`path` with `.<process id>.<ending>` added**: the name of a scratch file of this process
+/// beside `path`. Two `estimate-parameters` runs given one `--output` (a job submitted twice)
+/// then never write each other's scratch. With one shared name, 28 of 30 such pairs of runs on
+/// six samples ended with one run stopped by `No such file or directory` on a scratch file the
+/// other had renamed or removed (review of 2026-12-25).
+pub(crate) fn scratch_beside(path: &Path, ending: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".{}.{ending}", std::process::id()));
+    PathBuf::from(name)
+}
+
 /// Write `bytes` to `path` through a temporary file beside it, so a reader never sees half a file.
+/// The temporary file is this process's own ([`scratch_beside`]).
 pub(crate) fn write_replacing(path: &Path, bytes: &[u8]) -> Result<(), AutozygosityStepError> {
-    let mut temporary = path.as_os_str().to_os_string();
-    temporary.push(".partial");
-    let temporary = PathBuf::from(temporary);
+    let temporary = scratch_beside(path, "partial");
     std::fs::write(&temporary, bytes).map_err(|source| AutozygosityStepError::Io {
         action: "writing",
         path: temporary.clone(),

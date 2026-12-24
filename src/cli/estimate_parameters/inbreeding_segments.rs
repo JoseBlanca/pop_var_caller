@@ -45,7 +45,7 @@ use crate::calling::parameters_file::{
 };
 use crate::cli::calling_run;
 use crate::cli::inbreeding_segments::{
-    AutozygosityStepError, fingerprint_of, parsed, samples_by_outcome,
+    AutozygosityStepError, fingerprint_of, parsed, samples_by_outcome, scratch_beside,
     untrustworthy_samples_listing, with_autozygosity,
 };
 use crate::read::input::reference::OpenReference;
@@ -95,7 +95,9 @@ fn clusters_from_environment() -> Result<Clusters, AutozygosityStepError> {
 /// (`examples/autozygosity_probe.rs` reads the file). Unset, the file is removed after the fit.
 const KEEP_EMISSIONS_VARIABLE: &str = "PVC_AUTOZYGOSITY_KEEP_EMISSIONS";
 
-/// Where the first pass writes its emissions: beside the parameters file, removed after the fit.
+/// Where the first pass's emissions are left when [`KEEP_EMISSIONS_VARIABLE`] asks to keep them:
+/// beside the parameters file. While the run uses them they are in a scratch file of its own
+/// ([`scratch_beside`]).
 fn emission_path_beside(parameters: &Path) -> PathBuf {
     let mut name = parameters
         .file_name()
@@ -142,8 +144,26 @@ pub(super) fn estimate_the_segments(
     output: &Path,
     walked: WhatTheStepWalks<'_>,
 ) -> Result<EstimatedSegments, AutozygosityStepError> {
-    let emission_path = emission_path_beside(output);
-    let first = first_pass_over_the_psps(fitted_text, output, &emission_path, walked)?;
+    // **The emissions are this process's own scratch, and are not left behind by a run that
+    // fails**: removed whatever the outcome, or moved to their name for diagnosis where asked.
+    let emission_path = scratch_beside(output, "autozygosity_emissions.partial");
+    let estimated = estimate_with_emissions_at(fitted_text, output, &emission_path, walked);
+    if std::env::var_os(KEEP_EMISSIONS_VARIABLE).is_some() {
+        let _ = std::fs::rename(&emission_path, emission_path_beside(output));
+    } else {
+        let _ = std::fs::remove_file(&emission_path);
+    }
+    estimated
+}
+
+/// [`estimate_the_segments`], with the scratch file the first pass writes its emissions to.
+fn estimate_with_emissions_at(
+    fitted_text: &str,
+    output: &Path,
+    emission_path: &Path,
+    walked: WhatTheStepWalks<'_>,
+) -> Result<EstimatedSegments, AutozygosityStepError> {
+    let first = first_pass_over_the_psps(fitted_text, output, emission_path, walked)?;
 
     // **The first pass's misplacement rows go into the file before the fingerprint is taken**
     // (`read_stray.md` §3.3). The fingerprint leaves them out and keeps the rows the census fit
@@ -160,11 +180,7 @@ pub(super) fn estimate_the_segments(
         file = parsed(&file.to_toml(), output)?;
     }
     let fingerprint = fingerprint_of(file.clone(), &first.psps)?;
-    let fit = fit_every_sample(&emission_path, first.emission, &first.sample_names, &file)?;
-    // Kept for diagnosis where asked; otherwise it is scratch.
-    if std::env::var_os(KEEP_EMISSIONS_VARIABLE).is_none() {
-        let _ = std::fs::remove_file(&emission_path);
-    }
+    let fit = fit_every_sample(emission_path, first.emission, &first.sample_names, &file)?;
 
     let segments_path = segments_path_beside(output);
     let segments_text = segments_file_text(fingerprint, &fit.segments, &first.contig_names);
@@ -432,6 +448,15 @@ fn fit_every_sample(
         batches += 1;
         let indices: Vec<usize> = (first..(first + batch).min(samples)).collect();
         let read = read_samples(emission_path, samples, &indices)?;
+        // **The file read is the file written.** A file cut between two chunks reads as a
+        // shorter genome without an error, and the segments would be estimated from part of it.
+        if read.headers.len() as u64 != emission.sites {
+            return Err(AutozygosityStepError::EmissionsChanged {
+                path: emission_path.to_path_buf(),
+                written: emission.sites,
+                read: read.headers.len() as u64,
+            });
+        }
         let (headers, likelihoods) = (&read.headers, &read.likelihoods);
         let fitted: Vec<(SampleSegments, AutozygosityRow)> = indices
             .par_iter()
@@ -606,6 +631,58 @@ mod tests {
             row.likelihood_phred,
             vec![[0, 20, 255], [0, 0, 0], [3, 0, 0]]
         );
+    }
+
+    /// **The fit refuses an emission file that does not hold the sites the pass wrote.**
+    ///
+    /// The file is this run's scratch, written by the pass and read back by the fit. Its reader
+    /// takes a file that ends between two chunks as complete, so a file another process
+    /// replaced or cut read as a shorter genome, and the segments of every sample were estimated
+    /// from part of the sites, without a word. Here the pass wrote 4,106 sites and the file
+    /// holds the first chunk's 4,096.
+    #[test]
+    fn the_fit_refuses_an_emission_file_shorter_than_the_pass_wrote() {
+        use crate::calling::local_inbreeding::emission_file::SITES_PER_CHUNK;
+        use crate::calling::parameters_file::tests::a_file_using_every_shape;
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let written = |name: &str, sites: usize| {
+            let path = directory.path().join(name);
+            let mut writer = EmissionFileWriter::create(&path, 1).expect("the file is created");
+            for site in 0..sites {
+                writer
+                    .push(SiteRow {
+                        header: SiteHeader {
+                            contig: 0,
+                            position: 100 * (site as u64 + 1),
+                            alternative_frequency: 0.25,
+                            samples_scored: 1.0,
+                        },
+                        likelihood_phred: vec![[0, 20, 40]],
+                    })
+                    .expect("a row is written");
+            }
+            (path, writer.finish().expect("the file is finished"))
+        };
+        let (whole, whole_stats) = written("whole.bin", SITES_PER_CHUNK + 10);
+        let (first_chunk_only, _) = written("first_chunk.bin", SITES_PER_CHUNK);
+        let samples = ["plant".to_owned()];
+        let file = a_file_using_every_shape();
+        fit_every_sample(&whole, whole_stats, &samples, &file).expect("the whole file is fitted");
+        let refused = fit_every_sample(&first_chunk_only, whole_stats, &samples, &file)
+            .err()
+            .expect("a file 10 sites short is refused")
+            .to_string();
+        for part in [
+            "first_chunk.bin",
+            "4096 sites",
+            "wrote 4106",
+            "pvc estimate-parameters",
+        ] {
+            assert!(
+                refused.contains(part),
+                "{part:?} is missing from: {refused}"
+            );
+        }
     }
 
     /// **The first pass scores a deep sample with the foreign share the census fit wrote for

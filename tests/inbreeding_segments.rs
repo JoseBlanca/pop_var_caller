@@ -769,3 +769,73 @@ fn call_from_alignments_says_that_it_does_not_use_the_segments() {
         "{log}"
     );
 }
+
+/// **Two `estimate-parameters` runs given one `--output` and started together both end well, and
+/// leave the files one run leaves**: a job submitted twice.
+///
+/// Each run's scratch (the emissions of its pass over the psps, and the temporary files its two
+/// results are written through) carries the process's id. Until the review of 2026-12-25 the two
+/// runs shared those names, and in 28 of 30 such pairs one run stopped with `No such file or
+/// directory` on a file the other had renamed or removed.
+#[test]
+fn two_estimates_of_one_output_started_together_both_end_well() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_stored_and_fitted(here, &[]);
+    let parameters = std::fs::read(here.join(PARAMETERS)).expect("the parameters file");
+    let segments = std::fs::read(here.join(SEGMENTS)).expect("the segments file");
+    for round in 0..6 {
+        let jobs: Vec<std::process::Child> = ["one.log", "other.log"]
+            .iter()
+            .map(|log| {
+                pvc_command(
+                    here,
+                    &[],
+                    &[
+                        "estimate-parameters",
+                        "--reference",
+                        "genome.fa",
+                        "--psp",
+                        "psps/",
+                        "--output",
+                        PARAMETERS,
+                        "--threads",
+                        "2",
+                        "--force",
+                        "--quiet",
+                        "--log",
+                        log,
+                    ],
+                )
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("pvc starts")
+            })
+            .collect();
+        for job in jobs {
+            let finished = job.wait_with_output().expect("the job ends");
+            assert!(
+                finished.status.success(),
+                "round {round}: {}",
+                String::from_utf8_lossy(&finished.stderr)
+            );
+        }
+        assert_eq!(
+            std::fs::read(here.join(PARAMETERS)).expect("the parameters file"),
+            parameters,
+            "round {round}: the parameters file"
+        );
+        assert_eq!(
+            std::fs::read(here.join(SEGMENTS)).expect("the segments file"),
+            segments,
+            "round {round}: the segments file"
+        );
+    }
+    let left = files_in(here);
+    assert!(
+        !left
+            .iter()
+            .any(|name| name.contains("emissions") || name.ends_with(".partial")),
+        "scratch was left behind: {left:?}"
+    );
+}
