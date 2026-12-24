@@ -451,6 +451,35 @@ fn per_chromosome_runs_started_together_call_what_one_run_calls() {
         "{log}"
     );
 
+    // **Every sample has a segment on each chromosome, and the log counts the file's
+    // segments.** A chromosome's first site begins a segment, so a sample given segments has
+    // one or more on every chromosome its reads speak on.
+    let segments = std::fs::read_to_string(here.join(SEGMENTS)).expect("the segments file");
+    let mut segment_lines = 0;
+    let mut sample = "";
+    let mut chromosomes_of: std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>> =
+        std::collections::BTreeMap::new();
+    for line in segments.lines().filter(|line| !line.starts_with('#')) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() == 5 {
+            sample = fields[1];
+        } else {
+            segment_lines += 1;
+            chromosomes_of.entry(sample).or_default().insert(fields[0]);
+        }
+    }
+    for (sample, _) in SAMPLES {
+        let chromosomes: Vec<&str> = chromosomes_of
+            .get(sample)
+            .map(|names| names.iter().copied().collect())
+            .unwrap_or_default();
+        assert_eq!(chromosomes, CONTIGS, "{sample}'s segments:\n{segments}");
+    }
+    assert!(
+        log.contains(&format!("({segment_lines} segments)")),
+        "the log counts {segment_lines} segments:\n{log}"
+    );
+
     // Both chromosomes at once, as a cluster runs them.
     let jobs: Vec<std::process::Child> = CONTIGS
         .iter()

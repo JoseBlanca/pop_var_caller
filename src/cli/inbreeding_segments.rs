@@ -776,4 +776,37 @@ mod tests {
             "a psp fewer is another set"
         );
     }
+
+    /// **The listing names the samples whose segments could not be trusted and no other**, each
+    /// with the two numbers of its own row that ruled it out; with no such sample there is no
+    /// listing. (Added by the review of the tests of 2026-12-25: the listing had no test, and
+    /// one that named every other sample instead passed.)
+    #[test]
+    fn the_listing_names_the_untrustworthy_samples_and_no_other() {
+        use crate::calling::local_inbreeding::segments::{DECLARED, NOT_INBRED, UNTRUSTWORTHY};
+        let mut restless = a_row("restless");
+        restless.expected_switches_per_mb = 7.25;
+        restless.decided_share = 0.5;
+        let rows = vec![a_row("steady"), restless, a_row("outbred")];
+        let mut steady = SampleSegments::without_segments("steady", "segments");
+        steady.by_contig.insert(0, vec![(1, 0.9)]);
+        let segments = vec![
+            steady,
+            SampleSegments::without_segments("restless", UNTRUSTWORTHY),
+            SampleSegments::without_segments("outbred", NOT_INBRED),
+            SampleSegments::without_segments("told", DECLARED),
+        ];
+        let listing = untrustworthy_samples_listing(&rows, &segments).expect("one such sample");
+        assert_eq!(
+            listing,
+            "autozygosity: the inbreeding along the genome of 1 sample(s) could not be \
+             trusted; they are called at their genome-wide coefficient:\n  restless: 7.2 \
+             switches a megabase (at most 5), 0.50 of sites decided (at least 0.75)"
+        );
+        let trusted: Vec<SampleSegments> = segments
+            .into_iter()
+            .filter(|sample| !sample.is_untrustworthy())
+            .collect();
+        assert_eq!(untrustworthy_samples_listing(&rows, &trusted), None);
+    }
 }

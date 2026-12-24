@@ -682,23 +682,142 @@ mod tests {
         }
     }
 
-    /// **The first pass scores a deep sample with the foreign share the census fit wrote for
-    /// it** (`read_stray_floor_in_census.md` §5.1, §5.7), so the inbreeding segments are fitted
-    /// under the contamination calling uses.
+    /// An emission file of `rows`, each `(contig, position, likelihoods)`, every one of
+    /// `samples` samples holding the same likelihoods at a site.
+    fn emissions_of(
+        directory: &Path,
+        name: &str,
+        samples: usize,
+        rows: &[(u32, u64, [u8; 3])],
+    ) -> (PathBuf, EmissionFileStats) {
+        let path = directory.join(name);
+        let mut writer = EmissionFileWriter::create(&path, samples).expect("the file is created");
+        for &(contig, position, likelihoods) in rows {
+            writer
+                .push(SiteRow {
+                    header: SiteHeader {
+                        contig,
+                        position,
+                        alternative_frequency: 0.25,
+                        samples_scored: samples as f32,
+                    },
+                    likelihood_phred: vec![likelihoods; samples],
+                })
+                .expect("a row is written");
+        }
+        (path, writer.finish().expect("the file is finished"))
+    }
+
+    /// Ten sites of chromosome `contig`, at 100, 200, … 1,000, where the reads say the sample
+    /// is homozygous for the reference allele.
+    fn ten_sites_of(contig: u32) -> Vec<(u32, u64, [u8; 3])> {
+        (1..=10)
+            .map(|site| (contig, 100 * site, [0, 20, 40]))
+            .collect()
+    }
+
+    /// **A sample is fitted from the sites its reads speak at, each once, chromosome by
+    /// chromosome** (spec §3.1). Counted in the sample's `[autozygosity]` row:
     ///
-    /// A cohort of a deep sample (`one`, about 18 reads a position, two read groups) and a
-    /// shallow one (`two`, about five) is walked and fitted. The fits give `one`'s read groups
-    /// rows without a floor (the fixture's only site in `one` is a heterozygote), so no `s`.
-    /// The first pass is run under that file, and again under the same file with `s = 0.3`
-    /// planted on `one`'s two rows: the deep sample's emission likelihoods move, and the shallow
-    /// sample's, scored from its own reads with every table absent, do not.
+    /// - a site where the sample's three likelihoods are equal is left out;
+    /// - a second row at a position (a locus the walk emitted twice) is left out;
+    /// - a second chromosome's sites are kept, though their positions begin again below the
+    ///   first chromosome's last.
     #[test]
-    fn the_first_pass_scores_a_deep_sample_with_its_foreign_share() {
-        use crate::calling::local_inbreeding::emission_file::read_samples;
-        use crate::calling::parameters_file::FITTED_BY_ESTIMATE_PARAMETERS;
-        use crate::cli::estimate_parameters::{
-            EstimateParametersArgs, OpenedCensuses, fit_and_assemble, open_the_censuses,
+    fn a_sample_is_fitted_from_each_site_its_reads_speak_at_once() {
+        use crate::calling::parameters_file::tests::a_file_using_every_shape;
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let file = a_file_using_every_shape();
+        let samples = ["plant".to_owned()];
+        let sites_fitted = |name: &str, rows: &[(u32, u64, [u8; 3])]| {
+            let (path, stats) = emissions_of(directory.path(), name, 1, rows);
+            let fit = fit_every_sample(&path, stats, &samples, &file).expect("the file is fitted");
+            fit.rows[0].sites
         };
+        assert_eq!(sites_fitted("ten.bin", &ten_sites_of(0)), 10);
+
+        let mut with_a_silent_site = ten_sites_of(0);
+        with_a_silent_site.push((0, 1_100, [0, 0, 0]));
+        assert_eq!(sites_fitted("silent.bin", &with_a_silent_site), 10);
+
+        let mut with_a_position_twice = ten_sites_of(0);
+        with_a_position_twice.insert(5, (0, 500, [0, 20, 40]));
+        assert_eq!(sites_fitted("twice.bin", &with_a_position_twice), 10);
+
+        let mut two_chromosomes = ten_sites_of(0);
+        two_chromosomes.extend(ten_sites_of(1));
+        assert_eq!(sites_fitted("two.bin", &two_chromosomes), 20);
+    }
+
+    /// **A sample whose coefficient the user declared is written as `declared`, with no
+    /// segments** (spec §3.6): calling takes the parameters file's value for it. The same
+    /// sample without the declaration ends at an outcome of its own fit.
+    #[test]
+    fn a_sample_with_a_declared_coefficient_is_written_as_declared() {
+        use crate::calling::local_inbreeding::segments::DECLARED;
+        use crate::calling::parameters_file::tests::a_file_using_every_shape;
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let (path, stats) = emissions_of(directory.path(), "ten.bin", 1, &ten_sites_of(0));
+        let mut file = a_file_using_every_shape();
+        let row = &mut file.inbreeding.by_sample[0];
+        row.inbreeding_coefficient.warrant = Warrant::Supplied;
+        let declared = [row.sample.clone()];
+        let fit = fit_every_sample(&path, stats, &declared, &file).expect("the file is fitted");
+        assert_eq!(fit.segments[0].outcome, DECLARED);
+        assert_eq!(fit.segments[0].segment_count(), 0);
+        assert_eq!(fit.rows[0].outcome, DECLARED);
+
+        let another = ["a sample the file does not name".to_owned()];
+        let fit = fit_every_sample(&path, stats, &another, &file).expect("the file is fitted");
+        assert_ne!(fit.segments[0].outcome, DECLARED);
+    }
+
+    /// **A cohort of [`FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES`] samples is fitted with the
+    /// cohort's allele frequencies, and one sample fewer with each sample's own genotype
+    /// frequencies** (spec §3.2); the row of each sample says which.
+    #[test]
+    fn five_samples_are_fitted_with_the_cohorts_frequencies_and_four_are_not() {
+        use crate::calling::parameters_file::tests::a_file_using_every_shape;
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let file = a_file_using_every_shape();
+        let frequencies_of = |samples: usize| {
+            let name = format!("{samples}.bin");
+            let (path, stats) = emissions_of(directory.path(), &name, samples, &ten_sites_of(0));
+            let names: Vec<String> = (0..samples)
+                .map(|sample| format!("plant{sample}"))
+                .collect();
+            let fit = fit_every_sample(&path, stats, &names, &file).expect("the file is fitted");
+            assert_eq!(fit.rows.len(), samples);
+            let mut words: Vec<String> = fit
+                .rows
+                .iter()
+                .map(|row| row.genotype_frequencies.clone())
+                .collect();
+            words.dedup();
+            words
+        };
+        assert_eq!(
+            frequencies_of(FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES),
+            ["cohort_frequency"]
+        );
+        assert_eq!(
+            frequencies_of(FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES - 1),
+            ["own_genotype_frequencies"]
+        );
+    }
+
+    /// A cohort of a deep sample (`one`, about 18 reads a position, two read groups) and a
+    /// shallow one (`two`, about five), walked into psps and fitted: the cohort, the arguments
+    /// of the fit, where its parameters file would be written, the file, and the two cohorts
+    /// the samples come from, whose directories hold the reference and the alignments.
+    fn a_deep_and_a_shallow_sample_fitted() -> (
+        crate::cli::test_fixtures::AVaryingCohort,
+        crate::cli::estimate_parameters::EstimateParametersArgs,
+        PathBuf,
+        ParametersFile,
+        [crate::cli::test_fixtures::AVaryingCohort; 2],
+    ) {
+        use crate::cli::estimate_parameters::{EstimateParametersArgs, fit_and_assemble};
         use crate::cli::generate_psps::{GeneratePspsArgs, run_generate_psps};
         use crate::cli::test_fixtures::{
             AVaryingCohort, a_shallow_varying_cohort_with_sequencing_errors_on_disk,
@@ -755,6 +874,26 @@ mod tests {
             threads: 0,
         };
         let (file, _) = fit_and_assemble(&args).expect("the cohort fits");
+        (cohort, args, fitted, file, [deep, shallow])
+    }
+
+    /// **The first pass scores a deep sample with the foreign share the census fit wrote for
+    /// it** (`read_stray_floor_in_census.md` §5.1, §5.7), so the inbreeding segments are fitted
+    /// under the contamination calling uses.
+    ///
+    /// A cohort of a deep sample (`one`, about 18 reads a position, two read groups) and a
+    /// shallow one (`two`, about five) is walked and fitted. The fits give `one`'s read groups
+    /// rows without a floor (the fixture's only site in `one` is a heterozygote), so no `s`.
+    /// The first pass is run under that file, and again under the same file with `s = 0.3`
+    /// planted on `one`'s two rows: the deep sample's emission likelihoods move, and the shallow
+    /// sample's, scored from its own reads with every table absent, do not.
+    #[test]
+    fn the_first_pass_scores_a_deep_sample_with_its_foreign_share() {
+        use crate::calling::local_inbreeding::emission_file::read_samples;
+        use crate::calling::parameters_file::FITTED_BY_ESTIMATE_PARAMETERS;
+        use crate::cli::estimate_parameters::{OpenedCensuses, open_the_censuses};
+        let (cohort, args, fitted, file, _sources) = a_deep_and_a_shallow_sample_fitted();
+        let directory = cohort.directory.path();
         let section = file.misplacement.clone().expect("the deep sample has rows");
         assert_eq!(section.read_groups.len(), 2, "{section:#?}");
         assert!(section.read_groups.iter().all(|row| row.sample == "one"
@@ -804,6 +943,60 @@ mod tests {
         assert_eq!(
             without.likelihoods[1], with.likelihoods[1],
             "the shallow sample is scored from its own reads, every table absent"
+        );
+    }
+
+    /// **The step hands back the parameters file with the rows the first pass fitted for the
+    /// shallow sample, and a segments file whose fingerprint is that of the file handed back**
+    /// (`read_stray.md` §3.3; spec §4.3). Calling reads the shallow sample's tables from those
+    /// rows, and refuses a segments file whose fingerprint is not its parameters file's.
+    /// (Added by the review of the tests of 2026-12-25: with the rows left out of the file,
+    /// every test passed.)
+    #[test]
+    fn the_step_hands_back_the_first_passs_rows_and_fingerprints_the_file_it_hands_back() {
+        use crate::calling::parameters_file::FITTED_BY_FIRST_PASS;
+        use crate::cli::estimate_parameters::{OpenedCensuses, open_the_censuses};
+        let (_cohort, args, fitted, file, _sources) = a_deep_and_a_shallow_sample_fitted();
+        let OpenedCensuses {
+            cohort: opened,
+            segmentation,
+            with_checksums,
+            ..
+        } = open_the_censuses(&args).expect("the censuses open");
+        let psps = opened.paths().to_vec();
+        let estimated = estimate_the_segments(
+            &file.to_toml(),
+            &fitted,
+            WhatTheStepWalks {
+                psps: &psps,
+                reference: with_checksums,
+                segmentation,
+            },
+        )
+        .expect("the step runs");
+
+        let section = estimated
+            .file
+            .misplacement
+            .as_ref()
+            .expect("the file handed back has the section");
+        assert!(
+            section
+                .read_groups
+                .iter()
+                .any(|row| row.sample == "two" && row.fitted_by == FITTED_BY_FIRST_PASS),
+            "{:#?}",
+            section.read_groups
+        );
+        assert!(estimated.file.autozygosity.is_some());
+
+        let as_calling_reads_it = parsed(&estimated.file.to_toml(), &fitted).expect("it parses");
+        let fingerprint = fingerprint_of(as_calling_reads_it, &psps).expect("the psps open");
+        let line = format!("##parameters-digest={:016x}\n", fingerprint.parameters);
+        assert!(
+            estimated.segments_text.contains(&line),
+            "{line} is not in the header of:\n{}",
+            &estimated.segments_text[..estimated.segments_text.len().min(200)]
         );
     }
 }

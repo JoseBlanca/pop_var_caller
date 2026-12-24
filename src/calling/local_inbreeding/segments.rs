@@ -560,6 +560,10 @@ mod tests {
             .expect("read back");
         assert_eq!(read[0].segment_count(), 2);
         assert_eq!(read[0].by_contig[&1][1].0, 250);
+        // The coefficient of a contig with no segment comes back too, to the six decimals
+        // the file is written with.
+        assert!((read[0].genome_wide_mixture - 0.495).abs() < 1e-6);
+        assert!((read[0].coefficient_at(0, 10) - 0.495).abs() < 1e-6);
 
         let other = SegmentsFingerprint {
             parameters: 8,
@@ -769,6 +773,132 @@ mod tests {
                 read_segments_file(&path, fingerprint_7_9(), &["plant".to_owned()], &index),
                 Err(SegmentsFileError::Malformed { .. })
             ));
+        }
+    }
+
+    // Tests added by the review of the tests of 2026-12-25: each fails under one deliberate
+    // wrong change that no test noticed
+    // (`doc/devel/reports/reviews/tests_of_the_new_code_2026-12-25.md`).
+
+    /// **Each position belongs to the nearer of the two sites a segment changes between, and a
+    /// chromosome's first segment begins at its first base.** Sites at 200 and 301 change
+    /// level: position 250 is 50 bases from the first and 51 from the second, so the new
+    /// segment begins at 251.
+    #[test]
+    fn a_segment_begins_at_the_first_position_nearer_its_own_site() {
+        let chromosome = ChromosomeSites {
+            contig: 0,
+            positions: vec![100, 200, 301],
+            frequencies: vec![0.5; 3],
+            likelihoods: vec![[1.0; 3]; 3],
+        };
+        let result = SampleAutozygosity {
+            fit: fit(),
+            leave_one_out_autozygous_probability: vec![vec![0.999_999, 0.999_999, 0.001]],
+            start_traces: Vec::new(),
+            realised_autozygous_share: 0.5,
+            realised_cluster_share: 0.0,
+            log_likelihood_over_all_sites: 0.0,
+            decided_share: 1.0,
+            expected_switches_per_mb: 0.0,
+            sites_per_mb: 1_000.0,
+        };
+        let segments = SampleSegments::from_fit("plant", &[chromosome], &result);
+        let starts: Vec<u64> = segments.by_contig[&0]
+            .iter()
+            .map(|&(start, _)| start)
+            .collect();
+        assert_eq!(starts, [1, 251]);
+    }
+
+    /// **A file of another format is refused**: this build reads format 3, and a file of
+    /// format 2 or 4 holds other columns under the same names.
+    #[test]
+    fn a_file_of_another_format_is_refused() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let index: HashMap<String, u32> = [("chr1".to_owned(), 1)].into();
+        for format in ["2", "4", "30"] {
+            let path = dir.path().join("p.toml.autozygosity_segments.tsv");
+            let text = format!(
+                "##pvc-autozygosity-segments={format}\n{PARAMETERS_DIGEST_KEY}{:016x}\n\
+                 {PSP_SET_DIGEST_KEY}{:016x}\nsample\tplant\t0.5\t1\tsegments\nchr1\t1\t0.9\n",
+                7, 9
+            );
+            std::fs::write(&path, text).expect("written");
+            assert!(
+                matches!(
+                    read_segments_file(&path, fingerprint_7_9(), &["plant".to_owned()], &index),
+                    Err(SegmentsFileError::Malformed { line: 1, .. })
+                ),
+                "format {format} was read"
+            );
+        }
+    }
+
+    /// **A block that ends before its segment count is refused where another sample's block
+    /// follows it**, as the last block is
+    /// ([`the_last_block_is_held_to_its_segment_count`]): `plant` says two segments and has one.
+    #[test]
+    fn a_block_cut_short_by_the_next_sample_is_refused() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let index: HashMap<String, u32> = [("chr1".to_owned(), 1)].into();
+        let path = written_segments_file(
+            dir.path(),
+            "sample\tplant\t0.5\t2\tsegments\nchr1\t1\t0.9\n\
+             sample\tother\t0.2\t0\tnot_inbred\n",
+        );
+        assert!(matches!(
+            read_segments_file(&path, fingerprint_7_9(), &["plant".to_owned()], &index),
+            Err(SegmentsFileError::Malformed { line: 6, .. })
+        ));
+    }
+
+    /// **A segment's coefficient outside `[0, 1)` is refused**, 1 itself included: the genotype
+    /// prior has no value at a coefficient of 1, and calling would stop at the first locus
+    /// inside such a segment.
+    #[test]
+    fn a_segment_coefficient_outside_zero_to_one_is_refused() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let index: HashMap<String, u32> = [("chr1".to_owned(), 1)].into();
+        for coefficient in ["1.000000", "1.5", "-0.1", "NaN"] {
+            let path = written_segments_file(
+                dir.path(),
+                &format!("sample\tplant\t0.5\t1\tsegments\nchr1\t1\t{coefficient}\n"),
+            );
+            assert!(
+                matches!(
+                    read_segments_file(&path, fingerprint_7_9(), &["plant".to_owned()], &index),
+                    Err(SegmentsFileError::Malformed { line: 5, .. })
+                ),
+                "coefficient {coefficient} was read"
+            );
+        }
+        let path = written_segments_file(
+            dir.path(),
+            "sample\tplant\t0.5\t1\tsegments\nchr1\t1\t0.000000\n",
+        );
+        read_segments_file(&path, fingerprint_7_9(), &["plant".to_owned()], &index)
+            .expect("a coefficient of 0 is one");
+    }
+
+    /// **Two segments of a chromosome that begin at the same position are refused**, as two out
+    /// of order are: a lookup would read one of them and nothing says which.
+    #[test]
+    fn two_segments_that_begin_at_one_position_are_refused() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let index: HashMap<String, u32> = [("chr1".to_owned(), 1)].into();
+        for second in [500, 499] {
+            let path = written_segments_file(
+                dir.path(),
+                &format!("sample\tplant\t0.5\t2\tsegments\nchr1\t500\t0.9\nchr1\t{second}\t0.1\n"),
+            );
+            assert!(
+                matches!(
+                    read_segments_file(&path, fingerprint_7_9(), &["plant".to_owned()], &index),
+                    Err(SegmentsFileError::Malformed { line: 6, .. })
+                ),
+                "a second segment at {second} was read"
+            );
         }
     }
 }
