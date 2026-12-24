@@ -381,9 +381,8 @@ mod tests {
         assert_eq!(membership.shares_of(1), &[0.25, 0.75]);
     }
 
-    /// **One group is the whole cohort, whatever its size**: every sample's share is 1, a table
-    /// of one group checks like any other and is then held without rows, and no group at all is
-    /// refused.
+    /// **A row a file rounded, summing to within [`SHARES_SUM_TOLERANCE`] of one, is held
+    /// divided by its sum.**
     #[test]
     fn a_row_that_sums_near_one_is_held_summing_to_one() {
         let membership =
@@ -455,6 +454,9 @@ mod tests {
         assert_eq!(membership.shares_of(0), row.as_slice());
     }
 
+    /// **One group is the whole cohort, whatever its size**: every sample's share is 1, a table
+    /// of one group checks like any other and is then held without rows, and no group at all is
+    /// refused.
     #[test]
     fn one_group_is_the_whole_cohort() {
         assert!(WHOLE_COHORT.is_whole_cohort());
@@ -502,5 +504,83 @@ mod tests {
             GroupMembership::try_new(2, &[vec![f64::NAN, 1.0]]),
             Err(GroupMembershipError::NotAFraction { .. })
         ));
+    }
+
+    // Tests added by the review of the tests of 2026-12-25: each fails under one deliberate
+    // wrong change to `try_new` or `covers` that no test noticed
+    // (`doc/devel/reports/reviews/tests_of_the_new_code_2026-12-25.md`).
+
+    /// **A table with no sample is refused**: it would cover a run of no samples and nothing
+    /// else, and the mistake behind it is better said where the table is built.
+    #[test]
+    fn a_table_of_no_samples_is_refused() {
+        assert_eq!(
+            GroupMembership::try_new(2, &[]),
+            Err(GroupMembershipError::NoSamples)
+        );
+    }
+
+    /// **A negative share is refused as a share, also in a row that sums to one within the
+    /// tolerance.** `[-0.0004, 1]` sums to 0.9996, which the check of the sum lets through, so
+    /// only the check of each share stands between this row and a negative weight on a group.
+    #[test]
+    fn a_negative_share_in_a_row_that_sums_to_one_is_refused() {
+        assert_eq!(
+            GroupMembership::try_new(2, &[vec![1.0, 0.0], vec![-0.0004, 1.0]]),
+            Err(GroupMembershipError::NotAFraction {
+                sample: 1,
+                group: 0,
+                share: -0.0004
+            })
+        );
+    }
+
+    /// **The sum of a row may lie [`SHARES_SUM_TOLERANCE`] from one, and no further**: a row
+    /// that sums to 1.0009 or 0.9991 is taken, one that sums to 1.002 or 0.998 is refused.
+    #[test]
+    fn a_row_two_thousandths_from_one_is_refused() {
+        for last in [0.4009, 0.3991] {
+            assert!(
+                GroupMembership::try_new(2, &[vec![0.6, last]]).is_ok(),
+                "0.6 + {last}"
+            );
+        }
+        for last in [0.402, 0.398] {
+            assert!(
+                matches!(
+                    GroupMembership::try_new(2, &[vec![0.6, last]]),
+                    Err(GroupMembershipError::DoesNotSumToOne { sample: 0, .. })
+                ),
+                "0.6 + {last}"
+            );
+        }
+    }
+
+    /// **"One but for rounding" is [`SHARES_SUM_ROUNDING`] wide and no wider.** A row whose sum
+    /// is one part in 10^9 above one is not a rounded sum: it is divided, and is then held
+    /// summing to one within that rounding. Left as written it would sum to something else
+    /// than one in every later use.
+    #[test]
+    fn a_row_a_billionth_above_one_is_divided_by_its_sum() {
+        let row = vec![0.5, 0.500_000_001];
+        let membership = GroupMembership::try_new(2, &[row.clone()]).unwrap();
+        let held = membership.shares_of(0);
+        assert_ne!(held, row.as_slice());
+        assert!(
+            (held.iter().sum::<f64>() - 1.0).abs() <= SHARES_SUM_ROUNDING,
+            "{held:?}"
+        );
+    }
+
+    /// **A table covers a run of exactly as many samples as it has rows**: not one sample more
+    /// and not one fewer. A table longer than the run would give the run's samples the first
+    /// rows of a table made for another cohort.
+    #[test]
+    fn a_table_longer_than_the_run_does_not_cover_it() {
+        let rows = vec![vec![1.0, 0.0], vec![0.25, 0.75], vec![0.0, 1.0]];
+        let membership = GroupMembership::try_new(2, &rows).unwrap();
+        assert!(membership.covers(3));
+        assert!(!membership.covers(2));
+        assert!(!membership.covers(4));
     }
 }
