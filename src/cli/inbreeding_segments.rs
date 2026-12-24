@@ -26,6 +26,11 @@
 //!
 //! `call-from-psps --no-inbreeding-segments` calls with each sample's genome-wide coefficient
 //! whatever the file says.
+//!
+//! **`PVC_AUTOZYGOSITY=off` on a calling run is refused where the run would call with
+//! segments.** Until 2026-12-24 that line called without them; it is now read by
+//! `estimate-parameters` only, and a script that still sets it around `call-from-psps` is told
+//! to use the flag.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -68,6 +73,15 @@ pub enum AutozygosityStepError {
          sample's genome-wide inbreeding coefficient"
     )]
     TheFileDoesNotSay { parameters: PathBuf },
+    /// The variable that made `call-from-psps` call without segments until 2026-12-24 is set to
+    /// `off` on a calling run that is about to call with them.
+    #[error(
+        "{STEP_VARIABLE}=off is set, and it no longer makes call-from-psps call without the \
+         inbreeding segments: since 2026-12-24 only estimate-parameters reads it. This run would \
+         call with the segments stored beside {parameters}. Give {WITHOUT_SEGMENTS_FLAG} to call \
+         without them, or unset {STEP_VARIABLE} to call with them"
+    )]
+    SwitchedOffForAnotherCommand { parameters: PathBuf },
     #[error(transparent)]
     Emission(#[from] EmissionFileError),
     #[error(transparent)]
@@ -346,7 +360,8 @@ pub(crate) struct SegmentsForCalling {
 /// # Errors
 ///
 /// [`AutozygosityStepError::TheFileDoesNotSay`] for a parameters file with no `[autozygosity]`
-/// section; every refusal of [`read_segments_file`] — a segments file that is missing, or was
+/// section; [`AutozygosityStepError::SwitchedOffForAnotherCommand`] where the segments were
+/// estimated and the run's environment sets [`STEP_VARIABLE`] to `off`; every refusal of [`read_segments_file`] — a segments file that is missing, or was
 /// computed from another parameters file or other psps; and a parameters file or psp that cannot
 /// be read.
 pub(crate) fn segments_for_calling(
@@ -355,8 +370,33 @@ pub(crate) fn segments_for_calling(
     sample_names: &[String],
     contig_names: &[String],
 ) -> Result<Option<SegmentsForCalling>, AutozygosityStepError> {
+    segments_for_calling_under(
+        the_step_is_left_out()?,
+        parameters,
+        psps,
+        sample_names,
+        contig_names,
+    )
+}
+
+/// [`segments_for_calling`], told whether the run's environment sets [`STEP_VARIABLE`] to `off`.
+fn segments_for_calling_under(
+    the_variable_says_off: bool,
+    parameters: &Path,
+    psps: &[PathBuf],
+    sample_names: &[String],
+    contig_names: &[String],
+) -> Result<Option<SegmentsForCalling>, AutozygosityStepError> {
     let file = read_parameters_file(parameters)?;
     match WhatTheFileSays::of(&file) {
+        // **A run that set the variable to `off` meant to call without segments**, which is
+        // what it did on a calling command until 2026-12-24. Calling with them now, without a
+        // word, would hand back other genotypes under the old label.
+        WhatTheFileSays::Estimated if the_variable_says_off => {
+            return Err(AutozygosityStepError::SwitchedOffForAnotherCommand {
+                parameters: parameters.to_path_buf(),
+            });
+        }
         WhatTheFileSays::Estimated => {}
         WhatTheFileSays::NotEstimated => return Ok(None),
         WhatTheFileSays::Nothing => {
@@ -481,7 +521,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a directory");
         let parameters = dir.path().join("cohort.parameters.toml");
         std::fs::write(&parameters, a_file_using_every_shape().to_toml()).expect("written");
-        let refused = segments_for_calling(&parameters, &[], &[], &[])
+        let refused = segments_for_calling_under(false, &parameters, &[], &[], &[])
             .expect_err("the file does not say")
             .to_string();
         for part in [
@@ -503,7 +543,7 @@ mod tests {
         )
         .expect("written");
         assert!(
-            segments_for_calling(&parameters, &[], &[], &[])
+            segments_for_calling_under(false, &parameters, &[], &[], &[])
                 .expect("the file says there are none")
                 .is_none()
         );
@@ -514,7 +554,7 @@ mod tests {
             with_autozygosity(a_file_using_every_shape(), vec![a_row("plant_a")]).to_toml(),
         )
         .expect("written");
-        let missing = segments_for_calling(&parameters, &[], &[], &[])
+        let missing = segments_for_calling_under(false, &parameters, &[], &[], &[])
             .expect_err("the segments file is not there")
             .to_string();
         for part in [
@@ -525,6 +565,23 @@ mod tests {
             assert!(
                 missing.contains(part),
                 "{part:?} is missing from: {missing}"
+            );
+        }
+
+        // The same file, in a run whose environment says `off`, the word that called without
+        // segments until 2026-12-24: refused before the segments file is looked for, naming the
+        // flag that replaces it.
+        let switched_off = segments_for_calling_under(true, &parameters, &[], &[], &[])
+            .expect_err("the variable no longer switches calling's segments off")
+            .to_string();
+        for part in [
+            "PVC_AUTOZYGOSITY=off",
+            "cohort.parameters.toml",
+            "--no-inbreeding-segments",
+        ] {
+            assert!(
+                switched_off.contains(part),
+                "{part:?} is missing from: {switched_off}"
             );
         }
     }

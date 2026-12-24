@@ -672,3 +672,62 @@ fn an_edited_parameters_file_is_refused_and_told_how_to_call_with_the_edit() {
         &as_strs(&calling("with_the_edit", &["--no-inbreeding-segments"])),
     );
 }
+
+/// **`PVC_AUTOZYGOSITY=off` on a calling run does not pass for "call without segments"**: the run
+/// is refused where it would call with them, and told the flag.
+///
+/// Until 2026-12-24 `PVC_AUTOZYGOSITY=off pvc call-from-psps ...` called with each sample's
+/// genome-wide coefficient. After the estimate moved into `estimate-parameters` the variable was
+/// read by that command only, and the same line called with the segments and said nothing (found
+/// by the review of 2026-12-25: `inbreeding segments: 6 of 6 samples are called with their
+/// segments` in the log of such a run). Where the parameters file says no segments were
+/// estimated, or the flag is given, the variable changes nothing and the run goes on.
+#[test]
+fn the_variable_set_to_off_on_a_calling_run_is_refused_where_segments_would_be_used() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_stored_and_fitted(here, &[]);
+    let calls = a_directory_for_calls(here, "calls");
+    let off = [("PVC_AUTOZYGOSITY", "off")];
+
+    let refused = pvc_refused(&calls, &off, &as_strs(&calling("refused", &[])));
+    for part in [
+        "PVC_AUTOZYGOSITY=off",
+        "--no-inbreeding-segments",
+        PARAMETERS,
+    ] {
+        assert!(
+            refused.contains(part),
+            "{part:?} is missing from: {refused}"
+        );
+    }
+    assert!(!calls.join("refused.vcf").exists(), "no VCF is written");
+
+    // With the flag the run does what the variable used to ask for.
+    pvc(
+        &calls,
+        &off,
+        &as_strs(&calling("without", &["--no-inbreeding-segments"])),
+    );
+    let log = std::fs::read_to_string(calls.join("without.log")).expect("the log");
+    assert!(log.contains("inbreeding segments: not used"), "{log}");
+
+    // A file whose segments were not estimated is called without them either way.
+    pvc(
+        here,
+        &off,
+        &[
+            "estimate-parameters",
+            "--reference",
+            "genome.fa",
+            "--psp",
+            "psps/",
+            "--output",
+            PARAMETERS,
+            "--threads",
+            "2",
+            "--force",
+        ],
+    );
+    pvc(&calls, &off, &as_strs(&calling("left_out", &[])));
+}
