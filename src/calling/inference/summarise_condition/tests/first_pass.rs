@@ -240,3 +240,46 @@ fn the_first_pass_reads_the_cohort_as_one_group_whatever_the_groups() {
     };
     assert_eq!(first_pass(&run(&groups)), first_pass(&run(&whole_cohort)));
 }
+
+/// **The first pass sets every sample's coefficient to 0, whatever the parameters hold**
+/// (`local_autozygosity.md` §2): the frequency it hands on is the cohort's under random mating,
+/// and the segments are then fitted against it. Parameters whose samples are all at a
+/// coefficient of 0.9 give the site the parameters at 0 give, to the bit. (Added by the review
+/// of the tests of 2026-12-25: every test here ran the first pass on outbred parameters, so one
+/// that read the parameters' coefficients passed.)
+#[test]
+fn the_first_pass_reads_no_samples_inbreeding_coefficient() {
+    let (alleles, _) = generic_locus(1);
+    let reference = [observation(0, 0, 8, 4, 4)];
+    let mixed = [observation(0, 1, 3, 2, 1), observation(1, 1, 2, 1, 1)];
+    let alternative = [observation(0, 2, 1, 1, 0), observation(1, 2, 6, 3, 3)];
+    let per_sample = [
+        called_sample(&reference),
+        called_sample(&mixed),
+        called_sample(&alternative),
+    ];
+    let evidence = LocusEvidence::generic(locus_region(), &per_sample);
+    let calibration = [ReadGroupCalibration::unscaled(); 3];
+    let strata = StratumFits::over(&[], std::collections::BTreeMap::new());
+    let first_pass_at = |coefficient: f64| {
+        let inbreeding = [InbreedingF::try_new(coefficient).expect("a coefficient"); 3];
+        let parameters = uncontaminated_run(
+            &calibration,
+            &inbreeding,
+            &strata,
+            &NO_SUBSTITUTION_RATES,
+            diploid(),
+        );
+        two_allele_site_likelihoods(
+            &evidence,
+            &parameters,
+            &alleles,
+            &MarginalizedDirichletPrior,
+            &RunnableCallingLoopConfig::default(),
+            &mut worker_scratch(),
+        )
+    };
+    let outbred = first_pass_at(0.0);
+    assert!(outbred.alternative_copies > 0.0 && outbred.copies_scored > 0.0);
+    assert_eq!(first_pass_at(0.9), outbred);
+}
