@@ -35,6 +35,11 @@ pvc call-from-psps --reference genome.fa --psp psps/ \
     --parameters cohort.parameters.toml --output calls.vcf.gz
 ```
 
+Before it calls, this command looks for the inbreeding segments of each sample
+([Methods § 7](methods.md#inbreeding-segments)). It stores them beside the parameters file and
+adds an `[autozygosity]` section to the parameters file. To call with one F per sample instead,
+add `--inbreeding-segments off`.
+
 If the cohort has many samples, you might need to raise the open-file limit for the calling
 step: `call-from-psps` keeps one file open per sample. pvc checks the limit before starting and
 says which value to set.

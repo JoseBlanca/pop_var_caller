@@ -617,6 +617,45 @@ The F of the parameters file is used in three places: the calling prior (section
 hidden-duplication filter (section 10), and the refinement (section 11). The stutter and
 contamination fits use the F estimated within the same run, not a supplied one.
 
+### Inbreeding segments
+
+One F per sample describes a genome that is inbred to the same degree everywhere. Many genomes
+are not: a selfed line that carries a stretch bred in from a wild relative is homozygous almost
+everywhere and heterozygous over that stretch, and a hybrid between two related lines is
+homozygous only where its parents share a haplotype. With one F for the whole genome, the prior
+is too hard on the heterozygotes of the heterozygous stretches and too soft on false
+heterozygotes everywhere else.
+
+So `call-from-psps`, when it is given a parameters file and the ploidy is 2, first looks in each
+sample for inbreeding segments: stretches of the genome in which the sample's two copies are
+identical by descent. It reads the sample's genotype likelihoods at the two-allele SNPs along
+each chromosome and estimates, at each site, the probability that the sample is inside such a
+segment there. The reads of the site itself are left out of that probability, so that they are
+not counted twice, once in the prior and once in the likelihood. The F that the calling prior
+uses at a site is then that probability times 0.99: close to 0.99 inside a segment, close to 0
+outside, and in between near a segment's end or where there are few sites to tell.
+
+Not every sample is called with segments:
+
+- **A sample with no inbred region** is called with its genome-wide F everywhere. pvc compares
+  the model with segments against a model without any, and keeps the segments only when the
+  data support them.
+- **A sample whose segments cannot be trusted**, because they change too often along the genome
+  or too many sites are undecided, is also called with its genome-wide F, and the log names it.
+- **A sample whose F you supplied** with `estimate-parameters --inbreeding` keeps that value.
+- **In a cohort of fewer than five samples** no sample is called with segments. Without the
+  allele frequencies of a cohort, a stretch in which both copies carry the common haplotype of
+  the population cannot be told from an inbred one.
+
+The segments replace the genome-wide F only in the calling prior. The hidden-duplication filter
+and the refinement still use the F of the parameters file. `call-from-alignments` does not look
+for segments, and neither does a run at another ploidy.
+
+The segments are stored in a file beside the parameters file, and what was estimated for each
+sample is written into the parameters file as the `[autozygosity]` section. When a cohort is
+called in several jobs, the segments have to be estimated once for all of them:
+[A large cohort on a cluster](recipes.md#a-large-cohort-on-a-cluster).
+
 ## 8. Calling
 
 At each locus, two things are unknown and each depends on the other. A sample's genotype prior
