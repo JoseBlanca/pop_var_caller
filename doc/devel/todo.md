@@ -615,6 +615,39 @@ removing a worktree loses no commit.
   its own noise would fix the cause but changes the axes of every cohort, so the simulations and
   tomato1/tomato2 would need rerunning.
 
+### 18. The same misread in several reads of one strand (2026-12-24)
+
+Report: `doc/devel/reports/false_snps_10x_fitted_2026-12-24.md`. Seen in the accuracy suite of
+`principled` (9b47eaa5) against `main` (165dbe91), HG002, GIAB reads, whole genome at 10 reads a
+position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, missed
+185,928 -> 165,642.
+
+- **Cause, measured:** `main` multiplied every base's error probability by a fitted factor of
+  about 6 (`error_probability_multiplier`); since the base-quality recalibration `principled`
+  writes 1, by design. `main`'s factor put back into `principled`'s file gives 33,215 / 186,503.
+- **Not a loss of accuracy:** `principled`'s calls of QUAL 10.4 or more are 34,037 false and
+  174,817 missed, 11,111 fewer missed than `main` at `main`'s false count. **But QUAL is too
+  confident at the low end:** of its SNP calls with QUAL 10 to 15, 22 in 100 are at no truth
+  variant (3 in 100 on `main`).
+- **What the factor stood in for:** misreads are not independent between reads. At non-variant
+  positions of chr20 at 60 reads, the same wrong base is in three or more reads at 224 positions,
+  where independent misreads predict about one. Of the newly false sites, 84% have their three
+  reads of the alternative allele on one strand (23% of the newly found true ones); the strand
+  test charges nothing at three such reads or fewer, a limit set while the factor was in force.
+- **Decided (owner, 2026-12-24): nothing changes in the model now.** A factor of 2 scores well
+  and is not put back: nothing measures it, and choosing it for its GIAB score is tuning on the
+  truth set.
+- **Next design topic:** a term for the same wrong base recurring in several reads of one
+  strand, measured from the data in the recalibration's first pass. One shallow sample cannot
+  measure it alone (two reads sharing a base is what a heterozygote looks like at 8 reads); a
+  deep sample or a pooled cohort can.
+- **Before any design:** on the tomato cohort, check whether false singletons and
+  low-frequency sites rose between `main` and `principled` (needs kimura's volumes).
+- Not read, rick went down: the genome with a factor of 2, and the tandem-repeat regions at 10
+  and 300 reads (`~/dv-gap-day/false-snps-10x/arms/` on rick).
+- The suite compares the two callers at "all calls", which are different operating points: add
+  a comparison at equal false counts or at a QUAL cut.
+
 ## Robustness table: every module against every kind of error
 
 Each step of pvc has to stay right under every kind of error in the data, not only the module built
