@@ -1852,6 +1852,42 @@ fn under_the_read_level_rule_each_sample_is_judged_by_its_own_reads() {
     assert_eq!(observation.per_sample[1].partials.len(), 1);
 }
 
+/// **The re-read follows the rule it is handed, not this process's environment**: the same locus
+/// (a deletion and a SNP on the other chromosome copy, 16 reads each) keeps the SNP's reads when
+/// the reads were collected under the read-level rule, and has them re-read as the deletion cut
+/// short when they were collected before it. A run from psp files hands in what its files
+/// record, so files written before 2026-12-22 are called as they were then.
+#[test]
+fn the_reread_follows_the_read_end_rule_it_is_handed() {
+    use crate::read::indel_read_end::IndelReadEndSetting;
+    const CONTIG: &[u8] = b"CCCCCTAAAAAGAAAAAAAAAAAAAAACCCC";
+    let reread_under = |rule: IndelReadEndSetting| {
+        let rows: &[(usize, u32, u32)] = &[(1, 16, 8), (2, 16, 8)];
+        let mut observation = observed(
+            &[b"TAAAAAG", b"T", b"TAAAAAA"],
+            vec![one_base_sample(0, rows)],
+        );
+        observation.region = region(6, 12);
+        reread_spellings_cut_short(
+            &reference_of(CONTIG),
+            &mut observation,
+            &mut ReferenceBesideScratch::default(),
+            rule,
+        )
+        .expect("the fixture reference serves every flank");
+        observation.per_sample[0].partials.len()
+    };
+    for collected_under_the_rule in [IndelReadEndSetting::Reads, IndelReadEndSetting::ReadsOnly] {
+        assert_eq!(reread_under(collected_under_the_rule), 0);
+    }
+    for collected_before_it in [
+        IndelReadEndSetting::OneBaseAtCalling,
+        IndelReadEndSetting::Off,
+    ] {
+        assert_eq!(reread_under(collected_before_it), 1);
+    }
+}
+
 /// **Which settings judge the longer case by side**: those that run the read-level rule, the
 /// default among them.
 #[test]

@@ -250,15 +250,22 @@ pub const DEFAULT_MIN_SITE_QUALITY: f32 = 1.0;
 /// # Errors
 ///
 /// Whatever the reference fetch refuses, other than running past the contig's end.
+///
+/// `read_end_rule` is the read-end rule the cohort's reads were collected under
+/// (`indel_read_end.md` §5): it decides whether a spelling one base apart is re-read at all, and
+/// whether one two bases or more apart is re-read in every sample or sample by sample. A run
+/// from alignments hands in its own environment's; a run from psp files hands in what the files
+/// record ([`CallingSettings::read_end_rule`](super::callers::CallingSettings)).
 pub fn reread_spellings_cut_short<R>(
     reference: &R,
     observation: &mut CohortObservation,
     scratch: &mut ReferenceBesideScratch,
+    read_end_rule: crate::read::indel_read_end::IndelReadEndSetting,
 ) -> Result<(), RefSeqError>
 where
     R: RefSeq,
 {
-    let setting = crate::read::indel_read_end::IndelReadEndSetting::from_environment();
+    let setting = read_end_rule;
     reread_spellings_cut_short_under(
         reference,
         observation,

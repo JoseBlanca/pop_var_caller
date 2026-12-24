@@ -229,6 +229,13 @@ pub struct CallingSettings {
     /// record is handed over with empty fragments, so a spill parks none; the records are
     /// otherwise the same, so an output that reads no fragments is the same file. On by default.
     pub gathers_fragments: bool,
+    /// **The read-end rule the cohort's reads were collected under** (`indel_read_end.md` §5),
+    /// which sets how calling re-reads a spelling of an indel cut short
+    /// ([`reread_spellings_cut_short`]). The default is this process's own
+    /// (`PVC_INDEL_READ_END`), which is right for a run that collects its reads itself. A run
+    /// from psp files sets it from what the files record: their reads were collected by another
+    /// process, perhaps under another rule.
+    pub read_end_rule: crate::read::indel_read_end::IndelReadEndSetting,
 }
 
 impl Default for CallingSettings {
@@ -241,6 +248,7 @@ impl Default for CallingSettings {
             low_base_quality_weight:
                 crate::calling::quality::artifact_correction::DEFAULT_LOW_BASE_QUALITY_WEIGHT,
             gathers_fragments: true,
+            read_end_rule: crate::read::indel_read_end::IndelReadEndSetting::from_environment(),
         }
     }
 }
@@ -671,10 +679,12 @@ impl AlignedFilesVariantCaller {
                 }
                 let region = observation.region;
                 let mut observation = observation;
+                // This run collected the reads itself, so the rule is its own.
                 if let Err(source) = reread_spellings_cut_short(
                     &reference_beside_the_loci,
                     &mut observation,
                     &mut beside_scratch,
+                    crate::read::indel_read_end::IndelReadEndSetting::from_environment(),
                 ) {
                     stopped = Some(RunError::ReferenceBesideLocusUnreadable {
                         locus: region,
@@ -934,6 +944,9 @@ struct LocusCallingContext<'a, G> {
     min_site_quality: Phred,
     low_base_quality_weight: f64,
     gathers_fragments: bool,
+    /// The read-end rule the cohort's reads were collected under
+    /// ([`CallingSettings::read_end_rule`]).
+    read_end_rule: crate::read::indel_read_end::IndelReadEndSetting,
 }
 
 /// What a driver needs of [`CohortCallingInputs`] beside the [`LocusCallingContext`]: the ground
@@ -990,6 +1003,7 @@ fn split_the_inputs<'a, G, Source>(
         min_site_quality: settings.min_site_quality,
         low_base_quality_weight: settings.low_base_quality_weight,
         gathers_fragments: settings.gathers_fragments,
+        read_end_rule: settings.read_end_rule,
     };
     let ground = CallingGround {
         segmentation,
@@ -1072,6 +1086,7 @@ where
         min_site_quality,
         low_base_quality_weight,
         gathers_fragments,
+        read_end_rule,
     } = context;
     let LocusWorker {
         shaping,
@@ -1084,12 +1099,16 @@ where
     } = worker;
     let region = observation.region;
     let mut observation = observation;
-    reread_spellings_cut_short(padding_reference, &mut observation, beside_scratch).map_err(
-        |source| RunError::ReferenceBesideLocusUnreadable {
-            locus: region,
-            source,
-        },
-    )?;
+    reread_spellings_cut_short(
+        padding_reference,
+        &mut observation,
+        beside_scratch,
+        *read_end_rule,
+    )
+    .map_err(|source| RunError::ReferenceBesideLocusUnreadable {
+        locus: region,
+        source,
+    })?;
     let reference_beside = reference_beside_locus(padding_reference, &observation, beside_scratch)
         .map_err(|source| RunError::ReferenceBesideLocusUnreadable {
             locus: region,

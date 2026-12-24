@@ -138,7 +138,7 @@ const JUDGED_KEPT: usize = 256;
 /// **What `PVC_INDEL_READ_END` asks for**, the one switch two rules read: this module's read-level
 /// rule, and the one-base re-read at calling (`run::records::OneBaseReread`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IndelReadEndSetting {
+pub enum IndelReadEndSetting {
     /// `one-base`: the one-base re-read at calling alone, the default from 2026-12-20 to
     /// 2026-12-22, kept for a comparison run.
     OneBaseAtCalling,

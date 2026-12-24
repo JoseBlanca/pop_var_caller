@@ -69,6 +69,7 @@ where
             &context.padding_reference,
             &mut observation,
             &mut worker.beside_scratch,
+            context.read_end_rule,
         ) {
             return LocusSeen::Failed(RunError::ReferenceBesideLocusUnreadable {
                 locus: region,
@@ -125,9 +126,7 @@ where
         {
             site.class_reads = per_sample
                 .iter()
-                .map(|view| {
-                    crate::calling::misplacement_collector::class_reads_of(&view.evidence)
-                })
+                .map(|view| crate::calling::misplacement_collector::class_reads_of(&view.evidence))
                 .collect();
         }
         LocusSeen::Scored(region, site)
