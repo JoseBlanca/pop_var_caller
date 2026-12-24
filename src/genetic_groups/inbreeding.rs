@@ -209,7 +209,20 @@ fn leave_one_out_frequencies(
 /// a flat start: each round, a point's weight becomes the samples' mean posterior there. Each
 /// round raises the cohort's log-likelihood, so the stop on its gain is reached; the samples are
 /// summed in order, so the answer does not depend on the thread count.
+///
+/// # Panics
+///
+/// On a log-likelihood that is not a finite number, or a sample the prior leaves no probability:
+/// either would come back as a coefficient that is not a number, which a cap by `f64::min`
+/// turns into 0.99.
 fn posterior_means(curves: &[[f64; GRID_POINTS]]) -> Vec<(f64, f64)> {
+    for (sample, curve) in curves.iter().enumerate() {
+        assert!(
+            curve.iter().all(|x| x.is_finite()),
+            "sample {sample}'s log-likelihood of its inbreeding coefficient is not a number \
+             somewhere on the grid: {curve:?}"
+        );
+    }
     // Each curve scaled so its largest is one: the posterior is unchanged, and nothing underflows.
     let likelihoods: Vec<[f64; GRID_POINTS]> = curves
         .iter()
@@ -242,6 +255,11 @@ fn posterior_means(curves: &[[f64; GRID_POINTS]]) -> Vec<(f64, f64)> {
         .map(|likelihood| {
             let posterior: Vec<f64> = likelihood.iter().zip(&prior).map(|(l, w)| l * w).collect();
             let evidence: f64 = posterior.iter().sum();
+            assert!(
+                evidence > 0.0,
+                "the cohort's prior leaves a sample's inbreeding coefficient no probability \
+                 (its evidence is {evidence})"
+            );
             let mean = (0..GRID_POINTS)
                 .map(|k| grid_point(k) * posterior[k])
                 .sum::<f64>()
@@ -291,6 +309,17 @@ mod tests {
     fn one_sample_keeps_its_own_peak() {
         let means = posterior_means(&[narrow_at(0.37, 1e4)]);
         assert!((means[0].0 - 0.37).abs() < 0.005, "{means:?}");
+    }
+
+    /// **A likelihood that is not a number stops the fit.** It used to come back as a coefficient
+    /// that is not a number, which the caller of this module caps with `f64::min` — and `min`
+    /// returns its other argument, so the sample was written as inbred at 0.99, fitted here. No
+    /// input is known to give one; the check is what keeps a later defect from being written as
+    /// a measurement.
+    #[test]
+    #[should_panic(expected = "is not a number")]
+    fn a_likelihood_that_is_not_a_number_stops_the_fit() {
+        let _ = posterior_means(&[narrow_at(0.2, 1e4), [f64::NAN; GRID_POINTS]]);
     }
 
     #[test]
