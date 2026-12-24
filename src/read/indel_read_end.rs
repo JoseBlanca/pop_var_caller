@@ -3452,4 +3452,926 @@ mod tests {
             by_the_aligner.mq_log_err.to_bits()
         );
     }
+
+    // Tests added by the review of the tests of 2026-12-25
+    // (`doc/devel/reports/reviews/tests_of_the_new_code_2026-12-25.md`): each pins a line of the
+    // rule that could be changed without any test failing.
+
+    /// **The qualities given back are those of the bases laid anew, to the base.** At the right
+    /// end the base on the indel's anchor stays where the aligner put it and keeps what the shift
+    /// check gave it; the next base, the first laid anew, takes its quality back. At the left
+    /// end the last base before the indel is laid anew, and the first base after it is not.
+    #[test]
+    fn the_qualities_given_back_stop_at_the_indel() {
+        // Right end: 93 bases. Base 89 lies on the anchor; bases 90..=92 are laid anew.
+        let mut seq = stretch(60, ANCHOR);
+        seq.extend(stretch(ANCHOR + 2, ANCHOR + 4));
+        let mut right = read("right", 60, vec![CigarOp::Match(93)], seq);
+        lowered(&mut right, 89, 3);
+        lowered(&mut right, 90, 3);
+        // Left end: 103 bases. Bases 0..=2 are laid anew; base 3 lies on 151 before and after.
+        let mut seq = stretch(147, ANCHOR);
+        seq.extend(stretch(ANCHOR + 2, 250));
+        let mut left = read("left", 148, vec![CigarOp::Match(103)], seq);
+        lowered(&mut left, 2, 3);
+        lowered(&mut left, 3, 3);
+        let out = judged_restoring(
+            bases(),
+            vec![gapped("gapped", 100, 200), right, left],
+            None,
+            true,
+        );
+        let right = named(&out, "right");
+        assert_eq!(right.cigar.len(), 3, "rewritten");
+        assert_eq!((right.bq_baq[89], right.bq_baq[90]), (3, 30));
+        assert_eq!(right.shift_lowered, vec![(89, 30)]);
+        let left = named(&out, "left");
+        assert_eq!(left.cigar.len(), 3, "rewritten");
+        assert_eq!((left.bq_baq[2], left.bq_baq[3]), (30, 3));
+        assert_eq!(left.shift_lowered, vec![(3, 30)]);
+    }
+
+    /// **A rewritten end keeps the substitution its read shows on the base beside the indel**:
+    /// at the right end the anchor's own base, at the left end the first base after the indel.
+    /// Both lie where the aligner put them.
+    #[test]
+    fn a_rewritten_end_keeps_the_substitution_on_the_base_beside_its_indel() {
+        // Right end: `C` for the reference's `A` on the anchor, base 89 of the read.
+        let mut seq = stretch(60, ANCHOR);
+        assert_eq!(seq[89], b'A');
+        seq[89] = b'C';
+        seq.extend(stretch(ANCHOR + 2, ANCHOR + 4));
+        let right = read("right", 60, vec![CigarOp::Match(93)], seq);
+        // Left end: `A` for the reference's `T` at 151, base 3 of the read.
+        let mut seq = stretch(147, ANCHOR);
+        seq.extend(stretch(ANCHOR + 2, 250));
+        assert_eq!(seq[3], b'T');
+        seq[3] = b'A';
+        let left = read("left", 148, vec![CigarOp::Match(103)], seq);
+        let out = judged(vec![gapped("gapped", 100, 200), right, left]);
+        let right = named(&out, "right");
+        assert_eq!(
+            right.cigar,
+            vec![CigarOp::Match(90), CigarOp::Deletion(1), CigarOp::Match(3)]
+        );
+        assert_eq!(right.differences, vec![(ANCHOR, 1)]);
+        let left = named(&out, "left");
+        assert_eq!(
+            left.cigar,
+            vec![CigarOp::Match(3), CigarOp::Deletion(1), CigarOp::Match(100)]
+        );
+        assert_eq!(left.differences, vec![(ANCHOR + 2, 0)]);
+    }
+
+    /// **An insertion a read's alignment begins with is not proposed to other reads**, as one
+    /// it ends in is not ([`an_insertion_a_read_ends_in_is_not_proposed_to_other_reads`]): a
+    /// read laid `2I51M` shows the last two inserted bases, and the insertion may be longer.
+    #[test]
+    fn an_insertion_a_read_begins_in_is_not_proposed_to_other_reads() {
+        let mut seq = b"CC".to_vec();
+        seq.extend(stretch(ANCHOR + 1, 200));
+        let writer = read(
+            "writer",
+            ANCHOR + 1,
+            vec![CigarOp::Insertion(2), CigarOp::Match(51)],
+            seq,
+        );
+        // A read that would fit those two bases as a whole insertion after the anchor.
+        let mut seq = stretch(60, ANCHOR);
+        seq.extend_from_slice(b"CC");
+        seq.extend(stretch(ANCHOR + 1, ANCHOR + 3));
+        let crossing = read("crossing", 60, vec![CigarOp::Match(95)], seq);
+        let out = judged(vec![writer, crossing]);
+        assert_eq!(named(&out, "crossing").cigar, vec![CigarOp::Match(95)]);
+    }
+
+    /// **An indel is looked for up to [`END_REACH`] bases from a read's aligned end, and not one
+    /// base further.** The deletion cannot slide (the base after the anchor differs from its
+    /// neighbours), so the distance is the written one. A right end 60 bases past the anchor is
+    /// rewritten, one 61 bases past it is not; a left end whose first aligned base lies 60
+    /// bases before the first base after the deletion is rewritten, one 61 bases before is not.
+    #[test]
+    fn an_indel_is_looked_for_within_the_reach_of_an_end_and_no_further() {
+        // A carrier of the deletion laid without the gap from 60 to `last`.
+        let right = |last: u32| {
+            let mut seq = stretch(60, ANCHOR);
+            seq.extend(stretch(ANCHOR + 2, last + 1));
+            read("right", 60, vec![CigarOp::Match(last - 59)], seq)
+        };
+        let judged_right = |last: u32| {
+            let out = judged(vec![gapped("gapped", 80, 300), right(last)]);
+            named(&out, "right").cigar.clone()
+        };
+        assert_eq!(
+            judged_right(ANCHOR + END_REACH),
+            vec![
+                CigarOp::Match(90),
+                CigarOp::Deletion(1),
+                CigarOp::Match(END_REACH)
+            ]
+        );
+        assert_eq!(
+            judged_right(ANCHOR + END_REACH + 1),
+            vec![CigarOp::Match(ANCHOR + END_REACH + 1 - 59)]
+        );
+
+        // A carrier of the deletion laid without the gap from `first` to 320: its bases before
+        // the deletion lie one base to the right of where they belong.
+        let left = |first: u32| {
+            let mut seq = stretch(first - 1, ANCHOR);
+            seq.extend(stretch(ANCHOR + 2, 320));
+            let bases = seq.len() as u32;
+            read("left", first, vec![CigarOp::Match(bases)], seq)
+        };
+        let judged_left = |first: u32| {
+            let out = judged(vec![gapped("gapped", 80, 300), left(first)]);
+            let left = named(&out, "left");
+            (left.alignment_start, left.cigar.clone())
+        };
+        // The first base after the deletion is ANCHOR + 2.
+        let first = ANCHOR + 2 - END_REACH;
+        assert_eq!(
+            judged_left(first),
+            (
+                first - 1,
+                vec![
+                    CigarOp::Match(END_REACH),
+                    CigarOp::Deletion(1),
+                    CigarOp::Match(320 - ANCHOR - 1)
+                ]
+            )
+        );
+        assert_eq!(
+            judged_left(first - 1),
+            (
+                first - 1,
+                vec![CigarOp::Match(END_REACH + 1 + 320 - ANCHOR - 1)]
+            )
+        );
+    }
+
+    /// **A deletion of [`MAX_EVENT_LEN`] bases is proposed to other reads, and one a base longer
+    /// is not.**
+    #[test]
+    fn a_deletion_of_the_longest_length_is_proposed_and_a_longer_one_is_not() {
+        for (deleted, proposed) in [(MAX_EVENT_LEN, true), (MAX_EVENT_LEN + 1, false)] {
+            let resumes = ANCHOR + deleted + 1;
+            let mut seq = stretch(100, ANCHOR);
+            seq.extend(stretch(resumes, resumes + 49));
+            let writer = read(
+                "writer",
+                100,
+                vec![
+                    CigarOp::Match(50),
+                    CigarOp::Deletion(deleted),
+                    CigarOp::Match(50),
+                ],
+                seq,
+            );
+            assert_ne!(
+                stretch(resumes, resumes + 5),
+                stretch(ANCHOR + 1, ANCHOR + 6),
+                "laid without the gap, the end differs from the reference"
+            );
+            let mut seq = stretch(60, ANCHOR);
+            seq.extend(stretch(resumes, resumes + 5));
+            let cut = read("cut", 60, vec![CigarOp::Match(96)], seq);
+            let out = judged(vec![writer, cut]);
+            let expected = if proposed {
+                vec![
+                    CigarOp::Match(90),
+                    CigarOp::Deletion(deleted),
+                    CigarOp::Match(6),
+                ]
+            } else {
+                vec![CigarOp::Match(96)]
+            };
+            assert_eq!(named(&out, "cut").cigar, expected, "{deleted} bases");
+        }
+    }
+
+    /// **A read that ends on the last inserted base stops inside the insertion**: it has no base
+    /// after it, so nothing says the insertion ends there. It is clipped at the anchor, as a read
+    /// that holds only some of the inserted bases is.
+    #[test]
+    fn an_end_on_the_last_inserted_base_is_clipped() {
+        let inserted = b"GGAC";
+        let mut seq = stretch(100, ANCHOR);
+        seq.extend_from_slice(inserted);
+        seq.extend(stretch(ANCHOR + 1, 200));
+        let writer = read(
+            "writer",
+            100,
+            vec![
+                CigarOp::Match(50),
+                CigarOp::Insertion(4),
+                CigarOp::Match(51),
+            ],
+            seq,
+        );
+        let mut seq = stretch(61, ANCHOR);
+        seq.extend_from_slice(inserted);
+        let whole = read("whole", 61, vec![CigarOp::Match(93)], seq);
+        let out = judged(vec![writer, whole]);
+        assert_eq!(
+            named(&out, "whole").cigar,
+            vec![CigarOp::Match(89), CigarOp::SoftClip(4)]
+        );
+    }
+
+    /// **A read is no witness of its own substitutions.** A carrier of the deletion that runs 30
+    /// bases past it, laid without the gap, shows its shifted bases as substitutions, and those
+    /// 20 bases or more from its end count as shown away from an end. Where no other read covers
+    /// them the column holds that one read. Taken as its own witness the read would vouch for
+    /// its end as aligned, and the end would be clipped; it is rewritten.
+    #[test]
+    fn a_read_is_no_witness_of_its_own_substitutions() {
+        let mut seq = stretch(60, ANCHOR);
+        seq.extend(stretch(ANCHOR + 2, 180));
+        let cut = read("cut", 60, vec![CigarOp::Match(120)], seq);
+        // As aligned the read shows at position p the reference's base of p + 1. The other read
+        // ends at 152, and 159 is the last position 20 bases from the read's end at 179.
+        let reference = bases();
+        assert!(
+            (153..=159_usize).any(|p| reference[p] != reference[p - 1]),
+            "a substitution shown away from the end, in a column of this read alone"
+        );
+        let out = judged(vec![gapped("gapped", 100, 152), cut]);
+        assert_eq!(
+            named(&out, "cut").cigar,
+            vec![CigarOp::Match(90), CigarOp::Deletion(1), CigarOp::Match(30)]
+        );
+    }
+
+    /// A read of 100 bases from `from` showing `base` at `position`, away from both its ends.
+    fn showing(name: &str, from: u32, position: u32, base: u8) -> PreparedRead {
+        let mut seq = stretch(from, from + 99);
+        seq[(position - from) as usize] = base;
+        read(name, from, vec![CigarOp::Match(100)], seq)
+    }
+
+    /// **The left end is weighed as the right end is.** The reference has `A` on the anchor and
+    /// `G` after it. A carrier of the deletion of that `G` that begins on the anchor, laid one
+    /// base to the right, shows `A` for the `G`; two reads show the same `A` in their middle.
+    ///
+    /// - Two reads write the deletion: the sample carries the substitution and the deletion, and
+    ///   the end is clipped at the deletion.
+    /// - One read writes it, in a column of four: the substitution explains the whole end and
+    ///   the sample does not carry the deletion, so the end stays as aligned.
+    /// - Without the two reads of the substitution the end is rewritten.
+    #[test]
+    fn a_left_end_is_weighed_against_the_substitutions_the_sample_carries() {
+        let site = ANCHOR + 1;
+        let on_the_anchor = bases()[ANCHOR as usize - 1];
+        let cut = || {
+            let mut seq = vec![on_the_anchor];
+            seq.extend(stretch(ANCHOR + 2, 250));
+            read("cut", site, vec![CigarOp::Match(101)], seq)
+        };
+        let witnesses = || {
+            [
+                showing("snp1", 90, site, on_the_anchor),
+                showing("snp2", 110, site, on_the_anchor),
+            ]
+        };
+        let judged_cut = |reads: Vec<PreparedRead>| {
+            let out = judged(reads);
+            let cut = named(&out, "cut");
+            (cut.alignment_start, cut.cigar.clone())
+        };
+
+        let [snp1, snp2] = witnesses();
+        assert_eq!(
+            judged_cut(vec![
+                gapped("gapped", 100, 200),
+                gapped("gapped2", 95, 205),
+                cut(),
+                snp1,
+                snp2
+            ]),
+            (site + 1, vec![CigarOp::SoftClip(1), CigarOp::Match(100)]),
+            "both carried: clipped"
+        );
+        let [snp1, snp2] = witnesses();
+        assert_eq!(
+            judged_cut(vec![gapped("gapped", 100, 200), cut(), snp1, snp2]),
+            (site, vec![CigarOp::Match(101)]),
+            "the substitution carried, the deletion not: as aligned"
+        );
+        assert_eq!(
+            judged_cut(vec![gapped("gapped", 100, 200), cut()]),
+            (
+                ANCHOR,
+                vec![CigarOp::Match(1), CigarOp::Deletion(1), CigarOp::Match(100)]
+            ),
+            "nothing else explains the end: rewritten"
+        );
+    }
+
+    /// **A left end stays as aligned only when the sample's substitutions explain all of it.**
+    /// As above with one read writing the deletion, and the carrier one base longer at its
+    /// start, so that as aligned it shows two substitutions, of which the sample carries one;
+    /// or with that base soft-clipped, a clip no read explains. Either way part of the end is
+    /// left to the deletion alone, and the end is clipped at the deletion.
+    #[test]
+    fn a_left_end_the_samples_substitutions_explain_in_part_is_clipped() {
+        let site = ANCHOR + 1;
+        let on_the_anchor = bases()[ANCHOR as usize - 1];
+        let before_the_anchor = bases()[ANCHOR as usize - 2];
+        assert_ne!(before_the_anchor, on_the_anchor);
+        let mut seq = vec![before_the_anchor, on_the_anchor];
+        seq.extend(stretch(ANCHOR + 2, 250));
+        for (cigar, start) in [
+            (vec![CigarOp::Match(102)], ANCHOR),
+            (vec![CigarOp::SoftClip(1), CigarOp::Match(101)], site),
+        ] {
+            let out = judged(vec![
+                gapped("gapped", 100, 200),
+                read("cut", start, cigar.clone(), seq.clone()),
+                showing("snp1", 90, site, on_the_anchor),
+                showing("snp2", 110, site, on_the_anchor),
+            ]);
+            let cut = named(&out, "cut");
+            assert_eq!(
+                (cut.alignment_start, cut.cigar.clone()),
+                (site + 1, vec![CigarOp::SoftClip(2), CigarOp::Match(100)]),
+                "as aligned: {cigar:?}"
+            );
+        }
+    }
+
+    /// **A right end whose substitution the sample carries and whose soft clip nothing explains
+    /// is clipped at the deletion**, not left as aligned: the substitutions do not explain the
+    /// whole end. The end shows `T` for the `G` after the anchor, which two reads show in their
+    /// middle, and then one clipped base that differs from the reference laid straight on.
+    #[test]
+    fn a_right_end_whose_clip_nothing_explains_is_not_left_as_aligned() {
+        let site = ANCHOR + 1;
+        let reference = bases();
+        let (after_the_site, two_after) = (reference[site as usize], reference[site as usize + 1]);
+        assert_ne!(
+            two_after, after_the_site,
+            "the clipped base differs laid straight on"
+        );
+        let mut seq = stretch(60, ANCHOR);
+        seq.extend([after_the_site, two_after]);
+        let cut = read(
+            "cut",
+            60,
+            vec![CigarOp::Match(91), CigarOp::SoftClip(1)],
+            seq,
+        );
+        let out = judged(vec![
+            gapped("gapped", 100, 200),
+            cut,
+            showing("snp1", 90, site, after_the_site),
+            showing("snp2", 110, site, after_the_site),
+        ]);
+        assert_eq!(
+            named(&out, "cut").cigar,
+            vec![CigarOp::Match(90), CigarOp::SoftClip(2)]
+        );
+    }
+
+    /// **The reads showing a substitution under a later read's leading soft clip are still
+    /// counted when that read is judged.** The left end of
+    /// [`a_clipped_end_that_fits_substitutions_the_sample_carries_is_left_alone`], with one more
+    /// read that starts where it does and is judged before it: the substitution lies one base
+    /// before both reads' first aligned base, under the clip.
+    #[test]
+    fn a_substitution_under_a_leading_clip_outlasts_an_earlier_read_with_the_same_start() {
+        let site = ANCHOR + 1;
+        let on_the_anchor = bases()[ANCHOR as usize - 1];
+        let mut seq = vec![on_the_anchor];
+        seq.extend(stretch(ANCHOR + 2, 250));
+        let cigar = vec![CigarOp::SoftClip(1), CigarOp::Match(100)];
+        let out = judged(vec![
+            gapped("gapped", 100, 200),
+            read(
+                "first",
+                ANCHOR + 2,
+                vec![CigarOp::Match(100)],
+                stretch(ANCHOR + 2, 250),
+            ),
+            read("left", ANCHOR + 2, cigar.clone(), seq),
+            showing("snp1", 90, site, on_the_anchor),
+            showing("snp2", 110, site, on_the_anchor),
+        ]);
+        let left = named(&out, "left");
+        assert_eq!(
+            (left.alignment_start, left.cigar.clone()),
+            (ANCHOR + 2, cigar)
+        );
+    }
+
+    /// **A rewritten end lists a substitution beyond its indel only at a base quality the
+    /// look-ahead counts** ([`MIN_COUNTED_QUALITY`]), as every other difference of a read is
+    /// listed. The end carries the deletion and, three bases on, a substitution two reads show
+    /// in their middle.
+    #[test]
+    fn a_substitution_kept_beyond_the_indel_is_listed_only_at_a_counted_quality() {
+        let position = ANCHOR + 4;
+        let reference = bases();
+        assert_eq!(reference[position as usize - 1], b'A');
+        for (quality, listed) in [(30, vec![(position, 2)]), (MIN_COUNTED_QUALITY - 1, vec![])] {
+            let mut seq = stretch(60, ANCHOR);
+            seq.extend(stretch(ANCHOR + 2, ANCHOR + 7));
+            // The read's base 92 lies on `position` once the deletion is written.
+            seq[92] = b'G';
+            let mut cut = read("cut", 60, vec![CigarOp::Match(96)], seq);
+            cut.bq_baq[92] = quality;
+            let out = judged(vec![
+                gapped("gapped", 100, 200),
+                cut,
+                showing("snp1", 90, position, b'G'),
+                showing("snp2", 110, position, b'G'),
+            ]);
+            let cut = named(&out, "cut");
+            assert_eq!(
+                cut.cigar,
+                vec![CigarOp::Match(90), CigarOp::Deletion(1), CigarOp::Match(6)]
+            );
+            assert_eq!(cut.differences, listed, "quality {quality}");
+        }
+    }
+
+    /// **The counts say what was done to each end**: a clipped end is counted as clipped. The
+    /// end of [`an_end_that_fits_a_snp_and_an_indel_the_sample_both_carries_is_clipped`].
+    #[test]
+    fn a_clipped_end_is_counted_as_clipped() {
+        let reference = InMemoryRefSeq::from_contigs(vec![bases()]);
+        let site = ANCHOR + 1;
+        let after_the_site = bases()[site as usize];
+        let mut seq = stretch(60, ANCHOR);
+        seq.push(after_the_site);
+        let mut cut = read("cut", 60, vec![CigarOp::Match(91)], seq);
+        let shown = [(site, u32::from(base_index(after_the_site)))];
+        let mut ends = IndelReadEnds::new();
+        ends.observe(&gapped("gapped", 100, 200), &[]);
+        ends.observe(&gapped("gapped2", 95, 205), &[]);
+        ends.observe(&cut, &shown);
+        ends.observe(&showing("snp1", 90, site, after_the_site), &shown);
+        ends.observe(&showing("snp2", 110, site, after_the_site), &shown);
+        ends.note_depth(60, std::iter::repeat_n(5, 120));
+        ends.judge(&mut cut, &reference);
+        assert_eq!(cut.cigar, vec![CigarOp::Match(90), CigarOp::SoftClip(1)]);
+        let counts = ends.counts();
+        assert_eq!((counts.reads, counts.rewritten, counts.clipped), (1, 0, 1));
+    }
+
+    /// **A reset forgets everything the rule held**: where the last read was handed on, the
+    /// substitutions shown and the depths. A new region starts at lower positions, or on another
+    /// chromosome at the same ones.
+    #[test]
+    fn a_reset_forgets_the_start_handed_on_the_substitutions_and_the_depths() {
+        let reference = InMemoryRefSeq::from_contigs(vec![bases()]);
+        let site = ANCHOR + 1;
+        let after_the_site = bases()[site as usize];
+        let shown = [(site, u32::from(base_index(after_the_site)))];
+
+        // The region before: a read handed on from 300, two reads showing a substitution after
+        // the anchor in their middle, columns 30 reads deep.
+        let mut ends = IndelReadEnds::new();
+        ends.take(
+            read("far", 300, vec![CigarOp::Match(50)], stretch(300, 349)),
+            &reference,
+        );
+        assert_eq!(ends.pop(true).expect("queued").alignment_start, 300);
+        ends.observe(&showing("snp1", 90, site, after_the_site), &shown);
+        ends.observe(&showing("snp2", 110, site, after_the_site), &shown);
+        ends.note_depth(60, std::iter::repeat_n(30, 120));
+        ends.reset();
+
+        // The new region. A left end is rewritten to start at 147, before 300.
+        ends.observe(&gapped("gapped", 100, 200), &[]);
+        let mut seq = stretch(147, ANCHOR);
+        seq.extend(stretch(ANCHOR + 2, 250));
+        let mut left = read("left", 148, vec![CigarOp::Match(103)], seq);
+        ends.judge(&mut left, &reference);
+        assert_eq!(
+            left.alignment_start, 147,
+            "no start handed on is remembered"
+        );
+        // A right end showing the substitution of the region before is rewritten: no read of
+        // this region shows it.
+        let mut seq = stretch(60, ANCHOR);
+        seq.push(after_the_site);
+        let mut cut = read("cut", 60, vec![CigarOp::Match(91)], seq);
+        ends.judge(&mut cut, &reference);
+        assert_eq!(
+            cut.cigar,
+            vec![CigarOp::Match(90), CigarOp::Deletion(1), CigarOp::Match(1)],
+            "no substitution shown is remembered"
+        );
+        ends.note_depth(60, std::iter::repeat_n(1, 120));
+        assert_eq!(ends.depth_at(site), Some(1), "no depth is remembered");
+    }
+
+    /// **"Away from both its ends" begins at [`INTERIOR_MARGIN`] bases, counted from each end.**
+    /// An end the sample's substitution explains stays as aligned when two reads show the
+    /// substitution away from their ends. One of the two shows it in its middle; the other
+    /// shows it exactly 20 bases from its first aligned base, or exactly 20 from its last, and
+    /// counts. One base nearer either end it could be an end cut short itself: one read is left,
+    /// which is not enough beside the two reads that show the reference, and the end is
+    /// rewritten.
+    #[test]
+    fn a_substitution_twenty_bases_from_a_reads_end_is_shown_away_from_it() {
+        let site = ANCHOR + 1;
+        let after_the_site = bases()[site as usize];
+        let judged_cut = |second_from: u32| {
+            let mut seq = stretch(60, ANCHOR);
+            seq.push(after_the_site);
+            let out = judged(vec![
+                gapped("gapped", 100, 200),
+                read("cut", 60, vec![CigarOp::Match(91)], seq),
+                showing("middle", site - 50, site, after_the_site),
+                showing("second", second_from, site, after_the_site),
+                read("reference", 80, vec![CigarOp::Match(100)], stretch(80, 179)),
+                read(
+                    "reference2",
+                    85,
+                    vec![CigarOp::Match(100)],
+                    stretch(85, 184),
+                ),
+            ]);
+            named(&out, "cut").cigar.clone()
+        };
+        let as_aligned = vec![CigarOp::Match(91)];
+        let rewritten = vec![CigarOp::Match(90), CigarOp::Deletion(1), CigarOp::Match(1)];
+        // `showing` makes 100-base reads: the second begins 20 bases before the site, then 19.
+        assert_eq!(judged_cut(site - INTERIOR_MARGIN), as_aligned);
+        assert_eq!(judged_cut(site - INTERIOR_MARGIN + 1), rewritten);
+        // The second ends 20 bases after the site, then 19.
+        assert_eq!(judged_cut(site + INTERIOR_MARGIN - 99), as_aligned);
+        assert_eq!(judged_cut(site + INTERIOR_MARGIN - 100), rewritten);
+    }
+
+    /// **At the left end too, the sample's substitution keeps an end as aligned only past an
+    /// indel shorter than [`INTERIOR_MARGIN`]**
+    /// ([`past_a_long_insertion_an_end_is_not_left_as_aligned_on_the_word_of_other_cut_ends`]
+    /// is the right end). One read writes a deletion after the anchor; a carrier that begins on
+    /// the anchor, laid without the gap, shows the anchor's `A` on the last deleted base, and
+    /// two reads show that `A` in their middle. Past a deletion of 19 bases the end stays as
+    /// aligned; past one of 20 the two reads may be cut ends themselves, and it is clipped.
+    #[test]
+    fn a_left_end_past_a_deletion_of_twenty_bases_is_not_left_as_aligned() {
+        for (deleted, start, cigar) in [
+            (
+                INTERIOR_MARGIN - 1,
+                ANCHOR + INTERIOR_MARGIN - 1,
+                vec![CigarOp::Match(101)],
+            ),
+            (
+                INTERIOR_MARGIN,
+                ANCHOR + INTERIOR_MARGIN + 1,
+                vec![CigarOp::SoftClip(1), CigarOp::Match(100)],
+            ),
+        ] {
+            // The last deleted base is not the anchor's `A`, and the deletion cannot slide.
+            let last_deleted = ANCHOR + deleted;
+            let mut contig = bases();
+            contig[last_deleted as usize - 1] = b'C';
+            contig[last_deleted as usize] = b'T';
+            let of = |from: u32, to: u32| contig[(from - 1) as usize..to as usize].to_vec();
+            let mut seq = of(100, ANCHOR);
+            seq.extend(of(last_deleted + 1, last_deleted + 50));
+            let writer = read(
+                "writer",
+                100,
+                vec![
+                    CigarOp::Match(50),
+                    CigarOp::Deletion(deleted),
+                    CigarOp::Match(50),
+                ],
+                seq,
+            );
+            let mut seq = vec![b'A'];
+            seq.extend(of(last_deleted + 1, last_deleted + 100));
+            let cut = read("cut", last_deleted, vec![CigarOp::Match(101)], seq);
+            let shows = |name: &str, from: u32| {
+                let mut seq = of(from, from + 99);
+                seq[(last_deleted - from) as usize] = b'A';
+                read(name, from, vec![CigarOp::Match(100)], seq)
+            };
+            let out = judged_on(
+                contig.clone(),
+                vec![
+                    writer,
+                    cut,
+                    shows("snp1", last_deleted - 60),
+                    shows("snp2", last_deleted - 40),
+                ],
+                None,
+            );
+            let cut = named(&out, "cut");
+            assert_eq!(
+                (cut.alignment_start, cut.cigar.clone()),
+                (start, cigar),
+                "a deletion of {deleted} bases"
+            );
+        }
+    }
+
+    /// **A left end with a leading soft clip longer than [`MAX_LEAD_CLIP`] is left alone**, and
+    /// one of exactly that length is rewritten: the limit bounds how far left a rewritten read
+    /// can start, which the order reads are handed on in relies on.
+    #[test]
+    fn a_left_end_with_a_longer_leading_clip_than_the_limit_is_left_alone() {
+        let mut state = 0x1234_5678_9abc_def1_u64;
+        let mut contig: Vec<u8> = (0..1000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                b"ACGT"[(state >> 33) as usize % 4]
+            })
+            .collect();
+        // The deleted base, 501, differs from both its neighbours: the deletion cannot slide.
+        const BEFORE: u32 = 500;
+        contig[498..503].copy_from_slice(b"CAGTC");
+        let of = |from: u32, to: u32| contig[(from - 1) as usize..to as usize].to_vec();
+        let writer = || {
+            let mut seq = of(450, BEFORE);
+            seq.extend(of(BEFORE + 2, 550));
+            read(
+                "writer",
+                450,
+                vec![CigarOp::Match(51), CigarOp::Deletion(1), CigarOp::Match(49)],
+                seq,
+            )
+        };
+        // A carrier whose bases before the deletion the aligner clipped, `lead` of them.
+        let clipped = |lead: u32| {
+            let mut seq = of(BEFORE + 1 - lead, BEFORE);
+            seq.extend(of(BEFORE + 2, BEFORE + 101));
+            read(
+                "clipped",
+                BEFORE + 2,
+                vec![CigarOp::SoftClip(lead), CigarOp::Match(100)],
+                seq,
+            )
+        };
+        let out = judged_on(contig.clone(), vec![writer(), clipped(MAX_LEAD_CLIP)], None);
+        let rewritten = named(&out, "clipped");
+        assert_eq!(
+            (rewritten.alignment_start, rewritten.cigar.clone()),
+            (
+                BEFORE + 1 - MAX_LEAD_CLIP,
+                vec![
+                    CigarOp::Match(MAX_LEAD_CLIP),
+                    CigarOp::Deletion(1),
+                    CigarOp::Match(100)
+                ]
+            )
+        );
+        let out = judged_on(
+            contig.clone(),
+            vec![writer(), clipped(MAX_LEAD_CLIP + 1)],
+            None,
+        );
+        let kept = named(&out, "clipped");
+        assert_eq!(
+            (kept.alignment_start, kept.cigar.clone()),
+            (
+                BEFORE + 2,
+                vec![CigarOp::SoftClip(MAX_LEAD_CLIP + 1), CigarOp::Match(100)]
+            )
+        );
+    }
+
+    /// **An end the aligner already clipped where the rule would clip it is not touched, and is
+    /// not counted as changed.** The sample carries the deletion (two reads write it) and the
+    /// substitution the clipped base reads as (two reads show it), so the end is ambiguous; it
+    /// is clipped at the deletion already. The rule reports the whole read as laid by the
+    /// aligner, which is what the look-ahead then weighs it by.
+    #[test]
+    fn an_end_already_clipped_at_the_indel_is_not_counted_as_changed() {
+        let reference = InMemoryRefSeq::from_contigs(vec![bases()]);
+        let site = ANCHOR + 1;
+        let (on_the_anchor, after_the_site) =
+            (bases()[ANCHOR as usize - 1], bases()[site as usize]);
+        // Right end: bases 60..=149, then the base at 151, clipped.
+        let mut seq = stretch(60, ANCHOR);
+        seq.push(after_the_site);
+        let right = read(
+            "right",
+            60,
+            vec![CigarOp::Match(90), CigarOp::SoftClip(1)],
+            seq,
+        );
+        // Left end: the base at 149, clipped, then 151..=250.
+        let mut seq = vec![on_the_anchor];
+        seq.extend(stretch(ANCHOR + 2, 250));
+        let left = read(
+            "left",
+            ANCHOR + 2,
+            vec![CigarOp::SoftClip(1), CigarOp::Match(100)],
+            seq,
+        );
+        for (end, base) in [(right, after_the_site), (left, on_the_anchor)] {
+            let shown = [(site, u32::from(base_index(base)))];
+            let mut ends = IndelReadEnds::new();
+            ends.observe(&gapped("gapped", 100, 200), &[]);
+            ends.observe(&gapped("gapped2", 95, 205), &[]);
+            ends.observe(&showing("snp1", 90, site, base), &shown);
+            ends.observe(&showing("snp2", 110, site, base), &shown);
+            ends.note_depth(60, std::iter::repeat_n(5, 200));
+            let mut judged = end.clone();
+            let as_aligned = ends.judge(&mut judged, &reference);
+            assert_eq!(judged.cigar, end.cigar, "{}", end.qname);
+            assert_eq!(as_aligned, (0, u32::MAX), "{}", end.qname);
+            let counts = ends.counts();
+            assert_eq!((counts.rewritten, counts.clipped), (0, 0), "{}", end.qname);
+        }
+    }
+
+    /// **A read that begins inside the inserted bases carries the insertion after its own first
+    /// base when it has two insertion lengths of bases before the repeat ends, and that count
+    /// includes exactly two.** The reference has `TTTGTT` after the anchor and the sample
+    /// `TTTG` once more, written after the anchor. A read that begins with the last two bases of
+    /// the first copy, clipped, has those two and the six of the repeat before the repeat ends:
+    /// eight, twice the insertion.
+    #[test]
+    fn a_read_with_exactly_two_insertion_lengths_before_the_repeat_ends_carries_the_insertion() {
+        let mut contig = bases();
+        contig[ANCHOR as usize - 1] = b'A';
+        contig[ANCHOR as usize..ANCHOR as usize + 6].copy_from_slice(b"TTTGTT");
+        contig[ANCHOR as usize + 6] = b'C';
+        let of = |from: u32, to: u32| contig[(from - 1) as usize..to as usize].to_vec();
+        let mut seq = of(100, ANCHOR);
+        seq.extend_from_slice(b"TTTG");
+        seq.extend(of(ANCHOR + 1, 200));
+        let writer = read(
+            "writer",
+            100,
+            vec![
+                CigarOp::Match(50),
+                CigarOp::Insertion(4),
+                CigarOp::Match(51),
+            ],
+            seq,
+        );
+        let mut seq = b"TG".to_vec();
+        seq.extend(of(ANCHOR + 1, ANCHOR + 120));
+        let inside = read(
+            "inside",
+            ANCHOR + 1,
+            vec![CigarOp::SoftClip(2), CigarOp::Match(120)],
+            seq,
+        );
+        let out = judged_on(contig.clone(), vec![writer, inside], None);
+        let inside = named(&out, "inside");
+        assert_eq!(
+            inside.cigar,
+            vec![
+                CigarOp::Match(1),
+                CigarOp::Insertion(4),
+                CigarOp::Match(117)
+            ]
+        );
+        assert_eq!(
+            (inside.alignment_start, inside.alignment_end),
+            (ANCHOR + 3, ANCHOR + 120)
+        );
+    }
+
+    /// **A substitution is weighed against the column's reads that are not possible cut ends.**
+    /// Two reads show the substitution after the anchor in their middle; four reads show it on
+    /// their last base, the end under judgement among them, and may be ends cut short; nine
+    /// more reads cover the column. Two of the eleven that are no possible cut ends is a
+    /// carried substitution (two suffice up to a column of 13), so the four ends stay as
+    /// aligned. Counted against all of the column's reads, two would not be enough.
+    #[test]
+    fn a_substitution_is_weighed_without_the_reads_that_show_it_at_their_ends() {
+        let site = ANCHOR + 1;
+        let after_the_site = bases()[site as usize];
+        let ending_on_the_site = |name: &str, from: u32| {
+            let mut seq = stretch(from, ANCHOR);
+            seq.push(after_the_site);
+            read(name, from, vec![CigarOp::Match(site - from + 1)], seq)
+        };
+        let mut reads = vec![
+            gapped("gapped", 100, 200),
+            ending_on_the_site("cut", 60),
+            ending_on_the_site("cut2", 61),
+            ending_on_the_site("cut3", 62),
+            ending_on_the_site("cut4", 63),
+            showing("snp1", 90, site, after_the_site),
+            showing("snp2", 110, site, after_the_site),
+        ];
+        for index in 0..8_u32 {
+            let from = 64 + 5 * index;
+            reads.push(read(
+                &format!("reference{index}"),
+                from,
+                vec![CigarOp::Match(100)],
+                stretch(from, from + 99),
+            ));
+        }
+        let out = judged(reads);
+        assert_eq!(named(&out, "cut").cigar, vec![CigarOp::Match(91)]);
+    }
+
+    /// **A base laid with the indel beyond the columns the rule was told the depth of is not
+    /// taken for a carried substitution**, whatever reads show it: those columns lie more than
+    /// [`INTERIOR_MARGIN`] bases past the read as aligned, and the reads that could show the
+    /// reference there have not all arrived. The end carries a 30-base deletion and, three
+    /// bases past it, a substitution two reads show; laid with the deletion that base lies 27
+    /// bases past the read's aligned end, and the end is left as the aligner wrote it.
+    #[test]
+    fn a_base_laid_beyond_the_known_depths_is_not_a_carried_substitution() {
+        const DELETED: u32 = 30;
+        let resumes = ANCHOR + DELETED + 1;
+        let substituted = resumes + 2;
+        let reference = bases();
+        let base = if reference[substituted as usize - 1] == b'G' {
+            b'T'
+        } else {
+            b'G'
+        };
+        let mut seq = stretch(100, ANCHOR);
+        seq.extend(stretch(resumes, resumes + 49));
+        seq[52] = base;
+        let writer = read(
+            "writer",
+            100,
+            vec![
+                CigarOp::Match(50),
+                CigarOp::Deletion(DELETED),
+                CigarOp::Match(50),
+            ],
+            seq,
+        );
+        let mut seq = stretch(60, ANCHOR);
+        seq.extend(stretch(resumes, resumes + 5));
+        seq[92] = base;
+        let cut = read("cut", 60, vec![CigarOp::Match(96)], seq);
+        let out = judged(vec![
+            writer,
+            cut,
+            showing("snp1", substituted - 60, substituted, base),
+            showing("snp2", substituted - 40, substituted, base),
+        ]);
+        assert_eq!(named(&out, "cut").cigar, vec![CigarOp::Match(96)]);
+    }
+
+    /// **A soft clip that equals the reference laid straight on is no reading of its own**: it
+    /// does not speak for the end as aligned. The reference has `G` after the anchor and then
+    /// `TT`. An end shows `T` for the `G` and then one clipped `T`, which matches the reference
+    /// laid straight on and matches it with the deletion of the `G` too. No read shows the
+    /// substitution, so nothing but the deletion explains the end, and it is rewritten.
+    #[test]
+    fn a_clip_that_matches_the_reference_does_not_speak_for_the_end_as_aligned() {
+        let mut contig = bases();
+        contig[ANCHOR as usize..ANCHOR as usize + 4].copy_from_slice(b"GTTA");
+        let of = |from: u32, to: u32| contig[(from - 1) as usize..to as usize].to_vec();
+        let mut seq = of(100, ANCHOR);
+        seq.extend(of(ANCHOR + 2, 200));
+        let writer = read(
+            "writer",
+            100,
+            vec![CigarOp::Match(50), CigarOp::Deletion(1), CigarOp::Match(50)],
+            seq,
+        );
+        let mut seq = of(60, ANCHOR);
+        seq.extend_from_slice(b"TT");
+        let cut = read(
+            "cut",
+            60,
+            vec![CigarOp::Match(91), CigarOp::SoftClip(1)],
+            seq,
+        );
+        let out = judged_on(contig.clone(), vec![writer, cut], None);
+        assert_eq!(
+            named(&out, "cut").cigar,
+            vec![CigarOp::Match(90), CigarOp::Deletion(1), CigarOp::Match(2)]
+        );
+    }
+
+    /// **A mismatch on the anchor's own base is not explained by the indel after it.** The
+    /// reference has a run of `G` after the anchor, and one read writes the deletion of one of
+    /// them. An end that shows `C` on the anchor and three `G` after it fits the reference from
+    /// there on with the deletion and without it: the deletion explains nothing the end shows,
+    /// and the end is left alone.
+    #[test]
+    fn a_mismatch_on_the_anchor_is_not_taken_for_the_indel_after_it() {
+        let mut contig = bases();
+        contig[ANCHOR as usize - 1] = b'A';
+        contig[ANCHOR as usize..ANCHOR as usize + 6].copy_from_slice(b"GGGGGG");
+        contig[ANCHOR as usize + 6] = b'T';
+        let of = |from: u32, to: u32| contig[(from - 1) as usize..to as usize].to_vec();
+        let mut seq = of(100, ANCHOR);
+        seq.extend(of(ANCHOR + 2, 200));
+        let writer = read(
+            "writer",
+            100,
+            vec![CigarOp::Match(50), CigarOp::Deletion(1), CigarOp::Match(50)],
+            seq,
+        );
+        let mut seq = of(60, ANCHOR + 3);
+        seq[89] = b'C';
+        let end = read("end", 60, vec![CigarOp::Match(93)], seq);
+        let out = judged_on(contig.clone(), vec![writer, end], None);
+        assert_eq!(named(&out, "end").cigar, vec![CigarOp::Match(93)]);
+    }
 }
