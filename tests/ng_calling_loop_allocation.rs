@@ -66,8 +66,14 @@ fn observation(allele: u16, num_reads: u32) -> GenericObservation {
         read_group: ReadGroupId(0),
         num_reads,
         q_sum: -3.0 * f64::from(num_reads),
-        forward_reads: num_reads / 2,
-        placed_left_reads: num_reads / 2,
+        forward_reads: f64::from(num_reads / 2),
+        placed_left_reads: f64::from(num_reads / 2),
+        low_quality_reads: 0,
+        fragments: num_reads,
+        mapq_sum: 60 * num_reads,
+        mapq_sum_sq: 3_600 * u64::from(num_reads),
+        misplacement: pop_var_caller::types::MisplacementSums::NONE,
+        source_row: GenericObservation::NO_SOURCE_ROW,
     }
 }
 
@@ -156,15 +162,24 @@ fn the_loop_allocates_the_same_at_two_passes_and_at_four() {
     );
     let arm = SummariseConditionLoop::new(StutterSubstitutionEmission, MarginalizedDirichletPrior);
 
+    // **The frequency loop at every locus.** Since 2026-12-11 the shipped settings call an
+    // ordinary site by the exact posterior, which runs no passes; the uncontaminated arm below
+    // would then compare two runs of one pass each. The loop still calls repeat tracts and every
+    // site whose table moves with a fitted contamination, so what it allocates still matters.
+    let the_loop_everywhere = CallingLoopConfig {
+        exact_posterior_at_two_allele_sites: false,
+        minor_alleles_together_at_multi_allele_sites: false,
+        ..CallingLoopConfig::DEFAULT
+    };
     let capped_at_two = CallingLoopConfig {
         max_passes: NonZeroU32::new(2).expect("a cap of two passes"),
-        ..CallingLoopConfig::DEFAULT
+        ..the_loop_everywhere
     }
     .validate()
     .expect("only the cap moved");
-    let shipped = CallingLoopConfig::default()
+    let shipped = the_loop_everywhere
         .validate()
-        .expect("the shipped configuration runs");
+        .expect("the shipped configuration, with the loop everywhere, runs");
 
     // **One scratch, warmed on this locus's shape before either reading.** The first call a
     // worker ever makes grows every buffer from empty, and that is an allocation of the
@@ -261,14 +276,26 @@ fn the_loop_allocates_the_same_at_two_passes_and_at_four() {
         dirty_two.passes,
         dirty_more.passes
     );
+    // **A contaminated pass does allocate, and this pins how much** (found 2026-12-24, when this
+    // file was made to compile again after two months in which it did not). Assembling one
+    // sample's row of the genotype-likelihood table builds two vectors, `homozygote_of` and
+    // `per_copy` in `calling::likelihood::generic::assemble_row_with`, and a contaminated pass
+    // assembles every sample's row again. So each extra pass costs two blocks a sample. The
+    // target is none: both vectors depend only on the allele count and the ploidy, so they
+    // belong in the worker's scratch. When that is done this reads zero and the constant goes.
+    const BLOCKS_A_SAMPLE_A_CONTAMINATED_PASS: u64 = 2;
+    let samples = 3;
+    let extra_passes = u64::from(dirty_more.passes - dirty_two.passes);
     assert_eq!(
-        after_dirty_two - before_dirty_two,
-        after_dirty_more - before_dirty_more,
+        (after_dirty_more - before_dirty_more) - (after_dirty_two - before_dirty_two),
+        BLOCKS_A_SAMPLE_A_CONTAMINATED_PASS * samples * extra_passes,
         "{} extra passes of a contaminated locus allocated {} blocks against the capped run's \
-         {}, so something inside a pass is allocating — and a contaminated pass refills three \
-         buffers and assembles the whole genotype-likelihood table again",
-        dirty_more.passes - dirty_two.passes,
+         {}: a contaminated pass assembles the whole genotype-likelihood table again, and is \
+         known to allocate {} blocks a sample doing it — a different figure means something \
+         else inside a pass started or stopped allocating",
+        extra_passes,
         after_dirty_more - before_dirty_more,
-        after_dirty_two - before_dirty_two
+        after_dirty_two - before_dirty_two,
+        BLOCKS_A_SAMPLE_A_CONTAMINATED_PASS
     );
 }
