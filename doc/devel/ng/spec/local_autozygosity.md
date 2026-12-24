@@ -523,6 +523,16 @@ reference does not have, or holds a coefficient outside `[0, 1)` (design princip
 fall back to the genome-wide coefficients. An `untrustworthy` sample in the file is not a refusal:
 it is called at its genome-wide coefficient and named in the log (§3.6).
 
+**A parameters file edited by hand is one of these refusals** (review of 2026-12-25). The user
+guide tells the user to change a value by editing the file (`doc/user/parameters.md`, "Changing
+a value"); any edit outside `[autozygosity]` and the first pass's `[misplacement]` rows changes
+the `parameters-digest`, and the segments were estimated under the numbers the file held before
+it. The refusal says so and names `--no-inbreeding-segments`, which calls with the edited
+numbers and each sample's genome-wide coefficient. Running `estimate-parameters` again is not a
+way to keep the edit: it fits every number anew. Until 2026-12-24 an edited file was called
+with segments, because the calling run estimated them itself under whatever file it was given;
+whether that is wanted back is open (§7).
+
 **The fitted values** go into the parameters file, as the `[autozygosity]` section with one
 row a sample: `autozygous_segment_bp`, `non_autozygous_segment_bp`, `autozygous_share`,
 `false_heterozygote_rate`, `cluster_share`, `genotype_frequencies` (`cohort_frequency` or
@@ -705,6 +715,11 @@ to 271 MB on the 63, about what the calling run over the same psps takes (§4.1,
     Until 2026-12-24 the estimate ran inside the calling command and took that command's values.
     If that matters, `estimate-parameters` needs the same options, or the segments file has to
     record the values and calling refuse others.
+  - **Segments for a parameters file the user edited** (review of 2026-12-25, §4.3). There is
+    no way to estimate them: `estimate-parameters` refits every number, and `call-from-psps` no
+    longer estimates. The choices are to leave it so (an edited file is called without
+    segments), or to give `estimate-parameters` a way to run only the step under a file it is
+    handed. For the owner.
   - **The fingerprint leaves the regions out.** Harmless since 2026-12-24 where
     `estimate-parameters` walks everything the psps cover (§6).
   - **Thousands of samples**: the first pass and the fit now add their time and memory to

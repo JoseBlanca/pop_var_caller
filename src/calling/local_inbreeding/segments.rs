@@ -189,6 +189,12 @@ pub struct SegmentsFingerprint {
     pub psp_set: u64,
 }
 
+/// **The two ways on from a segments file calling cannot use**, which every refusal below ends
+/// with: the reader has a calling run that stopped, and needs to know what to type next.
+const WAYS_ON: &str = "run `pvc estimate-parameters` again for this run's psps, which writes the \
+     parameters file and its segments together; or give --no-inbreeding-segments to call with \
+     each sample's genome-wide inbreeding coefficient";
+
 /// Errors reading a segments file, or matching it to a run.
 #[derive(Debug, thiserror::Error)]
 pub enum SegmentsFileError {
@@ -205,26 +211,52 @@ pub enum SegmentsFileError {
         #[source]
         source: std::io::Error,
     },
-    #[error("{path}, line {line}: {problem}")]
+    #[error(
+        "{path}, line {line}: {problem}. The file is not as `pvc estimate-parameters` wrote it: \
+         {WAYS_ON}"
+    )]
     Malformed {
         path: PathBuf,
         line: usize,
         problem: String,
     },
+    /// The parameters file the run was given is not the one the segments were estimated under.
     #[error(
-        "{path} was computed from {what} other than this run's (file {found:016x}, run {expected:016x}): \
-         run `pvc estimate-parameters` again for this run's psps, which writes the parameters \
-         file and its segments together"
+        "the inbreeding segments in {path} were estimated under other numbers than this run's \
+         parameters file holds (digest {found:016x} in the segments file, {expected:016x} for the \
+         parameters file): the parameters file was edited or replaced after `pvc \
+         estimate-parameters` wrote the two files, or they were written by another build of pvc. \
+         Segments hold only for the numbers they were estimated under. To call with the \
+         parameters file as it is now, give --no-inbreeding-segments: every sample is then called \
+         with its genome-wide inbreeding coefficient. Or run `pvc estimate-parameters` again, \
+         which writes both files anew and keeps no edit"
     )]
-    Mismatch {
+    OtherParameters {
         path: PathBuf,
-        what: &'static str,
         found: u64,
         expected: u64,
     },
-    #[error("{path} holds no segments for sample {sample}, which this run calls")]
+    /// The psps the run was given are not the ones the segments were estimated from.
+    #[error(
+        "the inbreeding segments in {path} were estimated from other psps than this run's \
+         (digest {found:016x} in the segments file, {expected:016x} for this run's psps): a psp \
+         was written again, added or left out since `pvc estimate-parameters` ran. Either \
+         {WAYS_ON}"
+    )]
+    OtherPsps {
+        path: PathBuf,
+        found: u64,
+        expected: u64,
+    },
+    #[error(
+        "{path} holds no segments for sample {sample}, which this run calls. The file is not as \
+         `pvc estimate-parameters` wrote it: {WAYS_ON}"
+    )]
     SampleMissing { path: PathBuf, sample: String },
-    #[error("{path}: contig {contig} is not in this run's reference")]
+    #[error(
+        "{path}: contig {contig} is not in this run's reference. The file is not as `pvc \
+         estimate-parameters` wrote it for this reference: {WAYS_ON}"
+    )]
     UnknownContig { path: PathBuf, contig: String },
 }
 
@@ -307,23 +339,27 @@ pub fn read_segments_file(
             &format!("format {format}, and this build reads 3"),
         ));
     }
-    for (key, what, expected_digest) in [
-        (
-            PARAMETERS_DIGEST_KEY,
-            "a parameters file",
-            expected.parameters,
-        ),
-        (PSP_SET_DIGEST_KEY, "a psp set", expected.psp_set),
+    for (key, expected_digest, is_the_parameters) in [
+        (PARAMETERS_DIGEST_KEY, expected.parameters, true),
+        (PSP_SET_DIGEST_KEY, expected.psp_set, false),
     ] {
         let value = header(key)?;
         let found = u64::from_str_radix(&value, 16)
             .map_err(|_| malformed(0, &format!("{key} is not hexadecimal")))?;
         if found != expected_digest {
-            return Err(SegmentsFileError::Mismatch {
-                path: path.to_path_buf(),
-                what,
-                found,
-                expected: expected_digest,
+            let path = path.to_path_buf();
+            return Err(if is_the_parameters {
+                SegmentsFileError::OtherParameters {
+                    path,
+                    found,
+                    expected: expected_digest,
+                }
+            } else {
+                SegmentsFileError::OtherPsps {
+                    path,
+                    found,
+                    expected: expected_digest,
+                }
             });
         }
     }
@@ -531,10 +567,7 @@ mod tests {
         };
         assert!(matches!(
             read_segments_file(&path, other, &["plant".to_owned()], &index),
-            Err(SegmentsFileError::Mismatch {
-                what: "a parameters file",
-                ..
-            })
+            Err(SegmentsFileError::OtherParameters { .. })
         ));
         assert!(matches!(
             read_segments_file(&path, fingerprint, &["other".to_owned()], &index),
@@ -560,6 +593,79 @@ mod tests {
         SegmentsFingerprint {
             parameters: 7,
             psp_set: 9,
+        }
+    }
+
+    /// **Every refusal of a segments file names both ways on**: running `estimate-parameters`
+    /// again, and the flag that calls without segments. The reader has a calling run that
+    /// stopped. Until the review of 2026-12-25 only the missing file's refusal named the flag:
+    /// a parameters file edited by hand, which the user guide tells the user to do
+    /// (`doc/user/parameters.md`, "Changing a value"), was answered with "run `pvc
+    /// estimate-parameters` again", which writes the file anew and loses the edit.
+    #[test]
+    fn every_refusal_names_both_ways_on() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let index: HashMap<String, u32> = [("chr1".to_owned(), 1)].into();
+        let plant = ["plant".to_owned()];
+        let good = "sample\tplant\t0.5\t1\tsegments\nchr1\t1\t0.9\n";
+        let refusal = |body: &str, expected: SegmentsFingerprint, samples: &[String]| {
+            let path = written_segments_file(dir.path(), body);
+            read_segments_file(&path, expected, samples, &index)
+                .expect_err("refused")
+                .to_string()
+        };
+        let other_parameters = refusal(
+            good,
+            SegmentsFingerprint {
+                parameters: 8,
+                psp_set: 9,
+            },
+            &plant,
+        );
+        assert!(
+            other_parameters.contains("edited") && other_parameters.contains("keeps no edit"),
+            "{other_parameters}"
+        );
+        let other_psps = refusal(
+            good,
+            SegmentsFingerprint {
+                parameters: 7,
+                psp_set: 10,
+            },
+            &plant,
+        );
+        assert!(other_psps.contains("other psps"), "{other_psps}");
+        let refusals = [
+            other_parameters,
+            other_psps,
+            // A block cut short, a sample with no block, a contig the reference lacks.
+            refusal(
+                "sample\tplant\t0.5\t3\tsegments\nchr1\t1\t0.9\n",
+                fingerprint_7_9(),
+                &plant,
+            ),
+            refusal(good, fingerprint_7_9(), &["another".to_owned()]),
+            refusal(
+                "sample\tplant\t0.5\t1\tsegments\nchr9\t1\t0.9\n",
+                fingerprint_7_9(),
+                &plant,
+            ),
+            read_segments_file(
+                &dir.path().join("absent"),
+                fingerprint_7_9(),
+                &plant,
+                &index,
+            )
+            .expect_err("refused")
+            .to_string(),
+        ];
+        for refused in refusals {
+            for way_on in ["pvc estimate-parameters", "--no-inbreeding-segments"] {
+                assert!(
+                    refused.contains(way_on),
+                    "{way_on:?} is missing from: {refused}"
+                );
+            }
         }
     }
 

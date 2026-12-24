@@ -79,7 +79,10 @@ section.
 
 ## Changing a value
 
-Edit the file and pass it to the calling step with `--parameters`. To change one built-in value in
+Edit the file and pass it to the calling step with `--parameters`. If the file has inbreeding
+segments beside it, `call-from-psps` then refuses it, because the segments were estimated with
+the values the file had before the edit: add `--no-inbreeding-segments`, and every sample is
+called with its genome-wide F. To change one built-in value in
 direct mode, run once without `--parameters`. The log of that run contains the values it used,
 between the lines `# ---- parameters file begins ----` and `# ---- parameters file ends ----`.
 That block is itself a valid parameters file: copy it out, edit it and pass it back with

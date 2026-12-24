@@ -627,3 +627,48 @@ fn the_help_names_the_flag_and_the_output_is_required() {
     let help = String::from_utf8_lossy(&help.stdout);
     assert!(help.contains("autozygosity_segments.tsv"), "{help}");
 }
+
+/// **A parameters file edited after `estimate-parameters` wrote it is refused with its segments,
+/// and the refusal says how to call with the edit**: `--no-inbreeding-segments`.
+///
+/// The user guide tells the user to change a value by editing the file
+/// (`doc/user/parameters.md`, "Changing a value"). The segments were estimated under the numbers
+/// the file held, so calling refuses the pair. Until the review of 2026-12-25 the refusal said
+/// only to run `estimate-parameters` again, which writes the file anew without the edit.
+#[test]
+fn an_edited_parameters_file_is_refused_and_told_how_to_call_with_the_edit() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_stored_and_fitted(here, &[]);
+    let calls = a_directory_for_calls(here, "calls");
+
+    // One sample's inbreeding coefficient, stated by hand.
+    let fitted = std::fs::read_to_string(here.join(PARAMETERS)).expect("the parameters file");
+    let row = fitted
+        .find("{ sample = \"s1\", inbreeding_coefficient = { value = ")
+        .expect("s1's [inbreeding] row");
+    let value = row + fitted[row..].find("value = ").expect("its value") + "value = ".len();
+    let end = value + fitted[value..].find(',').expect("the value ends");
+    let edited = format!("{}0.5{}", &fitted[..value], &fitted[end..]);
+    assert_ne!(edited, fitted);
+    std::fs::write(here.join(PARAMETERS), edited).expect("rewritten");
+
+    let refused = pvc_refused(&calls, &[], &as_strs(&calling("edited", &[])));
+    for part in [
+        SEGMENTS,
+        "edited",
+        "--no-inbreeding-segments",
+        "keeps no edit",
+    ] {
+        assert!(
+            refused.contains(part),
+            "{part:?} is missing from: {refused}"
+        );
+    }
+    assert!(!calls.join("edited.vcf").exists(), "no VCF is written");
+    pvc(
+        &calls,
+        &[],
+        &as_strs(&calling("with_the_edit", &["--no-inbreeding-segments"])),
+    );
+}
