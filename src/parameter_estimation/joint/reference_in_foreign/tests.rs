@@ -99,3 +99,23 @@ fn no_sample_asked_for_measures_nothing() {
     let out = measured(&[section(&[30]), section(&[0])], &[]);
     assert_eq!(out, vec![ReferenceInForeign::UNMEASURED; 2]);
 }
+
+/// **A position's frequency is over the samples with reads there, not over the cohort.** Four
+/// samples; at the one position sample 0 and sample 1 are homozygous for the alternative,
+/// sample 2 for the reference, and sample 3 has no read. The three samples with reads hold four
+/// copies of six, a frequency of 2/3; without sample 0, `(6 · 2/3 − 2) / 4 = 1/2`, so `1 − p`
+/// is 1/2. Over all four samples the frequency would be 1/2 and `1 − p` 3/4. (Added by the
+/// review of the tests of 2026-12-25: in every other test here every sample has reads at every
+/// position.)
+#[test]
+fn a_sample_without_reads_at_a_position_is_not_counted_in_its_frequency() {
+    let without_reads = GenericEvidence::from_parts(PackedDepthCodes::never_walked(1), Vec::new());
+    let cohort = [section(&[30]), section(&[30]), section(&[0]), without_reads];
+    let out = measured(&cohort, &[true, false, false, false]);
+    assert_eq!(out[0].positions, 1);
+    assert!(
+        (out[0].expected - 0.5).abs() < 1e-6,
+        "{} against 1/2",
+        out[0].expected
+    );
+}

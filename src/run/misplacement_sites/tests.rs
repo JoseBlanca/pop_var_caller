@@ -319,3 +319,24 @@ fn a_read_group_past_the_bound_keeps_a_bounded_sample() {
     assert!(kept.tiers[0].cutoff.is_some(), "the tier overflowed");
     assert_eq!(*kept, first_pass.finish());
 }
+
+/// **A class's base error is the mean over its reads, each observation weighed by its reads.**
+/// Six reference reads at an error of `exp(-3)` each and three alternative reads at `exp(-1)`:
+/// the class's error is `(6 exp(-3) + 3 exp(-1)) / 9`, not the error of the observation added
+/// last. (Added by the review of the tests of 2026-12-25: every other test here gives the two
+/// observations the same error, so the mean was not told from either.)
+#[test]
+fn a_classes_error_is_the_mean_over_its_reads() {
+    let sites = sites_of(&[locus(vec![
+        observation(b"A", 0, &[(TOP, 6)], -18.0),
+        observation(b"C", 0, &[(TOP, 3)], -3.0),
+    ])]);
+    let reads = &sites[&ReadGroupId(0)].tiers[0].sites[0];
+    assert_eq!((reads[0].reference, reads[0].alternative), (6, 3));
+    let expected = (6.0 * crate::float::exp(-3.0) + 3.0 * crate::float::exp(-1.0)) / 9.0;
+    assert!(
+        (reads[0].error - expected).abs() < 1e-15,
+        "{} against {expected}",
+        reads[0].error
+    );
+}

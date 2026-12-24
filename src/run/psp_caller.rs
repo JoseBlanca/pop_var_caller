@@ -3252,6 +3252,28 @@ mod tests {
         assert_eq!(caller.settings.min_site_quality, crate::types::Phred::ZERO);
     }
 
+    /// **Each sample's lowest admitted MAPQ is the one its own psp records**
+    /// (`read-filter-min-mapq`), and 0 for a psp that records none, which bounds nothing. The
+    /// second file records 7, a value no default has. (Added by the review of the tests of
+    /// 2026-12-25: the one test of this compared a walk under the default filter with the
+    /// default, 20, so the built-in constant passed for the psp's own value.)
+    #[test]
+    fn the_lowest_mapq_admitted_is_each_psps_own() {
+        let (_dir, _segmentation, paths) = a_cohort_whose_second_file(|header| {
+            header.writer.record_parameters([(
+                "read-filter-min-mapq".to_owned(),
+                ParameterValue::Integer(7),
+            )]);
+        });
+        let cohort = OpenPspCohort::open(&paths).expect("the two files agree");
+        let lowest: Vec<u8> = cohort
+            .misplacement_shapes()
+            .iter()
+            .map(|shape| shape.lowest_mapq)
+            .collect();
+        assert_eq!(lowest, [0, 7]);
+    }
+
     /// **A caller is not opened over files whose reads were prepared under different
     /// settings** (`run_streaming.md` §6.2), also by code that did not ask the cohort first:
     /// `pvc call-from-psps` asks before it opens the caller, and a caller opened another way
