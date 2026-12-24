@@ -180,6 +180,12 @@ The header carries what is known *before* any record is written:
 - the writer's provenance and the parameters it ran with;
 - **the manifest** (§4.5) — the block cut rule, the look-back window, the stream layout, and each
   field's encoding with its parameters.
+
+**The header does not say whether the read-level indel rule ran when the file was written**, and
+the rule changes what the records hold: [`indel_read_end.md`](indel_read_end.md) §6 says what
+calling then does with a file written before the rule, and that recording it is approved and not
+built.
+
 **One further field is wanted by the cohort merge and is not this document's to add.**
 [`cohort_merge.md`](cohort_merge.md) asks the header to record the **observation reach ceiling** —
 the widest reference span any observation in the file can have, the generator's `max_record_span`

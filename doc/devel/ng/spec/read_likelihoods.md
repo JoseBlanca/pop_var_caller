@@ -2190,6 +2190,15 @@ met by half and a quarter of real SNPs' read sets by chance, which the half-the-
 limits only where the other allele has reads. `PVC_INDEL_READ_END=off` restores the guard for
 every one-base case, for a comparison run.
 
+**Since 2026-12-22 most reads cut short past an indel are changed before they are counted, and
+this rule meets the rest.** The read-level indel rule ([`indel_read_end.md`](indel_read_end.md))
+re-reads each read end, while a sample's reads are collected, against the indels other reads of
+that sample write with a gap, and rewrites or soft-clips it. The reads that reach this rule as a
+spelling cut short are those it left alone, chiefly the reads of a sample in which no read writes
+the indel. With the read-level rule on, a spelling two bases or more apart is also re-read sample by
+sample, by the three-in-four test above, and no longer in every sample; `indel_read_end.md` §5
+gives the reason and the table of what each value of `PVC_INDEL_READ_END` turns on.
+
 **The flank matters only when the read showed more bases than the allele has.** While the read's
 bases fit inside the allele, the extended comparison and the comparison against the allele alone
 give the same answer. So the reference beyond the locus has to be read only for a locus that has
