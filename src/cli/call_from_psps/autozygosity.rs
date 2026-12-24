@@ -305,7 +305,7 @@ fn with_autozygosity(mut file: ParametersFile, mut rows: Vec<AutozygosityRow>) -
 
 /// **The fingerprints of this run's parameters file and psps** (spec §4.3): the parameters
 /// file's text as this build writes it, without `[autozygosity]`; and each psp's sample name and
-/// footer, in the run's order.
+/// footer, whatever order the run names the psps in.
 ///
 /// # Errors
 ///
@@ -314,9 +314,23 @@ pub(super) fn fingerprint_of(
     parameters: &Path,
     psps: &[PathBuf],
 ) -> Result<SegmentsFingerprint, AutozygosityStepError> {
-    let parameters_digest = parameters_digest_of(read_parameters_file(parameters)?);
-    let mut identity = Vec::new();
+    Ok(SegmentsFingerprint {
+        parameters: parameters_digest_of(read_parameters_file(parameters)?),
+        psp_set: psp_set_digest_of(psps)?,
+    })
+}
+
+/// **The digest of a run's psps**: each psp's sample name and footer, the psps taken in the
+/// order of those bytes and not in the order the run names them. Segments are looked up by sample
+/// name, so the same files named in another order are the same set.
+///
+/// # Errors
+///
+/// When a psp cannot be opened.
+fn psp_set_digest_of(psps: &[PathBuf]) -> Result<u64, AutozygosityStepError> {
+    let mut identities = Vec::with_capacity(psps.len());
     for path in psps {
+        let mut identity = Vec::new();
         let reader = PspReader::open(path).map_err(|source| AutozygosityStepError::Psp {
             path: path.clone(),
             source,
@@ -334,11 +348,10 @@ pub(super) fn fingerprint_of(
         ] {
             identity.extend_from_slice(&word.to_le_bytes());
         }
+        identities.push(identity);
     }
-    Ok(SegmentsFingerprint {
-        parameters: parameters_digest,
-        psp_set: xxhash_rust::xxh3::xxh3_64(&identity),
-    })
+    identities.sort_unstable();
+    Ok(xxhash_rust::xxh3::xxh3_64(&identities.concat()))
 }
 
 /// What the fit did, for the log and the report.
@@ -838,5 +851,34 @@ mod tests {
                 "{part:?} is missing from: {message}"
             );
         }
+    }
+
+    /// **The psps' digest is the same whatever order the run names them in.** Segments are looked
+    /// up by sample name, so the same psps listed in another order are the same psp set; hashed
+    /// in the run's order, a `use` run that listed them differently from the `estimate` run was
+    /// refused as "computed from a psp set other than this run's".
+    #[test]
+    fn the_psp_set_digest_does_not_depend_on_the_order_of_the_psps() {
+        use crate::psp::writer::PspWriter;
+        use crate::psp::writer::tests_support::{a_header, a_record};
+        let dir = tempfile::tempdir().expect("a directory");
+        let psp_of = |sample: &str, start: u64| {
+            let path = dir.path().join(format!("{sample}.psp"));
+            let mut header = a_header(1_000_000);
+            header.sample = sample.to_owned();
+            let mut writer = PspWriter::create(&path, header).expect("a header");
+            writer.push(&a_record(0, start, 1)).expect("a record");
+            let _ = writer.finish(b"a summary").expect("it finishes");
+            path
+        };
+        let (one, other) = (psp_of("plant_b", 500), psp_of("plant_a", 900));
+        let in_order = psp_set_digest_of(&[one.clone(), other.clone()]).expect("both open");
+        let reversed = psp_set_digest_of(&[other.clone(), one]).expect("both open");
+        assert_eq!(in_order, reversed);
+        assert_ne!(
+            in_order,
+            psp_set_digest_of(&[other]).expect("it opens"),
+            "a psp fewer is another set"
+        );
     }
 }

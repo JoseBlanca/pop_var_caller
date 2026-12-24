@@ -478,7 +478,10 @@ sample<TAB><name><TAB><genome-wide mixture><TAB><segment count><TAB><outcome>
   section, the first pass's own rows, or raising a format-12 file to 13 does not change the
   digest.
 - **`psp-set-digest`** is a 64-bit xxh3 of each psp's sample name and footer (block-index and trailer
-  offsets and lengths, block count, block-index checksum), in the run's order.
+  offsets and lengths, block count, block-index checksum), the psps sorted by those bytes — by
+  sample name first — so that the same psps named in another order are the same set. (Until
+  2026-12-24 they were hashed in the run's order; a segments file of two or more samples written
+  before then matches only if its psps were named in sample-name order.)
 - **The genome-wide mixture** is the coefficient at the sample's realised autozygous share, used on a
   contig where the sample has no segment; 0 for a sample with no segments.
 - **`outcome`** is §3.6's: only a `segments` sample has segment lines. A `not_inbred` or `declared`
