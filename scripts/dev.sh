@@ -166,7 +166,7 @@ fi
 # **`PVC_*` is forwarded too, added 2026-12-13.** pvc reads its measurement
 # switches from the environment (`PVC_AUTOZYGOSITY`, `PVC_POP_STRUCTURE`, ...),
 # and the benchmark suite runs pvc inside this container, so
-# `PVC_AUTOZYGOSITY=estimate-and-call benchmarks/suite/run_suite.sh` would
+# `PVC_AUTOZYGOSITY=off benchmarks/suite/run_suite.sh` would
 # otherwise measure the default and label it as the switch.
 #
 # `compgen -e` lists exported names only, so shell-local variables cannot leak
