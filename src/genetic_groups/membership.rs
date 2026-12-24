@@ -114,6 +114,10 @@ impl GroupMembership {
     ///
     /// [`GroupMembershipError`] for no groups, no samples, a row of the wrong length, a share
     /// outside `[0, 1]`, or a row that does not sum to one within [`SHARES_SUM_TOLERANCE`].
+    ///
+    /// **A row inside the tolerance is held divided by its sum**, so [`Self::shares_of`] returns
+    /// shares that sum to one whatever the file's rounding. A row that already sums to exactly
+    /// one is held as written.
     pub fn try_new(
         group_count: usize,
         shares_by_sample: &[Vec<f64>],
@@ -146,7 +150,10 @@ impl GroupMembership {
             if (sum - 1.0).abs() > SHARES_SUM_TOLERANCE {
                 return Err(GroupMembershipError::DoesNotSumToOne { sample, sum });
             }
-            shares.extend_from_slice(row);
+            // Held divided by their sum, so every later use sees shares that sum to one. A row
+            // that sums to 1.0005 otherwise gives the sample 1.0005 of a genome, which once
+            // turned a genotype's probability negative (review of 2026-12-23, findings 1 and 9).
+            shares.extend(row.iter().map(|share| share / sum));
         }
         if group_count == 1 {
             return Ok(Self::whole_cohort());
@@ -357,6 +364,18 @@ mod tests {
     /// **One group is the whole cohort, whatever its size**: every sample's share is 1, a table
     /// of one group checks like any other and is then held without rows, and no group at all is
     /// refused.
+    #[test]
+    fn a_row_that_sums_near_one_is_held_summing_to_one() {
+        let membership =
+            GroupMembership::try_new(2, &[vec![0.6005, 0.4], vec![0.25, 0.75]]).unwrap();
+        let row = membership.shares_of(0);
+        assert!((row.iter().sum::<f64>() - 1.0).abs() < 1e-15, "{row:?}");
+        // The shares keep their proportion: 0.6005 to 0.4.
+        assert!((row[0] / row[1] - 0.6005 / 0.4).abs() < 1e-12, "{row:?}");
+        // A row that sums to exactly one is held as written.
+        assert_eq!(membership.shares_of(1), &[0.25, 0.75]);
+    }
+
     #[test]
     fn one_group_is_the_whole_cohort() {
         assert!(WHOLE_COHORT.is_whole_cohort());
