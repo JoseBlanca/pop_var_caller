@@ -486,9 +486,13 @@ removing a worktree loses no commit.
   "posterior has no mass" in `call-from-psps` on a cohort in genetic groups (a sample with shares in
   several groups got a negative probability at a three-allele site, 2493955a; commit cfc4c59c was
   not this), and a second stop, `lgamma(0)` (63cb9865). **Still to do: rerun the 300-accession
-  tomato cohort with the fix**, which was not checked on the real data. Open, for the owner: write a
-  degenerate sample as not called instead of stopping the run; divide membership rows by their sum
-  at load; record in a psp file the settings its reads were prepared with (a psp written before
+  tomato cohort with the fix**, which was not checked on the real data. **Owner, 2026-12-24: a
+  sample whose genotype probabilities come out impossible keeps stopping the run, and each such
+  stop is a bug to fix (no `./.` in its place)**; membership rows are divided by their sum at
+  load (approved, branch `normalise-membership`); the psp file records the settings its reads
+  were prepared with (approved, branch `psp-settings`); the read-level rule's specification
+  (approved, branch `readend-spec`) and the large-cohort recipe with its command-line option
+  (approved, not started). Recorded then as open: record in a psp file the settings its reads were prepared with (a psp written before
   2026-12-23 carries the shift check's reach of 60). Also: the shift check's first test is twice as
   fast with the same output (f9dbca03), its 15% on read collection to be re-measured; counting only
   bases of quality 10 or more towards the moved part was measured and rejected (branch
