@@ -23,6 +23,16 @@
 /// within 5 in 10,000 of it.
 pub const SHARES_SUM_TOLERANCE: f64 = 1e-3;
 
+/// **How far a row's sum may lie from one and still be one**: the rounding of adding a handful
+/// of shares and of one division, with room to spare. A row inside it is held as written; a row
+/// outside it (and inside [`SHARES_SUM_TOLERANCE`]) is divided by its sum, after which it is
+/// inside. So a membership written to a parameters file and read again is the same to the bit,
+/// however often.
+///
+/// Rows of twenty shares divided by their sum add up to within 5 in 10^15 of one; this is 200
+/// times that.
+pub const SHARES_SUM_ROUNDING: f64 = 1e-12;
+
 /// **Each group's F_ST from the ancestral population is held inside this range**
 /// (`calling_exact_posterior_groups.md` §3). The lower bound keeps the drift Beta's concentration
 /// `(1 − f)/f` finite; a pair's F_ST is at least its break-even, so a group solved below it means
@@ -116,8 +126,10 @@ impl GroupMembership {
     /// outside `[0, 1]`, or a row that does not sum to one within [`SHARES_SUM_TOLERANCE`].
     ///
     /// **A row inside the tolerance is held divided by its sum**, so [`Self::shares_of`] returns
-    /// shares that sum to one whatever the file's rounding. A row that already sums to exactly
-    /// one is held as written.
+    /// shares that sum to one whatever the file's rounding. **A row that already sums to one,
+    /// to within [`SHARES_SUM_ROUNDING`], is held as written**: dividing it again would move
+    /// its shares by a unit in the last place, and for about one row in twenty of three groups
+    /// or more would go on moving them at every reading.
     pub fn try_new(
         group_count: usize,
         shares_by_sample: &[Vec<f64>],
@@ -153,7 +165,15 @@ impl GroupMembership {
             // Held divided by their sum, so every later use sees shares that sum to one. A row
             // that sums to 1.0005 otherwise gives the sample 1.0005 of a genome, which once
             // turned a genotype's probability negative (review of 2026-12-23, findings 1 and 9).
-            shares.extend(row.iter().map(|share| share / sum));
+            //
+            // Not a row whose sum is one already but for rounding: a divided row sums to one
+            // only to the last place or two, so dividing whatever does not sum to exactly one
+            // divides the same row again each time it is read back.
+            if (sum - 1.0).abs() <= SHARES_SUM_ROUNDING {
+                shares.extend_from_slice(row);
+            } else {
+                shares.extend(row.iter().map(|share| share / sum));
+            }
         }
         if group_count == 1 {
             return Ok(Self::whole_cohort());
@@ -374,6 +394,65 @@ mod tests {
         assert!((row[0] / row[1] - 0.6005 / 0.4).abs() < 1e-12, "{row:?}");
         // A row that sums to exactly one is held as written.
         assert_eq!(membership.shares_of(1), &[0.25, 0.75]);
+    }
+
+    /// The rows of [`GroupMembership`], one `Vec` a sample: what a parameters file is written
+    /// from.
+    fn rows_of(membership: &GroupMembership, samples: usize) -> Vec<Vec<f64>> {
+        (0..samples)
+            .map(|sample| membership.shares_of(sample).to_vec())
+            .collect()
+    }
+
+    /// **A membership built from its own rows is the same to the bit**: what a run writes to
+    /// the parameters file and the next run reads. Before 2026-12-25 every row that did not sum
+    /// to exactly one was divided again at each reading: of rows of three shares rounded to
+    /// four decimals, as the group fit writes them, about 1 in 20 changed at the second reading
+    /// and went on changing.
+    #[test]
+    fn a_membership_read_back_from_its_own_rows_does_not_change() {
+        // Shares as the fit rounds them, from a fixed sequence: 3,000 rows of three, four and
+        // five groups.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut draw = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for groups in [3usize, 4, 5] {
+            let rows: Vec<Vec<f64>> = (0..1_000)
+                .map(|_| {
+                    let raw: Vec<f64> = (0..groups).map(|_| draw() + 1e-3).collect();
+                    let total: f64 = raw.iter().sum();
+                    raw.iter()
+                        .map(|share| (share / total * 1e4).round() / 1e4)
+                        .collect()
+                })
+                .collect();
+            let first = GroupMembership::try_new(groups, &rows).expect("shares of each sample");
+            let second = GroupMembership::try_new(groups, &rows_of(&first, rows.len()))
+                .expect("its own rows");
+            let changed = (0..rows.len())
+                .filter(|&sample| first.shares_of(sample) != second.shares_of(sample))
+                .count();
+            assert_eq!(
+                changed, 0,
+                "rows of {groups} shares changed at the second reading"
+            );
+        }
+    }
+
+    /// **A row that sums to one but for the rounding of the sum is held as written.** These
+    /// three four-decimal shares add up to 0.9999999999999999 in floating point; divided by
+    /// that, each would move by a unit in its last place, and the parameters file would show
+    /// 0.42010000000000003 for a share the fit wrote as 0.4201.
+    #[test]
+    fn a_row_that_sums_to_one_but_for_rounding_is_held_as_written() {
+        let row = vec![0.4201, 0.2783, 0.3016];
+        assert_ne!(row.iter().sum::<f64>(), 1.0, "the case this is about");
+        let membership = GroupMembership::try_new(3, &[row.clone()]).unwrap();
+        assert_eq!(membership.shares_of(0), row.as_slice());
     }
 
     #[test]
