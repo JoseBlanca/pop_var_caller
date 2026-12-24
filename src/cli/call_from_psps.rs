@@ -72,39 +72,6 @@ use crate::run::{OpenPspCohort, PspVariantCaller, RunError, StoredCohortInputs};
 use crate::types::InbreedingF;
 use crate::vcf::writer::{VcfWriteError, VcfWriter, is_standard_output};
 
-/// **Put into the log what the cohort's psp files record of how they were written**
-/// (`run::read_preparation_provenance`): the build and the read-preparation settings the files
-/// agree on. On the terminal as well: a note for a setting this pvc would write otherwise, and
-/// a warning for files that record none, for a setting they disagree on, and for the read-end
-/// rule recorded with another value than this run's. Nothing is refused.
-fn say_what_the_psp_files_record(cohort: &OpenPspCohort) {
-    use crate::run::read_preparation_provenance::{ReadPreparation, what_the_psp_files_record};
-
-    let in_force = ReadPreparation::in_force(
-        &crate::locus_generation::pileup::PileupGeneratorConfig::default(),
-    )
-    .parameters();
-    let said = what_the_psp_files_record(
-        cohort
-            .paths()
-            .iter()
-            .map(std::path::PathBuf::as_path)
-            .zip(cohort.headers()),
-        &in_force,
-    );
-    // The list is the same on every run of one cohort, so it goes to the log and not the
-    // terminal, as the command's own options do.
-    for line in said.lines {
-        tracing::debug!("{line}");
-    }
-    for note in said.notes {
-        tracing::info!("{note}");
-    }
-    for warning in said.warnings {
-        tracing::warn!("{warning}");
-    }
-}
-
 #[cfg(test)]
 mod tests;
 
@@ -708,11 +675,15 @@ fn run_one_pass(
     // reference — each file is compared with the reference when the caller is built.
     let cohort =
         OpenPspCohort::open(&paths).map_err(|source| CallFromPspsCliError::Run { source })?;
-    // **What the files say of how they were written**: the build, and the settings their reads
-    // were prepared with, which calling cannot see in the reads themselves. Said once a
-    // command, not again by the calling pass that follows a first pass over the same files.
+    // **What the files say of how they were written, and the refusal of a cohort whose reads
+    // were not prepared alike** (`run_streaming.md` §6.2), before the reference is read. Said
+    // once a command, not again by the calling pass that follows a first pass over the same
+    // files.
+    let written = cohort
+        .how_the_files_were_written()
+        .map_err(|source| CallFromPspsCliError::Run { source })?;
     if reused_log.is_none() {
-        say_what_the_psp_files_record(&cohort);
+        crate::cli::psp_inputs::say_how_the_psps_were_written(&written);
     }
     let analysed = ground_to_call(args, &cohort)?;
     // **What the psps cover, named once for the log and the report**: a job over one chromosome
@@ -916,12 +887,18 @@ fn run_one_pass(
     .map_err(|source| CallFromPspsCliError::Run { source })?
     .with_psp_prefetch_budget(args.psp_prefetch_bytes)
     .with_max_reads_per_position(args.read_cap())
-    .with_settings(calling_run::calling_settings(
-        args.max_depth,
-        explain.as_ref().map(|(regions, _)| regions),
-        args.calling.min_site_quality,
-        args.calling.low_base_quality_weight,
-    ));
+    .with_settings(crate::run::callers::CallingSettings {
+        // **The read-end rule is the files', not this run's**: their reads were collected by
+        // another run, and calling has to re-read an indel cut short the way that fits how
+        // they were collected (`indel_read_end.md` §5, §6).
+        read_end_rule: written.read_end_rule,
+        ..calling_run::calling_settings(
+            args.max_depth,
+            explain.as_ref().map(|(regions, _)| regions),
+            args.calling.min_site_quality,
+            args.calling.low_base_quality_weight,
+        )
+    });
     let sample_names: Vec<String> = caller.sample_names().map(str::to_owned).collect();
     let contig_names: Vec<String> = contigs
         .entries

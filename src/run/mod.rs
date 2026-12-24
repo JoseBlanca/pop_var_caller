@@ -141,6 +141,13 @@ pub enum RunError {
         an_off: String,
     },
 
+    /// **The psps of one run were not prepared alike**: they record different values of a
+    /// read-preparation setting, or some were written under the read-level rule and others
+    /// before any record (`run_streaming.md` §6.2). The refusal names the setting, the values
+    /// and the files.
+    #[error(transparent)]
+    ReadPreparation(#[from] read_preparation_provenance::ReadPreparationRefusal),
+
     /// **The autozygosity step's first pass stopped because what it hands its sites to
     /// refused one** — the emission file would not take it. The refusal itself is reported by
     /// the step, which holds it.

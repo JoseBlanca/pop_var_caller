@@ -367,6 +367,27 @@ impl OpenPspCohort {
         }
     }
 
+    /// **What the files record of how they were written**: the build, the read-preparation
+    /// settings, and the read-end rule calling is to use (`run_streaming.md` §6.1, §6.2), for
+    /// the command to put in its log.
+    ///
+    /// # Errors
+    ///
+    /// [`RunError::ReadPreparation`] where the files' reads were not prepared alike.
+    pub fn how_the_files_were_written(
+        &self,
+    ) -> Result<super::read_preparation_provenance::WhatThePspFilesRecord, RunError> {
+        use super::read_preparation_provenance::{ReadPreparation, what_the_psp_files_record};
+        let in_force = ReadPreparation::in_force(
+            &crate::locus_generation::pileup::PileupGeneratorConfig::default(),
+        )
+        .parameters();
+        Ok(what_the_psp_files_record(
+            self.paths.iter().map(PathBuf::as_path).zip(self.headers()),
+            &in_force,
+        )?)
+    }
+
     #[cfg(test)]
     /// The widest reference span an observation in this cohort can have — what the merge sizes
     /// its cache for (`cohort_merge.md` §13).

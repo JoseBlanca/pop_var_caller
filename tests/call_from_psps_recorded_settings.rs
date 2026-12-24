@@ -1,12 +1,15 @@
-//! **`pvc call-from-psps` on psp files whose reads were prepared under different settings**, as a
-//! person meets it: the `pvc` binary writes two samples' psps, one with the shift check's reach
-//! of today and one with `PVC_SHIFT_REACH=60`, the reach before 2026-12-23, and is then asked to
-//! call them together.
+//! **`pvc` on psp files whose reads were prepared under different settings**, as a person meets
+//! it: the binary writes the psps, and is then asked to fit and to call them.
 //!
-//! The library's tests (`src/run/read_preparation_provenance.rs`) pin what is said for each
-//! case from headers built by hand. This one adds what only the process can show: the setting
-//! reaches the file from the environment of the run that wrote it, and the calling run prints
-//! the warning on the terminal and writes the settings into its log, and still calls.
+//! The library's tests (`src/run/read_preparation_provenance.rs`) pin what is said and what is
+//! refused, from headers built by hand. These add what only the process can show:
+//!
+//! - a setting reaches the file from the environment of the run that wrote it, and a cohort
+//!   whose files hold two values of it is refused by `call-from-psps` and by
+//!   `estimate-parameters`, with a failing exit status and no output file;
+//! - calling re-reads an indel cut short by the read-end rule **its files record**, whatever
+//!   its own environment says, and takes a file with no record as written before the
+//!   read-level rule.
 
 use std::fs::File;
 use std::io::Write;
@@ -14,22 +17,31 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use noodles_bam as bam;
+use noodles_csi::binning_index::Indexer;
+use noodles_csi::binning_index::index::reference_sequence::bin::Chunk;
+use noodles_csi::binning_index::index::reference_sequence::index::BinnedIndex;
 use noodles_sam as sam;
+use noodles_sam::alignment::Record as _;
+use noodles_sam::alignment::RecordBuf;
+use noodles_sam::alignment::io::Write as _;
+use noodles_sam::alignment::record::cigar::op::{Kind, Op};
+use noodles_sam::alignment::record::data::field::Tag;
+use noodles_sam::alignment::record::{Flags, MappingQuality};
+use noodles_sam::alignment::record_buf::data::field::Value;
+use noodles_sam::alignment::record_buf::{Cigar, QualityScores, Sequence};
 
-/// Run `pvc` with `arguments`, from `directory`, with the shift check's reach set to `reach` or
-/// left to its default. Every other `PVC_*` switch of the test's own environment is taken away,
-/// so the two walks differ in the reach alone.
-fn pvc(directory: &Path, reach: Option<&str>, arguments: &[&str]) -> Output {
+/// Run `pvc` with `arguments`, from `directory`, with the `PVC_*` switches given and no other:
+/// those of the test's own environment are taken away, so two runs differ only in what the test
+/// sets.
+fn pvc(directory: &Path, switches: &[(&str, &str)], arguments: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_pvc"));
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("PVC_") {
             command.env_remove(name);
         }
     }
-    if let Some(reach) = reach {
-        command.env("PVC_SHIFT_REACH", reach);
-    }
     command
+        .envs(switches.iter().copied())
         .args(arguments)
         .current_dir(directory)
         .output()
@@ -43,133 +55,441 @@ fn printed_by(outcome: &Output) -> String {
     printed
 }
 
-/// A reference of one contig of 300 mixed bases, with no repeat to speak of.
-fn a_reference(directory: &Path) -> PathBuf {
+/// Where the reference's deletion begins: the 0-based position of the base before it.
+const BEFORE_THE_DELETION: usize = 300;
+
+/// The six bases one chromosome copy of the sample lacks.
+const DELETED: &[u8; 6] = b"ACGTCG";
+
+/// The bases after them: the same six but for the last, then five of them again. The deletion
+/// can be written anywhere along `ACGTCGACGTC`, so that is the locus, and the deletion's allele
+/// there is `TACGTC`. A read that carries the deletion and stops within six bases of the locus
+/// spells `TACGTC` and then the reference past the locus, `AACGTC`, which is the locus with its
+/// `G` read as `A`; a read with that substitution and no deletion spells the same bases. **The
+/// substitution is the deletion cut short** (`indel_read_end.md` §5).
+const AFTER_THE_DELETION: &[u8; 12] = b"ACGTCAACGTCT";
+
+/// One contig, `chr1`, of 600 mixed bases, holding `T`, [`DELETED`] and [`AFTER_THE_DELETION`]
+/// from [`BEFORE_THE_DELETION`] on.
+fn the_reference_bases() -> Vec<u8> {
     let mut state: u32 = 12_345;
-    let bases: String = (0..300)
+    let mut bases: Vec<u8> = (0..600)
         .map(|_| {
             state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-            b"ACGT"[(state >> 16) as usize % 4] as char
+            b"ACGT"[(state >> 16) as usize % 4]
         })
         .collect();
+    bases[BEFORE_THE_DELETION] = b'T';
+    bases[BEFORE_THE_DELETION + 1..BEFORE_THE_DELETION + 7].copy_from_slice(DELETED);
+    bases[BEFORE_THE_DELETION + 7..BEFORE_THE_DELETION + 19].copy_from_slice(AFTER_THE_DELETION);
+    bases
+}
+
+fn a_reference(directory: &Path) -> PathBuf {
     let path = directory.join("ref.fa");
     let mut fasta = File::create(&path).expect("the FASTA is created");
-    writeln!(fasta, ">chr1\n{bases}").expect("the FASTA is written");
+    writeln!(
+        fasta,
+        ">chr1\n{}",
+        String::from_utf8(the_reference_bases()).expect("ACGT is text")
+    )
+    .expect("the FASTA is written");
     path
 }
 
-/// A BAM of the sample `sample` over that reference, holding no reads, with its `.csi` beside
-/// it: enough for a walk to write a psp, whose header is what this test reads.
-fn an_empty_alignment_file(directory: &Path, sample: &str) -> PathBuf {
+/// **The reads of a sample that carries the deletion on one chromosome copy and the
+/// substitution on the other**: 16 reads of each, of 120 bases, every one crossing the locus
+/// with 30 bases or more to spare, half lying mostly left of it and half mostly right. The
+/// shape of GIAB HG06807 chr14:73,937,068, a true `1|2`.
+///
+/// No read stops near the locus, so the read-level rule changes none of them: the psp holds the
+/// same reads whichever read-end rule it was written under, and only calling differs.
+fn the_reads_of_a_deletion_and_a_snp(read_group: &str) -> Vec<RecordBuf> {
+    const READ: usize = 120;
+    let reference = the_reference_bases();
+    let mut reads = Vec::new();
+    for index in 0..16 {
+        let start = BEFORE_THE_DELETION - 90 + 4 * index;
+        let before = BEFORE_THE_DELETION + 1 - start;
+        let after_from = BEFORE_THE_DELETION + 7;
+
+        let mut with_the_deletion = reference[start..=BEFORE_THE_DELETION].to_vec();
+        with_the_deletion.extend_from_slice(&reference[after_from..after_from + READ - before]);
+        let deletion_cigar = vec![
+            Op::new(Kind::Match, before),
+            Op::new(Kind::Deletion, DELETED.len()),
+            Op::new(Kind::Match, READ - before),
+        ];
+
+        let mut with_the_snp = reference[start..start + READ].to_vec();
+        with_the_snp[BEFORE_THE_DELETION + 6 - start] = b'A';
+
+        for (kind, sequence, cigar) in [
+            ("del", with_the_deletion, deletion_cigar),
+            ("snp", with_the_snp, vec![Op::new(Kind::Match, READ)]),
+        ] {
+            let flags = if index % 2 == 0 {
+                Flags::empty()
+            } else {
+                Flags::REVERSE_COMPLEMENTED
+            };
+            let mut record = RecordBuf::builder()
+                .set_name(format!("{kind}-{index}").as_bytes())
+                .set_reference_sequence_id(0)
+                .set_flags(flags)
+                .set_mapping_quality(MappingQuality::new(60).expect("mapq in range"))
+                .set_alignment_start(
+                    noodles_core::Position::try_from(start + 1).expect("a 1-based position"),
+                )
+                .set_cigar(Cigar::from(cigar))
+                .set_quality_scores(QualityScores::from(vec![35_u8; sequence.len()]))
+                .set_sequence(Sequence::from(sequence))
+                .build();
+            record.data_mut().insert(
+                Tag::READ_GROUP,
+                Value::String(read_group.as_bytes().to_vec().into()),
+            );
+            reads.push(record);
+        }
+    }
+    reads
+}
+
+/// A BAM of the sample `sample` over the reference, holding `reads`, with its `.csi` beside it.
+/// pvc refuses an unindexed file and never builds an index itself.
+fn an_alignment_file(directory: &Path, sample: &str, reads: &[RecordBuf]) -> PathBuf {
     let header: sam::Header = format!(
-        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:300\n@RG\tID:rg-{sample}\tSM:{sample}\n"
+        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:600\n@RG\tID:rg-{sample}\tSM:{sample}\n"
     )
     .parse()
     .expect("the SAM header parses");
     let path = directory.join(format!("{sample}.bam"));
     let mut writer = bam::io::Writer::new(File::create(&path).expect("the BAM is created"));
     writer.write_header(&header).expect("the header is written");
+    for read in reads {
+        writer
+            .write_alignment_record(&header, read)
+            .expect("the read is written");
+    }
     writer.try_finish().expect("the BAM is finished");
-    let index = noodles_csi::binning_index::Indexer::<
-        noodles_csi::binning_index::index::reference_sequence::index::BinnedIndex,
-    >::default()
-    .build(1);
-    noodles_csi::fs::write(directory.join(format!("{sample}.bam.csi")), &index)
-        .expect("the index is written");
+
+    // One chunk a read, as `samtools index -c` would give: 16 kb leaf bins, depth 6.
+    let mut reader = bam::io::reader::Builder
+        .build_from_path(&path)
+        .expect("the BAM opens");
+    reader.read_header().expect("the header reads");
+    let mut indexer: Indexer<BinnedIndex> = Indexer::new(14, 6);
+    let mut chunk_start = reader.get_ref().virtual_position();
+    let mut record = bam::Record::default();
+    while reader.read_record(&mut record).expect("a record reads") != 0 {
+        let chunk_end = reader.get_ref().virtual_position();
+        let context = (
+            record
+                .reference_sequence_id()
+                .expect("a mapped read")
+                .expect("a contig"),
+            record
+                .alignment_start()
+                .expect("a mapped read")
+                .expect("a start"),
+            record
+                .alignment_end()
+                .expect("a mapped read")
+                .expect("an end"),
+            true,
+        );
+        indexer
+            .add_record(Some(context), Chunk::new(chunk_start, chunk_end))
+            .expect("the index takes the read");
+        chunk_start = chunk_end;
+    }
+    noodles_csi::fs::write(
+        directory.join(format!("{sample}.bam.csi")),
+        &indexer.build(1),
+    )
+    .expect("the index is written");
     path
 }
 
-/// Write `sample`'s psp into `psps/`, with the reach given.
-fn walk(here: &Path, reference: &str, sample: &str, reach: Option<&str>) {
-    let alignments = an_empty_alignment_file(here, sample);
+/// Write `sample`'s psp into `output_dir`, from `reads`, under the switches given.
+fn walk(
+    here: &Path,
+    reference: &str,
+    sample: &str,
+    reads: &[RecordBuf],
+    switches: &[(&str, &str)],
+    output_dir: &str,
+) {
+    let alignments = an_alignment_file(here, sample, reads);
     let outcome = pvc(
         here,
-        reach,
+        switches,
         &[
             "generate-psps",
             "--reference",
             reference,
             "--alignment",
             alignments.to_str().expect("a UTF-8 path"),
+            "--generic-path-only",
             "--output-dir",
-            "psps",
+            output_dir,
         ],
     );
     printed_by(&outcome);
 }
 
-/// **Two psps written with reaches of 500 and 60 are called together, with a warning that names
-/// the setting, both values and both files**, on the terminal and in the log. Two written alike
-/// are called with no such warning, and the log lists the reach they share.
+/// **A copy of `psp` as a pvc before 2026-12-24 wrote it: with no record of how its reads were
+/// prepared.** Every `read-preparation-` key of the header is respelled, at the same length, as
+/// a key no reader looks for, and so is `commit`: the header is the same number of bytes, so
+/// nothing after it moves, and it reads as a header that records neither.
+fn without_the_record(psp: &Path, copy: &Path) {
+    let mut bytes = std::fs::read(psp).expect("the psp reads");
+    let mut respelled = 0;
+    for (written, unread) in [
+        (&b"read-preparation-"[..], &b"read-preparatiom-"[..]),
+        (&b"\ncommit = "[..], &b"\ncommis = "[..]),
+    ] {
+        let mut from = 0;
+        while let Some(at) = bytes[from..]
+            .windows(written.len())
+            .position(|window| window == written)
+        {
+            bytes[from + at..from + at + written.len()].copy_from_slice(unread);
+            from += at + written.len();
+            respelled += 1;
+        }
+    }
+    assert_eq!(respelled, 13, "twelve settings and the commit");
+    std::fs::write(copy, bytes).expect("the copy is written");
+}
+
+/// The records of a VCF: its lines that are not header lines.
+fn records_of(vcf: &Path) -> Vec<String> {
+    std::fs::read_to_string(vcf)
+        .expect("the VCF reads")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// **Two psps written with shift-check reaches of 500 and 60 are refused together** by
+/// `call-from-psps`: a failing exit status, the setting, both values
+/// and both files on the terminal, and no output file. Two written alike are called, with the
+/// settings in the log and not on the terminal.
 #[test]
-fn pvc_warns_of_psps_prepared_under_different_settings_and_still_calls() {
+fn pvc_refuses_psps_prepared_under_different_settings() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let here = directory.path();
     let reference = a_reference(here);
     let reference = reference.to_str().expect("a UTF-8 path");
     printed_by(&pvc(
         here,
-        None,
+        &[],
         &["repeat-catalog", "--reference", reference],
     ));
-    walk(here, reference, "today", None);
-    walk(here, reference, "alike", None);
-    walk(here, reference, "lastweek", Some("60"));
+    walk(here, reference, "today", &[], &[], "psps");
+    walk(here, reference, "alike", &[], &[], "psps");
+    walk(
+        here,
+        reference,
+        "lastweek",
+        &[],
+        &[("PVC_SHIFT_REACH", "60")],
+        "psps",
+    );
+    let refusal = "the psps were written under different read-preparation settings: \
+                   read-preparation-shift-check-reach-bp is 500 (psps/today.psp) and 60 \
+                   (psps/lastweek.psp); write them again under one, with `pvc generate-psps`";
 
-    let call = |psps: [&str; 2], output: &str| {
-        let outcome = pvc(
+    let call = pvc(
+        here,
+        &[],
+        &[
+            "call-from-psps",
+            "--reference",
+            reference,
+            "--psp",
+            "psps/today.psp",
+            "--psp",
+            "psps/lastweek.psp",
+            "--defaults",
+            "--output",
+            "mixed.vcf",
+        ],
+    );
+    let printed = String::from_utf8_lossy(&call.stderr);
+    assert_eq!(call.status.code(), Some(1), "{printed}");
+    assert!(
+        printed.contains(refusal),
+        "call-from-psps prints:\n{printed}"
+    );
+    assert!(!here.join("mixed.vcf").exists(), "no VCF is written");
+
+    std::fs::create_dir(here.join("alike")).expect("a directory for the second run");
+    let printed = printed_by(&pvc(
+        here,
+        &[],
+        &[
+            "call-from-psps",
+            "--reference",
+            reference,
+            "--psp",
+            "psps/today.psp",
+            "--psp",
+            "psps/alike.psp",
+            "--defaults",
+            "--output",
+            "alike/calls.vcf",
+        ],
+    ));
+    assert!(here.join("alike/calls.vcf").exists(), "{printed}");
+    assert!(
+        !printed.contains("read-preparation-"),
+        "the terminal is not given the list, which is the log's:\n{printed}"
+    );
+    let log = std::fs::read_to_string(here.join("alike/pvc_calls.log")).expect("the run's log");
+    for line in [
+        "build that wrote the psp files: commit ",
+        "read-preparation-shift-check-reach-bp = 500",
+        "read-end rule calling re-reads indels cut short by: reads (recorded in the psp files)",
+    ] {
+        assert!(log.contains(line), "the log holds {line:?}:\n{log}");
+    }
+}
+
+/// **Calling re-reads an indel cut short by the rule its psp files record, not by its own
+/// environment**, on a sample with a deletion on one chromosome copy and, on the other, the
+/// substitution that spells the deletion cut short.
+///
+/// - Psps written under the read-level rule (the default) keep the substitution: both alleles
+///   are called. So they are when the calling run itself is told `one-base`.
+/// - Psps written under `one-base`, the default before 2026-12-22, have the substitution's reads
+///   re-read as the deletion cut short, as calling did then: the substitution is not called.
+///   So they are by a calling run under today's default.
+/// - A psp with no record is called as the second kind, with a warning that says so.
+/// - A psp with no record beside one written under the read-level rule is refused.
+#[test]
+fn pvc_calls_by_the_read_end_rule_its_psps_record() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let here = directory.path();
+    let reference = a_reference(here);
+    let reference = reference.to_str().expect("a UTF-8 path");
+    printed_by(&pvc(
+        here,
+        &[],
+        &["repeat-catalog", "--reference", reference],
+    ));
+    let one_base: &[(&str, &str)] = &[("PVC_INDEL_READ_END", "one-base")];
+    walk(
+        here,
+        reference,
+        "carrier",
+        &the_reads_of_a_deletion_and_a_snp("rg-carrier"),
+        &[],
+        "under_the_rule",
+    );
+    walk(
+        here,
+        reference,
+        "carrier",
+        &the_reads_of_a_deletion_and_a_snp("rg-carrier"),
+        one_base,
+        "before_the_rule",
+    );
+    std::fs::create_dir(here.join("no_record")).expect("a directory for the old psp");
+    without_the_record(
+        &here.join("under_the_rule/carrier.psp"),
+        &here.join("no_record/carrier.psp"),
+    );
+
+    let call = |psp_dir: &str, switches: &[(&str, &str)], output_dir: &str| {
+        std::fs::create_dir(here.join(output_dir)).expect("a directory for the run");
+        let output = format!("{output_dir}/calls.vcf");
+        let printed = printed_by(&pvc(
             here,
-            None,
+            switches,
             &[
                 "call-from-psps",
                 "--reference",
                 reference,
                 "--psp",
-                psps[0],
-                "--psp",
-                psps[1],
+                psp_dir,
                 "--defaults",
                 "--output",
-                output,
+                &output,
             ],
-        );
-        let printed = printed_by(&outcome);
-        assert!(here.join(output).exists(), "the VCF is written: {printed}");
-        printed
+        ));
+        (records_of(&here.join(output)), printed)
     };
-    let disagreement = "read-preparation-shift-check-reach-bp is 500 in psps/today.psp; 60 in \
-                        psps/lastweek.psp";
+    let names_the_snp = |records: &[String]| {
+        records.iter().any(|record| {
+            record
+                .split('\t')
+                .nth(4)
+                .is_some_and(|alt| alt.split(',').any(|allele| allele == "TACGTCAACGTC"))
+        })
+    };
 
-    std::fs::create_dir(here.join("mixed")).expect("a directory for the mixed run");
-    let printed = call(["psps/today.psp", "psps/lastweek.psp"], "mixed/calls.vcf");
+    let (under_the_rule, _) = call("under_the_rule", &[], "a");
     assert!(
-        printed.contains("the psp files were not prepared alike") && printed.contains(disagreement),
-        "the terminal names the setting, the values and the files:\n{printed}"
+        names_the_snp(&under_the_rule),
+        "psps written under the read-level rule keep the substitution:\n{under_the_rule:#?}"
     );
-    let log = std::fs::read_to_string(here.join("mixed/pvc_calls.log")).expect("the run's log");
-    assert!(log.contains(disagreement), "and so does the log:\n{log}");
-    assert!(
-        log.contains("build that wrote the psp files: commit "),
-        "the log names the build:\n{log}"
-    );
-    assert!(
-        log.contains("read-preparation-indel-read-end = reads"),
-        "and a setting the two files share:\n{log}"
+    let (told_one_base, _) = call("under_the_rule", one_base, "b");
+    assert_eq!(
+        told_one_base, under_the_rule,
+        "and the calling run's own PVC_INDEL_READ_END changes nothing"
     );
 
-    std::fs::create_dir(here.join("alike")).expect("a directory for the second run");
-    let printed = call(["psps/today.psp", "psps/alike.psp"], "alike/calls.vcf");
+    let (before_the_rule, _) = call("before_the_rule", &[], "c");
     assert!(
-        !printed.contains("not prepared alike"),
-        "files written alike raise no warning:\n{printed}"
+        !before_the_rule.is_empty() && !names_the_snp(&before_the_rule),
+        "psps written under one-base have the substitution re-read as the deletion cut \
+         short:\n{before_the_rule:#?}"
+    );
+
+    let (no_record, printed) = call("no_record", &[], "d");
+    assert_eq!(
+        no_record, before_the_rule,
+        "a psp with no record is called as one written before the read-level rule"
     );
     assert!(
-        !printed.contains("read-preparation-"),
-        "and the terminal is not given the list, which is the log's:\n{printed}"
+        printed.contains(
+            "the psp file does not record the settings its reads were prepared with (settings \
+             not recorded): no_record/carrier.psp."
+        ) && printed.contains("read-end rule `one-base`"),
+        "and the terminal says so:\n{printed}"
     );
-    let log = std::fs::read_to_string(here.join("alike/pvc_calls.log")).expect("the run's log");
+
+    // **Old beside new**: another sample's psp, written today, with the old one.
+    walk(here, reference, "other", &[], &[], "under_the_rule");
+    let mixed = pvc(
+        here,
+        &[],
+        &[
+            "call-from-psps",
+            "--reference",
+            reference,
+            "--psp",
+            "no_record/carrier.psp",
+            "--psp",
+            "under_the_rule/other.psp",
+            "--defaults",
+            "--output",
+            "mixed.vcf",
+        ],
+    );
+    let printed = String::from_utf8_lossy(&mixed.stderr);
+    assert_eq!(mixed.status.code(), Some(1), "{printed}");
     assert!(
-        log.contains("read-preparation-shift-check-reach-bp = 500"),
-        "the log lists the reach they share:\n{log}"
+        printed.contains(
+            "the psps were written under different read-end rules: \
+             read-preparation-indel-read-end is reads in under_the_rule/other.psp, while \
+             no_record/carrier.psp records no read-preparation settings and is taken as written \
+             before the read-level rule, as `one-base`"
+        ),
+        "{printed}"
     );
+    assert!(!here.join("mixed.vcf").exists(), "no VCF is written");
 }

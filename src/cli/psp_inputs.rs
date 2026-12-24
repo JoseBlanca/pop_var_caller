@@ -17,6 +17,28 @@ use std::path::PathBuf;
 
 use crate::cli::generate_psps::PSP_FILE_EXTENSION;
 
+/// **Put into the log what a cohort's psp files record of how they were written**
+/// (`run::read_preparation_provenance`), for the two commands that open psps.
+///
+/// The build and the read-preparation settings go to the log file. On the terminal as well: a
+/// note for a setting this pvc would write otherwise, and a warning for files that record no
+/// settings.
+pub(crate) fn say_how_the_psps_were_written(
+    said: &crate::run::read_preparation_provenance::WhatThePspFilesRecord,
+) {
+    // The list is the same on every run of one cohort, so it goes to the log and not the
+    // terminal, as the command's own options do.
+    for line in &said.lines {
+        tracing::debug!("{line}");
+    }
+    for note in &said.notes {
+        tracing::info!("{note}");
+    }
+    for warning in &said.warnings {
+        tracing::warn!("{warning}");
+    }
+}
+
 /// Why a `--psp` argument could not be turned into a list of files.
 ///
 /// **Not an error type of its own to render**: each command dresses these in its own error enum,
