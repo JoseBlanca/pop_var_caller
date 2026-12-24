@@ -626,7 +626,7 @@ homozygous only where its parents share a haplotype. With one F for the whole ge
 is too hard on the heterozygotes of the heterozygous stretches and too soft on false
 heterozygotes everywhere else.
 
-So `call-from-psps`, when it is given a parameters file and the ploidy is 2, first looks in each
+So `estimate-parameters`, once it has estimated the parameters, looks in each
 sample for inbreeding segments: stretches of the genome in which the sample's two copies are
 identical by descent. It reads the sample's genotype likelihoods at the two-allele SNPs along
 each chromosome and estimates, at each site, the probability that the sample is inside such a
@@ -648,13 +648,14 @@ Not every sample is called with segments:
   the population cannot be told from an inbred one.
 
 The segments replace the genome-wide F only in the calling prior. The hidden-duplication filter
-and the refinement still use the F of the parameters file. `call-from-alignments` does not look
-for segments, and neither does a run at another ploidy.
+and the refinement still use the F of the parameters file. `call-from-alignments` does not use
+segments, and neither does a run at another ploidy.
 
 The segments are stored in a file beside the parameters file, and what was estimated for each
-sample is written into the parameters file as the `[autozygosity]` section. When a cohort is
-called in several jobs, the segments have to be estimated once for all of them:
-[A large cohort on a cluster](recipes.md#a-large-cohort-on-a-cluster).
+sample is written into the parameters file as the `[autozygosity]` section. `call-from-psps`
+reads both files and calls with the segments; with `--no-inbreeding-segments` it calls with the
+genome-wide F of each sample instead. When a cohort is called in several jobs, they all read the
+same segments: [A large cohort on a cluster](recipes.md#a-large-cohort-on-a-cluster).
 
 ## 8. Calling
 

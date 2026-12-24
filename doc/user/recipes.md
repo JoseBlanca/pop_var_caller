@@ -28,6 +28,10 @@ You can set F instead of estimating it: for instance, to set F to 0 in every sam
 pvc estimate-parameters --reference genome.fa --psp psps/ --output cohort.parameters.toml
 ```
 
+After estimating the parameters, this command looks for the inbreeding segments of each sample
+([Methods § 7](methods.md#inbreeding-segments)). It stores them in a file beside the parameters
+file and adds an `[autozygosity]` section to the parameters file. Keep the two files together.
+
 Call the variants.
 
 ```
@@ -35,10 +39,8 @@ pvc call-from-psps --reference genome.fa --psp psps/ \
     --parameters cohort.parameters.toml --output calls.vcf.gz
 ```
 
-Before it calls, this command looks for the inbreeding segments of each sample
-([Methods § 7](methods.md#inbreeding-segments)). It stores them beside the parameters file and
-adds an `[autozygosity]` section to the parameters file. To call with one F per sample instead,
-add `--inbreeding-segments off`.
+This command calls with the inbreeding segments stored beside the parameters file. To call with
+one F per sample instead, add `--no-inbreeding-segments`.
 
 If the cohort has many samples, you might need to raise the open-file limit for the calling
 step: `call-from-psps` keeps one file open per sample. pvc checks the limit before starting and
@@ -107,7 +109,7 @@ are estimated once for the whole cohort, and each chromosome is then called on i
 pvc generate-psps --reference genome.fa --alignment S1.cram --output-dir psps/
 ```
 
-2. One job estimating the parameters, over every psp:
+2. One job estimating the parameters and the inbreeding segments, over every psp:
 
 ```
 pvc estimate-parameters --reference genome.fa --psp psps/ \
@@ -115,7 +117,8 @@ pvc estimate-parameters --reference genome.fa --psp psps/ \
 ```
 
 One estimate for the whole genome gives the rarer STR classes more data than one estimate per
-chromosome would.
+chromosome would. This job also writes the inbreeding segments, in a file beside the parameters
+file.
 
 3. One BED per chromosome, from the reference's index. Small contigs can go together in one
 BED.
@@ -125,37 +128,22 @@ mkdir -p beds
 awk -v OFS='\t' '{ print $1, 0, $2 > ("beds/" $1 ".bed") }' genome.fa.fai
 ```
 
-4. One job finding the inbreeding segments, over every psp and the whole genome. An inbreeding
-segment is a stretch of a sample's genome in which its two chromosome copies are identical,
-because both come from the same recent ancestor; inside one, pvc takes a heterozygote to be less
-likely. This job writes no VCF: it stores the segments beside the parameters file, and writes
-what it estimated into the parameters file.
+4. One calling job per chromosome, each reading the same psps, the same parameters file and the
+inbreeding segments beside it:
 
 ```
 pvc call-from-psps --reference genome.fa --psp psps/ --parameters cohort.parameters.toml \
-    --inbreeding-segments estimate --threads 48
-```
-
-Like the parameters, the segments are estimated once, from the whole genome. Wait for this job to
-finish before starting the calling jobs.
-
-5. One calling job per chromosome, each reading the same psps and using those segments:
-
-```
-pvc call-from-psps --reference genome.fa --psp psps/ --parameters cohort.parameters.toml \
-    --inbreeding-segments use --regions beds/chr01.bed \
-    --output chr01.vcf.gz --log chr01.log --threads 48
+    --regions beds/chr01.bed --output chr01.vcf.gz --log chr01.log --threads 48
 ```
 
 Give each job its own `--log`, or its own output directory, so that no two jobs write to the
 same log. A job reads only its own chromosome's part of each psp.
 
-Do not leave `--inbreeding-segments use` out: without it each job would estimate the segments
-again, from its own chromosome only, and pvc refuses two such jobs running at the same time. If
-the psps or the parameters file change, repeat step 4: pvc refuses segments that were estimated
-for other psps or other parameters.
+The calling jobs can run at the same time: they only read the parameters file and the
+segments. If the psps change, repeat step 2: pvc refuses segments that were estimated for other
+psps or other parameters.
 
-6. Join the chromosomes, in the reference's order:
+5. Join the chromosomes, in the reference's order:
 
 ```
 bcftools concat -O z -o calls.vcf.gz chr01.vcf.gz chr02.vcf.gz ...

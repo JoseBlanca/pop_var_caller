@@ -25,14 +25,15 @@ alone cannot show whether it carries too few heterozygotes, so with one sample F
 marked `defaulted` in the file. If you prefer another value, state it with
 `estimate-parameters --inbreeding F`.
 
-**The F of the file is one value for the whole genome of a sample.** In a diploid cohort,
-`call-from-psps` also looks for the stretches of each sample's genome that are inbred, the
-inbreeding segments, and inside and outside them it uses its own values instead of this one
-([Methods § 7](methods.md#inbreeding-segments)). It stores the segments in a file beside the
-parameters file, named after it with `.autozygosity_segments.tsv` added, and writes what it
-estimated for each sample into the parameters file, as the `[autozygosity]` section. So this
-command changes the parameters file: it adds that section and, in the `[misplacement]` section,
-the rows it estimates in the same pass over the psps.
+**The F of the file is one value for the whole genome of a sample.**
+`estimate-parameters` also looks for the stretches of each sample's genome that are inbred, the
+inbreeding segments, and inside and outside them `call-from-psps` uses its own values instead of
+this one ([Methods § 7](methods.md#inbreeding-segments)). It stores the segments in a file beside
+the parameters file, named after it with `.autozygosity_segments.tsv` added, and writes what it
+estimated for each sample into the parameters file, as the `[autozygosity]` section. For this it
+reads the records of the psps once, after estimating the other parameters, and in the same pass
+it estimates the rows of the `[misplacement]` section of the samples with fewer than 15 reads a
+position. `call-from-psps` does not change the parameters file.
 
 With one sample, pvc estimates which lengths each class of repeat carries, but not how much that
 varies from one repeat to the next. That variation is written as the *between-repeat share*, a
