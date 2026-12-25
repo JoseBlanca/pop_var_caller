@@ -752,3 +752,135 @@ fn pvc_gives_rewritten_read_ends_their_qualities_back_unless_told_not_to() {
         "switched off, the four rewritten reads are charged quality 0: {summed}"
     );
 }
+
+/// **Both commands that open psp files say, on the terminal and in their log, that the files
+/// were written under a setting this pvc would write otherwise** (`run_streaming.md` §6.2).
+/// Two psps written with a shift-check reach of 60 agree with each other, so nothing is
+/// refused; `call-from-psps` and `estimate-parameters` each print the note, and each log holds
+/// the build, the setting with what this pvc would write, and the read-end rule.
+#[test]
+fn both_commands_say_that_the_psps_were_written_under_another_setting() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let here = directory.path();
+    let reference = a_reference(here);
+    let reference = reference.to_str().expect("a UTF-8 path");
+    printed_by(&pvc(
+        here,
+        &[],
+        &["repeat-catalog", "--reference", reference],
+    ));
+    let at_sixty: &[(&str, &str)] = &[("PVC_SHIFT_REACH", "60")];
+    walk(here, reference, "one", &[], at_sixty, "psps");
+    walk(here, reference, "other", &[], at_sixty, "psps");
+    for (command, output, log) in [
+        ("call-from-psps", "calls.vcf", "calls.log"),
+        ("estimate-parameters", "fitted.toml", "fit.log"),
+    ] {
+        let mut arguments = vec![
+            command,
+            "--reference",
+            reference,
+            "--psp",
+            "psps/",
+            "--output",
+            output,
+            "--log",
+            log,
+        ];
+        if command == "call-from-psps" {
+            arguments.push("--defaults");
+        }
+        let printed = printed_by(&pvc(here, &[], &arguments));
+        assert!(
+            printed.contains(
+                "the psp files were written with read-preparation-shift-check-reach-bp = 60, \
+                 and this pvc would write 500; they are called as they are"
+            ),
+            "{command} prints:\n{printed}"
+        );
+        assert!(here.join(output).exists(), "{command} writes its output");
+        let log = std::fs::read_to_string(here.join(log)).expect("the run's log");
+        for line in [
+            "build that wrote the psp files: commit ",
+            "read-preparation settings recorded in all 2 psp files:",
+            "read-preparation-shift-check-reach-bp = 60 (this pvc would write 500)",
+            "read-end rule calling re-reads indels cut short by: reads (recorded in the psp files)",
+        ] {
+            assert!(
+                log.contains(line),
+                "the log of {command} holds {line:?}:\n{log}"
+            );
+        }
+    }
+}
+
+/// **Psps written under the two read-stray modes are refused together** (`run_streaming.md`
+/// §6.2, "A mixed `read-stray` is refused in the same way"), by `call-from-psps` and by
+/// `estimate-parameters`, the second also when it is told to leave the inbreeding segments out
+/// (`PVC_AUTOZYGOSITY=off`), which is the one step of it that asks the files for their mode.
+///
+/// What refuses psps that record their settings is the comparison of those settings: the mode
+/// decides `read-preparation-reference-at-homozygous-variants`, and the refusal names that
+/// key. No output is written.
+#[test]
+fn psps_written_under_the_two_read_stray_modes_are_refused_together() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let here = directory.path();
+    let reference = a_reference(here);
+    let reference = reference.to_str().expect("a UTF-8 path");
+    printed_by(&pvc(
+        here,
+        &[],
+        &["repeat-catalog", "--reference", reference],
+    ));
+    walk(
+        here,
+        reference,
+        "on",
+        &[],
+        &[("PVC_READ_STRAY", "on")],
+        "psps",
+    );
+    walk(
+        here,
+        reference,
+        "off",
+        &[],
+        &[("PVC_READ_STRAY", "off")],
+        "psps",
+    );
+    let no_segments: &[(&str, &str)] = &[("PVC_AUTOZYGOSITY", "off")];
+    for (command, output, switches) in [
+        ("call-from-psps", "calls.vcf", &[][..]),
+        ("estimate-parameters", "fitted.toml", &[][..]),
+        ("estimate-parameters", "no_segments.toml", no_segments),
+    ] {
+        let log = format!("{output}.log");
+        let mut arguments = vec![
+            command,
+            "--reference",
+            reference,
+            "--psp",
+            "psps/",
+            "--output",
+            output,
+            "--log",
+            &log,
+        ];
+        if command == "call-from-psps" {
+            arguments.push("--defaults");
+        }
+        let run = pvc(here, switches, &arguments);
+        let printed = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(1), "{command}:\n{printed}");
+        assert!(
+            printed.contains(
+                "the psps were written under different read-preparation settings: \
+                 read-preparation-reference-at-homozygous-variants is false (psps/off.psp) and \
+                 true (psps/on.psp)"
+            ),
+            "{command} prints:\n{printed}"
+        );
+        assert!(!here.join(output).exists(), "{command} writes no output");
+    }
+}
