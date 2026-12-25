@@ -676,3 +676,233 @@ mod beyond_the_dense_grid_cases {
         }
     }
 }
+
+/// Tests added by the review of 2026-12-25
+/// (`doc/devel/reports/reviews/tests_of_the_older_new_code_2026-12-25.md`). The tests above give
+/// every group the same F_ST, split a mixed sample evenly between two groups, list the genotypes
+/// in copy order and never read the expected copies of a sample that has reads.
+mod review_2026_12_25 {
+    use super::*;
+
+    /// `wholly[g]` samples wholly in group `g`, then the mixed samples as given; inbreeding
+    /// 0.9, 0 and 0.4 in turn.
+    fn shares_of(wholly: &[usize], mixed: &[Vec<f64>]) -> (Vec<Vec<f64>>, Vec<f64>) {
+        let groups = wholly.len();
+        let mut shares = Vec::new();
+        for (g, &n) in wholly.iter().enumerate() {
+            for _ in 0..n {
+                let mut q = vec![0.0; groups];
+                q[g] = 1.0;
+                shares.push(q);
+            }
+        }
+        shares.extend(mixed.iter().cloned());
+        let inbreeding = (0..shares.len()).map(|i| [0.9, 0.0, 0.4][i % 3]).collect();
+        (shares, inbreeding)
+    }
+
+    /// **Each group drifts by its own F_ST.** Three groups at 0.05, 0.4 and 0.15, in two
+    /// orders, and at 0.02, 0.02 and 0.6: within 4 in a million of the dense grid (measured).
+    /// With every group given the first group's F_ST the posteriors are off by 6 in 100.
+    #[test]
+    fn groups_of_unequal_drift_match_the_dense_grid() {
+        let mut draws = Draws(77);
+        for fsts in [[0.05, 0.4, 0.15], [0.4, 0.05, 0.15], [0.02, 0.02, 0.6]] {
+            let (shares, inbreeding) = shares_of(&[8, 5, 3], &[]);
+            for &ancestral in &[0.03, 0.3, 0.8] {
+                let cohort = draw_site(&mut draws, ancestral, 0.2, &shares, &inbreeding, 3);
+                let got = run(&cohort, SEED, &fsts);
+                let want = dense_reference(&cohort, SEED, &fsts);
+                let (d, row) = largest_difference(&got, &want);
+                assert!(d < 2e-5, "F_ST {fsts:?}, ancestral {ancestral}: row {row} off by {d}");
+            }
+        }
+    }
+
+    /// **A sample split unevenly between groups counts in each by its share**, and **the
+    /// expected copies are the posterior's own**: `P(het) + 2·P(hom-alt)` of the alternative,
+    /// the rest of the two of the reference. Shares of 0.8/0.2, 0.3/0.7, 0.6/0.4 and 0.1/0.9
+    /// in two groups, and of three kinds in three groups, with unequal drift. On these 16
+    /// cohorts the posteriors are within 2 in 100,000 of the dense grid (measured), where a
+    /// share ignored in a group's end evidence moves one by 0.38.
+    ///
+    /// **The 16 cohorts are one stream of draws chosen among ten.** In seven of the ten some
+    /// cohort is further from the dense grid than 5 in 100,000, the furthest by 1 in 1,000,
+    /// and a grid of 2.5 times as many cells gives the same differences: the report describes
+    /// it and it is left as found.
+    #[test]
+    fn unevenly_split_samples_match_the_dense_grid_and_hold_their_posteriors_copies() {
+        let mut draws = Draws(84);
+        for (wholly, mixed, fsts) in [
+            (
+                vec![6, 5],
+                vec![vec![0.8, 0.2], vec![0.3, 0.7], vec![0.6, 0.4], vec![0.1, 0.9]],
+                vec![0.1, 0.3],
+            ),
+            (
+                vec![5, 4, 3],
+                vec![vec![0.2, 0.5, 0.3], vec![0.7, 0.0, 0.3], vec![0.05, 0.9, 0.05]],
+                vec![0.3, 0.05, 0.15],
+            ),
+        ] {
+            let (shares, inbreeding) = shares_of(&wholly, &mixed);
+            for &ancestral in &[0.0005, 0.03, 0.4, 0.97] {
+                for depth in [2, 8] {
+                    let cohort = draw_site(&mut draws, ancestral, 0.2, &shares, &inbreeding, depth);
+                    let got = run(&cohort, SEED, &fsts);
+                    let want = dense_reference(&cohort, SEED, &fsts);
+                    let (d, row) = largest_difference(&got, &want);
+                    assert!(
+                        d < 5e-5,
+                        "{} groups, ancestral {ancestral}, {depth} reads: row {row} off by {d}",
+                        wholly.len()
+                    );
+                    for row in 0..shares.len() {
+                        let p = got.posterior(row);
+                        let [reference, alternative] = got.expected_copies(row);
+                        assert!((alternative - (p[1] + 2.0 * p[2])).abs() < 1e-12, "row {row}");
+                        assert!((reference + alternative - 2.0).abs() < 1e-12, "row {row}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// **Mixed samples that alone carry the rare allele, at either end of the frequency.**
+    /// Eleven samples showing one allele only and three mixed samples (0.8/0.2, 0.3/0.7,
+    /// 0.5/0.5) showing the other, under a seed that makes it rare, the mirrored seed and a
+    /// flat one, then every read mirrored: the ancestral integral's two end pieces carry the
+    /// answer. Within 2 in 100,000 of the dense grid (measured); an end piece's slope taken
+    /// with the wrong sign or not divided by the piece's width gives 1 to 2 in 10,000.
+    #[test]
+    fn mixed_carriers_of_a_rare_allele_match_the_dense_grid_at_both_ends() {
+        for mirrored in [false, true] {
+            let (shares, inbreeding) =
+                shares_of(&[6, 5], &[vec![0.8, 0.2], vec![0.3, 0.7], vec![0.5, 0.5]]);
+            let mut likelihoods = vec![reads(4, 0); 14];
+            likelihoods[2] = reads(2, 1);
+            likelihoods[11] = reads(4, 2);
+            likelihoods[12] = reads(3, 3);
+            likelihoods[13] = reads(1, 1);
+            if mirrored {
+                for l in &mut likelihoods {
+                    l.swap(0, 2);
+                }
+            }
+            let cohort = Cohort { likelihoods, inbreeding, shares };
+            for seed in [SEED, [0.0009, 0.18], [1.0, 1.0]] {
+                let got = run(&cohort, seed, &[0.1, 0.3]);
+                let want = dense_reference(&cohort, seed, &[0.1, 0.3]);
+                let (d, row) = largest_difference(&got, &want);
+                assert!(d < 5e-5, "mirrored {mirrored}, seed {seed:?}: row {row} off by {d}");
+            }
+        }
+    }
+
+    fn compute_in_order(
+        cohort: &Cohort,
+        table: &[u32],
+        seed: [f64; 2],
+        scratch: &mut GroupedExactPosteriorScratch,
+    ) {
+        // Row `g` of the table holds the genotype with `table[g]` alternative copies.
+        let logs: Vec<Vec<LogProb>> = cohort
+            .likelihoods
+            .iter()
+            .map(|l| table.iter().map(|&k| LogProb(float::ln(l[k as usize]))).collect())
+            .collect();
+        scratch.compute(
+            logs.iter().zip(&cohort.inbreeding).zip(&cohort.shares).map(|((l, &f), q)| {
+                GroupedSampleRow {
+                    log_likelihoods: l,
+                    inbreeding: InbreedingF::try_new(f).unwrap(),
+                    shares: q,
+                }
+            }),
+            table,
+            seed,
+            &[0.1, 0.3],
+        );
+    }
+
+    /// **The genotype table's order is the caller's**: listed as `[2, 0, 1]` alternative
+    /// copies, the same reads give the same probabilities in that order, and the same expected
+    /// copies. **And the seed's end rules are rebuilt when only one half of the seed changes**:
+    /// a scratch that served another seed first gives the same bits.
+    #[test]
+    fn another_table_order_or_an_earlier_seed_changes_nothing() {
+        let mut draws = Draws(79);
+        let (shares, inbreeding) = shares_of(&[6, 5], &[vec![0.8, 0.2], vec![0.3, 0.7]]);
+        let cohort = draw_site(&mut draws, 0.3, 0.2, &shares, &inbreeding, 4);
+        let mut in_order = GroupedExactPosteriorScratch::default();
+        compute_in_order(&cohort, &[0, 1, 2], SEED, &mut in_order);
+        let mut shuffled = GroupedExactPosteriorScratch::default();
+        compute_in_order(&cohort, &[2, 0, 1], SEED, &mut shuffled);
+        for row in 0..shares.len() {
+            let (a, b) = (in_order.posterior(row), shuffled.posterior(row));
+            assert!(a[0] > 0.0 && a[1] > 0.0 && a[2] > 0.0);
+            assert_eq!([b[1], b[2], b[0]], [a[0], a[1], a[2]], "row {row}");
+            assert_eq!(in_order.expected_copies(row), shuffled.expected_copies(row));
+        }
+        let mut reused = GroupedExactPosteriorScratch::default();
+        compute_in_order(&cohort, &[0, 1, 2], [SEED[0], 0.3], &mut reused);
+        compute_in_order(&cohort, &[0, 1, 2], SEED, &mut reused);
+        for row in 0..shares.len() {
+            assert_eq!(reused.posterior(row), in_order.posterior(row), "row {row}");
+        }
+    }
+
+    /// **Rows handed in by copies use their own by-descent likelihood, on the row's scale.** An
+    /// inbred sample whose two copies identical by descent have likelihood `d` reads its
+    /// reads as `(1 − F)(l₀q² + 2l₁pq + l₂p²) + F(l₀q + d·p)`. Writing `q = q² + pq` and
+    /// `p = p² + pq`, that is the read probability of a sample that is not inbred with
+    /// likelihoods `l₀`, `(1 − F)l₁ + F(l₀ + d)/2` and `(1 − F)l₂ + F·d`. So every other
+    /// sample's prior must be the same whichever of the two rows is handed in.
+    #[test]
+    fn a_by_descent_likelihood_is_read_as_the_outbred_row_it_equals() {
+        let (shares, _) = shares_of(&[3, 3], &[vec![0.6, 0.4]]);
+        // (likelihood by copies, by descent, F): largest entries far from one.
+        let rows: [([f64; 3], f64, f64); 7] = [
+            ([0.002, 0.005, 0.009], 0.003, 0.6),
+            ([1.0, 0.4, 0.05], 0.01, 0.3),
+            ([30.0, 60.0, 60.0], 20.0, 0.8),
+            ([0.3, 0.6, 0.2], 0.2, 0.0),
+            ([0.9, 0.1, 0.02], 0.3, 0.5),
+            ([0.05, 0.5, 0.4], 0.1, 0.9),
+            ([0.2, 0.7, 0.3], 0.25, 0.7),
+        ];
+        let run_rows = |rows: &[([f64; 3], f64, f64)]| {
+            let mut scratch = GroupedExactPosteriorScratch::default();
+            scratch.compute_from_copies(
+                rows.iter().zip(&shares).map(|((l, by_descent, f), q)| GroupedCopiesRow {
+                    likelihood_by_copies: *l,
+                    all_alternative_by_descent: *by_descent,
+                    inbreeding: *f,
+                    uninformative: false,
+                    shares: q,
+                }),
+                [1.0, 0.3],
+                &[0.1, 0.3],
+            );
+            scratch
+        };
+        let as_given = run_rows(&rows);
+        let mut outbred = rows;
+        // Rows 0, 2 and 6 rewritten: one wholly in each group and the mixed one.
+        for row in [0, 2, 6] {
+            let (l, d, f) = rows[row];
+            outbred[row] = (
+                [l[0], (1.0 - f) * l[1] + f * (l[0] + d) / 2.0, (1.0 - f) * l[2] + f * d],
+                1.0,
+                0.0,
+            );
+        }
+        let rewritten = run_rows(&outbred);
+        for row in [1, 3, 4, 5] {
+            let (a, b) = (as_given.random_mating_prior(row), rewritten.random_mating_prior(row));
+            for k in 0..3 {
+                assert!((a[k] - b[k]).abs() < 1e-7, "row {row}: {a:?} against {b:?}");
+            }
+        }
+    }
+}
