@@ -329,7 +329,8 @@ of the sample:
 - A read of class `k` is misplaced with chance `t_k`. Otherwise it shows its genotype's allele,
   with its base error.
 - A heterozygote shows its alternative allele with a chance `h_k` per class, which lets reference
-  bias grow as MAPQ falls.
+  bias grow as MAPQ falls. *(Replaced 2026-12-25, awaiting the owner: the chance is one half in
+  every class; amendment below.)*
 - A misplaced read shows the reference base at a homozygous-alternative site. That is what makes
   `t_k` measurable there: the other copy usually carries the reference base where this sample's
   own copy has changed. At a reference-homozygous site, and in a heterozygote, the base a misplaced
@@ -407,10 +408,55 @@ of the sample:
 > reports is that of the numbers it returns and takes no part in stopping. Report, with what the
 > change moved in real tables and calls: `doc/devel/reports/misplacement_fit_stop_rule_2026-12-25.md`.
 >
-> **Open, recommended:** fit the heterozygote's chance of the alternative as one number a class
-> and drop `v_RA`, or hold `v_RA` at a stated value. Neither `h_k` nor `v_RA` is used outside the
-> fit, the reads cannot tell them apart, and with one of them gone the fit has a single resting
-> point and the stop test needs no special case. That changes the model, so it is not done here.
+> **Closed by the next amendment** (as built, awaiting the owner): `h_k` and `v_RA` are no longer
+> fitted, so the stop test watches the rates, the genotype weights and `v_RR`, and needs no
+> special case.
+
+> **AMENDED 2026-12-25, AWAITING THE OWNER: a heterozygote is stated to be half and half, the
+> floor is fitted only at sites whose reads all have the top MAPQ, and a floor the reads do not
+> support is not used.** Built on branch `floor-hets`; report, with the measurements:
+> `doc/devel/reports/misplaced_reads_and_heterozygotes_2026-12-25.md`.
+>
+> **What went wrong.** On tomato SRS3394598 (28 reads a position, its reads in two read groups) the
+> fit said that 48 and 58 in 100 of the best-placed reads were misplaced. A real heterozygote then
+> scored as an alternative homozygote with half its reads misplaced, and calling lost it. The rates
+> did not start the error; the heterozygote's fitted share did. A plant genome holds thousands of
+> sites where the sample has more copies than the reference, and there the alternative is in a
+> tenth to a third of the reads. No genotype of the model describes them. They went to RA, being
+> nearest it, and their many reads drew `h_k` down: in SRS3394568 to 0.24 after one round and 0.10
+> at the end. With RA describing sites at one read in ten, a true heterozygote was nearer AA with a
+> high rate; each one AA took raised the rate and made AA fit the next one better.
+>
+> **What is built** (`fit_own_reads`):
+>
+> 1. **A heterozygote shows the alternative in half its reads, in every class, misplaced or not.**
+>    `h_k` and `v_RA` are gone. The genotype is by definition one copy of two, neither number was
+>    used outside the fit, and the reads could not tell them apart (amendment of 2026-12-14).
+> 2. **The floor `φ` is fitted at the sites where every read has the top MAPQ.** A foreign read is
+>    as likely at one site as at another, so those sites measure it as well as any. A collapsed
+>    repeat's sites usually hold some reads of lower MAPQ. With point 1 alone, read groups
+>    of SRS3394549, SRS3394594 and SRS3394598 still ran to a floor of 0.7 to 0.9.
+> 3. **The other classes' rates are fitted at every site, with the floor's class held at `φ`.**
+> 4. **The set-aside test judges a site at the foreign share `s = φ / E[1 − p]`**, not at `φ`.
+>    `φ` averages over sites where the other individual carries the allele and sites where it does
+>    not; at the second kind the foreign reads showing the reference are `s` of the reads. Judged at
+>    `φ`, those sites of a simulated human at 200 reads were set aside as duplications.
+> 5. **A floor is not used when the reads do not support it** (`MeasuredFloor::doubt`): when fits
+>    started at a rate of 0.001 and of 0.25 end more than 1 Phred apart, or when `s` would be one
+>    half or more. In the second case most reads would be another individual's, and the model, which
+>    takes the sample's own reads to be the majority, does not describe the sample. The row says
+>    `fitted_from = "floor_not_credible"`, holds no floor, no `s` and no classes, so calling uses
+>    the stated MAPQ; the log names the sample and the reason; its rates are not lent to the
+>    sample's other read groups.
+>
+> **What it does not do.** A read group with about 5 reads a site cannot tell a heterozygote from
+> a homozygote with one misplaced read, and in a genome full of collapsed repeats its floor comes
+> out high. With half the reads of the tomato dumps drawn at random, SRS3394549's first read group
+> went from 0.003 to 0.038, which the test of point 5 lets through; both of SRS3394598's went, at
+> half or a quarter, to about 0.3, which it catches. The route (table below) is chosen by the
+> *sample's* depth, so a deep sample split over many lanes can hold such read groups. Judging
+> genotypes from all the sample's reads needs the sites' positions, which the census section does
+> not keep. The settled-sites route is not affected: its genotypes come from the other samples.
 
 **Which sites the table is learned from, by depth.** One rule decides, and the threshold is the
 one the recalibration uses:
@@ -739,7 +785,8 @@ base are:
 ```
 
 - **The misread rate** comes from the read group's recalibrated table, so it is known.
-- **Hidden duplications** are kept out by the 20% rule of §3.3. On HG002 at MAPQ 60, the sites over
+- **Hidden duplications** are kept out by the set-aside rule of §3.3 and, since 2026-12-25 (awaiting
+  the owner), by reading `φ` only at sites whose reads all have the top MAPQ. On HG002 at MAPQ 60, the sites over
   10% hold 9 in 100 of the reference reads at homozygous-alternative calls. Single stray reads hold
   80 in 100 (phase-1 report §3.5).
 - **`E[1 − p]`** is the chance the contaminant lacks a variant this sample carries on both copies.
@@ -778,8 +825,8 @@ batch-based fit runs (§10 Q4).
 | number | grain | fitted by | when not identified | soft? |
 |---|---|---|---|---|
 | `t_k`, the misplacement table | read group | `estimate-parameters` (deep samples, from the census's site sample) and `call-from-psps`'s first pass (shallow cohort samples), EM of §3.3 | absent: stated MAPQ | — |
-| `h_k`, a heterozygote's alternative share per class | read group | the same EM, in the same two places | 0.5 | used only by the fit |
-| `φ`, the floor | read group | the same EM, top class, in the same two places | absent | — |
+| `h_k`, a heterozygote's alternative share | — | stated, one half (2026-12-25, awaiting the owner; fitted per class before) | — | used only by the fit |
+| `φ`, the floor | read group | the same EM, top class, in the same two places; for a deep sample at the sites whose reads all have the top MAPQ (2026-12-25, awaiting the owner) | absent, and so is the table; `floor_not_credible` where it was fitted and is not used | — |
 | `s`, foreign share from the floor | read group | §5.2: `estimate-parameters` for deep samples, with `E[1 − p]` from the census; taken per read group wherever present, batches or not (§5.1) | absent | `E[1 − p]` at one sample |
 | `B`, the fragment-length bound | read group | recalibration's first pass: the 99.9th percentile of proper pairs' fragment lengths | 1,500 bases | yes |
 | `π_d`, copies the aligner could not see | sample | as today | `1 × 10⁻⁴` | yes |

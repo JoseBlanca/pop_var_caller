@@ -284,6 +284,14 @@ the sites offered wherever the sample stayed under its bound. A file is refused 
 either `E[1 − p]` key or with `E[1 − p]` outside (0, 1], a `first_pass` row carrying either key, a
 `fitted_by` that is neither word, and two rows for one read group.
 
+*Amended 2026-12-25, awaiting the owner ([`read_stray.md`](read_stray.md) §3.3).* **A third
+`fitted_from` on an `estimate_parameters` row, `floor_not_credible`**: a floor was fitted and is not
+used, because the reads do not decide it or because it would make half the reads or more another
+individual's. The row holds no floor, no `foreign_share` and no classes, and calling scores the
+read group as it scores a `no_floor` one, at the stated MAPQ. A file whose `floor_not_credible` row
+holds a floor or a foreign share is refused. The format number stays 15: a build before this one
+refuses the new word by name, and reads every other file as before.
+
 *Amended 2026-12-17 (step 3 of that plan, §5).* **The first pass scores deep read groups with the
 `estimate_parameters` rows, and writes the section back with them unchanged**: its own rows, one for
 each read group of a shallow cohort or lone sample, replace any `first_pass` rows an earlier run
