@@ -6,7 +6,9 @@
 # Run it inside the dev container. For each run: makes the psps (once per PSP_DIR — default
 # `psps`; give each build that changes how reads are measured its own, e.g. PSP_DIR=psps_<label>),
 # calls `call-from-psps` with the simulator's TRUE stutter (`true_stutter.parameters.toml`, one
-# stutter group per library — not a fit), with `--explain-loci` over the segments, writes
+# stutter group per library — not a fit) and `--no-inbreeding-segments` (that file was written by
+# no `estimate-parameters`, so it does not say whether inbreeding segments were estimated, and
+# `call-from-psps` refuses it without the flag), with `--explain-loci` over the segments, writes
 # `<label>.vcf`, then scores GATK, main-as-of-4b528afe and every `x_*` label in the run with
 # `score_callers.py`. **Label your builds `x_<something>`**: only those are scored.
 #
@@ -34,6 +36,7 @@ for run in "$@"; do
     start=$SECONDS
     "$ng" call-from-psps --reference "$out/reference.fa" --catalog "$out/reference.fa.repeats.parquet" \
         --psp "$out/$psps" --parameters "$out/true_stutter.parameters.toml" --threads "${THREADS:-8}" \
+        --no-inbreeding-segments \
         --explain-loci "$out/segments.bed" "$out/$label.explain.tsv" \
         --output "$out/$label.vcf" --log "$out/$label.pvc.log" --force > "$out/$label.log" 2>&1
     echo "$run $label called in $((SECONDS - start)) s"

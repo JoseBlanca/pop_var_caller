@@ -1,5 +1,5 @@
 """Read the per-sample genotype likelihoods that pvc's inbreeding-segment first pass writes
-(branch windowed-f / windowed-f-en2, `PVC_AUTOZYGOSITY=estimate PVC_AUTOZYGOSITY_KEEP_EMISSIONS=1`,
+(`PVC_AUTOZYGOSITY_KEEP_EMISSIONS=1 pvc estimate-parameters`, which `run_emissions.sh` runs;
 file `<parameters>.autozygosity_emissions.bin`; format in
 src/calling/local_inbreeding/emission_file.rs).
 
@@ -22,8 +22,10 @@ def load(path):
     dz = zstandard.ZstdDecompressor()
     contigs, positions, freqs, scored, slices_all = [], [], [], [], []
     with open(path, "rb") as fh:
-        if fh.read(8) != b"PVCAZEM2":
-            raise ValueError(f"{path}: not a PVCAZEM2 file")
+        # Layout 4, which pvc writes since 2026-12-14, is layout 2 again: layout 3 added a table
+        # of genetic groups' copies, and 4 took it out (commits 369f69a6 and 402186d5).
+        if fh.read(8) not in (b"PVCAZEM2", b"PVCAZEM4"):
+            raise ValueError(f"{path}: not a PVCAZEM2 or PVCAZEM4 file")
         (N,) = struct.unpack("<I", fh.read(4))
         while True:
             head = fh.read(4)

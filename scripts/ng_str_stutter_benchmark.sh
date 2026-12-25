@@ -211,9 +211,19 @@ ng_fit() {
 
 # **Each calling run names its own log**: the default, `pvc_calls.log`, is one name a directory,
 # and a second run into `$out` would be refused on the first one's.
+#
+# **Called without the inbreeding segments (`--no-inbreeding-segments`), as the two runs it is
+# compared with are** (2026-12-25). `call-from-alignments --defaults` has no segments, and the
+# true-stutter file is made from that run's numbers, so it has none either; with the flag the
+# three differ in the stutter model and the fitted numbers alone, which is what this benchmark
+# measures. It is also what lets FIT_FROM work: since 2026-12-24 `estimate-parameters` writes the
+# segments in a file beside its output, tied to the psps they were estimated from, and a fit
+# copied from another depth's run has no such file for this run's psps and is refused without the
+# flag. `estimate-parameters` (ng_fit) still estimates them and writes that file; this run does
+# not read it.
 ng_fitted() {
     "$ng" call-from-psps --reference "$reference" --catalog "$catalog" --psp "$out/psps" \
-        --parameters "$out/ng_fit.parameters.toml" --threads "$threads" \
+        --parameters "$out/ng_fit.parameters.toml" --threads "$threads" --no-inbreeding-segments \
         --explain-loci "$out/segments.bed" "$out/ng_fitted.explain.tsv" \
         --output "$out/ng_fitted.vcf" --log "$out/ng_fitted.pvc.log" \
         > "$out/ng_call_from_psps.log" 2>&1
@@ -223,10 +233,15 @@ ng_fitted() {
 # stutter tables replaced by the simulator's (scripts/ng_str_stutter_true_parameters.py) — no fit.
 # Against the fitted run it says whether the fit can be skipped; against --defaults, what a right
 # stutter model buys.
+#
+# **`--no-inbreeding-segments`** (2026-12-25): the file is the defaults run's, which no
+# `estimate-parameters` wrote, so it does not say whether inbreeding segments were estimated and
+# `call-from-psps` refuses it without the flag. With it the run calls with each sample's
+# genome-wide inbreeding coefficient, as the defaults run does.
 ng_true_stutter() {
     python3 "$root/scripts/ng_str_stutter_true_parameters.py" "$out" > "$out/ng_true_stutter_parameters.log"
     "$ng" call-from-psps --reference "$reference" --catalog "$catalog" --psp "$out/psps" \
-        --parameters "$out/true_stutter.parameters.toml" --threads "$threads" \
+        --parameters "$out/true_stutter.parameters.toml" --threads "$threads" --no-inbreeding-segments \
         --explain-loci "$out/segments.bed" "$out/ng_true_stutter.explain.tsv" \
         --output "$out/ng_true_stutter.vcf" --log "$out/ng_true_stutter.pvc.log" \
         > "$out/ng_true_stutter.log" 2>&1
