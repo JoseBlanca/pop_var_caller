@@ -79,13 +79,8 @@ fn main() -> ExitCode {
     let sites: Vec<FitSite> = sites.into_values().collect();
     let fit = fit_read_group(&sites);
     println!(
-        "sites {}, rounds {}, ln L {:.1}, v_RR {:.3}, v_RA {:.3}, weights {:?}",
-        fit.sites,
-        fit.rounds,
-        fit.ln_likelihood,
-        fit.stray_alternative[0],
-        fit.stray_alternative[1],
-        fit.genotype_weights
+        "sites {}, rounds {}, ln L {:.1}, v_RR {:.3}, weights {:?}",
+        fit.sites, fit.rounds, fit.ln_likelihood, fit.stray_alternative, fit.genotype_weights
     );
     println!(
         "{:>6} {:>9} {:>10} {:>10} {:>6}",

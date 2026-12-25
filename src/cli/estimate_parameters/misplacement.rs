@@ -24,15 +24,16 @@ use rayon::prelude::*;
 use crate::calling::FrozenParameters;
 use crate::calling::census_site_copies::{CensusSite, CensusSiteScorer, typical_read_error};
 use crate::calling::parameters_file::{
-    FITTED_BY_ESTIMATE_PARAMETERS, Misplacement, MisplacementClassRow, MisplacementReadGroupRow,
+    FITTED_BY_ESTIMATE_PARAMETERS, FLOOR_NOT_CREDIBLE, Misplacement, MisplacementClassRow,
+    MisplacementReadGroupRow,
 };
 use crate::parameter_estimation::joint::census::{CensusError, CohortCensusEvidence};
 use crate::parameter_estimation::joint::contamination::ContaminationEstimate;
 use crate::parameter_estimation::joint::fit::JointFit;
 use crate::parameter_estimation::joint::reference_in_foreign::ReferenceInForeign;
 use crate::parameter_estimation::misplacement_table::{
-    FitSite, MIN_CLASS_READS, MIN_MEAN_DEPTH_FOR_OWN_READS, MapqSpan, ReadGroupFit, SampleRoute,
-    SampledSites, SitePrior, fit_own_reads, foreign_share, table_of,
+    FitSite, FloorDoubt, MIN_CLASS_READS, MIN_MEAN_DEPTH_FOR_OWN_READS, MapqSpan, ReadGroupFit,
+    SampleRoute, SampledSites, SitePrior, fit_own_reads, foreign_share, table_of,
 };
 use crate::read::read_class::ReadGroupShape;
 use crate::run::{OpenPspCohort, SampleMisplacementShape};
@@ -197,7 +198,7 @@ pub(super) fn section_from_the_census(
                     let stands_for: f64 = sites.iter().map(|site| site.weight).sum();
                     Fitted {
                         at,
-                        fit: fit_own_reads(&sites, group.mapqs),
+                        fit: fit_own_reads(&sites, group.mapqs, group.shape.paired),
                         sites: stands_for.round() as u64,
                         offered: offered_count,
                         kept: sites.len(),
@@ -211,13 +212,15 @@ pub(super) fn section_from_the_census(
             let group = &read_groups[one.at];
             crate::parameter_estimation::progress::note(format!(
                 "misplacement: sample {}, read group {}: {} of {} census sites kept, {} dropped \
-                 (the sample alone carries under half a copy of the alternative there); its last \
-                 fit ran {} rounds",
+                 (the sample alone carries under half a copy of the alternative there); its floor \
+                 fitted at the {} site(s) whose reads all have the top mapping quality; the last \
+                 fit of its other classes ran {} rounds",
                 names[group.sample],
                 group.header_index,
                 one.kept,
                 one.offered,
                 one.offered - one.kept,
+                one.fit.floor.map_or(0, |floor| floor.sites),
                 one.fit.rounds
             ));
             if !one.fit.converged {
@@ -238,6 +241,18 @@ pub(super) fn section_from_the_census(
     if fitted.is_empty() {
         return Ok(None);
     }
+    for one in &fitted {
+        let group = &read_groups[one.at];
+        if let Some(doubt) = one.doubt(group.sample, &fit.reference_in_foreign) {
+            tracing::warn!(
+                "misplacement: sample {}, read group {}: its floor is not used, because {doubt}. \
+                 Calling scores its reads at the mapping quality the aligner states, and it gets \
+                 no foreign share",
+                names[group.sample],
+                group.header_index,
+            );
+        }
+    }
     Ok(Some(rows_of(
         &names,
         &read_groups,
@@ -246,10 +261,31 @@ pub(super) fn section_from_the_census(
     )))
 }
 
+/// A sample's `E[1 − p]`, or the stated value where the joint fit measured none.
+fn reference_in_foreign_of(sample: usize, measured: &[ReferenceInForeign]) -> ReferenceInForeign {
+    measured
+        .get(sample)
+        .copied()
+        .unwrap_or(ReferenceInForeign::UNMEASURED)
+}
+
+impl Fitted {
+    /// Why this read group's floor is not to be used, if it is not, at its sample's `E[1 − p]`.
+    fn doubt(&self, sample: usize, measured: &[ReferenceInForeign]) -> Option<FloorDoubt> {
+        self.fit
+            .floor?
+            .doubt(reference_in_foreign_of(sample, measured).expected)
+    }
+}
+
 /// **The rows of the fitted read groups**: each one's table from its fit and its sample's other
 /// read groups' fits, its floor, and its foreign share at its sample's `E[1 − p]`. Rows in
 /// sample-name order and then header order, as the first pass writes them; classes in the rows'
 /// order and then by class.
+///
+/// **A read group whose floor is not believed** ([`FloorDoubt`]) gets a row marked
+/// [`FLOOR_NOT_CREDIBLE`] with no floor, no share and no classes, which calling reads as it reads
+/// a missing table; and none of its classes is lent to the sample's other read groups.
 fn rows_of(
     names: &[String],
     read_groups: &[DeepReadGroup],
@@ -266,14 +302,18 @@ fn rows_of(
         let group = &read_groups[one.at];
         let siblings: Vec<&ReadGroupFit> = fitted
             .iter()
-            .filter(|other| read_groups[other.at].sample == group.sample)
+            .filter(|other| {
+                read_groups[other.at].sample == group.sample
+                    && other.doubt(group.sample, reference_in_foreign).is_none()
+            })
             .map(|other| &other.fit)
             .collect();
-        let table = table_of(&one.fit, &siblings, group.mapqs, group.shape.paired);
-        let expected = reference_in_foreign
-            .get(group.sample)
-            .copied()
-            .unwrap_or(ReferenceInForeign::UNMEASURED);
+        let expected = reference_in_foreign_of(group.sample, reference_in_foreign);
+        let doubted = one.doubt(group.sample, reference_in_foreign).is_some();
+        let mut table = table_of(&one.fit, &siblings, group.mapqs, group.shape.paired);
+        if doubted {
+            table.floor = None;
+        }
         let share = table
             .floor
             .map(|floor| foreign_share(floor, expected.expected));
@@ -286,6 +326,8 @@ fn rows_of(
             paired: group.shape.paired,
             fitted_from: if table.floor.is_some() {
                 "own_reads"
+            } else if doubted {
+                FLOOR_NOT_CREDIBLE
             } else {
                 "no_floor"
             }
@@ -329,8 +371,9 @@ fn rows_of(
 ///   `estimate-parameters`' first pass fits each sample from the sites the other samples settle.
 /// - **Deep samples whose censuses keep no sites** (`section` is `None`): psps walked without the
 ///   read-stray model.
-/// - **A deep read group without a floor** (`no_floor`): its reads of the top mapping quality at
-///   the fit's sites were under [`MIN_CLASS_READS`], so its excesses cannot be read off.
+/// - **A deep read group without a floor** (`no_floor`): its reads of the top mapping quality, at
+///   the sites whose reads all have it, were under [`MIN_CLASS_READS`], so its excesses cannot be
+///   read off. (One whose floor is not believed is warned about where it is judged.)
 pub(super) fn lines_for_what_was_not_fitted(
     shapes: &[SampleMisplacementShape],
     section: Option<&Misplacement>,
@@ -362,12 +405,12 @@ pub(super) fn lines_for_what_was_not_fitted(
     section
         .read_groups
         .iter()
-        .filter(|row| row.floor.is_none())
+        .filter(|row| row.fitted_from == "no_floor")
         .map(|row| {
             format!(
                 "misplacement: sample {}, read group {}: no table. Its reads of the top mapping \
-                 quality at the {} site(s) the fit read are under the {MIN_CLASS_READS} a floor \
-                 needs; calling scores its reads at the mapping quality the aligner states, and \
+                 quality, at those of the {} site(s) the fit read whose reads all have it, are \
+                 under the {MIN_CLASS_READS} a floor needs; calling scores its reads at the mapping quality the aligner states, and \
                  it gets no foreign share from the floor",
                 row.sample, row.read_group, row.sites
             )
@@ -526,7 +569,7 @@ mod tests {
         let fitted = (0..3)
             .map(|at| Fitted {
                 at,
-                fit: fit_own_reads(&sites, MapqSpan::up_to(60)),
+                fit: fit_own_reads(&sites, MapqSpan::up_to(60), true),
                 sites: 2_000,
                 offered: 2_000,
                 kept: 2_000,

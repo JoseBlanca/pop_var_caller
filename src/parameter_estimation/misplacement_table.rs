@@ -12,24 +12,36 @@
 //! P(base | g)  =  (1 − m_k) · own_g(base)  +  m_k · stray_g(base)
 //!
 //! own_RR: reference 1 − e, alternative e/3      own_AA: reference e/3, alternative 1 − e
-//! own_RA: alternative with chance h_k (1 − e) + (1 − h_k) e/3, h_k the heterozygote's
-//!         alternative share in class k, which lets reference bias grow as MAPQ falls
-//! stray:  at AA the reference; at RR the alternative with chance v_RR; at RA with chance v_RA
+//! own_RA: alternative and reference alike: half of 1 − e, half of e/3
+//! stray:  at AA the reference; at RR the alternative with chance v_RR; at RA with chance 1/2
 //! ```
 //!
 //! A misplaced read shows the reference base at an alternative homozygote because the other copy
 //! usually carries the reference base where this sample's copy has changed. That is what makes
 //! `m_k` measurable: its reads at AA sites showing the reference beyond their base errors, and
 //! **only there is it learned**: each round counts a class's misplaced reads under AA and divides
-//! by the reads AA holds (spec §3.3, amended 2026-12-14). In a heterozygote `m_k` and `h_k` trade
-//! against each other, and an RR site was found because alternative reads were seen; learned
-//! from all three, the top class came out 3 in 1,000 on HG002 30x against a truth near 1 in
-//! 10,000. `v_RR` and `v_RA` are fitted, one number each. The fit goes in rounds over the sites, the
-//! genotype weights shared over sites ([`SitePrior::Shared`]) or given per site by the other
-//! samples ([`SitePrior::Settled`]). Every number but the rates takes the expectation–maximisation
-//! step of the likelihood of all the reads; the rates take theirs from the AA genotype only, so
-//! the rounds do not climb that likelihood and are stopped when the numbers stop moving
-//! ([`fit_read_group`]).
+//! by the reads AA holds (spec §3.3, amended 2026-12-14).
+//!
+//! **A heterozygote shows the alternative in half its reads, and this is stated, not fitted**
+//! ([`HETEROZYGOTE_ALTERNATIVE_SHARE`]; spec §3.3, amended 2026-12-25). Until then the share was
+//! fitted per class. A plant genome's collapsed repeats give thousands of sites whose alternative
+//! is a tenth to a third of the reads; the fitted share followed them down to 0.1, and the
+//! genotype left nearest a true heterozygote was AA with a high rate. The rate rose to hold the
+//! heterozygotes, and calling then read each of them as an alternative homozygote with half its
+//! reads misplaced (`doc/devel/reports/misplaced_reads_and_heterozygotes_2026-12-25.md`).
+//!
+//! `v_RR` is fitted. The fit goes in rounds over the sites, the genotype weights shared over sites
+//! ([`SitePrior::Shared`]) or given per site by the other samples ([`SitePrior::Settled`]). The
+//! weights and `v_RR` take the expectation–maximisation step of the likelihood of all the reads;
+//! the rates take theirs from the AA genotype only, so the rounds do not climb that likelihood and
+//! are stopped when the numbers stop moving ([`fit_read_group`]).
+//!
+//! # Two fits for a deep sample
+//!
+//! [`fit_own_reads`] measures the floor first, **at the sites where every read has the top MAPQ**,
+//! and then the other classes' rates at every site with the floor's class held at what the first
+//! fit gave it. Reads from another individual are the same share of the reads at every site; reads
+//! of a collapsed repeat are not, and most of its sites also hold reads the aligner was unsure of.
 //!
 //! Prototype: `tmp/rs/em_fit.py`; measurements: `read_stray_phase1_2026-12-13.md` §3.8.
 //!
@@ -39,9 +51,9 @@
 //! table calling reads (spec §3.2, §3.3):
 //!
 //! - **the floor** `φ` is the fitted rate of the top MAPQ class with its mate in place (unpaired,
-//!   for a single-end read group): misreads are already in `own`, so what is left at the top class
-//!   is foreign reads and the sample's own differences from the genotype it was fitted against,
-//!   the same at every MAPQ;
+//!   for a single-end read group), at a deep sample's sites whose reads all have the top MAPQ:
+//!   misreads are already in `own`, so what is left at the top class is foreign reads and the
+//!   sample's own differences from the genotype it was fitted against, the same at every MAPQ;
 //! - every other class's chance is its fitted rate less `φ`, and **never below the aligner's own
 //!   stated value** at the class's middle MAPQ; the top class with its mate in place keeps the
 //!   stated value;
@@ -83,20 +95,31 @@ pub const MIN_CLASS_READS: f64 = 100.0;
 /// ([`ReadGroupFit::converged`] is false), and `estimate-parameters` says so in its log.
 pub const MAX_ROUNDS: usize = 300;
 
-/// **The fit has converged when a round moved none of the numbers the reads determine by more
+/// **The fit has converged when a round moved none of its numbers by more
 /// than this** ([`FittedNumbers::largest_change_to`]): a class's rate by this share of itself,
 /// any other by this much. One part in 10,000 of a rate is 0.0004 Phred.
 ///
-/// **Not smaller, because a real fit does not come to rest.** Once the numbers the reads fix
-/// well have stopped, the rounds go on climbing a slope too gentle to matter: `v_RA` wanders
-/// upwards and takes the rates of thin classes with it. On HG002 at 30x (chromosomes 20 to 22,
-/// 29,631 sites, bwa-mem2) the top class's rate was the same to seven digits from round 20 on,
-/// while a class of 143 reads still moved by 2 parts in a million a round at round 300 and 1 at
-/// round 974, 0.2 in 100 in all; that class's rate rests on about 3 misplaced reads. At 1 part in
-/// a million the fit ran to [`MAX_ROUNDS`] on that sample; at this value it stops after round
-/// 14, with its best-measured rate 6 parts in 100,000 from where it stays
-/// (`doc/devel/reports/misplacement_fit_stop_rule_2026-12-25.md` §3).
+/// It was chosen from the size of the rounds' moves on real sites, before any call was made with
+/// the result (`doc/devel/reports/misplacement_fit_stop_rule_2026-12-25.md` §3).
 pub const CONVERGED_CHANGE: f64 = 1e-4;
+
+/// **The share of a heterozygote's reads that show the alternative**: it carries one copy of each
+/// allele. Stated and not fitted (module documentation). Reference bias lowers the share a little
+/// in the low MAPQ classes; a heterozygote with fewer alternative reads than half is further from
+/// the alternative homozygote, not nearer, so it still teaches no rate.
+pub const HETEROZYGOTE_ALTERNATIVE_SHARE: f64 = 0.5;
+
+/// The rate every class starts a fit from, as the prototype did.
+const START_RATE: f64 = 1e-3;
+
+/// **The second start of the floor's fit** ([`fit_own_reads`]): halfway between no misplaced read
+/// and the half at which an alternative homozygote would look like a heterozygote. A floor the
+/// reads determine is reached from both starts.
+const HIGH_START_RATE: f64 = 0.25;
+
+/// **How far apart, in Phred, the floors from the two starts may end** for the floor to count as
+/// determined by the reads: the accuracy the fit is known to (spec §3.3).
+pub const FLOOR_STARTS_AGREE_WITHIN_PHRED: f64 = 1.0;
 
 /// Fitted rates are kept within these, as the prototype kept them.
 const RATE_BOUNDS: (f64, f64) = (1e-7, 0.9);
@@ -202,10 +225,11 @@ pub struct ClassFit {
 pub struct ReadGroupFit {
     /// Per class index.
     pub classes: Vec<ClassFit>,
-    /// `h_k`, the heterozygote's alternative share, per class index.
-    pub heterozygote_alternative_share: Vec<f64>,
-    /// `v_RR`, `v_RA`.
-    pub stray_alternative: [f64; 2],
+    /// **The floor, where it was measured apart from the classes**: a deep sample's
+    /// ([`fit_own_reads`]). `None` for a fit whose floor is its top class's rate.
+    pub floor: Option<MeasuredFloor>,
+    /// `v_RR`, the chance a misplaced read shows the alternative at a reference homozygote.
+    pub stray_alternative: f64,
     /// The genotype weights RR, RA, AA over the [`SitePrior::Shared`] sites.
     pub genotype_weights: [f64; 3],
     pub sites: usize,
@@ -222,6 +246,66 @@ pub struct ReadGroupFit {
     pub ln_likelihood: f64,
 }
 
+/// **A deep read group's floor, fitted at the sites whose reads all have the top MAPQ**
+/// ([`fit_own_reads`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeasuredFloor {
+    /// The top class with its mate in place, fingerprinted and not together (spec §3.5).
+    pub class: ClassFit,
+    /// The rate the same fit ends at when it starts from [`HIGH_START_RATE`].
+    pub rate_from_the_high_start: f64,
+    /// The sites the fit read.
+    pub sites: usize,
+}
+
+/// **Why a fitted floor is not believed** ([`MeasuredFloor::doubt`]). Calling must not use such a
+/// floor: the read group keeps the aligner's stated values and gets no foreign share.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FloorDoubt {
+    /// The two starts ended apart: the reads do not decide between two floors.
+    TheStartsDisagree { low: f64, high: f64 },
+    /// The foreign share it stands for is a half or more: most of the reads would be another
+    /// individual's, and an alternative homozygote could not be told from a heterozygote.
+    MostReadsWouldBeForeign { floor: f64, share: f64 },
+}
+
+impl std::fmt::Display for FloorDoubt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FloorDoubt::TheStartsDisagree { low, high } => write!(
+                f,
+                "the fit ends at a floor of {low:.2e} from a low start and of {high:.2e} from a \
+                 high one, so the reads do not decide it"
+            ),
+            FloorDoubt::MostReadsWouldBeForeign { floor, share } => write!(
+                f,
+                "a floor of {floor:.2e} stands for {share:.2} of the reads coming from another \
+                 individual, a half or more"
+            ),
+        }
+    }
+}
+
+impl MeasuredFloor {
+    /// **Whether the floor may be used, at the sample's `E[1 − p]`**, and if not, why. A floor
+    /// resting on fewer than [`MIN_CLASS_READS`] reads is not judged: it is absent already.
+    #[must_use]
+    pub fn doubt(&self, expected_reference_in_foreign: f64) -> Option<FloorDoubt> {
+        if self.class.reads_seen < MIN_CLASS_READS {
+            return None;
+        }
+        let (low, high) = (self.class.rate, self.rate_from_the_high_start);
+        let apart = 10.0 * float::log10(high.max(RATE_BOUNDS.0) / low.max(RATE_BOUNDS.0)).abs();
+        // Rates under one in a million are all "none": no read group holds the reads to tell them
+        // apart, and a Phred between them is not a disagreement.
+        if apart > FLOOR_STARTS_AGREE_WITHIN_PHRED && low.max(high) > 1e-6 {
+            return Some(FloorDoubt::TheStartsDisagree { low, high });
+        }
+        let share = low / expected_reference_in_foreign.max(1e-12);
+        (share >= 0.5).then_some(FloorDoubt::MostReadsWouldBeForeign { floor: low, share })
+    }
+}
+
 /// **Fit one read group's misplacement rates** (module documentation).
 ///
 /// Sites with no reads are ignored. With no sites the fit has no reads in any class, so every
@@ -233,7 +317,7 @@ pub struct ReadGroupFit {
 /// each read's chance of having been misplaced ([`RoundCounts::count`]), and then sets every
 /// fitted number to the value those counts give it ([`FittedNumbers::updated_from`]):
 ///
-/// - **the genotype weights, `h_k`, `v_RR` and `v_RA`** take the expectation–maximisation step
+/// - **the genotype weights and `v_RR`** take the expectation–maximisation step
 ///   of the likelihood of all the reads. Taken alone, with the rates held, such a step never
 ///   lowers that likelihood;
 /// - **a class's rate `m_k`** is its misplaced reads counted under the alternative homozygote
@@ -243,7 +327,7 @@ pub struct ReadGroupFit {
 ///
 /// **So the rounds do not climb one quantity, and the log-likelihood of all the reads can fall
 /// from one round to the next.** A rate set from the AA sites can make the reads at the other
-/// sites less probable than they were, until `v_RR`, `v_RA` and `h_k` follow it over the next
+/// sites less probable than they were, until `v_RR` and the weights follow it over the next
 /// rounds. Five sites settled on AA with 20 reference reads in 200 and five settled on RR with 8
 /// alternative reads in 200: the rate goes from its start of 0.001 to 0.099 in the first round,
 /// and the log-likelihood goes −888.6, −517.4, −518.7.
@@ -255,21 +339,29 @@ pub struct ReadGroupFit {
 ///
 /// # When it stops
 ///
-/// When a round moves none of the numbers the reads determine by more than [`CONVERGED_CHANGE`]
-/// ([`FittedNumbers::largest_change_to`], which says which numbers those are), or after
-/// [`MAX_ROUNDS`] rounds, with [`ReadGroupFit::converged`] false. The log-likelihood plays no
+/// When a round moves none of its numbers by more than [`CONVERGED_CHANGE`]
+/// ([`FittedNumbers::largest_change_to`]), or after [`MAX_ROUNDS`] rounds, with [`ReadGroupFit::converged`] false. The log-likelihood plays no
 /// part. Until 2026-12-25 the fit stopped when the log-likelihood gained less than 1 part in 10
 /// million in a round, which a fall always does: the fit above stopped after its third round
 /// with `v_RR` at 0.898, where its rounds come to rest at 0.394
 /// (`doc/devel/reports/misplacement_fit_stop_rule_2026-12-25.md`).
 #[must_use]
 pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
-    fit_within_rounds(sites, MAX_ROUNDS)
+    fit_within_rounds(sites, MAX_ROUNDS, START_RATE, None)
 }
 
-/// [`fit_read_group`] with its round cap given.
-fn fit_within_rounds(sites: &[FitSite], most_rounds: usize) -> ReadGroupFit {
-    let mut numbers = FittedNumbers::at_the_start();
+/// [`fit_read_group`] with its round cap, the rate every class starts from, and one class's rate
+/// **held** where given: the class is scored at that rate and never relearned.
+fn fit_within_rounds(
+    sites: &[FitSite],
+    most_rounds: usize,
+    start_rate: f64,
+    held: Option<(usize, f64)>,
+) -> ReadGroupFit {
+    let mut numbers = FittedNumbers::at_the_start(start_rate);
+    if let Some((class, rate)) = held {
+        numbers.rate[class] = rate;
+    }
     let mut counts = RoundCounts::default();
     let mut rounds = 0;
     let mut converged = false;
@@ -280,8 +372,11 @@ fn fit_within_rounds(sites: &[FitSite], most_rounds: usize) -> ReadGroupFit {
     for round in 0..most_rounds {
         rounds = round + 1;
         counts.count(sites, &numbers);
-        let next = numbers.updated_from(&counts);
-        let change = numbers.largest_change_to(&next, &counts);
+        let mut next = numbers.updated_from(&counts);
+        if let Some((class, rate)) = held {
+            next.rate[class] = rate;
+        }
+        let change = numbers.largest_change_to(&next);
         numbers = next;
         if !any_reads || change <= CONVERGED_CHANGE {
             converged = true;
@@ -289,7 +384,8 @@ fn fit_within_rounds(sites: &[FitSite], most_rounds: usize) -> ReadGroupFit {
         }
     }
     // The counts are the last round's, the ones the returned rates were set from, so a class's
-    // rate is its `misplaced / reads` exactly (within the bounds), as [`pooled`] assumes.
+    // rate is its `misplaced / reads` exactly (within the bounds), as [`pooled`] assumes; the
+    // held class keeps the rate it was given.
     let classes: Vec<ClassFit> = (0..CLASSES)
         .map(|k| ClassFit {
             reads: counts.aa_reads[k],
@@ -308,7 +404,7 @@ fn fit_within_rounds(sites: &[FitSite], most_rounds: usize) -> ReadGroupFit {
     ReadGroupFit {
         classes,
         ln_likelihood: counts.ln_likelihood,
-        heterozygote_alternative_share: numbers.share,
+        floor: None,
         stray_alternative: numbers.stray,
         genotype_weights: numbers.weights,
         sites: sites.iter().filter(|s| !s.reads.is_empty()).count(),
@@ -322,21 +418,18 @@ fn fit_within_rounds(sites: &[FitSite], most_rounds: usize) -> ReadGroupFit {
 struct FittedNumbers {
     /// `m_k`, per class index.
     rate: Vec<f64>,
-    /// `h_k`, per class index.
-    share: Vec<f64>,
-    /// `v_RR`, `v_RA`.
-    stray: [f64; 2],
+    /// `v_RR`.
+    stray: f64,
     /// The genotype weights RR, RA, AA of the [`SitePrior::Shared`] sites.
     weights: [f64; 3],
 }
 
 impl FittedNumbers {
-    /// Where every fit starts, as the prototype did.
-    fn at_the_start() -> Self {
+    /// Where a fit starts, every class at `rate`.
+    fn at_the_start(rate: f64) -> Self {
         FittedNumbers {
-            rate: vec![1e-3; CLASSES],
-            share: vec![0.5; CLASSES],
-            stray: [0.5, 0.5],
+            rate: vec![rate; CLASSES],
+            stray: 0.5,
             weights: [0.2, 0.5, 0.3],
         }
     }
@@ -352,15 +445,9 @@ impl FittedNumbers {
                 next.rate[k] =
                     (counts.misplaced[k] / counts.aa_reads[k]).clamp(RATE_BOUNDS.0, RATE_BOUNDS.1);
             }
-            if counts.het_own[k] > 0.0 {
-                next.share[k] = (counts.het_alt[k] / counts.het_own[k]).clamp(0.05, 0.95);
-            }
         }
-        for (g, value) in next.stray.iter_mut().enumerate() {
-            if counts.stray_reads[g] > 0.0 {
-                *value =
-                    (counts.stray_alternative[g] / counts.stray_reads[g]).clamp(1e-4, 1.0 - 1e-4);
-            }
+        if counts.stray_reads > 0.0 {
+            next.stray = (counts.stray_alternative / counts.stray_reads).clamp(1e-4, 1.0 - 1e-4);
         }
         let shared: f64 = counts.genotypes.iter().sum();
         if shared > 0.0 {
@@ -369,24 +456,11 @@ impl FittedNumbers {
         next
     }
 
-    /// **How far the fit moved from `self` to `next` in the round that counted `counts`: the
-    /// largest move of any one of the numbers the reads determine.**
-    ///
-    /// - **A rate's move is a share of the rate**, because rates span 1 in 10 million to 9 in 10
-    ///   and are used as Phred values, where equal ratios are equal steps.
-    /// - **The genotype weights and `v_RR`** are shares between 0 and 1, and their move is the
-    ///   plain difference.
-    /// - **`h_k` and `v_RA` are watched through the one quantity the reads fix**: the chance a
-    ///   heterozygote's read of class `k` carries the alternative allele,
-    ///   `(1 − m_k)·h_k + m_k·v_RA`, for every class heterozygotes hold reads of. A misplaced
-    ///   read showing the alternative with chance `v_RA` and a placed one showing it with `h_k`
-    ///   give the same reads for many pairs of values (spec §3.3), and the rounds slide along
-    ///   those pairs for ever: on a simulated read group of 6,000 sites at 30 reads `v_RA` was
-    ///   still moving by 6 in 100,000 a round after 280 rounds, each `h_k` moving against it,
-    ///   while no rate had moved by 1 part in 10 billion since the twentieth. Neither number
-    ///   leaves this file, and a slide that keeps the sum keeps every site's genotype
-    ///   probabilities, and so the rates.
-    fn largest_change_to(&self, next: &Self, counts: &RoundCounts) -> f64 {
+    /// **How far one round moved the fit from `self` to `next`: the largest move of any one of its
+    /// numbers.** A rate's move is a share of the rate, because rates span 1 in 10 million to 9 in
+    /// 10 and are used as Phred values, where equal ratios are equal steps. The genotype weights
+    /// and `v_RR` are shares between 0 and 1, and their move is the plain difference.
+    fn largest_change_to(&self, next: &Self) -> f64 {
         // Rates are never below `RATE_BOUNDS.0`, so the division is safe.
         let rates = self
             .rate
@@ -400,23 +474,7 @@ impl FittedNumbers {
             .zip(&next.weights)
             .map(|(before, after)| (after - before).abs())
             .fold(0.0, f64::max);
-        let heterozygotes = (0..CLASSES)
-            .filter(|&k| counts.het_own[k] > 0.0)
-            .map(|k| {
-                (next.heterozygote_alternative_chance(k) - self.heterozygote_alternative_chance(k))
-                    .abs()
-            })
-            .fold(0.0, f64::max);
-        rates
-            .max(weights)
-            .max((next.stray[0] - self.stray[0]).abs())
-            .max(heterozygotes)
-    }
-
-    /// The chance a heterozygote's read of class `k` carries the alternative allele, before
-    /// misreads: placed and carrying it, or misplaced and showing it.
-    fn heterozygote_alternative_chance(&self, k: usize) -> f64 {
-        (1.0 - self.rate[k]) * self.share[k] + self.rate[k] * self.stray[1]
+        rates.max(weights).max((next.stray - self.stray).abs())
     }
 }
 
@@ -434,16 +492,12 @@ struct RoundCounts {
     /// The same without the sites' weights: what the class's rate rests on
     /// ([`ClassFit::reads_seen`]).
     aa_reads_seen: Vec<f64>,
-    /// Per class: the placed reads of heterozygotes that show the alternative.
-    het_alt: Vec<f64>,
-    /// Per class: the placed reads of heterozygotes.
-    het_own: Vec<f64>,
     /// The posterior genotype counts RR, RA, AA over the [`SitePrior::Shared`] sites.
     genotypes: [f64; 3],
-    /// Under RR and under RA: the misplaced reads that show the alternative.
-    stray_alternative: [f64; 2],
-    /// Under RR and under RA: the misplaced reads.
-    stray_reads: [f64; 2],
+    /// Under RR: the misplaced reads that show the alternative.
+    stray_alternative: f64,
+    /// Under RR: the misplaced reads.
+    stray_reads: f64,
 }
 
 impl Default for RoundCounts {
@@ -453,11 +507,9 @@ impl Default for RoundCounts {
             misplaced: vec![0.0; CLASSES],
             aa_reads: vec![0.0; CLASSES],
             aa_reads_seen: vec![0.0; CLASSES],
-            het_alt: vec![0.0; CLASSES],
-            het_own: vec![0.0; CLASSES],
             genotypes: [0.0; 3],
-            stray_alternative: [0.0; 2],
-            stray_reads: [0.0; 2],
+            stray_alternative: 0.0,
+            stray_reads: 0.0,
         }
     }
 }
@@ -470,14 +522,12 @@ impl RoundCounts {
             &mut self.misplaced,
             &mut self.aa_reads,
             &mut self.aa_reads_seen,
-            &mut self.het_alt,
-            &mut self.het_own,
         ] {
             counts.iter_mut().for_each(|count| *count = 0.0);
         }
         self.genotypes = [0.0; 3];
-        self.stray_alternative = [0.0; 2];
-        self.stray_reads = [0.0; 2];
+        self.stray_alternative = 0.0;
+        self.stray_reads = 0.0;
         let stray = numbers.stray;
         let ln_weights = numbers.weights.map(float::ln);
         for site in sites {
@@ -487,7 +537,7 @@ impl RoundCounts {
             // ln P(reads | g) for each genotype.
             let mut ln_l = [0.0; 3];
             for r in &site.reads {
-                let p = read_probabilities(r, numbers.rate[r.class], numbers.share[r.class], stray);
+                let p = read_probabilities(r, numbers.rate[r.class], stray);
                 for g in 0..3 {
                     ln_l[g] += f64::from(r.reference) * float::ln(p[g].reference)
                         + f64::from(r.alternative) * float::ln(p[g].alternative);
@@ -509,31 +559,29 @@ impl RoundCounts {
             }
             let aa_posterior_unweighted = posterior[2];
             let posterior = posterior.map(|p| site.weight * p);
-            // The expected misplaced reads, by genotype and allele.
+            // The expected misplaced reads: at AA, which teaches the rates, and at RR, which
+            // teaches what a misplaced read shows there. A heterozygote teaches nothing.
             for r in &site.reads {
                 let m = numbers.rate[r.class];
-                let p = read_probabilities(r, m, numbers.share[r.class], stray);
-                for g in 0..3 {
+                let p = read_probabilities(r, m, stray);
+                let of = |g: usize| {
                     let s = stray_of(g, stray);
-                    let tau_ref = m * s.reference / p[g].reference;
-                    let tau_alt = m * s.alternative / p[g].alternative;
                     let n_ref = posterior[g] * f64::from(r.reference);
                     let n_alt = posterior[g] * f64::from(r.alternative);
-                    if g == 2 {
-                        self.misplaced[r.class] += n_ref * tau_ref + n_alt * tau_alt;
-                        self.aa_reads[r.class] += n_ref + n_alt;
-                        self.aa_reads_seen[r.class] +=
-                            aa_posterior_unweighted * f64::from(r.reference + r.alternative);
-                    }
-                    if g < 2 {
-                        self.stray_alternative[g] += n_alt * tau_alt;
-                        self.stray_reads[g] += n_ref * tau_ref + n_alt * tau_alt;
-                    }
-                    if g == 1 {
-                        self.het_alt[r.class] += n_alt * (1.0 - tau_alt);
-                        self.het_own[r.class] += n_ref * (1.0 - tau_ref) + n_alt * (1.0 - tau_alt);
-                    }
-                }
+                    (
+                        n_ref * (m * s.reference / p[g].reference),
+                        n_alt * (m * s.alternative / p[g].alternative),
+                        n_ref + n_alt,
+                    )
+                };
+                let (reference, alternative, _) = of(0);
+                self.stray_alternative += alternative;
+                self.stray_reads += reference + alternative;
+                let (reference, alternative, held) = of(2);
+                self.misplaced[r.class] += reference + alternative;
+                self.aa_reads[r.class] += held;
+                self.aa_reads_seen[r.class] +=
+                    aa_posterior_unweighted * f64::from(r.reference + r.alternative);
             }
         }
     }
@@ -545,27 +593,24 @@ struct AlleleProbabilities {
     alternative: f64,
 }
 
-fn stray_of(genotype: usize, stray: [f64; 2]) -> AlleleProbabilities {
-    match genotype {
-        0 | 1 => AlleleProbabilities {
-            reference: 1.0 - stray[genotype],
-            alternative: stray[genotype],
-        },
-        _ => AlleleProbabilities {
-            reference: 1.0,
-            alternative: 0.0,
-        },
+/// What a misplaced read shows at each genotype. At a heterozygote it shows either allele alike,
+/// so a heterozygote looks the same whatever the rate ([`HETEROZYGOTE_ALTERNATIVE_SHARE`]).
+fn stray_of(genotype: usize, stray: f64) -> AlleleProbabilities {
+    let alternative = match genotype {
+        0 => stray,
+        1 => HETEROZYGOTE_ALTERNATIVE_SHARE,
+        _ => 0.0,
+    };
+    AlleleProbabilities {
+        reference: 1.0 - alternative,
+        alternative,
     }
 }
 
 /// A read's chance of showing each allele under RR, RA and AA.
-fn read_probabilities(
-    r: &ClassReads,
-    rate: f64,
-    share: f64,
-    stray: [f64; 2],
-) -> [AlleleProbabilities; 3] {
+fn read_probabilities(r: &ClassReads, rate: f64, stray: f64) -> [AlleleProbabilities; 3] {
     let e = r.error;
+    let share = HETEROZYGOTE_ALTERNATIVE_SHARE;
     let own = [
         AlleleProbabilities {
             reference: 1.0 - e,
@@ -612,8 +657,79 @@ pub fn settled_site_teaches(prior: [f64; 3], reads: &[ClassReads]) -> bool {
     total > 0.0 && (disagreeing < 2.0 || disagreeing < SET_ASIDE_SHARE * total)
 }
 
-/// **A deep sample's fit, with the sites its own rates find improbable set aside** (spec §3.3,
-/// amended 2026-12-14). Fit on every site; set aside each site that looks homozygous for the
+/// **A deep read group's fit: its floor first, then its other classes** (spec §3.3, amended
+/// 2026-12-25). `paired` says whether the floor's class is the one with the mate in place or the
+/// unpaired one.
+///
+/// 1. **The floor** ([`MeasuredFloor`]) is fitted at the sites where every read has the top MAPQ.
+///    A foreign read is as likely there as anywhere, so nothing it measures is lost; a collapsed
+///    repeat's sites mostly hold reads of lower MAPQ too, and stay out. It is fitted from two
+///    starting rates, and [`MeasuredFloor::doubt`] compares where they end.
+/// 2. **Every other class** is fitted at every site, the floor's class held at the rate of step 1
+///    (at its stated chance where step 1 held fewer than [`MIN_CLASS_READS`] of its reads). So the
+///    reads that decide a site's genotype are scored at a rate no collapsed repeat has raised.
+///
+/// Each fit sets aside the sites it finds improbable ([`fit_setting_sites_aside`]).
+#[must_use]
+pub fn fit_own_reads(sites: &[FitSite], mapqs: MapqSpan, paired: bool) -> ReadGroupFit {
+    let placement = floor_placement(paired);
+    let floor_class = class_index(TOP_MAPQ_PART, placement);
+    let at_the_top: Vec<FitSite> = sites
+        .iter()
+        .filter(|site| {
+            site.reads
+                .iter()
+                .all(|r| mapq_part_of(r.class) == TOP_MAPQ_PART)
+        })
+        .cloned()
+        .collect();
+    let floor_from = |start_rate: f64| {
+        let fit = fit_setting_sites_aside(&at_the_top, mapqs, |kept| {
+            fit_within_rounds(kept, MAX_ROUNDS, start_rate, None)
+        });
+        (pooled_floor(&fit, placement), fit)
+    };
+    let (floor, floor_fit) = floor_from(START_RATE);
+    let (high, _) = floor_from(HIGH_START_RATE);
+    let of_floor_class = floor_fit.classes[floor_class];
+    let held = if of_floor_class.reads_seen >= MIN_CLASS_READS {
+        of_floor_class.rate
+    } else {
+        stated_chance(TOP_MAPQ_PART, mapqs)
+    };
+    let mut fit = fit_setting_sites_aside(sites, mapqs, |kept| {
+        fit_within_rounds(kept, MAX_ROUNDS, START_RATE, Some((floor_class, held)))
+    });
+    fit.converged &= floor_fit.converged;
+    fit.floor = Some(MeasuredFloor {
+        class: floor,
+        rate_from_the_high_start: high.rate,
+        sites: floor_fit.sites,
+    });
+    fit
+}
+
+/// The mate placement the floor is read at.
+fn floor_placement(paired: bool) -> usize {
+    if paired { IN_PLACE } else { UNPAIRED }
+}
+
+/// **The floor read off one fit's classes**: the top class at `placement`, fingerprinted and not
+/// together (spec §3.5): the fingerprint moves the other copy's reads out of the floor's class,
+/// and the floor is the rate of every read the aligner placed with full confidence. Without
+/// fingerprinted reads it is the floor's class itself.
+fn pooled_floor(fit: &ReadGroupFit, placement: usize) -> ClassFit {
+    let plain = fit.classes[class_index(TOP_MAPQ_PART, placement)];
+    let fingerprinted = fit.classes[fingerprinted_index(TOP_MAPQ_PART, placement)];
+    if fingerprinted.reads > 0.0 && research_switch("PVC_FINGERPRINT_FLOOR") != Some("plain") {
+        pooled([plain, fingerprinted].into_iter())
+    } else {
+        plain
+    }
+}
+
+/// **A fit, with the sites its own rates find improbable set aside** (spec §3.3, amended
+/// 2026-12-14). `fit_kept` fits the sites it is given. Fit on every site; set aside each site that looks homozygous for the
 /// alternative (reference reads under [`SET_ASIDE_SHARE`] of it) yet holds two or more reference
 /// reads, a count whose chance under the fitted rates is below [`SET_ASIDE_TAIL`]
 /// ([`site_improbable_under_aa`]); refit, judging every site afresh against the new fit, until the
@@ -633,9 +749,12 @@ pub fn settled_site_teaches(prior: [f64; 3], reads: &[ClassReads]) -> bool {
 /// rates, and is set aside. Contamination raises the rates themselves, and the sites showing it
 /// stay. Measured on HG002 30x mixed with HG003: a fixed 5 % share set aside the contaminated
 /// sites, and the foreign share stopped near 1.4 % whatever the contamination.
-#[must_use]
-pub fn fit_own_reads(sites: &[FitSite], mapqs: MapqSpan) -> ReadGroupFit {
-    let mut fit = fit_read_group(sites);
+fn fit_setting_sites_aside(
+    sites: &[FitSite],
+    mapqs: MapqSpan,
+    fit_kept: impl Fn(&[FitSite]) -> ReadGroupFit,
+) -> ReadGroupFit {
+    let mut fit = fit_kept(sites);
     let mut set_aside_before = 0;
     let mut unfingerprinted = Vec::new();
     for _ in 0..SET_ASIDE_ROUNDS {
@@ -683,7 +802,7 @@ pub fn fit_own_reads(sites: &[FitSite], mapqs: MapqSpan) -> ReadGroupFit {
             break;
         }
         set_aside_before = set_aside;
-        fit = fit_read_group(&kept);
+        fit = fit_kept(&kept);
     }
     fit
 }
@@ -752,7 +871,7 @@ fn poisson_at_least(k: u32, mean: f64) -> f64 {
 /// A site's reference reads are set aside when their chance under the fit is below this.
 pub const SET_ASIDE_TAIL: f64 = 1e-3;
 
-/// At most this many refits in [`fit_own_reads`].
+/// At most this many refits in [`fit_setting_sites_aside`].
 pub const SET_ASIDE_ROUNDS: usize = 5;
 
 /// A genotype is settled at a site when the other samples give it this prior or more (spec §3.3).
@@ -863,20 +982,11 @@ pub fn table_of(
     mapqs: MapqSpan,
     paired: bool,
 ) -> MisplacementTable {
-    let floor_placement = if paired { IN_PLACE } else { UNPAIRED };
-    let floor_class = class_index(TOP_MAPQ_PART, floor_placement);
-    // **The floor is read over the top class with its mate in place, fingerprinted and not
-    // together** (spec §3.5): the fingerprint moves the other copy's reads out of the floor's class,
-    // and the floor is the rate of every read the aligner placed with full confidence. Without
-    // fingerprinted reads the pool is the floor's class itself.
-    let fingerprinted_top = own.classes[fingerprinted_index(TOP_MAPQ_PART, floor_placement)];
-    let floor_fit = if fingerprinted_top.reads > 0.0
-        && research_switch("PVC_FINGERPRINT_FLOOR") != Some("plain")
-    {
-        pooled([own.classes[floor_class], fingerprinted_top].into_iter())
-    } else {
-        own.classes[floor_class]
-    };
+    let placement = floor_placement(paired);
+    let floor_class = class_index(TOP_MAPQ_PART, placement);
+    let floor_fit = own
+        .floor
+        .map_or_else(|| pooled_floor(own, placement), |floor| floor.class);
     let floor = (floor_fit.reads_seen >= MIN_CLASS_READS).then_some(floor_fit.rate);
     let phi = floor.unwrap_or(0.0);
     let mut entries = vec![None; CLASSES];
@@ -1288,8 +1398,8 @@ impl SettledTally {
             .collect();
         ReadGroupFit {
             classes,
-            heterozygote_alternative_share: vec![0.5; CLASSES],
-            stray_alternative: [0.5, 0.5],
+            floor: None,
+            stray_alternative: 0.5,
             genotype_weights: [0.0, 0.0, 1.0],
             sites: self.sites as usize,
             rounds: 0,
@@ -1672,8 +1782,8 @@ mod tests {
         }
         ReadGroupFit {
             classes: fits,
-            heterozygote_alternative_share: vec![0.5; CLASSES],
-            stray_alternative: [0.5, 0.5],
+            floor: None,
+            stray_alternative: 0.5,
             genotype_weights: [0.2, 0.5, 0.3],
             sites: 1,
             rounds: 1,

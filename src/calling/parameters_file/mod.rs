@@ -327,6 +327,11 @@ pub const FORMAT_THAT_ADDED_THE_MISPLACEMENT: u32 = 14;
 /// `fitted_by` and `E[1 − p]` keys. A file stamped older holds first-pass rows only.
 pub const FORMAT_THAT_ADDED_ESTIMATE_PARAMETERS_ROWS: u32 = 15;
 
+/// **The `fitted_from` of a deep read group whose fitted floor is not used**, because the reads do
+/// not decide it or it would make most of them another individual's
+/// (`misplacement_table::FloorDoubt`). The row has no floor, no foreign share and no classes.
+pub const FLOOR_NOT_CREDIBLE: &str = "floor_not_credible";
+
 /// `fitted_by` on a `[misplacement]` row `estimate-parameters` wrote: a deep read group's table,
 /// floor and foreign share, fitted from its census.
 pub const FITTED_BY_ESTIMATE_PARAMETERS: &str = "estimate_parameters";
@@ -1447,7 +1452,7 @@ pub struct MisplacementReadGroupRow {
     /// Whether most of its reads are paired.
     pub paired: bool,
     /// `own_reads` (15 reads a position or more), `settled_sites` (shallower, in a cohort), or
-    /// why the table is absent: `shallow_alone`, `no_floor`.
+    /// why the table is absent: `shallow_alone`, `no_floor`, or [`FLOOR_NOT_CREDIBLE`].
     pub fitted_from: String,
     /// The sites the fit read.
     pub sites: u64,

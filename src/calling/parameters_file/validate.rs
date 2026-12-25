@@ -1270,14 +1270,30 @@ impl ParametersFile {
                             self.format_version,
                         ));
                     }
-                    if !matches!(row.fitted_from.as_str(), "own_reads" | "no_floor") {
+                    if !matches!(
+                        row.fitted_from.as_str(),
+                        "own_reads" | "no_floor" | super::FLOOR_NOT_CREDIBLE
+                    ) {
                         return Err(refuse(
                             field("fitted_from"),
                             format!(
                                 "is `{}` on a row estimate-parameters wrote, which fits a read \
-                                 group from its own reads (`own_reads`) or finds no floor \
-                                 (`no_floor`)",
-                                row.fitted_from
+                                 group from its own reads (`own_reads`), finds no floor \
+                                 (`no_floor`) or does not use the one it found (`{}`)",
+                                row.fitted_from,
+                                super::FLOOR_NOT_CREDIBLE
+                            ),
+                        ));
+                    }
+                    if row.fitted_from == super::FLOOR_NOT_CREDIBLE
+                        && (row.floor.is_some() || row.foreign_share.is_some())
+                    {
+                        return Err(refuse(
+                            field("fitted_from"),
+                            format!(
+                                "is `{}` on a row that holds a floor or a foreign share, which \
+                                 such a row leaves out",
+                                super::FLOOR_NOT_CREDIBLE
                             ),
                         ));
                     }
