@@ -1358,17 +1358,31 @@ pub fn kept_scratch_directory(
     directory: &Path,
     on_failure: ScratchOnFailure,
 ) -> Result<RunScratch, CallingRunError> {
-    if !directory.is_dir() {
-        return Err(CallingRunError::ScratchDirectoryNotFound {
-            directory: directory.to_path_buf(),
-        });
-    }
+    refuse_a_scratch_directory_that_is_not_there(directory)?;
     tracing::debug!("scratch directory, resumed: {}", directory.display());
     Ok(RunScratch {
         directory: Some(directory.to_path_buf()),
         on_failure,
         the_run_succeeded: false,
     })
+}
+
+/// **Refuse a scratch directory to resume from that is not a directory**, before anything reads
+/// it.
+///
+/// # Errors
+///
+/// [`CallingRunError::ScratchDirectoryNotFound`].
+pub fn refuse_a_scratch_directory_that_is_not_there(
+    directory: &Path,
+) -> Result<(), CallingRunError> {
+    if directory.is_dir() {
+        Ok(())
+    } else {
+        Err(CallingRunError::ScratchDirectoryNotFound {
+            directory: directory.to_path_buf(),
+        })
+    }
 }
 
 /// What becomes of a run's scratch directory when the run ends in an error —

@@ -165,15 +165,21 @@ pub fn run_resume_calling(args: &ResumeCallingArgs) -> Result<(), ResumeCallingC
         .unwrap_or_else(|| run_output::beside(&args.output, "pvc_calls.log"));
     let _run_log = run_output::open_log(&log, args.force)?;
 
-    let mut scratch = calling_run::kept_scratch_directory(
-        &args.scratch_dir,
-        calling_run::ScratchOnFailure::from_keep_flag(args.keep_tmp_on_error),
-    )?;
+    // **The directory becomes this run's to remove only once it has proved to be a resume point
+    // this build can finish.** Taken over before that, a directory given by mistake (the
+    // output's, the working directory) was removed with everything in it when the run stopped
+    // on "cannot be resumed", and so was a resume point written by another build, which that
+    // build could still have finished (review of 2026-12-25).
+    calling_run::refuse_a_scratch_directory_that_is_not_there(&args.scratch_dir)?;
     let not_resumable = |source| ResumeCallingCliError::NotResumable {
         directory: args.scratch_dir.clone(),
         source,
     };
-    let point = resume::load(scratch.path()).map_err(not_resumable)?;
+    let point = resume::load(&args.scratch_dir).map_err(not_resumable)?;
+    let mut scratch = calling_run::kept_scratch_directory(
+        &args.scratch_dir,
+        calling_run::ScratchOnFailure::from_keep_flag(args.keep_tmp_on_error),
+    )?;
     let mut metadata = point.metadata;
     if let Some(decision) = metadata.neighbour_evidence().cloned() {
         metadata = metadata.the_neighbour_evidence_decision(the_decision_resumed(decision, args));
