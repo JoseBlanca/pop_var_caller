@@ -534,6 +534,28 @@ removing a worktree loses no commit.
   disk); 8 spec sentences that say something the code does not do, each with a recommendation;
   `RunError::MixedReadStray` has no test; the golden parameters files hold no `[autozygosity]`
   and no `[misplacement]` section; the varying fixture cohort ties each allele to one read group
+- **the small items the three reviews of 2026-12-25 left** (branch `review-small`, made from
+  `review-tests`, not merged; report `doc/devel/reports/reviews/small_items_2026-12-25.md`). No
+  call and no output file changes. Done: 8 spec sentences corrected after reading the code
+  again for each (`local_autozygosity.md`, `parameters_file.md`), and `run_streaming.md` §6.1
+  no longer describes two removed types as today's code; `call-from-alignments` and
+  `generate-psps` **warn when the read filters dropped every read of a sample**, naming it and
+  the reads each filter dropped, in one line whatever the cohort's size (`command_line.md`
+  §7.2); the refusal of a parameters file fitted for other samples reads as one sentence;
+  `scripts/ng_str_stutter_benchmark.sh`, `scripts/ng_str_accuracy/call_and_score.sh` and
+  `benchmarks/cohort_groups/run_emissions.sh` run again (the first two call with
+  `--no-inbreeding-segments`, the third runs `estimate-parameters`), each run for real on a
+  simulated cohort of 5 samples on the laptop, none on the cohorts they were written for;
+  `benchmarks/cohort_groups/emissions.py` reads the likelihood file today's pvc writes, which
+  it refused; 11 tests for 10 of the 30 spec statements that had none and part of an eleventh,
+  each failing against a wrong change. **Open, for the owner** (report §1.2, §4): whether
+  `PVC_AUTOZYGOSITY_KEEP_EMISSIONS` should read its value (today `0` and the empty value keep
+  the file; recommended: unset or empty off, `1` on, another word refused); whether the fitted
+  run of the stutter benchmark should call with its own inbreeding segments (then `FIT_FROM`
+  cannot copy a fit); the read counts of the new warning and of the run report count a read
+  once for each kind of ground it lies over (4,526 for a file of 4,268 records). **Still
+  without a test**: 19 of the 30 statements (all of `indel_read_end.md`'s and
+  `parameters_file.md`'s). `to_toml.rs:676` waits for the next time the checksums are recorded.
 - **review of 2026-12-23, the psp route** (merged e97230b0; review
   `doc/devel/reports/reviews/psp_route_2026-12-23.md`). Done: every `PVC_*` switch that is set is
   checked and written to the run log when a command starts (a value its switch does not take stops
