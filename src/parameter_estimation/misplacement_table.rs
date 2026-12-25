@@ -1880,7 +1880,7 @@ mod tests {
         let mut sites: Vec<FitSite> = (0..3_000).map(|_| aa(vec![])).collect();
         sites.extend((0..200).map(|_| aa(vec![reads(top, 4, 0), reads(top_f, 4, 1)])));
         sites.extend((0..200).map(|_| aa(vec![reads(top, 4, 0)])));
-        let fit = fit_own_reads(&sites, MapqSpan::up_to(60));
+        let fit = fit_own_reads(&sites, MapqSpan::up_to(60), true);
         // The fingerprinted class learns from the sites set aside: 4 reads in 5 misplaced.
         let f = fit.classes[top_f];
         assert!(f.reads > 900.0, "{f:?}");
@@ -2267,9 +2267,9 @@ mod tests {
             // The fit stops when a round moves `v` by less than 1 in 10,000, which leaves it
             // within 1 in 10,000 of the closed form (each move is about 0.4 of the one before).
             assert!(
-                (fit.stray_alternative[0] - v).abs() < 1e-4,
+                (fit.stray_alternative - v).abs() < 1e-4,
                 "{} against {v}",
-                fit.stray_alternative[0]
+                fit.stray_alternative
             );
         }
 
@@ -2286,7 +2286,7 @@ mod tests {
         /// before, a fall included. Returns the numbers it ended with, the rounds run, and
         /// whether the round that ended it was a fall.
         fn fit_stopped_on_the_likelihood_gain(sites: &[FitSite]) -> (FittedNumbers, usize, bool) {
-            let mut numbers = FittedNumbers::at_the_start();
+            let mut numbers = FittedNumbers::at_the_start(START_RATE);
             let mut counts = RoundCounts::default();
             let mut last = f64::NEG_INFINITY;
             for round in 0..MAX_ROUNDS {
@@ -2320,7 +2320,7 @@ mod tests {
             let k = class_index(3, IN_PLACE);
             let sites = sites_whose_likelihood_falls(k);
             // The three log-likelihoods, and where the old rule left the fit.
-            let mut numbers = FittedNumbers::at_the_start();
+            let mut numbers = FittedNumbers::at_the_start(START_RATE);
             let mut counts = RoundCounts::default();
             for want in [-888.6, -517.4, -518.7] {
                 counts.count(&sites, &numbers);
@@ -2334,9 +2334,9 @@ mod tests {
             let (stopped, rounds, on_a_fall) = fit_stopped_on_the_likelihood_gain(&sites);
             assert_eq!((rounds, on_a_fall), (3, true));
             assert!(
-                (stopped.stray[0] - 0.898).abs() < 1e-3,
+                (stopped.stray - 0.898).abs() < 1e-3,
                 "{}",
-                stopped.stray[0]
+                stopped.stray
             );
 
             let fit = fit_read_group(&sites);
@@ -2351,9 +2351,9 @@ mod tests {
             let v = settled_stray_share(m);
             assert!((v - 0.3938).abs() < 1e-4, "{v}");
             assert!(
-                (fit.stray_alternative[0] - v).abs() < 1e-4,
+                (fit.stray_alternative - v).abs() < 1e-4,
                 "{} against {v}, after {} rounds",
-                fit.stray_alternative[0],
+                fit.stray_alternative,
                 fit.rounds
             );
             // The log-likelihood reported is that of the numbers returned (the review's value at
@@ -2383,15 +2383,15 @@ mod tests {
                 fit.rounds,
                 before.rate[k],
                 fit.classes[k].rate,
-                before.stray[0],
-                fit.stray_alternative[0]
+                before.stray,
+                fit.stray_alternative
             );
             assert!((fit.classes[k].rate - before.rate[k]).abs() < 1e-6 * before.rate[k]);
-            assert!((fit.stray_alternative[0] - before.stray[0]).abs() < 5e-4);
+            assert!((fit.stray_alternative - before.stray).abs() < 5e-4);
             // And the new answer is the closed form, closer than the old one was.
             let m = (0.1 - 0.001) / 0.999;
             assert!((fit.classes[k].rate - m).abs() < 1e-6);
-            assert!((fit.stray_alternative[0] - settled_stray_share(m)).abs() < 1e-4);
+            assert!((fit.stray_alternative - settled_stray_share(m)).abs() < 1e-4);
         }
 
         /// **A fit that reaches its round cap says it has not converged.** The falling fixture
@@ -2400,7 +2400,7 @@ mod tests {
         #[test]
         fn a_fit_stopped_by_the_round_cap_says_so() {
             let sites = sites_whose_likelihood_falls(class_index(3, IN_PLACE));
-            let cut = fit_within_rounds(&sites, 3);
+            let cut = fit_within_rounds(&sites, 3, START_RATE, None);
             assert_eq!((cut.rounds, cut.converged), (3, false));
             let whole = fit_read_group(&sites);
             assert!(
@@ -2413,38 +2413,22 @@ mod tests {
             assert_eq!((empty.rounds, empty.converged), (1, true));
         }
 
-        /// **The stop test counts a rate's move as a share of the rate, a weight's and `v_RR`'s
-        /// as the plain difference, and `h_k` with `v_RA` through the heterozygote's chance of
-        /// the alternative.** A rate going from 1 in 1,000 to 1.01 in 1,000 has moved by 0.01,
-        /// as much as a weight going from 0.50 to 0.47 has moved by 0.03. With `m` = 0.1, `h`
-        /// going from 0.50 to 0.49 while `v_RA` goes from 0.50 to 0.59 leaves the chance at
-        /// 0.9·0.49 + 0.1·0.59 = 0.5, no move; `h` alone going to 0.49 moves it by 0.009. A
-        /// class heterozygotes hold no read of is not watched.
+        /// **The stop test counts a rate's move as a share of the rate, and a weight's and
+        /// `v_RR`'s as the plain difference.** A rate going from 1 in 1,000 to 1.01 in 1,000 has
+        /// moved by 0.01, a weight going from 0.50 to 0.47 by 0.03, `v_RR` from 0.50 to 0.52 by
+        /// 0.02.
         #[test]
-        fn the_largest_change_is_of_the_numbers_the_reads_determine() {
-            let k = class_index(3, IN_PLACE);
-            let mut counts = RoundCounts::default();
-            counts.het_own[k] = 10.0;
-            let mut start = FittedNumbers::at_the_start();
-            start.rate[k] = 0.1;
+        fn the_largest_change_counts_a_rate_as_a_ratio_and_a_share_as_a_difference() {
+            let start = FittedNumbers::at_the_start(START_RATE);
             let moved = |change: &dyn Fn(&mut FittedNumbers)| {
                 let mut next = start.clone();
                 change(&mut next);
-                start.largest_change_to(&next, &counts)
+                start.largest_change_to(&next)
             };
             assert_eq!(moved(&|_| ()), 0.0);
             assert!((moved(&|next| next.rate[0] = 1.01e-3) - 0.01).abs() < 1e-12);
             assert!((moved(&|next| next.weights = [0.2, 0.47, 0.33]) - 0.03).abs() < 1e-12);
-            assert!((moved(&|next| next.stray[0] = 0.52) - 0.02).abs() < 1e-12);
-            assert!((moved(&|next| next.share[k] = 0.49) - 0.009).abs() < 1e-12);
-            let slide = |next: &mut FittedNumbers| {
-                next.share[k] = 0.49;
-                next.stray[1] = 0.59;
-            };
-            assert!(moved(&slide) < 1e-12, "{}", moved(&slide));
-            // The same slide is seen in no class without heterozygote reads: `v_RA` alone moved
-            // by 0.09, and class 0 (rate 0.001, no read) would have moved by 0.00009.
-            assert!(moved(&|next| next.share[0] = 0.4) == 0.0);
+            assert!((moved(&|next| next.stray = 0.52) - 0.02).abs() < 1e-12);
         }
 
         /// **What the new stop rule costs and changes on the file's simulated read groups**
@@ -2480,12 +2464,10 @@ mod tests {
                 eprintln!(
                     "simulated {sites} sites at {depth} reads: rounds {rounds_before} -> {}, old rule \
                      stopped on a fall: {on_a_fall}, largest move of a class rate {worst:.4} Phred, \
-                     v_RR {:.4} -> {:.4}, v_RA {:.4} -> {:.4}",
+                     v_RR {:.4} -> {:.4}",
                     fit.rounds,
-                    before.stray[0],
-                    fit.stray_alternative[0],
-                    before.stray[1],
-                    fit.stray_alternative[1]
+                    before.stray,
+                    fit.stray_alternative
                 );
                 assert!(worst < 0.05, "{worst} Phred");
             }
@@ -2517,11 +2499,6 @@ mod tests {
             for (got, want) in fit.genotype_weights.iter().zip([0.6, 0.2, 0.2]) {
                 assert!((got - want).abs() < 1e-6, "{:?}", fit.genotype_weights);
             }
-            assert!(
-                (fit.heterozygote_alternative_share[k] - 0.5).abs() < 1e-3,
-                "{}",
-                fit.heterozygote_alternative_share[k]
-            );
         }
 
         /// **A site is set aside by the Poisson chance of its reference reads, counted from the
@@ -2584,6 +2561,252 @@ mod tests {
                 &fit_with(&[(low, 5_000.0, 1e-7)]),
                 mapqs
             ));
+        }
+    }
+
+    /// **Collapsed repeats beside heterozygotes** (spec §3.3, amended 2026-12-25;
+    /// `doc/devel/reports/misplaced_reads_and_heterozygotes_2026-12-25.md`): the fit must not
+    /// call a heterozygote an alternative homozygote with half its reads misplaced.
+    mod collapsed_repeats {
+        use super::*;
+
+        const TOP: usize = TOP_MAPQ_PART * PLACEMENTS + IN_PLACE;
+        const LOW: usize = 3 * PLACEMENTS + IN_PLACE;
+        const ERROR: f64 = 5e-4;
+
+        /// A sample's sites: how many of each kind, its reads a site, and its foreign share.
+        #[derive(Clone, Copy)]
+        struct Sample {
+            heterozygotes: usize,
+            homozygotes: usize,
+            /// Sites of a repeat the reference holds one copy of: an alternative share drawn
+            /// evenly between one read in ten and nine in ten, squared towards the low end, and
+            /// three times the depth.
+            collapsed: usize,
+            depth: u32,
+            /// The share of reads from another individual, who lacks one in three of the
+            /// alternative alleles this sample carries.
+            foreign: f64,
+        }
+
+        /// Draw the sample's sites. A read at a true site has the top MAPQ but for 1 in 100; at a
+        /// collapsed repeat 1 in 5 has a lower one, so about 1 such site in 100 at 60 reads, and
+        /// more of the shallow ones, holds top-MAPQ reads alone.
+        fn sites_of(sample: Sample, seed: u64) -> Vec<FitSite> {
+            let mut draws = Draws(seed);
+            let mut out = Vec::new();
+            let kinds = [
+                (sample.heterozygotes, Some(0.5)),
+                (sample.homozygotes, Some(1.0)),
+                (sample.collapsed, None),
+            ];
+            for (count, true_share) in kinds {
+                for _ in 0..count {
+                    let (share, depth, low) = match true_share {
+                        Some(share) => (share, sample.depth, 0.01),
+                        None => {
+                            let u = draws.next();
+                            let times = 1 + (draws.next() * 5.0) as u32;
+                            (0.1 + 0.8 * u * u, sample.depth * times, 0.2)
+                        }
+                    };
+                    // The other individual's two copies at this site.
+                    let of_foreign =
+                        f64::from(u8::from(draws.next() < 2.0 / 3.0) + u8::from(draws.next() < 2.0 / 3.0))
+                            / 2.0;
+                    let mut reads = [TOP, LOW].map(|class| ClassReads {
+                        class,
+                        reference: 0,
+                        alternative: 0,
+                        error: ERROR,
+                    });
+                    for _ in 0..depth {
+                        let of = &mut reads[usize::from(draws.next() < low)];
+                        let carried = if draws.next() < sample.foreign {
+                            of_foreign
+                        } else {
+                            share
+                        };
+                        let mut alternative = draws.next() < carried;
+                        if draws.next() < ERROR / 3.0 {
+                            alternative = !alternative;
+                        }
+                        if alternative {
+                            of.alternative += 1;
+                        } else {
+                            of.reference += 1;
+                        }
+                    }
+                    // The census keeps a site where a tenth of the reads, and two, show the
+                    // alternative.
+                    let shown: u32 = reads.iter().map(|r| r.alternative).sum();
+                    if shown < 2 || 10 * shown < depth {
+                        continue;
+                    }
+                    out.push(FitSite {
+                        prior: SitePrior::Shared,
+                        reads: reads
+                            .into_iter()
+                            .filter(|r| r.reference + r.alternative > 0)
+                            .collect(),
+                        weight: 1.0,
+                    });
+                }
+            }
+            out
+        }
+
+        fn floor_of(sample: Sample, seed: u64) -> (f64, ReadGroupFit) {
+            let fit = fit_own_reads(&sites_of(sample, seed), MapqSpan::up_to(60), true);
+            let table = table_of(&fit, &[&fit], MapqSpan::up_to(60), true);
+            (table.floor.expect("a floor"), fit)
+        }
+
+        /// The outbred plant: many heterozygotes, and more collapsed sites than true ones.
+        const PLANT: Sample = Sample {
+            heterozygotes: 3_000,
+            homozygotes: 1_500,
+            collapsed: 12_000,
+            depth: 20,
+            foreign: 0.0,
+        };
+
+        /// **A sample with no misplaced read at all gets a floor near zero, however many of its
+        /// sites are collapsed repeats.** With the heterozygote's share fitted, as it was until
+        /// 2026-12-25, this fixture's floor came out at FIXTURE_BEFORE: every heterozygote was
+        /// held by the alternative homozygote.
+        #[test]
+        fn collapsed_repeats_do_not_turn_heterozygotes_into_misplaced_reads() {
+            let (floor, fit) = floor_of(PLANT, 11);
+            assert!(floor < 3e-3, "floor {floor}");
+            let measured = fit.floor.expect("measured apart");
+            assert_eq!(measured.doubt(1.0 / 3.0), None);
+            // The lower class's rate, learned at the sites of both kinds, is not dragged up
+            // either: the genotype of a site is decided by its best-placed reads.
+            assert!(fit.classes[LOW].rate < 0.1, "{:?}", fit.classes[LOW]);
+        }
+
+        /// **A real share of foreign reads is still measured**, in each kind of sample the caller
+        /// has to work on: the outbred plant, an inbred line with one heterozygote in fifty
+        /// sites, a human at 30 reads and one at 200. Planted 0, 1, 5 and 10 in 100, the share
+        /// read off the floor is within a quarter of the truth, or half a read in 100.
+        #[test]
+        fn a_foreign_share_is_recovered_with_and_without_collapsed_repeats() {
+            let line = Sample {
+                heterozygotes: 60,
+                homozygotes: 3_000,
+                collapsed: 3_000,
+                ..PLANT
+            };
+            let human = Sample {
+                heterozygotes: 6_000,
+                homozygotes: 4_000,
+                collapsed: 1_000,
+                depth: 30,
+                foreign: 0.0,
+            };
+            let deep = Sample {
+                heterozygotes: 1_500,
+                homozygotes: 1_000,
+                collapsed: 250,
+                depth: 200,
+                ..human
+            };
+            for (name, sample) in [
+                ("outbred plant", PLANT),
+                ("inbred line", line),
+                ("human, 30 reads", human),
+                ("human, 200 reads", deep),
+            ] {
+                for foreign in [0.0, 0.01, 0.05, 0.1] {
+                    let (floor, fit) = floor_of(Sample { foreign, ..sample }, 23);
+                    let share = foreign_share(floor, 1.0 / 3.0);
+                    eprintln!("{name}: planted {foreign}, recovered {share:.4}");
+                    assert!(
+                        (share - foreign).abs() < (0.25 * foreign).max(0.005),
+                        "{name}: planted {foreign}, recovered {share}"
+                    );
+                    assert_eq!(fit.floor.expect("measured").doubt(1.0 / 3.0), None, "{name}");
+                }
+            }
+        }
+
+        /// **The floor is measured only where every read has the top MAPQ.** 500 homozygous sites
+        /// of 20 top-MAPQ reads with one reference read in every fourth site (125 in 10,000), and
+        /// 500 more, each with one read of a lower MAPQ and one reference read among 20 of the
+        /// top: the floor is the first set's, not the 625 in 20,000 of both.
+        #[test]
+        fn the_floor_is_read_where_every_read_has_the_top_mapq() {
+            let top = |reference: u32| ClassReads {
+                class: TOP,
+                reference,
+                alternative: 20 - reference,
+                error: 1e-6,
+            };
+            let low = ClassReads {
+                class: LOW,
+                reference: 0,
+                alternative: 1,
+                error: 1e-6,
+            };
+            let site = |reads| FitSite {
+                prior: SitePrior::Shared,
+                reads,
+                weight: 1.0,
+            };
+            let mut sites: Vec<FitSite> = (0..500)
+                .map(|at| site(vec![top(u32::from(at % 4 == 0))]))
+                .collect();
+            sites.extend((0..500).map(|_| site(vec![low, top(1)])));
+            let fit = fit_own_reads(&sites, MapqSpan::up_to(60), true);
+            let measured = fit.floor.expect("measured apart");
+            assert_eq!(measured.sites, 500);
+            assert!(
+                (measured.class.rate - 0.0125).abs() < 1e-5,
+                "{:?}",
+                measured.class
+            );
+            // The floor's class is held at it where the other classes are fitted.
+            assert_eq!(fit.classes[TOP].rate, measured.class.rate);
+            let table = table_of(&fit, &[&fit], MapqSpan::up_to(60), true);
+            assert_eq!(table.floor, Some(measured.class.rate));
+            // Without one site of top-MAPQ reads alone there is no floor, and so no table.
+            let fit = fit_own_reads(&sites[500..], MapqSpan::up_to(60), true);
+            let table = table_of(&fit, &[&fit], MapqSpan::up_to(60), true);
+            assert_eq!(table.floor, None);
+            assert!(table.entries.iter().all(Option::is_none));
+        }
+
+        /// **A floor is doubted where its two starts end more than a Phred apart, and where it
+        /// stands for half the reads or more**; one on too few reads is not judged, being absent.
+        #[test]
+        fn a_floor_the_reads_do_not_decide_or_that_is_half_the_reads_is_doubted() {
+            let floor = |low: f64, high: f64, reads: f64| MeasuredFloor {
+                class: ClassFit {
+                    reads,
+                    misplaced: reads * low,
+                    rate: low,
+                    reads_seen: reads,
+                },
+                rate_from_the_high_start: high,
+                sites: 1_000,
+            };
+            let third = 1.0 / 3.0;
+            assert_eq!(floor(1e-3, 1.2e-3, 1e4).doubt(third), None);
+            assert!(matches!(
+                floor(1e-3, 1.3e-3, 1e4).doubt(third),
+                Some(FloorDoubt::TheStartsDisagree { .. })
+            ));
+            assert_eq!(floor(1e-7, 8e-7, 1e4).doubt(third), None);
+            // 0.16 over a third is 0.48 of the reads; 0.17 is 0.51.
+            assert_eq!(floor(0.16, 0.16, 1e4).doubt(third), None);
+            let doubt = floor(0.17, 0.17, 1e4).doubt(third);
+            assert!(matches!(
+                doubt,
+                Some(FloorDoubt::MostReadsWouldBeForeign { .. })
+            ));
+            assert!(doubt.expect("doubted").to_string().contains("a half or more"));
+            assert_eq!(floor(0.4, 0.8, 99.0).doubt(third), None);
         }
     }
 }
