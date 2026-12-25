@@ -334,7 +334,8 @@ of the sample:
   `t_k` measurable there: the other copy usually carries the reference base where this sample's
   own copy has changed. At a reference-homozygous site, and in a heterozygote, the base a misplaced
   read shows is fitted, one number each.
-- The fit is EM over the sites.
+- The fit is EM over the sites (but see the amendments of 2026-12-14 and 2026-12-25 below: the
+  rate's step uses the AA genotype only, and the fit stops when its numbers stop moving).
 
 > **AMENDED 2026-12-14 (owner-approved): `t_k` is learned from the homozygous-alternative genotype
 > only.** Each round counts a class's expected misplaced reads under the AA genotype alone, and
@@ -360,6 +361,56 @@ of the sample:
 > foreign share 2 in 100, so a duplication-rich region set the table for the whole genome.
 >
 > The 20 % set-aside rule for settled sites (below) is unchanged.
+
+> **AMENDED 2026-12-25: the fit stops when its numbers stop moving, not on its log-likelihood.**
+> With `t_k` learned from the AA genotype only, the rounds are no longer a plain
+> expectation–maximisation. The genotype weights, `h_k`, `v_RR` and `v_RA` still take the EM step
+> of the likelihood of all the reads, but `t_k` takes its step from the AA share of the reads and
+> ignores what the RR and RA sites say about it. So the rounds do not climb the likelihood of all
+> the reads, and a round can lower it: a rate set from the AA sites makes the reads at the other
+> sites less probable until `v_RR`, `v_RA` and `h_k` follow it. The point the rounds come to rest
+> at is the one this section describes: each `t_k` agrees with the reference reads its class shows
+> at the sites believed AA, and the other numbers are the best fit of all the reads given those
+> rates. It is not the maximum of that likelihood.
+>
+> Until this amendment the fit stopped when the log-likelihood gained less than 1 part in 10
+> million in a round, which a fall always does. On ten sites built for it (five settled AA with 20
+> reference reads in 200, five settled RR with 8 alternative reads in 200) the log-likelihood went
+> −888.6, −517.4, −518.7 and the fit stopped after three rounds with `v_RR` at 0.898; its rounds
+> come to rest at 0.394.
+>
+> **The rule now** (`fit_read_group`, `FittedNumbers::largest_change_to`): the fit has converged
+> when one round moves
+>
+> - no `t_k` by more than 1 part in 10,000 of itself, which is 0.0004 Phred (rates are used as
+>   Phred values, so the move is counted as a ratio),
+> - no genotype weight and not `v_RR` by more than 1 in 10,000,
+> - and, for every class heterozygotes hold reads of, the chance that a heterozygote's read
+>   carries the alternative allele, `(1 − t_k)·h_k + t_k·v_RA`, by no more than 1 in 10,000.
+>
+> `h_k` and `v_RA` are watched through that sum and not one by one because the reads fix only the
+> sum (first bullet of the amendment of 2026-12-14): the rounds slide along the pairs of values
+> that give it for as long as they are run. Watched one by one, every fit runs to its cap.
+>
+> **A real fit does not come to rest, and the tolerance is set above what is left moving.** The
+> slide is not exactly free: reads differ in base error, so the likelihood has a gentle slope along
+> it, `v_RA` wanders up it, and the rates of thin classes follow. On HG002 at 30x (chromosomes 20
+> to 22, bwa-mem2, one read group, 29,631 sites after the first set-aside) the top class's rate
+> was the same to seven digits from round 20 on; a class holding 143 reads at AA sites still moved
+> by 2 parts in a million a round at round 300 and by 1 at round 974, with `v_RA` gone from 0.42
+> to 0.71 and still rising. That class moved 0.2 in 100 in those 950 rounds, and its rate rests on
+> about 3 misplaced reads. With the tolerance at 1 in a million that fit ran to the cap; at 1 in
+> 10,000 it stops after round 14.
+>
+> The cap is 300 rounds; a fit that reaches it is written as its last round left it and
+> `estimate-parameters` warns, naming the sample and read group. The log-likelihood the fit
+> reports is that of the numbers it returns and takes no part in stopping. Report, with what the
+> change moved in real tables and calls: `doc/devel/reports/misplacement_fit_stop_rule_2026-12-25.md`.
+>
+> **Open, recommended:** fit the heterozygote's chance of the alternative as one number a class
+> and drop `v_RA`, or hold `v_RA` at a stated value. Neither `h_k` nor `v_RA` is used outside the
+> fit, the reads cannot tell them apart, and with one of them gone the fit has a single resting
+> point and the stop test needs no special case. That changes the model, so it is not done here.
 
 **Which sites the table is learned from, by depth.** One rule decides, and the threshold is the
 one the recalibration uses:

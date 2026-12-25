@@ -211,13 +211,27 @@ pub(super) fn section_from_the_census(
             let group = &read_groups[one.at];
             crate::parameter_estimation::progress::note(format!(
                 "misplacement: sample {}, read group {}: {} of {} census sites kept, {} dropped \
-                 (the sample alone carries under half a copy of the alternative there)",
+                 (the sample alone carries under half a copy of the alternative there); its last \
+                 fit ran {} rounds",
                 names[group.sample],
                 group.header_index,
                 one.kept,
                 one.offered,
-                one.offered - one.kept
+                one.offered - one.kept,
+                one.fit.rounds
             ));
+            if !one.fit.converged {
+                tracing::warn!(
+                    "misplacement: sample {}, read group {}: the fit had not converged after {} \
+                     rounds (a round still moved a rate by more than 1 part in 10,000 of \
+                     itself, or a genotype weight or a misplaced read's chance of showing the \
+                     alternative by more than 1 in 10,000); its table is written as the last \
+                     round left it",
+                    names[group.sample],
+                    group.header_index,
+                    one.fit.rounds
+                );
+            }
         }
         fitted.extend(of_band);
     }

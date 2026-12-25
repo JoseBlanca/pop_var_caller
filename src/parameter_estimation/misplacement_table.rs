@@ -24,9 +24,12 @@
 //! by the reads AA holds (spec §3.3, amended 2026-12-14). In a heterozygote `m_k` and `h_k` trade
 //! against each other, and an RR site was found because alternative reads were seen; learned
 //! from all three, the top class came out 3 in 1,000 on HG002 30x against a truth near 1 in
-//! 10,000. `v_RR` and `v_RA` are fitted, one number each. The fit is EM over the sites, the genotype
-//! weights shared over sites ([`SitePrior::Shared`]) or given per site by the other samples
-//! ([`SitePrior::Settled`]).
+//! 10,000. `v_RR` and `v_RA` are fitted, one number each. The fit goes in rounds over the sites, the
+//! genotype weights shared over sites ([`SitePrior::Shared`]) or given per site by the other
+//! samples ([`SitePrior::Settled`]). Every number but the rates takes the expectation–maximisation
+//! step of the likelihood of all the reads; the rates take theirs from the AA genotype only, so
+//! the rounds do not climb that likelihood and are stopped when the numbers stop moving
+//! ([`fit_read_group`]).
 //!
 //! Prototype: `tmp/rs/em_fit.py`; measurements: `read_stray_phase1_2026-12-13.md` §3.8.
 //!
@@ -76,12 +79,24 @@ pub const UNPAIRED: usize = 2;
 /// **The fewest reads a class needs at the fit's sites to keep its own rate** (spec §3.2).
 pub const MIN_CLASS_READS: f64 = 100.0;
 
-/// The EM stops after this many rounds, or when the log-likelihood gains less than
-/// [`CONVERGED_RELATIVE_GAIN`] of itself in one.
+/// **The most rounds a fit runs.** A fit that reaches it has not converged
+/// ([`ReadGroupFit::converged`] is false), and `estimate-parameters` says so in its log.
 pub const MAX_ROUNDS: usize = 300;
 
-/// See [`MAX_ROUNDS`].
-pub const CONVERGED_RELATIVE_GAIN: f64 = 1e-7;
+/// **The fit has converged when a round moved none of the numbers the reads determine by more
+/// than this** ([`FittedNumbers::largest_change_to`]): a class's rate by this share of itself,
+/// any other by this much. One part in 10,000 of a rate is 0.0004 Phred.
+///
+/// **Not smaller, because a real fit does not come to rest.** Once the numbers the reads fix
+/// well have stopped, the rounds go on climbing a slope too gentle to matter: `v_RA` wanders
+/// upwards and takes the rates of thin classes with it. On HG002 at 30x (chromosomes 20 to 22,
+/// 29,631 sites, bwa-mem2) the top class's rate was the same to seven digits from round 20 on,
+/// while a class of 143 reads still moved by 2 parts in a million a round at round 300 and 1 at
+/// round 974, 0.2 in 100 in all; that class's rate rests on about 3 misplaced reads. At 1 part in
+/// a million the fit ran to [`MAX_ROUNDS`] on that sample; at this value it stops after round
+/// 14, with its best-measured rate 6 parts in 100,000 from where it stays
+/// (`doc/devel/reports/misplacement_fit_stop_rule_2026-12-25.md` §3).
+pub const CONVERGED_CHANGE: f64 = 1e-4;
 
 /// Fitted rates are kept within these, as the prototype kept them.
 const RATE_BOUNDS: (f64, f64) = (1e-7, 0.9);
@@ -194,44 +209,277 @@ pub struct ReadGroupFit {
     /// The genotype weights RR, RA, AA over the [`SitePrior::Shared`] sites.
     pub genotype_weights: [f64; 3],
     pub sites: usize,
+    /// The rounds the fit ran; 0 for rates counted in closed form ([`SettledTally::fit`]).
     pub rounds: usize,
+    /// **Whether the fit stopped because its numbers had stopped moving** ([`CONVERGED_CHANGE`]),
+    /// and not because it reached [`MAX_ROUNDS`].
+    pub converged: bool,
+    /// **The log-likelihood of all the reads under the numbers returned**: each site's reads
+    /// summed over its three genotypes, times the site's weight. **The fit does not maximise it,
+    /// and its rounds can lower it** ([`fit_read_group`]): the rates are set from the alternative
+    /// homozygotes alone. It describes the fit; it does not measure how good it is. 0 for rates
+    /// counted in closed form.
     pub ln_likelihood: f64,
 }
 
-/// **Fit one read group's misplacement rates by EM** (module documentation).
+/// **Fit one read group's misplacement rates** (module documentation).
 ///
 /// Sites with no reads are ignored. With no sites the fit has no reads in any class, so every
 /// class is absent downstream.
+///
+/// # What a round does
+///
+/// A round works out, under the numbers it starts from, each site's genotype probabilities and
+/// each read's chance of having been misplaced ([`RoundCounts::count`]), and then sets every
+/// fitted number to the value those counts give it ([`FittedNumbers::updated_from`]):
+///
+/// - **the genotype weights, `h_k`, `v_RR` and `v_RA`** take the expectation–maximisation step
+///   of the likelihood of all the reads. Taken alone, with the rates held, such a step never
+///   lowers that likelihood;
+/// - **a class's rate `m_k`** is its misplaced reads counted under the alternative homozygote
+///   over the reads that genotype holds (spec §3.3, amended 2026-12-14). That is the same step
+///   taken on the AA share of the reads only: what the reads at RR and RA sites say about `m_k`
+///   is left out on purpose.
+///
+/// **So the rounds do not climb one quantity, and the log-likelihood of all the reads can fall
+/// from one round to the next.** A rate set from the AA sites can make the reads at the other
+/// sites less probable than they were, until `v_RR`, `v_RA` and `h_k` follow it over the next
+/// rounds. Five sites settled on AA with 20 reference reads in 200 and five settled on RR with 8
+/// alternative reads in 200: the rate goes from its start of 0.001 to 0.099 in the first round,
+/// and the log-likelihood goes −888.6, −517.4, −518.7.
+///
+/// **Where the rounds come to rest** is the point the spec describes: each rate agrees with the
+/// reference reads its class shows at the sites believed AA, and the other numbers are the best
+/// fit of all the reads given those rates. It is not the maximum of the likelihood of all the
+/// reads, which would move the rates to explain RR and RA sites too.
+///
+/// # When it stops
+///
+/// When a round moves none of the numbers the reads determine by more than [`CONVERGED_CHANGE`]
+/// ([`FittedNumbers::largest_change_to`], which says which numbers those are), or after
+/// [`MAX_ROUNDS`] rounds, with [`ReadGroupFit::converged`] false. The log-likelihood plays no
+/// part. Until 2026-12-25 the fit stopped when the log-likelihood gained less than 1 part in 10
+/// million in a round, which a fall always does: the fit above stopped after its third round
+/// with `v_RR` at 0.898, where its rounds come to rest at 0.394
+/// (`doc/devel/reports/misplacement_fit_stop_rule_2026-12-25.md`).
 #[must_use]
 pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
-    let mut rate = vec![1e-3; CLASSES];
-    let mut share = vec![0.5; CLASSES];
-    let mut stray = [0.5, 0.5];
-    let mut weights = [0.2, 0.5, 0.3];
-    let mut last = f64::NEG_INFINITY;
+    fit_within_rounds(sites, MAX_ROUNDS)
+}
+
+/// [`fit_read_group`] with its round cap given.
+fn fit_within_rounds(sites: &[FitSite], most_rounds: usize) -> ReadGroupFit {
+    let mut numbers = FittedNumbers::at_the_start();
+    let mut counts = RoundCounts::default();
     let mut rounds = 0;
-    let mut ln_likelihood = f64::NEG_INFINITY;
-    let mut misplaced = vec![0.0; CLASSES];
-    // **`m_k` is taught by the AA genotype alone** (spec §3.3, amended 2026-12-14): misplaced reads
-    // counted under AA, over the reads AA holds. In a heterozygote `m_k` and `h_k` trade against
-    // each other; at RR the site was found because alternative reads were seen.
-    let mut aa_reads = vec![0.0; CLASSES];
-    // The same without the sites' weights: what the class's rate rests on ([`ClassFit::reads_seen`]).
-    let mut aa_reads_seen = vec![0.0; CLASSES];
+    let mut converged = false;
     // A fit with no site that has reads learns nothing, however many rounds it runs: every
     // class stays empty. Stopped after the first, it gives the same fit (review 2026-12-20,
     // finding 22).
     let any_reads = sites.iter().any(|site| !site.reads.is_empty());
-    for round in 0..MAX_ROUNDS {
+    for round in 0..most_rounds {
         rounds = round + 1;
-        let mut sums = Sums::default();
-        misplaced.iter_mut().for_each(|m| *m = 0.0);
-        aa_reads.iter_mut().for_each(|m| *m = 0.0);
-        aa_reads_seen.iter_mut().for_each(|m| *m = 0.0);
-        let mut het_alt = vec![0.0; CLASSES];
-        let mut het_own = vec![0.0; CLASSES];
-        ln_likelihood = 0.0;
-        let ln_weights = weights.map(float::ln);
+        counts.count(sites, &numbers);
+        let next = numbers.updated_from(&counts);
+        let change = numbers.largest_change_to(&next, &counts);
+        numbers = next;
+        if !any_reads || change <= CONVERGED_CHANGE {
+            converged = true;
+            break;
+        }
+    }
+    // The counts are the last round's, the ones the returned rates were set from, so a class's
+    // rate is its `misplaced / reads` exactly (within the bounds), as [`pooled`] assumes.
+    let classes: Vec<ClassFit> = (0..CLASSES)
+        .map(|k| ClassFit {
+            reads: counts.aa_reads[k],
+            misplaced: counts.misplaced[k],
+            rate: if counts.aa_reads[k] > 0.0 {
+                numbers.rate[k]
+            } else {
+                0.0
+            },
+            reads_seen: counts.aa_reads_seen[k],
+        })
+        .collect();
+    // The log-likelihood of the numbers returned takes one more pass over the sites: the last
+    // round's is that of the numbers it started from.
+    counts.count(sites, &numbers);
+    ReadGroupFit {
+        classes,
+        ln_likelihood: counts.ln_likelihood,
+        heterozygote_alternative_share: numbers.share,
+        stray_alternative: numbers.stray,
+        genotype_weights: numbers.weights,
+        sites: sites.iter().filter(|s| !s.reads.is_empty()).count(),
+        rounds,
+        converged,
+    }
+}
+
+/// **The numbers the fit moves**, as they stand between two rounds.
+#[derive(Debug, Clone, PartialEq)]
+struct FittedNumbers {
+    /// `m_k`, per class index.
+    rate: Vec<f64>,
+    /// `h_k`, per class index.
+    share: Vec<f64>,
+    /// `v_RR`, `v_RA`.
+    stray: [f64; 2],
+    /// The genotype weights RR, RA, AA of the [`SitePrior::Shared`] sites.
+    weights: [f64; 3],
+}
+
+impl FittedNumbers {
+    /// Where every fit starts, as the prototype did.
+    fn at_the_start() -> Self {
+        FittedNumbers {
+            rate: vec![1e-3; CLASSES],
+            share: vec![0.5; CLASSES],
+            stray: [0.5, 0.5],
+            weights: [0.2, 0.5, 0.3],
+        }
+    }
+
+    /// **The numbers one round's counts give**, each within its bounds. A number whose counts
+    /// are empty (a class no AA site holds a read of, a genotype no misplaced read is expected
+    /// under) keeps its value.
+    fn updated_from(&self, counts: &RoundCounts) -> Self {
+        let mut next = self.clone();
+        for k in 0..CLASSES {
+            // **`m_k` is taught by the AA genotype alone** (spec §3.3, amended 2026-12-14).
+            if counts.aa_reads[k] > 0.0 {
+                next.rate[k] =
+                    (counts.misplaced[k] / counts.aa_reads[k]).clamp(RATE_BOUNDS.0, RATE_BOUNDS.1);
+            }
+            if counts.het_own[k] > 0.0 {
+                next.share[k] = (counts.het_alt[k] / counts.het_own[k]).clamp(0.05, 0.95);
+            }
+        }
+        for (g, value) in next.stray.iter_mut().enumerate() {
+            if counts.stray_reads[g] > 0.0 {
+                *value =
+                    (counts.stray_alternative[g] / counts.stray_reads[g]).clamp(1e-4, 1.0 - 1e-4);
+            }
+        }
+        let shared: f64 = counts.genotypes.iter().sum();
+        if shared > 0.0 {
+            next.weights = counts.genotypes.map(|w| (w / shared).max(1e-12));
+        }
+        next
+    }
+
+    /// **How far the fit moved from `self` to `next` in the round that counted `counts`: the
+    /// largest move of any one of the numbers the reads determine.**
+    ///
+    /// - **A rate's move is a share of the rate**, because rates span 1 in 10 million to 9 in 10
+    ///   and are used as Phred values, where equal ratios are equal steps.
+    /// - **The genotype weights and `v_RR`** are shares between 0 and 1, and their move is the
+    ///   plain difference.
+    /// - **`h_k` and `v_RA` are watched through the one quantity the reads fix**: the chance a
+    ///   heterozygote's read of class `k` carries the alternative allele,
+    ///   `(1 − m_k)·h_k + m_k·v_RA`, for every class heterozygotes hold reads of. A misplaced
+    ///   read showing the alternative with chance `v_RA` and a placed one showing it with `h_k`
+    ///   give the same reads for many pairs of values (spec §3.3), and the rounds slide along
+    ///   those pairs for ever: on a simulated read group of 6,000 sites at 30 reads `v_RA` was
+    ///   still moving by 6 in 100,000 a round after 280 rounds, each `h_k` moving against it,
+    ///   while no rate had moved by 1 part in 10 billion since the twentieth. Neither number
+    ///   leaves this file, and a slide that keeps the sum keeps every site's genotype
+    ///   probabilities, and so the rates.
+    fn largest_change_to(&self, next: &Self, counts: &RoundCounts) -> f64 {
+        // Rates are never below `RATE_BOUNDS.0`, so the division is safe.
+        let rates = self
+            .rate
+            .iter()
+            .zip(&next.rate)
+            .map(|(before, after)| (after - before).abs() / before)
+            .fold(0.0, f64::max);
+        let weights = self
+            .weights
+            .iter()
+            .zip(&next.weights)
+            .map(|(before, after)| (after - before).abs())
+            .fold(0.0, f64::max);
+        let heterozygotes = (0..CLASSES)
+            .filter(|&k| counts.het_own[k] > 0.0)
+            .map(|k| {
+                (next.heterozygote_alternative_chance(k) - self.heterozygote_alternative_chance(k))
+                    .abs()
+            })
+            .fold(0.0, f64::max);
+        rates
+            .max(weights)
+            .max((next.stray[0] - self.stray[0]).abs())
+            .max(heterozygotes)
+    }
+
+    /// The chance a heterozygote's read of class `k` carries the alternative allele, before
+    /// misreads: placed and carrying it, or misplaced and showing it.
+    fn heterozygote_alternative_chance(&self, k: usize) -> f64 {
+        (1.0 - self.rate[k]) * self.share[k] + self.rate[k] * self.stray[1]
+    }
+}
+
+/// **What one round counts over the sites, under the numbers it starts from**: the expected
+/// reads behind each fitted number, and the log-likelihood of all the reads under those numbers.
+/// Kept between rounds so its vectors are allocated once a fit.
+struct RoundCounts {
+    /// The log-likelihood of all the reads, each site times its weight.
+    ln_likelihood: f64,
+    /// Per class: the misplaced reads expected under AA.
+    misplaced: Vec<f64>,
+    /// Per class: the reads the AA genotype holds, each site's reads times its AA posterior and
+    /// its weight.
+    aa_reads: Vec<f64>,
+    /// The same without the sites' weights: what the class's rate rests on
+    /// ([`ClassFit::reads_seen`]).
+    aa_reads_seen: Vec<f64>,
+    /// Per class: the placed reads of heterozygotes that show the alternative.
+    het_alt: Vec<f64>,
+    /// Per class: the placed reads of heterozygotes.
+    het_own: Vec<f64>,
+    /// The posterior genotype counts RR, RA, AA over the [`SitePrior::Shared`] sites.
+    genotypes: [f64; 3],
+    /// Under RR and under RA: the misplaced reads that show the alternative.
+    stray_alternative: [f64; 2],
+    /// Under RR and under RA: the misplaced reads.
+    stray_reads: [f64; 2],
+}
+
+impl Default for RoundCounts {
+    fn default() -> Self {
+        RoundCounts {
+            ln_likelihood: 0.0,
+            misplaced: vec![0.0; CLASSES],
+            aa_reads: vec![0.0; CLASSES],
+            aa_reads_seen: vec![0.0; CLASSES],
+            het_alt: vec![0.0; CLASSES],
+            het_own: vec![0.0; CLASSES],
+            genotypes: [0.0; 3],
+            stray_alternative: [0.0; 2],
+            stray_reads: [0.0; 2],
+        }
+    }
+}
+
+impl RoundCounts {
+    /// Count `sites` under `numbers`, replacing what was counted before.
+    fn count(&mut self, sites: &[FitSite], numbers: &FittedNumbers) {
+        self.ln_likelihood = 0.0;
+        for counts in [
+            &mut self.misplaced,
+            &mut self.aa_reads,
+            &mut self.aa_reads_seen,
+            &mut self.het_alt,
+            &mut self.het_own,
+        ] {
+            counts.iter_mut().for_each(|count| *count = 0.0);
+        }
+        self.genotypes = [0.0; 3];
+        self.stray_alternative = [0.0; 2];
+        self.stray_reads = [0.0; 2];
+        let stray = numbers.stray;
+        let ln_weights = numbers.weights.map(float::ln);
         for site in sites {
             if site.reads.is_empty() {
                 continue;
@@ -239,7 +487,7 @@ pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
             // ln P(reads | g) for each genotype.
             let mut ln_l = [0.0; 3];
             for r in &site.reads {
-                let p = read_probabilities(r, rate[r.class], share[r.class], stray);
+                let p = read_probabilities(r, numbers.rate[r.class], numbers.share[r.class], stray);
                 for g in 0..3 {
                     ln_l[g] += f64::from(r.reference) * float::ln(p[g].reference)
                         + f64::from(r.alternative) * float::ln(p[g].alternative);
@@ -252,10 +500,10 @@ pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
             let joint = [0, 1, 2].map(|g| ln_l[g] + ln_prior[g]);
             let top = joint.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             let total = top + float::ln(joint.iter().map(|&j| float::exp(j - top)).sum::<f64>());
-            ln_likelihood += site.weight * total;
+            self.ln_likelihood += site.weight * total;
             let posterior = joint.map(|j| float::exp(j - total));
             if matches!(site.prior, SitePrior::Shared) {
-                for (sum, p) in sums.genotypes.iter_mut().zip(posterior) {
+                for (sum, p) in self.genotypes.iter_mut().zip(posterior) {
                     *sum += site.weight * p;
                 }
             }
@@ -263,8 +511,8 @@ pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
             let posterior = posterior.map(|p| site.weight * p);
             // The expected misplaced reads, by genotype and allele.
             for r in &site.reads {
-                let p = read_probabilities(r, rate[r.class], share[r.class], stray);
-                let m = rate[r.class];
+                let m = numbers.rate[r.class];
+                let p = read_probabilities(r, m, numbers.share[r.class], stray);
                 for g in 0..3 {
                     let s = stray_of(g, stray);
                     let tau_ref = m * s.reference / p[g].reference;
@@ -272,68 +520,23 @@ pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
                     let n_ref = posterior[g] * f64::from(r.reference);
                     let n_alt = posterior[g] * f64::from(r.alternative);
                     if g == 2 {
-                        misplaced[r.class] += n_ref * tau_ref + n_alt * tau_alt;
-                        aa_reads[r.class] += n_ref + n_alt;
-                        aa_reads_seen[r.class] +=
+                        self.misplaced[r.class] += n_ref * tau_ref + n_alt * tau_alt;
+                        self.aa_reads[r.class] += n_ref + n_alt;
+                        self.aa_reads_seen[r.class] +=
                             aa_posterior_unweighted * f64::from(r.reference + r.alternative);
                     }
                     if g < 2 {
-                        sums.stray_alternative[g] += n_alt * tau_alt;
-                        sums.stray_reads[g] += n_ref * tau_ref + n_alt * tau_alt;
+                        self.stray_alternative[g] += n_alt * tau_alt;
+                        self.stray_reads[g] += n_ref * tau_ref + n_alt * tau_alt;
                     }
                     if g == 1 {
-                        het_alt[r.class] += n_alt * (1.0 - tau_alt);
-                        het_own[r.class] += n_ref * (1.0 - tau_ref) + n_alt * (1.0 - tau_alt);
+                        self.het_alt[r.class] += n_alt * (1.0 - tau_alt);
+                        self.het_own[r.class] += n_ref * (1.0 - tau_ref) + n_alt * (1.0 - tau_alt);
                     }
                 }
             }
         }
-        for k in 0..CLASSES {
-            if aa_reads[k] > 0.0 {
-                rate[k] = (misplaced[k] / aa_reads[k]).clamp(RATE_BOUNDS.0, RATE_BOUNDS.1);
-            }
-            if het_own[k] > 0.0 {
-                share[k] = (het_alt[k] / het_own[k]).clamp(0.05, 0.95);
-            }
-        }
-        for (g, value) in stray.iter_mut().enumerate() {
-            if sums.stray_reads[g] > 0.0 {
-                *value = (sums.stray_alternative[g] / sums.stray_reads[g]).clamp(1e-4, 1.0 - 1e-4);
-            }
-        }
-        let shared: f64 = sums.genotypes.iter().sum();
-        if shared > 0.0 {
-            weights = sums.genotypes.map(|w| (w / shared).max(1e-12));
-        }
-        if !any_reads || ln_likelihood - last < CONVERGED_RELATIVE_GAIN * ln_likelihood.abs() {
-            break;
-        }
-        last = ln_likelihood;
     }
-    let classes = (0..CLASSES)
-        .map(|k| ClassFit {
-            reads: aa_reads[k],
-            misplaced: misplaced[k],
-            rate: if aa_reads[k] > 0.0 { rate[k] } else { 0.0 },
-            reads_seen: aa_reads_seen[k],
-        })
-        .collect();
-    ReadGroupFit {
-        classes,
-        heterozygote_alternative_share: share,
-        stray_alternative: stray,
-        genotype_weights: weights,
-        sites: sites.iter().filter(|s| !s.reads.is_empty()).count(),
-        rounds,
-        ln_likelihood,
-    }
-}
-
-#[derive(Default)]
-struct Sums {
-    genotypes: [f64; 3],
-    stray_alternative: [f64; 2],
-    stray_reads: [f64; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -1090,6 +1293,7 @@ impl SettledTally {
             genotype_weights: [0.0, 0.0, 1.0],
             sites: self.sites as usize,
             rounds: 0,
+            converged: true,
             ln_likelihood: 0.0,
         }
     }
@@ -1473,6 +1677,7 @@ mod tests {
             genotype_weights: [0.2, 0.5, 0.3],
             sites: 1,
             rounds: 1,
+            converged: true,
             ln_likelihood: 0.0,
         }
     }
@@ -1843,10 +2048,21 @@ mod tests {
     mod review_2026_12_25 {
         use super::*;
 
-        fn settled(prior: [f64; 3], class: usize, reference: u32, alternative: u32, weight: f64) -> FitSite {
+        fn settled(
+            prior: [f64; 3],
+            class: usize,
+            reference: u32,
+            alternative: u32,
+            weight: f64,
+        ) -> FitSite {
             FitSite {
                 prior: SitePrior::Settled(prior),
-                reads: vec![ClassReads { class, reference, alternative, error: 0.003 }],
+                reads: vec![ClassReads {
+                    class,
+                    reference,
+                    alternative,
+                    error: 0.003,
+                }],
                 weight,
             }
         }
@@ -1870,9 +2086,21 @@ mod tests {
             let share = 1_580.0 / 66_000.0;
             let want = (share - 0.001) / (1.0 - 0.001);
             let class = fit.classes[k];
-            assert!((class.rate - want).abs() < 1e-6, "{} against {want}", class.rate);
-            assert!((class.reads - 66_000.0).abs() < 1e-6, "{} weighted reads", class.reads);
-            assert!((class.reads_seen - 3_000.0).abs() < 1e-6, "{} reads seen", class.reads_seen);
+            assert!(
+                (class.rate - want).abs() < 1e-6,
+                "{} against {want}",
+                class.rate
+            );
+            assert!(
+                (class.reads - 66_000.0).abs() < 1e-6,
+                "{} weighted reads",
+                class.reads
+            );
+            assert!(
+                (class.reads_seen - 3_000.0).abs() < 1e-6,
+                "{} reads seen",
+                class.reads_seen
+            );
             assert!(
                 (class.misplaced - want * 66_000.0).abs() < 0.1,
                 "{} misplaced against {}",
@@ -1883,8 +2111,8 @@ mod tests {
             // The log-likelihood at the fitted rate: a read shows the reference with probability
             // `share` and the alternative with `(1 − m)(1 − e)`, which is `1 − share` less the
             // misreads to the two other bases, `(1 − share)·(1 − e)/(1 − e/3)`.
-            let ln_likelihood = 1_580.0 * float::ln(share)
-                + 64_420.0 * float::ln((1.0 - share) * 0.997 / 0.999);
+            let ln_likelihood =
+                1_580.0 * float::ln(share) + 64_420.0 * float::ln((1.0 - share) * 0.997 / 0.999);
             assert!(
                 (fit.ln_likelihood - ln_likelihood).abs() < 1e-3 * ln_likelihood.abs(),
                 "{} against {ln_likelihood}",
@@ -1918,17 +2146,239 @@ mod tests {
             sites.extend(vec![settled(RR, k, 192, 8, 1.0); 5]);
             let fit = fit_read_group(&sites);
             let m = (0.1 - 0.001) / 0.999;
-            // The fit stops at a gain of 1 part in 10 million of the log-likelihood, which leaves the
-            // rate within 2 in 100,000 here.
-            assert!((fit.classes[k].rate - m).abs() < 5e-5, "rate {}", fit.classes[k].rate);
+            assert!(
+                (fit.classes[k].rate - m).abs() < 1e-6,
+                "rate {}",
+                fit.classes[k].rate
+            );
             // A = (1 − m)·0.001 + m·v and R = (1 − m)·0.997 + m·(1 − v) with A/R = 40/960.
             let ratio = 40.0 / 960.0;
             let v = (ratio * ((1.0 - m) * 0.997 + m) - (1.0 - m) * 0.001) / (m * (1.0 + ratio));
+            // The fit stops when a round moves `v` by less than 1 in 10,000, which leaves it
+            // within 1 in 10,000 of the closed form (each move is about 0.4 of the one before).
             assert!(
-                (fit.stray_alternative[0] - v).abs() < 2e-3,
+                (fit.stray_alternative[0] - v).abs() < 1e-4,
                 "{} against {v}",
                 fit.stray_alternative[0]
             );
+        }
+
+        /// The value of `v` at which the fit's update leaves it unchanged, for sites settled on
+        /// the reference homozygote that show 40 alternative reads against 960 at rate `m`:
+        /// `A/R = 40/960` with `A = (1 − m)·e/3 + m·v` and `R = (1 − m)(1 − e) + m(1 − v)`.
+        fn settled_stray_share(m: f64) -> f64 {
+            let ratio = 40.0 / 960.0;
+            (ratio * ((1.0 - m) * 0.997 + m) - (1.0 - m) * 0.001) / (m * (1.0 + ratio))
+        }
+
+        /// **The fit as it stopped until 2026-12-25**, over the same rounds: it ended with the
+        /// first round whose log-likelihood gained less than 1 part in 10 million on the round
+        /// before, a fall included. Returns the numbers it ended with, the rounds run, and
+        /// whether the round that ended it was a fall.
+        fn fit_stopped_on_the_likelihood_gain(sites: &[FitSite]) -> (FittedNumbers, usize, bool) {
+            let mut numbers = FittedNumbers::at_the_start();
+            let mut counts = RoundCounts::default();
+            let mut last = f64::NEG_INFINITY;
+            for round in 0..MAX_ROUNDS {
+                counts.count(sites, &numbers);
+                numbers = numbers.updated_from(&counts);
+                if counts.ln_likelihood - last < 1e-7 * counts.ln_likelihood.abs() {
+                    return (numbers, round + 1, counts.ln_likelihood < last);
+                }
+                last = counts.ln_likelihood;
+            }
+            (numbers, MAX_ROUNDS, false)
+        }
+
+        /// The fixture whose log-likelihood falls: five sites settled on the alternative
+        /// homozygote with 20 reference reads in 200, five on the reference homozygote with 8
+        /// alternative reads in 200, one class, reads of error 0.003.
+        fn sites_whose_likelihood_falls(class: usize) -> Vec<FitSite> {
+            let mut sites = vec![settled(AA, class, 20, 180, 1.0); 5];
+            sites.extend(vec![settled(RR, class, 192, 8, 1.0); 5]);
+            sites
+        }
+
+        /// **The fit goes on while its numbers move, also through a round that lowers the
+        /// log-likelihood.** In the fixture the rate comes from the five AA sites alone and
+        /// jumps from its start of 0.001 to 0.099 in one round, which lowers the likelihood of
+        /// the five RR sites until `v` follows: −888.6, −517.4, −518.7. Stopped on the gain, the
+        /// fit ended there, at `v` = 0.898. Its rounds come to rest at 0.394, where the
+        /// log-likelihood is −496.6.
+        #[test]
+        fn the_fit_goes_on_through_a_round_that_lowers_the_likelihood() {
+            let k = class_index(3, IN_PLACE);
+            let sites = sites_whose_likelihood_falls(k);
+            // The three log-likelihoods, and where the old rule left the fit.
+            let mut numbers = FittedNumbers::at_the_start();
+            let mut counts = RoundCounts::default();
+            for want in [-888.6, -517.4, -518.7] {
+                counts.count(&sites, &numbers);
+                assert!(
+                    (counts.ln_likelihood - want).abs() < 0.05,
+                    "{}",
+                    counts.ln_likelihood
+                );
+                numbers = numbers.updated_from(&counts);
+            }
+            let (stopped, rounds, on_a_fall) = fit_stopped_on_the_likelihood_gain(&sites);
+            assert_eq!((rounds, on_a_fall), (3, true));
+            assert!(
+                (stopped.stray[0] - 0.898).abs() < 1e-3,
+                "{}",
+                stopped.stray[0]
+            );
+
+            let fit = fit_read_group(&sites);
+            assert!(fit.converged, "not converged after {} rounds", fit.rounds);
+            eprintln!("falls: rounds 3 -> {}", fit.rounds);
+            let m = (0.1 - 0.001) / 0.999;
+            assert!(
+                (fit.classes[k].rate - m).abs() < 1e-6,
+                "rate {}",
+                fit.classes[k].rate
+            );
+            let v = settled_stray_share(m);
+            assert!((v - 0.3938).abs() < 1e-4, "{v}");
+            assert!(
+                (fit.stray_alternative[0] - v).abs() < 1e-4,
+                "{} against {v}, after {} rounds",
+                fit.stray_alternative[0],
+                fit.rounds
+            );
+            // The log-likelihood reported is that of the numbers returned (the review's value at
+            // `v` = 0.394), not that of the round before.
+            assert!(
+                (fit.ln_likelihood - -496.6).abs() < 0.05,
+                "{}",
+                fit.ln_likelihood
+            );
+        }
+
+        /// **Where the log-likelihood only rises, the fit ends where it ended before.** With 50
+        /// AA sites in place of 5 no round lowers it, and the old rule stopped on a small gain,
+        /// not a fall, after 13 rounds with `v` at 0.39401; the fit now runs 15 and ends at
+        /// 0.39385, against a closed form of 0.39382. The rate is the same to 1 part in a million.
+        #[test]
+        fn where_the_likelihood_only_rises_the_fit_ends_where_it_did() {
+            let k = class_index(3, IN_PLACE);
+            let mut sites = vec![settled(AA, k, 20, 180, 1.0); 50];
+            sites.extend(vec![settled(RR, k, 192, 8, 1.0); 5]);
+            let (before, rounds_before, on_a_fall) = fit_stopped_on_the_likelihood_gain(&sites);
+            assert!(!on_a_fall);
+            let fit = fit_read_group(&sites);
+            assert!(fit.converged);
+            eprintln!(
+                "rises: rounds {rounds_before} -> {}, rate {} -> {}, v {} -> {}",
+                fit.rounds,
+                before.rate[k],
+                fit.classes[k].rate,
+                before.stray[0],
+                fit.stray_alternative[0]
+            );
+            assert!((fit.classes[k].rate - before.rate[k]).abs() < 1e-6 * before.rate[k]);
+            assert!((fit.stray_alternative[0] - before.stray[0]).abs() < 5e-4);
+            // And the new answer is the closed form, closer than the old one was.
+            let m = (0.1 - 0.001) / 0.999;
+            assert!((fit.classes[k].rate - m).abs() < 1e-6);
+            assert!((fit.stray_alternative[0] - settled_stray_share(m)).abs() < 1e-4);
+        }
+
+        /// **A fit that reaches its round cap says it has not converged.** The falling fixture
+        /// needs more than three rounds; cut at three it reports three rounds and
+        /// `converged` false, and the same fit left to run reports fewer than [`MAX_ROUNDS`].
+        #[test]
+        fn a_fit_stopped_by_the_round_cap_says_so() {
+            let sites = sites_whose_likelihood_falls(class_index(3, IN_PLACE));
+            let cut = fit_within_rounds(&sites, 3);
+            assert_eq!((cut.rounds, cut.converged), (3, false));
+            let whole = fit_read_group(&sites);
+            assert!(
+                whole.converged && whole.rounds < MAX_ROUNDS,
+                "{} rounds",
+                whole.rounds
+            );
+            // A fit with nothing to learn stops after one round, converged.
+            let empty = fit_read_group(&[]);
+            assert_eq!((empty.rounds, empty.converged), (1, true));
+        }
+
+        /// **The stop test counts a rate's move as a share of the rate, a weight's and `v_RR`'s
+        /// as the plain difference, and `h_k` with `v_RA` through the heterozygote's chance of
+        /// the alternative.** A rate going from 1 in 1,000 to 1.01 in 1,000 has moved by 0.01,
+        /// as much as a weight going from 0.50 to 0.47 has moved by 0.03. With `m` = 0.1, `h`
+        /// going from 0.50 to 0.49 while `v_RA` goes from 0.50 to 0.59 leaves the chance at
+        /// 0.9·0.49 + 0.1·0.59 = 0.5, no move; `h` alone going to 0.49 moves it by 0.009. A
+        /// class heterozygotes hold no read of is not watched.
+        #[test]
+        fn the_largest_change_is_of_the_numbers_the_reads_determine() {
+            let k = class_index(3, IN_PLACE);
+            let mut counts = RoundCounts::default();
+            counts.het_own[k] = 10.0;
+            let mut start = FittedNumbers::at_the_start();
+            start.rate[k] = 0.1;
+            let moved = |change: &dyn Fn(&mut FittedNumbers)| {
+                let mut next = start.clone();
+                change(&mut next);
+                start.largest_change_to(&next, &counts)
+            };
+            assert_eq!(moved(&|_| ()), 0.0);
+            assert!((moved(&|next| next.rate[0] = 1.01e-3) - 0.01).abs() < 1e-12);
+            assert!((moved(&|next| next.weights = [0.2, 0.47, 0.33]) - 0.03).abs() < 1e-12);
+            assert!((moved(&|next| next.stray[0] = 0.52) - 0.02).abs() < 1e-12);
+            assert!((moved(&|next| next.share[k] = 0.49) - 0.009).abs() < 1e-12);
+            let slide = |next: &mut FittedNumbers| {
+                next.share[k] = 0.49;
+                next.stray[1] = 0.59;
+            };
+            assert!(moved(&slide) < 1e-12, "{}", moved(&slide));
+            // The same slide is seen in no class without heterozygote reads: `v_RA` alone moved
+            // by 0.09, and class 0 (rate 0.001, no read) would have moved by 0.00009.
+            assert!(moved(&|next| next.share[0] = 0.4) == 0.0);
+        }
+
+        /// **What the new stop rule costs and changes on the file's simulated read groups**
+        /// (run with `--nocapture` for the table): on every one the fit converges under the
+        /// cap, and no class that holds 100 reads moves by more than 0.05 Phred from where the
+        /// old rule left it.
+        #[test]
+        fn on_the_simulated_read_groups_the_fit_converges_under_the_cap() {
+            let world = planted();
+            for (sites, depth, seed) in [
+                (6_000, 30, 1),
+                (2_000, 15, 3),
+                (20_000, 60, 4),
+                (6_000, 300, 5),
+            ] {
+                let (sites_of, _) = simulate(&world, sites, depth, seed);
+                let (before, rounds_before, on_a_fall) =
+                    fit_stopped_on_the_likelihood_gain(&sites_of);
+                let fit = fit_read_group(&sites_of);
+                assert!(
+                    fit.converged,
+                    "{sites} sites at {depth}: {} rounds",
+                    fit.rounds
+                );
+                let mut worst: f64 = 0.0;
+                for &(class, ..) in &world.classes {
+                    if fit.classes[class].reads_seen >= MIN_CLASS_READS {
+                        worst = worst.max(
+                            (phred(fit.classes[class].rate) - phred(before.rate[class])).abs(),
+                        );
+                    }
+                }
+                eprintln!(
+                    "simulated {sites} sites at {depth} reads: rounds {rounds_before} -> {}, old rule \
+                     stopped on a fall: {on_a_fall}, largest move of a class rate {worst:.4} Phred, \
+                     v_RR {:.4} -> {:.4}, v_RA {:.4} -> {:.4}",
+                    fit.rounds,
+                    before.stray[0],
+                    fit.stray_alternative[0],
+                    before.stray[1],
+                    fit.stray_alternative[1]
+                );
+                assert!(worst < 0.05, "{worst} Phred");
+            }
         }
 
         /// **The genotype weights over the sites that share them are those sites' shares, by
@@ -1941,7 +2391,12 @@ mod tests {
             let k = class_index(TOP_MAPQ_PART, IN_PLACE);
             let shared = |reference: u32, alternative: u32, weight: f64| FitSite {
                 prior: SitePrior::Shared,
-                reads: vec![ClassReads { class: k, reference, alternative, error: 0.001 }],
+                reads: vec![ClassReads {
+                    class: k,
+                    reference,
+                    alternative,
+                    error: 0.001,
+                }],
                 weight,
             };
             let mut sites = vec![shared(60, 0, 1.0); 6];
@@ -1972,7 +2427,12 @@ mod tests {
             let k = class_index(3, IN_PLACE);
             let fit = fit_with(&[(k, 10_000.0, 0.0005)]);
             let site = |reference: u32, alternative: u32| {
-                [ClassReads { class: k, reference, alternative, error: 0.003 }]
+                [ClassReads {
+                    class: k,
+                    reference,
+                    alternative,
+                    error: 0.003,
+                }]
             };
             let mapqs = MapqSpan::up_to(60);
             assert!((poisson_at_least(3, 0.3) - 0.003_599_5).abs() < 1e-6);
@@ -1981,9 +2441,18 @@ mod tests {
             assert!(site_improbable_under_aa(&site(4, 196), &fit, mapqs));
             // One reference read in 1,000 of a class fitted at 1 in 10 million, error 1e-9: its
             // chance is 1 in 10,000, and still it sets nothing aside.
-            let one = [ClassReads { class: k, reference: 1, alternative: 999, error: 1e-9 }];
+            let one = [ClassReads {
+                class: k,
+                reference: 1,
+                alternative: 999,
+                error: 1e-9,
+            }];
             assert!(poisson_at_least(1, 1_000.0 * (1e-7 + 1e-9 / 3.0)) < SET_ASIDE_TAIL);
-            assert!(!site_improbable_under_aa(&one, &fit_with(&[(k, 1e6, 1e-7)]), mapqs));
+            assert!(!site_improbable_under_aa(
+                &one,
+                &fit_with(&[(k, 1e6, 1e-7)]),
+                mapqs
+            ));
             assert!(!site_improbable_under_aa(&site(4, 16), &fit, mapqs));
             assert!(site_improbable_under_aa(&site(4, 17), &fit, mapqs));
             // A class seen in fewer than 100 reads is judged by the aligner's stated chance for
@@ -1993,9 +2462,18 @@ mod tests {
             // class's own fitted rate of 1e-7 would expect 0.1 and set it aside.
             let low = class_index(2, IN_PLACE);
             let thin = fit_with(&[(low, 50.0, 1e-7)]);
-            let three = [ClassReads { class: low, reference: 3, alternative: 97, error: 0.003 }];
+            let three = [ClassReads {
+                class: low,
+                reference: 3,
+                alternative: 97,
+                error: 0.003,
+            }];
             assert!(!site_improbable_under_aa(&three, &thin, mapqs));
-            assert!(site_improbable_under_aa(&three, &fit_with(&[(low, 5_000.0, 1e-7)]), mapqs));
+            assert!(site_improbable_under_aa(
+                &three,
+                &fit_with(&[(low, 5_000.0, 1e-7)]),
+                mapqs
+            ));
         }
     }
 }
