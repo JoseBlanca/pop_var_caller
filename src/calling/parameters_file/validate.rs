@@ -2882,7 +2882,8 @@ mod tests {
 
     /// **Each refusal of a `[misplacement]` row that does not hold what its writer writes**
     /// (`read_stray_floor_in_census.md` §4.4), each naming the key: an `estimate_parameters` row
-    /// in a format-14 file, with a route that command never takes, without its `E[1 − p]` or its
+    /// in a format-14 file, with a route that command never takes, with a floor it says it does not
+    /// believe, without its `E[1 − p]` or its
     /// position count, or with an `E[1 − p]` that is no probability; a `first_pass` row carrying
     /// the `E[1 − p]` keys; a writer the format does not know; and two rows for one read group.
     /// The row as written is accepted, beside first-pass rows.
@@ -2908,9 +2909,20 @@ mod tests {
             row.foreign_share = None;
             row.foreign_share_from = "none".to_owned();
         }));
+        // A deep read group whose floor is not believed: its row holds neither floor nor share.
+        accepted(with(|row| {
+            row.fitted_from = "floor_not_credible".to_owned();
+            row.floor = None;
+            row.foreign_share = None;
+            row.foreign_share_from = "none".to_owned();
+        }));
         let at = "misplacement.read_groups[2]";
         type Edit = fn(&mut MisplacementReadGroupRow);
-        let cases: [(Edit, &str); 6] = [
+        let cases: [(Edit, &str); 7] = [
+            (
+                |row| row.fitted_from = "floor_not_credible".to_owned(),
+                "fitted_from",
+            ),
             (
                 |row| row.fitted_from = "settled_sites".to_owned(),
                 "fitted_from",

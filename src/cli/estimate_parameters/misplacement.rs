@@ -624,6 +624,102 @@ mod tests {
         assert!(!section.classes.is_empty());
     }
 
+    /// **A read group whose floor would make 6 reads in 10 another individual's gets a row that
+    /// says so, with no floor, no share and no classes, and lends its rates to nobody**: the
+    /// sample's other read group has 50 reads of the lower class, under the 100 a rate of its own
+    /// needs, and takes the first's while the first is believed.
+    #[test]
+    fn a_floor_that_is_not_believed_leaves_a_marked_row_and_is_not_lent() {
+        use crate::parameter_estimation::misplacement_table::{
+            ClassReads, IN_PLACE, PLACEMENTS, TOP_MAPQ_PART, class_index,
+        };
+        let top = class_index(TOP_MAPQ_PART, IN_PLACE);
+        let low = 3 * PLACEMENTS + IN_PLACE;
+        let all_alternative = |class| ClassReads {
+            class,
+            reference: 0,
+            alternative: 10,
+            error: 1e-3,
+        };
+        let sites = |of_low: usize| -> Vec<FitSite> {
+            (0..2_000)
+                .map(|site| FitSite {
+                    prior: SitePrior::Shared,
+                    reads: if site < of_low {
+                        vec![all_alternative(low), all_alternative(top)]
+                    } else {
+                        vec![all_alternative(top)]
+                    },
+                    weight: 1.0,
+                })
+                .collect()
+        };
+        let fit_of = |of_low| fit_own_reads(&sites(of_low), MapqSpan::up_to(60), true, 1.0 / 3.0);
+        let section_with = |floor_of_the_first: Option<f64>| {
+            let mut first = fit_of(1_000);
+            if let Some(rate) = floor_of_the_first {
+                let floor = first.floor.as_mut().expect("a floor");
+                floor.class.rate = rate;
+                floor.rate_from_the_high_start = rate;
+            }
+            let group = |header_index| DeepReadGroup {
+                sample: 0,
+                id: ReadGroupId(header_index),
+                header_index,
+                shape: ReadGroupShape {
+                    top_mapq: 60,
+                    fragment_bound: 600,
+                    fragment_bound_measured: true,
+                    paired: true,
+                },
+                mapqs: MapqSpan::up_to(60),
+                contamination_measured: false,
+            };
+            let fitted = [first, fit_of(5)]
+                .into_iter()
+                .enumerate()
+                .map(|(at, fit)| Fitted {
+                    at,
+                    fit,
+                    sites: 2_000,
+                    offered: 2_000,
+                    kept: 2_000,
+                })
+                .collect();
+            rows_of(
+                &["alpha".to_owned()],
+                &[group(0), group(1)],
+                fitted,
+                &[ReferenceInForeign::UNMEASURED],
+            )
+        };
+        let classes = |section: &Misplacement, read_group| {
+            section
+                .classes
+                .iter()
+                .filter(|class| class.read_group == read_group)
+                .count()
+        };
+        let believed = section_with(None);
+        assert_eq!(believed.read_groups[0].fitted_from, "own_reads");
+        let lent = classes(&believed, 1);
+
+        let doubted = section_with(Some(0.2));
+        let row = &doubted.read_groups[0];
+        assert_eq!(row.fitted_from, FLOOR_NOT_CREDIBLE);
+        assert_eq!((row.floor, row.foreign_share), (None, None));
+        assert_eq!(row.foreign_share_from, "none");
+        assert_eq!(classes(&doubted, 0), 0);
+        assert_eq!(doubted.read_groups[1].fitted_from, "own_reads");
+        assert!(
+            classes(&doubted, 1) < lent,
+            "{} classes with the doubted read group's, {lent} when it was believed",
+            classes(&doubted, 1)
+        );
+        // Named once, where it is judged, and not again among the tables that were not fitted.
+        assert!(lines_for_what_was_not_fitted(&[], Some(&doubted)).is_empty());
+    }
+
     /// **A run that fits no table says so, and why** (review 2026-12-23): a lone shallow sample,
     /// a shallow cohort, deep samples whose psps keep no sites, and a deep read group without a
     /// floor each get a line; a deep read group with its table gets none.

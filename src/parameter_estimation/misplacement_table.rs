@@ -2732,9 +2732,9 @@ mod tests {
 
         /// **A sample with no misplaced read at all gets a floor near zero, however many of its
         /// sites are collapsed repeats.** With the heterozygote's share fitted, as it was until
-        /// 2026-12-25, this fixture's floor came out at OLD_FLOOR and its foreign share at the cap
+        /// 2026-12-25, this fixture's floor came out at 0.200 and its foreign share at the cap
         /// of one half: the many reads of the repeats drew the heterozygote's share down to
-        /// OLD_SHARE, and heterozygotes went over to the alternative homozygote.
+        /// 0.37 of the top class, and heterozygotes went over to the alternative homozygote.
         #[test]
         fn collapsed_repeats_do_not_turn_heterozygotes_into_misplaced_reads() {
             let plant = Sample {
@@ -2745,7 +2745,6 @@ mod tests {
                 foreign: 0.0,
             };
             let (floor, fit) = floor_of(plant, 11);
-            eprintln!("floor {floor}, {:?}", fit.classes[TOP]);
             assert!(floor < 3e-3, "floor {floor}");
             let measured = fit.floor.expect("measured apart");
             assert_eq!(measured.doubt(1.0 / 3.0), None);
