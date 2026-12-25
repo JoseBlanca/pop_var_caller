@@ -521,7 +521,14 @@ removing a worktree loses no commit.
   two cases in a repeat where a read's left end is not rewritten to a deletion and a right end
   in the mirror-image case is (the left end asks whether the deletion as slid, not as written,
   is inside the walk's ground; and it tests its fit with the bases laid at the slid place) —
-  missed rewrites, no invented call, each correction changes calls and needs the accuracy runs;
+  missed rewrites, no invented call. **Both measured the same day**
+  (`doc/devel/reports/left_end_rewrites_2026-12-25.md`; HG002 and HG06807, five chromosomes, 30
+  and 10 reads a position): the first is corrected with no switch (owner; 106 to 548 more left
+  ends rewritten a sample and depth, one or two scored records changed; not measured on a
+  cohort, at 3 reads or genome-wide — the next accuracy suite covers it); the second is not
+  adopted (as built it loses the true 34-base deletion at HG06807 chr19:3,193,130; still to
+  try: accept the substitution at either of its two places; code under the tag
+  `archive/left-end-switch`);
   30 entries of spec statements no test holds (first to take: the warning for a sample whose
   segments cannot be trusted, and the order the parameters file and the segments file reach the
   disk); 8 spec sentences that say something the code does not do, each with a recommendation;

@@ -431,7 +431,11 @@ orders and compared every field).
 
 ### 3.9 Limits
 
-**A deletion that reaches outside the stretch being walked is not tried.** The pileup walk covers
+**A deletion that reaches outside the stretch being walked is not tried.** Both ends ask this
+of the deletion as the rewrite writes it, after the base other reads write it after, and not of
+any other place the deletion could take inside a repeat (the left end asked it of the deletion
+slid to the far end of its repeat until 2026-12-25;
+`doc/devel/reports/left_end_rewrites_2026-12-25.md`). The pileup walk covers
 the genome one stretch at a time (the generator's code calls each a *segment*); the stretches are
 fixed by the repeat catalog and, in a `--regions` run, by the regions asked for, and a generic
 stretch ends where an STR segment's ground begins. The pileup walk stops a deletion at the last

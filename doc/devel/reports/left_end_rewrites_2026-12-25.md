@@ -4,6 +4,13 @@
 (correction 1) and 67030906 (correction 2). Not merged, not pushed. Both corrections are off
 unless `PVC_INDEL_READ_END_LEFT` is set.*
 
+***What was adopted (owner, 2026-12-25).** Correction 1 is now the rule's behaviour, with no
+switch. Correction 2 is not in the code: as built it loses a true deletion at 30 reads a position
+(§ on correction 2), and the version that accepts the substitution at either of its two places is
+not built. `PVC_INDEL_READ_END_LEFT` no longer exists. The code this report measured, with the
+switch and both corrections, is kept under the local tag `archive/left-end-switch` (9e96fa18).
+The rest of this report is as it was written, before that decision.*
+
 *Every count below was measured for this report on the machine `rick`, with the binary built
 from 67030906, unless the sentence says it was read from the code. The data: HG002 and HG06807,
 Illumina reads aligned with bwa-mem2, each sample called alone, on chromosomes 16, 19, 20, 21

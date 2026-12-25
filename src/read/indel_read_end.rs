@@ -1184,7 +1184,10 @@ impl IndelReadEnds {
             if pivot < first || (lead == 0 && pivot == first) {
                 continue;
             }
-            if deleted > 0 && !self.deletion_is_the_walks(anchor, anchor + slide + deleted) {
+            // The rewrite writes the deletion after `anchor`, wherever the slide took it
+            // (`apply_left`), and that is the deletion the walk would cut at the edge of its
+            // ground: the same question the right end asks.
+            if deleted > 0 && !self.deletion_is_the_walks(anchor, anchor + deleted) {
                 continue;
             }
             if !clip_differs && first_mismatch.is_none_or(|p| p >= pivot) {
@@ -4833,11 +4836,11 @@ mod tests {
     /// - A ground that ends at 159 or later holds every place the deletion can take: both ends
     ///   are rewritten, each with the deletion after 149, where the other reads write it.
     /// - **A ground that ends at 150 to 158** holds the deletion as written and not every place
-    ///   it can take. The right end is rewritten. The left end is not: the rule asks whether
-    ///   the deletion moved to the far end of the run lies in the ground, although it writes
-    ///   the deletion after 149. This test asserts the right end only; whether the left end
-    ///   should follow it is an open question
-    ///   (`doc/devel/reports/reviews/tests_of_the_new_code_2026-12-25.md`, second part).
+    ///   it can take. Both ends are rewritten: each asks whether the deletion as it writes it
+    ///   lies in the ground. (Until 2026-12-25 the left end asked it of the deletion moved to
+    ///   the far end of the run and stayed as aligned;
+    ///   `doc/devel/reports/left_end_rewrites_2026-12-25.md`.)
+    /// - A ground that begins after the base before the deletion does not hold it either.
     #[test]
     fn a_ground_that_ends_inside_a_repeat_bounds_a_deletion_where_it_is_written() {
         let contig = with_a_run(150..=159);
@@ -4845,11 +4848,9 @@ mod tests {
         let out = judged_on(contig.clone(), reads(), Some((1, 149)));
         assert_eq!(named(&out, "right").cigar, vec![CigarOp::Match(102)]);
         assert_eq!(named(&out, "left").cigar, vec![CigarOp::Match(102)]);
-        for last in [150, 155, 158] {
-            let out = judged_on(contig.clone(), reads(), Some((1, last)));
-            assert_eq!(named(&out, "right").cigar, REWRITTEN_RIGHT, "{last}");
-        }
-        for last in [159, 160, 400] {
+        let out = judged_on(contig.clone(), reads(), Some((150, 400)));
+        assert_eq!(named(&out, "left").cigar, vec![CigarOp::Match(102)]);
+        for last in [150, 155, 158, 159, 160, 400] {
             let out = judged_on(contig.clone(), reads(), Some((1, last)));
             assert_eq!(named(&out, "right").cigar, REWRITTEN_RIGHT, "{last}");
             let left = named(&out, "left");
