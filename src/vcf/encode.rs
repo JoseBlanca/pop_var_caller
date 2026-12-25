@@ -11,6 +11,7 @@
 
 use std::fmt::Write as _;
 
+use super::unrounded_posteriors::{UNROUNDED_POSTERIORS_KEY, append_unrounded_posteriors};
 use super::{PaddingBase, SampleCall, SampleColumn, VcfRecord};
 use crate::calling::quality::MAX_GENOTYPE_QUALITY;
 use crate::types::{Phred, Ploidy};
@@ -172,15 +173,96 @@ pub fn fixed_columns(record: &VcfRecord, contigs: &[HeaderContig]) -> String {
 /// The newline is the writer's, not this function's: a line and the bytes that separate it from
 /// the next are different concerns, and keeping them apart is what lets a test compare a record
 /// against an exact string.
+///
+///
+/// **A record from which the writer's last step writes sums of posteriors carries each sample's
+/// posteriors unrounded**, under the internal `FORMAT` key of [`super::unrounded_posteriors`],
+/// which that step reads and removes ([`last_step_sums_posteriors`]). No other line holds the
+/// key, and no line of the file does.
 #[must_use]
 pub fn record_line(record: &VcfRecord, contigs: &[HeaderContig], ploidy: Ploidy) -> String {
-    format!(
-        "{}\t{}\t{}\t{}",
+    line_of(record, contigs, ploidy, last_step_sums_posteriors(record))
+}
+
+/// **The line of a flank record the hidden-duplication filter writes for a window record**
+/// ([`crate::run::paralog_filter::flank_changes`]). The writer's last step writes it one record
+/// per base, and a base at which two of three or more alleles agree gets sums of posteriors, so
+/// such a record's line carries them unrounded, as [`record_line`] says.
+#[must_use]
+pub fn flank_record_line(record: &VcfRecord, contigs: &[HeaderContig], ploidy: Ploidy) -> String {
+    line_of(
+        record,
+        contigs,
+        ploidy,
+        record.alleles().len() >= ALLELES_BEFORE_TWO_CAN_SHARE_BASES,
+    )
+}
+
+/// The fewest alleles a record has when two of them can share a base that a third does not: with
+/// the reference and one alternative, every record cut from it has the same two alleles.
+const ALLELES_BEFORE_TWO_CAN_SHARE_BASES: usize = 3;
+
+/// **Whether the writer's last step writes, from this record, a record in which two of its
+/// alleles become one** ([`super::str_split`]), whose `GP`, `GQ` and `QUAL` are then sums of
+/// this record's posteriors: an STR record read through a window, with three or more alleles, one
+/// of which differs from the reference in a flank base. With every flank as the reference's, the
+/// alleles differ in the repeat alone and the one record written keeps them all apart.
+///
+/// **Wider than what is cut, on purpose**: an allele the run parse could not cut at the flanks
+/// counts as differing, though the step leaves such a record whole. Refinement can drop that
+/// allele before the step sees the record, and a row carried and not read costs bytes only.
+fn last_step_sums_posteriors(record: &VcfRecord) -> bool {
+    let alleles = record.alleles();
+    if alleles.len() < ALLELES_BEFORE_TWO_CAN_SHARE_BASES || repeat_within_window(record).is_none()
+    {
+        return false;
+    }
+    let Some(flanks) = record
+        .repeat_tract()
+        .and_then(|tract| tract.window_flanks())
+    else {
+        return false;
+    };
+    let (left, right) = (usize::from(flanks.left), usize::from(flanks.right));
+    let reference = &alleles[0];
+    if reference.len() < left + right {
+        return true;
+    }
+    alleles[1..].iter().any(|allele| {
+        allele.len() < left + right
+            || allele[..left] != reference[..left]
+            || allele[allele.len() - right..] != reference[reference.len() - right..]
+    })
+}
+
+fn line_of(
+    record: &VcfRecord,
+    contigs: &[HeaderContig],
+    ploidy: Ploidy,
+    with_unrounded_posteriors: bool,
+) -> String {
+    let mut line = format!(
+        "{}\t{}\t{}",
         fixed_columns(record, contigs),
         info_column(record),
         format_keys(record),
-        sample_columns(record, ploidy),
-    )
+    );
+    if with_unrounded_posteriors {
+        line.push(':');
+        line.push_str(UNROUNDED_POSTERIORS_KEY);
+    }
+    for column in record.sample_columns() {
+        line.push('\t');
+        line.push_str(&one_sample_column(record, column, ploidy));
+        if with_unrounded_posteriors {
+            line.push(':');
+            match &column.genotype_rows {
+                Some(rows) => append_unrounded_posteriors(&mut line, &rows.posteriors),
+                None => line.push_str(MISSING_FIELD),
+            }
+        }
+    }
+    line
 }
 
 /// **The `POS` column**, after the padding rule has been applied.
@@ -331,23 +413,15 @@ pub fn info_column(record: &VcfRecord) -> String {
 /// ([`super::str_split`]) cuts the record there and removes the internal key. Empty at a record
 /// with no window flanks, or widened over them.
 fn repeat_proper(record: &VcfRecord) -> Vec<String> {
-    let Some(tract) = record.repeat_tract() else {
+    let Some((start, end)) = repeat_within_window(record) else {
         return Vec::new();
     };
-    let Some(flanks) = tract.window_flanks() else {
+    let Some(flanks) = record
+        .repeat_tract()
+        .and_then(|tract| tract.window_flanks())
+    else {
         return Vec::new();
     };
-    if tract.widening().is_some() || (flanks.left == 0 && flanks.right == 0) {
-        return Vec::new();
-    }
-    let region = record.region();
-    let Some(end) = region.end.get().checked_sub(u64::from(flanks.right)) else {
-        return Vec::new();
-    };
-    let start = region.start.get() + u64::from(flanks.left);
-    if start > end {
-        return Vec::new();
-    }
     let mut fields = vec![format!("REPSTART={start}"), format!("REPEND={end}")];
     let padding = record.padding_base();
     let lengths_agree = flanks.cuts_cleanly.len() == record.alleles().len();
@@ -367,6 +441,26 @@ fn repeat_proper(record: &VcfRecord) -> Vec<String> {
         ));
     }
     fields
+}
+
+/// **The repeat's first and last reference base in an STR record read through a flank window**,
+/// or `None` at every other record: one that is not an STR record, has no window flanks, or was
+/// widened over them. These are the records that write `REPSTART` and `REPEND`, and so the ones
+/// the writer's last step can cut ([`super::str_split`]).
+fn repeat_within_window(record: &VcfRecord) -> Option<(u64, u64)> {
+    let tract = record.repeat_tract()?;
+    // A bundle with no run writes no `STR` flag and none of the keys that follow it.
+    if tract.units().is_empty() {
+        return None;
+    }
+    let flanks = tract.window_flanks()?;
+    if tract.widening().is_some() || (flanks.left == 0 && flanks.right == 0) {
+        return None;
+    }
+    let region = record.region();
+    let end = region.end.get().checked_sub(u64::from(flanks.right))?;
+    let start = region.start.get() + u64::from(flanks.left);
+    (start <= end).then_some((start, end))
 }
 
 /// The `AF` values: each alternative's share of the cohort's expected allele copies.

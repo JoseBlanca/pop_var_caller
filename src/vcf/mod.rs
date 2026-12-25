@@ -42,6 +42,7 @@ pub mod header;
 pub(crate) mod line_fields;
 pub mod read_phase_stage;
 pub mod str_split;
+pub mod unrounded_posteriors;
 pub mod writer;
 
 pub use assemble::{LocusEvidenceForOutput, SampleEvidenceForOutput, assemble_record};

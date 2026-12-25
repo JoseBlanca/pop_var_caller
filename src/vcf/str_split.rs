@@ -17,13 +17,20 @@
 //!   heterozygous in two of the records, or whose window genotype was already phased, has them
 //!   phased** (`a|b`, copy 0 the window genotype's first allele; `PS` the window's, or else the
 //!   position of the sample's first heterozygous record);
-//! - `GP` is the sum of the window genotypes' posteriors that become each record genotype (the
-//!   marginal, summed from the line's three-decimal values and held at one: `vcf_output.md` §3.4
-//!   lists what the rounding costs), `GQ` follows from it, is never below the window's, and is 30
-//!   or the window's where the sum rounds to one, `PL`
-//!   is the best window likelihood that becomes each genotype, `AD` the window alleles' reads
-//!   summed, `DP` the window's; `QUAL` is the chance no sample carries a non-reference allele of
-//!   the record, capped at the window's;
+//! - **a record whose alleles are the window's one for one** (no two window alleles share its
+//!   bases) **keeps the window's `GQ`, `GP` and `QUAL`**: they are calling's figures for those
+//!   very genotypes;
+//! - in every other record, `GP` is the sum of the window genotypes' posteriors that become each
+//!   record genotype (the marginal), `GQ` is read from the written genotype's sum as calling
+//!   reads it from a posterior, and `QUAL` is the chance no sample carries a non-reference
+//!   allele of the record, capped at the window's. **The posteriors summed are calling's own,
+//!   unrounded**: the line's `GP` has three decimals, so the encoder sends each sample's row
+//!   with the line under an internal `FORMAT` key ([`super::unrounded_posteriors`]), which this
+//!   step reads and removes. Each written figure is then calling's number rounded once. A
+//!   record that would need those rows and came without them is not cut: it is written whole,
+//!   trimmed;
+//! - `PL` is the best window likelihood that becomes each genotype, `AD` the window alleles'
+//!   reads summed, `DP` the window's;
 //! - **a record with an indel in a window flank** (an allele the run parse could not cut between
 //!   the flanks, listed in the internal key `_PVC_WUNCLEAN`) **stays one record, trimmed**, as does
 //!   every STR record that is not a window record (a segment with no room for a window, a record
@@ -42,8 +49,12 @@
 
 use std::collections::HashMap;
 
-use super::encode::{frequency_text, mapping_quality_text, posteriors_text};
+use super::encode::{
+    frequency_text, mapping_quality_text, posteriors_text, written_genotype_quality,
+};
 use super::header::HIDDEN_PARALOG_FILTER_ID;
+use super::unrounded_posteriors::{UNROUNDED_POSTERIORS_KEY, read_unrounded_posteriors};
+use crate::calling::quality::quality_of_a_genotype_this_probable;
 
 /// The internal `INFO` key listing a window record's alleles that do not cut cleanly at the
 /// window's flanks, as written; never reaches the file.
@@ -355,8 +366,12 @@ pub fn with_internal_flag(line: Vec<u8>, key: &str) -> Vec<u8> {
     fields.join("\t").into_bytes()
 }
 
-/// The line with the internal keys removed from `INFO`.
+/// The line with the internal keys removed: from `INFO`, and from `FORMAT` with each sample's
+/// value at them.
 fn strip_internal(line: &str) -> String {
+    if !line.contains(INTERNAL_PREFIX) {
+        return line.to_string();
+    }
     let mut fields: Vec<String> = line.split('\t').map(str::to_string).collect();
     if let Some(info) = fields.get_mut(7)
         && info.contains(INTERNAL_PREFIX)
@@ -370,6 +385,28 @@ fn strip_internal(line: &str) -> String {
         } else {
             kept.join(";")
         };
+    }
+    if fields
+        .get(8)
+        .is_some_and(|format| format.contains(INTERNAL_PREFIX))
+    {
+        let internal: Vec<bool> = fields[8]
+            .split(':')
+            .map(|key| key.starts_with(INTERNAL_PREFIX))
+            .collect();
+        // A column may hold fewer values than `FORMAT` has keys; one past them is kept.
+        let without = |values: &str| -> String {
+            values
+                .split(':')
+                .enumerate()
+                .filter(|&(index, _)| !internal.get(index).copied().unwrap_or(false))
+                .map(|(_, value)| value)
+                .collect::<Vec<_>>()
+                .join(":")
+        };
+        for field in &mut fields[8..] {
+            *field = without(field);
+        }
     }
     fields.join("\t")
 }
@@ -622,20 +659,6 @@ fn column_value<'a>(keys: &[&str], column: &'a str, key: &str) -> Option<&'a str
     column.split(':').nth(at).filter(|value| !value.is_empty())
 }
 
-/// **Half the last decimal of a `GP` entry**: a row read back from a line says nothing about an
-/// error probability smaller than this, which it writes as a posterior of exactly one.
-const SMALLEST_ERROR_A_ROUNDED_ROW_SHOWS: f64 = 0.000_5;
-
-/// **The `GQ` written where a record's summed posterior rounds to one**, unless the window's own
-/// `GQ` is higher. A sum of three-decimal entries that reaches one says the genotype is wrong
-/// less than about once in a thousand, Phred 30, and no more than that: the unrounded sum may be
-/// 0.9995 or 0.9999999. Until 2026-12-25 such a sum was written as certain, `GQ` 99 (16 tomato
-/// accessions at 3 reads a position, SL4.0ch01:2849491, sample SRS3394557: five reads, a window
-/// `GQ` of 33, written 99, and heterozygous at 21 reads). The window's `GQ` is computed from
-/// unrounded numbers and no record of the window is less sure than the window, so the larger of
-/// the two is written.
-const MOST_A_SUM_ROUNDED_TO_ONE_VOUCHES_FOR: f64 = 30.0;
-
 fn phred(probability: f64) -> f64 {
     if probability <= 0.0 {
         f64::INFINITY
@@ -644,7 +667,42 @@ fn phred(probability: f64) -> f64 {
     }
 }
 
-/// **Each spec as a record line**, phased together; `None` where the source line cannot be read.
+/// **Each sample's posterior over the window's genotypes, unrounded**, as the encoder sent it
+/// under the internal `FORMAT` key; an entry is `None` for a sample without rows. The whole is
+/// `None` where the line does not carry them for every sample that has a `GP`, or a row is not
+/// one value a window genotype: such a record cannot be cut from calling's own numbers.
+///
+/// **The line's `GP` is not a substitute.** Its entries have three decimals, and sums of them
+/// were written as figures calling never computed: a genotype at 0.999504 as certain, `GQ` 99
+/// where calling's was 33 (16 tomato accessions at 3 reads a position, SL4.0ch01:2849491, sample
+/// SRS3394557, five reads, heterozygous at 21 reads); six entries each rounded up as a
+/// probability of 1.001; rows that summed to 0.99 (review
+/// `behaviour_across_input_range_2026-12-25.md` §3.1, §3.2, §4).
+fn unrounded_window_rows(
+    keys: &[&str],
+    columns: &[&str],
+    window_genotypes: usize,
+) -> Option<Vec<Option<Vec<f64>>>> {
+    columns
+        .iter()
+        .map(|column| {
+            match column_value(keys, column, UNROUNDED_POSTERIORS_KEY).filter(|row| *row != ".") {
+                Some(text) => read_unrounded_posteriors(text)
+                    .filter(|row| {
+                        row.len() == window_genotypes && row.iter().all(|value| value.is_finite())
+                    })
+                    .map(Some),
+                None => column_value(keys, column, "GP")
+                    .is_none_or(|rounded| rounded == ".")
+                    .then_some(None),
+            }
+        })
+        .collect()
+}
+
+/// **Each spec as a record line**, phased together; `None` where the source line cannot be
+/// read, or where a record would sum posteriors and the line does not carry its samples'
+/// unrounded ([`unrounded_window_rows`]).
 #[allow(
     clippy::too_many_lines,
     reason = "one pass over the line's columns, field by field, as the module's notes list them"
@@ -670,6 +728,8 @@ fn pieces(fields: &[&str], specs: &[PieceSpec], may_phase: bool) -> Option<Vec<O
         .find_map(|(alleles, _)| alleles.as_ref().map(Vec::len))
         .unwrap_or(2);
     let window_genotypes = genotypes_in_vcf_order(allele_count, ploidy);
+    // Read from the line by the first record that sums posteriors; most lines have none.
+    let mut window_rows: Option<Option<Vec<Option<Vec<f64>>>>> = None;
 
     // Each piece's alleles (the reference's first) and each source allele's index in them.
     let maps: Vec<(Vec<String>, Vec<usize>)> = specs
@@ -765,6 +825,18 @@ fn pieces(fields: &[&str], specs: &[PieceSpec], may_phase: bool) -> Option<Vec<O
         if !carried {
             continue;
         }
+        // **Whether two window alleles share this record's bases.** Where none do, the record's
+        // genotypes are the window's one for one and its `GQ`, `GP` and `QUAL` are the window's;
+        // where some do, they are summed from the unrounded rows, without which nothing is cut.
+        let merges_window_alleles = count < allele_count;
+        let rows = if merges_window_alleles {
+            let rows = window_rows.get_or_insert_with(|| {
+                unrounded_window_rows(&keys, columns, window_genotypes.len())
+            });
+            Some(rows.as_ref()?)
+        } else {
+            None
+        };
         let piece_genotypes = genotypes_in_vcf_order(count, ploidy);
         let piece_index: HashMap<Vec<usize>, usize> = piece_genotypes
             .iter()
@@ -786,6 +858,7 @@ fn pieces(fields: &[&str], specs: &[PieceSpec], may_phase: bool) -> Option<Vec<O
                 "REPCN" | "REPCNB" if !spec.is_repeat => {}
                 "REPCNB" if single_run => new_keys.push("REPCN".to_string()),
                 "PS" => {}
+                internal if internal.starts_with(INTERNAL_PREFIX) => {}
                 other => new_keys.push(other.to_string()),
             }
         }
@@ -795,23 +868,15 @@ fn pieces(fields: &[&str], specs: &[PieceSpec], may_phase: bool) -> Option<Vec<O
         let mut new_columns = Vec::with_capacity(columns.len());
         for (sample, column) in columns.iter().enumerate() {
             let (alleles, _) = &samples[sample];
-            let posteriors: Option<Vec<f64>> = column_value(&keys, column, "GP").and_then(|text| {
-                let values: Option<Vec<f64>> =
-                    text.split(',').map(|value| value.parse().ok()).collect();
-                let values = values?;
-                (values.len() == window_genotypes.len()).then(|| {
+            // Summed in the window's genotype order, so the same row gives the same bits.
+            let posteriors: Option<Vec<f64>> =
+                rows.and_then(|rows| rows[sample].as_ref()).map(|row| {
                     let mut folded = vec![0.0; piece_genotypes.len()];
-                    for (genotype, value) in window_genotypes.iter().zip(values) {
+                    for (genotype, value) in window_genotypes.iter().zip(row) {
                         folded[fold(genotype)] += value;
                     }
-                    // The window's row is read from the line, where each posterior is rounded to
-                    // three decimals, so several of them can sum to a little over one.
-                    for probability in &mut folded {
-                        *probability = probability.min(1.0);
-                    }
                     folded
-                })
-            });
+                });
             let likelihoods: Option<Vec<i64>> =
                 column_value(&keys, column, "PL").and_then(|text| {
                     let values: Option<Vec<i64>> =
@@ -828,16 +893,7 @@ fn pieces(fields: &[&str], specs: &[PieceSpec], may_phase: bool) -> Option<Vec<O
                     })
                 });
             if let Some(posteriors) = &posteriors {
-                // A reference posterior the file rounds to zero is bounded by the likelihoods.
-                let reference = if posteriors[0] > 0.0 {
-                    posteriors[0]
-                } else {
-                    let from_likelihood = likelihoods
-                        .as_ref()
-                        .map_or(0.0, |pl| crate::float::powf(10.0, -(pl[0] as f64) / 10.0));
-                    from_likelihood.min(0.000_5)
-                };
-                log10_no_carrier += crate::float::log10(reference.max(f64::MIN_POSITIVE));
+                log10_no_carrier += crate::float::log10(posteriors[0].max(f64::MIN_POSITIVE));
             }
             let piece_alleles: Option<Vec<usize>> = alleles
                 .as_ref()
@@ -871,23 +927,21 @@ fn pieces(fields: &[&str], specs: &[PieceSpec], may_phase: bool) -> Option<Vec<O
                             .join(if phase.is_some() { "|" } else { "/" }),
                         _ => value.to_string(),
                     }),
-                    "GQ" => {
-                        values.push(match (&piece_alleles, &posteriors, value.parse::<f64>()) {
-                            (Some(piece_alleles), Some(posteriors), Ok(window)) => {
-                                let mut sorted = piece_alleles.clone();
-                                sorted.sort_unstable();
-                                let probability = posteriors[piece_index[&sorted]];
-                                let quality =
-                                    if 1.0 - probability < SMALLEST_ERROR_A_ROUNDED_ROW_SHOWS {
-                                        MOST_A_SUM_ROUNDED_TO_ONE_VOUCHES_FOR
-                                    } else {
-                                        phred(1.0 - probability)
-                                    };
-                                format!("{}", quality.max(window).round() as i64)
-                            }
-                            _ => value.to_string(),
-                        })
-                    }
+                    // The written genotype's summed posterior, scored as calling scores a
+                    // call's. A window genotype's posterior is one term of that sum, so the
+                    // result is never below the window's `GQ`.
+                    "GQ" => values.push(match (&piece_alleles, &posteriors) {
+                        (Some(piece_alleles), Some(posteriors)) if value != "." => {
+                            let mut sorted = piece_alleles.clone();
+                            sorted.sort_unstable();
+                            let probability = posteriors[piece_index[&sorted]];
+                            written_genotype_quality(quality_of_a_genotype_this_probable(
+                                probability,
+                            ))
+                            .to_string()
+                        }
+                        _ => value.to_string(),
+                    }),
                     "PL" => values.push(likelihoods.as_ref().map_or_else(
                         || value.to_string(),
                         |pl| pl.iter().map(i64::to_string).collect::<Vec<_>>().join(","),
@@ -930,6 +984,7 @@ fn pieces(fields: &[&str], specs: &[PieceSpec], may_phase: bool) -> Option<Vec<O
                         }
                     }
                     "PS" => {}
+                    internal if internal.starts_with(INTERNAL_PREFIX) => {}
                     _ => values.push(value.to_string()),
                 }
             }
@@ -993,11 +1048,12 @@ fn pieces(fields: &[&str], specs: &[PieceSpec], may_phase: bool) -> Option<Vec<O
         }
 
         let quality = match source_quality {
-            Some(source) => format!(
+            // `+ 0.0`: a chance of exactly one is Phred `-0.0`, which is written `0.0`.
+            Some(source) if merges_window_alleles => format!(
                 "{:.1}",
-                phred(crate::float::powf(10.0, log10_no_carrier)).min(source)
+                phred(crate::float::powf(10.0, log10_no_carrier)).min(source) + 0.0
             ),
-            None => fields[5].to_string(),
+            _ => fields[5].to_string(),
         };
         let mut line: Vec<String> = vec![
             fields[0].to_string(),

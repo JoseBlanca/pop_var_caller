@@ -22,7 +22,7 @@
 use crate::read_phase::fragments::RecordFragments;
 use crate::run::paralog_filter::flank_changes::flank_change_records;
 use crate::types::Ploidy;
-use crate::vcf::encode::{record_line, written_position};
+use crate::vcf::encode::{flank_record_line, record_line, written_position};
 use crate::vcf::{HeaderContig, VcfRecord, VcfWriteError, VcfWriter};
 use crate::window_coverage::WindowCoverage;
 
@@ -115,8 +115,10 @@ pub fn entries_for(
         .iter()
         .map(|flank_record| {
             let mut entry = entry_for(flank_record, windows, contigs, ploidy);
+            // That step writes a flank record one record per base, and may sum its posteriors to
+            // do so: they go with the line unrounded (`crate::vcf::unrounded_posteriors`).
             entry.line = crate::vcf::str_split::with_internal_flag(
-                entry.line,
+                flank_record_line(flank_record, contigs, ploidy).into_bytes(),
                 crate::vcf::str_split::FLANK_RECORD_KEY,
             );
             entry

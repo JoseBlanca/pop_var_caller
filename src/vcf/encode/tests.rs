@@ -1466,3 +1466,157 @@ fn a_full_tract_deletion() -> VcfRecord {
         )),
     )
 }
+
+/// `GG (CA)8 GT (TTG)5 C` read through a window of two flank bases on the left and one on the
+/// right, against these alternatives, with these sample columns.
+fn a_window_record(alternatives: &[Vec<u8>], columns: Vec<SampleColumn>) -> VcfRecord {
+    let reference = [&b"GG"[..], &b"CA".repeat(8), b"GT", &b"TTG".repeat(5), b"C"].concat();
+    let count = alternatives.len() + 1;
+    let annotation = TractAnnotation::bundle(
+        vec![Motif::new(b"CA").unwrap(), Motif::new(b"TTG").unwrap()].into_boxed_slice(),
+        (0..count)
+            .map(|allele| Box::from(&[8 + allele as u32, 5][..]))
+            .collect(),
+    )
+    .with_window_flanks(crate::vcf::WindowFlanks {
+        left: 2,
+        right: 1,
+        cuts_cleanly: vec![true; count].into_boxed_slice(),
+    });
+    let mut alleles = vec![allele(&reference)];
+    alleles.extend(alternatives.iter().map(|bases| allele(bases)));
+    let mut reads = vec![0_u64; count];
+    for column in &columns {
+        for (allele, count) in column.read_counts.allele_reads().iter().enumerate() {
+            reads[allele] += u64::from(*count);
+        }
+    }
+    VcfRecord::new(
+        region_on(0, 2_000, 2_035),
+        alleles,
+        vec![1.0; count],
+        columns,
+        pools(&reads),
+        None,
+        quality(150.0),
+        None,
+        FilterVerdict::Pass,
+        Some(annotation),
+    )
+}
+
+/// The window's reference with `copies` of `CA` and these two bases before them.
+fn a_window_allele(left_flank: &[u8], copies: usize) -> Vec<u8> {
+    [
+        left_flank,
+        &b"CA".repeat(copies),
+        b"GT",
+        &b"TTG".repeat(5),
+        b"C",
+    ]
+    .concat()
+}
+
+fn two_samples_over_three_alleles(posteriors: [f64; 6]) -> Vec<SampleColumn> {
+    let mut columns = one_sample(vec![12, 11, 0], 7, &[0, 1]);
+    columns[0].genotype_rows = Some(GenotypeRows {
+        ploidy: diploid(),
+        log_likelihoods: Box::new([-10.0, -2.0, -12.0, -20.0, -20.0, -20.0]),
+        posteriors: Box::new(posteriors),
+    });
+    columns.push(SampleColumn {
+        genotype_rows: None,
+        call: SampleCall::NoCall,
+        read_counts: SampleReadCounts::new(vec![0, 0, 0], 0),
+    });
+    columns
+}
+
+/// **The line of a window record from which the writer's last step writes sums of posteriors
+/// carries each sample's posteriors unrounded**, beside the three-decimal `GP`, and `.` for a
+/// sample without rows; the functions that write the file's own columns do not. Here the two
+/// alternatives share the flank change `GG>GA` and differ in the repeat, so the flank record
+/// holds them as one allele.
+#[test]
+fn a_window_record_whose_alleles_share_a_flank_change_carries_posteriors_unrounded() {
+    use crate::vcf::unrounded_posteriors::{read_unrounded_posteriors, unrounded_posteriors_text};
+
+    let posteriors = [0.000_49, 0.999_504, 0.000_006, 0.0, 0.0, 0.0];
+    let record = a_window_record(
+        &[a_window_allele(b"GA", 9), a_window_allele(b"GA", 10)],
+        two_samples_over_three_alleles(posteriors),
+    );
+    let line = record_line(&record, &contigs(), diploid());
+    let fields: Vec<&str> = line.split('\t').collect();
+    assert!(fields[7].ends_with(";REPSTART=2002;REPEND=2034"), "{line}");
+    assert_eq!(fields[8], "GT:GQ:DP:AD:PL:GP:REPCNB:_PVC_GP");
+    assert_eq!(
+        fields[9],
+        format!(
+            "0/1:40:30:12,11,0:35,0,43,78,78,78:0,1,0,0,0,0:8_5,9_5:{}",
+            unrounded_posteriors_text(&posteriors)
+        )
+    );
+    assert_eq!(fields[10], "./.:.:0:0,0,0:.:.:.:.");
+    let carried = fields[9].rsplit(':').next().expect("the last value");
+    assert_eq!(
+        read_unrounded_posteriors(carried),
+        Some(posteriors.to_vec())
+    );
+    // The file's own columns are as they were.
+    assert_eq!(format_keys(&record), "GT:GQ:DP:AD:PL:GP:REPCNB");
+    assert!(!sample_columns(&record, diploid()).contains("_PVC_"));
+}
+
+/// **No other record's line carries them**: a SNP; an STR record with no window; a window record
+/// of two alleles, whatever they differ in; one of three alleles that differ in the repeat alone.
+/// Each record the last step writes from these has their alleles one for one, and keeps their
+/// `GQ`, `GP` and `QUAL`.
+#[test]
+fn a_record_whose_alleles_stay_apart_carries_no_unrounded_posteriors() {
+    let without_window = a_bundle_record(TractAnnotation::bundle(
+        vec![Motif::new(b"CA").unwrap(), Motif::new(b"TTG").unwrap()].into_boxed_slice(),
+        vec![Box::from(&[8_u32, 5][..]), Box::from(&[9_u32, 5][..])],
+    ));
+    let two_alleles = a_window_record(
+        &[a_window_allele(b"GA", 9)],
+        one_sample(vec![12, 11], 7, &[0, 1]),
+    );
+    let repeat_alone = a_window_record(
+        &[a_window_allele(b"GG", 9), a_window_allele(b"GG", 10)],
+        two_samples_over_three_alleles([0.000_49, 0.999_504, 0.000_006, 0.0, 0.0, 0.0]),
+    );
+    for record in [a_biallelic_snp(), without_window, two_alleles, repeat_alone] {
+        let line = record_line(&record, &contigs(), diploid());
+        assert!(!line.contains("_PVC_"), "{line}");
+    }
+}
+
+/// **A flank record of the hidden-duplication filter carries them from three alleles up**: the
+/// last step writes it one record per base, and at a base two of three alleles can agree.
+#[test]
+fn a_flank_record_carries_unrounded_posteriors_from_three_alleles_up() {
+    let two = a_biallelic_snp();
+    assert_eq!(
+        flank_record_line(&two, &contigs(), diploid()),
+        record_line(&two, &contigs(), diploid())
+    );
+    let three = VcfRecord::new(
+        region_on(0, 30, 31),
+        vec![allele(b"AC"), allele(b"TC"), allele(b"TG")],
+        vec![1.0, 1.0, 1.0],
+        one_sample(vec![5, 5, 0], 0, &[0, 1]),
+        pools(&[5, 5, 0]),
+        None,
+        quality(50.0),
+        None,
+        FilterVerdict::Pass,
+        None,
+    );
+    assert!(!record_line(&three, &contigs(), diploid()).contains("_PVC_"));
+    let line = flank_record_line(&three, &contigs(), diploid());
+    assert!(
+        line.ends_with("\tGT:GQ:DP:AD:PL:GP:_PVC_GP\t0/1:40:10:5,5,0:.:.:."),
+        "{line}"
+    );
+}

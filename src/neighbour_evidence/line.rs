@@ -23,6 +23,9 @@ use crate::vcf::encode::{posteriors_text, written_genotype_quality};
 use crate::vcf::line_fields::{
     ALT_COLUMN, COLUMNS_BEFORE_THE_SAMPLES, FORMAT_COLUMN, INFO_COLUMN, LineFields, parse_genotype,
 };
+use crate::vcf::unrounded_posteriors::{
+    UNROUNDED_POSTERIORS_KEY, read_unrounded_posteriors, unrounded_posteriors_text,
+};
 
 /// `INFO` keys with one value per alternative allele (`Number=A` in the header).
 const PER_ALTERNATIVE_INFO: [&str; 4] = ["AF", "AC", "MQALT", "MQDIFF"];
@@ -176,6 +179,9 @@ pub(crate) fn rewrite_line(
     let depths_at = key("AD");
     let phred_at = key("PL").expect("a site has PL");
     let posterior_at = key("GP").expect("a site has GP");
+    // A line the writer's last step can cut carries each sample's posteriors unrounded
+    // (`crate::vcf::unrounded_posteriors`); they are kept in step with the `GP` written here.
+    let unrounded_at = key(UNROUNDED_POSTERIORS_KEY);
     let repeats_at = key("REPCN").or_else(|| key("REPCNB"));
     // `PS` goes after every field the line has, so each field the pass rewrites keeps its place.
     let phase_set_at = key("PS").unwrap_or(format.len());
@@ -303,15 +309,25 @@ pub(crate) fn rewrite_line(
         column[phase_set_at] = phase.map_or(Cow::Borrowed("."), |phase| {
             Cow::Owned(phase.phase_set.to_string())
         });
+        let mut unrounded = true;
         let posteriors: Option<Vec<f64>> = if recalled {
             refined.posterior_into(sample, genotype_count, &mut posterior);
             Some(posterior.clone())
         } else if subsetting && column[posterior_at] != "." {
-            column[posterior_at]
-                .split(',')
-                .map(str::parse)
-                .collect::<Result<_, _>>()
-                .ok()
+            // Calling's row unrounded, where the line carries it; the three-decimal `GP`
+            // otherwise.
+            let carried_unrounded: Option<Vec<f64>> = unrounded_at
+                .and_then(|at| column.get(at))
+                .and_then(|text| read_unrounded_posteriors(text))
+                .filter(|row| row.len() == genotype_count);
+            unrounded = carried_unrounded.is_some();
+            carried_unrounded.or_else(|| {
+                column[posterior_at]
+                    .split(',')
+                    .map(str::parse)
+                    .collect::<Result<_, _>>()
+                    .ok()
+            })
         } else {
             None
         };
@@ -329,6 +345,14 @@ pub(crate) fn rewrite_line(
                 column[quality_at] = Cow::Owned(written_genotype_quality(quality).to_string());
             }
             column[posterior_at] = Cow::Owned(posteriors_text(&kept_posteriors));
+            if let Some(unrounded_at) = unrounded_at {
+                // A row rebuilt from the three-decimal `GP` is not sent on as unrounded.
+                column[unrounded_at] = if unrounded {
+                    Cow::Owned(unrounded_posteriors_text(&kept_posteriors))
+                } else {
+                    Cow::Borrowed(".")
+                };
+            }
         }
         if let (Some(quality_at), Outcome::Withheld) = (quality_at, outcome) {
             column[quality_at] = Cow::Borrowed(".");

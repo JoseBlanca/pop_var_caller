@@ -214,33 +214,55 @@ finished line (`src/vcf/str_split.rs`):
   phased, has them written **phased**: `a|b` in the window genotype's copy order, `PS` the window's
   phase set or else the position of the sample's first heterozygous record of the window (only
   where the header declares `PS`);
-- **`GP`** sums the window genotypes' posteriors that become each genotype (the marginal);
-  **`GQ`** follows from it and is never below the window's; **`PL`** takes the best window
-  likelihood that becomes each genotype; **`AD`** sums the window alleles' reads; `DP` is the
-  window's. **The posteriors summed are the ones in the window's finished line, each already
-  rounded to three decimals**, which has three consequences (review
-  `behaviour_across_input_range_2026-12-25.md` §3):
-  - a sum can pass one, and is held at one (three tomato accessions, SL4.0ch01:2888817: the
-    window's row `0,0,0.001,0,0.001,0.001,0,0.224,0.303,0.471` gave `0,0,1.001` until
-    2026-12-25);
-  - **a sum that rounds to one says only that the genotype is wrong less than about once in a
-    thousand**, so it is written as `GQ` 30, or as the window's own `GQ` where that is higher.
-    Until 2026-12-25 it was written as 99, whatever the window's `GQ`: 16 tomato accessions
-    brought down to 3 reads a position, SL4.0ch01:2849491, sample SRS3394557, five reads, window
-    `GQ` 33, written `1/1` at 99, and heterozygous at 21 reads. The window's `GQ` is exact for a
-    record whose genotypes are the window's one for one, and a floor for the others: at
-    SL4.0ch01:2888817 (three accessions) the flank record's unrounded posteriors give 37 and it
-    is written 30. Open, for the owner: carry the window's posteriors unrounded to this step,
-    which makes every one of these exact;
-  - **`GT` is not always the most probable genotype of the record's `GP`** (§7.2 says it is for
-    every other record). The genotype is the window's, allele by allele, so that the records of
-    one window describe one pair of haplotypes; the marginal of one record can favour another.
-    Two tomato accessions, SL4.0ch01:3390395: the window gives `0/0` 0.422, `0/1` 0.268 and
-    `0/2` 0.303, both alternatives carry the flank base, and the flank record is written `0/0`
-    with `GP` `0.422,0.571,0.007`;
-- **`QUAL`** is the chance that no sample carries a non-reference allele of the record, from those
-  posteriors, no higher than the window's. A posterior the file rounds to 0 (three decimals) is
-  bounded by the genotype's `PL` instead, at most 5 in 10,000;
+- **`PL`** takes the best window likelihood that becomes each genotype; **`AD`** sums the window
+  alleles' reads; `DP` is the window's.
+- **A record whose alleles are the window's one for one keeps the window's `GQ`, `GP` and
+  `QUAL`** (2026-12-25). That is every record cut from a window with two alleles, and a repeat
+  record cut from a window whose alleles differ in the repeat alone: its genotypes are the
+  window's genotypes, and calling's figures for them are already in the line.
+- **A record in which two or more window alleles become one** (a flank base that several
+  alleles share, a repeat part that two alleles with different flanks share) is written with
+  sums: **`GP`** sums the window genotypes' posteriors that become each genotype (the
+  marginal); **`GQ`** is read from the written genotype's sum as calling reads a call's from
+  its posterior (`−10·log₁₀(1 − p)`, held at 99); **`QUAL`** is the chance that no sample
+  carries a non-reference allele of the record, the product over the samples of the record's
+  reference genotype's summed posterior, no higher than the window's.
+- **The posteriors summed are calling's own, unrounded** (2026-12-25). The step works from the
+  finished line, whose `GP` has three decimals, so the encoder also writes each sample's row
+  with every bit, under an internal `FORMAT` key (`_PVC_GP`, `src/vcf/unrounded_posteriors.rs`)
+  that the step reads and removes: no line of the file holds it. Every figure the step writes is
+  then calling's number rounded once:
+  - a row's entries sum to one before rounding, so the written row sums to one within 0.0005 a
+    genotype, as §7.2 says of every row, and no entry is above one;
+  - the `GQ` of a record's genotype is never below the window's, because the window genotype's
+    posterior is one term of the sum.
+
+  The line carries the rows from the encoder to this step through the hidden-duplication
+  filter's spill, refinement and phase from reads; refinement, where it re-calls a sample or
+  drops an allele, puts the row it wrote as `GP`, unrounded, in its place. **Only a line that
+  can need them carries them**: an STR record read through a window, or a flank record of the
+  hidden-duplication filter, with three or more alleles, and for the window record at least one
+  allele that differs from the reference in a flank base. **Cost**: eleven characters a genotype
+  a sample on those lines, so 67 bytes a sample at three alleles and 606 at ten, beside the
+  roughly 50 and 400 such a line holds without them; §10 has what that came to on 63 tomato
+  accessions. A line that would need the rows and reaches the step without them is not cut: it
+  is written as one record, trimmed.
+
+  **Before 2026-12-25 the step summed the line's three-decimal `GP`, for every record it
+  wrote** (review `behaviour_across_input_range_2026-12-25.md` §3 and §7): a genotype at 0.9995
+  or more was written as certain, `GQ` 99 (16 tomato accessions brought down to 3 reads a
+  position, SL4.0ch01:2849491, sample SRS3394557, five reads, a posterior of 0.999504 and a
+  window `GQ` of 33, written `1/1` at 99, and heterozygous at 21 reads); a sum of entries each
+  rounded up was written above one (three accessions, SL4.0ch01:2888817: `0,0,1.001`); a sum of
+  entries each rounded down came to 0.99; and in `QUAL` a reference posterior that rounded to 0
+  was replaced by the genotype's `PL`, which is how a one-sample repeat record came to carry
+  its reference genotype's `PL` as its `QUAL`.
+- **`GT` is not always the most probable genotype of the record's `GP`** (§7.2 says it is for
+  every other record). The genotype is the window's, allele by allele, so that the records of
+  one window describe one pair of haplotypes; the marginal of one record can favour another.
+  Two tomato accessions, SL4.0ch01:3390395: the window gives `0/0` 0.422, `0/1` 0.268 and
+  `0/2` 0.303, both alternatives carry the flank base, and the flank record is written `0/0`
+  with `GP` `0.422,0.571,0.007`.
 - `AF` sums the window alleles' frequencies, `AC`/`AN` are recounted, `MQREF`/`MQALT`/`MQDIFF`
   are the window alleles' means weighed by their reads; `FILTER`, `PARALOG_LR`, `PARALOG_POST` are
   the window's;
@@ -584,6 +606,16 @@ at a multi-allelic repeat tract. They grow with the genotype count, `A(A+1)/2` a
 tract with ten written alleles carries 55 entries in each. A one-sample file grows less, 1.14 times
 on HG002 chromosome 20 at 5×, because the fixed columns dominate its lines. The hidden-duplication
 filter's spill holds the finished lines and grows by the same.
+
+**The unrounded posteriors of §3.4 are on few lines, and on none of the file's.** Measured
+2026-12-25 on 63 tomato accessions at 6 to 40 reads a position over 2 Mb, calling from psp files at
+4 threads: 862 of the 43,531 written records were cut from a line that carried them. Calling took
+112.0 to 113.0 s with them (five runs) and 112.4 to 112.7 s without (four), and the most memory
+held was 296 to 315 MB, 307 on average, against 299 to 301 MB. A line that carries them is about 2.5 times as long as
+without (eleven characters a genotype beside the eight or so of `PL` and `GP`), in the spill and in
+memory for as long as the line is held; **at three thousand samples they add 1.8 MB to a line
+with ten alleles and 17 MB to one with 32**, the most a repeat is written with, where the same
+lines are about 1.2 and 15 MB without them. Not run at that size.
 
 **Three reads a position.** No-calls are common and honest (§7) — this is where "never force-call
 `0/0`" earns its place, and where `AN` counting only called samples keeps `AF`'s denominator

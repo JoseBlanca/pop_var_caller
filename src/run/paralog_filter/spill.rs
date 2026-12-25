@@ -187,22 +187,26 @@ const MAX_SAMPLES: usize = 1_000_000;
 /// The longest record line the decoder will read.
 ///
 /// A line is the eight fixed columns plus one genotype column per sample. At spec §4's three
-/// thousand samples those columns are a few hundred kilobytes, and 16 MiB leaves room for a
-/// cohort five times larger with a hundred bytes a sample — so a longer length is corruption,
+/// thousand samples those columns are a few hundred kilobytes at a SNP. The widest are the lines
+/// the writer's last step cuts, which carry each sample's posteriors unrounded beside `GP`
+/// (`crate::vcf::unrounded_posteriors`): about 20 bytes a genotype a sample with `PL` and `GP`,
+/// so 32 MB at three thousand samples and a repeat written with 32 alleles (528 genotypes), the
+/// most the STR path keeps. 64 MiB leaves that twice over — so a longer length is corruption,
 /// not a record.
 ///
 /// **Without a ceiling the field is unbounded in the worst way**: the length is read, then
 /// every byte the file still holds is appended before the short-read check can fire, so on a
 /// spill the size of a genome's VCF one corrupt byte turns a decode error into an
 /// out-of-memory kill of a run that has already finished calling.
-const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
 
 /// The most bytes one sample's row inflates to: two floats and two `u32` varints of at most five
 /// bytes each.
 const MAX_SAMPLE_BYTES: usize = 4 + 4 + 5 + 5;
 
 /// The largest body the decoder will inflate: the head's four fields at their widest, the longest
-/// line, and the most samples at their widest row. **About 35 MB**, so a frame that claims more is
+/// line, and the most samples at their widest row. **About 255 MB** (67 the line, 18 the rows, 170
+/// the shared differences of a million samples), so a frame that claims more is
 /// damage — and a frame records its own size, so this is checked before anything is allocated
 /// for it.
 const MAX_BODY_BYTES: usize = 3 * MAX_VARINT_BYTES
@@ -228,7 +232,7 @@ const fn max_frame_bytes(inflated: usize) -> usize {
 /// reads it in one process, but a run resumed from a kept spill may be a different build. **Raise
 /// it whenever an entry is written or read differently**, so such a build refuses the spill rather
 /// than misreading it.
-pub const SPILL_FORMAT: u32 = 3;
+pub const SPILL_FORMAT: u32 = 4;
 
 /// The level each frame is compressed at.
 ///
