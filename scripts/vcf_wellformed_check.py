@@ -21,7 +21,8 @@ What is checked:
            header line declares (Number A, R, G and fixed counts)
   genotype GT names only alleles the record has; GQ is a whole number from 0 to 99; DP and AD
            are not negative; PL holds a 0 and nothing below it; GP lies in 0..1 and sums to 1
-           within 0.01; AC and AN equal the counts in the written genotypes
+           within what three decimals a genotype allow (0.0005 a genotype); AC and AN equal
+           the counts in the written genotypes
 
 Counted and printed, but not faults: records sharing a CHROM and POS (the format allows them);
 samples whose AD sums to more than DP; called genotypes that are not the most probable in GP;
@@ -286,9 +287,13 @@ def check(path, fetch):
                             numbers = [float(part) for part in parts if part != "."]
                             if any(number < 0 or number > 1 for number in numbers):
                                 faults.add("GP outside 0..1", here)
-                            elif len(numbers) == len(parts) and abs(sum(numbers) - 1) > 0.01:
-                                faults.add("GP does not sum to 1", here)
-                            elif len(numbers) == len(parts) and len(called) == ploidy:
+                            elif (
+                                len(numbers) == len(parts)
+                                and abs(sum(numbers) - 1) > 0.0005 * len(numbers) + 0.0011
+                            ):
+                                # Three decimals a genotype: a row of n may be 0.0005 n off.
+                                faults.add("GP sums to one less closely than its rounding allows", here)
+                            if len(numbers) == len(parts) and len(called) == ploidy and called:
                                 # VCF genotype order: the index of a sorted genotype a1<=a2<=...
                                 index = sum(
                                     math.comb(allele + rank, rank + 1)

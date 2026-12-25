@@ -18,10 +18,11 @@
 //!   phased** (`a|b`, copy 0 the window genotype's first allele; `PS` the window's, or else the
 //!   position of the sample's first heterozygous record);
 //! - `GP` is the sum of the window genotypes' posteriors that become each record genotype (the
-//!   exact marginal), `GQ` follows from it and is never below the window's, `PL` is the best
-//!   window likelihood that becomes each genotype, `AD` the window alleles' reads summed, `DP`
-//!   the window's; `QUAL` is the chance no sample carries a non-reference allele of the record,
-//!   capped at the window's;
+//!   marginal, summed from the line's three-decimal values and held at one: `vcf_output.md` §3.4
+//!   lists what the rounding costs), `GQ` follows from it and is never below the window's, `PL`
+//!   is the best window likelihood that becomes each genotype, `AD` the window alleles' reads
+//!   summed, `DP` the window's; `QUAL` is the chance no sample carries a non-reference allele of
+//!   the record, capped at the window's;
 //! - **a record with an indel in a window flank** (an allele the run parse could not cut between
 //!   the flanks, listed in the internal key `_PVC_WUNCLEAN`) **stays one record, trimmed**, as does
 //!   every STR record that is not a window record (a segment with no room for a window, a record

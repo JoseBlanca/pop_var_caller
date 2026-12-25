@@ -214,10 +214,24 @@ finished line (`src/vcf/str_split.rs`):
   phased, has them written **phased**: `a|b` in the window genotype's copy order, `PS` the window's
   phase set or else the position of the sample's first heterozygous record of the window (only
   where the header declares `PS`);
-- **`GP`** sums the window genotypes' posteriors that become each genotype (the exact marginal);
+- **`GP`** sums the window genotypes' posteriors that become each genotype (the marginal);
   **`GQ`** follows from it and is never below the window's; **`PL`** takes the best window
   likelihood that becomes each genotype; **`AD`** sums the window alleles' reads; `DP` is the
-  window's;
+  window's. **The posteriors summed are the ones in the window's finished line, each already
+  rounded to three decimals**, which has three consequences (review
+  `behaviour_across_input_range_2026-12-25.md` §3):
+  - a sum can pass one, and is held at one (three tomato accessions, SL4.0ch01:2888817: the
+    window's row `0,0,0.001,0,0.001,0.001,0,0.224,0.303,0.471` gave `0,0,1.001` until
+    2026-12-25);
+  - **`GQ` is 33 or less, or 99, and nothing in between**: a sum that rounds to one gives 99
+    whatever the unrounded sum is. At that site the unrounded posteriors give 37 and the file
+    says 99. Open, for the owner: carry the window's posteriors unrounded to this step;
+  - **`GT` is not always the most probable genotype of the record's `GP`** (§7.2 says it is for
+    every other record). The genotype is the window's, allele by allele, so that the records of
+    one window describe one pair of haplotypes; the marginal of one record can favour another.
+    Two tomato accessions, SL4.0ch01:3390395: the window gives `0/0` 0.422, `0/1` 0.268 and
+    `0/2` 0.303, both alternatives carry the flank base, and the flank record is written `0/0`
+    with `GP` `0.422,0.571,0.007`;
 - **`QUAL`** is the chance that no sample carries a non-reference allele of the record, from those
   posteriors, no higher than the window's. A posterior the file rounds to 0 (three decimals) is
   bounded by the genotype's `PL` instead, at most 5 in 10,000;
@@ -471,7 +485,8 @@ a tract, `GT:GQ:DP:AD:PL:GP:REPCNB` on a bundle with runs. §10 prices them.
   `round(−10 · log10 e · (ℓ_g − max ℓ))`. Integers, as every tool that reads `PL` expects; one Phred
   unit is a likelihood ratio of 1.26, finer than any decision downstream draws.
 - **`GP`** — the sample's posterior over the genotypes, the row `GT` is the argmax of and `GQ` is
-  read from. Probabilities, not Phred (VCF 4.3 onwards), written with three decimals and trailing
+  read from (but for the records §3.4 writes from an STR record with a flank change, whose `GT`
+  is the window's). Probabilities, not Phred (VCF 4.3 onwards), written with three decimals and trailing
   zeros dropped (`0.998,0.002,0`), so a row sums to one within 0.0005 a genotype.
 - **Order and length.** The genotype order is §7's, the shared table's — `0/0, 0/1, 1/1, 0/2, 1/2,
   2/2, …`, and at any ploidy the same enumeration `GT` decodes through. `Number=G` means one entry a
