@@ -209,6 +209,39 @@ the 63 samples are whole in one group.
   0.39 standard errors from the peak for 41 cycles. Stopped by hand to let the queue move;
   *pending*: the same run with a limit of three hours.
 
+### 2.6 An inbreeding coefficient written with a standard error of 0.00002 — an observation
+
+**What is written.** With two groups or more, each sample's coefficient in `[inbreeding]` comes
+from the group fit (`inbreeding_against_groups = true`). In the file fitted on 16 tomato
+accessions (2 Mb, about 3 reads a position):
+
+```
+{ sample = "SRS3394552", inbreeding_coefficient = { value = 0.7400000254693296, standard_error = 1.629573573522702e-5, warrant = "fitted_here", observations = { covered_positions = 2963 } } },
+{ sample = "SRS3394553", inbreeding_coefficient = { value = 0.9883157450726737, standard_error = 0.006905938967242737, … covered_positions = 2948 } } },
+```
+
+A coefficient known to five decimals from 2,963 positions at three reads each is not believable,
+and the value sits within 3e-8 of a round number. Five of the 16 samples are written like this
+(0.74 twice, 0.96, 0.99 twice); in the fit of the 63 accessions, three at `0.79999…` and
+`0.80000…` with errors of 0.00003 to 0.0003; in the simulated three-group cohort, 21 of 48.
+
+**Why** (read in `src/genetic_groups/inbreeding.rs`, not measured). The coefficient is scored
+only at 0, 0.01, … 0.99. A prior over those 100 values is fitted from the cohort, with no shape
+imposed, and such a prior ends as a few spikes. The written value is the mean of the sample's
+posterior over the 100 values and the written error is that posterior's spread, the prior taken
+as known. When one spike holds nearly all of a sample's posterior, the mean is that grid value
+and the spread is near zero: a share of 2.5e-6 on the next value gives exactly the
+`0.74000003 ± 0.000016` above. So the error leaves out both the 0.01 step and the uncertainty of
+the prior itself.
+
+**What it means.** The value is a legitimate estimate (the grid value the cohort's prior and the
+sample's reads agree on). The standard error is not one: it says how concentrated the posterior
+is on a grid, and reads as a precision 200 times better than the step. A search of `src/calling`, `src/run` and `src/cli` finds the error carried into the run's
+parameters and read by nothing, so no call depends on it; it misleads whoever reads the file.
+**Recommended, not built**: write an error no smaller than the step allows (0.01/√12 ≈ 0.003),
+or say in the file's comment that the error is the spread over a grid of 0.01 under a fitted
+prior. Which of the two is the owner's choice of what the column means.
+
 ## 3. The optional paths
 
 ### 3.1 `resume-calling` removed a directory that held no resume point — fixed
