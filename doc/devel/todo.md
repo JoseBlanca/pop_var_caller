@@ -490,6 +490,21 @@ removing a worktree loses no commit.
     four debugging variables that take a path fail late; two vectors allocated per sample and
     iteration under contamination (`likelihood/generic.rs`); a quadratic scan over read groups in
     the misplacement fit; `PROJECT_STATUS.md` is from 2026-11-25.
+- **review of 2026-12-25 by running the build across the range of inputs** (branch
+  `review-behaviour`, not merged; review
+  `doc/devel/reports/reviews/behaviour_across_input_range_2026-12-25.md`). One sample to 63, 1
+  to 300 reads a position, both routes, awkward files: no panic, no hang, no file a parser
+  rejects, every invariance of the oracle held. Three defects, all in the step that rewrites a
+  repeat record with a change beside its repeat (`src/vcf/str_split.rs`), which works from the
+  record's text line with `GP` at three decimals. Fixed: a `GP` entry of 1.001; **`GQ` 99
+  written for every genotype whose probability rounds to one** (96,751 of 2,742,453 genotypes on
+  63 tomato accessions; now the record's `GQ` before the rewrite, or 30; its own commit, can be
+  dropped). **For the owner: carry the unrounded posteriors to that step** (the review's
+  recommendation), so that a flank record now written at 30 gets its own number and a row of
+  `GP` no longer sums to 0.99 (415 rows on 63 accessions). Also for the owner: a file whose
+  every read is filtered out gives an empty VCF with the reason at DEBUG level only (print it
+  as a warning). `scripts/vcf_wellformed_check.py` checks a VCF of pvc record by record. Not
+  run: thousands of samples, a cohort at 300 reads a position beyond the trio
 - **review of 2026-12-25, the recorded psp settings, the restored qualities and the membership
   rows** (merged into principled 2026-12-24, a5c8896f to 2dc786c4; review
   `doc/devel/reports/reviews/psp_settings_and_quality_restore_2026-12-25.md`). Fixed: a setting
