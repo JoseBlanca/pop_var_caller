@@ -44,7 +44,11 @@ const SAMPLES: [(&str, usize); 6] = [
 
 /// The variables of the step that a test may set; each is unset unless the test sets it, whatever
 /// the test suite was started under.
-const STEP_VARIABLES: [&str; 2] = ["PVC_AUTOZYGOSITY", "PVC_AUTOZYGOSITY_PRIOR"];
+const STEP_VARIABLES: [&str; 3] = [
+    "PVC_AUTOZYGOSITY",
+    "PVC_AUTOZYGOSITY_PRIOR",
+    "PVC_AUTOZYGOSITY_CLUSTERS",
+];
 
 /// `pvc`, about to run from `directory` with `environment` added to its environment.
 fn pvc_command(directory: &Path, environment: &[(&str, &str)], arguments: &[&str]) -> Command {
@@ -873,4 +877,217 @@ fn two_estimates_of_one_output_started_together_both_end_well() {
             .any(|name| name.contains("emissions") || name.ends_with(".partial")),
         "scratch was left behind: {left:?}"
     );
+}
+
+/// `estimate-parameters` over the stored cohort once more, its psps named as `psps` in that
+/// order, writing into the new directory `directory`: the text of the parameters file and of the
+/// segments file it leaves.
+fn estimated_again(
+    here: &Path,
+    directory: &str,
+    environment: &[(&str, &str)],
+    psps: &[&str],
+) -> (String, String) {
+    std::fs::create_dir(here.join(directory)).expect("the directory");
+    let output = format!("{directory}/{PARAMETERS}");
+    let mut arguments = vec!["estimate-parameters", "--reference", "genome.fa"];
+    for psp in psps {
+        arguments.extend(["--psp", psp]);
+    }
+    arguments.extend(["--output", &output, "--threads", "2"]);
+    pvc(here, environment, &arguments);
+    let read = |name: &str| {
+        std::fs::read_to_string(here.join(directory).join(name))
+            .unwrap_or_else(|error| panic!("{directory}/{name}: {error}"))
+    };
+    (read(PARAMETERS), read(SEGMENTS))
+}
+
+/// A VCF's lines with the sample columns put in name order, the `#CHROM` line's too. A VCF
+/// lists its samples in the order the psps were named in.
+fn with_the_samples_in_name_order(lines: &[String]) -> Vec<String> {
+    let header = lines
+        .iter()
+        .find(|line| line.starts_with("#CHROM"))
+        .expect("the VCF names its columns");
+    let samples: Vec<&str> = header.split('\t').skip(9).collect();
+    let mut order: Vec<usize> = (0..samples.len()).collect();
+    order.sort_by_key(|&index| samples[index]);
+    lines
+        .iter()
+        .map(|line| {
+            if line.starts_with("##") {
+                return line.clone();
+            }
+            let columns: Vec<&str> = line.split('\t').collect();
+            let mut sorted: Vec<&str> = columns[..9].to_vec();
+            sorted.extend(order.iter().map(|&index| columns[9 + index]));
+            sorted.join("\t")
+        })
+        .collect()
+}
+
+/// The six psps of the stored cohort, out of sample-name order.
+const OUT_OF_NAME_ORDER: [&str; 6] = [
+    "psps/s4.psp",
+    "psps/s6.psp",
+    "psps/s1.psp",
+    "psps/s3.psp",
+    "psps/s5.psp",
+    "psps/s2.psp",
+];
+
+/// **The same psps named in another order are the same cohort** (`local_autozygosity.md` §3.1,
+/// "the segments file and the parameters file do not depend on the order the psps were named
+/// in", and §5, the `psp-set-digest`).
+///
+/// Every sample is given segments (`PVC_AUTOZYGOSITY_PRIOR=segments`), and the six samples'
+/// blocks of the segments file differ from each other, so a block or an `[autozygosity]` row
+/// given to another sample would show.
+///
+/// - `estimate-parameters` with the psps named one by one out of name order writes the same
+///   bytes, in both files, as with the directory named.
+/// - `call-from-psps` with the psps named out of name order takes the segments file estimated
+///   in name order (the fingerprint of the psps is the same) and writes the same VCF but for
+///   the order of its sample columns, which is the order the psps were named in.
+#[test]
+fn psps_named_in_another_order_give_the_same_files_and_the_same_calls() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    let every_sample_segments = [("PVC_AUTOZYGOSITY_PRIOR", "segments")];
+    a_cohort_stored_and_fitted(here, &every_sample_segments);
+    let parameters = std::fs::read_to_string(here.join(PARAMETERS)).expect("the parameters");
+    let segments = std::fs::read_to_string(here.join(SEGMENTS)).expect("the segments");
+    let blocks: Vec<&str> = segments.split("sample\t").skip(1).collect();
+    assert_eq!(blocks.len(), SAMPLES.len());
+    for (index, block) in blocks.iter().enumerate() {
+        let (_, its_segments) = block.split_once('\n').expect("a block has segments");
+        for other in &blocks[index + 1..] {
+            let (_, the_others) = other.split_once('\n').expect("a block has segments");
+            assert_ne!(
+                its_segments, the_others,
+                "two samples with the same segments"
+            );
+        }
+    }
+
+    let (reordered_parameters, reordered_segments) = estimated_again(
+        here,
+        "reordered",
+        &every_sample_segments,
+        &OUT_OF_NAME_ORDER,
+    );
+    assert_eq!(
+        reordered_segments, segments,
+        "the segments file depends on the order the psps were named in"
+    );
+    assert_eq!(
+        reordered_parameters, parameters,
+        "the parameters file depends on the order the psps were named in"
+    );
+
+    let in_name_order = a_directory_for_calls(here, "in_name_order");
+    pvc(&in_name_order, &[], &as_strs(&calling("calls", &[])));
+    let mut reordered: Vec<String> = ["call-from-psps", "--reference", "../genome.fa"]
+        .iter()
+        .map(|&word| word.to_owned())
+        .collect();
+    for psp in OUT_OF_NAME_ORDER {
+        reordered.extend(["--psp".to_owned(), format!("../{psp}")]);
+    }
+    reordered.extend(
+        [
+            "--parameters",
+            "../cohort.parameters.toml",
+            "--threads",
+            "2",
+            "--output",
+            "calls.vcf",
+            "--log",
+            "calls.log",
+        ]
+        .iter()
+        .map(|&word| word.to_owned()),
+    );
+    let out_of_order = a_directory_for_calls(here, "out_of_order");
+    pvc(&out_of_order, &[], &as_strs(&reordered));
+    let log = std::fs::read_to_string(out_of_order.join("calls.log")).expect("the log");
+    assert!(
+        log.contains(&format!(
+            "inbreeding segments: {0} of {0} samples are called with their segments",
+            SAMPLES.len()
+        )),
+        "the run named out of order calls with the segments:\n{log}"
+    );
+    let in_name_order = without_the_command_line(&in_name_order.join("calls.vcf"));
+    let reordered = without_the_command_line(&out_of_order.join("calls.vcf"));
+    assert!(
+        !records_of(&in_name_order).is_empty(),
+        "the fixture has variants"
+    );
+    assert_ne!(
+        reordered, in_name_order,
+        "the sample columns follow the order the psps were named in"
+    );
+    assert_eq!(
+        with_the_samples_in_name_order(&reordered),
+        in_name_order,
+        "the calls depend on the order the psps were named in"
+    );
+}
+
+/// The value of `key` in each row of the parameters file's `[autozygosity]` section.
+fn autozygosity_values(parameters: &str, key: &str) -> Vec<f64> {
+    let marker = format!(", {key} = ");
+    parameters
+        .lines()
+        .filter(|line| line.contains("{ sample = \"") && line.contains(&marker))
+        .map(|row| {
+            let (_, rest) = row.split_once(&marker).expect("the row holds the key");
+            let value = rest.split([',', ' ']).next().expect("a value");
+            value.parse().expect("a number")
+        })
+        .collect()
+}
+
+/// **`PVC_AUTOZYGOSITY_CLUSTERS=off` leaves the heterozygous-cluster state out of the segment
+/// model** (`local_autozygosity.md` §3.3; a measurement switch, read by `estimate-parameters`).
+/// The switch is read from the environment, so this takes two runs of the binary.
+///
+/// On the six samples of the stored cohort, fitted by default, each sample's row of
+/// `[autozygosity]` gives the cluster state a share above zero (between 1 and 161 millionths
+/// of the genome). With the switch off every row gives it none, and each sample's evidence of
+/// inbreeding is another number: the model has two parameters fewer to pay for.
+#[test]
+fn the_cluster_state_is_left_out_when_the_variable_says_off() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_stored_and_fitted(here, &[]);
+    let modelled = std::fs::read_to_string(here.join(PARAMETERS)).expect("the parameters");
+    let (left_out, _) = estimated_again(
+        here,
+        "without_clusters",
+        &[("PVC_AUTOZYGOSITY_CLUSTERS", "off")],
+        &["psps/"],
+    );
+    let shares = autozygosity_values(&modelled, "cluster_share");
+    assert_eq!(shares.len(), SAMPLES.len());
+    assert!(
+        shares.iter().all(|&share| share > 0.0),
+        "modelled, every sample is given a share of clusters: {shares:?}"
+    );
+    let shares = autozygosity_values(&left_out, "cluster_share");
+    assert_eq!(shares.len(), SAMPLES.len());
+    assert!(
+        shares.iter().all(|&share| share == 0.0),
+        "left out, no sample is given one: {shares:?}"
+    );
+    let evidence = autozygosity_values(&modelled, "evidence_of_inbreeding");
+    let evidence_left_out = autozygosity_values(&left_out, "evidence_of_inbreeding");
+    for (modelled, left_out) in evidence.iter().zip(&evidence_left_out) {
+        assert!(
+            (modelled - left_out).abs() > 1.0,
+            "the evidence is that of another model: {modelled} and {left_out}"
+        );
+    }
 }
