@@ -111,6 +111,10 @@ const SWITCHES: &[(&str, Takes)] = &[
     ),
     ("PVC_FOREIGN_SHARE", Takes::Words(&["off", "nocall", "ref"])),
     ("PVC_INDEL_READ_END", Takes::ReadBy(indel_read_end)),
+    (
+        "PVC_INDEL_READ_END_LEFT",
+        Takes::ReadBy(indel_read_end_left),
+    ),
     ("PVC_INDEL_READ_END_LOG", Takes::Anything),
     ("PVC_JOINT_FIT_TRACE", Takes::Anything),
     ("PVC_LBQ_SNPS_ONLY", Takes::Words(&["", "on", "off"])),
@@ -202,6 +206,11 @@ const KEPT_BY_SCRIPTS: &[&str] = &["PVC_BIN", "PVC_EVAL_PYTHON", "PVC_GIAB_BENCH
 /// `PVC_INDEL_READ_END` as its own parser reads it.
 fn indel_read_end(value: &str) -> Result<(), String> {
     crate::read::indel_read_end::IndelReadEndSetting::parse(Some(value)).map(|_| ())
+}
+
+/// `PVC_INDEL_READ_END_LEFT` as its own parser reads it.
+fn indel_read_end_left(value: &str) -> Result<(), String> {
+    crate::read::indel_read_end::LeftEndCorrections::parse(Some(value)).map(|_| ())
 }
 
 impl Takes {
@@ -483,6 +492,8 @@ mod tests {
             ("PVC_INDEL_READ_END", "one-base"),
             ("PVC_INDEL_READ_END", "reads-only"),
             ("PVC_INDEL_READ_END", "off"),
+            ("PVC_INDEL_READ_END_LEFT", "off"),
+            ("PVC_INDEL_READ_END_LEFT", "ground"),
             ("PVC_INDEL_READ_END_LOG", "each"),
             ("PVC_LBQ_SNPS_ONLY", "on"),
             ("PVC_LBQ_SNPS_ONLY", "off"),

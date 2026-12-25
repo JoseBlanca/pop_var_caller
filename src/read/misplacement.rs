@@ -522,6 +522,19 @@ impl MisplacementLookahead {
         self
     }
 
+    /// The same look-ahead, its read-end rule with these corrections of the left end's
+    /// judgement ([`IndelReadEnds::correcting_left_ends`]). Nothing without the rule.
+    #[must_use]
+    pub fn with_left_end_corrections(
+        mut self,
+        corrections: indel_read_end::LeftEndCorrections,
+    ) -> Self {
+        self.read_ends = self
+            .read_ends
+            .map(|ends| Box::new(ends.correcting_left_ends(corrections)));
+        self
+    }
+
     /// Whether released reads go through the read-end rule: then
     /// [`release_to_read_ends`](Self::release_to_read_ends) and
     /// [`pop_read_end`](Self::pop_read_end) replace [`release`](Self::release).
