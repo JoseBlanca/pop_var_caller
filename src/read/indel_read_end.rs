@@ -4786,4 +4786,99 @@ mod tests {
             (165, vec![CigarOp::SoftClip(7), CigarOp::Match(94)])
         );
     }
+
+    /// The reads of the two tests below: ten `A` at 150 to 159, a read that writes the deletion
+    /// of one of them (left-alignment puts it after 149), and the two ends of a molecule that
+    /// lacks one `A`, laid without the gap: one that ends two bases past the run and one that
+    /// begins two bases before it. `run` is the nine bases the molecule has for the run.
+    fn two_ends_at_a_deletion_in_a_run(contig: &[u8], run: &[u8; 9]) -> Vec<PreparedRead> {
+        let at = |from: u32, to: u32| contig[(from - 1) as usize..to as usize].to_vec();
+        let molecule = |from: u32, to: u32| {
+            let mut seq = at(from, 149);
+            seq.extend_from_slice(run);
+            seq.extend(at(160, to));
+            seq
+        };
+        let writer = |name: &str, from: u32, to: u32| {
+            read(
+                name,
+                from,
+                vec![
+                    CigarOp::Match(150 - from),
+                    CigarOp::Deletion(1),
+                    CigarOp::Match(to - 150),
+                ],
+                molecule(from, to),
+            )
+        };
+        vec![
+            writer("writer1", 100, 200),
+            writer("writer2", 95, 205),
+            writer("writer3", 90, 210),
+            read("right", 60, vec![CigarOp::Match(102)], molecule(60, 162)),
+            read("left", 149, vec![CigarOp::Match(102)], molecule(148, 250)),
+        ]
+    }
+
+    const REWRITTEN_RIGHT: [CigarOp; 3] =
+        [CigarOp::Match(90), CigarOp::Deletion(1), CigarOp::Match(12)];
+    const REWRITTEN_LEFT: [CigarOp; 3] =
+        [CigarOp::Match(2), CigarOp::Deletion(1), CigarOp::Match(100)];
+
+    /// **A deletion inside a repeat, and a walk's ground that ends inside the repeat.** The
+    /// deletion is written after 149 and takes the `A` at 150; it is the same haplotype
+    /// anywhere up to 159.
+    ///
+    /// - A ground that ends at 149 does not hold the deleted base: neither end is rewritten.
+    /// - A ground that ends at 159 or later holds every place the deletion can take: both ends
+    ///   are rewritten, each with the deletion after 149, where the other reads write it.
+    /// - **A ground that ends at 150 to 158** holds the deletion as written and not every place
+    ///   it can take. The right end is rewritten. The left end is not: the rule asks whether
+    ///   the deletion moved to the far end of the run lies in the ground, although it writes
+    ///   the deletion after 149. This test asserts the right end only; whether the left end
+    ///   should follow it is an open question
+    ///   (`doc/devel/reports/reviews/tests_of_the_new_code_2026-12-25.md`, second part).
+    #[test]
+    fn a_ground_that_ends_inside_a_repeat_bounds_a_deletion_where_it_is_written() {
+        let contig = with_a_run(150..=159);
+        let reads = || two_ends_at_a_deletion_in_a_run(&contig, b"AAAAAAAAA");
+        let out = judged_on(contig.clone(), reads(), Some((1, 149)));
+        assert_eq!(named(&out, "right").cigar, vec![CigarOp::Match(102)]);
+        assert_eq!(named(&out, "left").cigar, vec![CigarOp::Match(102)]);
+        for last in [150, 155, 158] {
+            let out = judged_on(contig.clone(), reads(), Some((1, last)));
+            assert_eq!(named(&out, "right").cigar, REWRITTEN_RIGHT, "{last}");
+        }
+        for last in [159, 160, 400] {
+            let out = judged_on(contig.clone(), reads(), Some((1, last)));
+            assert_eq!(named(&out, "right").cigar, REWRITTEN_RIGHT, "{last}");
+            let left = named(&out, "left");
+            assert_eq!(left.cigar, REWRITTEN_LEFT, "{last}");
+            assert_eq!(left.alignment_start, 148, "{last}");
+        }
+    }
+
+    /// **A right end that carries a deletion inside a repeat and a substitution inside the
+    /// same repeat is rewritten and keeps the substitution.** The molecule lacks one `A` of
+    /// the run and has a `C` in it; the three reads that write the deletion show the `C` at
+    /// 154. The right end, laid without the gap, shows it at 153. Laid with the deletion its
+    /// `C` lies on 154, a substitution the sample carries, so the end fits and is rewritten.
+    ///
+    /// **The left end of the same molecule is not asserted here.** As aligned it shows the `C`
+    /// at 154 like the reads that write the deletion. The rule tests the fit with the deletion
+    /// moved to the far end of the run, which lays the `C` on 153, where no read shows it; the
+    /// end does not fit and stays as aligned, although the rewrite it would be given puts the
+    /// deletion after 149 and the `C` on 154. Described in the same report.
+    #[test]
+    fn a_right_end_keeps_a_substitution_inside_the_repeat_its_deletion_lies_in() {
+        let contig = with_a_run(150..=159);
+        let out = judged_on(
+            contig.clone(),
+            two_ends_at_a_deletion_in_a_run(&contig, b"AAACAAAAA"),
+            None,
+        );
+        let right = named(&out, "right");
+        assert_eq!(right.cigar, REWRITTEN_RIGHT);
+        assert_eq!(right.differences, vec![(154, 1)]);
+    }
 }
