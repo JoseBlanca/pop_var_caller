@@ -67,12 +67,14 @@ The data:
 | HG002, 572 kb | both routes with and without `--call-satellites`; fit; `--refine-genotypes`; `--start-from` its own file; `--sequencing-batches` naming it alone | direct against psp; refinement against none; the two parameters files | the same bytes on both routes; with `--refine-genotypes` only the header differs (`ran=no,why="one sample: no other sample to copy from"`); `--start-from` gives the same file; the batch of one is refused |
 | HG002, chr20 whole | both routes with the built-in numbers; fit; fitted call twice | direct against psp; twice | the same bytes, 101,743 records; fitted 101,077 records, the same bytes twice. Section 4 for time and memory |
 | 16 tomato accessions | `--ploidy` 1, 3, 4, 5, 6, 8, 9 with the built-in numbers; 0, −1, 64, 1000, 2.5, `two` | the number of alleles of every `GT` | section 5 |
-| 63 tomato accessions, 500 kb, each under 16 names: 63 samples | fit; call | | exit 0, no fault; section 4 |
-
-**Not valid, to be run again** (section 6): the `--start-from` runs and the runs that use a
-parameters file fitted at ploidy 2 with another `--ploidy` read the file the removed directory
-held; and the `--generic-path-only` runs named a catalogue, which that option refuses
-(`the argument '--catalog <CATALOG>' cannot be used with '--generic-path-only'`).
+| 16 tomato accessions | `estimate-parameters --start-from`: the run's own file, twice, and written over the file it starts from; a file fitted on the first 16 for the first 20, and for the last 16; a file that is no parameters file, one that is not there, one fitted against another reference | twice; the calls against the plain fit's | section 3.2 |
+| 5 tomato accessions; HG002 | `--generic-path-only` (no catalogue): both routes with the built-in numbers, fit, fitted call at 4 and 2 threads | direct against psp; 4 threads against 2 | the same bytes in each; 3,317 records (3,305 with the repeat paths), 893 for HG002; no record carries the repeat flag |
+| the same | `--generic-path-only` psp files with a catalogue named; mixed with psp files written with the catalogue; called with a parameters file fitted on the other kind | | refused: `--catalog … was given, but the psps were written with --generic-path-only`; `do not agree on the setting for repeat ground`; the third by the inbreeding segments' record of the psp files they were estimated from |
+| 16 tomato accessions; HG002 | a parameters file fitted at ploidy 2 with `--ploidy` 1, 3, 4; `--ploidy 4` with `--refine-genotypes`, at 1 thread, on the direct route; ploidy 12, 16, 17 on three samples | 1 thread against 4; direct against psp | section 5 |
+| HG002 chr20; the simulated cohort; 16 and 63 tomato accessions; 16 at ploidy 4 | `--explain-loci` at the sites `extremes.py` picks and 150 drawn at random | the file with the option against without; written `GT`, `GQ`, `GP` against the table | section 3.4 |
+| 30 simulated samples of one population (`refine_sim`, 5 reads a position, 1 Mb) | fit; call | the number of groups | 1 group (255 markers, no axis above the noise); 29 samples `not_inbred`, one `untrustworthy`; exit 0, no fault, 1,203 records |
+| 15 tomato accessions (the smallest cohort that gets groups) | fit; call | | 2 groups, F_ST 0.67; exit 0, no fault, 19,737 records |
+| 63 tomato accessions, 500 kb, each under 1, 4, 8 and 16 names: 63 to 1,008 samples | fit; call with the fitted file and with the built-in numbers | | exit 0, no fault; section 4 |
 
 ## 2. Genetic groups
 
@@ -114,7 +116,9 @@ pvc call-from-psps … --parameters fit.nogroups.toml --no-inbreeding-segments -
   records (by −8.3 to +4.1), with `AF`, `AC` and `ABPEN`.
 - `AD` differs in one genotype and `REPCN` in six. The six follow their `GT`. The one `AD`
   (SL4.0ch01_8M:176679 `TGG>T`, sample admAB1, one read: `0/0 … 1,0` with groups, `0/1 … 0,0`
-  without) is to be looked at with `--explain-loci` (pending).
+  without) is by specification: `--explain-loci` shows the record is two records of a repeat's
+  edge merged into one, where `GQ` is the lower of the two and a read may be counted in `DP` and
+  in no allele's `AD` (`str_edge_deletion_alleles.md` §6.3–6.4).
 
 With the segments on, the edited file is refused, which is right: the segments file records a
 digest of the parameters file it was estimated under (`were estimated under other numbers than
@@ -179,8 +183,11 @@ the 63 samples are whole in one group.
   `AAAAAA,AAAA,AAA,A` without: an allele no genotype names is not written). `PL` differs in 70
   genotypes of four records and `AD` in 6, two of the four records being SNPs without the repeat
   flag (SL4.0ch01:2034177 `C>T`, sample SRS3394584: `0/0:24:4:2,0:0,17,52` with groups,
-  `0/0:22:4:1,0:0,8,43` without). *Pending*: `--explain-loci` there, to see whether these are
-  records cut from a repeat's window, where the written `AD` and `PL` follow the alleles kept.
+  `0/0:22:4:1,0:0,8,43` without). `--explain-loci` there shows why, and it is by design: the
+  SNP record is cut from a repeat's window (SL4.0ch01:2034175–2034195, 11 alleles seen, 4 kept),
+  whose next record is `T>TT,TTT` with groups and `T>TT` without; an allele no genotype names is
+  not written, and the `AD` and `PL` of the records cut from the window follow the alleles
+  written.
 - **The same reads under sample names that sort the other way round** (`R62_SRS3394549` …
   `R00_SRS3394638`, the header's `SM` changed and nothing else):
   - with the built-in numbers, **every field of every record is the same** (39,797 records,
@@ -191,7 +198,7 @@ the 63 samples are whole in one group.
     (`carrier_shape_a = 0.2725121145785842` against `0.27251211381865365`), as sums taken in
     another order do, and with them 3 genotypes of 2,449,188 change between a call and no call,
     21 `GQ` and 40 `GP` values, and QUAL in 2 records by 0.1 and 0.8. The three are genotypes
-    with no informative read at a cut-off: SL4.0ch01:2058390 `T>TG`, SRS3394550,
+    whose reads do not tell the genotypes apart (section 3.3): SL4.0ch01:2058390 `T>TG`, SRS3394550,
     `1/1:9:1:0,0:0,0,0:0.114,0.003,0.883` under one set of names and
     `./.:.:1:0,0:0,0,0:0.114,0.003,0.883` under the other.
 
@@ -203,11 +210,18 @@ the 63 samples are whole in one group.
   311,152 pairs of genotypes none differs in `GT`, 2,642 differ in `PL`, 16 in `GQ`, 12 in `GP`.
   The `PL` differences are the earlier review's: the base-quality table is measured on reads
   chosen by a hash of the read-group name.
-- **One sample 16 times**: `estimate-parameters` had not finished after 53 minutes at 4 threads
-  (16 different accessions take 7), in the second of its three starting points, pass 77 of at
-  most 200, with one parameter of 120 ("the fixed non-reference share") moving between 0.27 and
-  0.39 standard errors from the peak for 41 cycles. Stopped by hand to let the queue move;
-  *pending*: the same run with a limit of three hours.
+- **One sample 16 times** (the reads of SRS3394549 under 16 sample names): the fit does not
+  converge and says so. It ran 1 h 44 min at 4 threads (16 different accessions take 8 min):
+  each of the three starting points went to the limit of 200 passes with one parameter of 120,
+  "the fixed non-reference share", still 0.27 standard errors from the peak, all three at the
+  same log-likelihood (−1.435684e6). The file is written, records
+  `ended = "at_the_pass_limit"` for the three, and holds one group (`0 markers, and the fit
+  needs 100`) and 16 samples `not_inbred`; the calls made with it pass every check (1,269
+  records). Nothing is wrong in the output. What it costs is time: two starting points repeat
+  for 70 minutes what the first had shown, because the rule that stops a starting point early
+  ("heading where start 1 converged") needs a start that converged. Recommended, not built: a
+  starting point that reaches the pass limit at the log-likelihood of an earlier one, to the
+  digits printed, is a repeat and the later ones can be skipped.
 
 ### 2.6 An inbreeding coefficient written with a standard error of 0.00002 — an observation
 
@@ -303,6 +317,18 @@ flag then has no effect on this command and can stay as accepted and ignored); (
   files were written over is refused with what to write instead.
 - **`--call-satellites`**: the two routes agree; a cohort mixing psp files written with and
   without it is refused.
+- **`--generic-path-only`**: the two routes agree, on five accessions and on one sample; the
+  fitted call is the same at 4 and 2 threads; every mix with the catalogue's kind of psp file or
+  parameters file is refused with the cause.
+- **`estimate-parameters --start-from`** on 16 accessions: the same file twice, and the same
+  whether or not the output is the file it starts from. Started from its own result it takes
+  110 s where the plain fit takes 474 s, and does not land on the same bits: the fitted numbers
+  agree to about seven digits, and the calls made with the two files differ in 1 `GT` of 315,648
+  (SL4.0ch01:2656365, a four-allele repeat, `2/2` against `0/0` at `GQ` 3 both, posteriors 0.457
+  and 0.455), 157 `GQ`, 671 `PL` by one unit, and QUAL in 542 records by −1.4 to +2.0. A file
+  that is not a parameters file, a file that is not there and a file fitted against another
+  reference are each refused in 3 s with the cause. Started from a file fitted on other samples
+  (the first 16, for the last 16) it runs to the end, in 1,427 s.
 
 ### 3.3 A genotype is written although its reads do not tell the genotypes apart — a design question
 
@@ -357,10 +383,46 @@ precision (1e-9): removes the dependence on rounding, keeps the 13-in-9,450 kind
 **Recommended: (2)**, for the reason that it is the only one of the three whose outcome can be
 read off the record. Not built: it changes calls, and the code's own comment decided otherwise.
 
+### 3.4 The written figures against pvc's own table (`--explain-loci`)
+
+For each of five outputs, the sites `tmp/rick/extremes.py` picks (a `GQ` of 99 on three reads or
+fewer, a `GQ` of 90 or more on one read, QUAL of 200 or more on four reads or fewer a called
+sample) and 150 records drawn at random were called again with `--explain-loci`, and the written
+`GT`, `GQ` and `GP` compared with the table (`tmp/rick/explain_check.py`).
+
+- **No output holds a genotype at `GQ` 99 on three reads or fewer, or at 90 on one read.**
+- **The option changes no byte of the VCF** in any of the five.
+- **`GT` and `GQ` agree with the table in every genotype compared**: 133 and 127 (HG002 chr20,
+  fitted and built-in numbers), 6,600 (the simulated cohort), 7,799 (63 accessions), 2,019 and
+  1,993 (16 accessions at ploidy 2 and 4).
+- Two kinds of difference, both by specification: a genotype the table calls and the file
+  writes `./.` has `reads_were_uninformative=true` in the table (`vcf_output.md` §7.1); and a
+  `GP` that is not the table's posterior belongs to a record that dropped an allele no genotype
+  names, after which `GP` is divided to sum to one (§7.2). At ploidy 4 the second is common, 95
+  of 1,993 genotypes: SL4.0ch01:2874923 `C>A`, SRS3394549, table posterior 0.377 for `0/0/0/1`,
+  written 0.413, the third candidate `G` holding the 8.7% that was dropped.
+- **Genotypes written with `DP` 0 and a `PL` that is not flat** (SL4.0ch01:3365559 `A>G`, 63
+  accessions: `0/0:37:0:0,0:0,3,11`) are the subject of section 3.5.
+
+### 3.5 A genotype at `GQ` 37 with `DP` 0 — an observation
+
+In the calls of the 63 accessions, 13 called genotypes in 3 records have `DP` 0, and 8 of them a
+`GQ` of 20 or more: SL4.0ch01:3365559 `A>G`, sample SRS3394568, `0/0:37:0:0,0:0,3,11:1,0,0`.
+`--explain-loci` shows the three records (3365559, 3365575, 3365576) are cut from one repeat's
+window (SL4.0ch01:3365559–3365578, 31 alleles seen), and that the samples concerned have a read
+that covers part of the window only (`evidence … TTGGC … witness=partial`). Such a read is
+scored, so the `PL` is not flat and the genotype is called, and it is not counted in `DP` or
+`AD`, which count reads over the whole window. The figures are right by their definitions; the
+record reads as a confident call from no read. `vcf_output.md` does not say that `DP` leaves
+these reads out. Recommended: say it there, or count them in `DP` (as the merged repeat-edge
+records already let `DP` exceed the sum of `AD`). Not changed here: it alters a written figure
+and is the owner's choice of definition.
+
 ## 4. Size
 
-*Pending for the cohort.* One sample, HG002 at 30 reads a position, the whole of chr20 (64.4 Mb),
-4 threads:
+### 4.1 One sample, a whole chromosome
+
+HG002 at 30 reads a position, the whole of chr20 (64.4 Mb), 4 threads:
 
 | step | wall time | CPU time | peak memory |
 |---|---:|---:|---:|
@@ -373,6 +435,66 @@ read off the record. Not built: it changes calls, and the code's own comment dec
 The two routes write the same bytes (101,743 records). One sample's inbreeding segments come out
 `not_inbred`, with no estimate, as below five samples.
 
+### 4.2 A cohort made larger by cloning
+
+**What the cohort is.** The psp files of the 63 tomato accessions over 500 kb
+(SL4.0ch01:2,000,001–2,500,000, about 3 reads a position), each written again from the same
+reads under 4, 8 and 16 sample and read-group names: 252, 504 and 1,008 samples. **A cohort of
+clones is not a real cohort**: it has the file count, the bytes and the arithmetic of one, but
+every genotype appears in whole multiples, the group fit finds the copies (3 groups at 252, 5 at
+504, where the 63 accessions give 2; at 504 the shares stop at the limit of 500 rounds and the
+file says `converged = false`), and the number of passes the fit needs is that of this odd
+cohort. So the table says how time and memory grow with the number of files, not what a real
+cohort of that size costs.
+
+All at 4 threads on rick, which was running other jobs (load 17 to 24 on 32 cores); psp files in
+the page cache. Time is wall / CPU.
+
+| samples | `estimate-parameters` | its peak memory | `call-from-psps` fitted | its peak | `call-from-psps --defaults` | its peak |
+|---:|---:|---:|---:|---:|---:|---:|
+| 63 | 858 s / 3,387 s | 143 MB | 11.6 s / 39 s | 182 MB | 8.5 s / 28 s | 169 MB |
+| 252 | 6,932 s / 27,493 s | 311 MB | 45 s / 169 s | 296 MB | 32 s / 120 s | 285 MB |
+| 504 | 11,927 s / 47,283 s | 581 MB | 325 s / 437 s | 422 MB | 141 s / 259 s | 349 MB |
+| 1,008 | FIT1008 | FITMEM1008 | not run | | 291 s / 500 s | 644 MB |
+
+A sample, CPU time:
+
+| samples | `estimate-parameters` | fitted call | `--defaults` call |
+|---:|---:|---:|---:|
+| 63 | 54 s | 0.63 s | 0.44 s |
+| 252 | 109 s | 0.67 s | 0.47 s |
+| 504 | 94 s | 0.87 s | 0.51 s |
+| 1,008 | | | 0.50 s |
+
+**Memory grows in proportion or slower**: about 1 MB a sample in `estimate-parameters`, 0.5 MB a
+sample in calling, at this region size.
+
+**`estimate-parameters`: a pass over the data is linear, the number of passes is not.** A plain
+pass takes 7.6 s, 25.6 s and 51 s at 63, 252 and 504 samples, PASS1008 which is in proportion. The
+passes: at 63 samples one starting point of three runs to its end, in 28 passes, and the other
+two are stopped early as heading to the same place; at 252 and 504 all three run to their own
+end, in 47 to 63 passes each. That is what makes 252 samples cost 8.1 times 63 and not 4 times.
+Whether a real cohort of 252 also sends its three starting points to three ends this review
+cannot say. The inbreeding segments are a small part and linear: first pass 4.2 s, 21 s, 41 s;
+their fit 7 s, 33 s, 63 s.
+
+**`call-from-psps`: the CPU time is linear and the wall time is not — a finding.** With the
+built-in numbers, from 252 to 504 samples the CPU time doubles (120 s to 259 s) and the wall
+time grows 4.4 times (32 s to 141 s). It is not the disk and not the other jobs: run again with
+the files cached (`read_bytes` 0 in `/proc/<pid>/io`), 252 samples took 27.6 s and 504 took
+142.8 s and 140.2 s. Twenty seconds into the run, `ps -L` shows the four worker threads at 86%
+of a core each at 252 samples and at 24% each at 504, the process as a whole at 368% and 174%:
+at 504 samples the workers wait three quarters of the time for something one thread does. The
+log places it in the calling loop (`calling: done … 22s elapsed` against `2m12s elapsed`). From
+504 to 1,008 the wall time doubles again (141 s to 291 s), so the step from 252 to 504 is a
+threshold and not a curve. With the fitted file at 504 samples the same: 325 s of wall time for
+437 s of CPU time. **Not followed to its cause** (a profile of the main thread at 504 samples
+would show it; candidates are whatever hands loci to the workers or takes their records back).
+At 8 threads or more the loss would be larger, since one thread sets the pace.
+
+**The open-file limit is checked before any work.** 1,008 psp files under `ulimit -n 1024` are
+refused at once by both commands, with the count needed (1,040) and which limit has to be raised.
+
 ## 5. Ploidy other than 2
 
 - **`estimate-parameters` refuses any ploidy but 2**, at once: `--ploidy 4: estimate-parameters
@@ -384,8 +506,21 @@ The two routes write the same bytes (101,743 records). One sample's inbreeding s
 - **Refused**: 0 (`is not a positive number of genome copies`), 64 (`this caller scores
   genotypes up to 16 copies of the genome`), −1, 1000, 2.5 and `two` (by the argument parser).
 
-*Pending*: a parameters file fitted at ploidy 2 used at another ploidy; ploidy 16 and 17;
-`--refine-genotypes` at ploidy 4; one sample.
+- **A parameters file fitted at ploidy 2 with another `--ploidy`** is refused in 2 s, on the 16
+  accessions and on HG002: `--ploidy 4 disagrees with …/fit.toml, whose numbers were fitted at
+  ploidy 2; drop the flag to call at the file's ploidy, or fit the cohort at 4`. The advice to
+  "fit the cohort at 4" cannot be followed, since `estimate-parameters` refuses ploidy 4; the
+  message should say `--defaults` as the other one does. Wording only; not changed here.
+- **`--refine-genotypes` at ploidy 4** steps aside and says so in the header
+  (`##neighbourEvidence=<ran=no,why="ploidy 4; the pass models two copies">`); the records are
+  the same as without the option. Ploidy 4 gives the same bytes at 1 and 4 threads and on the
+  two routes (20,238 records).
+- **Ploidy 12 and 16** on three accessions: exit 0, no fault (2,722 and 2,690 records). Peak
+  memory is 109 MB at 12 and 505 MB at 16, on three samples and 2 Mb: it grows with the number
+  of genotypes a site has, not with the data. **Ploidy 17** is refused at once (`this caller
+  scores genotypes up to 16 copies of the genome`).
+- **One sample** (HG002, 572 kb) at ploidy 1, 3 and 4 with the built-in numbers: exit 0, no
+  fault (551, 896, 896 records).
 
 ## 6. Still running or to run, at the time of writing
 
