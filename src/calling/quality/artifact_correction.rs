@@ -2467,4 +2467,107 @@ mod tests {
             }
         }
     }
+
+    /// Tests added by the review of 2026-12-25
+    /// (`doc/devel/reports/reviews/tests_of_the_older_new_code_2026-12-25.md`).
+    mod review_2026_12_25 {
+        use super::*;
+
+        /// **A count that is not whole is weighed between the whole counts either side, in
+        /// proportion to how near each is**, and a count above the total is the total. A
+        /// quarter of the way from 3 to 4 placed-left reads of 20 takes three quarters of the
+        /// tail at 3 and one quarter of the tail at 4.
+        #[test]
+        fn a_fractional_count_is_weighed_towards_the_nearer_whole_count() {
+            let tail = |observed: f64| beta_binomial_two_sided_tail_phred(observed, 20.0, 30.0, 20.0);
+            let (at_3, at_4) = (tail(3.0), tail(4.0));
+            assert!(at_3 > at_4 + 1.0 && at_4 > 0.0, "{at_3} and {at_4}");
+            let want = 0.75 * at_3 + 0.25 * at_4;
+            assert!((tail(3.25) - want).abs() < 1e-9, "{} against {want}", tail(3.25));
+            assert_eq!(tail(23.0).to_bits(), tail(20.0).to_bits());
+        }
+
+        /// **The two-sided binomial tail by hand, and a count that is not whole rounded to the
+        /// nearest.** Three of ten at one half: every count no more likely than three is 0 to 3
+        /// and 7 to 10, `2·(1 + 10 + 45 + 120) / 1024` = 0.34375. 2.6 of ten is three of ten.
+        #[test]
+        fn the_two_sided_binomial_tail_is_the_one_worked_by_hand() {
+            assert!((two_sided_binomial_tail(3.0, 10.0, 0.5) - 0.34375).abs() < 1e-12);
+            assert!((two_sided_binomial_tail(2.6, 10.0, 0.5) - 0.34375).abs() < 1e-12);
+            assert!((two_sided_binomial_tail(7.0, 10.0, 0.5) - 0.34375).abs() < 1e-12);
+            // Half a read is no reads to test.
+            assert_eq!(two_sided_binomial_tail(0.6, 0.6, 0.5), 1.0);
+        }
+
+        /// **The upper tail of a beta-binomial by hand.** Under a flat beta every count of 0 to
+        /// 9 is as likely as another, so eight or more of nine have chance 2 in 10, 6.99 Phred,
+        /// and 7.6 reads are eight. Under Beta(5, 1) and ten reads, all ten have chance
+        /// `5/15` and nine `10·5·B(14, 2)` = 5/21: nine or more is 0.571, more than a half and
+        /// charged nothing; all ten is a third, 4.77 Phred.
+        #[test]
+        fn the_upper_beta_binomial_tail_is_the_one_worked_by_hand() {
+            let two_in_ten = -10.0 * float::log10(0.2);
+            assert!((beta_binomial_upper_tail_phred(8.0, 9.0, 1.0, 1.0) - two_in_ten).abs() < 1e-9);
+            assert!((beta_binomial_upper_tail_phred(7.6, 9.0, 1.0, 1.0) - two_in_ten).abs() < 1e-9);
+            assert_eq!(beta_binomial_upper_tail_phred(9.0, 10.0, 5.0, 1.0), 0.0);
+            let a_third = -10.0 * float::log10(1.0 / 3.0);
+            let got = beta_binomial_upper_tail_phred(10.0, 10.0, 5.0, 1.0);
+            assert!((got - a_third).abs() < 1e-9, "{got} against {a_third}");
+        }
+
+        /// **The corrected quality from the factors, by the spec's formula.** With factors
+        /// `B_i` for the kinds that apply and prior rates `r_i`, the chance the reads are an
+        /// artifact given their shape is `Σ r_i·B_i / (1 − Σ r_i + Σ r_i·B_i)`, the sums over
+        /// the kinds that apply only; the site is wrong when no sample carries the variant or
+        /// when one does and the reads are an artifact, `w = n + (1 − n)·A`. A low baseline
+        /// (Phred 3, `n` = 0.5) is where the `(1 − n)` shows, and unequal rates with the
+        /// low-base-quality kind off are where a rate that does not apply would show.
+        #[test]
+        fn the_corrected_quality_is_the_spec_s_formula_on_the_factors() {
+            let rates = [0.02, 0.05, 0.01, 0.3];
+            let counts = heterozygote((27.0, 12.0, 20.0), (10.0, 5.0, 3.0));
+            for low_base_quality_on in [false, true] {
+                let factors = score_artifact_bayes_factors(&counts, low_base_quality_on);
+                let (mut weighted, mut applying) = (0.0, 0.0);
+                let mut posterior_odds = [0.0; 4];
+                for i in 0..4 {
+                    if let Some(ln_factor) = factors[i] {
+                        posterior_odds[i] = rates[i] * float::exp(ln_factor);
+                        weighted += posterior_odds[i];
+                        applying += rates[i];
+                    }
+                }
+                assert_eq!(factors[3].is_some(), low_base_quality_on);
+                let artifact = weighted / (1.0 - applying + weighted);
+                for baseline in [3.0_f32, 46.1] {
+                    let no_carrier = float::powf(10.0, -f64::from(baseline) / 10.0);
+                    let wrong = no_carrier + (1.0 - no_carrier) * artifact;
+                    let want = -10.0 * float::log10(wrong);
+                    let (corrected, penalties) = correct_site_quality_by_odds(
+                        Phred::try_new(baseline).unwrap(),
+                        &counts,
+                        low_base_quality_on,
+                        &rates,
+                    );
+                    assert!(
+                        (f64::from(corrected.get()) - want).abs() < 1e-3,
+                        "baseline {baseline}: {} against {want}",
+                        corrected.get()
+                    );
+                    // Each kind's own quality: the Phred of one minus its share of the whole.
+                    let kind = |i: usize| {
+                        -10.0 * float::log10(1.0 - posterior_odds[i] / (1.0 - applying + weighted))
+                    };
+                    assert!((f64::from(penalties.allele_balance.get()) - kind(0)).abs() < 1e-3);
+                    let larger = kind(1).max(kind(2));
+                    assert!(kind(2) > kind(1) + 0.01, "read position is the larger here");
+                    assert!(
+                        (f64::from(penalties.strand_and_read_position.get()) - larger).abs() < 1e-3,
+                        "{} against {larger}",
+                        penalties.strand_and_read_position.get()
+                    );
+                }
+            }
+        }
+    }
 }
