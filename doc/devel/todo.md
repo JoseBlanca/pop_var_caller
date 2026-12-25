@@ -428,11 +428,10 @@ removing a worktree loses no commit.
     `one-base`, the default before 2026-12-22. **Psps written between 2026-12-22 and 2026-12-24
     carry reads the rule judged and do not say so: write them again.**
 - **needs measuring:** (18) decoding memory at 16-lane samples. (15), the misplacement fit's
-  stopping rule, is measured and left as it is: stopping instead when no fitted value moves by
-  more than 1 in a million moved HG002's floor from 5.315 to 5.305 in 10,000 and its one fitted
-  class from 0.402% to 0.404% (50 regions at about 290 reads a position, 380 sites), and the
-  16 tomato samples' values by about 1 in 10,000 of themselves, while running up to 300 rounds
-  instead of 5. Measured on regions only, not a whole genome. The rest of (18) is settled: the parameters file's rows are now matched by lookup
+  stopping rule, **is changed on branch `misplacement-fit` (2026-12-25, not merged)**: see the
+  entry "the misplacement fit's stop rule" below. The measurement of 2026-12-23 that left it as
+  it was ran "up to 300 rounds instead of 5" because it watched two numbers the reads do not
+  fix one by one. The rest of (18) is settled: the parameters file's rows are now matched by lookup
   (d48409fa; 0.46 s → 0.007 s a call at 1,000 samples of five lanes), and the mixture's second
   generic row costs under 5 in 100 of calling (16 tomato samples, 100 kb: 1.37–1.43 s with it,
   1.37 s with `PVC_READ_STRAY_SITE=off`), so it is left as it is; (19) the deep threshold of 15 reads, and the hybrid check spec §5.2 describes but
@@ -567,14 +566,32 @@ removing a worktree loses no commit.
   output), 672 do now; 41 tests added, tests only, no program code changed; 24 changes cannot
   change a result and 181 are listed in the report, by file and line, and not closed. **Open,
   for the owner** (report §4.1, §1.3, §1.2, §1.1): (1) **the misplacement fit stops at the first
-  round whose log-likelihood falls**, which can be far from where its own updates settle (a
-  ten-site fixture stops after 3 of 300 rounds with one value at 0.898 against 0.394); what it
-  does to a real table is not measured; (2) at three or more alleles the posterior differs from
+  round whose log-likelihood falls**: fixed on branch `misplacement-fit`, entry below; (2) at three or more alleles the posterior differs from
   the integral over every allele's frequency by up to 0.37 on small shallow cohorts, the call
   unchanged, and the spec gives no figure for the probabilities; (3) the grouped posterior is
   up to 1 in 1,000 from the dense grid when groups have unequal F_ST and samples uneven shares
   (the tests assert 1 in 10,000 with equal ones); (4) the two-allele posterior is up to 4 in
   10,000 from the exact integral at 200 samples under seeds other than the default.
+- **the misplacement fit's stop rule** (branch `misplacement-fit`, made from `principled` at
+  5dce7d48, not merged; report `doc/devel/reports/misplacement_fit_stop_rule_2026-12-25.md`,
+  spec `read_stray.md` §3.3, amendment of 2026-12-25). The fit ended at the first round whose
+  log-likelihood fell, and its rounds are not an ascent: a class's rate is set from the
+  alternative homozygotes only. It now stops when a round moves no rate by more than 1 part in
+  10,000 of itself and no other number the reads determine by 1 in 10,000, warns at its cap of
+  300 rounds, and reports the log-likelihood of the numbers it returns. **Measured:** on HG002
+  at 30 reads a position (chromosomes 20 to 22) all 4 fits had stopped on a fall; the floor
+  moved from 2.2628 to 2.2440 in 10,000 and the 14 other class rows by 0.17 in 100 or less; no
+  genotype changed, one missed SNP fewer and one false indel more. On 16 tomato accessions at
+  full depth 6 of 37 fits had stopped on a fall and 16 had run to the cap silently; class rows
+  moved by 1.8 in 100 at most; no genotype changed. Samples under 15 reads a position do not
+  run this fit. **Open, for the owner:** (a) real fits creep without end, because a
+  heterozygote's two numbers (`h_k`, `v_RA`) are fixed by the reads only through one sum, so
+  the tolerance is what ends them; fitting that sum as one number per class, or holding `v_RA`,
+  would remove the creep; (b) the inbreeding-segment fit `fit_from` under a sample's own
+  genotype frequencies (cohorts under 5 samples) also stops on a signed gain of a quantity its
+  rounds need not raise; it keeps its best iterate, so it was not changed, and whether it stops
+  on a fall on real data is not measured; (c) not measured: a whole genome, HG06807, a
+  contaminated sample.
 - **the small items the three reviews of 2026-12-25 left** (branch `review-small`, made from
   `review-tests`, not merged; report `doc/devel/reports/reviews/small_items_2026-12-25.md`). No
   call and no output file changes. Done: 8 spec sentences corrected after reading the code
