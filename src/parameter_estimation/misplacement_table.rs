@@ -1836,4 +1836,166 @@ mod tests {
             usize::from(ReadClassCode::TOP_UNPAIRED.0)
         );
     }
+
+    /// Tests added by the review of 2026-12-25
+    /// (`doc/devel/reports/reviews/tests_of_the_older_new_code_2026-12-25.md`): the fit against
+    /// the values its own model gives in closed form, where sites are settled on one genotype.
+    mod review_2026_12_25 {
+        use super::*;
+
+        fn settled(prior: [f64; 3], class: usize, reference: u32, alternative: u32, weight: f64) -> FitSite {
+            FitSite {
+                prior: SitePrior::Settled(prior),
+                reads: vec![ClassReads { class, reference, alternative, error: 0.003 }],
+                weight,
+            }
+        }
+
+        const AA: [f64; 3] = [0.0, 0.0, 1.0];
+        const RR: [f64; 3] = [1.0, 0.0, 0.0];
+
+        /// **At sites settled on the alternative homozygote the rate has a closed form.** A read
+        /// there shows the reference when it is misplaced (rate `m`) or misread (`e/3` of the
+        /// rest), so the reference share of the reads is `m + (1 − m)·e/3` and
+        /// `m = (share − e/3) / (1 − e/3)`. **Each site counts by its weight**: 10 sites of
+        /// weight 1 with 30 reference reads in 200, and 5 of weight 64 with 4 in 200, are 1,580
+        /// reference reads in 66,000; at `e` = 0.003 that is `m` = 0.022962. Without the weights
+        /// the share would be 320 in 3,000 and `m` 0.1058.
+        #[test]
+        fn the_rate_at_settled_homozygous_sites_is_the_closed_form_with_site_weights() {
+            let k = class_index(3, IN_PLACE);
+            let mut sites = vec![settled(AA, k, 30, 170, 1.0); 10];
+            sites.extend(vec![settled(AA, k, 4, 196, 64.0); 5]);
+            let fit = fit_read_group(&sites);
+            let share = 1_580.0 / 66_000.0;
+            let want = (share - 0.001) / (1.0 - 0.001);
+            let class = fit.classes[k];
+            assert!((class.rate - want).abs() < 1e-6, "{} against {want}", class.rate);
+            assert!((class.reads - 66_000.0).abs() < 1e-6, "{} weighted reads", class.reads);
+            assert!((class.reads_seen - 3_000.0).abs() < 1e-6, "{} reads seen", class.reads_seen);
+            assert!(
+                (class.misplaced - want * 66_000.0).abs() < 0.1,
+                "{} misplaced against {}",
+                class.misplaced,
+                want * 66_000.0
+            );
+            assert_eq!(fit.sites, 15);
+            // The log-likelihood at the fitted rate: a read shows the reference with probability
+            // `share` and the alternative with `(1 − m)(1 − e)`, which is `1 − share` less the
+            // misreads to the two other bases, `(1 − share)·(1 − e)/(1 − e/3)`.
+            let ln_likelihood = 1_580.0 * float::ln(share)
+                + 64_420.0 * float::ln((1.0 - share) * 0.997 / 0.999);
+            assert!(
+                (fit.ln_likelihood - ln_likelihood).abs() < 1e-3 * ln_likelihood.abs(),
+                "{} against {ln_likelihood}",
+                fit.ln_likelihood
+            );
+        }
+
+        /// **A rate is held inside its bounds.** Sites settled on the alternative homozygote
+        /// whose reads all show the reference would put the rate at one; it stops at 0.9. Sites
+        /// with no reference read would put it at zero or below; it stops at 1e-7.
+        #[test]
+        fn a_rate_stops_at_its_bounds() {
+            let k = class_index(3, IN_PLACE);
+            let all_reference = vec![settled(AA, k, 200, 0, 1.0); 3];
+            assert_eq!(fit_read_group(&all_reference).classes[k].rate, 0.9);
+            let no_reference = vec![settled(AA, k, 0, 200, 1.0); 3];
+            assert_eq!(fit_read_group(&no_reference).classes[k].rate, 1e-7);
+        }
+
+        /// **What a misplaced read shows at a reference-homozygous site has a closed form too.**
+        /// With the rate fixed by sites settled on the alternative homozygote (1,000 reference
+        /// reads in 10,000, so `m` = (0.1 − 0.001)/0.999), a read at a site settled on the
+        /// reference homozygote shows the alternative with probability
+        /// `(1 − m)·e/3 + m·v`, `v` the share of misplaced reads that show it, and the
+        /// reference with `(1 − m)(1 − e) + m(1 − v)`. 40 alternative reads against 960 make
+        /// the first 40/960 of the second: `v` = 0.3938.
+        #[test]
+        fn the_stray_share_at_settled_reference_sites_is_the_closed_form() {
+            let k = class_index(3, IN_PLACE);
+            let mut sites = vec![settled(AA, k, 20, 180, 1.0); 50];
+            sites.extend(vec![settled(RR, k, 192, 8, 1.0); 5]);
+            let fit = fit_read_group(&sites);
+            let m = (0.1 - 0.001) / 0.999;
+            // The fit stops at a gain of 1 part in 10 million of the log-likelihood, which leaves the
+            // rate within 2 in 100,000 here.
+            assert!((fit.classes[k].rate - m).abs() < 5e-5, "rate {}", fit.classes[k].rate);
+            // A = (1 − m)·0.001 + m·v and R = (1 − m)·0.997 + m·(1 − v) with A/R = 40/960.
+            let ratio = 40.0 / 960.0;
+            let v = (ratio * ((1.0 - m) * 0.997 + m) - (1.0 - m) * 0.001) / (m * (1.0 + ratio));
+            assert!(
+                (fit.stray_alternative[0] - v).abs() < 2e-3,
+                "{} against {v}",
+                fit.stray_alternative[0]
+            );
+        }
+
+        /// **The genotype weights over the sites that share them are those sites' shares, by
+        /// weight**, and a settled site adds nothing to them. Deep sites whose reads leave no
+        /// doubt: 6 of weight 1 all reference, 2 of weight 1 half and half, 1 of weight 2 all
+        /// alternative, and 50 settled on the alternative homozygote. The weights are 0.6, 0.2
+        /// and 0.2.
+        #[test]
+        fn the_genotype_weights_are_the_shared_sites_shares_by_weight() {
+            let k = class_index(TOP_MAPQ_PART, IN_PLACE);
+            let shared = |reference: u32, alternative: u32, weight: f64| FitSite {
+                prior: SitePrior::Shared,
+                reads: vec![ClassReads { class: k, reference, alternative, error: 0.001 }],
+                weight,
+            };
+            let mut sites = vec![shared(60, 0, 1.0); 6];
+            sites.extend(vec![shared(30, 30, 1.0); 2]);
+            sites.push(shared(0, 60, 2.0));
+            sites.extend(vec![settled(AA, k, 0, 60, 1.0); 50]);
+            let fit = fit_read_group(&sites);
+            for (got, want) in fit.genotype_weights.iter().zip([0.6, 0.2, 0.2]) {
+                assert!((got - want).abs() < 1e-6, "{:?}", fit.genotype_weights);
+            }
+            assert!(
+                (fit.heterozygote_alternative_share[k] - 0.5).abs() < 1e-3,
+                "{}",
+                fit.heterozygote_alternative_share[k]
+            );
+        }
+
+        /// **A site is set aside by the Poisson chance of its reference reads, counted from the
+        /// number seen**, with the base error added to the rate and the rule's two guards. A
+        /// class fitted at 0.0005 on 10,000 reads, reads of error 0.003: 200 reads expect
+        /// 200·(0.0005 + 0.001) = 0.3 reference reads, and three or more have chance
+        /// `1 − e^(−0.3)·(1 + 0.3 + 0.045)` = 0.0036, above 1 in 1,000: kept. Four or more have
+        /// 0.00027: set aside. (Without the base error the mean is 0.1 and three reads have
+        /// chance 0.00015.) One reference read never sets a site aside, nor do reference reads
+        /// that are a fifth of the site.
+        #[test]
+        fn a_site_is_set_aside_by_the_chance_of_the_reference_reads_it_shows() {
+            let k = class_index(3, IN_PLACE);
+            let fit = fit_with(&[(k, 10_000.0, 0.0005)]);
+            let site = |reference: u32, alternative: u32| {
+                [ClassReads { class: k, reference, alternative, error: 0.003 }]
+            };
+            let mapqs = MapqSpan::up_to(60);
+            assert!((poisson_at_least(3, 0.3) - 0.003_599_5).abs() < 1e-6);
+            assert!((poisson_at_least(0, 0.3) - 1.0).abs() < 1e-15);
+            assert!(!site_improbable_under_aa(&site(3, 197), &fit, mapqs));
+            assert!(site_improbable_under_aa(&site(4, 196), &fit, mapqs));
+            // One reference read in 1,000 of a class fitted at 1 in 10 million, error 1e-9: its
+            // chance is 1 in 10,000, and still it sets nothing aside.
+            let one = [ClassReads { class: k, reference: 1, alternative: 999, error: 1e-9 }];
+            assert!(poisson_at_least(1, 1_000.0 * (1e-7 + 1e-9 / 3.0)) < SET_ASIDE_TAIL);
+            assert!(!site_improbable_under_aa(&one, &fit_with(&[(k, 1e6, 1e-7)]), mapqs));
+            assert!(!site_improbable_under_aa(&site(4, 16), &fit, mapqs));
+            assert!(site_improbable_under_aa(&site(4, 17), &fit, mapqs));
+            // A class seen in fewer than 100 reads is judged by the aligner's stated chance for
+            // its mapping quality (10^−2.45 = 0.0035 at mapping qualities 20 to 29), not by a
+            // rate fitted on so little: 100 reads then expect 100·(0.0035 + 0.001) = 0.45
+            // reference reads, three have chance 0.011 and the site is kept, where the thin
+            // class's own fitted rate of 1e-7 would expect 0.1 and set it aside.
+            let low = class_index(2, IN_PLACE);
+            let thin = fit_with(&[(low, 50.0, 1e-7)]);
+            let three = [ClassReads { class: low, reference: 3, alternative: 97, error: 0.003 }];
+            assert!(!site_improbable_under_aa(&three, &thin, mapqs));
+            assert!(site_improbable_under_aa(&three, &fit_with(&[(low, 5_000.0, 1e-7)]), mapqs));
+        }
+    }
 }

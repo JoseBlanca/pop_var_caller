@@ -2007,4 +2007,34 @@ mod tests {
             assert!(clip_mismatch_setting_of(Some(typo)).is_err(), "{typo}");
         }
     }
+
+    /// Tests added by the review of 2026-12-25
+    /// (`doc/devel/reports/reviews/tests_of_the_older_new_code_2026-12-25.md`).
+    mod review_2026_12_25 {
+        use super::*;
+
+        /// **The one-column test's homozygote, by hand.** One read showing the variant: the
+        /// heterozygote has prior θ and likelihood ½, the homozygote prior θ/2 and likelihood
+        /// 0.999, so the heterozygote is the more probable by 1 part in 1,000 and the column
+        /// is not called homozygous. Eleven of twelve: θ·½¹² = 2.44e-7 against
+        /// θ/2·0.999¹¹·(0.001/3) = 1.65e-7, still the heterozygote. Twelve of twelve: the
+        /// homozygote.
+        #[test]
+        fn the_column_s_homozygote_has_half_the_heterozygote_s_prior() {
+            assert!(!column_calls_homozygous_variant(1.0, 1.0));
+            assert!(!column_calls_homozygous_variant(11.0, 12.0));
+            assert!(column_calls_homozygous_variant(12.0, 12.0));
+            assert!(column_calls_homozygous_variant(2.0, 2.0));
+        }
+
+        /// **The confirmation chance of a depth that is not whole is the nearest whole
+        /// depth's.**
+        #[test]
+        fn the_confirmation_chance_is_read_at_the_nearest_whole_depth() {
+            assert_eq!(confirmation_chance(8.6), confirmation_chance(9.0));
+            assert_eq!(confirmation_chance(8.4), confirmation_chance(8.0));
+            assert!(confirmation_chance(9.0) != confirmation_chance(8.0));
+            assert_eq!(confirmation_chance(64.0), 1.0);
+        }
+    }
 }
