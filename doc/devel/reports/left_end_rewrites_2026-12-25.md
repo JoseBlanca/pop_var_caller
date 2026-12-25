@@ -552,12 +552,12 @@ beside it the outcome with the switch unset.
   `src/locus_generation/pileup/generator.rs`, `src/cli/environment_switches.rs`.
 - **The switch:** `PVC_INDEL_READ_END_LEFT` = unset or `off`, `ground`, `fit`, `ground+fit`.
   Any other value stops the run.
-- **On rick, `~/dv-gap-day/left-end/`, 41 GB**, all of it made for this report:
+- **On rick, `~/dv-gap-day/left-end/`, 44 GB**, all of it made for this report:
   - `runs/` (36 GB): one directory per depth and arm, `{10x,30x}-{today,ground,groundfit}`, 7.8
     GB each at 30× and 4.2 GB at 10×, each with `HG002/` and `HG06807/` holding the psp, the
     log of the rule (`generate.stderr`), the calls and the vcfeval output; `table.txt` and
     `errors.tsv.gz` per arm; `diff_vs_*.tsv.gz` and `diff-*.txt` for the records that change;
-  - `trial/` (2.0 GB), `trial2/` and `trial3/` (1.1 GB each): chromosome 21 of HG002, for §6 and
+  - `trial/`, `trial2/` and `trial3/` (2.0 GB each): chromosome 21 of HG002, for §6 and
     §7;
   - `src/` and `src-before/` (1.1 GB each): the clones at 67030906 and 60d8cf47 with their
     builds; `bin/` (205 MB): the two binaries;
@@ -565,5 +565,5 @@ beside it the outcome with the switch unset.
   - the scripts (`lib.sh`, `gen.sh`, `est.sh`, `call.sh`, `main.sh`, `timing.sh`, `post.sh`,
     `ends.py`, `sites.py`, `why.py`) and `h/`, a copy of the harness's scoring scripts.
 
-  Nothing was deleted. The psp files and the rule's logs are most of the 41 GB and are needed
+  Nothing was deleted. The psp files and the rule's logs are most of the 44 GB and are needed
   only to redo the counts.
