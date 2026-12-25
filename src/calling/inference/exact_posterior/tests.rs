@@ -795,3 +795,226 @@ mod beyond_diploid_and_shallow {
         }
     }
 }
+
+/// Tests added by the review of 2026-12-25 (`tests_of_the_older_new_code_2026-12-25.md`): each
+/// closes a wrong change to the module that every earlier test let through.
+mod review_2026_12_25 {
+    use super::*;
+
+    /// A cohort drawn from a fixed pseudo-random sequence: `n` samples at allele frequency
+    /// `frequency` and inbreeding `f`, each with between zero and `2 · depth` reads at 1% error.
+    fn drawn_cohort(n: usize, depth: u32, frequency: f64, f: f64, salt: u64) -> Vec<[f64; 3]> {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64 ^ salt.wrapping_mul(0xD129_0E5B_3C6E_F372);
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        (0..n)
+            .map(|_| {
+                let reads_here = (next() * (2 * depth + 1) as f64) as u32;
+                let copies = if next() < f {
+                    2 * (next() < frequency) as u32
+                } else {
+                    (next() < frequency) as u32 + (next() < frequency) as u32
+                };
+                let chance = [0.01, 0.5, 0.99][copies as usize];
+                let alternative = (0..reads_here).filter(|_| next() < chance).count() as u32;
+                reads(reads_here, alternative)
+            })
+            .collect()
+    }
+
+    /// The random-mating prior of `row`, exactly: what the posterior would be had that sample no
+    /// reads and no inbreeding.
+    fn exact_random_mating_prior(
+        likelihoods: &[[f64; 3]],
+        inbreeding: &[f64],
+        seed: [f64; 2],
+        row: usize,
+    ) -> [f64; 3] {
+        let mut likelihoods = likelihoods.to_vec();
+        let mut inbreeding = inbreeding.to_vec();
+        likelihoods[row] = [1.0; 3];
+        inbreeding[row] = 0.0;
+        gauss_jacobi_reference(&likelihoods, &inbreeding, seed)[row]
+    }
+
+    /// **Inbred cohorts of 40 and 200 samples, a lone deep sample, and a tight seed match the
+    /// exact integral, in the posterior and in the random-mating prior.** The tests above reach
+    /// 20 samples without inbreeding and six with it, and compare the posterior only. Five things
+    /// they leave free each move one of these cohorts by more than 5 parts in 10,000, while the
+    /// module as written is within 1 in 100,000 on all of them (measured): the peak's width (the
+    /// square root of its curvature), the two derivatives of an inbred sample's read probability
+    /// that find the peak, the step taken where the curvature is positive, and the weights of
+    /// the three points of a cell away from the peak.
+    #[test]
+    fn inbred_and_large_cohorts_match_the_exact_integral_in_posterior_and_prior() {
+        // (seed, samples, depth, frequency, F)
+        let cases: [([f64; 2], usize, u32, f64, f64); 7] = [
+            ([1.0, 0.001], 1, 30, 0.02, 0.0),
+            ([0.9, 0.05], 200, 1, 0.0, 0.5),
+            ([0.5, 0.5], 200, 1, 0.0, 0.0),
+            ([2.0, 1.0], 200, 30, 0.3, 0.5),
+            ([1.0, 0.001], 200, 3, 0.5, 0.5),
+            ([1.0, 1.0], 40, 30, 0.5, 0.99),
+            ([30.0, 3.0], 200, 150, 0.5, 0.0),
+        ];
+        for (seed, n, depth, frequency, f) in cases {
+            let salt = (n as u64) * 1000 + depth as u64 * 7 + (frequency * 100.0) as u64;
+            let likelihoods = drawn_cohort(n, depth, frequency, f, salt);
+            let inbreeding = vec![f; n];
+            let scratch = run(&likelihoods, &inbreeding, seed);
+            let reference = gauss_jacobi_reference(&likelihoods, &inbreeding, seed);
+            let worst = largest_difference(&scratch, &reference);
+            assert!(
+                worst < 1e-5,
+                "seed {seed:?}, {n} samples, depth {depth}, frequency {frequency}, F {f}: \
+                 posterior off by {worst}"
+            );
+            for row in 0..n.min(6) {
+                let want = exact_random_mating_prior(&likelihoods, &inbreeding, seed, row);
+                let got = scratch.random_mating_prior(row);
+                let total: f64 = got.iter().sum();
+                assert!((total - 1.0).abs() < 1e-12, "the prior sums to {total}");
+                for k in 0..3 {
+                    assert!(
+                        (got[k] - want[k]).abs() < 1e-5,
+                        "seed {seed:?}, {n} samples, depth {depth}, frequency {frequency}, F {f}, \
+                         row {row}: prior {got:?} against {want:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// **A sample's likelihoods count only relative to each other.** Reads by the thousand give
+    /// log-likelihoods far below what `exp` can hold (−2,000 here, where `exp` underflows at
+    /// −745); the row is scaled by its largest entry on the way in, so the posterior is the one
+    /// the same row gives shifted up to zero.
+    #[test]
+    fn a_row_of_very_negative_log_likelihoods_gives_what_its_shifted_row_gives() {
+        let rows = [reads(3, 1), reads(6, 3), reads(4, 0)];
+        let compute = |shift: f64| {
+            let logs: Vec<Vec<LogProb>> = rows
+                .iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    l.iter()
+                        .map(|v| LogProb(float::ln(*v) + if i == 1 { shift } else { 0.0 }))
+                        .collect()
+                })
+                .collect();
+            let mut scratch = ExactPosteriorScratch::default();
+            scratch.compute(
+                logs.iter().map(|l| SampleRow {
+                    log_likelihoods: l,
+                    inbreeding: InbreedingF::try_new(0.2).unwrap(),
+                }),
+                &[0, 1, 2],
+                2,
+                [1.0, 0.001],
+            );
+            scratch
+        };
+        let (plain, shifted) = (compute(0.0), compute(-2000.0));
+        for row in 0..3 {
+            for k in 0..3 {
+                let (a, b) = (plain.posterior(row)[k], shifted.posterior(row)[k]);
+                assert!((a - b).abs() < 1e-12, "row {row}: {a} against {b}");
+            }
+        }
+    }
+
+    /// **The end rules are rebuilt when either half of the seed changes.** They are cached by
+    /// seed; a site under `[1, 0.001]` followed by one under `[1, 0.5]` — the same reference
+    /// half, another alternative half — must give the bits a fresh scratch gives, and likewise
+    /// with the reference half the one that changed.
+    #[test]
+    fn a_seed_that_changes_in_one_half_only_rebuilds_the_end_rules() {
+        let rows: Vec<Vec<LogProb>> = [reads(3, 1), reads(1, 0), reads(6, 6)]
+            .iter()
+            .map(|l| l.iter().map(|v| LogProb(float::ln(*v))).collect())
+            .collect();
+        let compute = |scratch: &mut ExactPosteriorScratch, seed: [f64; 2]| {
+            scratch.compute(
+                rows.iter().map(|l| SampleRow {
+                    log_likelihoods: l,
+                    inbreeding: InbreedingF::try_new(0.1).unwrap(),
+                }),
+                &[0, 1, 2],
+                2,
+                seed,
+            );
+        };
+        for (first, second) in [([1.0, 0.001], [1.0, 0.5]), ([1.0, 0.5], [0.2, 0.5])] {
+            let mut reused = ExactPosteriorScratch::default();
+            compute(&mut reused, first);
+            compute(&mut reused, second);
+            let mut fresh = ExactPosteriorScratch::default();
+            compute(&mut fresh, second);
+            for row in 0..3 {
+                assert_eq!(reused.posterior(row), fresh.posterior(row), "{first:?} then {second:?}");
+            }
+        }
+    }
+
+    /// **Likelihoods handed in by copies, with a separate likelihood for two copies identical by
+    /// descent.** At a site with three alleles or more the copies of the other alleles are
+    /// lumped; two lumped copies may be two different alleles, but two copies identical by
+    /// descent are one allele twice, so its likelihood is its own number. The random-mating prior
+    /// of each sample is checked against the integral worked here from the definition,
+    /// `m_j(p) = (1 − F)·Σ_k l_k·Binomial(k; 2, p) + F·(l_0·(1 − p) + l_by_descent·p)`,
+    /// with rows whose largest entry is far from one, so the scaling of the row and of its
+    /// by-descent likelihood must agree.
+    #[test]
+    fn rows_by_copies_use_their_own_by_descent_likelihood() {
+        // (likelihood by copies, by descent, F)
+        let rows: [([f64; 3], f64, f64); 4] = [
+            ([0.002, 0.005, 0.009], 0.003, 0.6),
+            ([1.0, 0.4, 0.05], 0.01, 0.3),
+            ([30.0, 60.0, 60.0], 20.0, 0.8),
+            ([0.3, 0.6, 0.2], 0.2, 0.0),
+        ];
+        let seed = [1.0, 0.3];
+        let mut scratch = ExactPosteriorScratch::default();
+        scratch.compute_from_copies(
+            rows.iter().map(|(l, by_descent, f)| CopiesRow {
+                likelihood_by_copies: l,
+                all_alternative_by_descent: *by_descent,
+                inbreeding: *f,
+                uninformative: false,
+            }),
+            2,
+            seed,
+        );
+        // Degree 2 a sample: 8 points integrate degree 15 exactly against the Beta.
+        let (p, w) = jacobi_rule(8, seed[0] - 1.0, seed[1] - 1.0, false);
+        let read_probability = |(l, by_descent, f): &([f64; 3], f64, f64), p: f64| {
+            (1.0 - f) * (l[0] * (1.0 - p) * (1.0 - p) + l[1] * 2.0 * p * (1.0 - p) + l[2] * p * p)
+                + f * (l[0] * (1.0 - p) + by_descent * p)
+        };
+        for row in 0..rows.len() {
+            let mut want = [0.0; 3];
+            for (p, w) in p.iter().zip(&w) {
+                let others: f64 = (0..rows.len())
+                    .filter(|j| *j != row)
+                    .map(|j| read_probability(&rows[j], *p))
+                    .product();
+                want[0] += w * others * (1.0 - p) * (1.0 - p);
+                want[1] += w * others * 2.0 * p * (1.0 - p);
+                want[2] += w * others * p * p;
+            }
+            let total: f64 = want.iter().sum();
+            let got = scratch.random_mating_prior(row);
+            for k in 0..3 {
+                assert!(
+                    (got[k] - want[k] / total).abs() < 1e-6,
+                    "row {row}: {got:?} against {:?}",
+                    want.map(|v| v / total)
+                );
+            }
+        }
+    }
+}
