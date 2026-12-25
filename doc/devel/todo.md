@@ -512,12 +512,21 @@ removing a worktree loses no commit.
   `doc/devel/reports/reviews/tests_of_the_new_code_2026-12-25.md`). 285 deliberate wrong changes
   were made one at a time to the read-end rule, the recorded psp settings, the inbreeding
   segments, the shift check and the group membership; 181 failed a test before, 253 do now (54
-  tests added, tests only, no program code changed, no defect found). Open: 10 wrong changes in
-  the read-end rule and 2 in the segments step still fail no test (the report lists each; the
-  first to close is that no test covers the walk telling the rule to give rewritten ends their
-  qualities back); the golden parameters files hold no `[autozygosity]` and no `[misplacement]`
-  section; the varying fixture cohort ties each allele to one read group; no test fails when a
-  `PVC_*` switch is set in the shell that runs the suite
+  tests added, tests only, no program code changed, no defect found). **Second part, same day**
+  (eleven more commits, not merged): of the 12 wrong changes left, 10 now fail a
+  test, 1 changes nothing in the command (the segments step sorts a cohort `estimate-parameters`
+  has already sorted) and 1 is open; 263 of the 285 now fail a test; 17 tests added; the two
+  tests that rewrite golden files need `REWRITE_GOLDEN_FILES=1`; a test fails, naming it, when a
+  `PVC_*` switch is set while the suite runs. **Open, for the owner** (report §7.1, §7.2, §8):
+  two cases in a repeat where a read's left end is not rewritten to a deletion and a right end
+  in the mirror-image case is (the left end asks whether the deletion as slid, not as written,
+  is inside the walk's ground; and it tests its fit with the bases laid at the slid place) —
+  missed rewrites, no invented call, each correction changes calls and needs the accuracy runs;
+  30 entries of spec statements no test holds (first to take: the warning for a sample whose
+  segments cannot be trusted, and the order the parameters file and the segments file reach the
+  disk); 8 spec sentences that say something the code does not do, each with a recommendation;
+  `RunError::MixedReadStray` has no test; the golden parameters files hold no `[autozygosity]`
+  and no `[misplacement]` section; the varying fixture cohort ties each allele to one read group
 - **review of 2026-12-23, the psp route** (merged e97230b0; review
   `doc/devel/reports/reviews/psp_route_2026-12-23.md`). Done: every `PVC_*` switch that is set is
   checked and written to the run log when a command starts (a value its switch does not take stops

@@ -283,3 +283,275 @@ binaries: `inbreeding_segments` 8 passed, `module_architecture` 4 passed and 1 i
 `call_from_psps_regions_refusal` 1, `ng_calling_loop_calls_genotypes` 19,
 `ng_candidate_selection_truth_recall` 4, `ng_repeat_catalog_differential` 14, and the two
 examples 2 and 27.
+
+---
+
+# Second part: the 12 gaps and the promises of the specs (2026-12-25, later the same day)
+
+*Branch `review-tests`, eleven more commits after fa3be0dd: 1372dfc3 to the commit that adds this
+section. Nine add or gate tests, one corrects a sentence of a spec, one is this section; no line of program code is
+changed. Every result below was measured here by running the tests or the `pvc` binary in the dev
+container, without `--release`, unless the sentence says it was read and not run.*
+
+## Summary of the second part
+
+**Of the 12 gaps the first part left open, 10 now make a test fail, 1 turned out to change
+nothing in the command, and 1 is left open because closing it would mean deciding which of two
+behaviours is right. Of the 285 wrong changes, 263 now make a test fail.**
+
+- **No wrong call was found.** Building the fixtures showed two cases where **the left end of a
+  read is not rewritten to a deletion and the right end, in the mirror-image situation, is**. In
+  both the read keeps the alignment the aligner gave it, so nothing new is invented; a rewrite
+  the rule intends is missed. Both are described in §7 with their fixture, the two candidate
+  results and a recommendation. Neither is changed: either correction changes which read ends
+  are rewritten, so it changes calls and has to be measured first.
+- **17 tests were added** (12 in the library, 5 through the `pvc` binary), in 6 files.
+- **The two tests that rewrite golden files no longer do so under `--include-ignored` alone**,
+  and **one test now fails, naming the variable, when a `PVC_*` switch is set** while the suite
+  runs (§9).
+- **The specs**: 5 statements that no test held are now held by a test (§8.1); 30 more entries
+  are listed as held by no test (§8.2); 9 sentences of the specs say something the code does not do
+  (§8.3), of which 1 was corrected in the spec and 8 are left with a recommendation each.
+- **Final test run on the clean tree**: in the last section.
+
+## 7. The 12 gaps, one by one
+
+"Fails" below means: with the wrong change in place, the test named fails; with the change
+removed, it passes. Each wrong change was tried alone.
+
+| where | the wrong change | now |
+|---|---|---|
+| `locus_generation/pileup/generator.rs:1920` | the walk stops telling the rule to give rewritten ends their qualities back | **closed**: `pvc_gives_rewritten_read_ends_their_qualities_back_unless_told_not_to` (`tests/call_from_psps_recorded_settings.rs`) |
+| `read/indel_read_end.rs:269` | an `N` in a read end is taken to equal the `N` of an insertion | **closed**: `an_n_in_a_read_end_does_not_equal_the_n_of_an_insertion` |
+| `:325` | a read counts as a witness of a substitution it shows on bases laid with the indel | **closed**: `a_read_is_no_witness_of_a_substitution_it_shows_laid_with_the_indel` |
+| `:796` | a clip longer than 20 bases is read as substitutions | **closed**: `a_clip_longer_than_twenty_bases_is_not_read_as_substitutions` |
+| `:860` | of the indels a right end fits, the last found is taken, not the longest | **closed**: `the_longest_indel_a_right_end_fits_is_not_the_last_one_found` |
+| `:916` | of two indels a left end fits, the first is taken without asking the sample's reads | **closed**: `of_two_indels_a_left_end_fits_the_samples_reads_choose_or_it_is_clipped_past_both` |
+| `:1031` | an indel written before a read is weighed by the depth at the indel, not at the read's first base | **closed**: `an_indel_written_before_a_read_is_weighed_by_the_depth_at_the_reads_first_base` |
+| `:1208` | a left end with no base before a deletion is said to fit it | **closed**: `a_left_end_with_no_base_before_a_deletion_does_not_fit_it`. The wrong change cannot rewrite such a read (the rewrite itself refuses one with no base before the deletion); it can only clip it, and the test shows the clip |
+| `:1313` | a rewritten right end loses a substitution on the far side of its deletion | **closed**: `a_right_end_keeps_a_substitution_inside_the_repeat_its_deletion_lies_in` |
+| `:1187` | a left end asks whether the deletion lies inside the walk's ground at the place the deletion is *written*, not at the place it was slid to | **left open**: today's code and the changed code differ, and the spec does not say which is right (§7.1) |
+| `cli/estimate_parameters/inbreeding_segments.rs:85` | `PVC_AUTOZYGOSITY_CLUSTERS=off` does nothing | **closed**: `the_cluster_state_is_left_out_when_the_variable_says_off` (`tests/inbreeding_segments.rs`), a run of the binary with the variable set |
+| `:265` | the first pass no longer sorts the cohort by sample name | **changes nothing in the command** (§7.3); the promise it stood for is now held by `psps_named_in_another_order_give_the_same_files_and_the_same_calls` |
+
+The nine tests of the read-end rule are in `src/read/indel_read_end.rs`; the module now has 66
+tests, all passing.
+
+**The first row, in numbers.** The fixture is a reference with a 9-base copy (`GCCCAGGTC`) twice
+in a row, six reads that write the deletion of one copy and four that end inside it, laid
+without a gap. Walked by `pvc`, the stored deletion allele holds 10 reads either way. By default
+the sum of the logarithms of their base-error probabilities is −80.59, which is ten reads at
+quality 35; under `PVC_SHIFT_RESTORE=off` it is −48.35, because the four rewritten ends keep the
+quality 2 the shift check gave them. With the setting forced off in `generator.rs` the test
+fails on the first figure.
+
+### 7.1 Open: where a left end asks whether a deletion is inside the walk's ground
+
+*The walk's ground* is the stretch of reference the pileup walk is covering; a deletion that
+reaches outside it is not tried (`indel_read_end.md` §3.9), because the walk would cut it at the
+stretch's last base.
+
+**The fixture.** Ten `A` at reference positions 150 to 159; some reads write the deletion of one
+`A` after position 149, where an aligner writes it (leftmost). One read ends inside the run on
+its right end, one begins inside it on its left end. The ground ends at position `last`.
+
+| the ground's last base | right end | left end |
+|---|---|---|
+| 149 | not rewritten | not rewritten |
+| 150, 155, 158 | **rewritten** | **not rewritten** |
+| 159 or more | rewritten | rewritten |
+
+Measured with the test `a_ground_that_ends_inside_a_repeat_bounds_a_deletion_where_it_is_written`,
+which asserts only the first and the last row.
+
+**Why the two ends differ.** The rule slides a deletion right through a repeat to see whether a
+read's end meets it. The right end asks whether `anchor + deleted` is inside the ground: the
+deletion as written. The left end asks whether `anchor + slide + deleted` is: the deletion as
+slid (`judge_left`, the call of `deletion_is_the_walks`). That was right when the left end wrote
+the deletion at the slid place (commit 34ccf11c). Today `apply_left` writes it at the anchor, the
+same place the right end does, so the left end refuses a deletion that would be written wholly
+inside the ground.
+
+**The two candidate results** for the middle row: (a) the left end is rewritten too, since what
+is written is inside the ground; (b) neither end is rewritten whenever the repeat the deletion
+can slide through leaves the ground. The spec's reason for the limit (the walk cuts a deletion
+at the stretch's last base) is about where the deletion is written, which supports (a).
+
+**Recommendation: (a)**, one line in `judge_left`. It changes which left ends are rewritten
+where a generic stretch ends inside a repeat the next STR segment begins in, so it needs the
+accuracy runs before it is merged. Not built.
+
+### 7.2 Open: a left end beside a substitution inside the repeat
+
+**The fixture.** The same ten `A`. The sample's molecule has one `A` deleted and a `C` in place
+of one of the remaining `A`; the reads that write the deletion show the `C` at position 154. A
+read that ends in the run on its right end is rewritten to `90M 1D 12M` and keeps the `C` at
+154 (test `a_right_end_keeps_a_substitution_inside_the_repeat_its_deletion_lies_in`). The read
+that begins in the run on its left end stays `102M` starting at 149, with three differences from
+the reference, at 149, 150 and 154.
+
+**Why.** To test the fit of a left end, the rule lays the read's first bases at the slid
+position, where the `C` falls on 153 and is a substitution the sample's reads do not show
+there. Laid as the rewrite would lay them (deletion at the anchor), the `C` falls on 154, which
+the sample's reads do show.
+
+**The two candidate results**: (a) the left end is rewritten and keeps the `C` at 154, as the
+right end is; (b) it stays as aligned, as today.
+
+**Recommendation: (a)**, by testing the fit with the bases laid where the rewrite would lay
+them. It is a change to the fit, larger than §7.1's, and changes calls. Not built. How often
+either case happens in real reads was not measured.
+
+### 7.3 The first pass's sort changes nothing in the command
+
+`estimate-parameters` sorts the cohort by sample name before it starts
+(`src/cli/estimate_parameters.rs:1002`) and hands the sorted list to the segments step, which
+sorts again (`inbreeding_segments.rs:265`); the step has one caller outside the tests. With the
+second sort removed and the psps named out of name order on the command line, the parameters
+file and the segments file are the same bytes and the 14 VCF records are the same. With both
+sorts removed the segments file lists the samples in the order typed and the parameters file's
+digest of it differs, and the new test fails. So the promise ("the order psps are named in
+changes nothing") had no test and now has one; the line itself is a second guard.
+
+## 8. The promises of the specs
+
+How this was done. For `indel_read_end.md` I read the spec and set each statement against the
+66 tests of the module. For `local_autozygosity.md`, `run_streaming.md` §6.1–6.2,
+`psp_file_format.md` and `parameters_file.md`, two read-only searches went through the specs
+sentence by sentence (191 statements) and looked for a test of each. **"No test found" in §8.2
+means a search of the tests found none; a wrong change was not tried against each, except where
+the line says so.** The statements not listed were matched to a test by name and by reading its
+assertions, not by a wrong change.
+
+### 8.1 Statements that had no test and now have one
+
+| spec | statement | test | wrong change tried |
+|---|---|---|---|
+| `run_streaming.md` §6.2 | psps written under another setting than this `pvc` would use are called as they are, with a note, by both commands, and the log holds the build, the settings and the read-end rule | `both_commands_say_that_the_psps_were_written_under_another_setting` | no |
+| `run_streaming.md` §6.2 | "A mixed `read-stray` is refused in the same way" | `psps_written_under_the_two_read_stray_modes_are_refused_together`: `call-from-psps`, `estimate-parameters`, and `estimate-parameters` under `PVC_AUTOZYGOSITY=off` each exit 1 and write nothing | no |
+| `local_autozygosity.md` §5 | "An `untrustworthy` sample in the file is not a refusal" | `an_untrustworthy_sample_is_read_and_is_not_a_refusal` | yes: with the outcome taken out of the reader's list, only this test fails |
+| `local_autozygosity.md` §5 | `psp-set-digest` covers each psp's sample name **and footer** | `the_psp_set_digest_tells_a_psp_from_one_written_again_under_the_same_name` | yes: with the footer left out, only this test fails |
+| `local_autozygosity.md` §4 | the order the psps are named in changes neither file nor any call | `psps_named_in_another_order_give_the_same_files_and_the_same_calls` | yes (§7.3) |
+
+One thing the second row showed: the refusal that psps of the two read-stray modes meet is the
+comparison of recorded settings, naming `read-preparation-reference-at-homozygous-variants`.
+The refusal written for this case (`RunError::MixedReadStray`) is reached only by files that do
+not record that setting, and has no test.
+
+### 8.2 Statements no test was found for
+
+**`indel_read_end.md`**
+
+- §3.9: if the reference cannot be read for another reason than the contig's end, the read is
+  left unjudged and nothing is reported.
+- §3.9: an insertion is not bounded by the walk's ground (only deletions are).
+- §3.9: reads that end before the first read reaching into a stretch are not recorded; reads
+  that end just before the stretch are recorded and never judged.
+- §3.9, §7.1 above: the ground and a deletion that slides through a repeat.
+- §3.10: `MAX_SLIDE` = 100 and `JUDGED_KEPT` = 256 are not held as values.
+- The lines printed under `PVC_INDEL_READ_END_LOG`.
+
+**`local_autozygosity.md`** (estimate-parameters, the segments file, calling)
+
+- A sample the step cannot trust: that both commands print the warning naming it.
+- The order the two files are written in, and that the parameters file is never on disk without
+  its segments file.
+- The parameters file at a ploidy other than 2 (no `[autozygosity]` rows).
+- No first-pass `[misplacement]` rows under `PVC_AUTOZYGOSITY=off`.
+- `estimate-parameters`' own log, its default name, and the list of samples by outcome in the
+  calling log.
+- `--inbreeding` through the binary (the library test exists).
+- `PVC_AUTOZYGOSITY_PRIOR=not_inbred` and `PVC_AUTOZYGOSITY_KEEP_EMISSIONS`.
+- The definition of `decided_share`, the 100 kb gap rule, and the values 0.02 and 5 as
+  literals.
+- The first pass running at the built-in options whatever the command line says.
+- More than one batch of the fit; a mixture of 0 written without segments.
+
+**`run_streaming.md` §6.1–6.2 and `psp_file_format.md`** (recorded settings, build commit)
+
+- The recorded defaults of 9 of the 13 read-preparation settings as literals (the reach of 500
+  and the shortest span of 10 were pinned in the first part).
+- Which commit is recorded, the `-dirty` mark, and `unknown` outside a git checkout.
+- Psps of two different builds in one cohort (said in the log, not refused).
+- That the settings are compared before the reference is read.
+- `command_line` in a psp `pvc` walked.
+- The warning's words "write it again".
+- The read-end rule `off` beside a psp that records no rule.
+
+**`parameters_file.md`** (`[autozygosity]`, `[misplacement]`)
+
+- A file without the section is read as "tables absent".
+- `sites` as the sum of the weights; `E[1−p]` above 1 refused or accepted.
+- `reference_in_foreign_positions` alone on a first-pass row.
+- The refusal of a deep sample's row not applied without read-stray.
+- `foreign_share_from` with sequencing batches, `contamination` and `none` on the rows
+  `estimate-parameters` writes.
+- First-pass rows read by a calling run, end to end.
+- STR segments using `c` where `s` exists; the pool names.
+
+Recommended order, if these are taken up: the warning for an untrustworthy sample and the two
+files' order on disk first (a user acts on both), then the build commit's three forms, then the
+9 defaults as literals (cheap, and a moved default is the defect §6.2 exists to record).
+
+### 8.3 Where spec and code disagree
+
+The first row was run. The second, the third and the last I read in the spec and in the code.
+The five between come from the two read-only searches, which read both; I did not read the code
+again for them, and none of the five was run.
+
+| spec sentence | what `pvc` does | recommendation |
+|---|---|---|
+| `run_streaming.md` §6.2: "a setting that is off is the string `"off"`" | two of the thirteen are written `true` / `false` (the refusal prints "`… is false (…) and true (…)`"; measured) | **corrected in the spec** (commit "run_streaming.md §6.2: two of the recorded settings are true or false"); no code changes |
+| `local_autozygosity.md` §3.5, one sample: "The segments are still fitted and recorded" | the sample's row is written with its fitted values; no segment line is written for a sample found not inbred (`inbreeding_segments.rs:516–520`) | say "its row is recorded; no segment is" in the spec |
+| `local_autozygosity.md` §3.1 and §3.6: a declared sample "is not evaluated" | the model is fitted for it and its row holds the fitted values; only the outcome (`declared`) and the absence of segments differ | say what is skipped (the decision and the segments), or skip the fit; the first changes no file |
+| `local_autozygosity.md` §5 and `parameters_file.md` (amended 2026-12-12): "No calling run reads it" | `call-from-psps` reads whether rows exist, and two numbers of each row for its warning | reword: no genotype prior is read from it |
+| `local_autozygosity.md` §5: "any edit outside `[autozygosity]` … changes the digest" | the digest is of the file parsed and written again, so an edit that parses to the same values (spacing, a comment) does not change it | reword to "any change of a value" |
+| `local_autozygosity.md`: `PVC_AUTOZYGOSITY=off` is described for `estimate-parameters` only | a calling run with the variable set is refused | add the refusal to the spec |
+| `local_autozygosity.md`: `PVC_AUTOZYGOSITY_PRIOR` | does not override a declared sample | add the sentence |
+| `local_autozygosity.md`: `PVC_AUTOZYGOSITY_KEEP_EMISSIONS` "set" | any value keeps the file, `0` included | add "any value", or accept only `1` |
+| `parameters_file.md` line 181 (note of 2026-12-12): "A run reads format 12 and 13" | line 261 of the same spec, and the code, say 12 to 15 | mark the note as of its date |
+
+Also read and not run: comments in the code that no longer describe it
+(`src/calling/parameters_file/to_toml.rs:676`, whose text is part of what the golden digests
+cover, so correcting it moves them: leave it for the next re-recording; `build.rs:2`), and two
+types `psp_file_format.md` describes that the code does not have (`PileupIdentity`,
+`Freshness`).
+
+## 9. Two small things asked for
+
+- **Golden files.** `regenerate_every_shape_file` and its companion (both `#[ignore]`,
+  `src/calling/parameters_file/`) return without writing unless `REWRITE_GOLDEN_FILES=1` is
+  set. Checked: under `--include-ignored` alone both files keep their modification time; with
+  the variable set they are written again, to the same bytes. No golden file or digest was
+  re-recorded.
+- **`PVC_*` switches while the suite runs.** Of the two ways offered I took the test, not the
+  immunity: `the_tests_run_with_no_switch_set` (`src/cli/environment_switches.rs`) fails and
+  names every `PVC_*` variable set. It is one function, where making the in-process tests immune
+  would mean passing every switch through each of them. Checked with `PVC_SHIFT_REACH=60`: it
+  fails with that name. `scripts/dev.sh` forwards `PVC_*` into the container, so a variable
+  left in a shell does reach the tests.
+
+## What the second part did not cover
+
+- §7.1 and §7.2 are described, not corrected, and their frequency in real reads is not
+  measured.
+- The 30 entries of §8.2 have no test still. For the four specs other than
+  `indel_read_end.md`, "a test exists" rests on reading the test, not on a wrong change.
+- `RunError::MixedReadStray` has no test (§8.1).
+- The 20 wrong changes the first part classed as unable to change a result (9) or able to only
+  in a case a real run does not produce (11) were not looked at again.
+- rick was not used. No golden file or digest was re-recorded.
+
+## Final test run of the second part
+
+`./scripts/dev.sh cargo test --lib --tests` on the tree at f18d035b, with every deliberate change
+removed (`git status` clean; this section and the entry in `doc/devel/todo.md` were added after
+it and change no code). Every test binary passed, none failed. The library:
+
+    test result: ok. 6003 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 139.03s
+
+That is 12 library tests more than the 5,991 of the first part. The other binaries:
+`call_from_psps_recorded_settings` 6 passed (3 before), `inbreeding_segments` 10 passed (8
+before), `module_architecture` 4 passed and 1 ignored, `call_from_psps_regions_refusal` 1,
+`ng_calling_loop_calls_genotypes` 19, `ng_candidate_selection_truth_recall` 4,
+`ng_repeat_catalog_differential` 14, and the two examples 2 and 27.
