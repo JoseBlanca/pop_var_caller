@@ -571,6 +571,24 @@ The first line for each subcommand:
 `generate-psps` also says which sample it is on (`sample 2 of 2: TS-104`), since it reads them
 one after another.
 
+**A sample whose every read the read filters dropped is a warning** (added 2026-12-25). The run
+still ends with exit status 0 and writes its file, a VCF with no genotype for the sample or a psp
+with no locus, and the warning is what says why. It names the sample and the reads each filter
+dropped (the numbers are illustrative):
+
+```
+warning: every read of the sample HG002 (17190 reads: 17190 with no base qualities) was dropped by the read filters, so no genotype is written for it
+```
+
+It is printed by the two commands that read alignments, `call-from-alignments` and
+`generate-psps`. A psp records no count of reads, so `estimate-parameters` and `call-from-psps`
+cannot tell such a sample from one that had no read. It is one line whatever the cohort's size,
+as item 3 asks: up to 3 such samples are each named with their counts; with more, the line gives
+how many samples, the reads each filter dropped summed over them and the first 3 names, and the
+log gives each sample's counts. A sample with no read at all is not warned about. The counts are
+of reads as the walk met them: a read lying over ordinary sequence and over a repeat is counted
+by each, so a count can exceed the number of records in the file.
+
 ### 7.3 The log file
 
 **Written by every run of a user subcommand, always**, in the directory of the main output (the

@@ -885,6 +885,13 @@ fn a_sample_the_filters_emptied_is_told_apart_from_one_that_had_no_reads() {
         "{text}",
     );
     assert!(text.contains("every read filtered out: zeta"), "{text}");
+    assert!(
+        text.lines().any(|line| line
+            == "warning: every read of 1 of the 2 samples was dropped by the read filters, so \
+                no genotype is written for it: zeta (720 reads: 720 duplicate)"),
+        "and it is a warning, which the terminal shows, with the reads each filter dropped: \
+         {text}",
+    );
     assert!(text.contains("no read reached the caller: alpha"), "{text}");
     assert!(
         !text.contains("no read reached the caller: zeta"),
@@ -1418,4 +1425,121 @@ fn a_run_over_part_of_its_psps_names_the_regions_and_what_the_psps_cover() {
         !rendered.contains("as every file's header records them"),
         "and got:\n{rendered}",
     );
+}
+
+/// Reads dropped for two reasons and none kept.
+fn emptied_by_two_filters() -> ReadFilterCounts {
+    ReadFilterCounts {
+        kept: 0,
+        low_mapq: 500,
+        no_base_qualities: 40,
+        ..ReadFilterCounts::default()
+    }
+}
+
+/// **The warning names the sample and the reads each filter dropped**, for a run of one sample.
+#[test]
+fn the_warning_for_one_sample_names_it_and_the_reads_each_filter_dropped() {
+    assert_eq!(
+        warning_that_the_filters_took_every_read(
+            &[("HG002", emptied_by_two_filters())],
+            "no genotype is written for",
+        )
+        .as_deref(),
+        Some(
+            "every read of the sample HG002 (540 reads: 500 mapping quality too low, 40 with no \
+             base qualities) was dropped by the read filters, so no genotype is written for it"
+        ),
+    );
+}
+
+/// **No warning for a sample with a read kept, nor for one with no read at all**: the first
+/// spoke, and the second is a different thing to check (the sample sheet, not the filters).
+#[test]
+fn no_warning_where_a_read_was_kept_or_there_was_none() {
+    let one_kept = ReadFilterCounts {
+        kept: 1,
+        duplicate: 9_999,
+        ..ReadFilterCounts::default()
+    };
+    assert_eq!(
+        warning_that_the_filters_took_every_read(
+            &[("one", one_kept), ("two", ReadFilterCounts::default())],
+            "no genotype is written for",
+        ),
+        None,
+    );
+    // Records of another sample in the file are not this sample's reads, and not a drop.
+    let another_samples_records = ReadFilterCounts {
+        other_sample: 50,
+        ..ReadFilterCounts::default()
+    };
+    assert_eq!(
+        warning_that_the_filters_took_every_read(
+            &[("one", another_samples_records)],
+            "no genotype is written for",
+        ),
+        None,
+    );
+}
+
+/// **A cohort of thousands gets one line**: how many samples, the reads each filter dropped
+/// summed over them, and the first names. Checked at 3,000 samples of which 2,000 were emptied.
+#[test]
+fn the_warning_is_one_line_for_a_cohort_of_thousands() {
+    let names: Vec<String> = (0..3_000).map(|index| format!("s{index:04}")).collect();
+    let by_sample: Vec<(&str, ReadFilterCounts)> = names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let counts = if index % 3 == 0 {
+                ReadFilterCounts {
+                    kept: 10,
+                    ..ReadFilterCounts::default()
+                }
+            } else {
+                emptied_by_two_filters()
+            };
+            (name.as_str(), counts)
+        })
+        .collect();
+
+    let warning =
+        warning_that_the_filters_took_every_read(&by_sample, "no genotype is written for")
+            .expect("2,000 samples were emptied");
+
+    assert_eq!(
+        warning,
+        "every read of 2000 of the 3000 samples was dropped by the read filters, so no genotype \
+         is written for them: 1080000 reads over those samples (1000000 mapping quality too \
+         low, 80000 with no base qualities). The first 3 are s0001, s0002, s0004; the log gives \
+         each sample's counts",
+    );
+    assert!(!warning.contains('\n'), "one line");
+}
+
+/// **At the most samples a warning lists, each is still named with its own counts**; one more
+/// and the line gives the sum.
+#[test]
+fn the_warning_lists_each_sample_up_to_three() {
+    let three = [
+        ("a", emptied_by_two_filters()),
+        ("b", emptied_by_two_filters()),
+        ("c", emptied_by_two_filters()),
+    ];
+    let listed = warning_that_the_filters_took_every_read(&three, "no genotype is written for")
+        .expect("three samples were emptied");
+    assert_eq!(listed.matches("540 reads").count(), 3, "{listed}");
+    assert!(listed.contains("of 3 of the 3 samples"), "{listed}");
+
+    let four = [
+        ("a", emptied_by_two_filters()),
+        ("b", emptied_by_two_filters()),
+        ("c", emptied_by_two_filters()),
+        ("d", emptied_by_two_filters()),
+    ];
+    let summed = warning_that_the_filters_took_every_read(&four, "no genotype is written for")
+        .expect("four samples were emptied");
+    assert!(summed.contains("2160 reads over those samples"), "{summed}");
+    assert!(!summed.contains("540 reads"), "{summed}");
 }

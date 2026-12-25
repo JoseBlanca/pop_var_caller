@@ -46,6 +46,7 @@ use crate::psp::{
     ReferenceIdentity, WriteStats, WriterProvenance,
 };
 use crate::read::ReadFilterConfig;
+use crate::read::filtering::ReadFilterCounts;
 use crate::read::input::read_groups::{ReadGroups, build_read_groups};
 use crate::read::input::reference::OpenReference;
 use crate::read::input::{IngestError, SampleReads};
@@ -628,7 +629,30 @@ impl SampleObservationGatherer {
     ///
     /// A census that will not encode ([`RunError::CensusNotEncoded`]) fails before the seal, so
     /// it too leaves no readable psp.
-    pub fn write_psp(mut self, path: &Path) -> Result<(WriteStats, LocusCounts), RunError> {
+    pub fn write_psp(self, path: &Path) -> Result<(WriteStats, LocusCounts), RunError> {
+        self.write_psp_and_count_reads(path)
+            .map(|(stats, counts, _)| (stats, counts))
+    }
+
+    /// [`write_psp`](Self::write_psp), with **why this sample's reads were dropped, per read
+    /// group, over the whole walk** as a third value: the walk is consumed here, and nothing
+    /// else can read its read-filter counts afterwards. `generate-psps` warns from them when
+    /// the filters dropped every read of a sample.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`write_psp`](Self::write_psp).
+    pub fn write_psp_and_count_reads(
+        mut self,
+        path: &Path,
+    ) -> Result<
+        (
+            WriteStats,
+            LocusCounts,
+            Vec<(Option<ReadGroupId>, ReadFilterCounts)>,
+        ),
+        RunError,
+    > {
         let writer = PspWriter::create(path, self.header.clone()).map_err(|source| {
             RunError::PspNotWritten {
                 path: path.to_path_buf(),
@@ -667,7 +691,8 @@ impl SampleObservationGatherer {
             });
         let trailer = Self::census_as_a_trailer(evidence.as_ref(), &self.header.sample)?;
         let stats = line.finish(trailer)?;
-        Ok((stats, counts))
+        let read_filters = self.loci.generators().read_filter_counts();
+        Ok((stats, counts, read_filters))
     }
 
     /// **The sample's census, encoded as the psp's trailer** — empty for a walk that built none.

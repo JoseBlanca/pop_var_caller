@@ -1050,6 +1050,7 @@ fn the_per_sample_line_prints_the_numbers_it_names() {
             unhandled_out_of_scope: 2,
             unhandled_out_of_scope_bp: 200,
         },
+        read_filters: ReadFilterCounts::default(),
     };
     let line = outcome.line();
 
@@ -1105,6 +1106,7 @@ fn a_walk_that_covered_its_whole_ground_carries_no_uncovered_clause() {
             loci_emitted: 41,
             ..Default::default()
         },
+        read_filters: ReadFilterCounts::default(),
     };
     let line = outcome.line();
 
@@ -1458,4 +1460,104 @@ fn generic_path_only_refuses_a_catalog_and_the_repeat_settings() {
         .expect("the option exists")
         .get_help_heading();
     assert_eq!(heading, Some("Advanced"));
+}
+
+// ---------------------------------------------------------------------
+// A sample whose every read the read filters dropped
+// ---------------------------------------------------------------------
+
+/// [`a_cohort_on_disk`], with **every read of `zeta` marked a duplicate**: the same three reads,
+/// which the read filters then drop, so `zeta`'s psp is well formed and holds no locus.
+fn a_cohort_whose_first_samples_reads_are_all_duplicates() -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    tempfile::TempDir,
+    GeneratePspsArgs,
+) {
+    use crate::read::input::test_fixtures::{
+        header, indexed_named_bam, matching_contigs, read_group_for,
+        read_named_with_length_in_read_group,
+    };
+    use noodles_sam::alignment::record::Flags;
+
+    let (reference_dir, _zeta_with_usable_reads, alpha_dir, mut args) = a_cohort_on_disk();
+    let duplicates: Vec<_> = [("z-r0", 0, 5), ("z-r1", 0, 20), ("z-r2", 1, 40)]
+        .into_iter()
+        .map(|(name, contig, start)| {
+            let mut read = read_named_with_length_in_read_group(
+                name,
+                contig,
+                start,
+                30,
+                &read_group_for("zeta"),
+            );
+            *read.flags_mut() |= Flags::DUPLICATE;
+            read
+        })
+        .collect();
+    let (zeta_dir, zeta_bam) = indexed_named_bam(
+        &header(
+            Some("coordinate"),
+            &matching_contigs(),
+            &[(&read_group_for("zeta"), Some("zeta"))],
+        ),
+        &duplicates,
+        "zeta.bam",
+    );
+    args.alignments[0] = zeta_bam;
+    (reference_dir, zeta_dir, alpha_dir, args)
+}
+
+/// **A sample whose every read the read filters dropped is warned about, by name and with the
+/// reads each filter dropped**; a sample that had no read at all is not.
+///
+/// Before this the walk ended with exit status 0 and a psp holding nothing, and no later command
+/// could say why: a psp records no count of reads (review of 2026-12-25,
+/// `behaviour_across_input_range_2026-12-25.md`).
+#[test]
+fn a_sample_whose_every_read_was_filtered_out_is_warned_about_with_the_counts() {
+    let (_reference_dir, _zeta_dir, _alpha_dir, args) =
+        a_cohort_whose_first_samples_reads_are_all_duplicates();
+
+    let report = walk_every_sample(&args).expect("the cohort walks");
+
+    let zeta = &report.samples[0];
+    assert_eq!(zeta.sample, "zeta");
+    assert_eq!(zeta.stats.records, 0, "no read of zeta's is left to store");
+    assert_eq!(zeta.read_filters.kept, 0);
+    assert!(
+        zeta.read_filters.duplicate >= 3,
+        "each of the three reads is counted as a duplicate at least once: {:?}",
+        zeta.read_filters,
+    );
+    let dropped = zeta.read_filters.duplicate;
+    assert_eq!(
+        report.warning_that_the_filters_took_every_read(),
+        Some(format!(
+            "every read of 1 of the 2 samples was dropped by the read filters, so the psp holds \
+             no evidence for it: zeta ({dropped} reads: {dropped} duplicate)"
+        )),
+        "alpha has no read at all and is not in the warning",
+    );
+    let lines = report.lines().join("\n");
+    assert!(
+        lines.contains(&format!(
+            "zeta: 0 reads kept, {dropped} dropped by the read filters ({dropped} duplicate)"
+        )),
+        "the log's report gives the sample's counts: {lines}",
+    );
+}
+
+/// **A cohort whose reads the filters kept is not warned about.**
+#[test]
+fn a_cohort_with_reads_kept_carries_no_such_warning() {
+    let (_reference_dir, _zeta_dir, _alpha_dir, args) = a_cohort_on_disk();
+
+    let report = walk_every_sample(&args).expect("the cohort walks");
+
+    assert!(
+        report.samples[0].read_filters.kept > 0,
+        "zeta's reads are kept"
+    );
+    assert_eq!(report.warning_that_the_filters_took_every_read(), None);
 }
