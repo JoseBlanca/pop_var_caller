@@ -788,6 +788,11 @@ fn pieces(fields: &[&str], specs: &[PieceSpec], may_phase: bool) -> Option<Vec<O
                     for (genotype, value) in window_genotypes.iter().zip(values) {
                         folded[fold(genotype)] += value;
                     }
+                    // The window's row is read from the line, where each posterior is rounded to
+                    // three decimals, so several of them can sum to a little over one.
+                    for probability in &mut folded {
+                        *probability = probability.min(1.0);
+                    }
                     folded
                 })
             });

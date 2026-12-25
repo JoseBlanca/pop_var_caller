@@ -74,6 +74,32 @@ fn a_flank_snp_and_a_repeat_change_become_two_trimmed_records() {
     assert_eq!(field(snp, 5), "100.0");
 }
 
+/// The window of [`SNP_AND_INSERTION`] with a third allele, the reference flank with a fifth T.
+/// The sample's posterior row is the one pvc wrote on three tomato accessions at
+/// SL4.0ch01:2888758 (2026-12-24): each entry rounded to three decimals, the row summing to
+/// 1.001. Every genotype with any weight is homozygous for the flank SNP.
+const ROUNDED_ROW_OVER_ONE: &str = "chr1\t100\t.\tACGTTTTGCA\tACATTTTGCA,ACATTTTTGCA,ACATTTTTTGCA\t\
+253.2\tPASS\tAF=0.3,0.3,0.4;AC=0,0,2;AN=2;DP=8;MQALT=70.00,70.00,70.00;MQDIFF=.,.,.;STR;RU=T;PERIOD=1;\
+REPSTART=103;REPEND=106\tGT:GQ:DP:AD:PL:GP:REPCNB\t\
+3/3:3:8:0,0,0,1:42,42,42,42,42,42,6,6,6,0:0,0,0.001,0,0.001,0.001,0,0.224,0.303,0.471:6,6";
+
+#[test]
+fn a_posterior_summed_from_a_rounded_row_is_never_above_one() {
+    let out = run(&[ROUNDED_ROW_OVER_ONE], false);
+    let snp = out
+        .iter()
+        .find(|line| field(line, 1) == "102")
+        .expect("the flank SNP's record");
+    assert_eq!(sample(snp, "GT"), "1/1");
+    assert_eq!(sample(snp, "GP"), "0,0,1");
+    for line in &out {
+        for value in sample(line, "GP").split(',') {
+            let probability: f64 = value.parse().expect("a number");
+            assert!((0.0..=1.0).contains(&probability), "{value} in {line}");
+        }
+    }
+}
+
 #[test]
 fn a_heterozygous_flank_snp_and_repeat_change_on_one_haplotype_are_phased() {
     // Two flank SNPs (101 C>T on the left, 108 C>G on the right) and an insertion, all on allele 1.
