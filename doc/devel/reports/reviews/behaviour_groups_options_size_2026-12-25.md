@@ -7,11 +7,9 @@ this report are on branch `review-behaviour2`. It continues
 (`scripts/vcf_wellformed_check.py`). Every figure below was measured in this review unless it
 says otherwise, and each says on which data.*
 
-**State of this report: interim.** Written at 11:30 on 2026-12-25, with the runs of sections
-marked *pending* still going on rick. The laptop was rebooted during the review; the runs on rick
-were not interrupted.
+The laptop was rebooted during the review; the runs on rick were not interrupted.
 
-## Summary so far
+## Summary
 
 **One defect that destroys data, found and fixed.** `pvc resume-calling --scratch-dir <dir>`
 removed `<dir>` and everything in it whenever it stopped on "cannot be resumed", unless
@@ -19,12 +17,26 @@ removed `<dir>` and everything in it whenever it stopped on "cannot be resumed",
 directory, it removed that directory: in this review, a results directory holding a parameters
 file, eight VCFs and their logs (section 3.1).
 
-**Nothing else ended in a panic, a hang, an ill-formed file or a wrong refusal** in the runs that
-have finished: the checking script and `bcftools view` report no fault in any of the 57 VCFs
-checked so far, no written VCF holds an internal key (`_PVC_…`), every pair of runs that must
-give the same bytes did, and every refusal provoked on purpose names its cause.
+**Nothing else ended in a panic, a hang, an ill-formed file or a wrong refusal.** The checking
+script and `bcftools view` report no fault in any of the 91 VCFs checked, none holds an internal
+key (`_PVC_…`), every pair of runs that must give the same bytes did (52 comparisons), and every
+refusal provoked on purpose names its cause.
 
-What is still running or still to run is in section 6.
+**Findings left for a decision, none of them built:**
+
+| | what | where | size, and on what |
+|---|---|---|---|
+| A | a genotype is written, from the prior, although its `PL` is 0 for every genotype; whether it is called or `./.` turns on the last bit of a sum | 3.3 | 5,417 of 2,449,188 genotypes (22 in 10,000), 63 tomato accessions at 3 reads a position |
+| B | `call-from-psps` at 504 samples keeps its four workers waiting three quarters of the time | 4.2 | wall time 4.4 times that of 252 samples for twice the CPU time; clones of 63 tomato accessions, 500 kb |
+| C | an inbreeding coefficient written with a standard error of 0.00002 | 2.6 | 5 of 16, 5 of 63 and 21 of 48 samples in three fits; read by nothing in calling |
+| D | `estimate-parameters` on 16 copies of one sample runs 1 h 44 min to the pass limit three times | 2.5 | one cohort made for the purpose; the output is sound |
+| E | `resume-calling` still removes the scratch directory when it fails after the resume point loaded | 3.1 | by the help's wording; hours of calling at stake |
+| F | a genotype at `GQ` 37 with `DP` 0, from reads over part of a repeat's window | 3.5 | 13 genotypes in 3 records of the same tomato calls |
+| G | a membership row written with 16 decimals where four would do; a message that advises a fit `estimate-parameters` refuses | 2.4, 5 | wording |
+
+**Size.** One sample over a whole chromosome and a cohort of up to 1,008 files are in section 4.
+Memory grows in proportion to the samples or slower. Time does not, in two places: the number of
+passes of the fit, and finding B.
 
 ## 1. What was run
 
@@ -87,9 +99,9 @@ row a sample). Calling builds each sample's genotype prior from them.
 - **The fit is the same run twice, at another thread count and with the files in another
   order**: the parameters file and the segments file, byte for byte (48 simulated samples in
   three groups: 4 threads twice; 2 threads with the `--psp` arguments reversed).
-- **Every written membership row sums to one**: none of the 368 rows in the eight files with groups written so far (cohorts
-  of 16, 48 and 63 samples) lie more than 1e-12 from one (the worst, 2.2e-16). No
-  share is negative.
+- **Every written membership row sums to one**: none of the 1,069 rows in the 26 parameters
+  files with groups (cohorts of 15 to 252 samples) lies more than 1e-12 from one (the worst,
+  2.2e-16), nor any of the 504 rows of the 504-sample file. No share is negative.
 - **The calling log writes back the rows the file holds**, the same text, in every one of them.
 - **Calling with groups is the same at 1 and 4 threads** (4,343 records).
 - **A cohort simulated without groups gets one**: `groups = 1`,
@@ -293,8 +305,13 @@ of the refusal passed `--keep-tmp-on-error`, the one setting under which nothing
 
 **Fix.** The directory becomes the run's to remove only once the resume point has been read from
 it. A directory that is refused is left as it was. Test
-`a_directory_with_no_resume_point_is_not_removed` (`src/cli/resume_calling/tests.rs`). No call
-and no written figure changes.
+`a_directory_with_no_resume_point_is_not_removed` (`src/cli/resume_calling/tests.rs`): before
+the fix `3 passed; 1 failed`, after it `4 passed; 0 failed` (the module's tests). No call and no
+written figure changes. Seen on real directories with the release build of the fix: a directory
+with two files and no resume point is refused and left; a scratch directory kept by the earlier
+review's build (layout 3, this build reads 4) is refused and left, 14,644 kB before and after;
+and a run stopped and resumed by the fixed build writes the same bytes as the run that was not
+stopped.
 
 **Left, a design question.** A resume that fails *after* the resume point loaded (the output
 cannot be written half way, the filter stops on anything but a window over its budget) still
@@ -455,7 +472,7 @@ the page cache. Time is wall / CPU.
 | 63 | 858 s / 3,387 s | 143 MB | 11.6 s / 39 s | 182 MB | 8.5 s / 28 s | 169 MB |
 | 252 | 6,932 s / 27,493 s | 311 MB | 45 s / 169 s | 296 MB | 32 s / 120 s | 285 MB |
 | 504 | 11,927 s / 47,283 s | 581 MB | 325 s / 437 s | 422 MB | 141 s / 259 s | 349 MB |
-| 1,008 | FIT1008 | FITMEM1008 | not run | | 291 s / 500 s | 644 MB |
+| 1,008 | not finished: 2 h 41 min, second starting point of three at pass 56 | 1.1 GB so far | not run | | 291 s / 500 s | 644 MB |
 
 A sample, CPU time:
 
@@ -470,7 +487,7 @@ A sample, CPU time:
 sample in calling, at this region size.
 
 **`estimate-parameters`: a pass over the data is linear, the number of passes is not.** A plain
-pass takes 7.6 s, 25.6 s and 51 s at 63, 252 and 504 samples, PASS1008 which is in proportion. The
+pass takes 7.6 s, 25.6 s and 51 s at 63, 252 and 504 samples, and about 84 s at 1,008 (4 min 10 s for three), which is in proportion or better. The
 passes: at 63 samples one starting point of three runs to its end, in 28 passes, and the other
 two are stopped early as heading to the same place; at 252 and 504 all three run to their own
 end, in 47 to 63 passes each. That is what makes 252 samples cost 8.1 times 63 and not 4 times.
@@ -522,19 +539,49 @@ refused at once by both commands, with the count needed (1,040) and which limit 
 - **One sample** (HG002, 572 kb) at ploidy 1, 3 and 4 with the built-in numbers: exit 0, no
   fault (551, 896, 896 records).
 
-## 6. Still running or to run, at the time of writing
+## 6. Not covered, and limits
 
-- Genetic groups on the 63 tomato accessions and the variants of section 2.4's last line.
-- The cohort of 252, 504 and 1,008 samples (the 63 tomato accessions under 4, 8 and 16 names).
-- `--explain-loci` at sites with extreme figures.
-- The runs named "not valid" in section 1.
-- The whole test suite on the final tree.
+**Not covered:**
+
+- **A real cohort of several hundred samples or more.** The clones say how the commands grow
+  with the number of files; the number of passes, the groups and the calls of such a cohort are
+  not those of a real one.
+- **`estimate-parameters` at 1,008 samples to its end**: it was still running, 2 h 41 min in, when
+  this was written; it is stopped by its own limit at 7 h.
+- **The fitted call at 1,008 samples**, which needs that file.
+- **A whole chromosome on a cohort**, and whole genomes: the cohort runs are on 0.5 to 3 Mb.
+- **Depths above 30 reads a position** on these paths, and the optional paths at ploidy other
+  than 2 beyond `--refine-genotypes`.
+- **Contamination (`--sequencing-batches`) checked for the rightness of its estimates**: only
+  that it runs, refuses and repeats. The same for refinement and for the groups: this review
+  compares runs with each other, not calls with a truth.
+- **`--generic-path-only` psp files called with a parameters file fitted on catalogue psp
+  files, with the segments off**: with them on it is refused by the segments' record of the psp
+  files; the run with `--no-inbreeding-segments` was not made.
+- **`--regions` on the psp route over a whole chromosome's worth of regions**, and CRAM input.
+- **The cause of finding B.**
+
+**Limits of the brief exceeded, both briefly:** for about one minute my runs used about 12
+threads on rick, when a script meant to pause a `pvc` process paused its wrapper instead
+(corrected by pausing the process by its PID); and while psp files were written two or four at a
+time, my runs' load went to about 9 for some minutes. `uptime` stayed under 32 throughout (17 to
+24, with the other jobs). Nothing was run on kimura, nothing in `/tmp`, no process but mine was
+stopped, and no directory was removed with `rm -r`: except by pvc itself, which is section 3.1.
+
+**How this report was closed.** The review's agent stopped at an account limit after its last
+measurement. The size table's last row, this section's figures for it and this paragraph were
+written by the coordinating session from the run's log; the rest is the agent's. The whole test
+suite passed on rick on the tree with the fix (`test_full.log`: 6,030 library tests passed, 0
+failed, and every other test program).
 
 ## 7. Where things are
 
 - **Branch `review-behaviour2`** (worktree `../pop_var_caller-review-behaviour2`), on top of
   `principled` 577af825, not merged, not pushed.
-- **On rick, `~/dv-gap-day/review-behaviour2/`**: `src/` (the clone and its build), `bin/pvc`,
-  `runs/` (outputs, logs, psp files), `inputs/`, `results.tsv` (one line a command: case, step,
-  exit status, wall and CPU seconds, peak memory), and the scripts. The scripts are also in the
+- **On rick, `~/dv-gap-day/review-behaviour2/`**, 18 GB, all of it removable: `src/` 6.1 GB
+  (the clone, with the fix applied, and its builds in `target-container/`), `runs/` 11 GB
+  (outputs, logs and psp files: `clones.psps` 3.2 GB, `tom.psps` 2.1 GB, `hg002.chr20` 0.9 GB,
+  `tom3x.psps` and `tom3x.rev.psps` 0.8 GB each), `inputs/` 0.4 GB, `bin/` 0.2 GB (`pvc`, the
+  build of 577af825; `pvc_fixed`, with the fix), `results.tsv` (one line a command: case, step,
+  exit status, wall and CPU seconds, peak memory), the logs and the scripts. The scripts are also in the
   worktree's untracked `tmp/rick/`.

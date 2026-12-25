@@ -664,6 +664,27 @@ removing a worktree loses no commit.
   rewritten to an indel; right ends do not slide through a repeat; the queue of judged reads has no
   cap (about 27,000 reads at 10,000 reads a position); a rewritten read keeps its old misplacement
   weight; clipped bases weigh 1 against about ½ for aligned ones at 2–3 reads.
+- **review by running, second part, 2026-12-25** (branch `review-behaviour2`, not merged; review
+  `doc/devel/reports/reviews/behaviour_groups_options_size_2026-12-25.md`): genetic groups, the
+  optional paths, size and ploidy other than 2, on rick. Fixed: `resume-calling` removed the
+  directory it was given when it held no resume point it could read, a results directory in the
+  review (no call changes). No panic, hang or ill-formed file in 91 VCFs. **Open, for the owner:**
+  (A) a genotype whose `PL` is 0 for every genotype is called from the prior or written `./.`
+  according to the last bit of a sum, 22 genotypes in 10,000 of the 63 tomato accessions at 3
+  reads a position; recommended, `./.` exactly when the written `PL` is all zeros; (B)
+  `call-from-psps` at 504 samples takes 4.4 times the wall time of 252 for twice the CPU time,
+  its workers waiting on one thread; cause not found, a profile of the main thread is the next
+  step; (C) with groups, an inbreeding coefficient is written with the spread of its posterior
+  over a grid of 0.01 as its standard error, 0.00002 for some samples; (D) a cohort of 16 copies
+  of one sample sends each of the fit's three starting points to the pass limit, 1 h 44 min for
+  what the first shows; (E) `resume-calling` still removes the scratch directory on a failure
+  after the resume point loaded, unless `--keep-tmp-on-error`; recommended, never on failure;
+  (F) `DP` leaves out the reads over part of a repeat's window that the `PL` counts, so a record
+  cut from the window can read `GQ` 37 at `DP` 0; say so in `vcf_output.md` or count them.
+  Wording: a membership row is sometimes written with 16 decimals; `--ploidy 4 disagrees with …`
+  advises a fit `estimate-parameters` refuses. Not covered: a real cohort of hundreds of samples
+  (the size runs clone the 63 tomato psp files up to 1,008), `estimate-parameters` at 1,008
+  samples to its end, a cohort over a whole chromosome.
 
 ### 15. Review of the exact posterior (2026-12-20): what is left
 
