@@ -26,7 +26,8 @@ gen_one() {
 }
 export -f gen_one
 gen() {
-  xargs -P $THREADS -I{} bash -c 'gen_one {} || echo FAILED {}' < $IN/samples.txt > $D/gen.failed
+  # one generate-psps uses about 1.3 cores on CRAM input, so 6 at a time keep to 8 threads
+  xargs -P $GEN_JOBS -I{} bash -c 'gen_one {} || echo FAILED {}' < $IN/samples.txt > $D/gen.failed
   [ ! -s $D/gen.failed ] && [ "$(ls $D/psps/*.ok | wc -l)" = 63 ]
 }
 if [ ! -f $D/calls.vcf.gz ]; then

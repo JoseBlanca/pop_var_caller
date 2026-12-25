@@ -10,6 +10,7 @@ TCAT=~/dv-gap-day/review-behaviour/catalogs/SL4.0.repeats.parquet   # read-only,
 CATALOGUE=~/pop_var_caller/benchmark_results/inputs/tomato/catalogue.tsv  # sample, project, CRAM
 IN=$W/inputs
 THREADS=${THREADS:-8}
+GEN_JOBS=${GEN_JOBS:-6}
 
 # wait_for_load: sleeps while the one-minute load average is above 28.
 wait_for_load() {
