@@ -572,3 +572,183 @@ fn pvc_calls_by_the_read_end_rule_its_psps_record() {
     );
     assert!(!here.join("mixed.vcf").exists(), "no VCF is written");
 }
+
+/// The 0-based position of the base before the nine bases [`a_duplication`]'s sample lacks.
+const BEFORE_THE_COPY: usize = 300;
+
+/// The nine bases the reference holds twice in a row.
+const COPY: &[u8; 9] = b"GCCCAGGTC";
+
+/// The reference of [`the_reference_bases`] with `TGCTCAGGTT`, two copies of [`COPY`] and
+/// `TTTTTTCTC` written so that the first copy begins after [`BEFORE_THE_COPY`]: the bases of
+/// GIAB HG002 chr20:844,430 to 844,466.
+fn a_duplication() -> Vec<u8> {
+    let mut bases = the_reference_bases();
+    let from = BEFORE_THE_COPY - 9;
+    let written = [&b"TGCTCAGGTT"[..], COPY, COPY, b"TTTTTTCTC"].concat();
+    bases[from..from + written.len()].copy_from_slice(&written);
+    bases
+}
+
+/// A forward read of the read group `rg-carrier`, every base at quality 35.
+fn a_read(name: &str, start: usize, cigar: Vec<Op>, sequence: Vec<u8>) -> RecordBuf {
+    let mut record = RecordBuf::builder()
+        .set_name(name.as_bytes())
+        .set_reference_sequence_id(0)
+        .set_flags(Flags::empty())
+        .set_mapping_quality(MappingQuality::new(60).expect("mapq in range"))
+        .set_alignment_start(
+            noodles_core::Position::try_from(start + 1).expect("a 1-based position"),
+        )
+        .set_cigar(Cigar::from(cigar))
+        .set_quality_scores(QualityScores::from(vec![35_u8; sequence.len()]))
+        .set_sequence(Sequence::from(sequence))
+        .build();
+    record.data_mut().insert(
+        Tag::READ_GROUP,
+        Value::String(b"rg-carrier".to_vec().into()),
+    );
+    record
+}
+
+/// The reads of a sample that lacks one copy of [`COPY`] on both chromosome copies, as bwa-mem2
+/// laid those of HG002 at chr20:844,439 (the read `HISEQ1:24:H9TKDADXX:2:1215:15033:38621` and
+/// the one beside it): six reads of 120 bases written with the gap, and four that begin seven
+/// bases before the gap and are laid without it, three bases past the place of the gap, so that
+/// their first seven bases lie on the second copy with two mismatches.
+fn the_reads_of_a_missing_copy() -> Vec<RecordBuf> {
+    let reference = a_duplication();
+    let after = BEFORE_THE_COPY + 1 + COPY.len();
+    let mut reads = Vec::new();
+    for index in 0..6 {
+        let start = BEFORE_THE_COPY - 80 + 8 * index;
+        let before = BEFORE_THE_COPY + 1 - start;
+        let mut sequence = reference[start..=BEFORE_THE_COPY].to_vec();
+        sequence.extend_from_slice(&reference[after..after + 120 - before]);
+        reads.push(a_read(
+            &format!("gap-{index}"),
+            start,
+            vec![
+                Op::new(Kind::Match, before),
+                Op::new(Kind::Deletion, COPY.len()),
+                Op::new(Kind::Match, 120 - before),
+            ],
+            sequence,
+        ));
+    }
+    for index in 0..4 {
+        let length = 100 + 5 * index;
+        let mut sequence = reference[BEFORE_THE_COPY - 6..=BEFORE_THE_COPY].to_vec();
+        sequence.extend_from_slice(&reference[after..after + length - 7]);
+        reads.push(a_read(
+            &format!("cut-{index}"),
+            BEFORE_THE_COPY + 3,
+            vec![Op::new(Kind::Match, length)],
+            sequence,
+        ));
+    }
+    reads
+}
+
+/// What `psp` stored for the deletion of the copy: how many reads show it, and the sum over
+/// those reads of the natural logarithm of the error the walk charges each (`num_obs` and
+/// `q_sum` of `pvc dev inspect-psp`, on the record that starts on the base before the copy).
+fn the_deletion_stored_in(here: &Path, psp: &str) -> (u32, f64) {
+    std::fs::write(here.join("site.bed"), "chr1\t280\t330\n").expect("the BED is written");
+    let outcome = pvc(
+        here,
+        &[],
+        &["dev", "inspect-psp", "--psp", psp, "--regions", "site.bed"],
+    );
+    printed_by(&outcome);
+    let table = String::from_utf8(outcome.stdout).expect("the table is text");
+    let mut lines = table.lines().filter(|line| !line.starts_with('#'));
+    let columns: Vec<&str> = lines
+        .next()
+        .expect("the column names")
+        .split('\t')
+        .collect();
+    let column = |name: &str| {
+        columns
+            .iter()
+            .position(|&column| column == name)
+            .unwrap_or_else(|| panic!("no column {name}"))
+    };
+    let deletion = [&b"T"[..], COPY].concat();
+    let rows: Vec<Vec<&str>> = lines
+        .map(|line| line.split('\t').collect::<Vec<&str>>())
+        .filter(|row| {
+            row[column("start")] == (BEFORE_THE_COPY + 1).to_string()
+                && row[column("observed_bases")].as_bytes() == deletion
+        })
+        .collect();
+    assert_eq!(rows.len(), 1, "one row holds the deletion:\n{table}");
+    (
+        rows[0][column("num_obs")].parse().expect("a count"),
+        rows[0][column("q_sum")].parse().expect("a sum"),
+    )
+}
+
+/// **A read end the shift check lowered and the read-end rule then rewrites regains its base
+/// qualities in a run of `pvc`, and keeps them lowered under `PVC_SHIFT_RESTORE=off`.**
+///
+/// The sample of [`the_reads_of_a_missing_copy`]. The shift check sees that each of the four
+/// reads laid without the gap matches the reference when its first 16 bases are moved nine
+/// bases back, and lowers its two mismatching bases from quality 35 to 0. The read-end rule
+/// then rewrites those reads to carry the deletion the six other reads write, which lays the
+/// two bases on matching reference bases, one of them the base before the gap, where the
+/// deletion's record starts. A read's observation of a record is charged the lowest quality
+/// among its bases inside the record.
+///
+/// - By default the two bases take back quality 35: the psp holds the deletion with ten reads,
+///   each charged an error of 10^-3.5.
+/// - Under `PVC_SHIFT_RESTORE=off` they stay at 0: ten reads, of which the four rewritten ones
+///   are charged an error of 1 and say nothing.
+///
+/// The rule's own tests give it the setting by hand. This is the test of the setting reaching
+/// the rule from the run that collects the reads; the switch is read once a process, so it takes
+/// two runs of the binary.
+#[test]
+fn pvc_gives_rewritten_read_ends_their_qualities_back_unless_told_not_to() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let here = directory.path();
+    let reference = here.join("ref.fa");
+    std::fs::write(
+        &reference,
+        format!(
+            ">chr1\n{}\n",
+            String::from_utf8(a_duplication()).expect("ACGT is text")
+        ),
+    )
+    .expect("the FASTA is written");
+    let reference = reference.to_str().expect("a UTF-8 path");
+    printed_by(&pvc(
+        here,
+        &[],
+        &["repeat-catalog", "--reference", reference],
+    ));
+    let reads = the_reads_of_a_missing_copy();
+    walk(here, reference, "carrier", &reads, &[], "regained");
+    walk(
+        here,
+        reference,
+        "carrier",
+        &reads,
+        &[("PVC_SHIFT_RESTORE", "off")],
+        "lowered",
+    );
+    let one_read_at_35 = -3.5 * std::f64::consts::LN_10;
+
+    let (reads_shown, summed) = the_deletion_stored_in(here, "regained/carrier.psp");
+    assert_eq!(reads_shown, 10);
+    assert!(
+        (summed - 10.0 * one_read_at_35).abs() < 0.01,
+        "by default all ten reads are charged quality 35: {summed}"
+    );
+    let (reads_shown, summed) = the_deletion_stored_in(here, "lowered/carrier.psp");
+    assert_eq!(reads_shown, 10);
+    assert!(
+        (summed - 6.0 * one_read_at_35).abs() < 0.01,
+        "switched off, the four rewritten reads are charged quality 0: {summed}"
+    );
+}
