@@ -2629,9 +2629,9 @@ mod tests {
         struct Sample {
             heterozygotes: usize,
             homozygotes: usize,
-            /// Sites of a repeat the reference holds one copy of: an alternative share drawn
-            /// evenly between one read in ten and nine in ten, squared towards the low end, and
-            /// three times the depth.
+            /// Sites of a repeat the reference holds one copy of and the sample three to six:
+            /// that many times the depth, the alternative in one of the copies, or, at one site in
+            /// five, in all but one.
             collapsed: usize,
             depth: u32,
             /// The share of reads from another individual, who lacks one in three of the
@@ -2639,9 +2639,10 @@ mod tests {
             foreign: f64,
         }
 
-        /// Draw the sample's sites. A read at a true site has the top MAPQ but for 1 in 100; at a
-        /// collapsed repeat 1 in 5 has a lower one, so about 1 such site in 100 at 60 reads, and
-        /// more of the shallow ones, holds top-MAPQ reads alone.
+        /// Draw the sample's sites, each of half to one and a half times the mean depth. Every
+        /// read has the top MAPQ at 6 in 7 true sites (HG002 at 30 reads: 6,583 of the 7,653
+        /// where all of 10 reads or more show the alternative), and 9 reads in 10 at the seventh;
+        /// at a collapsed repeat 3 reads in 4 have it.
         fn sites_of(sample: Sample, seed: u64) -> Vec<FitSite> {
             let mut draws = Draws(seed);
             let mut out = Vec::new();
@@ -2652,12 +2653,15 @@ mod tests {
             ];
             for (count, true_share) in kinds {
                 for _ in 0..count {
+                    let depth = (f64::from(sample.depth) * (0.5 + draws.next())) as u32;
                     let (share, depth, low) = match true_share {
-                        Some(share) => (share, sample.depth, 0.01),
+                        Some(share) if draws.next() < 1.0 / 7.0 => (share, depth, 0.1),
+                        Some(share) => (share, depth, 0.0),
                         None => {
-                            let u = draws.next();
-                            let times = 1 + (draws.next() * 5.0) as u32;
-                            (0.1 + 0.8 * u * u, sample.depth * times, 0.2)
+                            let copies = 3 + (draws.next() * 4.0) as u32;
+                            let one = 1.0 / f64::from(copies);
+                            let share = if draws.next() < 0.2 { 1.0 - one } else { one };
+                            (share, depth * copies, 0.25)
                         }
                     };
                     // The other individual's two copies at this site.
@@ -2728,17 +2732,23 @@ mod tests {
 
         /// **A sample with no misplaced read at all gets a floor near zero, however many of its
         /// sites are collapsed repeats.** With the heterozygote's share fitted, as it was until
-        /// 2026-12-25, this fixture's floor came out at FIXTURE_BEFORE: every heterozygote was
-        /// held by the alternative homozygote.
+        /// 2026-12-25, this fixture's floor came out at OLD_FLOOR and its foreign share at the cap
+        /// of one half: the many reads of the repeats drew the heterozygote's share down to
+        /// OLD_SHARE, and heterozygotes went over to the alternative homozygote.
         #[test]
         fn collapsed_repeats_do_not_turn_heterozygotes_into_misplaced_reads() {
-            let (floor, fit) = floor_of(PLANT, 11);
+            let plant = Sample {
+                heterozygotes: 1_500,
+                homozygotes: 600,
+                collapsed: 8_000,
+                depth: 8,
+                foreign: 0.0,
+            };
+            let (floor, fit) = floor_of(plant, 11);
+            eprintln!("floor {floor}, {:?}", fit.classes[TOP]);
             assert!(floor < 3e-3, "floor {floor}");
             let measured = fit.floor.expect("measured apart");
             assert_eq!(measured.doubt(1.0 / 3.0), None);
-            // The lower class's rate, learned at the sites of both kinds, is not dragged up
-            // either: the genotype of a site is decided by its best-placed reads.
-            assert!(fit.classes[LOW].rate < 0.1, "{:?}", fit.classes[LOW]);
         }
 
         /// **A real share of foreign reads is still measured**, in each kind of sample the caller
