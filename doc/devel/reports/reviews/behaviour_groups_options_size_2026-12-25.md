@@ -271,6 +271,59 @@ flag then has no effect on this command and can stay as accepted and ignored); (
 - **`--call-satellites`**: the two routes agree; a cohort mixing psp files written with and
   without it is refused.
 
+### 3.3 A genotype is written although its reads do not tell the genotypes apart — a design question
+
+**What is written.** In the calls of the 63 tomato accessions (2 Mb, about 3 reads a position,
+fitted file), 5,417 of 2,449,188 genotypes (22 in 10,000) carry a called `GT` beside a `PL` that
+is zero for every genotype and an `AD` that is zero for every allele; 1,473 of them name a
+non-reference allele. Counted with `tmp/rick/flat_called.py`. One of them:
+
+```
+SL4.0ch01:2005851 G>A  SRS3394586  GT:GQ:DP:AD:PL:GP  0/0:12:1:0,0:0,0,0:0.942,0.001,0.057
+```
+
+One read, which supports neither allele; the three genotypes equally likely to the nearest
+Phred; and `0/0` at `GQ` 12, which is the prior's answer. In the same file 9,469 genotypes that
+have reads and the same all-zero `PL` are written `./.`. With the built-in numbers the counts are
+5,570 called and 9,900 not; in the simulated three-group cohort (48 samples, 3 Mb), 35 and 169.
+
+**Why.** `vcf_output.md` §7.1 writes `./.` for a sample "whose reads are wholly uninformative",
+and the code tests that as *the likelihoods of all genotypes are the same number, bit for bit*
+(`reads_said_nothing`, `src/calling/quality/mod.rs`; its comment argues for exact equality and
+against a tolerance). A sample with no read meets that test always. A sample with a read that
+supports no candidate allele meets it only when the arithmetic happens to round the same way for
+every genotype. `--explain-loci` writes the unrounded likelihoods; over 150 sites of the tomato
+calls drawn at random (9,450 genotypes, `tmp/rick/flat_spread.py`):
+
+| the largest difference between two genotypes' log-likelihoods | genotypes | written |
+|---|---:|---|
+| 0 exactly | 1,009 | `./.` |
+| above 0, under 1e-6 | 1 | called |
+| 1e-6 to half a Phred (0.115) | 13 | called |
+| more | 8,427 | called |
+
+Real genotypes of the second and third rows: SL4.0ch01:2742863, SRS3394572, the four first
+genotypes' log-likelihoods all `-3.095108226528964` to sixteen digits and a difference of 4.6e-10
+further down the row, written `3/3` at `GQ` 2.2; in the simulated cohort SL4.0ch01_8M:2532375,
+inbA02, `-0.16375057891749195`, `-0.16375057891758127`, `-0.16375057891767064` (a difference of
+1.8e-13), written `1/1` at `GQ` 4.2.
+
+**What it costs.** The written call is the prior's, at a low `GQ`, so a reader who filters on
+`GQ` loses nothing. But the rule that separates the two outcomes is rounding, and it shows:
+this is where the same reads under other sample names changed three genotypes between a call
+and `./.` (section 2.5; the last digits of the fitted numbers moved, and with them which rows
+round to equal).
+
+**Options.** (1) Leave it: §14 Q4 of `vcf_output.md` already leans against a quality floor, and
+these calls have low `GQ`. (2) Make the test "no two genotypes' likelihoods differ by more than
+the file can show", that is, every `PL` of the sample written as 0: then `GT` is `./.` exactly
+when the written `PL` says nothing, a reader can check the rule from the file alone, and no
+threshold is chosen that the format did not choose already. On the tomato calls it would turn
+5,417 genotypes (22 in 10,000) into `./.`. (3) A relative tolerance near the arithmetic's
+precision (1e-9): removes the dependence on rounding, keeps the 13-in-9,450 kind called.
+**Recommended: (2)**, for the reason that it is the only one of the three whose outcome can be
+read off the record. Not built: it changes calls, and the code's own comment decided otherwise.
+
 ## 4. Size
 
 *Pending for the cohort.* One sample, HG002 at 30 reads a position, the whole of chr20 (64.4 Mb),
