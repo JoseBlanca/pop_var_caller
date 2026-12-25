@@ -786,6 +786,15 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   seen in one sample at low depth that the full-depth calls of that sample do not confirm. The
   same run is the cohort check of the new defaults. The large cohort (thousands of samples) is
   not available: scale is measured on cloned samples only, for time and memory.
+- **The tomato check is done** (2026-12-25, `doc/devel/reports/tomato_low_depth_singletons_2026-12-25.md`;
+  63 accessions, 30 Mb of chromosome 1): SNPs called in one accession and not confirmed by its
+  left-out reads go from 632 of 90,281 judged on `main` to 1,164 of 91,661 on `principled` at 3
+  reads a position, and from 68 of 12,284 to 118 of 12,402 at 10. Of the ones only `principled`
+  calls, with three or more reads, about two in three have them all on one strand.
+- **Found by the same runs, and first in line:** at full depth the fit of misplaced reads takes
+  heterozygotes for homozygotes with half their reads misplaced (fitted share 0.2 to 0.5 in 11 of
+  72 read groups); SRS3394598 goes from 3,706 confident heterozygous SNPs on `main` to 0. Being
+  fixed on branch `floor-hets`.
 - Not read, rick went down: the genome with a factor of 2, and the tandem-repeat regions at 10
   and 300 reads (`~/dv-gap-day/false-snps-10x/arms/` on rick).
 - The suite compares the two callers at "all calls", which are different operating points: add
