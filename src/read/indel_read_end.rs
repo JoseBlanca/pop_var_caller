@@ -252,57 +252,6 @@ fn restores_lowered_qualities_of(value: Option<&str>) -> Result<bool, String> {
     }
 }
 
-/// **Which corrections of the left end's judgement are in force**: what
-/// `PVC_INDEL_READ_END_LEFT` asks for. None by default, which is the rule as it was measured.
-///
-/// The rule judges a read's right end and its left end by mirror-image steps, with one
-/// difference in the code: at a left end an indel is first slid right through the repeat it lies
-/// in, to find where the read's bases stop following the reference. The rewrite then writes the
-/// indel where other reads write it, at the repeat's start, as the right end does. Each
-/// correction below is a place where the left end's judgement still spoke of the slid indel
-/// (`doc/devel/reports/left_end_rewrites_2026-12-25.md`). Each is switched alone so that it can
-/// be measured alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct LeftEndCorrections {
-    /// A left end asks whether a deletion lies inside the stretch the walk covers
-    /// ([`IndelReadEnds::walk_within`]) of the deletion as the rewrite writes it, as the right
-    /// end does, and not of the deletion slid to the far end of its repeat. Without it, where
-    /// the stretch ends inside a repeat, a right end is rewritten and the mirror-image left end
-    /// is left as aligned.
-    pub ground_where_written: bool,
-}
-
-impl LeftEndCorrections {
-    /// What a value of `PVC_INDEL_READ_END_LEFT` asks for, `None` for unset.
-    ///
-    /// # Errors
-    /// A value that names no setting: a mistyped switch must not run as the default.
-    pub(crate) fn parse(value: Option<&str>) -> Result<Self, String> {
-        match value {
-            None | Some("off") => Ok(Self::default()),
-            Some("ground") => Ok(Self {
-                ground_where_written: true,
-            }),
-            Some(other) => Err(format!(
-                "PVC_INDEL_READ_END_LEFT={other} names no setting: off or ground"
-            )),
-        }
-    }
-
-    /// The corrections `PVC_INDEL_READ_END_LEFT` names. Read once a process.
-    ///
-    /// # Panics
-    /// On a value that names no setting.
-    #[must_use]
-    pub fn from_environment() -> Self {
-        static CORRECTIONS: std::sync::OnceLock<LeftEndCorrections> = std::sync::OnceLock::new();
-        *CORRECTIONS.get_or_init(|| {
-            let value = std::env::var("PVC_INDEL_READ_END_LEFT").ok();
-            Self::parse(value.as_deref()).unwrap_or_else(|message| panic!("{message}"))
-        })
-    }
-}
-
 /// Base index 0 to 3 for `A`, `C`, `G`, `T` in either case, 4 for anything else.
 fn base_index(base: u8) -> u8 {
     match base {
@@ -451,9 +400,6 @@ pub struct IndelReadEnds {
     /// Whether a rewritten end gets back the qualities the shift check lowered
     /// ([`restoring_lowered_qualities`](Self::restoring_lowered_qualities)).
     restores_lowered: bool,
-    /// The corrections of the left end's judgement in force
-    /// ([`correcting_left_ends`](Self::correcting_left_ends)).
-    left: LeftEndCorrections,
 }
 
 impl Default for IndelReadEnds {
@@ -479,7 +425,6 @@ impl IndelReadEnds {
             counts: RereadCounts::default(),
             ground: None,
             restores_lowered: false,
-            left: LeftEndCorrections::default(),
         }
     }
 
@@ -509,14 +454,6 @@ impl IndelReadEnds {
     #[must_use]
     pub fn restoring_lowered_qualities(mut self, on: bool) -> Self {
         self.restores_lowered = on;
-        self
-    }
-
-    /// **The same rule with these corrections of the left end's judgement**
-    /// ([`LeftEndCorrections`]). None in a rule just built.
-    #[must_use]
-    pub fn correcting_left_ends(mut self, corrections: LeftEndCorrections) -> Self {
-        self.left = corrections;
         self
     }
 
@@ -1247,16 +1184,7 @@ impl IndelReadEnds {
             if pivot < first || (lead == 0 && pivot == first) {
                 continue;
             }
-            // The rewrite writes the deletion after `anchor`, wherever the slide took it
-            // (`apply_left`), and that is the deletion the walk would cut at the edge of its
-            // ground. Without the correction the slid deletion is asked about, as when the left
-            // end wrote it slid.
-            let last_deleted = if self.left.ground_where_written {
-                anchor + deleted
-            } else {
-                anchor + slide + deleted
-            };
-            if deleted > 0 && !self.deletion_is_the_walks(anchor, last_deleted) {
+            if deleted > 0 && !self.deletion_is_the_walks(anchor, anchor + slide + deleted) {
                 continue;
             }
             if !clip_differs && first_mismatch.is_none_or(|p| p >= pivot) {
@@ -1880,38 +1808,11 @@ mod tests {
         ground: Option<(u64, u64)>,
         restores: bool,
     ) -> Vec<PreparedRead> {
-        judged_under(
-            contig,
-            reads,
-            ground,
-            restores,
-            LeftEndCorrections::default(),
-        )
-    }
-
-    /// [`judged_on`] with corrections of the left end's judgement in force.
-    fn judged_correcting(
-        contig: Vec<u8>,
-        reads: Vec<PreparedRead>,
-        ground: Option<(u64, u64)>,
-        corrections: LeftEndCorrections,
-    ) -> Vec<PreparedRead> {
-        judged_under(contig, reads, ground, false, corrections)
-    }
-
-    fn judged_under(
-        contig: Vec<u8>,
-        mut reads: Vec<PreparedRead>,
-        ground: Option<(u64, u64)>,
-        restores: bool,
-        corrections: LeftEndCorrections,
-    ) -> Vec<PreparedRead> {
         reads.sort_by_key(|r| r.alignment_start);
         let reference = InMemoryRefSeq::from_contigs(vec![contig]);
         let mut lookahead = MisplacementLookahead::new(DEFAULT_MODEL)
             .with_read_ends(true)
-            .with_restored_qualities(restores)
-            .with_left_end_corrections(corrections);
+            .with_restored_qualities(restores);
         if let Some((first, last)) = ground {
             lookahead.walk_read_ends_within(first, last);
         }
@@ -4954,64 +4855,6 @@ mod tests {
             let left = named(&out, "left");
             assert_eq!(left.cigar, REWRITTEN_LEFT, "{last}");
             assert_eq!(left.alignment_start, 148, "{last}");
-        }
-    }
-
-    /// **With the correction, a left end is bounded by the walk's ground as the right end is**:
-    /// by the deletion as it is written. The reads of the test above. Where the ground ends
-    /// inside the run (at 150, 155 or 158) the deletion written after 149 lies inside it, and
-    /// the left end is rewritten to it, starting one base earlier. A ground that ends at 149
-    /// does not hold the deleted base, and the end stays as aligned.
-    ///
-    /// Without the correction the same left end stays as aligned for the three grounds that
-    /// end inside the run: the rule as it was measured, asserted here so that the default
-    /// cannot change unnoticed.
-    #[test]
-    fn with_the_correction_a_left_end_is_bounded_by_the_ground_where_its_deletion_is_written() {
-        let contig = with_a_run(150..=159);
-        let reads = || two_ends_at_a_deletion_in_a_run(&contig, b"AAAAAAAAA");
-        let corrected = LeftEndCorrections {
-            ground_where_written: true,
-            ..LeftEndCorrections::default()
-        };
-        for last in [150, 155, 158, 159, 400] {
-            let out = judged_correcting(contig.clone(), reads(), Some((1, last)), corrected);
-            assert_eq!(named(&out, "right").cigar, REWRITTEN_RIGHT, "{last}");
-            let left = named(&out, "left");
-            assert_eq!(left.cigar, REWRITTEN_LEFT, "{last}");
-            assert_eq!(left.alignment_start, 148, "{last}");
-        }
-        let out = judged_correcting(contig.clone(), reads(), Some((1, 149)), corrected);
-        assert_eq!(named(&out, "right").cigar, vec![CigarOp::Match(102)]);
-        assert_eq!(named(&out, "left").cigar, vec![CigarOp::Match(102)]);
-        // A ground that begins after the anchor does not hold the deletion either.
-        let out = judged_correcting(contig.clone(), reads(), Some((150, 400)), corrected);
-        assert_eq!(named(&out, "left").cigar, vec![CigarOp::Match(102)]);
-
-        for last in [150, 155, 158] {
-            let out = judged_on(contig.clone(), reads(), Some((1, last)));
-            let left = named(&out, "left");
-            assert_eq!(left.cigar, vec![CigarOp::Match(102)], "{last}");
-            assert_eq!(left.alignment_start, 149, "{last}");
-        }
-    }
-
-    /// `PVC_INDEL_READ_END_LEFT` names no correction unless it says one, and refuses a value
-    /// that names none.
-    #[test]
-    fn the_left_end_corrections_are_off_unless_named() {
-        let none = LeftEndCorrections::default();
-        assert!(!none.ground_where_written);
-        assert_eq!(LeftEndCorrections::parse(None), Ok(none));
-        assert_eq!(LeftEndCorrections::parse(Some("off")), Ok(none));
-        assert!(
-            LeftEndCorrections::parse(Some("ground"))
-                .expect("a setting")
-                .ground_where_written
-        );
-        for refused in ["", "on", "Ground", "slid"] {
-            let message = LeftEndCorrections::parse(Some(refused)).expect_err(refused);
-            assert!(message.contains("PVC_INDEL_READ_END_LEFT"), "{message}");
         }
     }
 

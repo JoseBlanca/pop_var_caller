@@ -1918,9 +1918,6 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
                 .with_read_ends(crate::read::indel_read_end::in_force_from_environment())
                 .with_restored_qualities(
                     crate::read::indel_read_end::restores_lowered_qualities_from_environment(),
-                )
-                .with_left_end_corrections(
-                    crate::read::indel_read_end::LeftEndCorrections::from_environment(),
                 ),
             prepared_ended: true,
             reference: Arc::clone(&self.reference),
