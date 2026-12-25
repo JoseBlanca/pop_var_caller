@@ -34,7 +34,8 @@ too).
    (1 in 28); on 16 accessions at 3 reads a position 5,948 of 315,648, two of them a
    different genotype in the same accessions at full depth. **Fixed as far as no design is needed**
    (8e9de19f, its own commit, droppable): such a genotype now gets the `GQ` it had before the
-   rewrite, or 30. No genotype changes. The rest is a decision for the owner (section 3.1).
+   rewrite, or 30. No genotype changes. The rest was a decision for the owner (section 3.1);
+   **it has since been built: section 7**, which replaces the interim rule.
 2. **A genotype probability above one**, `GP` `0,0,1.001`. Fixed (09a0c9d8); no genotype or `GQ`
    changes, QUAL rises by 0.1 in 5 of 43,531 records on 63 tomato accessions.
 3. **`GT` is not always the most probable genotype in `GP`** in those records (38 genotypes of
@@ -219,7 +220,8 @@ changes. Of the 96,751 on 63 accessions, 93,978 take the window's `GQ` (31 to 98
 written 30. On 16 accessions at 3 reads a position: 5,611 and 337; 52 genotypes remain at 99,
 and none of the 10 comparable with full depth differs.
 
-**What is left, for the owner.** A genotype written 30 by this rule can deserve more. Three
+**What was left** (option 1 below has since been built: section 7). A genotype written 30 by
+this rule can deserve more. Three
 tomato accessions at 6 to 40 reads a position, SL4.0ch01:2888817, sample SRS3394550, flank
 record `1/1`: `--explain-loci` gives the window genotypes that carry the reference base there a
 summed posterior of 0.000194, which is **`GQ` 37**; the window's `GQ` is 3 (its repeat genotype
@@ -304,8 +306,9 @@ lists the rounding's consequences (07e7e0a9).
   (SL4.0ch01:2014280, sample SRS3394577, 63 accessions: the row sums to 0.990) gives flank
   records `0.892,0.001,0.097` and `0.871,0.001,0.118`. `vcf_output.md` §7.2 allows 0.0005 a
   genotype, which a three-genotype row summed from 66 does not keep: 415 rows of 2,742,453 on 63
-  accessions, and still reported by the checking script after the fixes. Goes away with option
-  1 of 3.1.
+  accessions, and still reported by the checking script after the fixes. Gone with section 7:
+  those two rows are now `0.899,0.003,0.097` and `0.877,0.004,0.119`, and the script reports no
+  row.
 - **The same reads under a second sample name and read-group name are not scored
   identically.** HG002 at 30 reads a position beside a copy of itself renamed `HG002twin` (trio
   regions): no genotype differs in either route, but `PL` differs by 1 or 2 units in 284 of 546
@@ -356,7 +359,9 @@ lists the rounding's consequences (07e7e0a9).
   a repeat record's QUAL is written as a whole number equal to the reference genotype's `PL`;
   with two samples it comes from the cohort's formula. Not looked into further; it is a
   difference between the one-sample rule and the cohort rule, not an effect of the empty
-  sample's reads.
+  sample's reads. (Looked into in section 7: the whole number was the last step's, which
+  replaced a reference posterior that rounded to 0 by the genotype's `PL`. A record whose
+  alleles are the window's now keeps the window's QUAL.)
 - **A file whose every read is filtered out gives an empty VCF and exit status 0**, and the
   reason is in the log file at DEBUG level only (`every read filtered out: HG002`, `0 reads
   kept, 17190 dropped by the read filters`). Seen with a file without base qualities, one with
@@ -408,7 +413,8 @@ No other job was touched.
   - 09a0c9d8 the genotype probability above one (3.2);
   - 07e7e0a9 the specification's account of the rounding (3.3);
   - 8e9de19f `GQ` where a probability rounds to one (3.1), last so that it can be dropped;
-  - this report and the entry in `doc/devel/todo.md`, topic 14.
+  - this report and the entry in `doc/devel/todo.md`, topic 14;
+  - after d7dfca26, the unrounded posteriors for the last step (section 7).
 - **On rick, `~/dv-gap-day/review-behaviour/`** (17 GB: 8.9 GB the clone and its builds, 4.7 GB the outputs, 2.0 GB the read files), all of it made by this review and
   none of it needed once the report is read: `inputs/` (the subsampled and altered read files),
   `runs/` (every output, log and psp), `src/` (a clone with three builds), `bin/` (the two
@@ -418,3 +424,162 @@ No other job was touched.
   session.
 - **The scripts of the runs**, as run, are also in the worktree's untracked `tmp/rick/`.
 
+## 7. Added 2026-12-25: the last step reads the unrounded posteriors (option 1 of 3.1)
+
+Built after the review, on the same branch, as the commits after d7dfca26. It replaces the
+interim rule of 8e9de19f and the limit of 09a0c9d8, whose code is gone; their tests remain and
+pass.
+
+**What was built.** The step that rewrites a repeat record (`src/vcf/str_split.rs`) now writes
+each figure as calling's own number rounded once, by one of two rules:
+
+- **A record whose alleles are the window's one for one keeps the window's `GQ`, `GP` and
+  QUAL.** That is every record cut from a window with two alleles, every record written
+  trimmed, and a repeat record whose window alleles differ in the repeat alone. Its genotypes
+  are the window's genotypes, so calling's figures for them are already in the line and nothing
+  is computed again.
+- **A record in which two or more window alleles become one** (a flank base several alleles
+  share) gets sums of the window's posteriors **unrounded**: `GP` is the sum for each genotype,
+  `GQ` is `−10·log₁₀(1 − p)` of the written genotype's sum (the same function calling uses,
+  `quality_of_a_genotype_this_probable`), QUAL is the chance that no sample carries a
+  non-reference allele of the record, no higher than the window's.
+
+**How the posteriors reach the step.** In the record's line, under an internal `FORMAT` key,
+`_PVC_GP`, that the step reads and removes (`src/vcf/unrounded_posteriors.rs`): each
+probability with all its 64 bits, as 11 characters. A value carried in memory beside the record
+was looked at first and does not work: between the encoder and this step the line is written
+to the hidden-duplication filter's file on disk (which a resumed run reads back with another
+process), rewritten by refinement, and rewritten by phase from reads, and all three handle
+text. A side channel would have to be threaded through, stored in, and kept in step by each of
+them; the line already is the thing all three carry, and the step already takes two facts that
+way (`_PVC_WUNCLEAN`, `_PVC_FLANKREC`). Refinement keeps the key in step with the row it
+writes: where it calls a sample again it puts its own unrounded row there.
+
+**Only a line that can need the rows carries them**: a window record with three or more
+alleles of which at least one changes a flank base, and a flank record of the
+hidden-duplication filter with three or more alleles. A line that needs them and arrives
+without them is written whole, trimmed, not cut from rounded numbers. The format number of the
+hidden-duplication filter's file goes from 3 to 4, so a build refuses to resume from the other's
+file, and the longest line that file accepts goes from 16 to 64 MiB.
+
+**What changes**, measured on rick with the review's psp files and fitted parameters
+(`call-from-psps`, 4 threads), the new build against 56438546 and against 8e9de19f. Counts are
+genotypes for `GQ` and `GP`, records for QUAL.
+
+| input | records | cut by the step | of them with sums | against 56438546: `GQ` | `GP` | QUAL | against 8e9de19f: `GQ` | `GP` | QUAL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| HG002 alone, 30 reads a position, 572 kb | 897 | 84 | 1 | 46 | 0 | 13 | 2 | 0 | 13 |
+| 16 tomato accessions at 3 reads a position, 2 Mb | 19,728 | 1,266 | 192 | 7,957 | 1,052 | 285 | 2,828 | 1,042 | 285 |
+| 16 tomato accessions at 6 to 40, 2 Mb | 25,321 | 1,689 | 417 | 19,187 | 690 | 429 | 4,973 | 680 | 429 |
+| 63 tomato accessions at 6 to 40, 2 Mb | 43,531 | 2,085 | 862 | 100,615 | 5,770 | 648 | 37,549 | 5,609 | 648 |
+
+- **No `GT`, `PL`, `AD`, `DP`, INFO or FILTER value changes, in any input, and no record the
+  step did not cut changes** (checked with a build that marks the records the step cuts and is
+  otherwise the same; 41,446 of the 43,531 records on 63 accessions are untouched and
+  identical).
+- **`GQ` against 56438546**, 63 accessions: 97,362 lowered and 3,253 raised. Of the 96,751
+  genotypes the defect wrote at 99, 94,352 leave it and 2,399 stay, now because their summed
+  posterior deserves it. The other lowered ones are the same rounding at lower probabilities: a
+  posterior of 0.9987, say, is 0.999 in the line's `GP`, which read back gives 30 where calling's
+  figure is 29.
+- **`GQ` against 8e9de19f**, 63 accessions: 34,380 raised (the flank genotypes the interim
+  rule held at 30 or at the window's figure, 2,399 of them to 99) and 3,169 lowered (the
+  rounding just described).
+- **`GP`** changes only in records with sums. No row sums to 0.99 any more and no entry is
+  above one.
+- **QUAL** changes in 648 records on 63 accessions. In the 862 with sums it changes in 605: 549
+  lowered, 56 raised, the middle change −28.4; 6 cross 30. The old figure replaced a reference
+  posterior that rounded to 0 by the genotype's `PL`, which overstates. In records kept one for
+  one it rises in 43 and falls in none, the middle rise 78.3, and 3 cross 30: the old figure was
+  recomputed from rounded rows, the new one is the window's. **This second part is a choice**:
+  see "Decisions" below.
+
+`scripts/vcf_wellformed_check.py` on the four new files: exit status 0 and no fault. On 63
+accessions it reported 169 entries above one and 415 rows not summing to one for 56438546, and
+the 415 rows for 8e9de19f. The 38 genotypes that are not the most probable of their `GP` remain
+(3.3, by construction).
+
+**The real sites.**
+
+| site, sample | 56438546 | 8e9de19f | now |
+|---|---|---|---|
+| 16 accessions at 3 reads, SL4.0ch01:2849491 `A>C`, SRS3394557 (flank record) | `1/1:99`, `GP 0,0,1` | `1/1:33` | `1/1:36`, `GP 0,0,1` |
+| the same window's repeat record, 2849481 | `1/1:99` | `1/1:33` | `1/1:33` |
+| 16 accessions at 3 reads, SL4.0ch01:2000408 `TT>C,TTT`, three samples `0/0` | 99, 99, 99 | 41, 39, 35 | 41, 39, 35 |
+| 3 accessions, SL4.0ch01:2888817 `A>T`, SRS3394550 (flank record) | `1/1:99`, `GP 0,0,1.001`, QUAL 546.0 | `1/1:30`, `GP 0,0,1`, QUAL 546.0 | `1/1:37`, `GP 0,0,1`, QUAL 577.3 |
+| 63 accessions, SL4.0ch01:2014311 `C>T` and 2014312 `G>A`, SRS3394577 (flank records of the window at 2014280, 66 genotypes) | `GP 0.892,0.001,0.097` and `0.871,0.001,0.118` | the same | `GP 0.899,0.003,0.097` and `0.877,0.004,0.119` |
+| HG002 alone at 30 reads, chr1:25822523 `TTTTTT>T` | `1/1:99`, `PL 440,60,0`, QUAL 440.0 | `1/1:68`, QUAL 440.0 | `1/1:68`, QUAL 441.6, the window's |
+| 16 accessions at 3 reads, SL4.0ch01:3607828 `TT>TTT,A` | QUAL 21.5 | QUAL 21.5 | QUAL 108.8, the window's |
+
+At 2849491 the flank record's 36 is above the window's 33 because the flank genotype `1/1`
+gathers every window genotype with the changed base on both copies: the 0.999504 of the called
+one and the others' share. At 2888817 the figure is the 37 that 3.1 derived from
+`--explain-loci`.
+
+**Time and memory of the calling step**, measured, 4 threads, wall seconds and the most memory
+held:
+
+| input | 56438546 | now |
+|---|---|---|
+| HG002 alone, 30 reads a position | 8.4 s, 108 MB | 8.0 s, 110 MB |
+| 16 accessions at 3 reads | 9.5 s, 134 MB | 8.9 s, 145 MB |
+| 16 accessions at 6 to 40 | 20.4 s, 180 MB | 20.6 s, 178 MB |
+| 63 accessions at 6 to 40, three runs each | 112.4, 112.7, 112.4 s; 299, 301, 301 MB | 112.0, 112.1, 112.0 s; 304, 307, 296 MB |
+
+Two more runs of the 63 accessions with other builds of the same code (the one that marks the
+records, and a rebuild) took 112.3 s and 313 MB, and 113.0 s and 315 MB. So the five runs of
+this code held 296 to 315 MB, 307 on average, against 299 to 301 MB in the four runs without it
+(three of 56438546, one of 8e9de19f).
+
+**Time does not rise. Memory may rise by about 7 MB in 300 on 63 accessions (2%)**, which is
+within what one run varies by (19 MB between the five). The 11 MB at 16 accessions and 3 reads
+is one run each, and 8e9de19f, which carries nothing, held 146 MB there. **What is carried**: 11 characters a
+genotype a sample, on the lines named above only, from the encoder to the last step. Three
+alleles are 67 bytes a sample and ten are 606, beside about 50 and 400 for the same line
+without them. At three thousand samples that adds 1.8 MB to a ten-allele line and 17 MB to one
+with 32 alleles, the most a repeat is written with. **Thousands of samples were not run.**
+
+**With refinement** (`--refine-genotypes`, which rewrites the lines before this step), 16
+accessions at 3 reads a position, 56438546 against this build: the same 19,725 records; `GQ`
+changes in 11,484 genotypes, `GP` in 645, QUAL in 206 records; no `GT`, `PL` or `AD` changes,
+no record the step did not cut changes, the checking script reports no fault and no line of
+the file holds an internal key. 13.8 s and 152 MB against 13.8 s and 159 MB.
+
+**Tests.** Nine of the 22 tests of the step fail against the step as 8e9de19f has it (run:
+`13 passed; 9 failed`), among them the two real cases as fixtures
+(`a_flank_record_gets_the_quality_of_its_own_summed_posterior`, the 37 of SL4.0ch01:2888817;
+`a_records_probabilities_sum_to_one_within_their_own_rounding`, the 66-genotype row of
+SL4.0ch01:2014280) and `a_record_written_as_it_came_loses_the_internal_keys_and_nothing_else`.
+The tests of 8e9de19f and 09a0c9d8 are kept and pass
+(`a_posterior_that_rounds_to_one_does_not_make_a_genotype_certain`, the 33 of
+SL4.0ch01:2849491; `a_posterior_summed_from_a_rounded_row_is_never_above_one`), and
+`other_records_pass_through_untouched` holds a record the step does not cut to the same bytes.
+The whole suite on the final tree, in the development container on rick at 4 threads:
+`5955 passed; 0 failed; 15 ignored` for the library, and the eleven integration test files
+pass (81 tests, 1 ignored). `cargo clippy --lib --tests` adds no warning.
+
+**Does `main` have the defect?** Yes, by reading: `src/vcf/str_split.rs` and its tests are
+byte for byte the same on `main` (a08fbea1) and on 56438546 (`git diff --quiet`), so `main`
+writes the 99s, the entries above one and the rows at 0.99. Not run there.
+
+**The recorded checksums** (`src/cli/cross_platform_digests.rs`) do not move against 8e9de19f:
+their fixtures hold no record with sums, and a record kept one for one is written as 8e9de19f
+wrote it there. A first version of this change, which recomputed QUAL for every cut record
+from unrounded posteriors, did move one (the 21-sample fixture, `chrV:201`, QUAL 87.1 to 76.6;
+the old checksum came back with that version undone); it was replaced by the one-for-one rule
+above before anything was committed.
+
+**Decisions taken here that the owner may want otherwise.**
+
+1. **The posteriors travel in the line, not in memory**, for the reason given above. The
+   instruction named this the fallback.
+2. **A record kept one for one takes the window's QUAL.** Before, the step recomputed QUAL for
+   every record it cut as the product of the samples' reference posteriors, read from rounded
+   rows. For a record whose genotypes are the window's that product is another formula for a
+   number calling already has, and it is the reason a one-sample repeat record carried its
+   reference genotype's `PL` as QUAL (section 4). Keeping the window's raises QUAL in 43
+   records on 63 accessions and 130 on 16 accessions at 3 reads a position (25 of those cross
+   30). To undo it, compute the product for every cut record: the rows would then have to be
+   carried on every window line, not on 862 records' worth.
+3. **Refinement's own reading of a line's `GP` still uses the three decimals.** It was not part
+   of this defect and was left.

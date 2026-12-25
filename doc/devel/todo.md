@@ -498,10 +498,20 @@ removing a worktree loses no commit.
   repeat record with a change beside its repeat (`src/vcf/str_split.rs`), which works from the
   record's text line with `GP` at three decimals. Fixed: a `GP` entry of 1.001; **`GQ` 99
   written for every genotype whose probability rounds to one** (96,751 of 2,742,453 genotypes on
-  63 tomato accessions; now the record's `GQ` before the rewrite, or 30; its own commit, can be
-  dropped). **For the owner: carry the unrounded posteriors to that step** (the review's
-  recommendation), so that a flank record now written at 30 gets its own number and a row of
-  `GP` no longer sums to 0.99 (415 rows on 63 accessions). Also for the owner: a file whose
+  63 tomato accessions). **Built since, on the same branch (the review's section 7): the step
+  reads calling's posteriors unrounded**, which the encoder puts in the line under an internal
+  key the step removes (`src/vcf/unrounded_posteriors.rs`), on the lines that can need them
+  only. A record whose alleles are the window's keeps the window's `GQ`, `GP` and QUAL; a
+  record where two window alleles become one gets sums of the unrounded rows. Measured on 63
+  accessions against 56438546: `GQ` changes in 100,615 genotypes, `GP` in 5,770, QUAL in 648
+  of 43,531 records; no `GT`, `PL` or `AD` changes and no record the step did not cut changes;
+  no row of `GP` sums to 0.99 and none is above one; calling takes the same time (112.0 to
+  113.0 s against 112.4 to 112.7 s) and 307 MB on average against 300. **For the owner to confirm**: the
+  posteriors travel in the line and not in memory (the line is what the hidden-duplication
+  filter's file, refinement and phasing carry); a record kept one for one takes the window's
+  QUAL, which raises QUAL in 43 records on 63 accessions (3 cross 30) and ends the one-sample
+  repeat record whose QUAL was its reference genotype's `PL`. `main` has the same three
+  defects (the step's file is identical there). Also for the owner: a file whose
   every read is filtered out gives an empty VCF with the reason at DEBUG level only (print it
   as a warning). `scripts/vcf_wellformed_check.py` checks a VCF of pvc record by record. Not
   run: thousands of samples, a cohort at 300 reads a position beyond the trio
