@@ -2558,8 +2558,8 @@ mod tests {
         else {
             panic!("a misplacement section decodes to one");
         };
-        let before = fit_own_reads(&sites.fit_sites(), MapqSpan::up_to(60), true);
-        let after = fit_own_reads(&decoded.fit_sites(), MapqSpan::up_to(60), true);
+        let before = fit_own_reads(&sites.fit_sites(), MapqSpan::up_to(60), true, 1.0 / 3.0);
+        let after = fit_own_reads(&decoded.fit_sites(), MapqSpan::up_to(60), true, 1.0 / 3.0);
         assert!(before.classes[top].reads > 0.0 && before.classes[low].reads > 0.0);
         assert_eq!(after, before);
     }

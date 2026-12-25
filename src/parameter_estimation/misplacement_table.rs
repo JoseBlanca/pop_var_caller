@@ -669,9 +669,16 @@ pub fn settled_site_teaches(prior: [f64; 3], reads: &[ClassReads]) -> bool {
 ///    (at its stated chance where step 1 held fewer than [`MIN_CLASS_READS`] of its reads). So the
 ///    reads that decide a site's genotype are scored at a rate no collapsed repeat has raised.
 ///
-/// Each fit sets aside the sites it finds improbable ([`fit_setting_sites_aside`]).
+/// Each fit sets aside the sites it finds improbable ([`fit_setting_sites_aside`]), at the
+/// sample's `E[1 − p]`, `reference_in_foreign`: the chance that a foreign read shows the reference
+/// where this sample carries the alternative on both copies (spec §5.2).
 #[must_use]
-pub fn fit_own_reads(sites: &[FitSite], mapqs: MapqSpan, paired: bool) -> ReadGroupFit {
+pub fn fit_own_reads(
+    sites: &[FitSite],
+    mapqs: MapqSpan,
+    paired: bool,
+    reference_in_foreign: f64,
+) -> ReadGroupFit {
     let placement = floor_placement(paired);
     let floor_class = class_index(TOP_MAPQ_PART, placement);
     let at_the_top: Vec<FitSite> = sites
@@ -683,8 +690,13 @@ pub fn fit_own_reads(sites: &[FitSite], mapqs: MapqSpan, paired: bool) -> ReadGr
         })
         .cloned()
         .collect();
+    let aside = SetAside {
+        mapqs,
+        floor_class,
+        reference_in_foreign,
+    };
     let floor_from = |start_rate: f64| {
-        let fit = fit_setting_sites_aside(&at_the_top, mapqs, |kept| {
+        let fit = fit_setting_sites_aside(&at_the_top, aside, |kept| {
             fit_within_rounds(kept, MAX_ROUNDS, start_rate, None)
         });
         (pooled_floor(&fit, placement), fit)
@@ -697,7 +709,7 @@ pub fn fit_own_reads(sites: &[FitSite], mapqs: MapqSpan, paired: bool) -> ReadGr
     } else {
         stated_chance(TOP_MAPQ_PART, mapqs)
     };
-    let mut fit = fit_setting_sites_aside(sites, mapqs, |kept| {
+    let mut fit = fit_setting_sites_aside(sites, aside, |kept| {
         fit_within_rounds(kept, MAX_ROUNDS, START_RATE, Some((floor_class, held)))
     });
     fit.converged &= floor_fit.converged;
@@ -749,9 +761,16 @@ fn pooled_floor(fit: &ReadGroupFit, placement: usize) -> ClassFit {
 /// rates, and is set aside. Contamination raises the rates themselves, and the sites showing it
 /// stay. Measured on HG002 30x mixed with HG003: a fixed 5 % share set aside the contaminated
 /// sites, and the foreign share stopped near 1.4 % whatever the contamination.
+///
+/// **A site is judged as one where the other individual lacks the allele** (amended 2026-12-25).
+/// The floor `φ` is an average over the alternative homozygotes: at some of them a foreign read
+/// shows the reference always, at others never. Where it always does, the foreign share `s = φ /
+/// E[1 − p]` of the reads show it, not `φ`. Judged at `φ`, those sites of a deep contaminated
+/// sample were set aside as improbable, and the share came out low: at 200 reads a site and 10
+/// foreign reads in 100, 4 in 100.
 fn fit_setting_sites_aside(
     sites: &[FitSite],
-    mapqs: MapqSpan,
+    aside: SetAside,
     fit_kept: impl Fn(&[FitSite]) -> ReadGroupFit,
 ) -> ReadGroupFit {
     let mut fit = fit_kept(sites);
@@ -759,12 +778,13 @@ fn fit_setting_sites_aside(
     let mut unfingerprinted = Vec::new();
     for _ in 0..SET_ASIDE_ROUNDS {
         let mut set_aside = 0;
+        let foreign = aside.foreign_beyond_the_floor(&fit);
         let whole = research_switch("PVC_FINGERPRINT_SET_ASIDE") == Some("whole");
         let kept: Vec<FitSite> = sites
             .iter()
             .filter_map(|site| {
                 if whole {
-                    if site_improbable_under_aa(&site.reads, &fit, mapqs) {
+                    if site_improbable_under_aa(&site.reads, &fit, aside.mapqs, foreign) {
                         set_aside += 1;
                         return None;
                     }
@@ -772,7 +792,7 @@ fn fit_setting_sites_aside(
                 }
                 unfingerprinted.clear();
                 unfingerprinted.extend(site.reads.iter().filter(|r| !is_fingerprinted(r.class)));
-                if !site_improbable_under_aa(&unfingerprinted, &fit, mapqs) {
+                if !site_improbable_under_aa(&unfingerprinted, &fit, aside.mapqs, foreign) {
                     return Some(site.clone());
                 }
                 set_aside += 1;
@@ -807,13 +827,47 @@ fn fit_setting_sites_aside(
     fit
 }
 
+/// What [`fit_setting_sites_aside`] judges a site with, beside the fit in hand.
+#[derive(Clone, Copy)]
+struct SetAside {
+    mapqs: MapqSpan,
+    floor_class: usize,
+    /// `E[1 − p]`.
+    reference_in_foreign: f64,
+}
+
+impl SetAside {
+    /// How much more often than `φ` a read shows the reference at a site where every foreign read
+    /// does: `φ / E[1 − p] − φ`, the share capped at one half as [`foreign_share`] caps it.
+    fn foreign_beyond_the_floor(self, fit: &ReadGroupFit) -> f64 {
+        let floor = rate_to_judge_by(fit, self.floor_class, self.mapqs);
+        (foreign_share(floor, self.reference_in_foreign) - floor).max(0.0)
+    }
+}
+
+/// The rate class `class` is judged at: the fitted one, or the aligner's stated chance where the
+/// fit holds fewer than [`MIN_CLASS_READS`] reads of it.
+fn rate_to_judge_by(fit: &ReadGroupFit, class: usize, mapqs: MapqSpan) -> f64 {
+    let of_class = fit.classes[class];
+    if of_class.reads_seen >= MIN_CLASS_READS {
+        of_class.rate
+    } else {
+        stated_chance(mapq_part_of(class), mapqs)
+    }
+}
+
 /// **Whether a site that looks homozygous for the alternative shows more reference reads than
 /// `fit` allows**: two or more, under [`SET_ASIDE_SHARE`] of its reads, and the chance of that many
 /// or more below [`SET_ASIDE_TAIL`]. The count expected at an AA site is each read's class rate
-/// plus a third of its base error, summed; a class the fit holds fewer than [`MIN_CLASS_READS`]
+/// plus `foreign_beyond_the_floor` plus a third of its base error, summed; a class the fit holds fewer than [`MIN_CLASS_READS`]
 /// reads of counts at its stated chance. The tail is Poisson in that sum.
 #[must_use]
-pub fn site_improbable_under_aa(reads: &[ClassReads], fit: &ReadGroupFit, mapqs: MapqSpan) -> bool {
+pub fn site_improbable_under_aa(
+    reads: &[ClassReads],
+    fit: &ReadGroupFit,
+    mapqs: MapqSpan,
+    foreign_beyond_the_floor: f64,
+) -> bool {
     let reference: u32 = reads.iter().map(|r| r.reference).sum();
     let alternative: u32 = reads.iter().map(|r| r.alternative).sum();
     let total = f64::from(reference + alternative);
@@ -823,12 +877,7 @@ pub fn site_improbable_under_aa(reads: &[ClassReads], fit: &ReadGroupFit, mapqs:
     let expected: f64 = reads
         .iter()
         .map(|r| {
-            let class = fit.classes[r.class];
-            let rate = if class.reads_seen >= MIN_CLASS_READS {
-                class.rate
-            } else {
-                stated_chance(mapq_part_of(r.class), mapqs)
-            };
+            let rate = rate_to_judge_by(fit, r.class, mapqs) + foreign_beyond_the_floor;
             f64::from(r.reference + r.alternative) * (rate + r.error / 3.0)
         })
         .sum();
@@ -1880,7 +1929,7 @@ mod tests {
         let mut sites: Vec<FitSite> = (0..3_000).map(|_| aa(vec![])).collect();
         sites.extend((0..200).map(|_| aa(vec![reads(top, 4, 0), reads(top_f, 4, 1)])));
         sites.extend((0..200).map(|_| aa(vec![reads(top, 4, 0)])));
-        let fit = fit_own_reads(&sites, MapqSpan::up_to(60), true);
+        let fit = fit_own_reads(&sites, MapqSpan::up_to(60), true, 1.0 / 3.0);
         // The fingerprinted class learns from the sites set aside: 4 reads in 5 misplaced.
         let f = fit.classes[top_f];
         assert!(f.reads > 900.0, "{f:?}");
@@ -2097,7 +2146,12 @@ mod tests {
             alternative: 1_700,
             error: 1e-3,
         }];
-        assert!(!site_improbable_under_aa(&reads, &fit, MapqSpan::up_to(60)));
+        assert!(!site_improbable_under_aa(
+            &reads,
+            &fit,
+            MapqSpan::up_to(60),
+            0.0
+        ));
     }
 
     /// **The tail agrees with its direct sum on both sides of the mean.**
@@ -2333,11 +2387,7 @@ mod tests {
             }
             let (stopped, rounds, on_a_fall) = fit_stopped_on_the_likelihood_gain(&sites);
             assert_eq!((rounds, on_a_fall), (3, true));
-            assert!(
-                (stopped.stray - 0.898).abs() < 1e-3,
-                "{}",
-                stopped.stray
-            );
+            assert!((stopped.stray - 0.898).abs() < 1e-3, "{}", stopped.stray);
 
             let fit = fit_read_group(&sites);
             assert!(fit.converged, "not converged after {} rounds", fit.rounds);
@@ -2465,9 +2515,7 @@ mod tests {
                     "simulated {sites} sites at {depth} reads: rounds {rounds_before} -> {}, old rule \
                      stopped on a fall: {on_a_fall}, largest move of a class rate {worst:.4} Phred, \
                      v_RR {:.4} -> {:.4}",
-                    fit.rounds,
-                    before.stray,
-                    fit.stray_alternative
+                    fit.rounds, before.stray, fit.stray_alternative
                 );
                 assert!(worst < 0.05, "{worst} Phred");
             }
@@ -2524,8 +2572,8 @@ mod tests {
             let mapqs = MapqSpan::up_to(60);
             assert!((poisson_at_least(3, 0.3) - 0.003_599_5).abs() < 1e-6);
             assert!((poisson_at_least(0, 0.3) - 1.0).abs() < 1e-15);
-            assert!(!site_improbable_under_aa(&site(3, 197), &fit, mapqs));
-            assert!(site_improbable_under_aa(&site(4, 196), &fit, mapqs));
+            assert!(!site_improbable_under_aa(&site(3, 197), &fit, mapqs, 0.0));
+            assert!(site_improbable_under_aa(&site(4, 196), &fit, mapqs, 0.0));
             // One reference read in 1,000 of a class fitted at 1 in 10 million, error 1e-9: its
             // chance is 1 in 10,000, and still it sets nothing aside.
             let one = [ClassReads {
@@ -2538,10 +2586,11 @@ mod tests {
             assert!(!site_improbable_under_aa(
                 &one,
                 &fit_with(&[(k, 1e6, 1e-7)]),
-                mapqs
+                mapqs,
+                0.0
             ));
-            assert!(!site_improbable_under_aa(&site(4, 16), &fit, mapqs));
-            assert!(site_improbable_under_aa(&site(4, 17), &fit, mapqs));
+            assert!(!site_improbable_under_aa(&site(4, 16), &fit, mapqs, 0.0));
+            assert!(site_improbable_under_aa(&site(4, 17), &fit, mapqs, 0.0));
             // A class seen in fewer than 100 reads is judged by the aligner's stated chance for
             // its mapping quality (10^−2.45 = 0.0035 at mapping qualities 20 to 29), not by a
             // rate fitted on so little: 100 reads then expect 100·(0.0035 + 0.001) = 0.45
@@ -2555,11 +2604,12 @@ mod tests {
                 alternative: 97,
                 error: 0.003,
             }];
-            assert!(!site_improbable_under_aa(&three, &thin, mapqs));
+            assert!(!site_improbable_under_aa(&three, &thin, mapqs, 0.0));
             assert!(site_improbable_under_aa(
                 &three,
                 &fit_with(&[(low, 5_000.0, 1e-7)]),
-                mapqs
+                mapqs,
+                0.0
             ));
         }
     }
@@ -2611,9 +2661,9 @@ mod tests {
                         }
                     };
                     // The other individual's two copies at this site.
-                    let of_foreign =
-                        f64::from(u8::from(draws.next() < 2.0 / 3.0) + u8::from(draws.next() < 2.0 / 3.0))
-                            / 2.0;
+                    let of_foreign = f64::from(
+                        u8::from(draws.next() < 2.0 / 3.0) + u8::from(draws.next() < 2.0 / 3.0),
+                    ) / 2.0;
                     let mut reads = [TOP, LOW].map(|class| ClassReads {
                         class,
                         reference: 0,
@@ -2657,7 +2707,12 @@ mod tests {
         }
 
         fn floor_of(sample: Sample, seed: u64) -> (f64, ReadGroupFit) {
-            let fit = fit_own_reads(&sites_of(sample, seed), MapqSpan::up_to(60), true);
+            let fit = fit_own_reads(
+                &sites_of(sample, seed),
+                MapqSpan::up_to(60),
+                true,
+                1.0 / 3.0,
+            );
             let table = table_of(&fit, &[&fit], MapqSpan::up_to(60), true);
             (table.floor.expect("a floor"), fit)
         }
@@ -2726,7 +2781,11 @@ mod tests {
                         (share - foreign).abs() < (0.25 * foreign).max(0.005),
                         "{name}: planted {foreign}, recovered {share}"
                     );
-                    assert_eq!(fit.floor.expect("measured").doubt(1.0 / 3.0), None, "{name}");
+                    assert_eq!(
+                        fit.floor.expect("measured").doubt(1.0 / 3.0),
+                        None,
+                        "{name}"
+                    );
                 }
             }
         }
@@ -2758,7 +2817,7 @@ mod tests {
                 .map(|at| site(vec![top(u32::from(at % 4 == 0))]))
                 .collect();
             sites.extend((0..500).map(|_| site(vec![low, top(1)])));
-            let fit = fit_own_reads(&sites, MapqSpan::up_to(60), true);
+            let fit = fit_own_reads(&sites, MapqSpan::up_to(60), true, 1.0 / 3.0);
             let measured = fit.floor.expect("measured apart");
             assert_eq!(measured.sites, 500);
             assert!(
@@ -2771,7 +2830,7 @@ mod tests {
             let table = table_of(&fit, &[&fit], MapqSpan::up_to(60), true);
             assert_eq!(table.floor, Some(measured.class.rate));
             // Without one site of top-MAPQ reads alone there is no floor, and so no table.
-            let fit = fit_own_reads(&sites[500..], MapqSpan::up_to(60), true);
+            let fit = fit_own_reads(&sites[500..], MapqSpan::up_to(60), true, 1.0 / 3.0);
             let table = table_of(&fit, &[&fit], MapqSpan::up_to(60), true);
             assert_eq!(table.floor, None);
             assert!(table.entries.iter().all(Option::is_none));
@@ -2805,7 +2864,12 @@ mod tests {
                 doubt,
                 Some(FloorDoubt::MostReadsWouldBeForeign { .. })
             ));
-            assert!(doubt.expect("doubted").to_string().contains("a half or more"));
+            assert!(
+                doubt
+                    .expect("doubted")
+                    .to_string()
+                    .contains("a half or more")
+            );
             assert_eq!(floor(0.4, 0.8, 99.0).doubt(third), None);
         }
     }

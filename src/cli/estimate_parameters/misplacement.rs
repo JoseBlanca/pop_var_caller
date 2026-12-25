@@ -198,7 +198,13 @@ pub(super) fn section_from_the_census(
                     let stands_for: f64 = sites.iter().map(|site| site.weight).sum();
                     Fitted {
                         at,
-                        fit: fit_own_reads(&sites, group.mapqs, group.shape.paired),
+                        fit: fit_own_reads(
+                            &sites,
+                            group.mapqs,
+                            group.shape.paired,
+                            reference_in_foreign_of(group.sample, &fit.reference_in_foreign)
+                                .expected,
+                        ),
                         sites: stands_for.round() as u64,
                         offered: offered_count,
                         kept: sites.len(),
@@ -569,7 +575,7 @@ mod tests {
         let fitted = (0..3)
             .map(|at| Fitted {
                 at,
-                fit: fit_own_reads(&sites, MapqSpan::up_to(60), true),
+                fit: fit_own_reads(&sites, MapqSpan::up_to(60), true, 1.0 / 3.0),
                 sites: 2_000,
                 offered: 2_000,
                 kept: 2_000,
