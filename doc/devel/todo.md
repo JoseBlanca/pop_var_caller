@@ -592,6 +592,23 @@ removing a worktree loses no commit.
   rounds need not raise; it keeps its best iterate, so it was not changed, and whether it stops
   on a fall on real data is not measured; (c) not measured: a whole genome, HG06807, a
   contaminated sample.
+- **heterozygotes taken for misplaced reads** (branch `floor-hets`, on top of `misplacement-fit`,
+  not merged; report `doc/devel/reports/misplaced_reads_and_heterozygotes_2026-12-25.md`, spec
+  `read_stray.md` §3.3, amendment of 2026-12-25). In a genome with many collapsed copies the fit's
+  heterozygote slid to an alternative share of a tenth, and true heterozygotes were then read as
+  homozygotes with half their reads misplaced. Now a heterozygote is stated half and half, the
+  best-placed reads' share is measured only at sites whose reads all have the top mapping quality,
+  and a share the reads do not support is refused by name (`floor_not_credible`). **Measured:** 63
+  tomato accessions, 30 Mb: read groups with a share of 0.01 or more 28 of 72 → 0; confident
+  heterozygous SNPs in the 18 accessions concerned 13,248 → 76,407 (`main` 67,435). HG002 and
+  HG06807 (5 chromosomes, 30 reads): false SNPs 1,113 → 1,132 and 2,523 → 2,618, missed 3,377 →
+  3,361 and 8,014 → 7,955; at equal false calls, missed SNPs change by −4,336 to +47. This closes
+  (a) of the entry above. **Open, for the owner:** (1) the model change itself; (2) 43 of the 63
+  tomato samples now have inbreeding segments judged untrustworthy (33 before), which lowers the
+  quality of their homozygotes; (3) a read group of about 5 reads a position still gets a share
+  of 0.04 to 0.1 in such a genome (Python copy, thinned reads), because the census keeps the fit's
+  sites one read group at a time without positions; judging genotypes from the whole sample needs
+  a census format change.
 - **the small items the three reviews of 2026-12-25 left** (branch `review-small`, made from
   `review-tests`, not merged; report `doc/devel/reports/reviews/small_items_2026-12-25.md`). No
   call and no output file changes. Done: 8 spec sentences corrected after reading the code

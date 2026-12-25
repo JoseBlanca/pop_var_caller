@@ -417,8 +417,8 @@ of the sample:
 > support is not used.** Built on branch `floor-hets`; report, with the measurements:
 > `doc/devel/reports/misplaced_reads_and_heterozygotes_2026-12-25.md`.
 >
-> **What went wrong.** On tomato SRS3394598 (28 reads a position, its reads in two read groups) the
-> fit said that 48 and 58 in 100 of the best-placed reads were misplaced. A real heterozygote then
+> **What went wrong.** On tomato SRS3394598 the fit said that 48 and 50 in 100 of the
+> best-placed reads of its two read groups were misplaced. A real heterozygote then
 > scored as an alternative homozygote with half its reads misplaced, and calling lost it. The rates
 > did not start the error; the heterozygote's fitted share did. A plant genome holds thousands of
 > sites where the sample has more copies than the reference, and there the alternative is in a
