@@ -726,6 +726,25 @@ mod tests {
         ));
     }
 
+    /// **A sample written as `untrustworthy` is read, not refused** (spec §5: "An
+    /// `untrustworthy` sample in the file is not a refusal"), and comes back with that outcome,
+    /// no segment and its mixture, which is what lets calling name it in its log and call it at
+    /// its genome-wide coefficient.
+    #[test]
+    fn an_untrustworthy_sample_is_read_and_is_not_a_refusal() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let index: HashMap<String, u32> = HashMap::new();
+        let path = written_segments_file(
+            dir.path(),
+            &format!("sample\tplant\t0.250000\t0\t{UNTRUSTWORTHY}\n"),
+        );
+        let read = read_segments_file(&path, fingerprint_7_9(), &["plant".to_owned()], &index)
+            .expect("an untrustworthy sample is no refusal");
+        assert_eq!(read.len(), 1);
+        assert!(read[0].is_untrustworthy());
+        assert_eq!(read[0].segment_count(), 0);
+    }
+
     /// **A contig named `sample` is read as a segment.** Its line has three fields; a sample line
     /// has five.
     #[test]
