@@ -777,6 +777,36 @@ mod tests {
         );
     }
 
+    /// **A psp written again under the same sample name is another set** (spec §5: the
+    /// `psp-set-digest` takes each psp's sample name **and footer**). Two files for the sample
+    /// `plant_a`, one holding one record and one holding two: their footers differ (the index and
+    /// the trailer lie elsewhere), and so do the fingerprints. A fingerprint of the names alone
+    /// would call with segments estimated from reads the file no longer holds.
+    #[test]
+    fn the_psp_set_digest_tells_a_psp_from_one_written_again_under_the_same_name() {
+        use crate::psp::writer::PspWriter;
+        use crate::psp::writer::tests_support::{a_header, a_record};
+        let dir = tempfile::tempdir().expect("a directory");
+        let psp_of = |file: &str, records: u64| {
+            let path = dir.path().join(file);
+            let mut header = a_header(1_000_000);
+            header.sample = "plant_a".to_owned();
+            let mut writer = PspWriter::create(&path, header).expect("a header");
+            for record in 0..records {
+                writer
+                    .push(&a_record(0, 500 + 100 * record, 1))
+                    .expect("a record");
+            }
+            let _ = writer.finish(b"a summary").expect("it finishes");
+            path
+        };
+        let (first, again) = (psp_of("first.psp", 1), psp_of("again.psp", 2));
+        assert_ne!(
+            psp_set_digest_of(&[first]).expect("it opens"),
+            psp_set_digest_of(&[again]).expect("it opens"),
+        );
+    }
+
     /// **The listing names the samples whose segments could not be trusted and no other**, each
     /// with the two numbers of its own row that ruled it out; with no such sample there is no
     /// listing. (Added by the review of the tests of 2026-12-25: the listing had no test, and
