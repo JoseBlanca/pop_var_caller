@@ -559,6 +559,22 @@ removing a worktree loses no commit.
   disk); 8 spec sentences that say something the code does not do, each with a recommendation;
   `RunError::MixedReadStray` has no test; the golden parameters files hold no `[autozygosity]`
   and no `[misplacement]` section; the varying fixture cohort ties each allele to one read group
+- **review of 2026-12-25, the same question for the older new code** (branch `review-tests2`,
+  not merged; review `doc/devel/reports/reviews/tests_of_the_older_new_code_2026-12-25.md`).
+  877 deliberate wrong changes, one at a time, to the exact posterior, the inbreeding-segment
+  model, the base-quality recalibration, the misplaced-read tables, the genetic groups and the
+  quality correction: 587 failed a test before (63 of them only a checksum of a whole run's
+  output), 672 do now; 41 tests added, tests only, no program code changed; 24 changes cannot
+  change a result and 181 are listed in the report, by file and line, and not closed. **Open,
+  for the owner** (report §4.1, §1.3, §1.2, §1.1): (1) **the misplacement fit stops at the first
+  round whose log-likelihood falls**, which can be far from where its own updates settle (a
+  ten-site fixture stops after 3 of 300 rounds with one value at 0.898 against 0.394); what it
+  does to a real table is not measured; (2) at three or more alleles the posterior differs from
+  the integral over every allele's frequency by up to 0.37 on small shallow cohorts, the call
+  unchanged, and the spec gives no figure for the probabilities; (3) the grouped posterior is
+  up to 1 in 1,000 from the dense grid when groups have unequal F_ST and samples uneven shares
+  (the tests assert 1 in 10,000 with equal ones); (4) the two-allele posterior is up to 4 in
+  10,000 from the exact integral at 200 samples under seeds other than the default.
 - **the small items the three reviews of 2026-12-25 left** (branch `review-small`, made from
   `review-tests`, not merged; report `doc/devel/reports/reviews/small_items_2026-12-25.md`). No
   call and no output file changes. Done: 8 spec sentences corrected after reading the code
