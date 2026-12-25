@@ -602,3 +602,171 @@ fn in_one_group_a_sample_alone_in_carrying_an_allele_is_called_in_a_cohort_of_th
         assert!(posterior[called] > 0.99, "{carrier:?}: {posterior:?}");
     }
 }
+
+// ---------------------------------------------------------------- review of 2026-12-25
+//
+// Tests added by `tests_of_the_older_new_code_2026-12-25.md`: the method against the integral
+// over every allele's frequency, worked here by expanding the integrand.
+
+/// A polynomial in the allele frequencies: exponents → coefficient.
+type Poly = std::collections::BTreeMap<Vec<u8>, f64>;
+
+fn poly_mul(x: &Poly, y: &Poly) -> Poly {
+    let mut out = Poly::new();
+    for (ex, cx) in x {
+        for (ey, cy) in y {
+            let e: Vec<u8> = ex.iter().zip(ey).map(|(a, b)| a + b).collect();
+            *out.entry(e).or_insert(0.0) += cx * cy;
+        }
+    }
+    out
+}
+
+/// `P(genotype (a, b) | p, F)` as a polynomial.
+fn genotype_poly(k: usize, a: usize, b: usize, f: f64) -> Poly {
+    let mut out = Poly::new();
+    let mut e = vec![0u8; k];
+    e[a] += 1;
+    e[b] += 1;
+    if a == b {
+        out.insert(e, 1.0 - f);
+        let mut e1 = vec![0u8; k];
+        e1[a] = 1;
+        out.insert(e1, f);
+    } else {
+        out.insert(e, 2.0 * (1.0 - f));
+    }
+    out
+}
+
+fn dirichlet_mean(poly: &Poly, alpha: &[f64]) -> f64 {
+    let total: f64 = alpha.iter().sum();
+    poly.iter()
+        .map(|(e, c)| {
+            let mut v = *c;
+            let mut degree = 0;
+            for (k, &n) in e.iter().enumerate() {
+                for r in 0..n {
+                    v *= alpha[k] + f64::from(r);
+                }
+                degree += u32::from(n);
+            }
+            for r in 0..degree {
+                v /= total + f64::from(r);
+            }
+            v
+        })
+        .sum()
+}
+
+/// Every sample's posterior by expanding the integrand and integrating each monomial against
+/// the Dirichlet in closed form.
+fn exact_by_expansion(logs: &[Vec<LogProb>], fs: &[f64], alpha: &[f64]) -> Vec<Vec<f64>> {
+    let k = alpha.len();
+    let pairs: Vec<(usize, usize)> = (0..k).flat_map(|b| (0..=b).map(move |a| (a, b))).collect();
+    let read_poly = |j: usize| {
+        let mut out = Poly::new();
+        for (g, &(a, b)) in pairs.iter().enumerate() {
+            let l = float::exp(logs[j][g].get());
+            for (e, c) in genotype_poly(k, a, b, fs[j]) {
+                *out.entry(e).or_insert(0.0) += l * c;
+            }
+        }
+        out
+    };
+    (0..logs.len())
+        .map(|i| {
+            let mut others = Poly::new();
+            others.insert(vec![0u8; k], 1.0);
+            for j in 0..logs.len() {
+                if j != i {
+                    others = poly_mul(&others, &read_poly(j));
+                }
+            }
+            let mut post: Vec<f64> = pairs
+                .iter()
+                .enumerate()
+                .map(|(g, &(a, b))| {
+                    float::exp(logs[i][g].get())
+                        * dirichlet_mean(&poly_mul(&others, &genotype_poly(k, a, b, fs[i])), alpha)
+                })
+                .collect();
+            let total: f64 = post.iter().sum();
+            post.iter_mut().for_each(|v| *v /= total);
+            post
+        })
+        .collect()
+}
+
+fn run_in_one_group(logs: &[Vec<LogProb>], fs: &[f64], alpha: &[f64]) -> MinorAllelesScratch {
+    let table = GenotypeTable::build(Ploidy::DIPLOID, alpha.len());
+    let mut scratch = MinorAllelesScratch::default();
+    scratch.compute(
+        logs.iter().zip(fs).map(|(l, &f)| MultiAlleleRow {
+            log_likelihoods: l,
+            inbreeding: InbreedingF::try_new(f).unwrap(),
+            shares: &[1.0],
+        }),
+        &table.view(),
+        alpha,
+        &[],
+    );
+    scratch
+}
+
+
+fn largest_difference_from_the_expansion(
+    counts: &[Vec<u32>],
+    fs: &[f64],
+    alpha: &[f64],
+) -> f64 {
+    let logs: Vec<Vec<LogProb>> = counts.iter().map(|c| log_likelihoods(c)).collect();
+    let got = run_in_one_group(&logs, fs, alpha);
+    let want = exact_by_expansion(&logs, fs, alpha);
+    let mut worst = 0.0_f64;
+    for (row, want) in want.iter().enumerate() {
+        for (g, w) in got.posterior(row).iter().zip(want) {
+            worst = worst.max((g - w).abs());
+        }
+    }
+    worst
+}
+
+/// **Inbred samples at three alleles follow the integral over both frequencies.** The method
+/// takes the minor alleles together and then their shares (spec §2), which is not the exact
+/// integral; on these cohorts it is within 8 in 100,000 of it (measured), so three terms the
+/// prototype's fixtures leave free are held here: the likelihood of two minor copies identical
+/// by descent (one allele twice, not the lumped "two minor copies"), the `1 − u` of a share's
+/// by-descent term, and the inbreeding applied once in the share integral. Each, changed, moves
+/// one of these by 3 to 400 in 10,000.
+#[test]
+fn inbred_samples_at_three_alleles_follow_the_integral_over_both_frequencies() {
+    let deep = vec![vec![6, 0, 0], vec![3, 3, 0], vec![0, 4, 2], vec![5, 0, 1], vec![2, 0, 2]];
+    let two_carriers = vec![vec![3, 0, 0], vec![0, 2, 2], vec![0, 2, 2]];
+    for (counts, alpha) in [
+        (&deep, vec![1.0, 0.5, 0.3]),
+        (&deep, vec![0.2, 0.2, 0.2]),
+        (&two_carriers, seed(3)),
+    ] {
+        let fs = vec![0.5; counts.len()];
+        let worst = largest_difference_from_the_expansion(counts, &fs, &alpha);
+        assert!(worst < 1.5e-4, "seed {alpha:?}: largest difference {worst}");
+    }
+}
+
+/// **Four alleles follow it too, where the alleles are common or the reads are few.** Two
+/// things held: the by-descent term of a minor allele's share carries that allele's proportion
+/// among the rest (seed `[3, 2, 2, 1]`, every sample inbred at 0.5: within 8 in 100,000,
+/// measured), and the preliminary pass runs long enough to rank the alleles (two samples of
+/// three showing alleles 2 and 3 only, under a seed that makes the reference common a priori:
+/// one pass names the wrong major allele and the posteriors are off by 0.99; five give 7 in
+/// 10,000).
+#[test]
+fn four_alleles_follow_the_integral_over_every_frequency() {
+    let common = vec![vec![4, 0, 0, 0], vec![2, 2, 0, 0], vec![0, 0, 3, 1], vec![3, 0, 0, 2]];
+    let worst = largest_difference_from_the_expansion(&common, &[0.5; 4], &[3.0, 2.0, 2.0, 1.0]);
+    assert!(worst < 2e-4, "common alleles: largest difference {worst}");
+    let ranked_late = vec![vec![3, 0, 0, 0], vec![0, 0, 2, 2], vec![0, 0, 2, 2]];
+    let worst = largest_difference_from_the_expansion(&ranked_late, &[0.0, 0.9, 0.3], &seed(4));
+    assert!(worst < 2e-3, "two carriers of two rare alleles: largest difference {worst}");
+}
