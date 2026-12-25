@@ -762,6 +762,13 @@ merge — and not a second cut through the genome. Which axis is worth building 
   built from different reads — which is the whole point of naming it
   ([`Freshness`](../../../../src/parameter_estimation/joint/census_file.rs) turns the
   comparison into *use it*, *rebuild it*, or *refuse*).
+
+  *No longer so (noted 2026-12-25).* That consumer went when the census moved into the psp as
+  its trailer ([`psp_census_pair.md`](psp_census_pair.md) §3): a census that is part of the psp
+  names no psp, and the code has neither `PileupIdentity` nor `Freshness`. What a census is
+  judged by today is [`CensusVerdict`](../../../../src/run/census_freshness.rs). The two fields
+  stay in the header; the read filters are compared across a cohort's psps by the run report,
+  and the command line is compared by nothing.
 - **How the reads were prepared** (added 2026-12-24; reviews `psp_route_2026-12-23.md` §1,
   `shift_check_and_group_posterior_abort_2026-12-23.md` finding 7,
   `read_level_indel_rule_2026-12-23.md` finding 3). A psp holds reads after preparation: the shift
@@ -826,7 +833,8 @@ merge — and not a second cut through the genome. Which axis is worth building 
 - ~~How many records the file holds~~ — **dropped from the header (owner's ruling,
   2026-09-03).** The identity's second half travels *beside* the header rather than inside it:
   `PileupIdentity::of_header` already takes the count as its own argument, and the writer's
-  `WriteStats` supplies it at the one moment a census is built from a walk. A header written
+  `WriteStats` supplies it at the one moment a census is built from a walk (`PileupIdentity` has
+  since been removed, as noted above; the count is still not in the header). A header written
   before the first record cannot carry a count without being rewritten, and rewriting is what
   §6.3's invariance argument rules out.
 - **When the file was written.** Never compared — it is what makes §12's byte-identity oracle
@@ -837,6 +845,11 @@ merge — and not a second cut through the genome. Which axis is worth building 
 no psp outside the test suite predates them, so the only file a missing-field refusal can reach
 is a pre-ruling scratch file, and refusing it with a message naming the missing field is the
 accepted behaviour.
+
+*The paragraph below describes the code of 2026-09-03. `PileupIdentity` was removed with the
+census file kept beside the psp ([`psp_census_pair.md`](psp_census_pair.md) §3); the conclusion
+it draws, that the header may be laid out freely and may not leave out what §6.1 lists, still
+holds, now because §6.2's refusals read those fields (noted 2026-12-25).*
 
 **The census is the header's first consumer, and it is already built.** `PileupIdentity::of_header`
 takes the psp header's bytes and a record count and says only this: two psps with the same header

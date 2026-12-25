@@ -177,8 +177,11 @@ supplied file cannot be paired with a run at a different ploidy without saying s
 >
 > **Amended 2026-12-12.** **Format 13** adds an optional `[autozygosity]` section, each sample's
 > fitted model of autozygosity along its genome, written only when the windowed inbreeding runs
-> ([`local_autozygosity.md`](local_autozygosity.md) §4.3). No calling run reads it. A run reads
-> format 12 and 13; a format-12 file carrying the section is refused, naming it.
+> ([`local_autozygosity.md`](local_autozygosity.md) §4.3). No calling run reads a genotype prior
+> from it; `call-from-psps` reads whether it has rows, and two numbers of each untrustworthy
+> sample's row for its warning. On that date a run read format 12 and 13 (today 12 to 15, as
+> the `[misplacement]` section below says); a format-12 file carrying the section is refused,
+> naming it.
 >
 > **Amended 2026-12-24.** `estimate-parameters` writes the section, since it now estimates the
 > inbreeding segments, and no calling run writes into a parameters file. The section also says

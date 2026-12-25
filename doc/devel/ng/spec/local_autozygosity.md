@@ -102,8 +102,8 @@ fits per sample is not read for a sample with segments. It stays the prior for a
 finds not inbred (§3.6, revised 2026-12-13) and when calling does not use the segments
 (`call-from-psps --no-inbreeding-segments`, no parameters file, a parameters file that says none
 were estimated, or ploidy other than 2), and is still used by the hidden-duplication filter and the refinement decision (§5). A
-sample whose coefficient the user declared (`estimate-parameters --inbreeding`) is not evaluated and
-keeps the declared value.
+sample whose coefficient the user declared (`estimate-parameters --inbreeding`) keeps the declared
+value: no decision is taken for it and no segment is written (§3.6).
 
 **"Data elsewhere" excludes the site's own reads.** The site's genotype likelihoods enter calling
 through the likelihood. If they also decided the prior, the same reads would count twice, and a
@@ -386,7 +386,7 @@ quantities; leaving out the emission at `i` is the only change from the usual po
 
 | | what the model does |
 |---|---|
-| one sample (fewer than 5) | the sample's own genotype frequencies replace the cohort's (§3.2), and the decision (§3.6) finds the sample **not inbred**: called at its genome-wide coefficient, as today. The segments are still fitted and recorded. **Why**: HG002 alone comes out about a quarter autozygous with 0.19 a site of evidence, inside the simulated inbred lines' range, because against frequencies that are the same along the whole genome any stretch where both copies carry the population's common haplotype looks inbred (report §12) |
+| one sample (fewer than 5) | the sample's own genotype frequencies replace the cohort's (§3.2), and the decision (§3.6) finds the sample **not inbred**: called at its genome-wide coefficient, as today. The model is still fitted, and the sample's `[autozygosity]` row records the fitted values with `outcome = "not_inbred"`; no segment is written, as for any sample found not inbred. **Why**: HG002 alone comes out about a quarter autozygous with 0.19 a site of evidence, inside the simulated inbred lines' range, because against frequencies that are the same along the whole genome any stretch where both copies carry the population's common haplotype looks inbred (report §12) |
 | thousands of samples | each sample's model is fitted alone; the first pass writes three bytes a sample a site, and the fit reads them in batches sized to a memory budget (§4) |
 | about 3 reads a position | likelihoods, not calls (§3.2); state probabilities stay uncertain where sites are thin, and the coefficient falls back towards the sample's mixture |
 | hundreds of reads | likelihoods are sharp; a misplaced read pile that looks heterozygous inside an autozygous segment is taken by the cluster state when it is short (§3.3), and costs the autozygous state a factor of about 100 per site otherwise |
@@ -398,9 +398,12 @@ quantities; leaving out the emission at `i` is the only change from the usual po
 genome-wide coefficient; there is no such fallback now.*
 
 **The user chooses first.** A sample whose coefficient the user declared
-(`estimate-parameters --inbreeding`, recorded `supplied`) is not evaluated and keeps the declared
-value; `--inbreeding 0` is how the module is turned off for a cohort. Every other sample is
-evaluated, in two steps, from its own fit alone.
+(`estimate-parameters --inbreeding`, recorded `supplied`) keeps the declared value;
+`--inbreeding 0` is how the module is turned off for a cohort. What is left out for such a sample
+is the decision and the segments: its outcome is `declared` and its block in the segments file
+holds no segment. The model is still fitted for it, and its `[autozygosity]` row holds the fitted
+values beside that outcome (corrected 2026-12-25; this section said "is not evaluated"). Every
+other sample is evaluated, in two steps, from its own fit alone.
 
 **Step one: is the sample inbred anywhere?** In a cohort some samples may have no inbreeding at
 all, and that is a normal result. The step compares the segment model with the model in which no
@@ -443,7 +446,7 @@ carry `outcome`: `segments`, `not_inbred`, `untrustworthy` or `declared`. The ro
 `evidence_of_inbreeding` (the criterion's difference, not divided), `decided_share`,
 `expected_switches_per_mb`, `likelihood_gain_per_site` (over the not-inbred model) and
 `sites_per_mb`. For measurement only: `PVC_AUTOZYGOSITY_PRIOR=segments` or `=not_inbred` forces one
-outcome on every sample.
+outcome on every sample but a declared one, which stays `declared`.
 
 ## 4. Storage and memory
 
@@ -525,9 +528,10 @@ it is called at its genome-wide coefficient and named in the log (§3.6).
 
 **A parameters file edited by hand is one of these refusals** (review of 2026-12-25). The user
 guide tells the user to change a value by editing the file (`doc/user/parameters.md`, "Changing
-a value"); any edit outside `[autozygosity]` and the first pass's `[misplacement]` rows changes
+a value"); any change of a value outside `[autozygosity]` and the first pass's `[misplacement]` rows changes
 the `parameters-digest`, and the segments were estimated under the numbers the file held before
-it. The refusal says so and names `--no-inbreeding-segments`, which calls with the edited
+it. The digest is taken of the file as `pvc` writes it again after reading it, so an edit that
+reads back to the same values (spacing, a comment) does not change it. The refusal says so and names `--no-inbreeding-segments`, which calls with the edited
 numbers and each sample's genome-wide coefficient. Running `estimate-parameters` again is not a
 way to keep the edit: it fits every number anew. Until 2026-12-24 an edited file was called
 with segments, because the calling run estimated them itself under whatever file it was given;
@@ -536,8 +540,10 @@ whether that is wanted back is open (§7).
 **The fitted values** go into the parameters file, as the `[autozygosity]` section with one
 row a sample: `autozygous_segment_bp`, `non_autozygous_segment_bp`, `autozygous_share`,
 `false_heterozygote_rate`, `cluster_share`, `genotype_frequencies` (`cohort_frequency` or
-`own_genotype_frequencies`), `sites`, `segments`, and §3.6's `outcome` and measures. Calling reads
-no value from it. **The
+`own_genotype_frequencies`), `sites`, `segments`, and §3.6's `outcome` and measures. No genotype prior is
+read from it: `call-from-psps` reads whether the section has rows (the table below), and each
+untrustworthy sample's `expected_switches_per_mb` and `decided_share` for the warning that names
+it (§3.6). **The
 section is format 13** (2026-12-12, when the step was merged onto `principled`, whose files were
 format 12): a file stamped 12 that carries it is refused, naming the section, and a format-12 build
 refuses any format-13 file.
@@ -617,7 +623,7 @@ whose only word is `off` asks what the other words are. It is for comparing the 
 without the segments under one parameters file.
 
 **`estimate-parameters` has no option to leave the step out.** A user who knows the samples'
-breeding states it with `--inbreeding`, and the samples are then not evaluated (§3.6). For
+breeding states it with `--inbreeding`, and no decision is taken and no segment written for those samples (§3.6). For
 measurement only, `PVC_AUTOZYGOSITY=off` makes `estimate-parameters` skip the first pass and the
 fit; the parameters file then says that no segments were estimated (§4.3), holds no first-pass
 `[misplacement]` row, and is called with each sample's genome-wide coefficient. The comparison
@@ -625,6 +631,13 @@ scripts use it for runs that must match `call-from-alignments`, which has no seg
 (`scripts/run_invariance_oracle.sh`, `scripts/code_quality_oracle.sh`). The words the variable
 took while it chose what `call-from-psps` did (`estimate`, `use`, `estimate-and-call`) are
 refused when a command starts.
+
+**`PVC_AUTOZYGOSITY=off` on a calling run is refused where the run would call with segments**:
+`call-from-psps` without `--no-inbreeding-segments`, given a parameters file whose
+`[autozygosity]` section has rows. Until 2026-12-24 the variable made such a run call without
+them, and calling with them without a word would hand back other genotypes under the old
+setting. The refusal names the flag. Where the run calls without segments anyway (the flag, or a
+file that says none were estimated) the variable changes nothing and is not refused.
 
 **The same bytes as before the move, for a cohort called in one run.** The first pass is the
 same walk with the same settings, the fit is the same code, and the parameters file is carried
@@ -652,8 +665,10 @@ whatever the run.
 calling through `FrozenParameters::local_inbreeding`, so two runs in one process (the test suite)
 cannot read each other's. The `[autozygosity]` rows are in sample-name order, so the file, and
 the md5 the VCF header records of it, does not depend on the order the psps were named in.
-`PVC_AUTOZYGOSITY_KEEP_EMISSIONS` keeps the first pass's emission file for diagnosis
-(`examples/autozygosity_probe.rs` reads it); `PVC_AUTOZYGOSITY_PRIOR` and
+`PVC_AUTOZYGOSITY_KEEP_EMISSIONS`, set to any value, keeps the first pass's emission file for
+diagnosis (`examples/autozygosity_probe.rs` reads it). The value is not read: `0` keeps the file,
+and so does the variable set to nothing, where `PVC_AUTOZYGOSITY`, `PVC_AUTOZYGOSITY_PRIOR` and
+`PVC_AUTOZYGOSITY_CLUSTERS` set to nothing count as unset. `PVC_AUTOZYGOSITY_PRIOR` and
 `PVC_AUTOZYGOSITY_CLUSTERS` are read by `estimate-parameters`, which now runs the fit.
 
 **The logs.** The step's lines go into `estimate-parameters`' log (`--log`, or

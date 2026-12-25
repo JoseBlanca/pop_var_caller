@@ -1,5 +1,5 @@
 //! Tells the compiler which commit this build is made from, so that a psp file can record the
-//! build that wrote it (`src/build_commit.rs`; spec `run_streaming.md` §6.1).
+//! build that wrote it (`BUILD_COMMIT`, `src/cli/provenance.rs`; spec `run_streaming.md` §6.1).
 //!
 //! The answer is the last commit that changed anything the binary is compiled from, with
 //! `-dirty` after it when one of those files has an uncommitted change. It comes from
