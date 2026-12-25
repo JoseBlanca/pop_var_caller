@@ -434,7 +434,7 @@ pub enum ParametersFileError {
     /// [`CensusVerdict`](crate::run::CensusVerdict).)
     #[error(
         "the parameters file was fitted from other inputs: {field} is {in_the_file} in the file \
-         and {in_the_run} in this run"
+         and {in_the_run} in this run{which_differ}"
     )]
     FittedFromOtherInputs {
         /// **The key's path as the file spells it**, the same vocabulary [`Self::Meaningless`]
@@ -447,6 +447,14 @@ pub enum ParametersFileError {
         in_the_file: String,
         /// What this run has instead, rendered the same way.
         in_the_run: String,
+        /// **Which entries of two lists differ**, as the end of the sentence, with its own
+        /// opening `: `; empty where the two values are single values, which need no more.
+        ///
+        /// **A field of its own and not the tail of `in_the_run`**, because the sentence closes
+        /// with "in this run" after that value: with the clause inside it the refusal read
+        /// "…the file was fitted for 1 of its own ("HG004") this run does not have in this run"
+        /// (review of 2026-12-25).
+        which_differ: String,
     },
 }
 

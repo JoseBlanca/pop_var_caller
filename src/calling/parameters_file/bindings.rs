@@ -412,30 +412,40 @@ impl ParametersFile {
                 .difference(&this_runs_samples)
                 .copied()
                 .collect();
-            let mut in_the_run = a_list_of(
-                "samples",
-                this_runs_samples.iter().map(|name| format!("{name:?}")),
-            );
+            // **After the sentence's "in this run", not inside it**: each clause is a sentence
+            // part of its own, and the frame's closing words would otherwise follow "this run
+            // does not have".
+            let mut which_differ = Vec::new();
             if !missing.is_empty() {
-                in_the_run.push_str(&format!(
-                    "; nothing was fitted for {}",
-                    a_list_of("of them", missing.iter().map(|name| format!("{name:?}")))
+                which_differ.push(format!(
+                    "nothing was fitted for {}",
+                    a_list_of(
+                        "of this run's samples",
+                        missing.iter().map(|name| format!("{name:?}"))
+                    )
                 ));
             }
             if !stray.is_empty() {
-                in_the_run.push_str(&format!(
-                    "; the file was fitted for {} this run does not have",
-                    a_list_of("of its own", stray.iter().map(|name| format!("{name:?}")))
+                which_differ.push(format!(
+                    "the file was fitted for {} that this run does not have",
+                    a_list_of(
+                        "of its own samples",
+                        stray.iter().map(|name| format!("{name:?}"))
+                    )
                 ));
             }
-            return Err(fitted_from_other_inputs(
-                "fitted_from.samples",
-                a_list_of(
-                    "samples",
+            return Err(ParametersFileError::FittedFromOtherInputs {
+                field: "fitted_from.samples".to_owned(),
+                in_the_file: a_list_of(
+                    samples_for(the_files_samples.len()),
                     the_files_samples.iter().map(|name| format!("{name:?}")),
                 ),
-                in_the_run,
-            ));
+                in_the_run: a_list_of(
+                    samples_for(this_runs_samples.len()),
+                    this_runs_samples.iter().map(|name| format!("{name:?}")),
+                ),
+                which_differ: format!(": {}", which_differ.join("; ")),
+            });
         }
 
         // **Joined on the sample and the `@RG ID`, never on the row's number or its place in the
@@ -896,6 +906,11 @@ fn a_list_of(what: &str, entries: impl Iterator<Item = String>) -> String {
     format!("{} {what} ({shown}{tail})", entries.len())
 }
 
+/// `sample` for one, `samples` for any other number.
+fn samples_for(how_many: usize) -> &'static str {
+    if how_many == 1 { "sample" } else { "samples" }
+}
+
 /// One binding that does not hold, named with both values.
 fn fitted_from_other_inputs(
     field: impl Into<String>,
@@ -906,6 +921,7 @@ fn fitted_from_other_inputs(
         field: field.into(),
         in_the_file: in_the_file.into(),
         in_the_run: in_the_run.into(),
+        which_differ: String::new(),
     }
 }
 
@@ -1344,10 +1360,22 @@ mod tests {
                 field,
                 in_the_file,
                 in_the_run,
+                which_differ: _,
             }) => (field, in_the_file, in_the_run),
             Err(other) => panic!("refused, but as {other}"),
             Ok(()) => panic!("accepted"),
         }
+    }
+
+    /// The same refusal, as the one sentence a person reads.
+    fn refusal_sentence(
+        file: &ParametersFile,
+        reference: &ReferenceDigest,
+        read_groups: &ReadGroups,
+    ) -> String {
+        file.refuse_if_not_this_runs_inputs(reference, read_groups)
+            .expect_err("refused")
+            .to_string()
     }
 
     /// **The file a run wrote is the file that run accepts** — the case every refusal below is a
@@ -1397,10 +1425,33 @@ mod tests {
         // **Each direction is named**, because the two mean different things to whoever holds
         // the file: a plant this run brought that nothing was fitted for, and a plant the file
         // was fitted for that this run does not have.
+        assert_eq!(in_the_run, "2 samples (\"TS-1\", \"TS-9\")");
+        // **Read whole, as it is printed**: the two clauses follow "in this run" and do not sit
+        // inside it. Until 2026-12-25 the sentence ended "…this run does not have in this run".
         assert_eq!(
-            in_the_run,
-            "2 samples (\"TS-1\", \"TS-9\"); nothing was fitted for 1 of them (\"TS-9\"); \
-             the file was fitted for 1 of its own (\"Ailsa ‘Craig’ \\\"×2\\\"\") this run does not have"
+            refusal_sentence(&a_file_using_every_shape(), &reference, &another_cohort),
+            "the parameters file was fitted from other inputs: fitted_from.samples is 2 samples \
+             (\"Ailsa ‘Craig’ \\\"×2\\\"\", \"TS-1\") in the file and 2 samples (\"TS-1\", \
+             \"TS-9\") in this run: nothing was fitted for 1 of this run's samples (\"TS-9\"); \
+             the file was fitted for 1 of its own samples (\"Ailsa ‘Craig’ \\\"×2\\\"\") that \
+             this run does not have"
+        );
+    }
+
+    /// **A file fitted for more samples than the run has says which, after "in this run"**:
+    /// the case the review of 2026-12-25 met, three samples in the file and two in the run.
+    #[test]
+    fn a_file_fitted_for_a_sample_more_than_the_run_has_reads_as_one_sentence() {
+        let (reference, _) = the_run_the_fixture_was_fitted_by();
+        let one_sample_fewer =
+            ReadGroups::of_lanes(&[("HWI.3", "TS-1", "lib3"), ("HWI.4", "TS-1", "lib4")]);
+
+        assert_eq!(
+            refusal_sentence(&a_file_using_every_shape(), &reference, &one_sample_fewer),
+            "the parameters file was fitted from other inputs: fitted_from.samples is 2 samples \
+             (\"Ailsa ‘Craig’ \\\"×2\\\"\", \"TS-1\") in the file and 1 sample (\"TS-1\") in \
+             this run: the file was fitted for 1 of its own samples (\"Ailsa ‘Craig’ \
+             \\\"×2\\\"\") that this run does not have"
         );
     }
 
@@ -1541,8 +1592,12 @@ mod tests {
         // diff two lists by eye, and the run's is not written down anywhere they can look.
         assert_eq!(
             in_the_run,
-            "3 samples (\"Ailsa ‘Craig’ \\\"×2\\\"\", \"TS-1\", \"TS-4\"); \
-             nothing was fitted for 1 of them (\"TS-4\")"
+            "3 samples (\"Ailsa ‘Craig’ \\\"×2\\\"\", \"TS-1\", \"TS-4\")"
+        );
+        assert!(
+            refusal_sentence(&a_file_using_every_shape(), &reference, &one_more).ends_with(
+                " in this run: nothing was fitted for 1 of this run's samples (\"TS-4\")"
+            ),
         );
     }
 
@@ -1833,14 +1888,25 @@ mod tests {
         );
 
         assert_eq!(field, "fitted_from.samples");
-        // **Five plants and a tally per clause, not three thousand names.** Measured: 265
-        // characters where the run and the file share almost nothing, which is the worst shape
-        // this message has — the run's list, the plants nothing was fitted for, and the file's
-        // own that this run does not have, all three at their longest.
-        assert_eq!(in_the_run.len(), 265);
+        // **Five plants and a tally per clause, not three thousand names.** Measured: the
+        // whole sentence is 441 bytes where the run and the file share almost
+        // nothing, which is the worst shape this message has — the run's list, the plants
+        // nothing was fitted for, and the file's own that this run does not have, all three at
+        // their longest.
+        let sentence = refusal_sentence(
+            &a_file_using_every_shape(),
+            &reference,
+            &ReadGroups::of_lanes(&lanes),
+        );
+        assert_eq!(sentence.len(), 441, "{sentence}");
+        assert_eq!(
+            in_the_run,
+            "3000 samples (\"TS-0\", \"TS-1\", \"TS-10\", \"TS-100\", \"TS-1000\" and 2995 more)"
+        );
         assert!(
-            in_the_run.contains("and 2995 more") && in_the_run.contains("and 2994 more"),
-            "both clauses tally rather than list: {in_the_run}"
+            sentence.contains("of this run's samples (\"TS-0\", \"TS-10\", ")
+                && sentence.contains("and 2994 more"),
+            "the clause tallies rather than lists: {sentence}"
         );
         // The file's own side is small and is printed whole, which is what makes the two
         // comparable at a glance.
