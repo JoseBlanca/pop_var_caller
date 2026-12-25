@@ -441,6 +441,36 @@ mod tests {
         }
     }
 
+    /// **The test suite runs with no `PVC_*` variable set.**
+    ///
+    /// The tests that run a whole command inside the test process (those of
+    /// `call-from-alignments`, `call-from-psps`, `generate-psps`, `estimate-parameters`, the
+    /// comparisons of the two calling modes and the recorded digests) reach the code that reads
+    /// the caller's switches from the environment, each once a process. With one set in the
+    /// shell that started the suite, those tests test the caller under that switch: some fail
+    /// far from the cause, and the rest pass for a caller that is not the default one. A test
+    /// cannot take a variable away from its own process safely, because other tests are
+    /// reading the environment on other threads. So the suite says it, here, by name.
+    ///
+    /// The tests that run the `pvc` binary are not concerned: they take every `PVC_*` variable
+    /// out of the child's environment (`tests/call_from_psps_recorded_settings.rs`) or the ones
+    /// they set (`tests/inbreeding_segments.rs`).
+    #[test]
+    fn the_tests_run_with_no_switch_set() {
+        let set: Vec<String> = std::env::vars_os()
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("PVC_"))
+            .collect();
+        assert!(
+            set.is_empty(),
+            "the test suite was started with {} set. The tests that run a whole command in this \
+             process read these switches, so their results are those of the caller under them, \
+             not of the default caller. Unset {} and run the suite again.",
+            set.join(", "),
+            if set.len() == 1 { "it" } else { "them" },
+        );
+    }
+
     /// **The values in use pass**: every value the comparison runs of December 2026 gave these
     /// switches, and each switch's documented ones.
     #[test]
