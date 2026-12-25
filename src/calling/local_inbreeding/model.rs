@@ -1673,4 +1673,516 @@ mod tests {
             result.sites_per_mb
         );
     }
+
+    /// Tests added by the review of 2026-12-25
+    /// (`doc/devel/reports/reviews/tests_of_the_older_new_code_2026-12-25.md`). Before it, a wrong
+    /// transition, emission or expected count in this model was noticed only by the checksums of
+    /// whole runs, which say that a result moved and not which result is right. Here the model is
+    /// worked a second way: every path of states through seven sites is listed and weighed, and
+    /// the forward–backward pass, the expected counts and the numbers `fit_sample` reports are
+    /// compared with sums over those paths.
+    mod review_2026_12_25 {
+        use super::*;
+
+        const C: f64 = AUTOZYGOUS_COEFFICIENT;
+
+        fn parameters(source: GenotypeFrequencySource) -> ModelParameters {
+            ModelParameters {
+                segment_bp: [40_000.0, 90_000.0],
+                cluster_bp: 3_000.0,
+                cluster_gap_bp: 60_000.0,
+                false_heterozygote_rate: 0.004,
+                own_genotype_frequencies: [0.6, 0.3, 0.1],
+                source,
+            }
+        }
+
+        /// Seven sites with gaps of 2,000, 1,500, 25,500, 1,000, 149,000 and 1,500 bases: one gap
+        /// above the 10 kb a site's weight is capped at, one above the 100 kb switches are
+        /// counted across.
+        fn seven_sites() -> ChromosomeSites {
+            ChromosomeSites {
+                contig: 0,
+                positions: vec![1_000, 3_000, 4_500, 30_000, 31_000, 180_000, 181_500],
+                frequencies: vec![0.2, 0.5, 0.1, 0.7, 0.4, 0.3, 0.05],
+                likelihoods: vec![
+                    [0.9, 0.1, 0.001],
+                    [0.01, 0.8, 0.02],
+                    [1.0, 0.05, 0.0001],
+                    [0.001, 0.3, 0.9],
+                    [0.2, 0.7, 0.1],
+                    [0.9, 0.2, 0.01],
+                    [0.05, 0.6, 0.01],
+                ],
+            }
+        }
+
+        fn terms_of(sites: &ChromosomeSites, source: GenotypeFrequencySource) -> Vec<SiteTerms> {
+            sites
+                .frequencies
+                .iter()
+                .zip(&sites.likelihoods)
+                .map(|(&p, &l)| match source {
+                    GenotypeFrequencySource::CohortFrequency => cohort_site_terms(p, l),
+                    GenotypeFrequencySource::OwnGenotypeFrequencies => SiteTerms {
+                        base: 0.0,
+                        slope: 0.0,
+                    },
+                })
+                .collect()
+        }
+
+        /// What listing every path gives: the reads' probability, each site's probability of
+        /// each state, and each gap's probability of each pair of states either side of it.
+        struct EveryPath {
+            total: f64,
+            state: Vec<[f64; STATES]>,
+            pair: Vec<[[f64; STATES]; STATES]>,
+        }
+
+        fn every_path(parameters: &ModelParameters, sites: &ChromosomeSites) -> EveryPath {
+            let terms = terms_of(sites, parameters.source);
+            let n = sites.len();
+            let emissions: Vec<[f64; STATES]> = (0..n)
+                .map(|i| emissions_at(parameters, &terms[i], sites.likelihoods[i]))
+                .collect();
+            let mut out = EveryPath {
+                total: 0.0,
+                state: vec![[0.0; STATES]; n],
+                pair: vec![[[0.0; STATES]; STATES]; n],
+            };
+            let mut path = vec![0usize; n];
+            for code in 0..STATES.pow(n as u32) {
+                let mut rest = code;
+                for slot in &mut path {
+                    *slot = rest % STATES;
+                    rest /= STATES;
+                }
+                let mut weight = parameters.long_run_share()[path[0]] * emissions[0][path[0]];
+                for i in 1..n {
+                    let gap = (sites.positions[i] - sites.positions[i - 1]) as f64;
+                    weight *= parameters.transitions(gap)[path[i - 1]][path[i]]
+                        * emissions[i][path[i]];
+                }
+                out.total += weight;
+                for i in 0..n {
+                    out.state[i][path[i]] += weight;
+                    if i > 0 {
+                        out.pair[i][path[i - 1]][path[i]] += weight;
+                    }
+                }
+            }
+            for i in 0..n {
+                for s in 0..STATES {
+                    out.state[i][s] /= out.total;
+                    for t in 0..STATES {
+                        out.pair[i][s][t] /= out.total;
+                    }
+                }
+            }
+            out
+        }
+
+        fn close(got: f64, want: f64, what: &str) {
+            assert!(
+                (got - want).abs() <= 1e-9 * want.abs().max(1.0),
+                "{what}: {got} against {want}"
+            );
+        }
+
+        /// **From any state the chromosome goes somewhere**: each row of the transitions sums to
+        /// one at every distance, and so do the long-run shares. The numbers by hand, for
+        /// segments of 40 and 90 kb and clusters of 3 kb every 60 kb: the inbred share is 4/13,
+        /// clusters take 1/21 of it; across 40 kb an inbred stretch has ended with probability
+        /// `1 − e⁻¹`, and where it has not, a cluster has started with `1 − e^(−2/3)`.
+        #[test]
+        fn the_transitions_and_the_long_run_shares_are_the_ones_worked_by_hand() {
+            let p = parameters(GenotypeFrequencySource::CohortFrequency);
+            for distance in [1.0, 500.0, 2e4, 4e4, 1e6] {
+                for row in p.transitions(distance) {
+                    close(row.iter().sum(), 1.0, "a row of transitions");
+                }
+            }
+            let share = p.long_run_share();
+            close(share.iter().sum(), 1.0, "the long-run shares");
+            close(share[AUTOZYGOUS], 4.0 / 13.0 * 20.0 / 21.0, "inbred outside clusters");
+            close(share[NON_AUTOZYGOUS], 9.0 / 13.0, "not inbred");
+            close(share[CLUSTER], 4.0 / 13.0 / 21.0, "clusters");
+            let t = p.transitions(40_000.0);
+            let stay = (-1.0_f64).exp();
+            let start = 1.0 - (-2.0_f64 / 3.0).exp();
+            close(t[AUTOZYGOUS][AUTOZYGOUS], stay * (1.0 - start), "inbred to inbred");
+            close(t[AUTOZYGOUS][NON_AUTOZYGOUS], 1.0 - stay, "inbred to not inbred");
+            close(t[AUTOZYGOUS][CLUSTER], stay * start, "inbred to cluster");
+            close(t[NON_AUTOZYGOUS][AUTOZYGOUS], 1.0 - (-4.0_f64 / 9.0).exp(), "not inbred to inbred");
+            close(t[NON_AUTOZYGOUS][NON_AUTOZYGOUS], (-4.0_f64 / 9.0).exp(), "not inbred stays");
+            close(t[NON_AUTOZYGOUS][CLUSTER], 0.0, "not inbred to cluster");
+            close(t[CLUSTER][AUTOZYGOUS], 1.0 - (-40.0_f64 / 3.0).exp(), "cluster to inbred");
+            close(t[CLUSTER][NON_AUTOZYGOUS], 0.0, "cluster to not inbred");
+        }
+
+        /// **A state's emission is the reads' likelihood averaged over that state's genotypes**,
+        /// then mixed with the false-heterozygote rate. By hand at frequency 0.3, rate 0.004:
+        /// reads that say nothing give 1 in every state; reads only a homozygous alternative
+        /// explains give `p²` outside inbred stretches and `(1 − c)p² + c·p` inside (`c` the
+        /// inbred coefficient); reads only a heterozygote explains give `2pq`, or `(1 − c)·2pq`,
+        /// and the rate on top. With the sample's own genotype frequencies `[0.6, 0.3, 0.1]`
+        /// the same, the inbred state drawing one allele: `0.1 + 0.3/2` for the alternative.
+        #[test]
+        fn the_emissions_are_the_ones_worked_by_hand() {
+            let rate = 0.004;
+            let (p, q) = (0.3_f64, 0.7_f64);
+            let cohort = parameters(GenotypeFrequencySource::CohortFrequency);
+            let emit = |parameters: &ModelParameters, l: [f64; 3]| {
+                emissions_at(parameters, &cohort_site_terms(p, l), l)
+            };
+            for state in emit(&cohort, [1.0; 3]) {
+                close(state, 1.0, "reads that say nothing");
+            }
+            let e = emit(&cohort, [0.0, 0.0, 1.0]);
+            close(e[AUTOZYGOUS], (1.0 - rate) * ((1.0 - C) * p * p + C * p), "hom-alt, inbred");
+            close(e[NON_AUTOZYGOUS], (1.0 - rate) * p * p, "hom-alt, not inbred");
+            close(e[CLUSTER], (1.0 - rate) * p * p, "hom-alt, cluster");
+            let e = emit(&cohort, [0.0, 1.0, 0.0]);
+            close(e[AUTOZYGOUS], (1.0 - rate) * (1.0 - C) * 2.0 * p * q + rate, "het, inbred");
+            close(e[NON_AUTOZYGOUS], (1.0 - rate) * 2.0 * p * q + rate, "het, not inbred");
+            let e = emit(&cohort, [1.0, 0.0, 0.0]);
+            close(e[AUTOZYGOUS], (1.0 - rate) * ((1.0 - C) * q * q + C * q), "hom-ref, inbred");
+
+            let own = parameters(GenotypeFrequencySource::OwnGenotypeFrequencies);
+            for state in emit(&own, [1.0; 3]) {
+                close(state, 1.0, "reads that say nothing, own frequencies");
+            }
+            let e = emit(&own, [0.0, 0.0, 1.0]);
+            close(e[AUTOZYGOUS], (1.0 - rate) * (C * 0.25 + (1.0 - C) * 0.1), "own, hom-alt, inbred");
+            close(e[NON_AUTOZYGOUS], (1.0 - rate) * 0.1, "own, hom-alt, not inbred");
+            let e = emit(&own, [0.0, 1.0, 0.0]);
+            close(e[AUTOZYGOUS], (1.0 - rate) * (1.0 - C) * 0.3 + rate, "own, het, inbred");
+            close(e[NON_AUTOZYGOUS], (1.0 - rate) * 0.3 + rate, "own, het, not inbred");
+            let e = emit(&own, [1.0, 0.0, 0.0]);
+            close(e[AUTOZYGOUS], (1.0 - rate) * (C * 0.75 + (1.0 - C) * 0.6), "own, hom-ref, inbred");
+        }
+
+        /// **The forward–backward pass gives what listing all 2,187 paths gives**: the reads'
+        /// log-probability and each site's probability of each state.
+        #[test]
+        fn the_forward_backward_pass_agrees_with_every_path_listed() {
+            for source in [
+                GenotypeFrequencySource::CohortFrequency,
+                GenotypeFrequencySource::OwnGenotypeFrequencies,
+            ] {
+                let p = parameters(source);
+                let sites = seven_sites();
+                let listed = every_path(&p, &sites);
+                let terms = terms_of(&sites, source);
+                let mut scratch = ForwardBackward::default();
+                let log_likelihood = forward_backward(&p, &sites, &terms, &mut scratch);
+                close(log_likelihood, crate::float::ln(listed.total), "log-likelihood");
+                for i in 0..sites.len() {
+                    let posterior = posterior_at(&scratch, i);
+                    for state in 0..STATES {
+                        close(posterior[state], listed.state[i][state], "a site's state");
+                    }
+                }
+            }
+        }
+
+        /// **The counts the fit's next step is made from are the paths' own.** Between two
+        /// sites: an inbred stretch stayed (inbred or cluster after) or ended (not inbred
+        /// after); a cluster started or did not, counted only where the stretch stayed inbred;
+        /// a not-inbred stretch stayed or ended; a cluster stayed or ended. Each site's three
+        /// false-heterozygote entries carry its probability of each state, and the not-inbred
+        /// state's genotype counts are its probability times the genotypes' shares.
+        #[test]
+        fn the_expected_counts_agree_with_every_path_listed() {
+            let source = GenotypeFrequencySource::OwnGenotypeFrequencies;
+            let p = parameters(source);
+            let sites = seven_sites();
+            let listed = every_path(&p, &sites);
+            let terms = terms_of(&sites, source);
+            let mut scratch = ForwardBackward::default();
+            forward_backward(&p, &sites, &terms, &mut scratch);
+            let mut counts = ExpectedCounts::default();
+            accumulate_expected_counts(&p, &sites, &terms, &scratch, &mut counts);
+
+            let gap = |i: usize| (sites.positions[i] - sites.positions[i - 1]) as f64;
+            let over_gaps = |weight: &dyn Fn(&[[f64; STATES]; STATES]) -> f64| -> f64 {
+                (1..sites.len()).map(|i| gap(i) * weight(&listed.pair[i])).sum()
+            };
+            let left = |exit: &ExitCounts| -> f64 { exit.leaves.iter().map(|(d, w)| d * w).sum() };
+            let (a, n, c) = (AUTOZYGOUS, NON_AUTOZYGOUS, CLUSTER);
+            close(counts.autozygous_ends.stay_distance, over_gaps(&|x| x[a][a] + x[a][c]), "inbred stayed");
+            close(left(&counts.autozygous_ends), over_gaps(&|x| x[a][n]), "inbred ended");
+            close(counts.cluster_starts.stay_distance, over_gaps(&|x| x[a][a]), "no cluster started");
+            close(left(&counts.cluster_starts), over_gaps(&|x| x[a][c]), "cluster started");
+            close(counts.non_autozygous_ends.stay_distance, over_gaps(&|x| x[n][n]), "not inbred stayed");
+            close(left(&counts.non_autozygous_ends), over_gaps(&|x| x[n][a]), "not inbred ended");
+            close(counts.cluster_ends.stay_distance, over_gaps(&|x| x[c][c]), "cluster stayed");
+            close(left(&counts.cluster_ends), over_gaps(&|x| x[c][a]), "cluster ended");
+
+            assert_eq!(counts.false_heterozygote_sites.len(), STATES * sites.len());
+            let mut genotypes = [0.0; 3];
+            for i in 0..sites.len() {
+                let l = sites.likelihoods[i];
+                let before = genotype_prior_emissions(&p, &terms[i], l);
+                for state in 0..STATES {
+                    let (emission, heterozygote, weight) =
+                        counts.false_heterozygote_sites[i * STATES + state];
+                    close(emission, before[state], "emission before the rate");
+                    close(heterozygote, l[1], "the heterozygote's likelihood");
+                    close(weight, listed.state[i][state], "the state's probability");
+                }
+                let pi = p.own_genotype_frequencies;
+                let sum: f64 = (0..3).map(|g| l[g] * pi[g]).sum();
+                for g in 0..3 {
+                    genotypes[g] += listed.state[i][n] * l[g] * pi[g] / sum;
+                }
+            }
+            for g in 0..3 {
+                close(counts.non_autozygous_genotypes[g], genotypes[g], "a genotype's count");
+            }
+        }
+
+        /// **What `fit_sample` reports is what the paths give under the lengths it fitted.**
+        /// The probability handed to calling for a site leaves that site's own reads out: it is
+        /// the site's probability of an inbred state with its reads made to say nothing. The
+        /// realised shares weigh each site by half the gaps either side, each capped at 10 kb;
+        /// switches are counted across gaps of 100 kb at most and divided by those gaps' length.
+        #[test]
+        fn what_the_fit_reports_agrees_with_every_path_listed() {
+            let sites = seven_sites();
+            let source = GenotypeFrequencySource::CohortFrequency;
+            let result = fit_sample(std::slice::from_ref(&sites), source, Clusters::Modelled);
+            let p = ModelParameters {
+                segment_bp: [
+                    result.fit.autozygous_segment_bp,
+                    result.fit.non_autozygous_segment_bp,
+                ],
+                cluster_bp: result.fit.cluster_bp,
+                cluster_gap_bp: result.fit.cluster_gap_bp,
+                false_heterozygote_rate: result.fit.false_heterozygote_rate,
+                own_genotype_frequencies: result.fit.own_genotype_frequencies,
+                source,
+            };
+            let listed = every_path(&p, &sites);
+            close(
+                result.log_likelihood_over_all_sites,
+                crate::float::ln(listed.total),
+                "log-likelihood over all sites",
+            );
+            let n = sites.len();
+            for i in 0..n {
+                let mut silent = sites.clone();
+                silent.likelihoods[i] = [1.0; 3];
+                let without = every_path(&p, &silent);
+                close(
+                    result.leave_one_out_autozygous_probability[0][i],
+                    without.state[i][AUTOZYGOUS] + without.state[i][CLUSTER],
+                    "the probability handed to calling",
+                );
+            }
+            let gap = |i: usize| (sites.positions[i] - sites.positions[i - 1]) as f64;
+            let (mut inbred, mut cluster, mut weights) = (0.0, 0.0, 0.0);
+            for i in 0..n {
+                let before = if i > 0 { gap(i).min(10_000.0) } else { 0.0 };
+                let after = if i + 1 < n { gap(i + 1).min(10_000.0) } else { 0.0 };
+                let weight = 0.5 * (before + after);
+                inbred += weight * (listed.state[i][AUTOZYGOUS] + listed.state[i][CLUSTER]);
+                cluster += weight * listed.state[i][CLUSTER];
+                weights += weight;
+            }
+            // 2,000 + 1,500 + 10,000 + 1,000 + 10,000 + 1,500 bases of weight.
+            close(weights, 26_000.0, "the weights' total");
+            close(result.realised_autozygous_share, inbred / weights, "realised inbred share");
+            close(result.realised_cluster_share, cluster / weights, "realised cluster share");
+            close(result.sites_per_mb, 7.0 / 0.026, "sites a megabase");
+            let (mut switches, mut span) = (0.0, 0.0);
+            for i in 1..n {
+                if gap(i) <= 100_000.0 {
+                    let x = &listed.pair[i];
+                    switches += x[AUTOZYGOUS][NON_AUTOZYGOUS]
+                        + x[NON_AUTOZYGOUS][AUTOZYGOUS]
+                        + x[CLUSTER][NON_AUTOZYGOUS]
+                        + x[NON_AUTOZYGOUS][CLUSTER];
+                    span += gap(i);
+                }
+            }
+            close(span, 31_500.0, "the gaps switches are counted across");
+            close(result.expected_switches_per_mb, switches / (span / 1e6), "switches a megabase");
+            let decided = result.leave_one_out_autozygous_probability[0]
+                .iter()
+                .filter(|&&p| p <= 0.1 || p >= 0.9)
+                .count();
+            close(result.decided_share, decided as f64 / 7.0, "decided share");
+        }
+
+        /// **Sites decided as inbred count as decided**: in a simulated inbred line with one
+        /// heterozygous block, the decided share is the share of sites whose probability is at
+        /// most 0.1 or at least 0.9, and most of those are at the inbred end.
+        #[test]
+        fn the_decided_share_counts_both_ends() {
+            let (chromosome, _) = simulated(1_500, 2_000, (1_000_000, 1_600_000), 10, 3);
+            let result = fit_sample(
+                std::slice::from_ref(&chromosome),
+                GenotypeFrequencySource::CohortFrequency,
+                Clusters::Modelled,
+            );
+            let probabilities = &result.leave_one_out_autozygous_probability[0];
+            let high = probabilities.iter().filter(|&&p| p >= 0.9).count();
+            let low = probabilities.iter().filter(|&&p| p <= 0.1).count();
+            assert!(high > 600 && low > 100, "{high} decided inbred, {low} decided not");
+            close(result.decided_share, (high + low) as f64 / 1_500.0, "decided share");
+        }
+
+        /// **The length that best explains stays and ends, in closed form.** With every end seen
+        /// across the same gap `g`, total weight `n`, and `S` bases stayed, the likelihood's
+        /// maximum is at `L = g / ln(1 + n·g / S)`: here 2,000 / ln(1.08) = 25,987 bases.
+        #[test]
+        fn the_best_length_is_the_closed_form_where_one_exists() {
+            let exit = ExitCounts {
+                stay_distance: 50_000.0,
+                leaves: vec![(2_000.0, 0.5); 4],
+            };
+            let want = 2_000.0 / crate::float::ln(1.08);
+            let got = best_length(&exit, 1_000.0, 1e7);
+            assert!((got - want).abs() < 1e-6 * want, "{got} against {want}");
+            // No end seen: as long as allowed. Nothing stayed: as short as allowed.
+            let never_left = ExitCounts { stay_distance: 50_000.0, leaves: Vec::new() };
+            assert!((best_length(&never_left, 1_000.0, 1e7) - 1e7).abs() < 1.0);
+            let never_stayed = ExitCounts { stay_distance: 0.0, leaves: vec![(2_000.0, 1.0)] };
+            assert!((best_length(&never_stayed, 1_000.0, 1e7) - 1_000.0).abs() < 1e-3);
+        }
+
+        /// **The false-heterozygote rate that best explains the sites, in closed form.** Sites
+        /// of two kinds, weight 97 where only the state's genotypes explain the reads and
+        /// weight 3 where only a heterozygote does: the likelihood is `97·ln(1 − r) + 3·ln r`
+        /// and its maximum is at 3/100. Each site counts by its weight, not once.
+        #[test]
+        fn the_best_false_heterozygote_rate_is_the_closed_form_where_one_exists() {
+            let mut sites = vec![(1.0, 0.0, 0.97); 100];
+            sites.extend(vec![(0.0, 1.0, 0.01); 300]);
+            let got = best_heterozygote_rate(&sites, (0.0, 0.5));
+            assert!((got - 0.03).abs() < 1e-9, "{got}");
+            // Capped where the caller caps it.
+            let capped = best_heterozygote_rate(&sites, (0.0, 0.01));
+            assert!((capped - 0.01).abs() < 1e-12, "{capped}");
+            // A general site: emission 0.2 and heterozygote 0.6 at weight 2 against emission
+            // 0.5 and heterozygote 0.1 at weight 1. Setting the derivative
+            // 2·0.4/(0.2 + 0.4r) − 0.4/(0.5 − 0.4r) to zero gives r = 2/3.
+            let two = [(0.2, 0.6, 2.0), (0.5, 0.1, 1.0)];
+            let got = best_heterozygote_rate(&two, (0.0, 1.0));
+            assert!((got - 2.0 / 3.0).abs() < 1e-9, "{got}");
+        }
+
+        /// The reads' log-probability under one inbred share for the whole genome, written from
+        /// the model: each site is inbred with probability `share`.
+        fn single_value_log_likelihood(chromosome: &ChromosomeSites, share: f64, rate: f64) -> f64 {
+            chromosome
+                .frequencies
+                .iter()
+                .zip(&chromosome.likelihoods)
+                .map(|(&p, l)| {
+                    let q = 1.0 - p;
+                    let random = l[0] * q * q + l[1] * 2.0 * p * q + l[2] * p * p;
+                    let inbred = (1.0 - C) * random + C * (l[0] * q + l[2] * p);
+                    let mixed = |e: f64| (1.0 - rate) * e + rate * l[1];
+                    crate::float::ln(share * mixed(inbred) + (1.0 - share) * mixed(random))
+                })
+                .sum()
+        }
+
+        /// **The single inbred share fitted to a sample is the one that explains its reads
+        /// best.** A simulated sample inbred over 7 parts in 10 of its sites: the fit's
+        /// log-likelihood is the model's own at the share and rate it reports, and no share
+        /// 0.02 away, nor a rate at either bound, explains the reads better.
+        #[test]
+        fn the_single_value_fit_is_at_the_likelihoods_maximum() {
+            let (chromosome, truth) = simulated(2_000, 2_000, (1_000_000, 2_200_000), 10, 7);
+            let fit = fit_single_value(
+                std::slice::from_ref(&chromosome),
+                GenotypeFrequencySource::CohortFrequency,
+            );
+            let at = |share: f64, rate: f64| single_value_log_likelihood(&chromosome, share, rate);
+            let here = at(fit.autozygous_share, fit.false_heterozygote_rate);
+            assert!((fit.log_likelihood - here).abs() < 1e-6, "{} against {here}", fit.log_likelihood);
+            for share in [fit.autozygous_share - 0.02, fit.autozygous_share + 0.02] {
+                assert!(at(share, fit.false_heterozygote_rate) < here, "share {share} is better");
+            }
+            for rate in [0.0, 0.01] {
+                assert!(at(fit.autozygous_share, rate) <= here + 0.02, "rate {rate} is better");
+            }
+            let inbred = truth.iter().filter(|t| **t).count() as f64 / truth.len() as f64;
+            assert!((fit.autozygous_share - inbred).abs() < 0.05, "{} against {inbred}", fit.autozygous_share);
+            close(fit.coefficient(), fit.autozygous_share * C, "the coefficient");
+        }
+
+        /// **The not-inbred fit is at its likelihood's maximum too**, with the cohort's
+        /// frequencies (one number fitted, the false-heterozygote rate) and with the sample's
+        /// own genotype frequencies (three). For the second the best frequencies are searched
+        /// on a grid of steps of 0.02; the fit must explain the reads at least as well as the
+        /// grid's best, less the 0.01 the fit stops at.
+        #[test]
+        fn the_not_inbred_fit_is_at_the_likelihoods_maximum() {
+            let (chromosome, _) = simulated(600, 2_000, (0, u64::MAX), 6, 11);
+            let cohort = fit_not_inbred(
+                std::slice::from_ref(&chromosome),
+                GenotypeFrequencySource::CohortFrequency,
+            );
+            let with_cohort = |rate: f64| single_value_log_likelihood(&chromosome, 0.0, rate);
+            close(cohort.log_likelihood, with_cohort(cohort.false_heterozygote_rate), "cohort");
+            for step in 0..=20 {
+                let rate = 0.01 * f64::from(step) / 20.0;
+                assert!(with_cohort(rate) <= cohort.log_likelihood + 0.02, "rate {rate} is better");
+            }
+
+            let own = fit_not_inbred(
+                std::slice::from_ref(&chromosome),
+                GenotypeFrequencySource::OwnGenotypeFrequencies,
+            );
+            let with_own = |pi: [f64; 3], rate: f64| -> f64 {
+                chromosome
+                    .likelihoods
+                    .iter()
+                    .map(|l| {
+                        let e = l[0] * pi[0] + l[1] * pi[1] + l[2] * pi[2];
+                        crate::float::ln((1.0 - rate) * e + rate * l[1])
+                    })
+                    .sum()
+            };
+            let mut best = f64::NEG_INFINITY;
+            for i in 1..50 {
+                for j in 1..(50 - i) {
+                    let pi = [f64::from(i) / 50.0, f64::from(j) / 50.0, f64::from(50 - i - j) / 50.0];
+                    for rate in [0.0, 0.0025, 0.005, 0.01] {
+                        best = best.max(with_own(pi, rate));
+                    }
+                }
+            }
+            assert!(
+                own.log_likelihood >= best - 0.05,
+                "the fit {} against the grid's best {best}",
+                own.log_likelihood
+            );
+            // And no better than a finer search can find: the grid's best is within 1 of the top.
+            assert!(own.log_likelihood <= best + 1.0, "{} against {best}", own.log_likelihood);
+        }
+
+        /// **The evidence of inbreeding by hand**: twice the gain in log-likelihood, less
+        /// `ln(sites)` for each parameter the segment model has more. 2·(−100 + 130) − 4·ln 1000
+        /// = 60 − 27.631 = 32.369, the segment model with clusters having 5 parameters (four
+        /// lengths and the rate) against the not-inbred fit's 1.
+        #[test]
+        fn the_evidence_of_inbreeding_is_the_one_worked_by_hand() {
+            assert_eq!(segment_model_parameters(Clusters::Modelled, GenotypeFrequencySource::CohortFrequency), 5);
+            assert_eq!(segment_model_parameters(Clusters::Absent, GenotypeFrequencySource::CohortFrequency), 3);
+            assert_eq!(segment_model_parameters(Clusters::Modelled, GenotypeFrequencySource::OwnGenotypeFrequencies), 7);
+            let not_inbred = NotInbredFit {
+                log_likelihood: -130.0,
+                false_heterozygote_rate: 0.001,
+                parameters: 1,
+            };
+            let got = evidence_of_inbreeding(-100.0, 5, &not_inbred, 1_000);
+            assert!((got - (60.0 - 4.0 * 6.907_755_278_982_137)).abs() < 1e-9, "{got}");
+        }
+    }
 }
