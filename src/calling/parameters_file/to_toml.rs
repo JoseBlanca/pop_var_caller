@@ -2209,11 +2209,17 @@ mod tests {
     /// layout, and read the resulting diff:
     ///
     /// ```text
-    /// cargo test --lib calling::parameters_file -- --ignored regenerate_the_written
+    /// REWRITE_GOLDEN_FILES=1 cargo test --lib calling::parameters_file -- --ignored regenerate_the_written
     /// ```
+    ///
+    /// **Without the variable it writes nothing**
+    /// (`asked_to_rewrite_the_golden_files`, which says why).
     #[test]
     #[ignore = "rewrites the golden file; run deliberately after an intended layout change"]
     fn regenerate_the_written_golden_file() {
+        if !super::super::tests::asked_to_rewrite_the_golden_files() {
+            return;
+        }
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/calling/parameters_file/testdata/every_shape_as_written.toml");
         std::fs::write(&path, a_file_using_every_shape().to_toml())

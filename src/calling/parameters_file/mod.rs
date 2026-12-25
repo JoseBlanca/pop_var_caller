@@ -3196,6 +3196,28 @@ pub(crate) mod tests {
         assert_eq!(keys, written);
     }
 
+    /// The variable that lets the two tests that rewrite a golden file do so.
+    const REWRITE_GOLDEN_FILES: &str = "REWRITE_GOLDEN_FILES";
+
+    /// **Whether the run asked, by name, for the golden files to be rewritten**:
+    /// `REWRITE_GOLDEN_FILES=1` in its environment. `#[ignore]` alone is not that request:
+    /// `cargo test -- --include-ignored`, which runs the measurements, would rewrite both files
+    /// from whatever the tree holds, and the two tests that compare against them would then
+    /// pass by definition. Without the variable the rewriting tests write nothing and say so.
+    ///
+    /// The name does not begin with `PVC_`: those are the caller's switches, and the suite
+    /// refuses to run with one set
+    /// (`cli::environment_switches`, `the_tests_run_with_no_switch_set`).
+    // A note for the person who ran the test by name, printed only then.
+    #[allow(clippy::print_stderr)]
+    pub(crate) fn asked_to_rewrite_the_golden_files() -> bool {
+        let asked = std::env::var(REWRITE_GOLDEN_FILES).is_ok_and(|value| value == "1");
+        if !asked {
+            eprintln!("nothing rewritten: set {REWRITE_GOLDEN_FILES}=1 to rewrite the golden file");
+        }
+        asked
+    }
+
     /// **Rewrite `testdata/every_shape.toml` from the fixture.**
     ///
     /// Ignored, so it never runs in an ordinary suite: it makes
@@ -3204,11 +3226,16 @@ pub(crate) mod tests {
     /// shape, and read the resulting diff:
     ///
     /// ```text
-    /// cargo test --lib calling::parameters_file -- --ignored regenerate
+    /// REWRITE_GOLDEN_FILES=1 cargo test --lib calling::parameters_file -- --ignored regenerate
     /// ```
+    ///
+    /// **Without the variable it writes nothing** ([`asked_to_rewrite_the_golden_files`]).
     #[test]
     #[ignore = "rewrites the golden file; run deliberately after an intended shape change"]
     fn regenerate_the_golden_file() {
+        if !asked_to_rewrite_the_golden_files() {
+            return;
+        }
         let text = toml::to_string(&a_file_using_every_shape()).expect("serialises");
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/calling/parameters_file/testdata/every_shape.toml");
