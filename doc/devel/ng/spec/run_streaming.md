@@ -776,7 +776,8 @@ merge — and not a second cut through the genome. Which axis is worth building 
   files written on 2026-12-24 before `rewritten-ends-regain-quality` was added that day). **Each
   holds the value the walk ran with, whether a switch set it or the default did**, so a default
   that moves is recorded without anyone remembering to. Every walk writes all thirteen; a setting
-  that is off is the string `"off"`, never an absent key.
+  that is off is the string `"off"` (`false` for the two that are yes or no,
+  `rewritten-ends-regain-quality` and `reference-at-homozygous-variants`), never an absent key.
 
   | key (after `read-preparation-`) | switch | what it records | default on 2026-12-24 |
   |---|---|---|---|
