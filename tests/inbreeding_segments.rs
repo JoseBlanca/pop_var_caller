@@ -111,6 +111,24 @@ fn the_bases() -> Vec<u8> {
 /// heterozygous there, and about one read in four carries one wrong base somewhere else, so that
 /// the fit has sequencing errors to measure.
 fn an_alignment_file(directory: &Path, sample: &str, site: usize, bases: &[u8]) -> PathBuf {
+    an_alignment_file_carrying(
+        directory,
+        sample,
+        &|_, position| usize::from(position == site),
+        bases,
+    )
+}
+
+/// **One sample's alignment file, with its index, for any genotypes**: the same reads as
+/// [`an_alignment_file`]. `copies(chromosome, position)` says how many of the sample's two
+/// chromosome copies carry another base there: at 1, every second read carries it; at 2, every
+/// read does.
+fn an_alignment_file_carrying(
+    directory: &Path,
+    sample: &str,
+    copies: &dyn Fn(usize, usize) -> usize,
+    bases: &[u8],
+) -> PathBuf {
     let header: sam::Header = format!(
         "@HD\tVN:1.6\tSO:coordinate\n\
          @SQ\tSN:{}\tLN:{CONTIG_LENGTH}\n\
@@ -134,8 +152,11 @@ fn an_alignment_file(directory: &Path, sample: &str, site: usize, bases: &[u8]) 
             let start = index * 5;
             let mut sequence = bases[start..(start + 100).min(CONTIG_LENGTH)].to_vec();
             let carries_the_other_allele = index % 2 == 0;
-            if carries_the_other_allele && (start..start + sequence.len()).contains(&site) {
-                sequence[site - start] = another_base(bases[site]);
+            for (offset, base) in sequence.iter_mut().enumerate() {
+                let carried = copies(contig, start + offset);
+                if carried == 2 || (carried == 1 && carries_the_other_allele) {
+                    *base = another_base(bases[start + offset]);
+                }
             }
             let mut hash = (index as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)
                 ^ sample.bytes().fold(0_u64, |hash, byte| {
@@ -143,7 +164,7 @@ fn an_alignment_file(directory: &Path, sample: &str, site: usize, bases: &[u8]) 
                 });
             hash ^= hash >> 29;
             let offset = (hash % sequence.len() as u64) as usize;
-            if (hash >> 40).is_multiple_of(4) && start + offset != site {
+            if (hash >> 40).is_multiple_of(4) && copies(contig, start + offset) == 0 {
                 sequence[offset] = another_base(sequence[offset]);
             }
             // Both strands, for each allele.
@@ -1090,4 +1111,318 @@ fn the_cluster_state_is_left_out_when_the_variable_says_off() {
             "the evidence is that of another model: {modelled} and {left_out}"
         );
     }
+}
+
+/// The positions, on each chromosome, at which the samples of
+/// [`a_cohort_with_a_sample_inbred_on_one_chromosome`] vary: every 20 bases, clear of [`REPEAT`].
+fn the_varying_positions() -> Vec<usize> {
+    (0..CONTIG_LENGTH / 20)
+        .map(|index| 10 + index * 20)
+        .filter(|position| !(REPEAT.0 - 20..REPEAT.1 + 20).contains(position))
+        .collect()
+}
+
+/// The sample of that cohort whose inbreeding along the genome cannot be trusted.
+const INBRED_ON_ONE_CHROMOSOME: &str = "mixed";
+
+/// **A cohort with one sample that is heterozygous along the first chromosome and homozygous
+/// along the second**, at positions where the five other samples are heterozygous on both: in
+/// `here`, the reference with its catalogue and one psp a sample in `psps/`.
+///
+/// That sample's reads show inbreeding on one chromosome and none on the other, so the model
+/// finds it inbred; and on two chromosomes of [`CONTIG_LENGTH`] bases any expected switch
+/// between the two states is thousands a megabase, so its segments cannot be trusted.
+fn a_cohort_with_a_sample_inbred_on_one_chromosome(here: &Path) {
+    let bases = the_bases();
+    let text = std::str::from_utf8(&bases).expect("ACGT is text");
+    std::fs::write(
+        here.join("genome.fa"),
+        format!(">{}\n{text}\n>{}\n{text}\n", CONTIGS[0], CONTIGS[1]),
+    )
+    .expect("the reference is written");
+    pvc(here, &[], &["repeat-catalog", "--reference", "genome.fa"]);
+    let varying = the_varying_positions();
+    let heterozygous = |_: usize, position: usize| usize::from(varying.contains(&position));
+    let mixed = |contig: usize, position: usize| match varying
+        .iter()
+        .position(|&varies| varies == position)
+    {
+        None => 0,
+        Some(index) if contig == 0 || index == 0 => 1,
+        Some(index) => 2 * (index % 2),
+    };
+    let samples: [(&str, &dyn Fn(usize, usize) -> usize); 6] = [
+        ("h1", &heterozygous),
+        ("h2", &heterozygous),
+        ("h3", &heterozygous),
+        ("h4", &heterozygous),
+        ("h5", &heterozygous),
+        (INBRED_ON_ONE_CHROMOSOME, &mixed),
+    ];
+    for (sample, copies) in samples {
+        an_alignment_file_carrying(here, sample, copies, &bases);
+        pvc(
+            here,
+            &[],
+            &[
+                "generate-psps",
+                "--reference",
+                "genome.fa",
+                "--alignment",
+                &format!("{sample}.bam"),
+                "--output-dir",
+                "psps/",
+            ],
+        );
+    }
+}
+
+/// `estimate-parameters` over that cohort's psps, writing [`PARAMETERS`], with `environment`
+/// added to its environment and `more` after its arguments.
+fn estimating(here: &Path, environment: &[(&str, &str)], more: &[&str]) -> Output {
+    let mut arguments = vec![
+        "estimate-parameters",
+        "--reference",
+        "genome.fa",
+        "--psp",
+        "psps/",
+        "--output",
+        PARAMETERS,
+        "--threads",
+        "2",
+    ];
+    arguments.extend(more);
+    pvc(here, environment, &arguments)
+}
+
+/// Each sample's outcome in the segments file, in the file's order: `(sample, outcome)`.
+fn outcomes_in(segments_file: &Path) -> Vec<(String, String)> {
+    std::fs::read_to_string(segments_file)
+        .expect("the segments file reads")
+        .lines()
+        .filter(|line| line.starts_with("sample\t"))
+        .map(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            (
+                fields[1].to_owned(),
+                fields.last().expect("a last field").to_string(),
+            )
+        })
+        .collect()
+}
+
+/// What both commands print about [`INBRED_ON_ONE_CHROMOSOME`]: the warning's first line.
+const THE_WARNING: &str = "autozygosity: the inbreeding along the genome of 1 sample(s) could \
+                           not be trusted; they are called at their genome-wide coefficient:";
+
+/// The warning's line about the sample, in `text`: its name and the two numbers that ruled it
+/// out. Panics, showing the text, where the warning or the line is not there.
+fn the_untrustworthy_samples_line(text: &str) -> String {
+    assert!(text.contains(THE_WARNING), "the warning is in:\n{text}");
+    text.lines()
+        .find(|line| line.starts_with(&format!("  {INBRED_ON_ONE_CHROMOSOME}: ")))
+        .unwrap_or_else(|| panic!("the warning names the sample, in:\n{text}"))
+        .to_owned()
+}
+
+/// **Both commands warn, on the terminal and in the log, about a sample that is inbred and
+/// whose segments cannot be trusted** (`local_autozygosity.md` §3.6): `estimate-parameters`,
+/// which finds it, and `call-from-psps`, which calls it at its genome-wide coefficient. The
+/// warning names the sample and the two numbers that ruled it out, the same in both.
+///
+/// Also here, because the same two runs show them: `estimate-parameters` writes its log as
+/// `pvc_call_parameters.log` beside its output when no `--log` is given, and each command's log
+/// counts the samples by outcome.
+#[test]
+fn both_commands_warn_about_a_sample_whose_segments_cannot_be_trusted() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_with_a_sample_inbred_on_one_chromosome(here);
+
+    let estimate = estimating(here, &[], &[]);
+    let printed = String::from_utf8_lossy(&estimate.stderr).into_owned();
+    assert!(
+        printed.contains(&format!("warning: {THE_WARNING}")),
+        "estimate-parameters prints:\n{printed}"
+    );
+    let line = the_untrustworthy_samples_line(&printed);
+    assert!(
+        line.contains(" switches a megabase (at most 5), ")
+            && line.ends_with(" of sites decided (at least 0.75)"),
+        "{line}"
+    );
+    assert_eq!(
+        outcomes_in(&here.join(SEGMENTS))
+            .iter()
+            .filter(|(_, outcome)| outcome == "untrustworthy")
+            .map(|(sample, _)| sample.as_str())
+            .collect::<Vec<_>>(),
+        [INBRED_ON_ONE_CHROMOSOME],
+        "the segments file says the same"
+    );
+    let log = std::fs::read_to_string(here.join("pvc_call_parameters.log"))
+        .expect("estimate-parameters' log, at its default name beside the output");
+    assert!(log.contains(&format!(" WARN  {THE_WARNING}")), "{log}");
+    assert_eq!(the_untrustworthy_samples_line(&log), line);
+    assert!(
+        log.contains("inbreeding segments: samples by outcome: not_inbred 5, untrustworthy 1"),
+        "{log}"
+    );
+
+    let calls = a_directory_for_calls(here, "calls");
+    let call = pvc(&calls, &[], &as_strs(&calling("calls", &[])));
+    let printed = String::from_utf8_lossy(&call.stderr).into_owned();
+    assert!(
+        printed.contains(&format!("warning: {THE_WARNING}")),
+        "call-from-psps prints:\n{printed}"
+    );
+    assert_eq!(
+        the_untrustworthy_samples_line(&printed),
+        line,
+        "the same sample and the same two numbers as estimate-parameters printed"
+    );
+    let log = std::fs::read_to_string(calls.join("calls.log")).expect("the calling log");
+    assert!(log.contains(&format!(" WARN  {THE_WARNING}")), "{log}");
+    assert!(
+        log.contains(
+            "inbreeding segments: 0 of 6 samples are called with their segments (0 segments), \
+             the others at their genome-wide coefficient; samples by outcome: not_inbred 5, \
+             untrustworthy 1"
+        ),
+        "{log}"
+    );
+}
+
+/// **The parameters file is never on disk without its segments file**
+/// (`local_autozygosity.md` §4.3): `estimate-parameters` writes the segments file first. Here
+/// the segments file cannot be written, because a directory has its name, and the run ends
+/// with a failing exit status, names that path, and leaves no parameters file.
+///
+/// Written the other way round, this run would leave a parameters file that says its segments
+/// were estimated, with no segments beside it.
+#[test]
+fn a_parameters_file_is_not_written_when_its_segments_file_cannot_be() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_with_a_sample_inbred_on_one_chromosome(here);
+    std::fs::create_dir(here.join(SEGMENTS)).expect("a directory in the segments file's place");
+
+    let printed = pvc_refused(
+        here,
+        &[],
+        &[
+            "estimate-parameters",
+            "--reference",
+            "genome.fa",
+            "--psp",
+            "psps/",
+            "--output",
+            PARAMETERS,
+            "--threads",
+            "2",
+        ],
+    );
+
+    assert!(
+        printed.contains(SEGMENTS),
+        "the refusal names the file:\n{printed}"
+    );
+    assert!(
+        !here.join(PARAMETERS).exists(),
+        "no parameters file without its segments:\n{printed}"
+    );
+}
+
+/// **`PVC_AUTOZYGOSITY_PRIOR` forces one outcome on every sample** (`local_autozygosity.md`
+/// §3.6, for measurement only): under `not_inbred` the sample the fit would not trust is
+/// written `not_inbred` and nothing is warned of; under `segments` every sample is written
+/// `segments`.
+#[test]
+fn the_prior_variable_forces_one_outcome_on_every_sample() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_with_a_sample_inbred_on_one_chromosome(here);
+
+    for forced in ["not_inbred", "segments"] {
+        let estimate = estimating(here, &[("PVC_AUTOZYGOSITY_PRIOR", forced)], &["--force"]);
+        let printed = String::from_utf8_lossy(&estimate.stderr).into_owned();
+        let outcomes = outcomes_in(&here.join(SEGMENTS));
+        assert_eq!(outcomes.len(), 6, "a block a sample");
+        assert!(
+            outcomes.iter().all(|(_, outcome)| outcome == forced),
+            "under {forced}: {outcomes:?}"
+        );
+        assert!(
+            !printed.contains("could not be trusted"),
+            "no sample is left untrustworthy under {forced}:\n{printed}"
+        );
+    }
+}
+
+/// **`PVC_AUTOZYGOSITY_KEEP_EMISSIONS=1` keeps the first pass's likelihoods beside the
+/// parameters file, and without it nothing of them is left** (`local_autozygosity.md` §6).
+#[test]
+fn the_first_passes_likelihoods_are_kept_only_when_asked_for() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_with_a_sample_inbred_on_one_chromosome(here);
+    let emissions = "cohort.parameters.toml.autozygosity_emissions.bin";
+    let left_of_the_emissions = || -> Vec<String> {
+        files_in(here)
+            .into_iter()
+            .filter(|name| name.contains("autozygosity_emissions"))
+            .collect()
+    };
+
+    estimating(here, &[], &[]);
+    assert_eq!(left_of_the_emissions(), Vec::<String>::new());
+
+    estimating(
+        here,
+        &[("PVC_AUTOZYGOSITY_KEEP_EMISSIONS", "1")],
+        &["--force"],
+    );
+    assert_eq!(left_of_the_emissions(), [emissions]);
+    let bytes = std::fs::read(here.join(emissions)).expect("the kept file reads");
+    assert!(
+        bytes.starts_with(b"PVCAZEM"),
+        "it is the emission file, by its first bytes"
+    );
+}
+
+/// **`estimate-parameters --inbreeding` takes the decision away from every sample**
+/// (`local_autozygosity.md` §3.6, "The user chooses first"): each is written `declared`, with
+/// no segment, and the sample the fit would not trust is not warned about. `call-from-psps`
+/// then calls every sample at the declared coefficient.
+#[test]
+fn a_declared_coefficient_leaves_every_sample_declared_and_without_segments() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_with_a_sample_inbred_on_one_chromosome(here);
+
+    let estimate = estimating(here, &[], &["--inbreeding", "0"]);
+    let printed = String::from_utf8_lossy(&estimate.stderr).into_owned();
+
+    let outcomes = outcomes_in(&here.join(SEGMENTS));
+    assert_eq!(outcomes.len(), 6, "a block a sample");
+    assert!(
+        outcomes.iter().all(|(_, outcome)| outcome == "declared"),
+        "{outcomes:?}"
+    );
+    assert!(!printed.contains("could not be trusted"), "{printed}");
+    assert!(
+        printed.contains("inbreeding segments: samples by outcome: declared 6"),
+        "{printed}"
+    );
+    let parameters = std::fs::read_to_string(here.join(PARAMETERS)).expect("the parameters");
+    assert_eq!(autozygosity_values(&parameters, "segments"), [0.0; 6]);
+
+    let calls = a_directory_for_calls(here, "calls");
+    pvc(&calls, &[], &as_strs(&calling("calls", &[])));
+    let log = std::fs::read_to_string(calls.join("calls.log")).expect("the calling log");
+    assert!(
+        log.contains("0 of 6 samples are called with their segments")
+            && log.contains("samples by outcome: declared 6"),
+        "{log}"
+    );
 }

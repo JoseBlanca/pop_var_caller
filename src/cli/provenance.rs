@@ -98,4 +98,21 @@ mod tests {
         let s = rfc3339_now();
         let _: toml::value::Datetime = s.parse().expect("must parse as toml Datetime");
     }
+
+    /// **This build's own record is one of the three forms a psp can hold**
+    /// (`run_streaming.md` §6.1): 40 hexadecimal digits, the same followed by `-dirty`, or
+    /// `unknown`. What `scripts/source_commit.sh` prints in each case is checked in
+    /// `tests/source_commit.rs`.
+    #[test]
+    fn the_commit_this_build_records_is_one_of_the_three_forms() {
+        let commit = BUILD_COMMIT.strip_suffix("-dirty").unwrap_or(BUILD_COMMIT);
+        let is_a_commit = commit.len() == 40
+            && commit
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+        assert!(
+            is_a_commit || BUILD_COMMIT == "unknown",
+            "this build records {BUILD_COMMIT:?}"
+        );
+    }
 }

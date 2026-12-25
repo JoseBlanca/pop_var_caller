@@ -1482,6 +1482,55 @@ mod tests {
         }
     }
 
+    /// **The decision's numbers, as the spec writes them** (`local_autozygosity.md` §3.6, §3.2):
+    /// more than 0.02 a site of evidence to be found inbred; at most 5 expected switches a
+    /// megabase and at least 0.75 of the sites decided for the segments to be trusted; a cohort
+    /// of 5 samples or more for the cohort's frequencies; and switches counted across gaps of at
+    /// most 100 kb.
+    ///
+    /// The test below reads the constants, so it follows a constant that moves. Each of these
+    /// changes which samples are called with segments, so a moved one must fail a test: **change
+    /// the number here and in the spec together.**
+    #[test]
+    fn the_decision_uses_the_numbers_the_spec_gives() {
+        let measures = |evidence: f64, switches: f64, decided: f64| DecisionMeasures {
+            evidence_of_inbreeding: evidence,
+            sites: 1_000,
+            expected_switches_per_mb: switches,
+            decided_share: decided,
+            source: GenotypeFrequencySource::CohortFrequency,
+        };
+        // 0.02 a site, over 1,000 sites: 20 is not enough, a little more is.
+        assert_eq!(
+            judge_sample(&measures(20.0, 0.0, 1.0)),
+            SampleInbreeding::NotInbred
+        );
+        assert_eq!(
+            judge_sample(&measures(20.5, 0.0, 1.0)),
+            SampleInbreeding::Segments
+        );
+        // 5 switches a megabase are trusted, a little more are not.
+        assert_eq!(
+            judge_sample(&measures(500.0, 5.0, 1.0)),
+            SampleInbreeding::Segments
+        );
+        assert_eq!(
+            judge_sample(&measures(500.0, 5.01, 1.0)),
+            SampleInbreeding::Untrustworthy
+        );
+        // 0.75 of the sites decided are enough, a little fewer are not.
+        assert_eq!(
+            judge_sample(&measures(500.0, 0.0, 0.75)),
+            SampleInbreeding::Segments
+        );
+        assert_eq!(
+            judge_sample(&measures(500.0, 0.0, 0.749)),
+            SampleInbreeding::Untrustworthy
+        );
+        assert_eq!(FEWEST_SAMPLES_FOR_COHORT_FREQUENCIES, 5);
+        assert_eq!(LONGEST_COUNTED_GAP_BP, 100_000);
+    }
+
     /// **The two steps in order**: no evidence of inbreeding is not inbred whatever the segments
     /// look like; evidence with segments that cannot be trusted is untrustworthy.
     #[test]

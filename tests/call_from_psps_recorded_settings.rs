@@ -884,3 +884,194 @@ fn psps_written_under_the_two_read_stray_modes_are_refused_together() {
         assert!(!here.join(output).exists(), "{command} writes no output");
     }
 }
+
+/// **The thirteen settings a psp records, at the values a `pvc` with no switch set writes**, as
+/// literal values: the "default on 2026-12-24" column of `run_streaming.md` §6.1, with the reach
+/// and the shortest span as changed on 2026-12-23.
+///
+/// A default that moves changes what every later psp holds, and the record exists to say so. The
+/// library's tests compare the record with the switches' own accessors, so they follow a moved
+/// default; this one does not. **When a default is moved on purpose, change the value here and
+/// in the spec's table together.**
+#[test]
+fn a_psp_written_with_no_switch_set_records_the_thirteen_defaults() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let here = directory.path();
+    let reference = a_reference(here);
+    let reference = reference.to_str().expect("a UTF-8 path");
+    printed_by(&pvc(
+        here,
+        &[],
+        &["repeat-catalog", "--reference", reference],
+    ));
+    walk(here, reference, "today", &[], &[], "psps");
+    printed_by(&pvc(
+        here,
+        &[],
+        &[
+            "call-from-psps",
+            "--reference",
+            reference,
+            "--psp",
+            "psps/today.psp",
+            "--defaults",
+            "--output",
+            "calls.vcf",
+            "--log",
+            "calls.log",
+        ],
+    ));
+
+    let log = std::fs::read_to_string(here.join("calls.log")).expect("the run's log");
+    let recorded: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.split_once("read-preparation-"))
+        .map(|(_, setting)| setting)
+        .filter(|setting| setting.contains(" = "))
+        .collect();
+    // The log lists the settings by name, in the order of the letters.
+    assert_eq!(
+        recorded,
+        [
+            "clip-mismatches = off",
+            "clipped-snp-ends = both",
+            "clipped-snp-evidence = on",
+            "clipped-snp-min-matching-bases = 1",
+            "indel-read-end = reads",
+            "mate-overlap = fragment-posterior",
+            "own-variant-positions = off",
+            "partial-read-rescore-min-indel-bp = 10",
+            "reference-at-homozygous-variants = true",
+            "rewritten-ends-regain-quality = true",
+            "shift-check-min-moved-bp = 10",
+            "shift-check-prior-phred = 60",
+            "shift-check-reach-bp = 500",
+        ],
+        "the log lists:\n{log}"
+    );
+}
+
+/// **The settings are compared before the reference is read** (`run_streaming.md` §6.2): two
+/// psps written under different settings, called with a reference that is not there, are
+/// refused over the setting. A cohort that cannot be called is told so before the run spends
+/// the read of a genome.
+#[test]
+fn psps_under_different_settings_are_refused_before_the_reference_is_read() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let here = directory.path();
+    let reference = a_reference(here);
+    let reference = reference.to_str().expect("a UTF-8 path");
+    printed_by(&pvc(
+        here,
+        &[],
+        &["repeat-catalog", "--reference", reference],
+    ));
+    walk(here, reference, "today", &[], &[], "psps");
+    walk(
+        here,
+        reference,
+        "lastweek",
+        &[],
+        &[("PVC_SHIFT_REACH", "60")],
+        "psps",
+    );
+    for (command, output) in [
+        ("call-from-psps", "calls.vcf"),
+        ("estimate-parameters", "fitted.toml"),
+    ] {
+        let mut arguments = vec![
+            command,
+            "--reference",
+            "not_there.fa",
+            "--psp",
+            "psps/",
+            "--output",
+            output,
+        ];
+        if command == "call-from-psps" {
+            arguments.push("--defaults");
+        }
+        let outcome = pvc(here, &[], &arguments);
+        let printed = String::from_utf8_lossy(&outcome.stderr);
+        assert_eq!(outcome.status.code(), Some(1), "{printed}");
+        assert!(
+            printed.contains(
+                "read-preparation-shift-check-reach-bp is 60 (psps/lastweek.psp) and 500 \
+                 (psps/today.psp)"
+            ),
+            "{command} refuses over the setting:\n{printed}"
+        );
+        assert!(
+            !printed.contains("not_there.fa"),
+            "{command} has not looked for the reference yet:\n{printed}"
+        );
+    }
+}
+
+/// **A cohort whose psps were written by two builds is called, and the log names both builds
+/// with their files** (`run_streaming.md` §6.1: the build is "compared by nothing and refused
+/// over by nothing"). The second psp is a copy with the first character of its recorded commit
+/// changed, which leaves the header the same length.
+#[test]
+fn psps_written_by_two_builds_are_called_and_the_log_names_both() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let here = directory.path();
+    let reference = a_reference(here);
+    let reference = reference.to_str().expect("a UTF-8 path");
+    printed_by(&pvc(
+        here,
+        &[],
+        &["repeat-catalog", "--reference", reference],
+    ));
+    walk(here, reference, "one", &[], &[], "psps");
+    walk(here, reference, "other", &[], &[], "psps");
+    let mut bytes = std::fs::read(here.join("psps/other.psp")).expect("the psp reads");
+    let key = b"\ncommit = \"";
+    let at = bytes
+        .windows(key.len())
+        .position(|window| window == key)
+        .expect("the psp records its build")
+        + key.len();
+    let written = bytes[at];
+    bytes[at] = if written == b'0' { b'1' } else { b'0' };
+    let commit_of = |bytes: &[u8]| {
+        let end = at
+            + bytes[at..]
+                .iter()
+                .position(|&byte| byte == b'"')
+                .expect("a closing quote");
+        String::from_utf8(bytes[at..end].to_vec()).expect("a commit is text")
+    };
+    let another_build = commit_of(&bytes);
+    bytes[at] = written;
+    let this_build = commit_of(&bytes);
+    bytes[at] = another_build.as_bytes()[0];
+    std::fs::write(here.join("psps/other.psp"), bytes).expect("the copy is written");
+
+    let outcome = pvc(
+        here,
+        &[],
+        &[
+            "call-from-psps",
+            "--reference",
+            reference,
+            "--psp",
+            "psps/",
+            "--defaults",
+            "--output",
+            "calls.vcf",
+            "--log",
+            "calls.log",
+        ],
+    );
+    printed_by(&outcome);
+    assert!(here.join("calls.vcf").exists(), "the cohort is called");
+    let log = std::fs::read_to_string(here.join("calls.log")).expect("the run's log");
+    for line in [
+        "the psp files were written by 2 builds:".to_owned(),
+        format!("  commit {this_build}: psps/one.psp"),
+        format!("  commit {another_build}: psps/other.psp"),
+    ] {
+        assert!(log.contains(&line), "the log holds {line:?}:\n{log}");
+    }
+}
