@@ -991,4 +991,42 @@ mod tests {
         );
         assert!(close(error(&outcome[0].table, 30), rate(100_000, 100)));
     }
+
+    /// Tests added by the review of 2026-12-25
+    /// (`doc/devel/reports/reviews/tests_of_the_older_new_code_2026-12-25.md`).
+    mod review_2026_12_25 {
+        use super::*;
+
+        fn table_of(error_at: impl Fn(usize) -> f64) -> RecalibrationTable {
+            RecalibrationTable::from_ln_errors(std::array::from_fn(|q| float::ln(error_at(q))))
+        }
+
+        /// **A run class's table by hand**: the read group's error times the class's error over
+        /// the error of all the bases the class was measured among, capped at three quarters
+        /// or at the stated error where that is higher, quality 0 left at error 1. A group
+        /// charging twice the stated error, a class measured at 0.006 where all bases were at
+        /// 0.002: at quality 30 that is 0.002 × 3 = 0.006; at quality 5 (stated 0.316, group
+        /// 0.632) the product 1.9 stops at 0.75; at quality 1 (stated 0.794) the cap is the
+        /// stated error.
+        #[test]
+        fn a_run_class_table_is_the_group_s_error_times_the_class_s_correction() {
+            let group = table_of(|q| if q == 0 { 1.0 } else { 2.0 * stated_error(q) });
+            let class = table_of(|q| if q == 0 { 0.5 } else { 0.006 });
+            let all = table_of(|q| if q == 0 { 0.25 } else { 0.002 });
+            let corrected = corrected_table(&group, &class, &all);
+            assert!((error(&corrected, 30) - 0.006).abs() < 1e-12, "{}", error(&corrected, 30));
+            assert!((error(&corrected, 5) - 0.75).abs() < 1e-12, "{}", error(&corrected, 5));
+            assert!((error(&corrected, 1) - stated_error(1)).abs() < 1e-12, "{}", error(&corrected, 1));
+            assert_eq!(corrected.ln_error(0), 0.0);
+        }
+
+        /// **Quality 0 is not counted**: the walk's mark for a base it charges nothing adds
+        /// neither to the bases nor to the mismatches a table rests on.
+        #[test]
+        fn bases_of_quality_0_are_not_among_the_counted() {
+            let counts = tally(&[(0, 1_000, 400), (30, 5_000, 7)]);
+            assert_eq!(counts.total_counted_bases(), 5_000);
+            assert_eq!(counts.total_mismatches(), 7);
+        }
+    }
 }
