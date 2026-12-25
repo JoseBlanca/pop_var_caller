@@ -287,4 +287,131 @@ mod tests {
             pair.over_break_even()
         );
     }
+
+    /// Tests added by the review of 2026-12-25
+    /// (`doc/devel/reports/reviews/tests_of_the_older_new_code_2026-12-25.md`): the pair's F_ST
+    /// and break-even against the same quantities worked from their definitions.
+    mod review_2026_12_25 {
+        use super::*;
+
+        /// **F_ST and break-even by hand, for three groups of known genotypes over 70
+        /// markers.** A sample whose genotype is known carries two chromosomes, so group `g`
+        /// with `n` samples at frequency `f` has information `2n / (f(1 − f))` and its
+        /// frequency a variance `f(1 − f) / 2n`; two groups merged have the sum of their
+        /// informations. From the definitions, for a pair `(g, h)` summed over markers:
+        ///
+        /// - observed `Σ (f_g − f_h)²`, noise `Σ (var_g + var_h)`, Hudson's denominator
+        ///   `Σ f_g(1 − f_h) + f_h(1 − f_g)`, and `F_ST = (observed − noise) / denominator`;
+        /// - the cost of keeping them apart `Σ n_g·var_g + n_h·var_h − (n_g + n_h)·var_merged`,
+        ///   and the break-even `cost / (n_g·n_h / (n_g + n_h)) / denominator`.
+        ///
+        /// The frequencies differ by marker and by group, more than 64 markers so that the
+        /// second batch of markers is read at its own frequencies, and three groups so that
+        /// each pair reads its own merged information.
+        #[test]
+        fn fst_and_break_even_are_the_ones_worked_from_the_definitions() {
+            let sizes = [10usize, 30, 6];
+            let samples: usize = sizes.iter().sum();
+            let markers = 70;
+            let frequency = |marker: usize, g: usize| {
+                [0.2, 0.5, 0.7][g] + 0.003 * marker as f64 * [1.0, -1.0, 0.5][g]
+            };
+            // Any genotypes: a known genotype carries the same information whichever it is.
+            let genotypes: Vec<Vec<u8>> = (0..markers)
+                .map(|m| (0..samples).map(|i| ((m + i) % 3) as u8).collect())
+                .collect();
+            let table = known_genotypes(&genotypes);
+            let mut shares = Vec::new();
+            for (g, &n) in sizes.iter().enumerate() {
+                for _ in 0..n {
+                    let mut q = [0.0; 3];
+                    q[g] = 1.0;
+                    shares.extend(q);
+                }
+            }
+            let frequencies: Vec<f64> = (0..markers)
+                .flat_map(|m| (0..3).map(move |g| frequency(m, g)))
+                .collect();
+            let pairs = group_pairs(&table, &shares, &frequencies, 3);
+            assert_eq!(pairs.len(), 3);
+            for pair in &pairs {
+                let [g, h] = pair.groups;
+                let (ng, nh) = (sizes[g] as f64, sizes[h] as f64);
+                let (mut observed, mut noise, mut hudson, mut cost) = (0.0, 0.0, 0.0, 0.0);
+                for m in 0..markers {
+                    let (fg, fh) = (frequency(m, g), frequency(m, h));
+                    let information_g = 2.0 * ng / (fg * (1.0 - fg));
+                    let information_h = 2.0 * nh / (fh * (1.0 - fh));
+                    observed += (fg - fh) * (fg - fh);
+                    noise += 1.0 / information_g + 1.0 / information_h;
+                    hudson += fg * (1.0 - fh) + fh * (1.0 - fg);
+                    cost += ng / information_g + nh / information_h
+                        - (ng + nh) / (information_g + information_h);
+                }
+                let fst = (observed - noise) / hudson;
+                let break_even = cost / (ng * nh / (ng + nh)) / hudson;
+                assert!((pair.fst - fst).abs() < 1e-9, "{pair:?} against F_ST {fst}");
+                assert!(
+                    (pair.break_even - break_even).abs() < 1e-9 * break_even,
+                    "{pair:?} against break-even {break_even}"
+                );
+                assert!(break_even > 0.0);
+            }
+        }
+
+        /// **A sample split between two groups carries the square of its share to each, and
+        /// the square of both shares together to the pair merged**; and **a frequency nothing
+        /// is known of has variance 1/4**. One marker, group 0 at 0.2 with 10 known samples,
+        /// group 1 at 0.5 with 30, and 4 known samples half in each, whose own frequency is
+        /// 0.35: each carries `2 / (0.35·0.65)`, a quarter of it to either group and all of it
+        /// to the merged pair. Then the same marker with group 0's samples unread.
+        #[test]
+        fn split_samples_carry_squared_shares_and_an_unread_group_a_variance_of_a_quarter() {
+            let mut shares = Vec::new();
+            for i in 0..44 {
+                shares.extend(match i {
+                    0..10 => [1.0, 0.0],
+                    10..40 => [0.0, 1.0],
+                    _ => [0.5, 0.5],
+                });
+            }
+            let known = known_genotypes(&[(0..44).map(|i| (i % 3) as u8).collect()]);
+            let pair = group_pairs(&known, &shares, &[0.2, 0.5], 2)[0];
+            let split = 2.0 / (0.35 * 0.65);
+            let information_g = 20.0 / 0.16 + 4.0 * 0.25 * split;
+            let information_h = 60.0 / 0.25 + 4.0 * 0.25 * split;
+            let merged = 20.0 / 0.16 + 60.0 / 0.25 + 4.0 * split;
+            let hudson = 0.2 * 0.5 + 0.5 * 0.8;
+            let fst = (0.09 - 1.0 / information_g - 1.0 / information_h) / hudson;
+            let cost = 12.0 / information_g + 32.0 / information_h - 44.0 / merged;
+            let break_even = cost / (12.0 * 32.0 / 44.0) / hudson;
+            assert!((pair.fst - fst).abs() < 1e-9, "{pair:?} against {fst}");
+            assert!((pair.break_even - break_even).abs() < 1e-12, "{pair:?} against {break_even}");
+
+            // Group 0 unread: its ten samples' likelihoods are flat.
+            let mut table = MarkerLikelihoods::new(40);
+            let row: Vec<[f32; 3]> = (0..40)
+                .map(|i| if i < 10 { [1.0; 3] } else { [0.0, 1.0, 0.0] })
+                .collect();
+            table.push(0.5, &row);
+            let pair = group_pairs(&table, &shares[..80], &[0.3, 0.5], 2)[0];
+            let hudson = 0.3 * 0.5 + 0.5 * 0.7;
+            let fst = (0.04 - 0.25 - 0.25 / 60.0) / hudson;
+            let cost = 10.0 * 0.25 + 30.0 * 0.25 / 60.0 - 40.0 * 0.25 / 60.0;
+            let break_even = cost / (10.0 * 30.0 / 40.0) / hudson;
+            assert!((pair.fst - fst).abs() < 1e-9, "{pair:?} against {fst}");
+            assert!((pair.break_even - break_even).abs() < 1e-9, "{pair:?} against {break_even}");
+        }
+
+        /// **How far over its break-even a pair is, at a break-even of zero**: infinitely far
+        /// where its F_ST is positive, not at all where it is zero or below.
+        #[test]
+        fn a_break_even_of_zero_never_divides() {
+            let pair = |fst: f64, break_even: f64| GroupPair { groups: [0, 1], fst, break_even };
+            assert_eq!(pair(0.1, 0.0).over_break_even(), f64::INFINITY);
+            assert_eq!(pair(0.0, 0.0).over_break_even(), 0.0);
+            assert_eq!(pair(-0.1, 0.0).over_break_even(), 0.0);
+            assert_eq!(pair(0.1, 0.05).over_break_even(), 2.0);
+        }
+    }
 }

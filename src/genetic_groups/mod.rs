@@ -943,6 +943,33 @@ mod tests {
             assert!(*se > 0.2, "sample {i}: standard error {se}");
         }
     }
+
+    /// Tests added by the review of 2026-12-25
+    /// (`doc/devel/reports/reviews/tests_of_the_older_new_code_2026-12-25.md`).
+    mod review_2026_12_25 {
+        use super::*;
+
+        /// **A sample's expected copies of the allele at a marker, by hand**, at a pooled
+        /// frequency of 0.3: with no reads `2p` = 0.6; with reads only a heterozygote explains,
+        /// 1; with reads that leave the reference homozygote and the heterozygote equally
+        /// likely, `2pq / (q² + 2pq)` = 0.42/0.91. And **what counts as reads**: a triple whose
+        /// last entry alone differs is one with reads; a heterozygote likelihood within a
+        /// thousandth of the homozygotes' mean says nothing about inbreeding, a quarter does.
+        #[test]
+        fn dosages_and_the_counts_of_markers_are_the_ones_worked_by_hand() {
+            let mut table = MarkerLikelihoods::new(4);
+            table.push(0.3, &[[1.0; 3], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 0.5]]);
+            let mut dosages = [0.0; 4];
+            table.dosages(0, &mut dosages);
+            let want = [0.6, 1.0, 0.42 / 0.91, (0.42 + 2.0 * 0.5 * 0.09) / (0.49 + 0.42 + 0.5 * 0.09)];
+            for (got, want) in dosages.iter().zip(want) {
+                assert!((got - want).abs() < 1e-12, "{dosages:?} against {want}");
+            }
+            assert_eq!(table.markers_with_reads(), [0, 1, 1, 1]);
+            table.push(0.3, &[[1.0, 0.5004, 0.0], [1.0, 0.25, 0.0], [1.0, 0.5, 0.0], [0.2, 0.2, 0.2]]);
+            assert_eq!(table.markers_informative_about_inbreeding(), [0, 2, 1, 1]);
+        }
+    }
 }
 
 #[cfg(test)]

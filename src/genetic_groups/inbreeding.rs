@@ -326,4 +326,43 @@ mod tests {
     fn an_empty_cohort_gives_nothing() {
         assert!(posterior_means(&[]).is_empty());
     }
+
+    /// Tests added by the review of 2026-12-25
+    /// (`doc/devel/reports/reviews/tests_of_the_older_new_code_2026-12-25.md`).
+    mod review_2026_12_25 {
+        use super::*;
+
+        /// **The spread reported is a standard deviation.** Three samples at 0 and one at 0.9
+        /// leave a sample with no evidence the cohort's prior, three parts in four at 0 and one
+        /// at 0.9: mean 0.225, standard deviation `0.9·√(0.75·0.25)` = 0.3897. (The square root
+        /// of the mean absolute deviation would be 0.58.)
+        #[test]
+        fn a_sample_with_no_evidence_has_the_priors_standard_deviation() {
+            let mut curves = vec![narrow_at(0.0, 1e5); 3];
+            curves.push(narrow_at(0.9, 1e5));
+            curves.push([0.0; GRID_POINTS]);
+            let (mean, spread) = posterior_means(&curves)[4];
+            assert!((mean - 0.225).abs() < 0.005, "{mean}");
+            let want = 0.9 * (0.75_f64 * 0.25).sqrt();
+            assert!((spread - want).abs() < 0.005, "{spread} against {want}");
+        }
+
+        /// **A sample's frequency with its own copies taken out, by hand.** One group at 0.3
+        /// and three samples: one whose reads leave a reference homozygote and a heterozygote
+        /// equally likely, one known alternative homozygote, one known reference homozygote.
+        /// The first holds `2pq / (q² + 2pq)` = 0.42/0.91 expected copies of the allele. Without
+        /// the third sample the group holds `0.42/0.91 + 2` copies of the allele in four:
+        /// 0.61538; without the second, `0.42/0.91` in four: 0.11538.
+        #[test]
+        fn the_frequency_without_a_sample_is_the_others_copies_over_their_chromosomes() {
+            let mut table = MarkerLikelihoods::new(3);
+            table.push(0.3, &[[1.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]);
+            let mut out = [0.0_f32; 3];
+            leave_one_out_frequencies(&table, &[1.0, 1.0, 1.0], &[0.3], 1, 0, &mut out);
+            let uncertain = 0.42 / 0.91;
+            for (got, want) in out.iter().zip([2.0 / 4.0, uncertain / 4.0, (uncertain + 2.0) / 4.0]) {
+                assert!((f64::from(*got) - want).abs() < 1e-6, "{out:?} against {want}");
+            }
+        }
+    }
 }
