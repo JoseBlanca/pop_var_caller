@@ -494,8 +494,6 @@ mod tests {
             ("PVC_INDEL_READ_END", "off"),
             ("PVC_INDEL_READ_END_LEFT", "off"),
             ("PVC_INDEL_READ_END_LEFT", "ground"),
-            ("PVC_INDEL_READ_END_LEFT", "fit"),
-            ("PVC_INDEL_READ_END_LEFT", "ground+fit"),
             ("PVC_INDEL_READ_END_LOG", "each"),
             ("PVC_LBQ_SNPS_ONLY", "on"),
             ("PVC_LBQ_SNPS_ONLY", "off"),

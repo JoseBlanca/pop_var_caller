@@ -270,14 +270,6 @@ pub struct LeftEndCorrections {
     /// the stretch ends inside a repeat, a right end is rewritten and the mirror-image left end
     /// is left as aligned.
     pub ground_where_written: bool,
-    /// The fit of a left end lays the read's bases where the rewrite lays them: the indel
-    /// after its anchor, and the bases between there and the slid place left where the aligner
-    /// put them. Without it the fit lays those bases with the indel slid, one indel length
-    /// off, where a substitution the sample carries inside the repeat is a base no read shows:
-    /// the end does not fit and stays as aligned, and the mirror-image right end is rewritten
-    /// and keeps the substitution. With it the same bases are also left out of "the end as
-    /// aligned" when the readings are weighed, because both readings lay them alike.
-    pub fit_where_written: bool,
 }
 
 impl LeftEndCorrections {
@@ -290,18 +282,9 @@ impl LeftEndCorrections {
             None | Some("off") => Ok(Self::default()),
             Some("ground") => Ok(Self {
                 ground_where_written: true,
-                fit_where_written: false,
-            }),
-            Some("fit") => Ok(Self {
-                ground_where_written: false,
-                fit_where_written: true,
-            }),
-            Some("ground+fit") => Ok(Self {
-                ground_where_written: true,
-                fit_where_written: true,
             }),
             Some(other) => Err(format!(
-                "PVC_INDEL_READ_END_LEFT={other} names no setting: off, ground, fit or ground+fit"
+                "PVC_INDEL_READ_END_LEFT={other} names no setting: off or ground"
             )),
         }
     }
@@ -355,11 +338,6 @@ struct Fit {
     outcome: Outcome,
     /// The first reference base after the indel, slid as far as the read takes it (left end).
     pivot: u32,
-    /// Left end: the first reference position whose base the rewrite leaves where the aligner
-    /// laid it. The mismatches of the end as aligned that the indel is asked to explain lie
-    /// before it. The pivot, unless [`LeftEndCorrections::fit_where_written`] is in force:
-    /// then the first base after the indel as written.
-    explains_until: u32,
     /// The read stops inside the inserted bases.
     inside: bool,
     /// The sample carries the indel ([`IndelReadEnds::indel_is_carried`]).
@@ -1110,7 +1088,6 @@ impl IndelReadEnds {
             let fit = Fit {
                 outcome,
                 pivot: anchor + 1 + deleted,
-                explains_until: anchor + 1 + deleted,
                 inside,
                 carried: self.indel_is_carried(read, event.writers, anchor),
             };
@@ -1250,7 +1227,6 @@ impl IndelReadEnds {
         let mut the_carried: Option<Fit> = None;
         let mut longest_fit = 0u32;
         let mut rightmost_pivot = 0u32;
-        let mut rightmost_explained = 0u32;
         for (&(anchor, deleted, inserted_len, _), event) in self
             .events
             .range((lowest, 0, 0, 0)..=(first + END_REACH, u32::MAX, u32::MAX, u64::MAX))
@@ -1283,25 +1259,10 @@ impl IndelReadEnds {
             if deleted > 0 && !self.deletion_is_the_walks(anchor, last_deleted) {
                 continue;
             }
-            let head = &read.seq[..read_at(pivot)];
-            // The read's bases that lie before the indel where other reads write it, at
-            // `anchor`: the slide only finds where the read's bases stop following the
-            // reference, it does not say where the indel is.
-            let before_written = head.len().saturating_sub(slide as usize);
-            // A read with no more bases than the insertion's before the written anchor begins
-            // inside the inserted bases (below).
-            let begins_inside = deleted == 0 && before_written <= inserted_len as usize;
-            // **The fit laid as the rewrite lays it** (`LeftEndCorrections::fit_where_written`).
-            // The rewrite writes the indel after `anchor` and leaves the `slide` bases between
-            // there and the pivot where the aligner put them (`apply_left`). In a repeat those
-            // bases equal the reference at both places, so the two layouts differ only for a
-            // base that is not the reference's. Not for a read that begins inside the
-            // inserted bases, whose insertion is not written at the anchor.
-            let as_written = self.left.fit_where_written && !begins_inside;
-            let explains_until = if as_written { written_pivot } else { pivot };
-            if !clip_differs && first_mismatch.is_none_or(|p| p >= explains_until) {
+            if !clip_differs && first_mismatch.is_none_or(|p| p >= pivot) {
                 continue;
             }
+            let head = &read.seq[..read_at(pivot)];
             let slid_anchor = i64::from(anchor + slide);
             // Whether the read's first `len` bases, laid to end at `last` (1-based, inclusive),
             // are each the reference's or a substitution the sample carries.
@@ -1309,29 +1270,11 @@ impl IndelReadEnds {
                 |len: usize, last: i64| self.fits_from(read, 0, len, last + 1 - len as i64);
             let inserted_at =
                 |m: usize| event.inserted[(m + slide as usize) % inserted_len as usize];
-            // Laid as the rewrite lays them: `before` bases to end at the anchor, and the last
-            // `slide` bases of the head from `resumes` on, where the aligner put them.
-            let fits_as_written = |before: usize, resumes: u32| {
-                fits_until(before, i64::from(anchor))
-                    && self.fits_from(
-                        read,
-                        head.len() - slide as usize,
-                        slide as usize,
-                        i64::from(resumes),
-                    )
-            };
-            let fit = if as_written && deleted > 0 {
-                before_written > 0 && fits_as_written(before_written, written_pivot)
-            } else if as_written {
-                // The read's bases next to the anchor are the inserted bases as other reads
-                // write them, not turned by the slide.
-                let before = before_written - inserted_len as usize;
-                head[before..before_written]
-                    .iter()
-                    .zip(&event.inserted)
-                    .all(|(&a, &b)| same_base(a, b))
-                    && fits_as_written(before, written_pivot)
-            } else if deleted > 0 {
+            // The read's bases that lie before the indel where other reads write it, at
+            // `anchor`: the slide only finds where the read's bases stop following the
+            // reference, it does not say where the indel is.
+            let before_written = head.len().saturating_sub(slide as usize);
+            let fit = if deleted > 0 {
                 // A read with no base before the written anchor reads as the reference from
                 // its first base on: it does not show the deletion.
                 before_written > 0 && fits_until(head.len(), slid_anchor)
@@ -1364,6 +1307,7 @@ impl IndelReadEnds {
             // the read has two insertion lengths of bases before the end of the slide: then both
             // are one locus and the read shows the same allele in it. Otherwise the read is the
             // rule's "stops inside the inserted bases": clipped where the insertion is written.
+            let begins_inside = deleted == 0 && before_written <= inserted_len as usize;
             let inside = begins_inside && head.len() < 2 * inserted_len as usize;
             if !fit || (begins_inside && before_written == 0) || (inside && first == anchor + 1) {
                 // No fit; or no base of the insertion in the read; or a read already clipped
@@ -1386,14 +1330,12 @@ impl IndelReadEnds {
             let fit = Fit {
                 outcome,
                 pivot,
-                explains_until,
                 inside,
                 carried: self.indel_is_carried(read, event.writers, anchor),
             };
             fits += 1;
             longest_fit = longest_fit.max(deleted.max(inserted_len));
             rightmost_pivot = rightmost_pivot.max(pivot);
-            rightmost_explained = rightmost_explained.max(explains_until);
             if found.is_none() {
                 found = Some(fit);
             }
@@ -1404,13 +1346,12 @@ impl IndelReadEnds {
         }
         let found = found?;
         // The end as aligned, up to the rightmost indel it fits: its substitutions, and its soft
-        // clip laid straight on. Up to the bases a rewrite would leave in place: the pivot, or
-        // under `fit_where_written` the first base after the indel as written.
+        // clip laid straight on.
         let clip_carried =
             first > lead && self.clip_shows_carried_substitutions(read, first - lead, 0, lead);
         let mut first_carried: Option<u32> = None;
         let mut every_carried = true;
-        for p in first..rightmost_explained {
+        for p in first..rightmost_pivot {
             if same_base(read.seq[read_at(p)], self.ref_at(i64::from(p))) {
                 continue;
             }
@@ -1422,7 +1363,7 @@ impl IndelReadEnds {
         }
         let any_carried_before =
             |pivot: u32| clip_carried || first_carried.is_some_and(|p| p < pivot);
-        let any_carried = any_carried_before(rightmost_explained);
+        let any_carried = any_carried_before(rightmost_pivot);
         let all_carried = any_carried && every_carried && (lead == 0 || clip_carried);
         log_why(
             read,
@@ -1442,7 +1383,7 @@ impl IndelReadEnds {
         let clip_at = match chosen {
             // Clipped at the pivot furthest right, so that no fitting indel's bases are kept.
             None => rightmost_pivot,
-            Some(fit) if any_carried_before(fit.explains_until) => fit.pivot,
+            Some(fit) if any_carried_before(fit.pivot) => fit.pivot,
             // Clipped where the insertion is written: the read's bases from there on are the
             // reference's, and those before are the end of the inserted bases.
             Some(Fit {
@@ -1935,7 +1876,7 @@ mod tests {
     /// lowered (`restores`) or not.
     fn judged_restoring(
         contig: Vec<u8>,
-        reads: Vec<PreparedRead>,
+        mut reads: Vec<PreparedRead>,
         ground: Option<(u64, u64)>,
         restores: bool,
     ) -> Vec<PreparedRead> {
@@ -4943,29 +4884,6 @@ mod tests {
             (cut.alignment_start, cut.cigar.clone()),
             (165, vec![CigarOp::SoftClip(7), CigarOp::Match(94)])
         );
-
-        // **With the fit laid as the rewrite lays it** (`LeftEndCorrections::fit_where_written`)
-        // the same read does not fit. The rewrite would put the deletion after 149 and leave
-        // the read's `T` and `C` on 161 and 162, where the aligner put them and where a read
-        // that writes the deletion of the same molecule would show them. The sample's reads
-        // show the `T` at 161 and no `C` at 162, so one base has no explanation and the end
-        // stays as aligned. Without the correction the fit lays the two bases on 152 and 153,
-        // six bases from where the rewrite would write them.
-        let mut seq = vec![b'A'];
-        seq.extend(of(159, 258));
-        seq[3] = b'T';
-        seq[4] = b'C';
-        let cut = read("cut", 158, vec![CigarOp::Match(101)], seq);
-        let corrected = LeftEndCorrections {
-            fit_where_written: true,
-            ..LeftEndCorrections::default()
-        };
-        let out = judged_correcting(contig.clone(), reads(cut), None, corrected);
-        let cut = named(&out, "cut");
-        assert_eq!(
-            (cut.alignment_start, cut.cigar.clone()),
-            (158, vec![CigarOp::Match(101)])
-        );
     }
 
     /// The reads of the two tests below: ten `A` at 150 to 159, a read that writes the deletion
@@ -5083,29 +5001,7 @@ mod tests {
     #[test]
     fn the_left_end_corrections_are_off_unless_named() {
         let none = LeftEndCorrections::default();
-        assert!(!none.ground_where_written && !none.fit_where_written);
-        let named = |value: &str| LeftEndCorrections::parse(Some(value)).expect("a setting");
-        assert_eq!(
-            (
-                named("fit").ground_where_written,
-                named("fit").fit_where_written
-            ),
-            (false, true)
-        );
-        assert_eq!(
-            (
-                named("ground").ground_where_written,
-                named("ground").fit_where_written
-            ),
-            (true, false)
-        );
-        assert_eq!(
-            (
-                named("ground+fit").ground_where_written,
-                named("ground+fit").fit_where_written
-            ),
-            (true, true)
-        );
+        assert!(!none.ground_where_written);
         assert_eq!(LeftEndCorrections::parse(None), Ok(none));
         assert_eq!(LeftEndCorrections::parse(Some("off")), Ok(none));
         assert!(
@@ -5113,7 +5009,7 @@ mod tests {
                 .expect("a setting")
                 .ground_where_written
         );
-        for refused in ["", "on", "Ground", "slid", "fit+ground", "ground,fit"] {
+        for refused in ["", "on", "Ground", "slid"] {
             let message = LeftEndCorrections::parse(Some(refused)).expect_err(refused);
             assert!(message.contains("PVC_INDEL_READ_END_LEFT"), "{message}");
         }
@@ -5141,158 +5037,5 @@ mod tests {
         let right = named(&out, "right");
         assert_eq!(right.cigar, REWRITTEN_RIGHT);
         assert_eq!(right.differences, vec![(154, 1)]);
-    }
-
-    const FIT_WHERE_WRITTEN: LeftEndCorrections = LeftEndCorrections {
-        ground_where_written: false,
-        fit_where_written: true,
-    };
-
-    /// **With the correction, a left end beside a substitution inside the repeat is rewritten
-    /// and keeps the substitution, as the right end is.** The reads of
-    /// `a_right_end_keeps_a_substitution_inside_the_repeat_its_deletion_lies_in`: one `A` of
-    /// ten deleted, and a `C` the three reads that write the deletion show at 154. The left
-    /// end, as aligned, begins at 149 and shows the `C` at 154 too.
-    ///
-    /// - Without the correction the fit lays the read's bases with the deletion slid to the
-    ///   end of the run, the `C` on 153, where no read shows it: no fit, and the end stays
-    ///   `102M` from 149 with mismatches at 149, 150 and 154.
-    /// - With it the fit lays them as the rewrite does: two bases to end at 149, the deletion,
-    ///   and the bases of the run where the aligner put them, the `C` on 154. The end is
-    ///   rewritten to `2M 1D 100M` from 148 and its one difference is the `C`.
-    ///
-    /// The `C` is a substitution the sample carries on the end as aligned as well. It lies on
-    /// bases the rewrite does not move, so it does not speak for one reading over the other,
-    /// and the end is rewritten, not clipped.
-    #[test]
-    fn with_the_correction_a_left_end_keeps_a_substitution_inside_the_repeat_of_its_deletion() {
-        let contig = with_a_run(150..=159);
-        let reads = || two_ends_at_a_deletion_in_a_run(&contig, b"AAACAAAAA");
-
-        let out = judged_on(contig.clone(), reads(), None);
-        let left = named(&out, "left");
-        assert_eq!(
-            (left.alignment_start, left.cigar.clone()),
-            (149, vec![CigarOp::Match(102)])
-        );
-        let differs: Vec<u32> = (149..=160)
-            .filter(|&p| left.seq[(p - 149) as usize] != contig[(p - 1) as usize])
-            .collect();
-        assert_eq!(differs, vec![149, 150, 154]);
-
-        let out = judged_correcting(contig.clone(), reads(), None, FIT_WHERE_WRITTEN);
-        let left = named(&out, "left");
-        assert_eq!(
-            (left.alignment_start, left.cigar.clone()),
-            (148, REWRITTEN_LEFT.to_vec())
-        );
-        assert_eq!(left.differences, vec![(154, 1)]);
-        let right = named(&out, "right");
-        assert_eq!(right.cigar, REWRITTEN_RIGHT);
-        assert_eq!(right.differences, vec![(154, 1)]);
-    }
-
-    /// **The same at an insertion.** The molecule has eleven `A` for the run's ten, and a `C`
-    /// in it; three reads write the insertion after 149, where left-alignment puts it, and
-    /// show the `C` at 154. The right end, laid without the gap, is rewritten to `90M 1I 13M`
-    /// and keeps the `C`. The left end, laid without the gap from 139, shows the `C` at 154
-    /// as aligned.
-    ///
-    /// - Without the correction the fit lays the read's bases with the insertion slid to the
-    ///   end of the run, the `C` on 155: no fit, and the end stays as aligned.
-    /// - With it the end is rewritten to `10M 1I 101M` from 140, the insertion after 149,
-    ///   and keeps the `C` at 154.
-    #[test]
-    fn with_the_correction_a_left_end_keeps_a_substitution_inside_the_repeat_of_its_insertion() {
-        let contig = with_a_run(150..=159);
-        let at = |from: u32, to: u32| contig[(from - 1) as usize..to as usize].to_vec();
-        let molecule = |from: u32, to: u32| {
-            let mut seq = at(from, 149);
-            seq.extend_from_slice(b"AAAAACAAAAA");
-            seq.extend(at(160, to));
-            seq
-        };
-        let writer = |name: &str, from: u32, to: u32| {
-            read(
-                name,
-                from,
-                vec![
-                    CigarOp::Match(150 - from),
-                    CigarOp::Insertion(1),
-                    CigarOp::Match(to - 149),
-                ],
-                molecule(from, to),
-            )
-        };
-        let reads = || {
-            vec![
-                writer("writer1", 100, 200),
-                writer("writer2", 95, 205),
-                writer("writer3", 90, 210),
-                read("right", 60, vec![CigarOp::Match(104)], molecule(60, 162)),
-                read("left", 139, vec![CigarOp::Match(112)], molecule(140, 250)),
-            ]
-        };
-        let rewritten_right = vec![
-            CigarOp::Match(90),
-            CigarOp::Insertion(1),
-            CigarOp::Match(13),
-        ];
-
-        let out = judged_on(contig.clone(), reads(), None);
-        let right = named(&out, "right");
-        assert_eq!(right.cigar, rewritten_right);
-        assert_eq!(right.differences, vec![(154, 1)]);
-        let left = named(&out, "left");
-        assert_eq!(
-            (left.alignment_start, left.cigar.clone()),
-            (139, vec![CigarOp::Match(112)])
-        );
-
-        let out = judged_correcting(contig.clone(), reads(), None, FIT_WHERE_WRITTEN);
-        assert_eq!(named(&out, "right").cigar, rewritten_right);
-        let left = named(&out, "left");
-        assert_eq!(
-            (left.alignment_start, left.cigar.clone()),
-            (
-                140,
-                vec![
-                    CigarOp::Match(10),
-                    CigarOp::Insertion(1),
-                    CigarOp::Match(101)
-                ]
-            )
-        );
-        assert_eq!(left.differences, vec![(154, 1)]);
-    }
-
-    /// **With the correction, a substitution the sample carries on the bases a rewrite would
-    /// move still speaks for the end as aligned.** The run and the deletion of the tests
-    /// above, without the `C`. Three reads without the deletion show `G` at 149, the base
-    /// before the run, away from their ends. A read that begins at 149, laid without the gap,
-    /// shows a mismatch at 149 that is that `G`: the sample carries the substitution and the
-    /// deletion, the end fits both readings, and it is clipped past the run, with the
-    /// correction as without it.
-    #[test]
-    fn with_the_correction_a_carried_substitution_before_the_indel_still_clips_a_left_end() {
-        let mut contig = with_a_run(150..=159);
-        contig[147] = b'G';
-        contig[148] = b'T';
-        let at = |from: u32, to: u32| contig[(from - 1) as usize..to as usize].to_vec();
-        let mut reads = two_ends_at_a_deletion_in_a_run(&contig, b"AAAAAAAAA");
-        for (name, from) in [("shown1", 100), ("shown2", 105), ("shown3", 110)] {
-            let mut seq = at(from, from + 99);
-            seq[(149 - from) as usize] = b'G';
-            reads.push(read(name, from, vec![CigarOp::Match(100)], seq));
-        }
-        for corrections in [LeftEndCorrections::default(), FIT_WHERE_WRITTEN] {
-            let out = judged_correcting(contig.clone(), reads.clone(), None, corrections);
-            let left = named(&out, "left");
-            assert_eq!(
-                (left.alignment_start, left.cigar.clone()),
-                (160, vec![CigarOp::SoftClip(11), CigarOp::Match(91)]),
-                "{corrections:?}"
-            );
-        }
     }
 }
