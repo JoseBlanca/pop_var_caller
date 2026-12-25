@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """Low-depth singletons of the tomato cohort against the full-depth calls. Standard library only.
 
-  singletons.py extract <half>
-      Reads runs/<half>/<build>.<level>/alleles.tsv.gz (one line per alternative allele, written by
+  singletons.py extract <part>
+      Reads runs/<part>/<build>.<level>/alleles.tsv.gz (one line per alternative allele, written by
       alleles.sh) for both builds and the three depth levels, and writes
-        analysis/<half>.carriers.tsv   one row per (variant, carrier) of every low-depth variant
+        analysis/<part>.carriers.tsv   one row per (variant, carrier) of every low-depth variant
                                        whose alternative allele is called in 1 to 3 accessions
-        analysis/<half>.mirror.tsv     full-depth confident variant genotypes found or missed at
+        analysis/<part>.mirror.tsv     full-depth confident variant genotypes found or missed at
                                        low depth
-        analysis/sites/<half>.<level>.<accession>.txt   positions to read the alignments at
+        analysis/sites/<part>.<level>.<accession>.txt   positions to read the alignments at
 
-  singletons.py reads <half> <level> <accession>
+  singletons.py reads <part> <level> <accession>
       For each position of that accession's list, the reads of the thinned alignment and the reads
       of the full-depth alignment that are not in the thinned one (samtools mpileup). Writes
-      analysis/reads/<half>.<level>.<accession>.tsv.
+      analysis/reads/<part>.<level>.<accession>.tsv.
 
 A genotype is *confident* at GQ 30 or more. A variant's kind is `snp` (one base for one base),
 `indel` (lengths differ), `other` (several bases for as many), and `repeat` for every record the
@@ -50,9 +50,9 @@ def kind_of(ref, alt, str_flag, abpen):
     return "other"
 
 
-def allele_lines(half, build, level):
+def allele_lines(part, build, level):
     """Yields (pos, ref, alt, qual, filter, kind, [sample fields])."""
-    with gzip.open(f"{W}/runs/{half}/{build}.{level}/alleles.tsv.gz", "rt") as fh:
+    with gzip.open(f"{W}/runs/{part}/{build}.{level}/alleles.tsv.gz", "rt") as fh:
         for line in fh:
             f = line.rstrip("\n").split("\t")
             pos, ref, alt, qual, flt, str_flag, abpen = f[:7]
@@ -72,10 +72,10 @@ def code(field):
     return REF_CONF if confident else REF_LOW
 
 
-def load(half, build, level):
+def load(part, build, level):
     """key -> (passes the filters, bytes of one code per accession, QUAL, kind)."""
     table = {}
-    for pos, ref, alt, qual, flt, kind, fields in allele_lines(half, build, level):
+    for pos, ref, alt, qual, flt, kind, fields in allele_lines(part, build, level):
         key = (pos, ref, alt)
         codes = bytes(code(x) for x in fields)
         if key in table:  # the same allele written by two records: keep the carriers of both
@@ -99,22 +99,22 @@ def verdict(yardstick, key, i):
     return {ALT_CONF: "C", REF_CONF: "U"}.get(c, "N")
 
 
-def extract(half):
+def extract(part):
     names = samples()
     os.makedirs(f"{W}/analysis/sites", exist_ok=True)
-    full = {b: load(half, b, "full") for b in BUILDS}
+    full = {b: load(part, b, "full") for b in BUILDS}
     sites = {}
-    out = open(f"{W}/analysis/{half}.carriers.tsv", "w")
-    out.write("half\tlevel\tbuild\tkind\tpos\tref\talt\tqual\tcarriers\taccession\tgt\tgq\tdp\tad"
+    out = open(f"{W}/analysis/{part}.carriers.tsv", "w")
+    out.write("part\tlevel\tbuild\tkind\tpos\tref\talt\tqual\tcarriers\taccession\tgt\tgq\tdp\tad"
               "\tfull_same_build\tfull_other_build\tother_build_low\n")
-    mirror = open(f"{W}/analysis/{half}.mirror.tsv", "w")
-    mirror.write("half\tlevel\tlow_build\tyardstick_build\tkind\tfull_depth_carriers\tfound\tfound_low_gq"
+    mirror = open(f"{W}/analysis/{part}.mirror.tsv", "w")
+    mirror.write("part\tlevel\tlow_build\tyardstick_build\tkind\tfull_depth_carriers\tfound\tfound_low_gq"
                  "\tno_record\tfiltered\tno_call\tcalled_without\n")
     for level in LOW:
-        low = {b: load(half, b, level) for b in BUILDS}
+        low = {b: load(part, b, level) for b in BUILDS}
         for b in BUILDS:
             other = BUILDS[1 - BUILDS.index(b)]
-            for pos, ref, alt, qual, flt, kind, fields in allele_lines(half, b, level):
+            for pos, ref, alt, qual, flt, kind, fields in allele_lines(part, b, level):
                 if flt != "PASS":
                     continue
                 key = (pos, ref, alt)
@@ -133,7 +133,7 @@ def extract(half):
                         other_low = "same_call"
                     else:
                         other_low = "record_without"
-                    out.write(f"{half}\t{level}\t{b}\t{kind}\t{pos}\t{ref}\t{alt}\t{qual}\t{len(carriers)}"
+                    out.write(f"{part}\t{level}\t{b}\t{kind}\t{pos}\t{ref}\t{alt}\t{qual}\t{len(carriers)}"
                               f"\t{names[i]}\t{gt}\t{gq}\t{dp}\t{ad}\t{verdict(full[b], key, i)}"
                               f"\t{verdict(full[other], key, i)}\t{other_low}\n")
                     sites.setdefault((level, names[i]), set()).add(pos)
@@ -163,12 +163,12 @@ def extract(half):
                         else:
                             row[5] += 1
                 for (kind, band), row in sorted(counts.items()):
-                    mirror.write(f"{half}\t{level}\t{b}\t{y}\t{kind}\t{band}\t" + "\t".join(map(str, row)) + "\n")
+                    mirror.write(f"{part}\t{level}\t{b}\t{y}\t{kind}\t{band}\t" + "\t".join(map(str, row)) + "\n")
         del low
     out.close()
     mirror.close()
     for (level, name), positions in sites.items():
-        with open(f"{W}/analysis/sites/{half}.{level}.{name}.txt", "w") as fh:
+        with open(f"{W}/analysis/sites/{part}.{level}.{name}.txt", "w") as fh:
             for p in sorted(positions):
                 fh.write(f"{CHROM}\t{p}\n")
 
@@ -240,10 +240,10 @@ def pileup(files, sites):
     return table
 
 
-def reads(half, level, name):
-    sites = f"{W}/analysis/sites/{half}.{level}.{name}.txt"
+def reads(part, level, name):
+    sites = f"{W}/analysis/sites/{part}.{level}.{name}.txt"
     os.makedirs(f"{W}/analysis/reads", exist_ok=True)
-    out_path = f"{W}/analysis/reads/{half}.{level}.{name}.tsv"
+    out_path = f"{W}/analysis/reads/{part}.{level}.{name}.tsv"
     if not os.path.exists(sites):
         return
     crams = lambda lv: sorted(f"{W}/inputs/{lv}/{name}/{x}" for x in os.listdir(f"{W}/inputs/{lv}/{name}")
@@ -251,7 +251,7 @@ def reads(half, level, name):
     low = pileup(crams(level), sites)
     full = pileup(crams("full"), sites)
     with open(out_path + ".partial", "w") as out:
-        out.write("half\tlevel\taccession\tpos\tref\tlow_reads\tfull_only_reads\n")
+        out.write("part\tlevel\taccession\tpos\tref\tlow_reads\tfull_only_reads\n")
         for line in open(sites):
             pos = int(line.split()[1])
             ref, low_reads = low.get(pos, ("N", []))
@@ -260,7 +260,7 @@ def reads(half, level, name):
             rest = [r for r in full_reads if r[0] not in in_low]
             fmt = lambda rs: ";".join(f"{r[1]},{'-' if r[2] else '+'},{r[3]},{r[4]},{r[5]},{r[6]},{r[7]},{r[0][-14:]}"
                                       for r in rs) or "."
-            out.write(f"{half}\t{level}\t{name}\t{pos}\t{ref}\t{fmt(low_reads)}\t{fmt(rest)}\n")
+            out.write(f"{part}\t{level}\t{name}\t{pos}\t{ref}\t{fmt(low_reads)}\t{fmt(rest)}\n")
     os.replace(out_path + ".partial", out_path)
 
 

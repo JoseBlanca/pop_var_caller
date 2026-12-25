@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Tables of the tomato low-depth singleton measurement. Standard library only.
 
-  tabulate.py <half> [<half> ...]      reads analysis/<half>.carriers.tsv, analysis/<half>.mirror.tsv
-                                       and analysis/reads/<half>.*.tsv; prints the tables and writes
-                                       analysis/judged.<halves>.tsv (one row per judged carrier)
+  tabulate.py <part> [<part> ...]      reads analysis/<part>.carriers.tsv, analysis/<part>.mirror.tsv
+                                       and analysis/reads/<part>.*.tsv; prints the tables and writes
+                                       analysis/judged.<parts>.tsv (one row per judged carrier)
 
 Three yardsticks judge a low-depth call of an alternative allele in one accession:
 
@@ -46,10 +46,10 @@ def parse_reads(text):
     return out
 
 
-def load_reads(halves):
+def load_reads(parts):
     table = {}
-    for half in halves:
-        for path in glob.glob(f"{W}/analysis/reads/{half}.*.tsv"):
+    for part in parts:
+        for path in glob.glob(f"{W}/analysis/reads/{part}.*.tsv"):
             with open(path) as fh:
                 next(fh)
                 for line in fh:
@@ -64,7 +64,7 @@ def full_depths():
 
 def judge(row, reads):
     """Adds the three verdicts (C confirmed, U not confirmed, - not judged) and the alt-read facts."""
-    key = (row["half"], row["level"], row["accession"], int(row["pos"]))
+    key = (row["part"], row["level"], row["accession"], int(row["pos"]))
     low_text, rest_text = reads.get(key, (".", "."))
     low = [r for r in parse_reads(low_text) if r[3] >= MIN_MAPQ]
     rest = [r for r in parse_reads(rest_text) if r[3] >= MIN_MAPQ]
@@ -98,12 +98,12 @@ def share(u, c):
     return f"{100 * u / (u + c):.1f}" if u + c else "."
 
 
-def main(halves):
-    reads = load_reads(halves)
+def main(parts):
+    reads = load_reads(parts)
     depth = full_depths()
     rows = []
-    for half in halves:
-        with open(f"{W}/analysis/{half}.carriers.tsv") as fh:
+    for part in parts:
+        with open(f"{W}/analysis/{part}.carriers.tsv") as fh:
             head = next(fh).rstrip("\n").split("\t")
             for line in fh:
                 row = dict(zip(head, line.rstrip("\n").split("\t")))
@@ -111,7 +111,7 @@ def main(halves):
                 row["carriers"] = int(row["carriers"])
                 row["full_depth"] = depth[row["accession"]]
                 rows.append(judge(row, reads))
-    tag = "".join(halves)
+    tag = "".join(parts)
 
     # accessions whose full depth is at least twice the level's: the yardstick then holds at least
     # as many reads the low-depth call did not see as reads it saw
@@ -119,7 +119,7 @@ def main(halves):
         target = 3.0 if row["level"] == "3x" else 10.0
         return row["full_depth"] >= 2 * target
 
-    print(f"# halves {tag}: {len(rows)} low-depth carrier genotypes of variants called in 1 to 3 accessions")
+    print(f"# parts {tag}: {len(rows)} low-depth carrier genotypes of variants called in 1 to 3 accessions")
     for level in ("3x", "10x"):
         n_all = sum(1 for r in rows if r["level"] == level)
         n_el = sum(1 for r in rows if r["level"] == level and eligible(r))
@@ -233,8 +233,8 @@ def main(halves):
           "for that accession")
     print("level\tlow_build\tyardstick_build\tkind\tfull_depth_carriers\ttotal\tfound_gq30\tfound_lower_gq\tno_record\tfiltered\tno_call\tcalled_without\t%missed")
     agg = defaultdict(lambda: [0] * 6)
-    for half in halves:
-        with open(f"{W}/analysis/{half}.mirror.tsv") as fh:
+    for part in parts:
+        with open(f"{W}/analysis/{part}.mirror.tsv") as fh:
             next(fh)
             for line in fh:
                 f = line.rstrip("\n").split("\t")
@@ -247,12 +247,12 @@ def main(halves):
         print("\t".join(key) + f"\t{total}\t" + "\t".join(map(str, v)) + f"\t{100 * missed / total:.1f}")
 
     with open(f"{W}/analysis/judged.{tag}.tsv", "w") as out:
-        out.write("half\tlevel\tbuild\tkind\tpos\tref\talt\tqual\tcarriers\taccession\tfull_depth\tgt\tgq\tdp\tad"
+        out.write("part\tlevel\tbuild\tkind\tpos\tref\talt\tqual\tcarriers\taccession\tfull_depth\tgt\tgq\tdp\tad"
                   "\tother_build_low\tsame\tother\treads\tsame_raw\tother_raw\tlow_reads\trest_reads\trest_alt\talt_reads\n")
         for r in rows:
             alt_text = ";".join(f"{a[1]},{a[2]},{a[4]}/{a[5]},{a[6]}" for a in r["alt_reads"]) or "."
             out.write("\t".join(str(x) for x in (
-                r["half"], r["level"], r["build"], r["kind"], r["pos"], r["ref"], r["alt"], r["qual"], r["carriers"],
+                r["part"], r["level"], r["build"], r["kind"], r["pos"], r["ref"], r["alt"], r["qual"], r["carriers"],
                 r["accession"], r["full_depth"], r["gt"], r["gq"], r["dp"], r["ad"], r["other_build_low"], r["same"],
                 r["other"], r["reads"], r["same_raw"], r["other_raw"], r.get("low_reads", "."), r.get("rest_reads", "."),
                 r.get("rest_alt", "."), alt_text)) + "\n")

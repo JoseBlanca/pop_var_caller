@@ -8,8 +8,9 @@ set -u
 . "$(dirname "$0")/config.sh"
 mkdir -p $IN/full $IN/10x $IN/3x $IN/depth
 len=$(awk -v c=$CHROM '$1==c{print $2}' $TREF.fai)
-printf '%s\t0\t%s\n' $CHROM $SPLIT > $IN/regions.A.bed
-printf '%s\t%s\t%s\n' $CHROM $SPLIT $len > $IN/regions.B.bed
+printf '%s\t0\t30000000\n' $CHROM > $IN/regions.A.bed
+printf '%s\t30000000\t60000000\n' $CHROM > $IN/regions.B.bed
+printf '%s\t60000000\t%s\n' $CHROM $len > $IN/regions.C.bed
 cut -f1 $CATALOGUE | awk '!seen[$0]++' | head -63 > $IN/samples.txt
 
 one() {

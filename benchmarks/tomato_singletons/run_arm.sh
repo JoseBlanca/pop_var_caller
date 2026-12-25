@@ -1,21 +1,21 @@
 #!/bin/bash
-# run_arm.sh <half: A|B> <build: main|principled> <depth: full|10x|3x>
-# One build's default sequence on one depth level and one half of the chromosome: generate-psps
+# run_arm.sh <part: A|B|C> <build: main|principled> <depth: full|10x|3x>
+# One build's default sequence on one depth level and one part of the chromosome: generate-psps
 # (one command an accession, all its runs), estimate-parameters, call-from-psps with the fitted
 # parameters. The psp files are the build's own. Each step's exit status and seconds go to
 # $W/steps.tsv.
 set -u
 . "$(dirname "$0")/config.sh"
-half=$1; build=$2; depth=$3
+part=$1; build=$2; depth=$3
 export B=$W/bin/pvc_$build
-export D=$W/runs/$half/$build.$depth; mkdir -p $D/psps
-export BED=$IN/regions.$half.bed LEVEL=$IN/$depth TREF TCAT
+export D=$W/runs/$part/$build.$depth; mkdir -p $D/psps
+export BED=$IN/regions.$part.bed LEVEL=$IN/$depth TREF TCAT
 step() { # step <name> <command...>
   local name=$1; shift
   wait_for_load
   local t0=$(date +%s)
   "$@"; local rc=$?
-  printf '%s\t%s\t%s\t%s\t%ss\t%s\n' "$half" "$build.$depth" "$name" "$rc" "$(( $(date +%s) - t0 ))" "$(date +%FT%T)" >> $W/steps.tsv
+  printf '%s\t%s\t%s\t%s\t%ss\t%s\n' "$part" "$build.$depth" "$name" "$rc" "$(( $(date +%s) - t0 ))" "$(date +%FT%T)" >> $W/steps.tsv
   return $rc
 }
 gen_one() {
@@ -36,4 +36,4 @@ if [ ! -f $D/calls.vcf.gz ]; then
   step call-from-psps $B call-from-psps --reference $TREF --catalog $TCAT --psp $D/psps --parameters $D/fit.toml --threads $THREADS --output $D/calls.partial.vcf.gz --log $D/call.log --force > $D/call.stdout 2> $D/call.stderr || exit 1
   mv $D/calls.partial.vcf.gz $D/calls.vcf.gz
 fi
-echo "$half $build.$depth done: $(zcat $D/calls.vcf.gz | grep -vc '^#') records"
+echo "$part $build.$depth done: $(zcat $D/calls.vcf.gz | grep -vc '^#') records"
