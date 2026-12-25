@@ -167,8 +167,47 @@ cohort on 1 Mb). The row sums to one and reads back to the same bits, so nothing
 it; it is harder to read than `[0.0106, 0.9877, 0.0017]`. Recommended, not built: give the
 rounding's remainder to the largest share instead of dividing.
 
-*Pending*: the 63 tomato accessions, the same under names that sort the other way round, every
-sample given twice, one sample 16 times, 15 samples.
+### 2.5 The 63 tomato accessions
+
+About 3 reads a position, 2 Mb. Two groups, F_ST 0.638 between them, from 4,280 markers; 47 of
+the 63 samples are whole in one group.
+
+- **Calls with groups against calls without** (`--no-inbreeding-segments` both): 38,876 records
+  against 39,094, 38,699 of them the same REF and ALT. In those, `GT` differs in 2,926 of
+  2,438,037 genotypes (12 in 10,000). The records that are in one file only are repeats whose
+  set of written alleles differs (SL4.0ch01:2009189 `AA` > `AAAAA,AAAA,AAA,A` with groups,
+  `AAAAAA,AAAA,AAA,A` without: an allele no genotype names is not written). `PL` differs in 70
+  genotypes of four records and `AD` in 6, two of the four records being SNPs without the repeat
+  flag (SL4.0ch01:2034177 `C>T`, sample SRS3394584: `0/0:24:4:2,0:0,17,52` with groups,
+  `0/0:22:4:1,0:0,8,43` without). *Pending*: `--explain-loci` there, to see whether these are
+  records cut from a repeat's window, where the written `AD` and `PL` follow the alleles kept.
+- **The same reads under sample names that sort the other way round** (`R62_SRS3394549` …
+  `R00_SRS3394638`, the header's `SM` changed and nothing else):
+  - with the built-in numbers, **every field of every record is the same** (39,797 records,
+    2,507,211 genotypes);
+  - the group fit is the same: two groups numbered the same way, F_ST 0.638, and no row of the
+    63 differs;
+  - the other fitted numbers differ from the ninth significant digit on
+    (`carrier_shape_a = 0.2725121145785842` against `0.27251211381865365`), as sums taken in
+    another order do, and with them 3 genotypes of 2,449,188 change between a call and no call,
+    21 `GQ` and 40 `GP` values, and QUAL in 2 records by 0.1 and 0.8. The three are genotypes
+    with no informative read at a cut-off: SL4.0ch01:2058390 `T>TG`, SRS3394550,
+    `1/1:9:1:0,0:0,0,0:0.114,0.003,0.883` under one set of names and
+    `./.:.:1:0,0:0,0,0:0.114,0.003,0.883` under the other.
+
+  `run_streaming.md` §12 promises the same output for the `--psp` arguments in any order, which
+  holds byte for byte (2.1). It does not promise it for other sample names, and this is the size
+  of what the names change.
+- **Every sample twice** (the first 16 accessions and the same reads under a second sample and
+  read-group name, 32 samples): two groups, each sample and its copy in the same group; of
+  311,152 pairs of genotypes none differs in `GT`, 2,642 differ in `PL`, 16 in `GQ`, 12 in `GP`.
+  The `PL` differences are the earlier review's: the base-quality table is measured on reads
+  chosen by a hash of the read-group name.
+- **One sample 16 times**: `estimate-parameters` had not finished after 53 minutes at 4 threads
+  (16 different accessions take 7), in the second of its three starting points, pass 77 of at
+  most 200, with one parameter of 120 ("the fixed non-reference share") moving between 0.27 and
+  0.39 standard errors from the peak for 41 cycles. Stopped by hand to let the queue move;
+  *pending*: the same run with a limit of three hours.
 
 ## 3. The optional paths
 
