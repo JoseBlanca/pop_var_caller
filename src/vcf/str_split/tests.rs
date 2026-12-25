@@ -100,6 +100,30 @@ fn a_posterior_summed_from_a_rounded_row_is_never_above_one() {
     }
 }
 
+/// The window of [`SNP_AND_INSERTION`], homozygous for its first alternative, as pvc called
+/// SRS3394557 at SL4.0ch01:2849481 on 16 tomato accessions at 3 reads a position: five reads, a
+/// posterior of 0.9995 for the genotype, which the line writes as `1`, and `GQ` 33.
+const POSTERIOR_ROUNDED_TO_ONE: &str = "chr1\t100\t.\tACGTTTTGCA\tACATTTTGCA,ACATTTTTGCA\t130.0\tPASS\t\
+AF=0.9,0.1;AC=2,0;AN=2;DP=6;MQALT=60.00,60.00;MQDIFF=.,.;STR;RU=T;PERIOD=1;REPSTART=103;REPEND=106\t\
+GT:GQ:DP:AD:PL:GP:REPCNB\t1/1:33:6:0,5,0:130,18,0,129,18,128:0,0,1,0,0,0:4,4";
+
+#[test]
+fn a_sum_that_rounds_to_one_does_not_make_a_genotype_certain() {
+    let out = run(&[POSTERIOR_ROUNDED_TO_ONE], false);
+    assert!(!out.is_empty());
+    for line in &out {
+        assert_eq!(sample(line, "GQ"), "33", "the window's own quality: {line}");
+    }
+    // Where the window is less sure than Phred 30, a sum that rounds to one is written as 30:
+    // the row of `a_posterior_summed_from_a_rounded_row_is_never_above_one`, window `GQ` 3.
+    let out = run(&[ROUNDED_ROW_OVER_ONE], false);
+    let snp = out
+        .iter()
+        .find(|line| field(line, 1) == "102")
+        .expect("the flank SNP's record");
+    assert_eq!(sample(snp, "GQ"), "30");
+}
+
 #[test]
 fn a_heterozygous_flank_snp_and_repeat_change_on_one_haplotype_are_phased() {
     // Two flank SNPs (101 C>T on the left, 108 C>G on the right) and an insertion, all on allele 1.

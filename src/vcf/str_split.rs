@@ -19,7 +19,8 @@
 //!   position of the sample's first heterozygous record);
 //! - `GP` is the sum of the window genotypes' posteriors that become each record genotype (the
 //!   marginal, summed from the line's three-decimal values and held at one: `vcf_output.md` §3.4
-//!   lists what the rounding costs), `GQ` follows from it and is never below the window's, `PL`
+//!   lists what the rounding costs), `GQ` follows from it, is never below the window's, and is 30
+//!   or the window's where the sum rounds to one, `PL`
 //!   is the best window likelihood that becomes each genotype, `AD` the window alleles' reads
 //!   summed, `DP` the window's; `QUAL` is the chance no sample carries a non-reference allele of
 //!   the record, capped at the window's;
@@ -621,6 +622,20 @@ fn column_value<'a>(keys: &[&str], column: &'a str, key: &str) -> Option<&'a str
     column.split(':').nth(at).filter(|value| !value.is_empty())
 }
 
+/// **Half the last decimal of a `GP` entry**: a row read back from a line says nothing about an
+/// error probability smaller than this, which it writes as a posterior of exactly one.
+const SMALLEST_ERROR_A_ROUNDED_ROW_SHOWS: f64 = 0.000_5;
+
+/// **The `GQ` written where a record's summed posterior rounds to one**, unless the window's own
+/// `GQ` is higher. A sum of three-decimal entries that reaches one says the genotype is wrong
+/// less than about once in a thousand, Phred 30, and no more than that: the unrounded sum may be
+/// 0.9995 or 0.9999999. Until 2026-12-25 such a sum was written as certain, `GQ` 99 (16 tomato
+/// accessions at 3 reads a position, SL4.0ch01:2849491, sample SRS3394557: five reads, a window
+/// `GQ` of 33, written 99, and heterozygous at 21 reads). The window's `GQ` is computed from
+/// unrounded numbers and no record of the window is less sure than the window, so the larger of
+/// the two is written.
+const MOST_A_SUM_ROUNDED_TO_ONE_VOUCHES_FOR: f64 = 30.0;
+
 fn phred(probability: f64) -> f64 {
     if probability <= 0.0 {
         f64::INFINITY
@@ -862,7 +877,12 @@ fn pieces(fields: &[&str], specs: &[PieceSpec], may_phase: bool) -> Option<Vec<O
                                 let mut sorted = piece_alleles.clone();
                                 sorted.sort_unstable();
                                 let probability = posteriors[piece_index[&sorted]];
-                                let quality = phred(1.0 - probability).min(99.0);
+                                let quality =
+                                    if 1.0 - probability < SMALLEST_ERROR_A_ROUNDED_ROW_SHOWS {
+                                        MOST_A_SUM_ROUNDED_TO_ONE_VOUCHES_FOR
+                                    } else {
+                                        phred(1.0 - probability)
+                                    };
                                 format!("{}", quality.max(window).round() as i64)
                             }
                             _ => value.to_string(),

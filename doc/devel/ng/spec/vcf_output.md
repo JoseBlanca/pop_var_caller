@@ -223,9 +223,15 @@ finished line (`src/vcf/str_split.rs`):
   - a sum can pass one, and is held at one (three tomato accessions, SL4.0ch01:2888817: the
     window's row `0,0,0.001,0,0.001,0.001,0,0.224,0.303,0.471` gave `0,0,1.001` until
     2026-12-25);
-  - **`GQ` is 33 or less, or 99, and nothing in between**: a sum that rounds to one gives 99
-    whatever the unrounded sum is. At that site the unrounded posteriors give 37 and the file
-    says 99. Open, for the owner: carry the window's posteriors unrounded to this step;
+  - **a sum that rounds to one says only that the genotype is wrong less than about once in a
+    thousand**, so it is written as `GQ` 30, or as the window's own `GQ` where that is higher.
+    Until 2026-12-25 it was written as 99, whatever the window's `GQ`: 16 tomato accessions
+    brought down to 3 reads a position, SL4.0ch01:2849491, sample SRS3394557, five reads, window
+    `GQ` 33, written `1/1` at 99, and heterozygous at 21 reads. The window's `GQ` is exact for a
+    record whose genotypes are the window's one for one, and a floor for the others: at
+    SL4.0ch01:2888817 (three accessions) the flank record's unrounded posteriors give 37 and it
+    is written 30. Open, for the owner: carry the window's posteriors unrounded to this step,
+    which makes every one of these exact;
   - **`GT` is not always the most probable genotype of the record's `GP`** (§7.2 says it is for
     every other record). The genotype is the window's, allele by allele, so that the records of
     one window describe one pair of haplotypes; the marginal of one record can favour another.

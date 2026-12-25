@@ -791,7 +791,13 @@ mod tests {
     /// file's md5 in the `##pvcParameters` header line differs from `read-stray`'s VCF: every
     /// record is `read-stray`'s byte for byte. Against `principled`'s VCF the records move as
     /// `read-stray`'s model moved them: QUAL and PL at the two SNPs (QUAL 264.4 to 266.3 at 121), no genotype or FILTER. Recorded in the Linux container (arm64).
-    const CALLS_MD5: &str = "8c9e7242a31a62b65db1d7380076ce83";
+    ///
+    /// **Re-recorded 2026-12-25: an STR record's `GQ` is no longer 99 for a probability that rounds
+    /// to one** (`behaviour_across_input_range_2026-12-25.md` §3.1). Only `GQ` at the STR record
+    /// chrV:201 moved, from 99 to the record's `GQ` before it is trimmed (76 and 47): with 99 put
+    /// back there, the old checksum returns exactly. It was `8c9e7242a31a62b65db1d7380076ce83`.
+    /// Recorded in the Linux container on x86_64 (rick), where the checksum before it also held.
+    const CALLS_MD5: &str = "56e2c313c12e96ab44c7b09992081ae1";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -1424,7 +1430,13 @@ mod tests {
     /// file's md5 in the `##pvcParameters` header line differs from `read-stray`'s VCF: every
     /// record is `read-stray`'s byte for byte. Against `principled`'s VCF the records move as
     /// `read-stray`'s model moved them: QUAL and PL at the two SNPs (QUAL 253.9 to 264.5 at 121), no genotype or FILTER. Recorded in the Linux container (arm64).
-    const WITH_ERRORS_CALLS_MD5: &str = "c63f0c48e766cf9cc8194d709ff80623";
+    ///
+    /// **Re-recorded 2026-12-25: an STR record's `GQ` is no longer 99 for a probability that rounds
+    /// to one** (`behaviour_across_input_range_2026-12-25.md` §3.1). Only `GQ` at the STR record
+    /// chrV:201 moved, from 99 to the record's `GQ` before it is trimmed (65 and 44): with 99 put
+    /// back there, the old checksum returns exactly. It was `c63f0c48e766cf9cc8194d709ff80623`.
+    /// Recorded in the Linux container on x86_64 (rick), where the checksum before it also held.
+    const WITH_ERRORS_CALLS_MD5: &str = "418e9da1cb68b91c76b21b0b1605a630";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -2102,7 +2114,13 @@ mod tests {
     /// file's md5 in the `##pvcParameters` header line differs from `read-stray`'s VCF: every
     /// record is `read-stray`'s byte for byte. Against `principled`'s VCF the records move as
     /// `read-stray`'s model moved them: QUALs and PLs, three records with a genotype changed and one record of 23 gone, no FILTER. Recorded in the Linux container (arm64).
-    const OF_21_SAMPLES_CALLS_MD5: &str = "89e97ed88e5a88815a398b6df31a8021";
+    ///
+    /// **Re-recorded 2026-12-25: an STR record's `GQ` is no longer 99 for a probability that rounds
+    /// to one** (`behaviour_across_input_range_2026-12-25.md` §3.1). Only `GQ` at the STR record
+    /// chrV:201 moved, from 99 to the record's `GQ` before it is trimmed (51 to 75 over the 21 samples): with 99 put
+    /// back there, the old checksum returns exactly. It was `89e97ed88e5a88815a398b6df31a8021`.
+    /// Recorded in the Linux container on x86_64 (rick), where the checksum before it also held.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "f46f87bc72ddd6ef041fdd0bcf902403";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).
