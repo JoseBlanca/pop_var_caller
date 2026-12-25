@@ -717,7 +717,12 @@ mod tests {
             classes(&doubted, 1)
         );
         // Named once, where it is judged, and not again among the tables that were not fitted.
-        assert!(lines_for_what_was_not_fitted(&[], Some(&doubted)).is_empty());
+        let deep = SampleMisplacementShape {
+            route: SampleRoute::OwnReads,
+            read_groups: vec![(ReadGroupId(0), ReadGroupShape::FALLBACK)],
+            lowest_mapq: 20,
+        };
+        assert!(lines_for_what_was_not_fitted(&[deep], Some(&doubted)).is_empty());
     }
 
     /// **A run that fits no table says so, and why** (review 2026-12-23): a lone shallow sample,
