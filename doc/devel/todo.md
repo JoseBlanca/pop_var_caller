@@ -742,7 +742,13 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   measure it alone (two reads sharing a base is what a heterozygote looks like at 8 reads); a
   deep sample or a pooled cohort can.
 - **Before any design:** on the tomato cohort, check whether false singletons and
-  low-frequency sites rose between `main` and `principled` (needs kimura's volumes).
+  low-frequency sites rose between `main` and `principled`. **Kimura's psp files are no longer
+  mounted (owner, 2026-12-25: kimura is used for other tasks), so the check runs on the 63
+  accessions on rick** (owner agreed): thin each accession to 3 and to 10 reads a position, call
+  the cohort with `main` and with `principled`, call it at full depth, and count the variants
+  seen in one sample at low depth that the full-depth calls of that sample do not confirm. The
+  same run is the cohort check of the new defaults. The large cohort (thousands of samples) is
+  not available: scale is measured on cloned samples only, for time and memory.
 - Not read, rick went down: the genome with a factor of 2, and the tandem-repeat regions at 10
   and 300 reads (`~/dv-gap-day/false-snps-10x/arms/` on rick).
 - The suite compares the two callers at "all calls", which are different operating points: add
