@@ -155,6 +155,23 @@ many accessions as from exact counts: 60 of 63 against 59 at 3 reads, and 62 aga
 the reads, without the sites with too many heterozygotes. Duplications were not tested; that is
 step 3.
 
+**Step 3's result (2026-12-26): in a cohort the segments are found from the summaries alone; one
+sample alone gains nothing** ([report](../../reports/segment_detection_2026-12-26.md)). Built as a
+library module and an example, not used by any command.
+
+| | all reads | 3 reads a position |
+|---|---:|---:|
+| tomato: accessions with the 205 kb duplication | 32 | the same 32 |
+| tomato: accessions that pass the check on inbred segments | 63 of 63 | 57 of 63 |
+| simulated cohorts: carriers found | 1,044 of 1,044 (10 and 30 reads) | 522 of 522 |
+| simulated cohorts: samples without a duplication given one | 0 | 0 |
+
+SRS3394568's real heterozygous block stays non-inbred, with 5.5 of its 588 kb called duplicated. In
+HG002 and HG06807, each alone, the segments would remove 74 false calls more than today's filter and
+lose 112 true ones. Duplications of 1 or 2 kb are mostly missed. 63 accessions over 30 Mb take 66
+seconds on 8 threads and 1.4 GB; 1,000 samples on 800 Mb would need about 20 GB, extrapolated. Not
+measured yet: the parameters fitted without these segments, and the calls that follow.
+
 ### 4.1 Step 3's design: one model for both kinds of segment
 
 A test program reads the summaries of a cohort and writes, for each sample, its duplicated and its

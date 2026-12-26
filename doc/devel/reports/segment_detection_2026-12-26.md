@@ -1,0 +1,253 @@
+# Finding duplicated and inbred segments from the summaries of a cohort: results
+
+*2026-12-26. Branch `dup-inbred-segments`. Step 3 of the
+[plan](../ng/impl_plan/duplicated_and_inbred_segments.md). The model is `src/segment_detection/`,
+run by `examples/segment_detection.rs`; no `pvc` command uses it.*
+
+## 1. What was found
+
+**In a cohort it works.** From the summaries alone, with no psp records, parameters file or VCF:
+
+- **The 205 kb duplication of tomato chromosome 1 is found in 32 of 63 accessions**, in one unbroken
+  segment in 25 of them, and in the same 32 when each accession is cut to 3 reads a position.
+- **All 63 accessions pass the check on inbred segments** (57 at 3 reads). With every site, today's
+  fit accepts 20.
+- **In simulated cohorts, all 1,566 planted duplications were found** at 3, 10 and 30 reads, and no
+  sample without a duplication was given one.
+
+**It has three weak points:**
+
+- **Duplications of 1 or 2 kb are mostly missed in the tomato.**
+- **One sample alone gains nothing.** On HG002 and HG06807, after today's filter, the segments would
+  remove 74 more false calls and lose 112 true ones.
+- **A thousand samples would need about 20 GB of memory** (extrapolated), because a whole
+  chromosome of every sample is held at once.
+
+Not done: fitting the parameters again without these segments, and calling with `./.` in them.
+
+## 2. The model
+
+The genome is cut in windows of 500 bases. In each window a sample is in one of these states:
+
+| state | depth | heterozygotes |
+|---|---|---|
+| inbred | one copy | none but false ones |
+| not inbred | one copy | as the allele frequencies give |
+| one distant chromosome, as in an introgressed block | one copy | dense, half the reads |
+| misplaced reads, a few kilobases inside any of the above | one copy | dense, any share of the reads |
+| duplicated, with 3, 4, 6 or 8 copies | raised, the same along the segment | dense, at the share the copies give |
+
+A duplicated segment remembers whether the genome around it is inbred, so it does not cut an inbred
+segment in two. Each sample's path through the states is found with a hidden Markov model, which
+gives every window a probability of each state.
+
+**The other samples supply what one sample cannot know**, always leaving out the sample being judged:
+
+- each site's allele frequency, among those with one copy;
+- how the copies differ at each site. The reference copy may vary among samples, so accessions with
+  one copy may be homozygous for the alternative;
+- where duplications, and clusters of misplaced reads, start and end;
+- how much deeper than usual a window is in everybody.
+
+The program goes round: these sums from every sample's states, then every sample's states from the
+sums. It stops when less than 1 window in 1,000 changes in every sample. The tomato takes 18 rounds.
+
+### What differs from the plan's design (§4.1)
+
+| the plan | what was built | why |
+|---|---|---|
+| duplicated or not, inbred or not | also a distant chromosome, and misplaced reads | without the first, an introgressed block had no explanation but a duplication. Without the second, and with other samples' low depth making a normal one look high, the tomato had 33,845 duplicated segments at full depth, 13,171 of them one window long and 8 in 10 of those near normal depth; it now has 7,568 |
+| each site's chance of being a difference between copies | that knowledge is shared by duplications, distant chromosomes and misplaced reads | where the heterozygotes are then favours none of them; only depth, and the split of the reads, tell a duplication apart |
+| a window's share of carriers | where the others' duplications start and end | a share of carriers says nothing of a segment's edges |
+| all the evidence from the start | depth alone decides in the first two rounds | the carriers' heterozygotes look like common variants until one carrier is known, so none was ever the first |
+
+### The two traps
+
+**Depths of neighbouring windows are not independent.** The program measures how much the mean depth
+of 20 windows scatters in each sample, against what 20 independent windows would give. The ratio says
+how many windows count as one, 2.6 in the median tomato accession and 4.1 in HG002, and the weight of depth is
+divided by it. A test with depth that drifts by 15% over 20 kb finds no duplication.
+
+**Heterozygotes at normal depth are not a duplication.** In simulated cohorts, 39,000 of 22.5 million
+sample-bases in introgressed blocks were called duplicated at 3 reads, none at 10 and 30. Almost all of it is one block of one sample, whose depth over those 38 kb happens
+to be 1.42 times normal.
+
+## 3. Simulation
+
+Two simulated cohorts of 30 samples, plus three samples analysed one at a time: every duplication on
+one chromosome, on both, and none. The first cohort is the existing one, with 5 kb segments. The
+second, made for this work, has 19 duplications of 2 to 200 kb whose copies differ at 0.1 to 2% of
+the bases; in 9 of them, 4 in 10 samples with one copy are homozygous for the alternative. Its depth
+is uneven along the genome.
+
+| | reads | carriers found | their bases found | bases wrongly duplicated, introgressed blocks | elsewhere |
+|---|---:|---:|---:|---:|---:|
+| first cohort | 3 | 360 of 360 | 96% | 0 of 16.6 M | 3,973 of 103 M |
+| | 10 | 360 of 360 | 97% | 0 | 881 |
+| | 30 | 360 of 360 | 95% | 0 | 0 |
+| second cohort | 3 | 162 of 162 | 99% | 39,000 of 5.9 M | 23 of 114 M |
+| | 10 | 162 of 162 | 100% | 0 | 14 |
+| | 30 | 162 of 162 | 100% | 0 | 14 |
+
+Neither frequency (1 to 18 carriers in 30), divergence, length nor copy number made a difference in a
+cohort. **One sample alone is where they do:**
+
+| one sample alone | 3 reads | 10 reads | 30 reads |
+|---|---:|---:|---:|
+| first simulation, on one chromosome (3 copies) | 20 of 24 | 24 of 24 | 24 of 24 |
+| first simulation, on both (4 copies) | 24 of 24 | 24 of 24 | 24 of 24 |
+| second simulation, on one chromosome | 13 of 19 | 14 of 19 | 16 of 19 |
+| second simulation, on both | 18 of 19 | 18 of 19 | 18 of 19 |
+| sample with none | none called | none called | none called |
+
+Those missed at 30 reads are two of 2 kb and the one whose copies differ at 1 base in 1,000. A lone
+sample had 5,500 bases wrongly called duplicated, all in introgressed blocks and all at 3 reads.
+
+**What `./.` for carriers would cost.** Inside the segments called at 10 reads lie 266 of the
+157,163 true variant genotypes of the first cohort and 1,373 of the 105,551 of the second. They
+belong to carriers of the duplication; 10 and 5 more belong to samples or stretches without one. At
+3 reads the wrong block adds 296.
+
+**Inbreeding** is 0.017 to 0.018 above the truth on average in cohorts, 0.021 at most. The simulation
+scatters its 3% of non-inbred sites one by one, which no model of segments can see. The sample with
+every duplication on one chromosome comes out 0.037 too low at most.
+
+## 4. Tomato, 63 accessions, SL4.0ch01 0–30 Mb
+
+**The 205 kb duplication**, 5,959,000–6,163,723. The same 32 accessions carry it at full depth and at
+3 reads:
+
+- 27 carry at least 96% of it, 25 of those in one segment. Depth is 1.8 to 2.0 times normal in most,
+  2.5 to 2.65 in three (six copies fit best), and 1.43 in SRS3394598, which seems to have it on one
+  chromosome;
+- 5 carry only about 77 kb at its right end, in four or five pieces: SRS3394556, SRS3394580,
+  SRS3394584, SRS3394585 and SRS3394596;
+- the other 31 have none of it.
+
+At full depth none of the 31 inbred carriers keeps a non-inbred stretch inside it. At 3 reads 11 do.
+Nothing is lost by that if the segment is left out as duplicated.
+
+**The two exceptions behave.** SRS3394568's real heterozygous block, 646,261–1,233,793, lies inside a
+non-inbred stretch, 531,000–1,283,000, at both depths; 5,500 of its bases are called duplicated, in
+four pieces, and 2,000 at 3 reads. SRS3394598 is outbred over 25.4 of the 30 Mb.
+
+**Against the segments taken from the calls** (`dup_segments.bed`, 8.87 Mb in units of 10 kb, all
+accessions together). 2.79 Mb are called duplicated in some accession, and 93% of that is inside the
+bed. The other way round the agreement is poor:
+
+| length in the bed | segments | with some duplication found | at least half covered |
+|---|---:|---:|---:|
+| 10 kb | 259 | 98 | 7 |
+| 20–30 kb | 103 | 79 | 12 |
+| 40 kb or more | 47 | 46 | 16 |
+
+The bed's units are wider than most duplications, so low cover is expected; the 186 segments with
+nothing found are not explained by that. In a quarter of them the heterozygous accessions have less
+than 1.27 times their usual depth, so misplaced reads are likelier than a duplication. In half they
+have more than 1.47 times. Of the first 25 with more than 1.6 times, all but 4 have their marked
+sites in one to three windows of 500 bases. **These short ones are probably real, and missed.**
+
+**3 reads against full depth**: 82% of the bases called at full depth are called at 3 reads, and 87%
+the other way round; of segments of 5 kb or more, 90% both ways.
+
+**Inbreeding, against the fit without duplicated segments** (`order/nodup/fit.toml`). That file has
+two numbers for each accession:
+
+| compared with | median difference, full depth | 3 reads | largest |
+|---|---:|---:|---|
+| its inbreeding coefficient | 0.014 | 0.009 | SRS3394568: 0.940 here, 0.720 there |
+| the inbred share of its segments | 0.012 | 0.006 | SRS3394598: 0.157 here, 0.230 there |
+
+For SRS3394568 the fit disagrees with itself: its own segments are 96% inbred. Most accessions come
+out about 0.015 too low here. A third of all the non-inbred bases lie where at least half of the
+accessions look non-inbred, two fifths of that in the repeats at 10.5–11.2 Mb. True heterozygosity would not
+coincide like that in inbred lines.
+
+## 5. Human, each sample alone, 30 reads
+
+Chromosomes 16, 19, 20, 21 and 22. "Without the filter" scores the same calls keeping those that the
+hidden-duplication filter, with the plan's corrected model, removes.
+
+| | HG002 | HG06807 |
+|---|---:|---:|
+| called duplicated | 3.54 Mb | 3.03 Mb |
+| of which inside the scored regions | 29 kb | 58 kb |
+| **without the filter**: true / false calls | 375,665 / 1,794 | 471,064 / 4,365 |
+| **removed by the filter** | 23 / 157 | 225 / 610 |
+| **inside duplicated segments** | 33 / 125 | 184 / 383 |
+| in both | 4 / 107 | 101 / 327 |
+| **removed by the segments after the filter** | 29 / 18 | 83 / 56 |
+
+The scored regions leave out nearly all the duplicated sequence, so this says little of the segments
+themselves. It does say that for a lone sample they add nothing to today's filter.
+
+Both samples fail the check on inbred segments (28 and 32 switches a megabase, where 5 is the most
+allowed), so no inbred segment would be used. Their coefficients, 0.42 and 0.30, are wrong and must
+not be read without that check.
+
+## 6. Time and memory
+
+On rick, 8 threads:
+
+| | time | processor time | largest memory |
+|---|---:|---:|---:|
+| 63 tomato accessions, all reads, 30 Mb | 66 s | 449 s | 1.4 GB |
+| the same at 3 reads | 77 s | 500 s | 1.5 GB |
+| the first, 3 threads | 153 s | 427 s | 0.9 GB |
+| HG002, five chromosomes, 4 threads | 8 s | 9 s | 0.3 GB |
+| the same, one chromosome held at a time | 22 s | 24 s | 0.3 GB |
+
+Processor time a round for each sample grows slowly with the cohort: 0.29 s with 8 accessions, 0.31
+with 16, 0.38 with 32 and 0.40 with 63, because more sites vary. Of the 1.4 GB, 0.43 is the evidence;
+most of the rest is working space, which each thread needs for a whole chromosome.
+
+**Extrapolated, not measured: 1,000 samples on an 800 Mb genome** would take about 60 processor hours,
+a third of them reading each chromosome again in every round, and about 20 GB, holding one chromosome
+of 90 Mb at a time. Holding the whole genome would take about 100 GB. Memory grows in proportion to
+samples and to the longest chromosome. Of the 20 GB, 12 are one
+chromosome's evidence and 7 the states of the whole genome; working on overlapping stretches of 10 Mb
+would take away most of the 12. It is not built.
+
+## 7. What the settings do
+
+Each setting was halved and doubled. In the simulated cohorts all 1,566 carriers were always found,
+except one with doubled read error, and no non-carrier was ever called.
+
+| setting | default | tomato: bases of the default still called | simulated cohorts: bases wrong in introgressed blocks (39,000 by default) |
+|---|---:|---:|---:|
+| share of bases that differ between copies, beforehand | 0.01 | 98%, 98% | 66,500, 38,500 |
+| duplications that start, a window, beforehand | 0.0005 | 99%, 100% | 39,000, 38,500 |
+| windows a duplication lasts, beforehand | 20 | 99%, 99% | 37,000, 46,000 |
+| samples' worth of what is known beforehand | 1 | 98%, 99% | 39,500, 38,500 |
+| chance that a carrier's copy is not the others' at a site | 0.05 | 97%, 95% | 41,000, 38,000 |
+| windows over which the scatter of depth is measured | 20 | 96%, 99% | 38,000, 130,500 |
+| *weight taken from depth, a multiple of the measured one* | 1 | 89%, 98% | 36,500, 288,000 |
+
+In the tomato, all 63 accessions pass the check and 27 carry the 205 kb block whole in every one of
+these runs. The last row is no setting: it shows what an error in the measured number would do.
+Halved, it also puts 150,515 wrong bases outside introgressed blocks, against 4,905.
+
+Constants written in the code, on the simulation only: the share of wrong reads (0.01) gives 72,500
+wrong bases in introgressed blocks when halved, and when doubled it loses 1 of 1,566 carriers in
+cohorts and 10 of 258 in lone samples. The share of windows whose depth says nothing (0.01), the
+length and spacing of clusters of misplaced reads, and the smallest likelihood of a site (tested only
+ten times larger) change no carrier in cohorts and at most 500 wrong bases.
+
+**The order of the samples and the number of threads change nothing**: the tables from the tomato with
+8 and 3 threads are the same bytes, and with the samples reversed the same lines.
+
+## 8. Limits
+
+- **Short duplications**, §4. A window of 500 bases holds too few reads to judge one or two alone.
+- **A duplication whose copies are identical** is found only by depth, and with less certainty. It
+  causes no false heterozygotes.
+- **Everything repeated in the reference as one copy counts as duplicated**, in all the samples if
+  all have it: 0.6 Mb of the tomato's 30 Mb in at least half of the accessions.
+- **Windows where the other samples have few reads** are judged by the sample's own depth alone. In
+  the first version, accessions with normal depth looked duplicated beside others that lack the
+  sequence.
+- **The simulation has no outbred sample in its cohorts**: a test with made-up evidence, SRS3394598
+  and the two human samples are all there is.
+- **At 3 reads, one accession, SRS3394578, came out with 72 switches a megabase.** It fails the check,
+  as it should; why is not known.
+- **The tomato has no truth.** Passing the check does not prove that the segments are right.
