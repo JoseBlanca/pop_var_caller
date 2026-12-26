@@ -5,7 +5,9 @@
 //! whatever the order of the samples and the number of threads, and taking a sample out leaves
 //! exactly what the others put in.
 
-use super::chain::{DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, INBRED, RANDOM};
+use super::chain::{
+    CLUSTERS, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, INBRED, RANDOM,
+};
 use super::read_split::{COPY_NUMBERS, ReadLikelihood};
 use super::track::RoundedStates;
 use crate::calling::local_inbreeding::model::AUTOZYGOUS_COEFFICIENT;
@@ -149,6 +151,12 @@ pub(super) fn duplicated(states: &RoundedStates) -> u32 {
         .sum()
 }
 
+/// The probability of the states that teach where the heterozygotes are ([`ARRANGEMENTS`]), in
+/// 255ths: duplicated, a distant chromosome, misplaced reads.
+fn teaching(states: &RoundedStates) -> u32 {
+    states[DIVERGED..].iter().map(|&p| u32::from(p)).sum()
+}
+
 /// One sample's part of a window's sums. `before` is its state in the window before.
 pub(super) fn window_part(
     states: &RoundedStates,
@@ -181,7 +189,7 @@ pub(super) fn window_part(
                         + 2 * (u32::from(states[RANDOM]) + u32::from(states[DIVERGED])),
                 ),
         ),
-        unseen: whole(share(now + u32::from(states[DIVERGED])) * mean_reads * per_read),
+        unseen: whole(share(teaching(states)) * mean_reads * per_read),
         depth_excess: whole(one_copy * excess),
         depth_excess_squared: whole(one_copy * excess * excess),
         depth_samples: whole(one_copy),
@@ -266,8 +274,13 @@ pub(super) fn site_part(
         );
         part.chromosomes = whole(inbred + 2.0 * random);
     }
-    let diverged = share(DIVERGED);
-    let teaches = f64::from(duplicated(states)) / 255.0 + diverged;
+    // Misplaced reads show heterozygotes at the share of any of the other states.
+    let each = 1.0 / (COPY_NUMBERS + 1) as f64;
+    let [in_inbred, in_random, in_diverged] =
+        std::array::from_fn(|around| each * share(CLUSTERS.start + around));
+    let diverged = share(DIVERGED) + in_inbred + in_random + in_diverged;
+    let clusters = [in_inbred, in_random + in_diverged];
+    let teaches = f64::from(teaching(states)) / 255.0;
     if teaches > 0.0 {
         let mut mixed = [UNEXPLAINED; ARRANGEMENTS];
         for (around, first) in [DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM]
@@ -275,7 +288,7 @@ pub(super) fn site_part(
             .enumerate()
         {
             for copies in 0..COPY_NUMBERS {
-                let weight = share(first + copies) / teaches;
+                let weight = (share(first + copies) + clusters[around]) / teaches;
                 if weight > 0.0 {
                     let here =
                         arrangement_likelihoods(&likelihood.duplicated[copies], &genotypes[around]);

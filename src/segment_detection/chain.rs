@@ -3,9 +3,11 @@
 
 use super::read_split::COPY_NUMBERS;
 
-/// How many states there are: four with one copy, and each duplicated copy number inside inbred
+/// How many states have one copy.
+pub(super) const ONE_COPY_STATES: usize = 6;
+/// How many states there are: those with one copy, and each duplicated copy number inside inbred
 /// and inside non-inbred genome.
-pub(super) const STATES: usize = 4 + 2 * COPY_NUMBERS;
+pub(super) const STATES: usize = ONE_COPY_STATES + 2 * COPY_NUMBERS;
 /// One copy; the two chromosomes are one ancestral copy.
 pub(super) const INBRED: usize = 0;
 /// One copy; two independent chromosomes of the population.
@@ -13,12 +15,15 @@ pub(super) const RANDOM: usize = 1;
 /// One copy; one of the two chromosomes comes from a distant population, so that heterozygotes are
 /// as dense as the differences between the copies of a duplication.
 pub(super) const DIVERGED: usize = 2;
-/// One copy; a few kilobases of dense heterozygotes inside inbred genome, from misplaced reads.
-pub(super) const CLUSTER: usize = 3;
+/// One copy's depth over a few kilobases, and dense heterozygotes at any share of the reads, inside
+/// each of the three states above: **misplaced reads**, some of another copy's that come here and
+/// some of this one's that go there. The split of the reads is then that of a duplication and only
+/// the depth is not.
+pub(super) const CLUSTERS: std::ops::Range<usize> = 3..6;
 /// The first duplicated state inside inbred genome, one for each copy number.
-pub(super) const DUPLICATED_IN_INBRED: usize = 4;
+pub(super) const DUPLICATED_IN_INBRED: usize = ONE_COPY_STATES;
 /// The first duplicated state inside non-inbred genome.
-pub(super) const DUPLICATED_IN_RANDOM: usize = 4 + COPY_NUMBERS;
+pub(super) const DUPLICATED_IN_RANDOM: usize = ONE_COPY_STATES + COPY_NUMBERS;
 
 /// How often a sample moves between its one-copy states, each a chance per window.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,7 +47,7 @@ pub(super) struct DuplicationMoves {
 /// each state it could have made it from.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) struct ExpectedMoves {
-    pub in_state: [f64; 4],
+    pub in_state: [f64; ONE_COPY_STATES],
     pub inbred_ends: f64,
     pub random_ends: f64,
     pub diverged_starts: f64,
@@ -65,58 +70,52 @@ pub(super) struct ChainScratch {
     pub posterior: Vec<[f64; STATES]>,
 }
 
+type OneCopyMatrix = [[f64; ONE_COPY_STATES]; ONE_COPY_STATES];
+
 impl OneCopyMoves {
     fn share_inbred(&self) -> f64 {
         self.random_ends / (self.random_ends + self.inbred_ends)
     }
 
-    /// `[from][to]` over the four one-copy states.
-    fn matrix(&self) -> [[f64; 4]; 4] {
+    /// `[from][to]` over the one-copy states.
+    fn matrix(&self) -> OneCopyMatrix {
         let inbred = self.share_inbred();
-        let from_inbred = self.inbred_ends + self.diverged_starts + self.cluster_starts;
-        let from_random = self.random_ends + self.diverged_starts;
-        [
-            [
-                1.0 - from_inbred,
-                self.inbred_ends,
-                self.diverged_starts,
-                self.cluster_starts,
-            ],
-            [
-                self.random_ends,
-                1.0 - from_random,
-                self.diverged_starts,
-                0.0,
-            ],
-            [
-                self.diverged_ends * inbred,
-                self.diverged_ends * (1.0 - inbred),
-                1.0 - self.diverged_ends,
-                0.0,
-            ],
-            [self.cluster_ends, 0.0, 0.0, 1.0 - self.cluster_ends],
-        ]
+        let mut matrix = [[0.0; ONE_COPY_STATES]; ONE_COPY_STATES];
+        matrix[INBRED][RANDOM] = self.inbred_ends;
+        matrix[INBRED][DIVERGED] = self.diverged_starts;
+        matrix[RANDOM][INBRED] = self.random_ends;
+        matrix[RANDOM][DIVERGED] = self.diverged_starts;
+        matrix[DIVERGED][INBRED] = self.diverged_ends * inbred;
+        matrix[DIVERGED][RANDOM] = self.diverged_ends * (1.0 - inbred);
+        for (around, cluster) in CLUSTERS.enumerate() {
+            matrix[around][cluster] = self.cluster_starts;
+            matrix[cluster][around] = self.cluster_ends;
+        }
+        for (from, row) in matrix.iter_mut().enumerate() {
+            row[from] = 1.0 - row.iter().sum::<f64>();
+        }
+        matrix
     }
 }
 
 /// Which genome a one-copy state is part of: 0 inbred, 1 not. A duplication remembers it, and the
 /// sample is back in it where the duplication ends.
-const GENOME_AROUND: [usize; 4] = [0, 1, 1, 0];
+const GENOME_AROUND: [usize; ONE_COPY_STATES] = [0, 1, 1, 0, 1, 1];
 const FIRST_DUPLICATED: [usize; 2] = [DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM];
 const EACH: f64 = 1.0 / COPY_NUMBERS as f64;
 
 /// The probabilities after a boundary, from those before it.
 fn step(
     before: &[f64; STATES],
-    one_copy: &[[f64; 4]; 4],
+    one_copy: &OneCopyMatrix,
     duplication: DuplicationMoves,
 ) -> [f64; STATES] {
     let mut after = [0.0; STATES];
     let DuplicationMoves { starts, ends } = duplication;
     let mut one_copy_around = [0.0; 2];
-    for from in 0..4 {
+    for from in 0..ONE_COPY_STATES {
         one_copy_around[GENOME_AROUND[from]] += before[from];
-        for to in 0..4 {
+        for to in 0..ONE_COPY_STATES {
             after[to] += before[from] * one_copy[from][to] * (1.0 - starts);
         }
     }
@@ -135,7 +134,7 @@ fn step(
 /// The same boundary, read backwards: the chance of what follows given each state before it.
 fn step_back(
     after: &[f64; STATES],
-    one_copy: &[[f64; 4]; 4],
+    one_copy: &OneCopyMatrix,
     duplication: DuplicationMoves,
 ) -> [f64; STATES] {
     let mut before = [0.0; STATES];
@@ -149,8 +148,10 @@ fn step_back(
                 + ends * (after[around] * (1.0 - starts) + entering[around]);
         }
     }
-    for from in 0..4 {
-        let stays: f64 = (0..4).map(|to| one_copy[from][to] * after[to]).sum();
+    for from in 0..ONE_COPY_STATES {
+        let stays: f64 = (0..ONE_COPY_STATES)
+            .map(|to| one_copy[from][to] * after[to])
+            .sum();
         before[from] = stays * (1.0 - starts) + entering[GENOME_AROUND[from]];
     }
     before
@@ -221,7 +222,9 @@ pub(super) fn forward_backward(
         expected.random_ends += moved(RANDOM, INBRED);
         expected.diverged_starts += moved(INBRED, DIVERGED) + moved(RANDOM, DIVERGED);
         expected.diverged_ends += moved(DIVERGED, INBRED) + moved(DIVERGED, RANDOM);
-        expected.cluster_starts += moved(INBRED, CLUSTER);
+        for (from, to) in CLUSTERS.enumerate() {
+            expected.cluster_starts += moved(from, to);
+        }
         expected.crossings += moved(INBRED, RANDOM)
             + moved(RANDOM, INBRED)
             + moved(INBRED, DIVERGED)
@@ -229,7 +232,7 @@ pub(super) fn forward_backward(
         after = step_back(&arriving, &one_copy, duplication);
     }
     for posterior in &scratch.posterior {
-        for state in 0..4 {
+        for state in 0..ONE_COPY_STATES {
             expected.in_state[state] += posterior[state];
         }
     }
@@ -261,7 +264,7 @@ mod tests {
         let mut before = [0.0; STATES];
         let mut after = [0.0; STATES];
         for state in 0..STATES {
-            before[state] = (state + 1) as f64 / 78.0;
+            before[state] = (state + 1) as f64 / (STATES * (STATES + 1) / 2) as f64;
             after[state] = 1.0 / (state + 2) as f64;
         }
         let forwards = step(&before, &matrix, duplication);

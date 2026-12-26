@@ -4,7 +4,7 @@
 use rayon::prelude::*;
 
 use super::chain::{
-    ChainScratch, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, DuplicationMoves,
+    CLUSTERS, ChainScratch, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, DuplicationMoves,
     ExpectedMoves, INBRED, OneCopyMoves, RANDOM, STATES, forward_backward,
 };
 use super::cohort::{
@@ -347,7 +347,6 @@ impl ContigState {
                 // A sample whose depth cannot be read is never called duplicated.
                 gains.fill(-1e3);
             }
-            log[DUPLICATED_IN_INBRED..].copy_from_slice(&gains);
 
             // The bases that are not sites: what they would have shown, and what little they did.
             let chromosomes = real(rest.chromosomes).max(0.0);
@@ -364,7 +363,6 @@ impl ContigState {
                 + f64::from(reads.unlisted_for_varying[window]);
             let diverged = dense(private(rest.unseen));
             log[DIVERGED] += diverged;
-            log[super::chain::CLUSTER] += diverged;
             for value in &mut log[DUPLICATED_IN_INBRED..] {
                 *value += diverged;
             }
@@ -385,7 +383,6 @@ impl ContigState {
                 log[INBRED] += one_copy[0];
                 log[RANDOM] += one_copy[1];
                 log[DIVERGED] += one_copy[2];
-                log[super::chain::CLUSTER] += one_copy[2];
                 for (around, first) in [DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM]
                     .into_iter()
                     .enumerate()
@@ -398,9 +395,24 @@ impl ContigState {
                 expected[1] += judged.chromosomes_differ;
                 expected[2] += judged.copies_differ;
             }
+            // Misplaced reads: heterozygotes at the share of any of those states, whichever it is.
+            let around = |first: usize| first..first + COPY_NUMBERS;
+            for (cluster, first) in CLUSTERS.zip([
+                DUPLICATED_IN_INBRED,
+                DUPLICATED_IN_RANDOM,
+                DUPLICATED_IN_RANDOM,
+            ]) {
+                log[cluster] = mean_of_logarithms(log[DIVERGED], &log[around(first)]);
+            }
+            for (value, gain) in log[DUPLICATED_IN_INBRED..].iter_mut().zip(gains) {
+                *value += gain;
+            }
             scratch.expected_sites.push(expected);
             if kind == Round::DepthDecides {
-                let best = log[RANDOM].max(log[DIVERGED]);
+                let best = log[RANDOM..DUPLICATED_IN_INBRED]
+                    .iter()
+                    .copied()
+                    .fold(f64::NEG_INFINITY, f64::max);
                 for (value, depth) in log[DUPLICATED_IN_INBRED..].iter_mut().zip(gains) {
                     *value = value.max(best + depth);
                 }
@@ -485,6 +497,13 @@ impl ContigState {
         }
         parts
     }
+}
+
+/// The logarithm of the mean of likelihoods given as logarithms.
+fn mean_of_logarithms(one: f64, others: &[f64]) -> f64 {
+    let top = others.iter().copied().fold(one, f64::max);
+    let sum = exp(one - top) + others.iter().map(|&value| exp(value - top)).sum::<f64>();
+    top + ln(sum / (others.len() + 1) as f64)
 }
 
 /// 1 + 1/2 + … + 1/`n`, to within 2 in 100 from `n` = 1 on.
@@ -635,7 +654,7 @@ pub(super) fn update_from_parts(
         // Each rate as if one more event had been seen, in the time it takes beforehand.
         let rate =
             |events: f64, time: f64, beforehand: f64| (events + 1.0) / (time + 1.0 / beforehand);
-        let [inbred, random, diverged, _] = moves.in_state;
+        let [inbred, random, diverged, ..] = moves.in_state;
         rates.moves.inbred_ends = rate(moves.inbred_ends, inbred, EXPECTED_BEFOREHAND.inbred_ends)
             .min(1.0 / SHORTEST_SEGMENT);
         rates.moves.random_ends = rate(moves.random_ends, random, EXPECTED_BEFOREHAND.random_ends)
@@ -654,7 +673,7 @@ pub(super) fn update_from_parts(
         .min(1.0 / SHORTEST_SEGMENT);
         rates.moves.cluster_starts = rate(
             moves.cluster_starts,
-            inbred,
+            inbred + random + diverged,
             EXPECTED_BEFOREHAND.cluster_starts,
         )
         .min(1.0 / SHORTEST_CLUSTER_GAP);

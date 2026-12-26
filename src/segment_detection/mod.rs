@@ -41,7 +41,7 @@ use crate::fasta::ChromRefFetchError;
 use crate::raw_chrom_reader::RawChromReader;
 use crate::segment_summary::{SegmentSummaryError, SegmentSummaryReader};
 use crate::types::ContigId;
-use chain::{CLUSTER, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, INBRED};
+use chain::{CLUSTERS, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, INBRED};
 use depth::OneCopyDepth;
 use evidence::{ContigEvidence, STARTING_COPY_DIVERGENCE, STARTING_DIVERSITY, read_contig};
 use fit::{ContigState, Round, SampleCounts, SampleRates};
@@ -430,7 +430,7 @@ fn add_segments(
         let around: f64 = (DUPLICATED_IN_INBRED..DUPLICATED_IN_RANDOM)
             .map(share)
             .sum();
-        let inbred = share(INBRED) + share(CLUSTER) + around;
+        let inbred = share(INBRED) + share(CLUSTERS.start) + around;
         let copies = |first: usize| -> f64 {
             COPIES_WHEN_DUPLICATED
                 .iter()
@@ -447,7 +447,7 @@ fn add_segments(
         if covered[window] > 0 {
             shares.windows += 1.0;
             shares.one_copy += 1.0 - duplicated;
-            shares.inbred += share(INBRED) + share(CLUSTER);
+            shares.inbred += share(INBRED) + share(CLUSTERS.start);
             if inbred >= 0.9 || inbred <= 0.1 {
                 shares.decided += 1.0;
             }
