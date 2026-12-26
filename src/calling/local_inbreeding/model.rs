@@ -582,7 +582,7 @@ fn bisect_decreasing(derivative: impl Fn(f64) -> f64, low: f64, high: f64) -> f6
 /// (SRS1839220), where it let the autozygous state explain stretches that are heterozygous at
 /// one site in seven, which calling would then have called at `F = 0.99`. A partial deficit of
 /// heterozygotes is the non-autozygous coefficient's to fit.
-const LARGEST_FALSE_HETEROZYGOTE_RATE: f64 = 0.01;
+pub(crate) const LARGEST_FALSE_HETEROZYGOTE_RATE: f64 = 0.01;
 
 /// Where the false-heterozygote rate starts: one site in a thousand.
 const STARTING_FALSE_HETEROZYGOTE_RATE: f64 = 1e-3;

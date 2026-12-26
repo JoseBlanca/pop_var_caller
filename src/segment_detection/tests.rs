@@ -46,8 +46,9 @@ enum Planted {
     DistantChromosome,
 }
 
-/// A cohort of inbred samples with one contig.
+/// A cohort with one contig: the first `outbred` samples outbred, the others inbred.
 struct MadeUpCohort {
+    outbred: usize,
     planted: Vec<Planted>,
     depth: f64,
     /// The share of the samples with one copy that are homozygous for the alternative allele where
@@ -62,6 +63,7 @@ struct MadeUpCohort {
 impl MadeUpCohort {
     fn new(planted: Vec<Planted>) -> Self {
         Self {
+            outbred: 0,
             planted,
             depth: 10.0,
             alternative_with_one_copy: 0.0,
@@ -94,7 +96,7 @@ impl MadeUpCohort {
             ..ContigEvidence::default()
         };
         evidence.index_sites();
-        for &planted in &self.planted {
+        for (at, &planted) in self.planted.iter().enumerate() {
             let mut sample = SampleEvidence::default();
             let mut level = 1.0;
             let mut levels = Vec::new();
@@ -125,7 +127,15 @@ impl MadeUpCohort {
             for &(position, frequency) in &sites {
                 let window = ((position - 1) / WINDOW_BP) as usize;
                 let alternative = match (frequency, planted) {
-                    (Some(frequency), _) => f64::from(u8::from(draws.uniform() < frequency)),
+                    (Some(frequency), _) => {
+                        let first = f64::from(u8::from(draws.uniform() < frequency));
+                        let second = f64::from(u8::from(draws.uniform() < frequency));
+                        if at < self.outbred {
+                            0.5 * (first + second)
+                        } else {
+                            first
+                        }
+                    }
                     (None, Planted::Nothing) => {
                         f64::from(u8::from(draws.uniform() < self.alternative_with_one_copy))
                     }
@@ -274,6 +284,25 @@ fn one_sample_alone_has_its_duplication_found() {
     assert!(inside > 0.95 && outside < 0.05, "{inside} {outside}");
     let found = MadeUpCohort::new(vec![Planted::DistantChromosome]).detect();
     assert_eq!(found.samples[0].duplicated, []);
+}
+
+/// **An outbred sample has no inbred genome**, alone or among inbred ones, and its duplication is
+/// found.
+#[test]
+fn an_outbred_sample_has_no_inbred_genome() {
+    for others in [0, 9] {
+        let cohort = MadeUpCohort {
+            outbred: 1,
+            ..MadeUpCohort::new(planted_in(1, others, Planted::Duplication))
+        };
+        let found = cohort.detect();
+        let outbred = &found.samples[0];
+        assert!(outbred.inbreeding_coefficient < 0.05, "{outbred:?}");
+        assert!(cover(&outbred.duplicated).0 > 0.95);
+        for inbred in &found.samples[1..] {
+            assert!(inbred.inbreeding_coefficient > 0.95, "{inbred:?}");
+        }
+    }
 }
 
 /// **A sample with no depth to judge by has no duplicated segment.**

@@ -17,6 +17,7 @@ use super::evidence::{
 use super::read_split::{COPY_NUMBERS, ReadLikelihoodTable};
 use super::track::{RoundedStates, StateTrack};
 use super::{DetectionSettings, WINDOW_BP};
+use crate::calling::local_inbreeding::model::LARGEST_FALSE_HETEROZYGOTE_RATE;
 use crate::float::{exp, ln};
 
 /// **A segment of inbred, or of non-inbred, genome is 50 kb long or more on average**, as in the
@@ -638,6 +639,9 @@ pub(super) fn update_from_parts(
     let mut most_changed = 0.0f64;
     let (mut differences, mut differing_bases) = (0i64, 0i64);
     let mut windows = 0.0f64;
+    // Bases that vary in the cohort, as many as at the last round's diversity.
+    let most_false_heterozygotes =
+        LARGEST_FALSE_HETEROZYGOTE_RATE * cohort.diversity * harmonic(samples.len() as f64);
     for (sample, rates) in samples.iter_mut().enumerate() {
         let mut total = SampleCounts::default();
         for contig in counts {
@@ -689,8 +693,9 @@ pub(super) fn update_from_parts(
             EXPECTED_BEFOREHAND.cluster_starts,
         )
         .min(1.0 / SHORTEST_CLUSTER_GAP);
-        rates.false_heterozygote =
-            (total.false_heterozygotes + 1.0) / (total.inbred_bases + 100_000.0);
+        rates.false_heterozygote = ((total.false_heterozygotes + 1.0)
+            / (total.inbred_bases + 100_000.0))
+            .min(most_false_heterozygotes);
         if let Some(scatter) = scatter_of(&mut total.deviations) {
             rates.scatter = scatter;
             rates.scatter.windows_per_depth *= settings.depth_correlation_factor;

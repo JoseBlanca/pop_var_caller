@@ -87,7 +87,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     writeln!(
         samples,
         "sample\tinbreeding\tswitches_per_mb\tdecided\tduplicated_bp\tduplicated_segments\t\
-         false_heterozygotes\twindows_per_depth\tno_depth"
+         false_heterozygotes\twindows_per_depth\ttrusted\tno_depth"
     )?;
     let mut duplicated = table("duplicated")?;
     let mut inbred = table("inbred")?;
@@ -104,7 +104,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             |segments: &[Segment]| segments.iter().map(|s| s.last + 1 - s.first).sum::<u64>();
         writeln!(
             samples,
-            "{}\t{:.4}\t{:.3}\t{:.3}\t{}\t{}\t{:.2e}\t{:.2}\t{}",
+            "{}\t{:.4}\t{:.3}\t{:.3}\t{}\t{}\t{:.2e}\t{:.2}\t{}\t{}",
             one.sample,
             one.inbreeding_coefficient,
             one.switches_per_mb,
@@ -113,6 +113,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             one.duplicated.len(),
             one.false_heterozygote_rate,
             one.windows_per_depth,
+            one.inbred_segments_are_trusted(),
             one.no_depth.as_deref().unwrap_or("-"),
         )?;
         for s in &one.duplicated {

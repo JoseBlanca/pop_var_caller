@@ -37,6 +37,7 @@ use std::path::Path;
 
 pub use fit::CohortRates;
 
+use crate::calling::local_inbreeding::model::{LEAST_DECIDED_SHARE, MOST_SWITCHES_PER_MB};
 use crate::fasta::ChromRefFetchError;
 use crate::raw_chrom_reader::RawChromReader;
 use crate::segment_summary::{SegmentSummaryError, SegmentSummaryReader};
@@ -151,6 +152,16 @@ pub struct SampleSegments {
     pub windows_per_depth: f64,
     /// Why the sample has no depth to judge by, and so no duplicated segment.
     pub no_depth: Option<String>,
+}
+
+impl SampleSegments {
+    /// **Whether the inbred segments are to be believed**: the check calling makes of its own
+    /// (`local_autozygosity.md` §3.6). An outbred sample's heterozygotes, unevenly spread, look like
+    /// short inbred and non-inbred segments in turn.
+    #[must_use]
+    pub fn inbred_segments_are_trusted(&self) -> bool {
+        self.switches_per_mb <= MOST_SWITCHES_PER_MB && self.decided_share >= LEAST_DECIDED_SHARE
+    }
 }
 
 /// What was found in a cohort.
