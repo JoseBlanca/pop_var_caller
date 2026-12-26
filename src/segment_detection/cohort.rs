@@ -138,8 +138,13 @@ impl WindowSums {
     /// excess of the samples with one copy, drawn towards none. `own_over_shared` is how many
     /// times larger a sample's own scatter is than the scatter all samples share, the weight that
     /// makes the mean the best guess. A window where no sample has one copy gives 1.
+    ///
+    /// **Never less than 1.** Where the others have few reads, many lack the sequence or have one
+    /// too different to map, which says nothing of a sample that has it: at one copy's depth it
+    /// would look like two copies beside them.
     pub(super) fn shared_depth(&self, own_over_shared: f64) -> f64 {
-        1.0 + real(self.depth_excess) / (real(self.depth_samples).max(0.0) + own_over_shared)
+        let excess = real(self.depth_excess).max(0.0);
+        1.0 + excess / (real(self.depth_samples).max(0.0) + own_over_shared)
     }
 }
 
