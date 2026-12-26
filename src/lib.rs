@@ -126,6 +126,7 @@ pub mod region_typing;
 pub mod regions;
 pub mod repeat_catalog;
 pub mod run;
+pub mod segment_summary;
 pub mod segmentation_inputs;
 pub mod splitmix;
 pub mod tandem_repeat;

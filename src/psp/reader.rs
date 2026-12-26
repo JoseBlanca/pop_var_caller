@@ -308,6 +308,40 @@ impl PspReader {
         Ok(payload)
     }
 
+    /// **Fill `part` with the trailer's bytes from its byte `at` on**, counted from the trailer's
+    /// first: one seek and one read. For a payload that says where its own parts are.
+    ///
+    /// Every byte is counted against `trailer_bytes_read`.
+    ///
+    /// # Errors
+    ///
+    /// [`PspReadError::Damaged`] when the part does not lie inside the trailer, and
+    /// [`PspReadError::Io`] when the file cannot be read.
+    pub fn read_trailer_part(&self, at: u64, part: &mut [u8]) -> Result<(), PspReadError> {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        if at
+            .checked_add(part.len() as u64)
+            .is_none_or(|end| end > self.footer.trailer_bytes)
+        {
+            return Err(PspReadError::damaged(
+                &self.path,
+                "a part of the trailer is said to lie past its end".to_string(),
+            ));
+        }
+        let io = |while_doing, source| PspReadError::Io {
+            path: self.path.clone(),
+            while_doing,
+            source,
+        };
+        let mut file = &self.file;
+        file.seek(SeekFrom::Start(self.footer.trailer_offset + at))
+            .map_err(|source| io("seeking inside the trailer", source))?;
+        file.read_exact(part)
+            .map_err(|source| io("reading a part of the trailer", source))?;
+        count_trailer_bytes_read(part.len() as u64);
+        Ok(())
+    }
+
     /// Every record in the file, from its first block.
     ///
     /// **This is where a psp starts costing more than an open file**: until now nothing has

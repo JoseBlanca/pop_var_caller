@@ -93,7 +93,9 @@ pub use census_freshness::{
     what_the_heads_say_about_every_census_in_a_cohort,
     what_the_run_says_about_every_census_in_a_cohort,
 };
-pub use gatherer::{CensusPlan, CensusSelection, SampleObservationGatherer, SampleWalkInputs};
+pub use gatherer::{
+    CensusPlan, CensusSelection, SampleObservationGatherer, SampleWalkInputs, WrittenPsp,
+};
 pub use psp_caller::{
     OpenPspCohort, PspVariantCaller, SampleMisplacementShape, StoredCohortInputs,
     StoredCohortTallies, StoredSample,

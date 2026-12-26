@@ -49,8 +49,8 @@
 //! # The seal carries the trailer, because the trailer is known only when the walk is over
 //!
 //! [`PspWriter::finish`] takes the closing payload the file will carry, and for a sample walk
-//! that payload is its census — accumulated from every locus as it goes past and encoded once
-//! the last one has (`psp_census_pair.md` §3.1). So the bytes have to reach the writing thread,
+//! that payload is its census and its segment summary — accumulated from every locus as it goes
+//! past and encoded once the last one has (`psp_census_pair.md` §3.1, `segment_summary.md` §3). So the bytes have to reach the writing thread,
 //! and the seal is the one message that can carry them: they cross the seam **once**, moved
 //! rather than copied, at the end of a walk that has already handed over millions of loci.
 //! (It is encoded once: plan step A2 removed the file that used to sit beside the psp, and the
@@ -105,7 +105,7 @@ enum ToWriter {
     Seal(PspTrailer),
 }
 
-/// **What a psp closes with**: the sample's census, or a deliberate nothing.
+/// **What a psp closes with**: what the walk gathered of the sample, or a deliberate nothing.
 ///
 /// **A named type rather than a bare `Vec<u8>`, and the reason is what the mistake costs.** An
 /// empty payload is a legal trailer and a psp that carries one is a whole psp — it opens, it
@@ -116,18 +116,29 @@ enum ToWriter {
 /// to remove). With this type, closing with nothing is a sentence the author had to write.
 #[derive(Debug)]
 pub enum PspTrailer {
-    /// The sample's census, encoded (`psp_census_pair.md` §3.1).
-    Census(Vec<u8>),
-    /// No census was built, so the file closes with nothing.
+    /// The sample's census (`psp_census_pair.md` §3.1) and, behind it, its segment summary
+    /// (`segment_summary.md` §3), each encoded.
+    ///
+    /// **One variant and not two optional parts**, because both come from one walk of the sample:
+    /// a psp closed with one and without the other, or with one of an earlier walk, cannot be
+    /// asked for.
+    CensusAndSegmentSummary {
+        census: Vec<u8>,
+        segment_summary: Vec<u8>,
+    },
+    /// Nothing was gathered, so the file closes with nothing.
     Nothing,
 }
 
 impl PspTrailer {
-    /// What [`PspWriter::finish`] is handed.
-    fn bytes(&self) -> &[u8] {
+    /// What [`PspWriter::finish_with_trailer_in_parts`] is handed.
+    fn parts(&self) -> [&[u8]; 2] {
         match self {
-            Self::Census(bytes) => bytes,
-            Self::Nothing => &[],
+            Self::CensusAndSegmentSummary {
+                census,
+                segment_summary,
+            } => [census, segment_summary],
+            Self::Nothing => [&[], &[]],
         }
     }
 }
@@ -209,8 +220,8 @@ impl PspWriterLine {
     /// note's ⚠).
     ///
     /// **`trailer` is the file's closing payload**, handed straight to [`PspWriter::finish`] —
-    /// the sample's census for a walk that built one, and [`PspTrailer::Nothing`] for one that
-    /// did not. It is taken by value because it crosses the thread seam (the module note).
+    /// what was gathered of the sample by a walk that gathered it, and [`PspTrailer::Nothing`] for
+    /// one that did not. It is taken by value because it crosses the thread seam (the module note).
     pub fn finish(mut self, trailer: PspTrailer) -> Result<WriteStats, RunError> {
         self.hand_the_batch_over();
         if let Some(to_write) = self.to_write.as_ref() {
@@ -309,7 +320,7 @@ fn write_loci(
         return Ok(None);
     };
     writer
-        .finish(trailer.bytes())
+        .finish_with_trailer_in_parts(&trailer.parts())
         .map(Some)
         .map_err(|source| RunError::PspNotWritten {
             path,
@@ -450,7 +461,10 @@ mod tests {
         line.push(a_record(0, 1, 1));
         let payload = b"a sample's census would be here".to_vec();
         let stats = line
-            .finish(PspTrailer::Census(payload.clone()))
+            .finish(PspTrailer::CensusAndSegmentSummary {
+                census: payload[..payload.len() / 2].to_vec(),
+                segment_summary: payload[payload.len() / 2..].to_vec(),
+            })
             .expect("it seals");
         assert_eq!(stats.records, 1, "the record is still in the file");
 
@@ -482,7 +496,10 @@ mod tests {
         line.push(a_record(0, 1, 1));
         let payload: Vec<u8> = (0..4_000_000u32).map(|at| (at % 251) as u8).collect();
         let stats = line
-            .finish(PspTrailer::Census(payload.clone()))
+            .finish(PspTrailer::CensusAndSegmentSummary {
+                census: payload[..payload.len() / 2].to_vec(),
+                segment_summary: payload[payload.len() / 2..].to_vec(),
+            })
             .expect("it seals");
         assert_eq!(stats.records, 1, "the record is still in the file");
 
