@@ -283,7 +283,10 @@ impl SingleCopyCoverageModel {
 
         // 1. Single-copy scale = mode of the marginal depth distribution
         //    (sub-bin-refined), guarded against a wrong-peak landing.
-        let single_copy_scale = mode_depth(&depth_marginal, hist.depth_bin_width)?;
+        let single_copy_scale = mode_depth(
+            &without_windows_of_single_reads(&depth_marginal, hist.depth_bin_width),
+            hist.depth_bin_width,
+        )?;
         let median =
             median_depth(&layout, hist, &depth_marginal).ok_or(CoverageModelError::NoTiles)?;
         let ratio = single_copy_scale / median;
@@ -444,6 +447,24 @@ fn validate_config(cfg: &CoverageFitConfig) -> Result<(), CoverageModelError> {
         return bad("mode/median bounds must be finite with 0 < lo <= hi");
     }
     Ok(())
+}
+
+/// The marginal with the pile of windows at a depth of exactly 1 cut down to the mean of the bins on
+/// either side.
+///
+/// A window's depth is averaged over its covered bases, so every window where no two reads overlap
+/// has a depth of exactly 1, however few its reads are. All of them share one bin, while the
+/// one-copy peak spreads over dozens. In shallow samples that bin can hold more windows than any
+/// bin of the peak: in 3 of 63 tomato accessions at 3 reads a position it held 24 in 1,000 and the
+/// fullest bin of the peak 22 or 23, which put the mode at a third of the median.
+fn without_windows_of_single_reads(depth_marginal: &[u64], depth_bin_width: f64) -> Vec<u64> {
+    let mut marginal = depth_marginal.to_vec();
+    let one = (1.0 / depth_bin_width) as usize;
+    if one >= 1 && one + 1 < marginal.len() {
+        let beside = (marginal[one - 1] + marginal[one + 1]) / 2;
+        marginal[one] = marginal[one].min(beside);
+    }
+    marginal
 }
 
 /// The single-copy scale: the mode of the marginal depth distribution,
@@ -828,6 +849,26 @@ mod tests {
         ));
         assert_eq!(model.single_copy_depth_sd(), 0.28);
         assert_eq!(model.window_bp(), 500);
+    }
+
+    /// At a few reads a position the windows where no two reads overlap all have a depth of exactly
+    /// 1. Their bin may be the fullest of all, and is not the one-copy peak.
+    #[test]
+    fn windows_of_single_reads_are_not_the_one_copy_peak() {
+        let mut tiles = vec![(0.25, 1.0, 240)];
+        // A broad peak at a depth of 3, 220 windows in its fullest bin.
+        for bin in 10..60 {
+            let depth = (f64::from(bin) + 0.5) * 0.1;
+            let count = 220.0 * (-0.5 * ((depth - 3.05) / 1.0).powi(2)).exp();
+            tiles.push((0.25, depth, count as u32));
+        }
+        let h = hist(1, 100, 0.1, 500, &tiles);
+        let model = SingleCopyCoverageModel::fit(&h, &CoverageFitConfig::default()).expect("fit");
+        assert!(
+            approx(model.single_copy_scale(), 3.05, 0.06),
+            "{}",
+            model.single_copy_scale()
+        );
     }
 
     /// The fit is invariant to the histogram's **count scale**. The sliding
