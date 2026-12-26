@@ -738,7 +738,7 @@ fn fit_sigma0(
 /// The two agree at `read_span = window` (both `2 / (3 · depth)`). The first is the ordinary
 /// short-read case — 0.27 / depth for 150-base reads in a 500-base window; the second is long
 /// reads, where every read covers the whole window and the mean is about one Poisson count.
-fn read_sampling_variance(read_span: f64, window: f64, depth: f64) -> f64 {
+pub(crate) fn read_sampling_variance(read_span: f64, window: f64, depth: f64) -> f64 {
     debug_assert!(read_span > 0.0 && window > 0.0 && depth > 0.0);
     if read_span <= window {
         read_span * (window - read_span / 3.0) / (window * window * depth)
