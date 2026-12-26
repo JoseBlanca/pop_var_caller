@@ -53,18 +53,22 @@ passed the check, against 48 with the fitted rates; without the sites with too m
 62 with either. The duplication model also needs each sample's inbreeding coefficient, which it
 takes from the parameters file today. That the step can estimate it by itself is not tested.
 
-**Its order with `estimate-parameters` is open (2026-12-26).** The candidates:
+**It is a command of its own, run before `estimate-parameters` (owner, 2026-12-26).** The parameters
+are then fitted without the duplicated segments. Running both at the same time was considered and
+measured: `estimate-parameters` on the 63 tomato accessions, chromosome 1, 0 to 30 Mb, with 409
+segments (8.87 Mb) that look duplicated left out, and, as a control, with the same lengths left out
+elsewhere. The last row calls the same psps, those without the duplicated segments, with each set of
+parameters and no inbred segments.
 
-- **segments first**: the parameters are fitted without the duplicated segments. Collapsed
-  duplications have misled one of those fits already
-  ([report](../../reports/misplaced_reads_and_heterozygotes_2026-12-25.md));
-- **both at the same time**, neither using the other, which the owner proposed: right if the
-  duplicated segments barely change the parameters;
-- **parameters first**, as today: segments use the fitted values, with whatever distortion the
-  duplications left in them.
+| | all the sequence | without the duplicated segments | control |
+|---|---:|---:|---:|
+| median inbreeding coefficient | 0.908 | 0.990 | 0.810 |
+| accessions that pass the check on inbred segments | 20 | 63 | 19 |
+| heterozygous SNP genotypes called | 76,022 | 61,879 | 79,809 |
 
-The test: `estimate-parameters` on the 63 tomato accessions without the duplicated segments, and,
-as a control, without as many segments of the same lengths taken elsewhere.
+So duplications change genotypes outside their own segments, through the inbreeding coefficient.
+The segments were chosen partly for their excess of heterozygotes, so some rise was bound to follow;
+tomato has no truth set to say how much of it is right.
 
 `estimate-parameters` reads the psp records once to find inbred segments, and the same reading
 fits the misplaced-read table of samples with few reads. If the segments move out, that fit needs
@@ -150,6 +154,34 @@ depth of their 100-base window. Fitted from the summaries, the model of inbred s
 many accessions as from exact counts: 60 of 63 against 59 at 3 reads, and 62 against 62 with all
 the reads, without the sites with too many heterozygotes. Duplications were not tested; that is
 step 3.
+
+### 4.1 Step 3's design: one model for both kinds of segment
+
+A test program reads the summaries of a cohort and writes, for each sample, its duplicated and its
+inbred segments. **Along the genome each sample has two hidden states: one copy or duplicated, and
+inbred or not.** Four kinds of evidence bear on them:
+
+1. **Its depth**, relative to what one copy gives at that GC content. A duplicated segment has a
+   raised depth that stays the same along the segment, unknown beforehand and integrated over.
+2. **Its reads of each allele.** With one copy, a genotype in the proportions that the site's allele
+   frequency and the sample's inbred state give. With a duplication, some sites differ between the
+   copies, and there every carrier shows a share of alternative reads that fits its depth.
+3. **The other samples.** They share a duplication's ends and the sites where its copies differ. So
+   a window's share of carriers, and each site's chance of being a difference between copies, are
+   estimated from the cohort, leaving out the sample being judged.
+4. **The neighbouring windows.** Segments have length, which closes the gaps that judging site by
+   site leaves.
+
+A sample's inbreeding is estimated here too, from its one-copy genome, by turns with the segments:
+nothing comes from a parameters file. Reads are taken to be wrong 1 time in 100.
+
+**Two things to get right.** Nearby windows share reads and local depth bias, so their depths are not
+independent evidence; counted as if they were, any long mild rise becomes a certain duplication. And
+an introgressed or outbred block is dense in heterozygotes at normal depth: it must not be taken for
+a duplication.
+
+**At one sample** there is no cohort: only depth and allele balance speak. The answer may be "no
+segments", never a confident wrong one.
 
 ## 5. How a result is judged
 
