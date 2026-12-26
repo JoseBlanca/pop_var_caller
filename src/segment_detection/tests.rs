@@ -1,1 +1,348 @@
+//! The detection on made-up cohorts, where what each sample carries is known. The reads and the
+//! depth of every sample are drawn at random from a fixed seed.
 
+use std::ops::Range;
+
+use super::evidence::{CandidateSite, SampleEvidence};
+use super::read_split::{capped_reads, chance_unseen};
+use super::*;
+use crate::splitmix::splitmix64;
+
+const WINDOWS: usize = 1_600;
+/// Windows of the segment the tests plant.
+const PLANTED: Range<usize> = 700..760;
+const READ_SPAN: f64 = 150.0;
+
+/// Random draws from a seed.
+struct Draws(u64);
+
+impl Draws {
+    fn uniform(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(1);
+        (splitmix64(self.0) >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn normal(&mut self) -> f64 {
+        (-2.0 * (1.0 - self.uniform()).ln()).sqrt() * (std::f64::consts::TAU * self.uniform()).cos()
+    }
+    fn count(&mut self, mean: f64) -> f64 {
+        let (mut left, mut count) = (mean, 0.0);
+        loop {
+            left += (1.0 - self.uniform()).ln();
+            if left < 0.0 {
+                return count;
+            }
+            count += 1.0;
+        }
+    }
+}
+
+/// What a sample has over [`PLANTED`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Planted {
+    Nothing,
+    /// Four copies: the duplication on both chromosomes.
+    Duplication,
+    /// One copy; one chromosome from a distant population.
+    DistantChromosome,
+}
+
+/// A cohort of inbred samples with one contig.
+struct MadeUpCohort {
+    planted: Vec<Planted>,
+    depth: f64,
+    /// The share of the samples with one copy that are homozygous for the alternative allele where
+    /// the copies differ.
+    alternative_with_one_copy: f64,
+    /// The spread of each sample's local depth bias, and over how many windows it holds.
+    bias: f64,
+    bias_windows: usize,
+    seed: u64,
+}
+
+impl MadeUpCohort {
+    fn new(planted: Vec<Planted>) -> Self {
+        Self {
+            planted,
+            depth: 10.0,
+            alternative_with_one_copy: 0.0,
+            bias: 0.05,
+            bias_windows: 4,
+            seed: 1,
+        }
+    }
+
+    fn evidence(&self) -> ContigEvidence {
+        let mut draws = Draws(self.seed << 32);
+        // One variant a kilobase, and in the planted segment one base in 100 that differs between
+        // the copies, or from the distant chromosome.
+        let mut sites: Vec<(u32, Option<f64>)> = Vec::new();
+        for window in 0..WINDOWS {
+            let first = window as u32 * WINDOW_BP + 1;
+            if PLANTED.contains(&window) {
+                sites.extend((0..5).map(|n| (first + n * 100, None)));
+            } else if window % 2 == 0 {
+                sites.push((first + 250, Some(draws.uniform().powi(2))));
+            }
+        }
+        let depth_model = OneCopyDepth::for_tests(self.depth, self.bias);
+        let mut evidence = ContigEvidence {
+            windows: WINDOWS,
+            sites: sites
+                .iter()
+                .map(|&(position, _)| CandidateSite { position, base: 2 })
+                .collect(),
+            ..ContigEvidence::default()
+        };
+        evidence.index_sites();
+        for &planted in &self.planted {
+            let mut sample = SampleEvidence::default();
+            let mut level = 1.0;
+            let mut levels = Vec::new();
+            for window in 0..WINDOWS {
+                if window % self.bias_windows == 0 {
+                    level = (1.0 + self.bias * draws.normal()).max(0.1);
+                }
+                let copies = if planted == Planted::Duplication && PLANTED.contains(&window) {
+                    2.0
+                } else {
+                    1.0
+                };
+                levels.push(level * copies);
+                let bases = f64::from(WINDOW_BP);
+                let reads = draws.count(self.depth * level * copies * bases / READ_SPAN);
+                let mean = reads * READ_SPAN / bases;
+                sample
+                    .relative_depth
+                    .push(depth_model.relative(0.4, mean) as f32);
+                sample.covered.push(WINDOW_BP as u16);
+                sample.mean_reads.push(mean as f32);
+                sample
+                    .revealing_bases
+                    .push((bases * (1.0 - chance_unseen(mean))) as f32);
+                sample.unlisted_for_diverged.push(0.0);
+                sample.unlisted_for_varying.push(0.0);
+            }
+            for &(position, frequency) in &sites {
+                let window = ((position - 1) / WINDOW_BP) as usize;
+                let alternative = match (frequency, planted) {
+                    (Some(frequency), _) => f64::from(u8::from(draws.uniform() < frequency)),
+                    (None, Planted::Nothing) => {
+                        f64::from(u8::from(draws.uniform() < self.alternative_with_one_copy))
+                    }
+                    (None, _) => 0.5,
+                };
+                let shown = 0.005 + 0.99 * alternative;
+                let depth = self.depth * levels[window];
+                sample.reads.push(capped_reads(
+                    draws.count(depth * (1.0 - shown)),
+                    draws.count(depth * shown),
+                ));
+            }
+            evidence.samples.push(sample);
+        }
+        evidence
+    }
+
+    fn detect(&self) -> CohortSegments {
+        self.detect_with(&DetectionSettings::default())
+    }
+
+    fn detect_with(&self, settings: &DetectionSettings) -> CohortSegments {
+        let depths = vec![Some(OneCopyDepth::for_tests(self.depth, self.bias)); self.planted.len()];
+        detect_in(vec![self.evidence()], &depths, settings)
+    }
+}
+
+fn detect_in(
+    contigs: Vec<ContigEvidence>,
+    depths: &[Option<OneCopyDepth>],
+    settings: &DetectionSettings,
+) -> CohortSegments {
+    let samples: Vec<(String, Option<String>)> = (0..depths.len())
+        .map(|at| (format!("S{at}"), None))
+        .collect();
+    Fit {
+        samples: &samples,
+        depths,
+        table: &ReadLikelihoodTable::new(),
+        settings,
+        contigs: (0..contigs.len()).map(|at| ContigId(at as u32)).collect(),
+    }
+    .run(&mut |at| Ok(contigs[at].clone()), &mut |_, _, _| {})
+    .expect("evidence in memory is always read")
+}
+
+/// The bases of a sample's segments inside [`PLANTED`], and outside it, over the planted ones.
+fn cover(segments: &[Segment]) -> (f64, f64) {
+    let window_bp = u64::from(WINDOW_BP);
+    let (from, to) = (
+        PLANTED.start as u64 * window_bp,
+        PLANTED.end as u64 * window_bp,
+    );
+    let planted = (to - from) as f64;
+    let (mut inside, mut all) = (0u64, 0u64);
+    for segment in segments {
+        all += segment.last + 1 - segment.first;
+        inside += segment
+            .last
+            .min(to)
+            .saturating_sub((segment.first - 1).max(from));
+    }
+    (inside as f64 / planted, (all - inside) as f64 / planted)
+}
+
+fn planted_in(carriers: usize, others: usize, kind: Planted) -> Vec<Planted> {
+    let mut planted = vec![kind; carriers];
+    planted.resize(carriers + others, Planted::Nothing);
+    planted
+}
+
+/// **A duplication is found in its carriers and in no one else**, also where its copies differ at
+/// bases that vary among the samples with one copy, 4 in 10 of them homozygous for the
+/// alternative: a carrier's heterozygotes there look like common variants.
+#[test]
+fn a_duplication_is_found_though_its_differences_vary_in_the_others() {
+    for alternative_with_one_copy in [0.0, 0.4] {
+        let cohort = MadeUpCohort {
+            alternative_with_one_copy,
+            ..MadeUpCohort::new(planted_in(5, 15, Planted::Duplication))
+        };
+        let found = cohort.detect();
+        for (at, sample) in found.samples.iter().enumerate() {
+            let (inside, outside) = cover(&sample.duplicated);
+            assert!(outside < 0.05, "{at}: {outside} outside");
+            if at < 5 {
+                assert!(inside > 0.95, "{at}: {inside} inside");
+                assert!((sample.duplicated[0].copies - 4.0).abs() < 0.3);
+                // The inbred genome goes on across the duplication.
+                assert!(cover(&sample.inbred).0 > 0.95);
+            } else {
+                assert_eq!(inside, 0.0, "{at}");
+            }
+        }
+    }
+}
+
+/// **Depth that drifts for tens of windows at a time is not a duplication.** Taken one by one, 40
+/// windows at 1.3 times the depth would each count.
+#[test]
+fn depth_that_drifts_makes_no_duplication() {
+    let cohort = MadeUpCohort {
+        bias: 0.15,
+        bias_windows: 40,
+        depth: 30.0,
+        ..MadeUpCohort::new(planted_in(0, 12, Planted::Nothing))
+    };
+    for sample in cohort.detect().samples {
+        assert_eq!(sample.duplicated, [], "{}", sample.sample);
+        assert!(
+            sample.windows_per_depth > 5.0,
+            "{}",
+            sample.windows_per_depth
+        );
+    }
+}
+
+/// **Dense heterozygotes at one copy's depth are not a duplication, nor inbred**: a chromosome
+/// from a distant population, in one sample and shared by several.
+#[test]
+fn a_distant_chromosome_at_normal_depth_is_neither_duplicated_nor_inbred() {
+    for carriers in [1, 4] {
+        for depth in [3.0, 10.0, 30.0] {
+            let cohort = MadeUpCohort {
+                depth,
+                ..MadeUpCohort::new(planted_in(carriers, 12, Planted::DistantChromosome))
+            };
+            for (at, sample) in cohort.detect().samples.iter().enumerate() {
+                assert_eq!(sample.duplicated, [], "{at} at {depth}");
+                let (inbred, _) = cover(&sample.inbred);
+                if at < carriers {
+                    assert!(inbred < 0.05, "{at} at {depth}: {inbred}");
+                } else {
+                    assert!(inbred > 0.95, "{at} at {depth}: {inbred}");
+                }
+            }
+        }
+    }
+}
+
+/// **One sample alone** has its duplication found, and nothing else.
+#[test]
+fn one_sample_alone_has_its_duplication_found() {
+    let found = MadeUpCohort::new(vec![Planted::Duplication]).detect();
+    let (inside, outside) = cover(&found.samples[0].duplicated);
+    assert!(inside > 0.95 && outside < 0.05, "{inside} {outside}");
+    let found = MadeUpCohort::new(vec![Planted::DistantChromosome]).detect();
+    assert_eq!(found.samples[0].duplicated, []);
+}
+
+/// **A sample with no depth to judge by has no duplicated segment.**
+#[test]
+fn a_sample_without_depth_has_no_duplicated_segment() {
+    let cohort = MadeUpCohort::new(planted_in(3, 5, Planted::Duplication));
+    let mut depths = vec![Some(OneCopyDepth::for_tests(cohort.depth, cohort.bias)); 8];
+    depths[0] = None;
+    let mut evidence = cohort.evidence();
+    evidence.samples[0].relative_depth.fill(f32::NAN);
+    let found = detect_in(vec![evidence], &depths, &DetectionSettings::default());
+    assert_eq!(found.samples[0].duplicated, []);
+    assert!(cover(&found.samples[1].duplicated).0 > 0.95);
+}
+
+/// **The same result to the last bit whatever the order of the samples and the number of
+/// threads.**
+#[test]
+fn neither_the_order_of_the_samples_nor_the_threads_change_the_result() {
+    let cohort = MadeUpCohort {
+        depth: 4.0,
+        ..MadeUpCohort::new(planted_in(4, 9, Planted::Duplication))
+    };
+    let evidence = cohort.evidence();
+    let depths = vec![Some(OneCopyDepth::for_tests(cohort.depth, cohort.bias)); 13];
+    let run = |evidence: &ContigEvidence, threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("a small pool")
+            .install(|| {
+                detect_in(
+                    vec![evidence.clone()],
+                    &depths,
+                    &DetectionSettings::default(),
+                )
+            })
+    };
+    let one = run(&evidence, 1);
+    assert_eq!(one, run(&evidence, 4));
+    let mut reversed = evidence.clone();
+    reversed.samples.reverse();
+    let mut backwards = run(&reversed, 3);
+    assert_eq!(backwards.rates, one.rates);
+    backwards.samples.reverse();
+    for (a, b) in one.samples.iter().zip(&mut backwards.samples) {
+        b.sample.clone_from(&a.sample);
+        assert_eq!(a, b);
+    }
+}
+
+/// **Reading each contig again every round gives what holding them all does.**
+#[test]
+fn one_contig_at_a_time_gives_the_same_result() {
+    let mut cohort = MadeUpCohort::new(planted_in(2, 4, Planted::Duplication));
+    let first = cohort.evidence();
+    cohort.seed = 2;
+    let contigs = vec![first, cohort.evidence()];
+    let depths = vec![Some(OneCopyDepth::for_tests(cohort.depth, cohort.bias)); 6];
+    let held = detect_in(contigs.clone(), &depths, &DetectionSettings::default());
+    let again = detect_in(
+        contigs,
+        &depths,
+        &DetectionSettings {
+            hold_one_contig: true,
+            ..DetectionSettings::default()
+        },
+    );
+    assert!(again.bytes_held < held.bytes_held);
+    assert_eq!(held.samples, again.samples);
+    assert_eq!(held.rates, again.rates);
+}
