@@ -428,7 +428,7 @@ removing a worktree loses no commit.
     `one-base`, the default before 2026-12-22. **Psps written between 2026-12-22 and 2026-12-24
     carry reads the rule judged and do not say so: write them again.**
 - **needs measuring:** (18) decoding memory at 16-lane samples. (15), the misplacement fit's
-  stopping rule, **is changed on branch `misplacement-fit` (2026-12-25, not merged)**: see the
+  stopping rule, **is changed (merged 2026-12-26)**: see the
   entry "the misplacement fit's stop rule" below. The measurement of 2026-12-23 that left it as
   it was ran "up to 300 rounds instead of 5" because it watched two numbers the reads do not
   fix one by one. The rest of (18) is settled: the parameters file's rows are now matched by lookup
@@ -566,14 +566,14 @@ removing a worktree loses no commit.
   output), 672 do now; 41 tests added, tests only, no program code changed; 24 changes cannot
   change a result and 181 are listed in the report, by file and line, and not closed. **Open,
   for the owner** (report §4.1, §1.3, §1.2, §1.1): (1) **the misplacement fit stops at the first
-  round whose log-likelihood falls**: fixed on branch `misplacement-fit`, entry below; (2) at three or more alleles the posterior differs from
+  round whose log-likelihood falls**: fixed, entry below; (2) at three or more alleles the posterior differs from
   the integral over every allele's frequency by up to 0.37 on small shallow cohorts, the call
   unchanged, and the spec gives no figure for the probabilities; (3) the grouped posterior is
   up to 1 in 1,000 from the dense grid when groups have unequal F_ST and samples uneven shares
   (the tests assert 1 in 10,000 with equal ones); (4) the two-allele posterior is up to 4 in
   10,000 from the exact integral at 200 samples under seeds other than the default.
 - **the misplacement fit's stop rule** (branch `misplacement-fit`, made from `principled` at
-  5dce7d48, not merged; report `doc/devel/reports/misplacement_fit_stop_rule_2026-12-25.md`,
+  5dce7d48, merged 2026-12-26; report `doc/devel/reports/misplacement_fit_stop_rule_2026-12-25.md`,
   spec `read_stray.md` §3.3, amendment of 2026-12-25). The fit ended at the first round whose
   log-likelihood fell, and its rounds are not an ascent: a class's rate is set from the
   alternative homozygotes only. It now stops when a round moves no rate by more than 1 part in
@@ -593,7 +593,7 @@ removing a worktree loses no commit.
   on a fall on real data is not measured; (c) not measured: a whole genome, HG06807, a
   contaminated sample.
 - **heterozygotes taken for misplaced reads** (branch `floor-hets`, on top of `misplacement-fit`,
-  not merged; report `doc/devel/reports/misplaced_reads_and_heterozygotes_2026-12-25.md`, spec
+  merged 2026-12-26 with the owner's agreement to the model change; report `doc/devel/reports/misplaced_reads_and_heterozygotes_2026-12-25.md`, spec
   `read_stray.md` §3.3, amendment of 2026-12-25). In a genome with many collapsed copies the fit's
   heterozygote slid to an alternative share of a tenth, and true heterozygotes were then read as
   homozygotes with half their reads misplaced. Now a heterozygote is stated half and half, the
@@ -603,9 +603,9 @@ removing a worktree loses no commit.
   heterozygous SNPs in the 18 accessions concerned 13,248 → 76,407 (`main` 67,435). HG002 and
   HG06807 (5 chromosomes, 30 reads): false SNPs 1,113 → 1,132 and 2,523 → 2,618, missed 3,377 →
   3,361 and 8,014 → 7,955; at equal false calls, missed SNPs change by −4,336 to +47. This closes
-  (a) of the entry above. **Open, for the owner:** (1) the model change itself; (2) 43 of the 63
+  (a) of the entry above. **Open, for the owner:** (1) 43 of the 63
   tomato samples now have inbreeding segments judged untrustworthy (33 before), which lowers the
-  quality of their homozygotes; (3) a read group of about 5 reads a position still gets a share
+  quality of their homozygotes; (2) a read group of about 5 reads a position still gets a share
   of 0.04 to 0.1 in such a genome (Python copy, thinned reads), because the census keeps the fit's
   sites one read group at a time without positions; judging genotypes from the whole sample needs
   a census format change.
@@ -827,8 +827,8 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   calls, with three or more reads, about two in three have them all on one strand.
 - **Found by the same runs, and first in line:** at full depth the fit of misplaced reads takes
   heterozygotes for homozygotes with half their reads misplaced (fitted share 0.2 to 0.5 in 11 of
-  72 read groups); SRS3394598 goes from 3,706 confident heterozygous SNPs on `main` to 0. Being
-  fixed on branch `floor-hets`.
+  72 read groups); SRS3394598 goes from 3,706 confident heterozygous SNPs on `main` to 0. Fixed
+  2026-12-26 (entry "heterozygotes taken for misplaced reads").
 - Not read, rick went down: the genome with a factor of 2, and the tandem-repeat regions at 10
   and 300 reads (`~/dv-gap-day/false-snps-10x/arms/` on rick).
 - The suite compares the two callers at "all calls", which are different operating points: add

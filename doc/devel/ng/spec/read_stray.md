@@ -329,7 +329,7 @@ of the sample:
 - A read of class `k` is misplaced with chance `t_k`. Otherwise it shows its genotype's allele,
   with its base error.
 - A heterozygote shows its alternative allele with a chance `h_k` per class, which lets reference
-  bias grow as MAPQ falls. *(Replaced 2026-12-25, awaiting the owner: the chance is one half in
+  bias grow as MAPQ falls. *(Replaced 2026-12-25, accepted 2026-12-26: the chance is one half in
   every class; amendment below.)*
 - A misplaced read shows the reference base at a homozygous-alternative site. That is what makes
   `t_k` measurable there: the other copy usually carries the reference base where this sample's
@@ -408,13 +408,13 @@ of the sample:
 > reports is that of the numbers it returns and takes no part in stopping. Report, with what the
 > change moved in real tables and calls: `doc/devel/reports/misplacement_fit_stop_rule_2026-12-25.md`.
 >
-> **Closed by the next amendment** (as built, awaiting the owner): `h_k` and `v_RA` are no longer
+> **Closed by the next amendment** (accepted 2026-12-26): `h_k` and `v_RA` are no longer
 > fitted, so the stop test watches the rates, the genotype weights and `v_RR`, and needs no
 > special case.
 
-> **AMENDED 2026-12-25, AWAITING THE OWNER: a heterozygote is stated to be half and half, the
+> **AMENDED 2026-12-25, ACCEPTED BY THE OWNER 2026-12-26: a heterozygote is stated to be half and half, the
 > floor is fitted only at sites whose reads all have the top MAPQ, and a floor the reads do not
-> support is not used.** Built on branch `floor-hets`; report, with the measurements:
+> support is not used.** Merged into `principled` 2026-12-26; report, with the measurements:
 > `doc/devel/reports/misplaced_reads_and_heterozygotes_2026-12-25.md`.
 >
 > **What went wrong.** On tomato SRS3394598 the fit said that 48 and 50 in 100 of the
@@ -785,8 +785,8 @@ base are:
 ```
 
 - **The misread rate** comes from the read group's recalibrated table, so it is known.
-- **Hidden duplications** are kept out by the set-aside rule of §3.3 and, since 2026-12-25 (awaiting
-  the owner), by reading `φ` only at sites whose reads all have the top MAPQ. On HG002 at MAPQ 60, the sites over
+- **Hidden duplications** are kept out by the set-aside rule of §3.3 and, since 2026-12-25 (accepted
+  2026-12-26), by reading `φ` only at sites whose reads all have the top MAPQ. On HG002 at MAPQ 60, the sites over
   10% hold 9 in 100 of the reference reads at homozygous-alternative calls. Single stray reads hold
   80 in 100 (phase-1 report §3.5).
 - **`E[1 − p]`** is the chance the contaminant lacks a variant this sample carries on both copies.
@@ -825,8 +825,8 @@ batch-based fit runs (§10 Q4).
 | number | grain | fitted by | when not identified | soft? |
 |---|---|---|---|---|
 | `t_k`, the misplacement table | read group | `estimate-parameters` (deep samples, from the census's site sample) and `call-from-psps`'s first pass (shallow cohort samples), EM of §3.3 | absent: stated MAPQ | — |
-| `h_k`, a heterozygote's alternative share | — | stated, one half (2026-12-25, awaiting the owner; fitted per class before) | — | used only by the fit |
-| `φ`, the floor | read group | the same EM, top class, in the same two places; for a deep sample at the sites whose reads all have the top MAPQ (2026-12-25, awaiting the owner) | absent, and so is the table; `floor_not_credible` where it was fitted and is not used | — |
+| `h_k`, a heterozygote's alternative share | — | stated, one half (2026-12-25, accepted 2026-12-26; fitted per class before) | — | used only by the fit |
+| `φ`, the floor | read group | the same EM, top class, in the same two places; for a deep sample at the sites whose reads all have the top MAPQ (2026-12-25, accepted 2026-12-26) | absent, and so is the table; `floor_not_credible` where it was fitted and is not used | — |
 | `s`, foreign share from the floor | read group | §5.2: `estimate-parameters` for deep samples, with `E[1 − p]` from the census; taken per read group wherever present, batches or not (§5.1) | absent | `E[1 − p]` at one sample |
 | `B`, the fragment-length bound | read group | recalibration's first pass: the 99.9th percentile of proper pairs' fragment lengths | 1,500 bases | yes |
 | `π_d`, copies the aligner could not see | sample | as today | `1 × 10⁻⁴` | yes |

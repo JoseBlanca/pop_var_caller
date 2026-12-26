@@ -284,7 +284,7 @@ the sites offered wherever the sample stayed under its bound. A file is refused 
 either `E[1 − p]` key or with `E[1 − p]` outside (0, 1], a `first_pass` row carrying either key, a
 `fitted_by` that is neither word, and two rows for one read group.
 
-*Amended 2026-12-25, awaiting the owner ([`read_stray.md`](read_stray.md) §3.3).* **A third
+*Amended 2026-12-25, accepted by the owner 2026-12-26 ([`read_stray.md`](read_stray.md) §3.3).* **A third
 `fitted_from` on an `estimate_parameters` row, `floor_not_credible`**: a floor was fitted and is not
 used, because the reads do not decide it or because it would make half the reads or more another
 individual's. The row holds no floor, no `foreign_share` and no classes, and calling scores the

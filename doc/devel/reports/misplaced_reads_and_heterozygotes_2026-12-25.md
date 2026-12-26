@@ -1,7 +1,7 @@
 # Heterozygotes taken for misplaced reads: the cause, the fix, and what it changes (2026-12-25)
 
-Branch `floor-hets`, on top of `misplacement-fit` (which is on `principled` 5dce7d48). Not merged,
-not pushed. The model change awaits the owner (`ng/spec/read_stray.md` §3.3, amendment of
+Branch `floor-hets`, on top of `misplacement-fit` (which is on `principled` 5dce7d48); merged
+2026-12-26, when the owner accepted the model change (`ng/spec/read_stray.md` §3.3, amendment of
 2026-12-25). All figures were measured for this report unless a line says otherwise; the runs are
 on rick, and no setting was chosen by looking at a truth set.
 
