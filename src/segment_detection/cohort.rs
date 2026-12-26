@@ -97,6 +97,10 @@ pub(super) struct WindowSums {
     /// Samples in which a duplication starts at the window, and in which one ended before it.
     pub starts: i64,
     pub ends: i64,
+    /// The same of clusters of misplaced reads.
+    pub clustered: i64,
+    pub cluster_starts: i64,
+    pub cluster_ends: i64,
     /// Chromosomes of the samples with one copy that have reads here.
     pub chromosomes: i64,
     /// How strongly the reads of the carriers, and of the samples with a distant chromosome, at a
@@ -115,6 +119,9 @@ impl WindowSums {
         self.carriers += other.carriers;
         self.starts += other.starts;
         self.ends += other.ends;
+        self.clustered += other.clustered;
+        self.cluster_starts += other.cluster_starts;
+        self.cluster_ends += other.cluster_ends;
         self.chromosomes += other.chromosomes;
         self.unseen += other.unseen;
         self.depth_excess += other.depth_excess;
@@ -126,6 +133,9 @@ impl WindowSums {
             carriers: self.carriers - own.carriers,
             starts: self.starts - own.starts,
             ends: self.ends - own.ends,
+            clustered: self.clustered - own.clustered,
+            cluster_starts: self.cluster_starts - own.cluster_starts,
+            cluster_ends: self.cluster_ends - own.cluster_ends,
             chromosomes: self.chromosomes - own.chromosomes,
             unseen: self.unseen - own.unseen,
             depth_excess: self.depth_excess - own.depth_excess,
@@ -156,6 +166,11 @@ pub(super) fn duplicated(states: &RoundedStates) -> u32 {
         .sum()
 }
 
+/// The probability of a cluster of misplaced reads, in 255ths.
+fn clustered(states: &RoundedStates) -> u32 {
+    states[CLUSTERS].iter().map(|&p| u32::from(p)).sum()
+}
+
 /// The probability of the states that teach where the heterozygotes are ([`ARRANGEMENTS`]), in
 /// 255ths: duplicated, a distant chromosome, misplaced reads.
 fn teaching(states: &RoundedStates) -> u32 {
@@ -172,6 +187,8 @@ pub(super) fn window_part(
     let share = |p: u32| f64::from(p) / 255.0;
     let now = duplicated(states);
     let then = before.map_or(now, duplicated);
+    let clustered_now = clustered(states);
+    let clustered_then = before.map_or(clustered_now, clustered);
     let has_reads = f64::from(u8::from(mean_reads > 0.0));
     let per_read = std::f64::consts::LN_2;
     // No further than one copy's worth either way, so that one sample's collapsed repeat does not
@@ -187,6 +204,9 @@ pub(super) fn window_part(
         carriers: whole(share(now)),
         starts: whole(share(now.saturating_sub(then))),
         ends: whole(share(then.saturating_sub(now))),
+        clustered: whole(share(clustered_now)),
+        cluster_starts: whole(share(clustered_now.saturating_sub(clustered_then))),
+        cluster_ends: whole(share(clustered_then.saturating_sub(clustered_now))),
         chromosomes: whole(
             has_reads
                 * share(

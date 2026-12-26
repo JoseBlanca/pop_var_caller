@@ -4,8 +4,8 @@
 use rayon::prelude::*;
 
 use super::chain::{
-    CLUSTERS, ChainScratch, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, DuplicationMoves,
-    ExpectedMoves, INBRED, OneCopyMoves, RANDOM, STATES, forward_backward,
+    CLUSTERS, ChainScratch, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, ExpectedMoves,
+    INBRED, OneCopyMoves, PlaceMoves, RANDOM, STATES, forward_backward,
 };
 use super::cohort::{
     SiteExpectation, SiteRates, SiteSums, WindowSums, real, site_part, whole, window_part,
@@ -55,6 +55,8 @@ pub struct CohortRates {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SampleRates {
     pub moves: OneCopyMoves,
+    /// How often a cluster of misplaced reads starts, a window, where no other sample is known.
+    pub cluster_starts: f64,
     pub false_heterozygote: f64,
     pub scatter: DepthScatter,
 }
@@ -67,9 +69,8 @@ impl Default for SampleRates {
                 random_ends: EXPECTED_BEFOREHAND.random_ends,
                 diverged_starts: EXPECTED_BEFOREHAND.diverged_starts,
                 diverged_ends: EXPECTED_BEFOREHAND.diverged_ends,
-                cluster_starts: EXPECTED_BEFOREHAND.cluster_starts,
-                cluster_ends: 1.0 / CLUSTER_LENGTH,
             },
+            cluster_starts: EXPECTED_BEFOREHAND.cluster_starts,
             false_heterozygote: 1e-5,
             scatter: DepthScatter {
                 windows_per_depth: 2.0,
@@ -311,7 +312,7 @@ impl ContigState {
             &mut scratch.overlap,
         );
         scratch.chain.emissions.clear();
-        scratch.chain.duplication.clear();
+        scratch.chain.places.clear();
         scratch.expected_sites.clear();
         scratch.relative_depth.clear();
         let mut before: Option<RoundedStates> = None;
@@ -423,18 +424,24 @@ impl ContigState {
                 .emissions
                 .push(log.map(|value| exp(value - top)));
 
-            // The others' duplications start and end where this sample's is likeliest to. What was
-            // known beforehand weighs as much as `prior_samples` samples.
+            // The others' duplications start and end where this sample's is likeliest to, and so do
+            // clusters of misplaced reads, which come from the same repeats. What was known
+            // beforehand weighs as much as `prior_samples` samples.
             let weight = settings.prior_samples;
+            let chance = |events: i64, could: f64, beforehand: f64| {
+                ((real(events).max(0.0) + weight * beforehand) / (could.max(0.0) + weight)).min(0.5)
+            };
             let carriers = real(rest.carriers).max(0.0);
-            let without = (others - carriers).max(0.0);
-            scratch.chain.duplication.push(DuplicationMoves {
-                starts: ((real(rest.starts).max(0.0) + weight * cohort.duplication_start)
-                    / (without + weight))
-                    .min(0.5),
-                ends: ((real(rest.ends).max(0.0) + weight / cohort.duplication_windows)
-                    / (carriers + weight))
-                    .min(0.5),
+            let clustered = real(rest.clustered).max(0.0);
+            scratch.chain.places.push(PlaceMoves {
+                starts: chance(rest.starts, others - carriers, cohort.duplication_start),
+                ends: chance(rest.ends, carriers, 1.0 / cohort.duplication_windows),
+                cluster_starts: chance(
+                    rest.cluster_starts,
+                    others - carriers - clustered,
+                    own.cluster_starts,
+                ),
+                cluster_ends: chance(rest.cluster_ends, clustered, 1.0 / CLUSTER_LENGTH),
             });
         }
         let (_, moves) = forward_backward(&mut scratch.chain, &own.moves);
@@ -671,7 +678,7 @@ pub(super) fn update_from_parts(
             EXPECTED_BEFOREHAND.diverged_ends,
         )
         .min(1.0 / SHORTEST_SEGMENT);
-        rates.moves.cluster_starts = rate(
+        rates.cluster_starts = rate(
             moves.cluster_starts,
             inbred + random + diverged,
             EXPECTED_BEFOREHAND.cluster_starts,

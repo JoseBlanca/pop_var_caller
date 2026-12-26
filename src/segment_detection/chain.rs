@@ -32,15 +32,16 @@ pub(super) struct OneCopyMoves {
     pub random_ends: f64,
     pub diverged_starts: f64,
     pub diverged_ends: f64,
-    pub cluster_starts: f64,
-    pub cluster_ends: f64,
 }
 
-/// The chance that a duplication starts, or ends, between a window and the one before.
+/// The chance that a duplication, or a cluster of misplaced reads, starts or ends between a window
+/// and the one before: what differs from place to place.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct DuplicationMoves {
+pub(super) struct PlaceMoves {
     pub starts: f64,
     pub ends: f64,
+    pub cluster_starts: f64,
+    pub cluster_ends: f64,
 }
 
 /// How many times the sample is expected to have made each move, and how many windows it spent in
@@ -63,7 +64,7 @@ pub(super) struct ChainScratch {
     /// Each window's likelihood by state, the largest 1.
     pub emissions: Vec<[f64; STATES]>,
     /// By window, for the boundary before it.
-    pub duplication: Vec<DuplicationMoves>,
+    pub places: Vec<PlaceMoves>,
     filtered: Vec<[f64; STATES]>,
     scale: Vec<f64>,
     /// Each window's probability by state: the result.
@@ -87,15 +88,26 @@ impl OneCopyMoves {
         matrix[RANDOM][DIVERGED] = self.diverged_starts;
         matrix[DIVERGED][INBRED] = self.diverged_ends * inbred;
         matrix[DIVERGED][RANDOM] = self.diverged_ends * (1.0 - inbred);
-        for (around, cluster) in CLUSTERS.enumerate() {
-            matrix[around][cluster] = self.cluster_starts;
-            matrix[cluster][around] = self.cluster_ends;
-        }
         for (from, row) in matrix.iter_mut().enumerate() {
             row[from] = 1.0 - row.iter().sum::<f64>();
         }
         matrix
     }
+}
+
+/// `matrix`, which has no clusters, with those that start and end at this place: at one boundary a
+/// sample's genome changes or a cluster starts, not both.
+fn with_clusters(matrix: &OneCopyMatrix, place: PlaceMoves) -> OneCopyMatrix {
+    let mut matrix = *matrix;
+    for (around, cluster) in CLUSTERS.enumerate() {
+        for to in 0..CLUSTERS.start {
+            matrix[around][to] *= 1.0 - place.cluster_starts;
+        }
+        matrix[around][cluster] = place.cluster_starts;
+        matrix[cluster][around] = place.cluster_ends;
+        matrix[cluster][cluster] = 1.0 - place.cluster_ends;
+    }
+    matrix
 }
 
 /// Which genome a one-copy state is part of: 0 inbred, 1 not. A duplication remembers it, and the
@@ -105,13 +117,9 @@ const FIRST_DUPLICATED: [usize; 2] = [DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM
 const EACH: f64 = 1.0 / COPY_NUMBERS as f64;
 
 /// The probabilities after a boundary, from those before it.
-fn step(
-    before: &[f64; STATES],
-    one_copy: &OneCopyMatrix,
-    duplication: DuplicationMoves,
-) -> [f64; STATES] {
+fn step(before: &[f64; STATES], one_copy: &OneCopyMatrix, place: PlaceMoves) -> [f64; STATES] {
     let mut after = [0.0; STATES];
-    let DuplicationMoves { starts, ends } = duplication;
+    let PlaceMoves { starts, ends, .. } = place;
     let mut one_copy_around = [0.0; 2];
     for from in 0..ONE_COPY_STATES {
         one_copy_around[GENOME_AROUND[from]] += before[from];
@@ -132,13 +140,9 @@ fn step(
 }
 
 /// The same boundary, read backwards: the chance of what follows given each state before it.
-fn step_back(
-    after: &[f64; STATES],
-    one_copy: &OneCopyMatrix,
-    duplication: DuplicationMoves,
-) -> [f64; STATES] {
+fn step_back(after: &[f64; STATES], one_copy: &OneCopyMatrix, place: PlaceMoves) -> [f64; STATES] {
     let mut before = [0.0; STATES];
-    let DuplicationMoves { starts, ends } = duplication;
+    let PlaceMoves { starts, ends, .. } = place;
     let mut entering = [0.0; 2];
     for around in 0..2 {
         let states = FIRST_DUPLICATED[around]..FIRST_DUPLICATED[around] + COPY_NUMBERS;
@@ -177,8 +181,8 @@ pub(super) fn forward_backward(
     let mut before = [0.0; STATES];
     before[INBRED] = moves.share_inbred();
     before[RANDOM] = 1.0 - before[INBRED];
-    for (emission, &duplication) in scratch.emissions.iter().zip(&scratch.duplication) {
-        let mut now = step(&before, &one_copy, duplication);
+    for (emission, &place) in scratch.emissions.iter().zip(&scratch.places) {
+        let mut now = step(&before, &with_clusters(&one_copy, place), place);
         let mut total = 0.0;
         for (value, likelihood) in now.iter_mut().zip(emission) {
             *value *= likelihood;
@@ -213,10 +217,11 @@ pub(super) fn forward_backward(
             arriving[state] =
                 after[state] * scratch.emissions[window][state] / scratch.scale[window];
         }
-        let duplication = scratch.duplication[window];
+        let place = scratch.places[window];
+        let one_copy = with_clusters(&one_copy, place);
         let previous = &scratch.filtered[window - 1];
         let moved = |from: usize, to: usize| {
-            previous[from] * one_copy[from][to] * (1.0 - duplication.starts) * arriving[to] / total
+            previous[from] * one_copy[from][to] * (1.0 - place.starts) * arriving[to] / total
         };
         expected.inbred_ends += moved(INBRED, RANDOM);
         expected.random_ends += moved(RANDOM, INBRED);
@@ -229,7 +234,7 @@ pub(super) fn forward_backward(
             + moved(RANDOM, INBRED)
             + moved(INBRED, DIVERGED)
             + moved(DIVERGED, INBRED);
-        after = step_back(&arriving, &one_copy, duplication);
+        after = step_back(&arriving, &one_copy, place);
     }
     for posterior in &scratch.posterior {
         for state in 0..ONE_COPY_STATES {
@@ -248,28 +253,28 @@ mod tests {
         random_ends: 0.03,
         diverged_starts: 0.002,
         diverged_ends: 0.02,
-        cluster_starts: 0.004,
-        cluster_ends: 0.25,
     };
 
     /// **A boundary loses no probability**, and reading it backwards gives the same joint
     /// probability as reading it forwards.
     #[test]
     fn a_boundary_keeps_the_total_and_reads_the_same_both_ways() {
-        let duplication = DuplicationMoves {
+        let place = PlaceMoves {
             starts: 0.1,
             ends: 0.2,
+            cluster_starts: 0.05,
+            cluster_ends: 0.3,
         };
-        let matrix = MOVES.matrix();
+        let matrix = with_clusters(&MOVES.matrix(), place);
         let mut before = [0.0; STATES];
         let mut after = [0.0; STATES];
         for state in 0..STATES {
             before[state] = (state + 1) as f64 / (STATES * (STATES + 1) / 2) as f64;
             after[state] = 1.0 / (state + 2) as f64;
         }
-        let forwards = step(&before, &matrix, duplication);
+        let forwards = step(&before, &matrix, place);
         assert!((forwards.iter().sum::<f64>() - 1.0).abs() < 1e-12);
-        let backwards = step_back(&after, &matrix, duplication);
+        let backwards = step_back(&after, &matrix, place);
         let joint = |a: &[f64; STATES], b: &[f64; STATES]| -> f64 {
             a.iter().zip(b).map(|(x, y)| x * y).sum()
         };
@@ -292,9 +297,11 @@ mod tests {
                 emission[RANDOM] = 1.0;
             }
             scratch.emissions.push(emission);
-            scratch.duplication.push(DuplicationMoves {
+            scratch.places.push(PlaceMoves {
                 starts: 0.001,
                 ends: 0.05,
+                cluster_starts: 0.001,
+                cluster_ends: 0.25,
             });
         }
         forward_backward(&mut scratch, &MOVES);
