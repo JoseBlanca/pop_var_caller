@@ -2,7 +2,8 @@
 //! (`doc/devel/ng/spec/segment_summary.md` §4).
 //!
 //! `segment_summary_read check <psp>`: gathers the summary again from the psp's records and says
-//! whether its bytes are the ones in the trailer, and how many bytes each part of the file takes.
+//! whether its bytes are the ones in the trailer, how many bytes each part of the file takes, and how
+//! long the gathering took.
 //!
 //! `segment_summary_read sites <psp> <contig> <sites.tsv>`: for each line `position <tab> base` of
 //! the file, one line `position reference-reads base-reads how`, with `how` one of `counted`,
@@ -52,13 +53,26 @@ fn check(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     psp.read_trailer_part(census_bytes, &mut summary)?;
     let mut again = SegmentSummaryGatherer::new();
     let mut records = 0u64;
-    for streamed in psp.records()? {
-        if let Some(record) = streamed?.record {
-            again.offer(&record);
-            records += 1;
+    // The records are read a batch at a time, so that the time taken is the gathering's alone.
+    let mut gathering = std::time::Duration::ZERO;
+    let mut batch = Vec::new();
+    let mut streamed = psp.records()?;
+    loop {
+        batch.clear();
+        for record in streamed.by_ref().take(10_000) {
+            batch.extend(record?.record);
         }
+        if batch.is_empty() {
+            break;
+        }
+        records += batch.len() as u64;
+        let started = std::time::Instant::now();
+        batch.iter().for_each(|record| again.offer(record));
+        gathering += started.elapsed();
     }
+    let started = std::time::Instant::now();
     let same = again.finish() == summary;
+    gathering += started.elapsed();
     let mut reader = SegmentSummaryReader::open(path)?;
     let places: Vec<BlockPlace> = reader.block_places().collect();
     let mut block = SummaryBlock::default();
@@ -73,12 +87,14 @@ fn check(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     }
     println!(
         "{}\tsame={same}\tpsp={}\tcensus={census_bytes}\tsummary={}\tblocks={}\trecords={records}\t\
-         covered={covered}\tmean_depth={:.2}\tstored={stored}",
+         covered={covered}\tmean_depth={:.2}\tstored={stored}\t\
+         gathering_seconds={:.2}",
         reader.sample(),
         std::fs::metadata(path)?.len(),
         summary.len(),
         places.len(),
         depth as f64 / covered as f64,
+        gathering.as_secs_f64(),
     );
     Ok(())
 }
