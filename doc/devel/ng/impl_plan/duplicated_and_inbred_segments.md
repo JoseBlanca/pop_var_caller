@@ -125,6 +125,32 @@ segments over 0 to 30 Mb; with every site, 35 do, and with as many sites left ou
 the block. Still to do: simulated duplications, and the sites without heterozygotes that only the
 corrected model marks (4,927 of its 11,270 new ones), a few hundred of which may be real variants.
 
+**Step 2's result (2026-12-26): `generate-psps` writes the summary**
+([`segment_summary.md`](../spec/segment_summary.md)). The psp's records, its census, the fitted
+parameters and the VCF are the same as before.
+
+| sample | reads a position | bytes a megabase | share of the psp |
+|---|---:|---:|---:|
+| 63 tomato accessions cut to about 3 reads, median | 3.0 | 39,400 | 0.80% |
+| 63 tomato accessions, all reads, median | 15.3 | 30,000 | 0.20% |
+| HG002, chromosome 20, 10–20 Mb | 30.1 | 21,500 | 0.15% |
+
+| input | processor seconds, before (3 runs) | after | peak memory, before | after |
+|---|---|---|---|---|
+| tomato at 3 reads, 30 Mb | 115, 105, 126 | 123, 119, 120 | 269–273 MiB | 271–276 MiB |
+| tomato at 37 reads, 5 Mb | 110, 119, 124 | 111, 110, 107 | 841–844 MiB | 839–844 MiB |
+| HG002 at 30 reads, 10 Mb | 168, 166, 155 | 155, 169, 155 | 1.2 GiB | 1.2 GiB |
+
+Runs differ by more than the summary costs. Timed alone, it takes about 2% of the processor time at
+3 reads and 0.5% or less at 30 and 37. It is kept in memory until the file is closed: about 67 MB
+for a whole human genome, extrapolated.
+
+Positions where the sample shows only the reference are not stored: their reads are taken from the
+depth of their 100-base window. Fitted from the summaries, the model of inbred segments accepts as
+many accessions as from exact counts: 60 of 63 against 59 at 3 reads, and 62 against 62 with all
+the reads, without the sites with too many heterozygotes. Duplications were not tested; that is
+step 3.
+
 ## 5. How a result is judged
 
 - **HG002 and HG06807**, against their truth sets: false and missed calls, beside `principled` as it

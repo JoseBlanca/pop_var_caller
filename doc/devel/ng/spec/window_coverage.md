@@ -530,6 +530,10 @@ exactly the records §3.1 builds bodies for.
   measurement forces it**, because it adds a second path the filter has to run through — direct
   mode has no trailer — and the owner's ruling is that one path serving both modes outranks it.
   `replace_trailer` means it can be added to existing psps without rewriting them.
+  *Amended 2026-12-26:* the trailer now holds this histogram, in each sample's segment summary
+  ([`segment_summary.md`](segment_summary.md)), for the step that will look for duplicated and inbred
+  segments before calling. **A calling run does not read it**: it still measures its own, so the
+  ruling above stands.
 - **Depth for `SsrBundle` and `Satellite` ground**, so those positions stop being holes in
   every window that overlaps them. Home: [`locus_generation.md`](locus_generation.md) §11, which
   already names it.
