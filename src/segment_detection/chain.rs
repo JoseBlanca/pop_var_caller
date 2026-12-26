@@ -65,6 +65,9 @@ pub(super) struct ChainScratch {
     pub emissions: Vec<[f64; STATES]>,
     /// By window, for the boundary before it.
     pub places: Vec<PlaceMoves>,
+    /// By window, whether the sample has reads there: only then do its moves count. Across a stretch
+    /// without reads the model moves as often as it did beforehand, whatever the sample is.
+    pub has_reads: Vec<bool>,
     filtered: Vec<[f64; STATES]>,
     scale: Vec<f64>,
     /// Each window's probability by state: the result.
@@ -223,6 +226,10 @@ pub(super) fn forward_backward(
         let moved = |from: usize, to: usize| {
             previous[from] * one_copy[from][to] * (1.0 - place.starts) * arriving[to] / total
         };
+        if !scratch.has_reads[window] {
+            after = step_back(&arriving, &one_copy, place);
+            continue;
+        }
         expected.inbred_ends += moved(INBRED, RANDOM);
         expected.random_ends += moved(RANDOM, INBRED);
         expected.diverged_starts += moved(INBRED, DIVERGED) + moved(RANDOM, DIVERGED);
@@ -236,7 +243,12 @@ pub(super) fn forward_backward(
             + moved(DIVERGED, INBRED);
         after = step_back(&arriving, &one_copy, place);
     }
-    for posterior in &scratch.posterior {
+    for (posterior, _) in scratch
+        .posterior
+        .iter()
+        .zip(&scratch.has_reads)
+        .filter(|(_, has_reads)| **has_reads)
+    {
         for state in 0..ONE_COPY_STATES {
             expected.in_state[state] += posterior[state];
         }
@@ -297,6 +309,7 @@ mod tests {
                 emission[RANDOM] = 1.0;
             }
             scratch.emissions.push(emission);
+            scratch.has_reads.push(true);
             scratch.places.push(PlaceMoves {
                 starts: 0.001,
                 ends: 0.05,

@@ -313,6 +313,11 @@ impl ContigState {
         );
         scratch.chain.emissions.clear();
         scratch.chain.places.clear();
+        scratch.chain.has_reads.clear();
+        scratch
+            .chain
+            .has_reads
+            .extend(reads.covered.iter().map(|&bases| bases > 0));
         scratch.expected_sites.clear();
         scratch.relative_depth.clear();
         let mut before: Option<RoundedStates> = None;
