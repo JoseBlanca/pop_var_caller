@@ -10,6 +10,9 @@
 //!
 //! `segment_summary_read records <psp> <contig> <sites.tsv>`: the same lines from the psp's
 //! records, each position with its counts, to compare.
+//!
+//! `segment_summary_read histogram <psp> <index>`: the coverage histogram, as a calling run writes
+//! the one it measures for its sample number `index` when `NG_WINDOW_COVERAGE_FILE` is set.
 use pop_var_caller::locus_generation::{LocusKind, ReadWitness};
 use pop_var_caller::psp::PspReader;
 use pop_var_caller::segment_summary::{
@@ -17,6 +20,7 @@ use pop_var_caller::segment_summary::{
     SummaryBlock, census_extent_in,
 };
 use pop_var_caller::types::{ContigId, Position};
+use pop_var_caller::window_coverage::histogram_line::write_the_histogram;
 use std::io::Write;
 use std::path::Path;
 
@@ -25,6 +29,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match arguments[1].as_str() {
         "check" => check(Path::new(&arguments[2])),
         "sites" => sites(Path::new(&arguments[2]), &arguments[3], &arguments[4]),
+        "histogram" => {
+            let reader = SegmentSummaryReader::open(Path::new(&arguments[2]))?;
+            let mut line = String::new();
+            write_the_histogram(
+                arguments[3].parse()?,
+                reader.coverage_histogram(),
+                &mut line,
+            );
+            print!("{line}");
+            Ok(())
+        }
         "records" => records(Path::new(&arguments[2]), &arguments[3], &arguments[4]),
         other => Err(format!("no such command: {other}").into()),
     }

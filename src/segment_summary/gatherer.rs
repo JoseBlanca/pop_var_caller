@@ -5,7 +5,7 @@ use super::{AlleleReads, BlockPlace, ShownAllele, SummaryBlock};
 use crate::locus_generation::{LocusKind, LocusSummary, ReadWitness, SampleLocusObservations};
 use crate::types::SummedLogError;
 use crate::window_coverage::depth::{EvidenceForOneRecord, for_each_reported_depth};
-use crate::window_coverage::{self, WindowCoverageAccumulator, WindowCoverageConfig};
+use crate::window_coverage::{WindowCoverageAccumulator, WindowCoverageConfig};
 
 /// `ln 2` in [`SummedLogError`]'s steps: what each read showing the reference costs a heterozygote.
 pub(super) const LN_2_STEPS: i64 = 2_839;
@@ -41,13 +41,7 @@ impl SegmentSummaryGatherer {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            coverage: WindowCoverageAccumulator::new(WindowCoverageConfig {
-                window_bp: window_coverage::WINDOW_BP,
-                gc_bins: window_coverage::GC_BINS,
-                depth_bins: window_coverage::DEPTH_BINS,
-                depth_range_in_medians: window_coverage::DEPTH_RANGE_IN_MEDIANS,
-                min_window_positions: window_coverage::MIN_WINDOW_POSITIONS,
-            }),
+            coverage: WindowCoverageAccumulator::new(WindowCoverageConfig::SHIPPED),
             open: None,
             closed: EncodedBlocks::default(),
         }

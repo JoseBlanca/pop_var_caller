@@ -202,10 +202,9 @@ pub const MIN_WINDOW_POSITIONS: u32 = 50;
 /// each sample's own depth as the pass runs (spec §3.4), so it arrives on the finished histogram
 /// and nowhere else.
 ///
-/// **There is no `Default`**, and the values live in the constants above instead: every field
-/// here changes what the run measures, so the configuration is spelled at the site that builds
-/// the accumulator — inside the merge's observation cache — and a misconfigured
-/// run fails there rather than quietly measuring something else.
+/// **There is no `Default`**: every field here changes what is measured, so whoever builds an
+/// accumulator names the configuration it wants. What `pvc` measures with is
+/// [`SHIPPED`](Self::SHIPPED), built from the constants above.
 ///
 /// **The constants are not all of the same kind.** [`WINDOW_BP`] and [`GC_BINS`] are
 /// production's, inherited and not re-argued here. [`MIN_WINDOW_POSITIONS`], [`DEPTH_BINS`] and
@@ -239,6 +238,17 @@ pub struct WindowCoverageConfig {
 }
 
 impl WindowCoverageConfig {
+    /// **What `pvc` measures with**: a calling run, in the merge's observation cache, and
+    /// `generate-psps`, for the sample's segment summary. One value, so that the two histograms of
+    /// a sample are the same.
+    pub const SHIPPED: Self = Self {
+        window_bp: WINDOW_BP,
+        gc_bins: GC_BINS,
+        depth_bins: DEPTH_BINS,
+        depth_range_in_medians: DEPTH_RANGE_IN_MEDIANS,
+        min_window_positions: MIN_WINDOW_POSITIONS,
+    };
+
     /// Panic (in both debug and release) if any field is non-positive, or
     /// `depth_range_in_medians` is not finite. The configuration is chosen by the run, not by
     /// the data, so a bad one is a programmer error and fails loudly rather than quietly
