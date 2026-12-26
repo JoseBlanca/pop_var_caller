@@ -169,8 +169,15 @@ library module and an example, not used by any command.
 SRS3394568's real heterozygous block stays non-inbred, with 5.5 of its 588 kb called duplicated. In
 HG002 and HG06807, each alone, the segments would remove 74 false calls more than today's filter and
 lose 112 true ones. Duplications of 1 or 2 kb are mostly missed. 63 accessions over 30 Mb take 66
-seconds on 8 threads and 1.4 GB; 1,000 samples on 800 Mb would need about 20 GB, extrapolated. Not
-measured yet: the parameters fitted without these segments, and the calls that follow.
+seconds on 8 threads and 1.4 GB; 1,000 samples on 800 Mb would need about 20 GB, extrapolated.
+
+**Fitting and calling without the carriers' reads in those segments (2026-12-27, report §9) improves
+the genotypes.** Tomato at full depth: heterozygotes from 172,474 to 86,814, with 95% of those of the
+outbred accession kept; at 3 reads their number does not change. Second simulated cohort at 10 reads:
+variants missed from 5,309 to 565, false ones from 11,624 to 69. The corrected duplication model
+alone, without the segments, misses 22,150: it should not be adopted by itself. Two things to do in
+the build: close the half window left at a segment's edges, and have `estimate-parameters` use the
+inbred segments found here, because its own check still rejects 34 of the 63 accessions.
 
 ### 4.1 Step 3's design: one model for both kinds of segment
 

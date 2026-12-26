@@ -23,7 +23,9 @@ run by `examples/segment_detection.rs`; no `pvc` command uses it.*
 - **A thousand samples would need about 20 GB of memory** (extrapolated), because a whole
   chromosome of every sample is held at once.
 
-Not done: fitting the parameters again without these segments, and calling with `./.` in them.
+**Fitting and calling without the carriers' reads there improves the genotypes** (§9): in the tomato
+at full depth heterozygotes fall from 172,474 to 86,814, and in a simulated cohort with varied
+duplications the variants missed at 10 reads fall from 5,309 to 565.
 
 ## 2. The model
 
@@ -250,8 +252,77 @@ ten times larger) change no carrier in cohorts and at most 500 wrong bases.
   and the two human samples are all there is.
 - **At 3 reads, one accession, SRS3394578, came out with 72 switches a megabase.** It fails the check,
   as it should; why is not known.
-- **At 3 reads, three accessions got no usable depth**: SRS3394549, SRS3394591 and SRS3394633. The
-  most common depth of their windows is a third of the median one, the depth model rejects that, and
-  the program then calls nothing duplicated in them. At full depth each has duplicated segments. The
-  `no_depth` column of the samples table says so, but nothing else warns of it.
+- **At 3 reads, three accessions got no usable depth in the runs above** (SRS3394549, SRS3394591 and
+  SRS3394633), so nothing was called duplicated in them. Every window where no two reads overlap has a
+  depth of exactly 1, and that pile was taken for the one-copy peak. Corrected in `efbbe61c`: they now
+  get 0.73, 0.12 and 1.33 Mb, and 58 accessions pass the check instead of 57. §9 uses the corrected
+  program.
 - **The tomato has no truth.** Passing the check does not prove that the segments are right.
+
+## 9. Fitting and calling without the duplicated segments
+
+Three sets of calls from the same reads. `pvc` has no option for this yet, so the reads that overlap
+a carrier's own segments were taken out of its alignment files, and its genotypes there are read as
+`./.`. The scripts are in `scripts/segment_detection/comparison/`.
+
+- **today**: `principled` (`59f86354`; for the tomato at 3 reads, the code of 24 December).
+- **filter**: this branch, with the corrected duplication model in the filter at the end, all reads.
+- **segments**: the same program, without the carriers' reads in their segments.
+
+"Today's filter with the segments" was not run, so the third set differs from the first in two things.
+
+### Simulated cohorts, against the truth
+
+Genotypes of 30 samples, alleles compared after normalising. "False" is a variant called where the
+truth is homozygous reference. "`./.`" are true variants inside the segments called.
+
+| cohort, reads | calls | right | missed | false | `./.` |
+|---|---|---:|---:|---:|---:|
+| first, 3 | today | 135,018 | 8,833 | 189 | |
+| | filter | 134,803 | 9,086 | 199 | |
+| | segments | 134,742 | 8,895 | 188 | 126 |
+| first, 10 | today | 155,111 | 1,573 | 47 | |
+| | filter | 154,719 | 2,027 | 49 | |
+| | segments | 155,132 | 1,484 | 58 | 126 |
+| first, 30 | today | 155,996 | 1,065 | 99 | |
+| | filter | 155,639 | 1,489 | 106 | |
+| | segments | 156,030 | 970 | 216 | 124 |
+| second, 3 | today | 83,427 | 14,608 | 5,347 | |
+| | filter | 75,602 | 23,497 | 1,389 | |
+| | segments | 92,220 | 4,552 | 146 | 1,622 |
+| second, 10 | today | 98,771 | 5,309 | 11,624 | |
+| | filter | 83,106 | 22,150 | 580 | |
+| | segments | 103,403 | 565 | 69 | 1,333 |
+| second, 30 | today | 102,889 | 1,356 | 17,290 | |
+| | filter | 81,490 | 24,030 | 52 | |
+| | segments | 103,874 | 318 | 68 | 1,333 |
+
+- **The corrected filter alone is worse than today's** in variants right and missed, in all six runs.
+  It removes whole sites, and with them the true variants of the samples with one copy: at 30 reads
+  in the second cohort it misses 22,316 of their 22,424 variants inside duplications.
+- **With the segments those are kept**: 22,313 of the 22,424 are right.
+- **False heterozygotes are left at the edges of segments.** In the first cohort at 30 reads they rise
+  from 61 to 174 in carriers, at 6 sites, all within 250 bases of a segment's edge. The windows are
+  500 bases, so up to half a window of a duplication stays outside.
+- The second cohort was made to test duplications. The size of its gain is not that of real data.
+
+### Tomato, 63 accessions, 0-30 Mb, SNPs with two alleles
+
+| | | sites | heterozygotes | in the median accession | in SRS3394598 | differ between 3 reads and all, in 10,000 |
+|---|---|---:|---:|---:|---:|---:|
+| all reads | today | 504,717 | 172,474 | 1,719 | 43,289 | 27.2 |
+| | filter | 493,666 | 110,959 | 626 | 41,187 | 19.0 |
+| | segments | 506,767 | 86,814 | 329 | 41,004 | 16.6 |
+| 3 reads | today | 488,097 | 68,058 | 275 | 33,790 | |
+| | filter | 483,112 | 58,863 | 148 | 33,017 | |
+| | segments | 499,205 | 67,904 | 209 | 33,448 | |
+
+The last column compares each set's calls at 3 reads with its own at full depth. SRS3394598 is
+outbred, and keeps 95% of its heterozygotes. **At 3 reads the number of heterozygotes does not
+fall.** There is no truth here: fewer heterozygotes in inbred lines, and better agreement between
+depths, are what correct calls would show, not proof of them.
+
+**Median inbreeding coefficient** at full depth goes from 0.908 to 0.990. The accessions that pass
+`estimate-parameters`' own check on inbred segments go from 20 to 29 at full depth and from 20 to 46 at
+3 reads, where this program passes 63 and 58. That command should therefore take the inbred segments
+found here and not look for them again.
