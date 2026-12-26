@@ -196,6 +196,83 @@ fn main() {
         }
     }
 
+    // (a2) the same windows with the stretches no read covers listed exactly, instead of a count of
+    // covered positions a window; the sums as varints or as two byte columns; and the reads read
+    // off a line between window centres instead of the window's own mean.
+    println!(
+        "window\tsums_varint\tsums_two_columns\tcounts\tgaps\tset\tpositions\tbias\trms_own\trms_line\tuncovered\tuncovered_given_reads"
+    );
+    let mut gaps = [Vec::new(), Vec::new()];
+    let (mut i, mut last_end) = (0, 0);
+    while i < seen.len() {
+        if seen[i].depth > 0 {
+            i += 1;
+            continue;
+        }
+        let from = i;
+        while i < seen.len() && seen[i].depth == 0 {
+            i += 1;
+        }
+        varint((from - last_end) as u64, &mut gaps[0]);
+        varint((i - from) as u64, &mut gaps[1]);
+        last_end = i;
+    }
+    let gap_bytes = packed(&gaps) as f64 / megabases;
+    for window in [50usize, 100, 150, 200] {
+        let (mut sums, mut low, mut high, mut counts) = (vec![], vec![], vec![], vec![]);
+        let (mut means, mut before) = (Vec::new(), 0i64);
+        for w in seen.chunks(window) {
+            let sum: u64 = w.iter().map(|s| u64::from(s.depth)).sum();
+            let n = w.iter().filter(|s| s.depth > 0).count();
+            let step = zigzag(sum as i64 - before);
+            varint(step, &mut sums);
+            low.push(step as u8);
+            varint(step >> 8, &mut high);
+            varint((window - n) as u64, &mut counts);
+            before = sum as i64;
+            means.push(if n > 0 { sum as f64 / n as f64 } else { 0.0 });
+        }
+        let line = |i: usize| {
+            let x = (i as f64 + 0.5) / window as f64 - 0.5;
+            let k = x.floor().max(0.0) as usize;
+            let next = (k + 1).min(means.len() - 1);
+            if means[k] == 0.0 || means[next] == 0.0 {
+                return means[i / window];
+            }
+            let t = (x - k as f64).clamp(0.0, 1.0);
+            means[k] * (1.0 - t) + means[next] * t
+        };
+        let per_mb = |c: &[Vec<u8>]| packed(c) as f64 / megabases;
+        let (a, b, c) = (per_mb(&[sums]), per_mb(&[low, high]), per_mb(&[counts]));
+        for (name, set) in [("every", &every)]
+            .into_iter()
+            .chain(classes.iter().map(|(n, s)| (n.as_str(), s)))
+        {
+            let (mut n, mut bias, mut own, mut on_line, mut bare, mut given) =
+                (0u64, 0.0, 0.0, 0.0, 0u64, 0u64);
+            for &i in set {
+                let s = &seen[i];
+                if s.depth == 0 {
+                    bare += 1;
+                    given += u64::from(means[i / window] >= 0.5);
+                } else if s.generic && s.reads[0] == s.total() {
+                    let real = f64::from(s.reads[0]);
+                    let error = means[i / window].round() - real;
+                    n += 1;
+                    bias += error;
+                    own += error * error;
+                    on_line += (line(i).round() - real).powi(2);
+                }
+            }
+            println!(
+                "{window}\t{a:.0}\t{b:.0}\t{c:.0}\t{gap_bytes:.0}\t{name}\t{n}\t{:.3}\t{:.2}\t{:.2}\t{bare}\t{given}",
+                bias / n as f64,
+                (own / n as f64).sqrt(),
+                (on_line / n as f64).sqrt()
+            );
+        }
+    }
+
     // (b) admission bars. `odds` is the log-likelihood of a share `f` of non-reference reads
     // against all of them being misreads, each at its own stored error over three wrong bases.
     let odds = |s: &Seen, f: f64| {
