@@ -1,0 +1,104 @@
+//! What a psp's segment summary says, on real data. Measurement only
+//! (`doc/devel/ng/spec/segment_summary.md` §4).
+//!
+//! `segment_summary_read check <psp>`: gathers the summary again from the psp's records and says
+//! whether its bytes are the ones in the trailer, and how many bytes each part of the file takes.
+//!
+//! `segment_summary_read sites <psp> <contig> <sites.tsv>`: for each line `position <tab> base` of
+//! the file, one line `position reference-reads base-reads how`, with `how` one of `counted`,
+//! `inferred` (the window's mean depth, all of it reference) and `none`.
+use pop_var_caller::psp::PspReader;
+use pop_var_caller::segment_summary::{
+    BlockPlace, EvidenceAtPosition, SegmentSummaryGatherer, SegmentSummaryReader, ShownAllele,
+    SummaryBlock, census_extent_in,
+};
+use pop_var_caller::types::{ContigId, Position};
+use std::io::Write;
+use std::path::Path;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arguments: Vec<String> = std::env::args().collect();
+    match arguments[1].as_str() {
+        "check" => check(Path::new(&arguments[2])),
+        "sites" => sites(Path::new(&arguments[2]), &arguments[3], &arguments[4]),
+        other => Err(format!("no such command: {other}").into()),
+    }
+}
+
+fn check(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let mut psp = PspReader::open(path)?;
+    let (_, census_bytes) = census_extent_in(&psp)?;
+    let mut summary = vec![0; usize::try_from(psp.footer().trailer_bytes - census_bytes)?];
+    psp.read_trailer_part(census_bytes, &mut summary)?;
+    let mut again = SegmentSummaryGatherer::new();
+    let mut records = 0u64;
+    for streamed in psp.records()? {
+        if let Some(record) = streamed?.record {
+            again.offer(&record);
+            records += 1;
+        }
+    }
+    let same = again.finish() == summary;
+    let mut reader = SegmentSummaryReader::open(path)?;
+    let places: Vec<BlockPlace> = reader.block_places().collect();
+    let mut block = SummaryBlock::default();
+    let (mut covered, mut depth, mut stored) = (0u64, 0u64, 0u64);
+    for place in &places {
+        reader.read_block(*place, &mut block)?;
+        for window in 0..block.window_count() {
+            covered += u64::from(block.covered_positions(window));
+            depth += u64::from(block.depth_sum(window));
+        }
+        stored += block.allele_reads().len() as u64;
+    }
+    println!(
+        "{}\tsame={same}\tpsp={}\tcensus={census_bytes}\tsummary={}\tblocks={}\trecords={records}\t\
+         covered={covered}\tmean_depth={:.2}\tstored={stored}",
+        reader.sample(),
+        std::fs::metadata(path)?.len(),
+        summary.len(),
+        places.len(),
+        depth as f64 / covered as f64,
+    );
+    Ok(())
+}
+
+fn sites(path: &Path, contig: &str, sites: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut reader = SegmentSummaryReader::open(path)?;
+    let contig = reader
+        .contigs()
+        .iter()
+        .position(|it| it.name == contig)
+        .ok_or("no such contig")?;
+    let contig = ContigId(u32::try_from(contig)?);
+    let mut block = SummaryBlock::default();
+    let mut held: Option<BlockPlace> = None;
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    for line in std::fs::read_to_string(sites)?.lines() {
+        let (position, base) = line.split_once('\t').ok_or("not two columns")?;
+        let position = Position(position.parse()?);
+        let place = BlockPlace::holding(contig, position);
+        if held != Some(place) {
+            reader.read_block(place, &mut block)?;
+            held = Some(place);
+        }
+        let shown = match base {
+            "A" => ShownAllele::A,
+            "C" => ShownAllele::C,
+            "G" => ShownAllele::G,
+            "T" => ShownAllele::T,
+            _ => ShownAllele::Other,
+        };
+        let (reference, other, how) = match block.evidence_at(position) {
+            EvidenceAtPosition::NoReads => (0.0, 0, "none"),
+            EvidenceAtPosition::Counted(reads) => (
+                f64::from(reads.of(ShownAllele::Reference)),
+                reads.of(shown),
+                "counted",
+            ),
+            EvidenceAtPosition::ReferenceWithExpectedReads(reads) => (reads, 0, "inferred"),
+        };
+        writeln!(out, "{}\t{reference:.2}\t{other}\t{how}", position.get())?;
+    }
+    Ok(())
+}
