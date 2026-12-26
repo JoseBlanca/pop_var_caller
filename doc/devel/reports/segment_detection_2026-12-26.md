@@ -250,4 +250,8 @@ ten times larger) change no carrier in cohorts and at most 500 wrong bases.
   and the two human samples are all there is.
 - **At 3 reads, one accession, SRS3394578, came out with 72 switches a megabase.** It fails the check,
   as it should; why is not known.
+- **At 3 reads, three accessions got no usable depth**: SRS3394549, SRS3394591 and SRS3394633. The
+  most common depth of their windows is a third of the median one, the depth model rejects that, and
+  the program then calls nothing duplicated in them. At full depth each has duplicated segments. The
+  `no_depth` column of the samples table says so, but nothing else warns of it.
 - **The tomato has no truth.** Passing the check does not prove that the segments are right.
