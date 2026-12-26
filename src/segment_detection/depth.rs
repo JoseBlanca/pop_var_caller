@@ -90,7 +90,8 @@ impl OneCopyDepth {
     }
 
     /// How well each copy number explains the window's depth. Where several windows together know
-    /// as much as one alone, the logarithm of each density is divided by their number. What the depth can say is bounded afterwards, by the chance that it says nothing.
+    /// as much as one alone, the logarithm of each density is divided by their number.
+    /// What the depth can say is bounded afterwards, by the chance that it says nothing.
     pub(super) fn fit_of(
         &self,
         relative_depth: f64,

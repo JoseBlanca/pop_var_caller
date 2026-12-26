@@ -103,8 +103,8 @@ impl OneCopyMoves {
 fn with_clusters(matrix: &OneCopyMatrix, place: PlaceMoves) -> OneCopyMatrix {
     let mut matrix = *matrix;
     for (around, cluster) in CLUSTERS.enumerate() {
-        for to in 0..CLUSTERS.start {
-            matrix[around][to] *= 1.0 - place.cluster_starts;
+        for chance in &mut matrix[around][..CLUSTERS.start] {
+            *chance *= 1.0 - place.cluster_starts;
         }
         matrix[around][cluster] = place.cluster_starts;
         matrix[cluster][around] = place.cluster_ends;
@@ -249,8 +249,8 @@ pub(super) fn forward_backward(
         .zip(&scratch.has_reads)
         .filter(|(_, has_reads)| **has_reads)
     {
-        for state in 0..ONE_COPY_STATES {
-            expected.in_state[state] += posterior[state];
+        for (sum, share) in expected.in_state.iter_mut().zip(posterior) {
+            *sum += share;
         }
     }
     (log_likelihood, expected)

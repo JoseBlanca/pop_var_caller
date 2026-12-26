@@ -460,8 +460,8 @@ impl SiteExpectation {
         ];
         let mut duplicated = [[unexplained; COPY_NUMBERS]; 2];
         let (mut differ, mut all) = (0.0, 0.0);
-        for around in 0..2 {
-            for copies in 0..COPY_NUMBERS {
+        for (around, by_copies) in duplicated.iter_mut().enumerate() {
+            for (copies, likelihood_here) in by_copies.iter_mut().enumerate() {
                 let by_arrangement = arrangement_likelihoods(
                     &likelihood.duplicated[copies],
                     &self.genotypes[around],
@@ -477,7 +477,7 @@ impl SiteExpectation {
                     }
                 }
                 all += total;
-                duplicated[around][copies] += total;
+                *likelihood_here += total;
             }
         }
         SiteJudgement {

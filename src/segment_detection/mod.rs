@@ -10,7 +10,8 @@
 //! copy, so it has no heterozygotes but false ones.
 //!
 //! The genome is cut in windows of 500 bases. In each, a sample is in one of a few states: with one
-//! copy and inbred, with one copy and not inbred, or duplicated at one of four copy numbers
+//! copy and inbred, with one copy and not inbred, in a few kilobases of misplaced
+//! reads, or duplicated at one of four copy numbers
 //! ([`chain`] has them all). What is known of each window comes from three places:
 //!
 //! - its **depth** ([`depth`]) against what one copy gives;
@@ -54,7 +55,8 @@ pub const WINDOW_BP: u32 = crate::window_coverage::WINDOW_BP;
 /// How many rounds start from depth ([`Round::DepthDecides`]): one to find the first carriers, one
 /// for the rest to be judged beside them.
 const ROUNDS_ON_DEPTH: usize = 2;
-/// How many rounds go all the way to what they find; the ones after go half ([`Round::HalfSteps`]).
+/// How many rounds go all the way to what they find; the ones after go half
+/// ([`Round::HalfSteps`]).
 const ROUNDS_OF_WHOLE_STEPS: usize = 8;
 
 /// Why no segments were found.

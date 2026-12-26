@@ -22,6 +22,9 @@
 //!   back.
 //! - [`window_coverage`], [`paralog`] — each sample's depth and GC fraction by window, and the
 //!   hidden-duplication filter's statistics built on them.
+//! - [`segment_summary`], [`segment_detection`] — a small summary of each sample in its psp, and each
+//!   sample's duplicated and inbred segments found from a cohort's summaries. No command uses the
+//!   second yet.
 //! - [`parameter_estimation`] — the error rates, heterozygosity and inbreeding the caller runs on,
 //!   measured from the cohort's own loci before anything is called.
 //! - [`misread_context`] — which entry of the misread-after-a-run table a base belongs to: one rule

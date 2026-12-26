@@ -10,7 +10,8 @@ use crate::paralog::DEFAULT_ALLELE_DISPERSION;
 /// number were the ones fitted with the measured error rates (plan §2).
 const MISREAD_SHARE: f64 = 0.01;
 
-/// **The copies a sample can hold where it is duplicated**, all of them counted: three when the extra copy
+/// **The copies a sample can hold where it is duplicated**, all of them counted:
+/// three when the extra copy
 /// is on one chromosome, four when it is on both, six and eight for two and three extra copies on
 /// both. The same as the hidden-duplication filter's. Eight stands for eight or more.
 pub(super) const COPIES_WHEN_DUPLICATED: [u8; COPY_NUMBERS] = [3, 4, 6, 8];
@@ -30,7 +31,8 @@ pub(super) struct ReadLikelihood {
     /// Duplicated: by copy number, by whether the extra copies carry the alternative allele (0 no,
     /// 1 yes), and by how many of the reference copy's two chromosomes do.
     ///
-    /// With two or three extra copies on a chromosome, "yes" means at least one of them, each number being as likely.
+    /// With two or three extra copies on a chromosome, "yes" means at least one of
+    /// them, each number being as likely.
     pub duplicated: [[[f32; 3]; 2]; COPY_NUMBERS],
 }
 

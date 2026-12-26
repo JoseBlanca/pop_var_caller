@@ -251,6 +251,7 @@ impl ContigState {
     }
 
     /// **One round**: the cohort's sums, then every sample's states judged against the others'.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn round(
         &mut self,
         evidence: &ContigEvidence,
@@ -598,8 +599,8 @@ fn deviations_of(
 
 /// **How a sample's depth scatters.** If they were independent, the sum of n deviations
 /// over the square root of n would scatter as one deviation does; it scatters more by this many
-/// times ([`DepthScatter::windows_per_depth`]). Medians, so that duplications not yet found, up to half the genome, do not count as
-/// ordinary scatter.
+/// times ([`DepthScatter::windows_per_depth`]). Medians, so that duplications not yet found, up to
+/// half the genome, do not count as ordinary scatter.
 fn scatter_of(stretches: &mut StretchDeviations) -> Option<DepthScatter> {
     if stretches.len() < 10 {
         return None;

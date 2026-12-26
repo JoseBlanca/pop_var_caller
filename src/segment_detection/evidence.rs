@@ -197,6 +197,7 @@ fn read_shown_bases(reading: &mut BlockReading) {
 }
 
 /// Add one block to a sample's evidence: `sites` are the block's.
+#[allow(clippy::too_many_arguments)]
 fn add_block(
     sample: &mut SampleEvidence,
     reading: &BlockReading,
