@@ -175,6 +175,10 @@ pub struct ParalogModelParams {
     /// between two reads at one site. See [`DEFAULT_ALLELE_DISPERSION`]; `0.0` is production's
     /// strict binomial.
     pub allele_dispersion: f64,
+    /// Whether, under a duplication, the samples with one copy may carry either allele
+    /// (`doc/devel/ng/impl_plan/duplicated_and_inbred_segments.md` §3). `false` is production's
+    /// model, in which they all show the reference.
+    pub one_copy_samples_carry_either_allele: bool,
 }
 
 impl Default for ParalogModelParams {
@@ -188,6 +192,7 @@ impl Default for ParalogModelParams {
             homalt_vaf_threshold: DEFAULT_HOMALT_VAF_THRESHOLD,
             homalt_min_depth: DEFAULT_HOMALT_MIN_DEPTH,
             allele_dispersion: DEFAULT_ALLELE_DISPERSION,
+            one_copy_samples_carry_either_allele: true,
         }
     }
 }

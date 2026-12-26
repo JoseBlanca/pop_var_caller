@@ -296,7 +296,17 @@ pub struct ParalogScorePrecompute {
     carrier_probabilities: Vec<(f64, f64)>,
     /// H2 non-carrier allele factor (VAF `ε`).
     allele_noncarrier: AlleleFactor,
+    /// The one-copy samples' genotype priors when they may carry either allele, row-major
+    /// `[allele_frequency_point * cohort_size + cohort_sample]`, at
+    /// [`ONE_COPY_FREQUENCY_POINTS`] frequencies; empty under production's model.
+    one_copy_genotype_priors: Vec<[f64; 3]>,
 }
+
+/// **At how many frequencies of the alternative allele among the one-copy samples
+/// [`polymorphic_duplication_log_likelihood`] is evaluated.** They are evenly spaced in
+/// `ln(p / (1 − p))` between `1/2N` and `1 − 1/2N`, where H1's prior `1/(p(1 − p))` is flat, so
+/// every point weighs the same.
+const ONE_COPY_FREQUENCY_POINTS: usize = 24;
 
 impl ParalogScorePrecompute {
     /// Build the per-pass tables from the model params and the cohort's
@@ -353,6 +363,20 @@ impl ParalogScorePrecompute {
             }
         }
 
+        let mut one_copy_genotype_priors = Vec::new();
+        if params.one_copy_samples_carry_either_allele {
+            let highest_logit = float::ln((1.0 - inv2n) / inv2n);
+            for i in 0..ONE_COPY_FREQUENCY_POINTS {
+                let logit =
+                    linear_grid_point(i, ONE_COPY_FREQUENCY_POINTS, -highest_logit, highest_logit);
+                let p = 1.0 / (1.0 + float::exp(-logit));
+                for &f in inbreeding {
+                    let (homref, het, homalt) = wright_genotype_log_priors(p, f);
+                    one_copy_genotype_priors.push([homref, het, homalt].map(float::exp));
+                }
+            }
+        }
+
         Self {
             cohort_size,
             max_relative_copy_number: params.max_relative_copy_number,
@@ -375,6 +399,7 @@ impl ParalogScorePrecompute {
                 .collect(),
             carrier_probs,
             allele_noncarrier: AlleleFactor::new(eps, ln_eps, ln_1m_eps, dispersion),
+            one_copy_genotype_priors,
         }
     }
 }
@@ -447,7 +472,16 @@ pub fn score_locus_for_paralogy(
     }
 
     let log_likelihood_real_variant = h1_log_likelihood(&usable, precompute);
-    let log_likelihood_hidden_paralog = h2_log_likelihood(&usable, precompute);
+    // **A duplication is as likely to sit where the one-copy samples all show the reference as
+    // where they differ among themselves**: nothing says which beforehand, so the two are
+    // averaged.
+    let mut log_likelihood_hidden_paralog = h2_log_likelihood(&usable, precompute);
+    if !precompute.one_copy_genotype_priors.is_empty() {
+        log_likelihood_hidden_paralog = log_add_exp(
+            log_likelihood_hidden_paralog,
+            polymorphic_duplication_log_likelihood(&usable, precompute),
+        ) + float::ln(0.5);
+    }
 
     ParalogScore {
         paralog_log_likelihood_ratio: log_likelihood_hidden_paralog - log_likelihood_real_variant,
@@ -627,6 +661,104 @@ fn h2_log_likelihood(usable: &[UsableSample], precompute: &ParalogScorePrecomput
     }
 
     lse.value() - float::ln(cells as f64)
+}
+
+/// **H2 where the one-copy samples may carry either allele**: a sample without the duplication has
+/// a genotype like any sample's at a real variant, in the proportions the alternative's frequency
+/// `p` and the sample's inbreeding give; a carrier is as in [`h2_log_likelihood`]. Averaged over
+/// the configuration, the carrier frequency `q` and `p`.
+///
+/// **Given that at least one of the samples scored carries it.** Without that condition a
+/// duplication nobody carries is exactly a real variant, and every real variant would be half
+/// explained by it. So each point leaves out the case of no carrier, and is divided by the
+/// probability of having one.
+fn polymorphic_duplication_log_likelihood(
+    usable: &[UsableSample],
+    precompute: &ParalogScorePrecompute,
+) -> f64 {
+    let configs = &precompute.configs;
+    let cohort_size = precompute.cohort_size;
+    // The one-copy term of each sample at each `p`, and each carrier configuration's, as
+    // probabilities over the sample's largest.
+    let mut tops = 0.0;
+    let mut one_copy = vec![0.0; ONE_COPY_FREQUENCY_POINTS * usable.len()];
+    let mut carrier = vec![0.0; configs.len() * usable.len()];
+    for (s, sample) in usable.iter().enumerate() {
+        let obs = &sample.observation;
+        let sigma0 = sample.single_copy_depth_sd;
+        let alt = f64::from(obs.alt_reads);
+        let reference = f64::from(obs.total_reads - obs.alt_reads);
+        let depth = ln_normal(obs.relative_copy_number, 1.0, sigma0);
+        let genotypes = precompute
+            .allele_h1
+            .map(|allele| depth + allele.log_likelihood(alt, reference));
+        let copies: Vec<f64> = configs
+            .iter()
+            .map(|config| {
+                ln_normal(
+                    obs.relative_copy_number,
+                    config.coverage_mean,
+                    sigma0 * config.coverage_sigma_factor,
+                ) + config.allele.log_likelihood(alt, reference)
+            })
+            .collect();
+        let top = genotypes
+            .iter()
+            .chain(&copies)
+            .fold(f64::NEG_INFINITY, |most, &log| most.max(log));
+        tops += top;
+        let genotypes = genotypes.map(|log| float::exp(log - top));
+        for i in 0..ONE_COPY_FREQUENCY_POINTS {
+            let prior = precompute.one_copy_genotype_priors[i * cohort_size + sample.cohort_index];
+            one_copy[i * usable.len() + s] = (0..3).map(|g| prior[g] * genotypes[g]).sum::<f64>();
+        }
+        for (j, log) in copies.iter().enumerate() {
+            carrier[j * usable.len() + s] = float::exp(log - top);
+        }
+    }
+    // The logarithm of a product of one term a sample, one logarithm a group of samples.
+    let log_product = |term: &dyn Fn(usize) -> f64| {
+        let mut log = 0.0;
+        for first in (0..usable.len()).step_by(SAMPLES_A_PRODUCT) {
+            let group = first..(first + SAMPLES_A_PRODUCT).min(usable.len());
+            let product: f64 = group.clone().map(term).product();
+            log += if product.is_normal() {
+                float::ln(product)
+            } else {
+                group
+                    .map(|s| float::ln(term(s).max(PROBABILITY_FLOOR)))
+                    .sum()
+            };
+        }
+        log
+    };
+
+    let mut lse = LogSumExp::new();
+    let mut cells = 0usize;
+    let log_one_copy: Vec<f64> = one_copy
+        .chunks(usable.len())
+        .map(|terms| log_product(&|s| terms[s]))
+        .collect();
+    for iq in 0..precompute.carrier_freq_points {
+        let frequencies = &precompute.carrier_probabilities[iq * cohort_size..][..cohort_size];
+        let log_no_carrier = log_product(&|s| frequencies[usable[s].cohort_index].0);
+        let log_some_carrier = float::ln((-libm::expm1(log_no_carrier)).max(PROBABILITY_FLOOR));
+        for (terms, log_terms) in one_copy.chunks(usable.len()).zip(&log_one_copy) {
+            for copies in carrier.chunks(usable.len()) {
+                let all = log_product(&|s| {
+                    let (none, some) = frequencies[usable[s].cohort_index];
+                    none * terms[s] + some * copies[s]
+                });
+                // What is left of `all` once the case of no carrier is taken out.
+                let share = -libm::expm1((log_no_carrier + log_terms - all).min(0.0));
+                if share > 0.0 {
+                    lse.push(all + float::ln(share) - log_some_carrier);
+                }
+                cells += 1;
+            }
+        }
+    }
+    tops + lse.value() - float::ln(cells as f64)
 }
 
 /// Enumerate the kept H2 carrier configurations: for each `T`, the single-PSV
@@ -921,6 +1053,38 @@ mod tests {
                 "{case}: h1 off by {h1_gap}, h2 by {h2_gap}"
             );
         }
+    }
+
+    /// **A duplication carried by a third of an inbred cohort, where the one-copy samples hold
+    /// both alleles** (SL4.0ch01:6044394, 21 `T/T`, 22 heterozygous at 1.8 times the depth,
+    /// 18 `C/C`) is a duplication; the same reads at one copy's depth are a real variant, and so
+    /// is a variant with no heterozygote.
+    #[test]
+    fn a_duplication_over_a_polymorphic_site_is_found() {
+        let locus = |hets: usize, depth: f64, reads: u32, f: f64| {
+            let mut samples = vec![obs(1.0, 0, 20, f); 21];
+            samples.extend(vec![obs(depth, reads / 2, reads, f); hets]);
+            samples.extend(vec![obs(1.0, 20, 20, f); 18]);
+            samples
+        };
+        let cohort = |hets, depth, reads, f| {
+            score(&locus(hets, depth, reads, f)).paralog_log_likelihood_ratio
+        };
+        // Production's model cannot explain the 18 and keeps the site.
+        let samples = locus(22, 1.8, 36, 0.95);
+        let production = ParalogModelParams {
+            one_copy_samples_carry_either_allele: false,
+            ..Default::default()
+        };
+        let old = score_locus_for_paralogy(
+            &LocusObservations { samples: &samples },
+            &vec![SIGMA0; samples.len()],
+            &ParalogScorePrecompute::new(&production, &vec![0.95; samples.len()], samples.len()),
+        );
+        assert!(old.paralog_log_likelihood_ratio < -20.0);
+        assert!(cohort(22, 1.8, 36, 0.95) > 20.0);
+        assert!(cohort(0, 1.0, 20, 0.95) < -1.0);
+        assert!(cohort(22, 1.0, 20, 0.3) < -1.0);
     }
 
     /// A cohort of confident hom-alt samples at normal coverage: H2 can never
@@ -1219,6 +1383,8 @@ mod tests {
             carrier_copy_numbers: vec![4],
             // The hand derivation below is production's binomial.
             allele_dispersion: 0.0,
+            // And its duplication, in which the one-copy samples show the reference.
+            one_copy_samples_carry_either_allele: false,
             ..Default::default()
         };
         // One sample: rel 1.0, 5 alt of 10, F = 0, σ₀ = 0.26.
