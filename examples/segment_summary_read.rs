@@ -7,6 +7,10 @@
 //! `segment_summary_read sites <psp> <contig> <sites.tsv>`: for each line `position <tab> base` of
 //! the file, one line `position reference-reads base-reads how`, with `how` one of `counted`,
 //! `inferred` (the window's mean depth, all of it reference) and `none`.
+//!
+//! `segment_summary_read records <psp> <contig> <sites.tsv>`: the same lines from the psp's
+//! records, each position with its counts, to compare.
+use pop_var_caller::locus_generation::{LocusKind, ReadWitness};
 use pop_var_caller::psp::PspReader;
 use pop_var_caller::segment_summary::{
     BlockPlace, EvidenceAtPosition, SegmentSummaryGatherer, SegmentSummaryReader, ShownAllele,
@@ -21,6 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match arguments[1].as_str() {
         "check" => check(Path::new(&arguments[2])),
         "sites" => sites(Path::new(&arguments[2]), &arguments[3], &arguments[4]),
+        "records" => records(Path::new(&arguments[2]), &arguments[3], &arguments[4]),
         other => Err(format!("no such command: {other}").into()),
     }
 }
@@ -60,6 +65,54 @@ fn check(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
         places.len(),
         depth as f64 / covered as f64,
     );
+    Ok(())
+}
+
+/// Whole reads showing the reference and the site's base at each site, from the records.
+fn records(path: &Path, contig: &str, sites: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut psp = PspReader::open(path)?;
+    let contig = psp
+        .header()
+        .contigs
+        .iter()
+        .position(|it| it.name == contig)
+        .ok_or("no such contig")?;
+    let contig = ContigId(u32::try_from(contig)?);
+    let listed = std::fs::read_to_string(sites)?;
+    let mut wanted = std::collections::BTreeMap::new();
+    for line in listed.lines() {
+        let (position, base) = line.split_once('\t').ok_or("not two columns")?;
+        wanted.insert(position.parse::<u64>()?, (base.as_bytes()[0], None));
+    }
+    for streamed in psp.records()? {
+        let Some(record) = streamed?.record else {
+            continue;
+        };
+        if record.region.contig != contig || !matches!(record.kind, LocusKind::Generic) {
+            continue;
+        }
+        if let Some((base, counts)) = wanted.get_mut(&record.region.start.get()) {
+            let (mut reference, mut other) = (0, 0);
+            for seen in &record.observations {
+                if let ReadWitness::Partial { positions } = &seen.read_witness
+                    && positions.runs().next().is_none_or(|(start, _)| start > 0)
+                {
+                    continue;
+                }
+                match seen.bases.first() {
+                    Some(first) if first == base => other += seen.num_obs,
+                    Some(first) if *first == record.reference_bases[0] => reference += seen.num_obs,
+                    _ => {}
+                }
+            }
+            *counts = Some((reference, other));
+        }
+    }
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    for (position, (_, counts)) in wanted {
+        let (reference, other) = counts.unwrap_or((0, 0));
+        writeln!(out, "{position}\t{reference}\t{other}\texact")?;
+    }
     Ok(())
 }
 
