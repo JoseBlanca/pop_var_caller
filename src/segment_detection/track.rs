@@ -74,9 +74,9 @@ impl StateTrack {
         })
     }
 
-    /// How much of the contig changed state since `before`: the mean over windows of the
-    /// probability that moved.
-    pub(super) fn change_since(&self, before: &Self) -> f64 {
+    /// How many windows changed state since `before`: the sum over windows of the probability that
+    /// moved.
+    pub(super) fn changed_windows_since(&self, before: &Self) -> f64 {
         let moved: u64 = self
             .range(0, self.windows)
             .zip(before.range(0, before.windows))
@@ -87,7 +87,7 @@ impl StateTrack {
                     .sum::<u64>()
             })
             .sum();
-        moved as f64 / (2.0 * 255.0 * self.windows.max(1) as f64)
+        moved as f64 / (2.0 * 255.0)
     }
 
     pub(super) fn bytes(&self) -> usize {
@@ -111,6 +111,6 @@ mod tests {
             assert_eq!(states[usize::from(window >= 20)], 255, "{window}");
         }
         assert_eq!(track.range(17, 23).count(), 6);
-        assert_eq!(track.change_since(&track), 0.0);
+        assert_eq!(track.changed_windows_since(&track), 0.0);
     }
 }

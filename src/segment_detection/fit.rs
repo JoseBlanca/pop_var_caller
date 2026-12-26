@@ -132,8 +132,9 @@ pub(super) struct SampleCounts {
     differences: f64,
     differing_bases: f64,
     deviations: StretchDeviations,
-    change: f64,
-    pub windows: f64,
+    changed_windows: f64,
+    /// Windows with reads.
+    windows: f64,
 }
 
 /// For [`DepthScatter`]: by stretch of windows with one copy, the mean of their
@@ -431,8 +432,8 @@ impl ContigState {
         let track = StateTrack::of(&scratch.chain.posterior);
         let mut counts = SampleCounts {
             moves,
-            change: track.change_since(&self.tracks[sample]),
-            windows: evidence.windows as f64,
+            changed_windows: track.changed_windows_since(&self.tracks[sample]),
+            windows: reads.covered.iter().filter(|&&bases| bases > 0).count() as f64,
             ..SampleCounts::default()
         };
         for (window, posterior) in scratch.chain.posterior.iter().enumerate() {
@@ -605,7 +606,7 @@ pub(super) fn update_from_parts(
 ) -> f64 {
     let mut most_changed = 0.0f64;
     let (mut differences, mut differing_bases) = (0i64, 0i64);
-    let mut windows = 0.0;
+    let mut windows = 0.0f64;
     for (sample, rates) in samples.iter_mut().enumerate() {
         let mut total = SampleCounts::default();
         for contig in counts {
@@ -623,11 +624,11 @@ pub(super) fn update_from_parts(
             total.differences += one.differences;
             total.differing_bases += one.differing_bases;
             total.deviations.extend_from_slice(&one.deviations);
-            total.change += one.change * one.windows;
+            total.changed_windows += one.changed_windows;
             total.windows += one.windows;
         }
-        windows = total.windows;
-        most_changed = most_changed.max(total.change / total.windows.max(1.0));
+        windows = windows.max(total.windows);
+        most_changed = most_changed.max(total.changed_windows / total.windows.max(1.0));
         differences += whole(total.differences);
         differing_bases += whole(total.differing_bases);
         let moves = &total.moves;
