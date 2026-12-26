@@ -1,8 +1,8 @@
 # Finding duplicated and inbred segments before calling: exploration plan
 
 *Status: exploration, 2026-12-26. Branch `dup-inbred-segments`, split from `principled` 28032e73.
-Nothing here is built into `pvc` yet. The owner agreed the structure on 2026-12-26; the numbers
-that decide whether it is adopted do not exist yet (§5).*
+The owner agreed the per-sample summary and the separate detection step on 2026-12-26. The numbers
+that decide whether the detection is adopted do not exist yet (§5).*
 
 ## 1. The problem
 
@@ -42,18 +42,33 @@ summary into the psp file's trailer, the section that already holds the census:
 - its depth along the genome, in short windows;
 - the reads of each allele at every position where the sample differs from the reference.
 
-**Once per cohort, before the other fits.** The summaries are read, not the records, and all the
-samples are used together:
+**Once per cohort: segment detection, a new step before calling.** It reads the summaries, not the
+records, and uses all the samples together. It finds both kinds of segment at once, because each
+helps to find the other: a known duplication explains heterozygotes that would break an inbred
+segment, and a heterozygote inside an inbred segment is evidence of a duplication.
 
-1. **Duplicated segments**: which stretches of the genome, and which samples carry each. This needs
-   depth, allele counts and a rough first inbreeding coefficient per sample; it does not need the
-   fitted error model.
-2. **The fits of `estimate-parameters`**, without the duplicated segments. Collapsed duplications
-   have misled one of these fits already
-   ([report](../../reports/misplaced_reads_and_heterozygotes_2026-12-25.md)).
-3. **Inbred segments**, with the fitted error model, each sample's duplicated segments left out.
-4. **Duplicated segments again**, now that the inbred ones are known: a heterozygote inside an
-   inbred segment is evidence of a duplication.
+**It seems not to need the fitted error rates.** On 63 tomato accessions, chromosome 1, 0 to 5 Mb,
+inbred segments were found from allele counts alone, taking 1 read in 100 as wrong. 46 accessions
+passed the check, against 48 with the fitted rates; without the sites with too many heterozygotes,
+62 with either. The duplication model also needs each sample's inbreeding coefficient, which it
+takes from the parameters file today. That the step can estimate it by itself is not tested.
+
+**Its order with `estimate-parameters` is open (2026-12-26).** The candidates:
+
+- **segments first**: the parameters are fitted without the duplicated segments. Collapsed
+  duplications have misled one of those fits already
+  ([report](../../reports/misplaced_reads_and_heterozygotes_2026-12-25.md));
+- **both at the same time**, neither using the other, which the owner proposed: right if the
+  duplicated segments barely change the parameters;
+- **parameters first**, as today: segments use the fitted values, with whatever distortion the
+  duplications left in them.
+
+The test: `estimate-parameters` on the 63 tomato accessions without the duplicated segments, and,
+as a control, without as many segments of the same lengths taken elsewhere.
+
+`estimate-parameters` reads the psp records once to find inbred segments, and the same reading
+fits the misplaced-read table of samples with few reads. If the segments move out, that fit needs
+the reading kept, or another home.
 
 **Calling** then writes `./.` for a sample inside a segment it carries duplicated, and keeps the
 site for the other samples (owner, 2026-12-26).
@@ -85,13 +100,30 @@ Each step ends with a report to the owner before the next begins.
 
 1. **The corrected model in today's filter.** Does it find the 205 kb block? How many real variants
    does it lose on HG002 and HG06807, and how many false ones does it remove?
-2. **The summary, outside `pvc`.** An example program reads a psp file and writes the summary to a
-   file of its own. Measured: its size beside the psp file's, and the time to make it.
+2. **The summary, written by `generate-psps`** as it goes through the genome, into the trailer
+   (owner, 2026-12-26: built now, since it is the same whatever the order of the later steps).
+   Measured: its size beside the psp file's, and the time and memory it adds.
 3. **One by one against together.** Duplicated segments of the 63 tomato accessions, from each
    summary alone and from all of them, at full depth and at 3 reads a position.
 4. **Inbred segments without the duplicated ones.** How many accessions are accepted, and whether
    real heterozygous blocks survive, such as that of SRS3394568 at 646,261–1,233,793.
 5. **The decision**, with the owner: build it into `pvc`, build a part, or stop.
+
+**Step 1's result (2026-12-26): the corrected model finds the block, at almost no cost on the human
+samples.** Of the block's 1,257 sites with 10 or more confident heterozygotes, today's model marks
+1,032 and the corrected one 1,239. Genotype errors at 30x, each sample alone, chromosomes 16, 19,
+20, 21 and 22:
+
+| sample | false calls, today's → corrected | missed calls, today's → corrected |
+|---|---:|---:|
+| HG002 | 1,657 → 1,637 | 4,457 → 4,470 |
+| HG06807 | 3,789 → 3,755 | 11,319 → 11,357 |
+
+With the sites that either model marks left out, all 63 tomato accessions pass the check on inbred
+segments over 0 to 30 Mb; with every site, 35 do, and with as many sites left out at random, 35.
+**Marking sites one by one still leaves gaps**: 29 accessions keep a false non-inbred stretch inside
+the block. Still to do: simulated duplications, and the sites without heterozygotes that only the
+corrected model marks (4,927 of its 11,270 new ones), a few hundred of which may be real variants.
 
 ## 5. How a result is judged
 
