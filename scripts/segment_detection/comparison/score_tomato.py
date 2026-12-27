@@ -18,7 +18,7 @@ def segs(l):
     return {k:sorted(v) for k,v in s.items()}
 def rd(x):
     l,a=x; p=path(l,a); S=subprocess.run(['bcftools','query','-l',p],capture_output=True,text=True).stdout.split(); c=Counter(); per=Counter(); d={}
-    sg=segs(l) if a=='seg' else {}; st=[[y[0] for y in sg.get(s,[])] for s in S]; sv=[sg.get(s,[]) for s in S]
+    sg=segs(l) if a.startswith('seg') else {}; st=[[y[0] for y in sg.get(s,[])] for s in S]; sv=[sg.get(s,[]) for s in S]
     q=subprocess.Popen(['bcftools','query','-i','FILTER="PASS" || FILTER="."','-f','%POS\t%REF\t%ALT[\t%GT:%GQ]\n',p],stdout=subprocess.PIPE,text=True)
     for r in q.stdout:
         f=r.rstrip('\n').split('\t'); pos=int(f[0]); alts=f[2].split(',')
@@ -40,15 +40,15 @@ def rd(x):
     q.wait(); assert q.returncode==0
     return x,(S,c,per,d)
 if __name__=='__main__':
-    ks=[(l,a) for l in('full','3x') for a in('today','base','seg') if (l,a) in V or os.path.exists(f'{K}/{l}/{a}/calls.vcf.gz')]
+    ks=[(l,a) for l in('full','3x') for a in('today','base','seg','segtoday') if (l,a) in V or os.path.exists(f'{K}/{l}/{a}/calls.vcf.gz')]
     with Pool(6) as p: R=dict(p.map(rd,ks,1))
     S0=R[ks[0]][0]
     for k in ks: assert R[k][0]==S0,k
     print('%-12s'%'biallelic SNPs',*('%12s'%x for x in('sites','het','het GQ30','hom alt','hom ref','no call','masked')))
     for k in ks: c=R[k][1]; print('%-12s'%'.'.join(k),*('%12d'%c[x] for x in('sites','1','1 GQ30','2','0','.','m')))
     print('\n3 reads against full depth, at sites called in both; rows: full-depth genotype, columns: 3-read genotype')
-    for lo in('today','base','seg'):
-        for hi in('today','base','seg'):
+    for lo in('today','base','seg','segtoday'):
+        for hi in('today','base','seg','segtoday'):
             if ('3x',lo) not in R or ('full',hi) not in R: continue
             a,b=R[('full',hi)][3],R[('3x',lo)][3]; m=Counter()
             for k in a.keys()&b.keys(): m.update(zip(a[k],b[k]))

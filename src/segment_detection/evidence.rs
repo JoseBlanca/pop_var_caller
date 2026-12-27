@@ -15,7 +15,7 @@ use crate::segment_summary::{
     BlockPlace, DEPTH_WINDOW_BP, EvidenceAtPosition, SegmentSummaryReader, ShownAllele,
     SummaryBlock,
 };
-use crate::types::{ContigId, Position};
+use crate::types::Position;
 use crate::window_coverage::MIN_WINDOW_POSITIONS;
 
 const DEPTH_WINDOWS: usize = (WINDOW_BP / DEPTH_WINDOW_BP) as usize;

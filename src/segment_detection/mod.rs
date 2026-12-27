@@ -25,8 +25,8 @@
 //!
 //! **Two passes, so that memory does not grow with the genome.** The first goes round on
 //! [`pieces`] spread over it, until the rates settle: how often duplications start, how long they
-//! last, how each sample's depth scatters. The second takes the genome a piece at a time, with the
-//! rates fixed: it reads the piece, goes round until its states settle, keeps the segments, and
+//! last, how each sample's depth scatters. The second takes the genome a piece at a time, through
+//! the same rates round by round: it reads the piece, goes round until its states settle, keeps the segments, and
 //! frees the rest.
 //!
 //! **What it depends on**: `segment_summary` for the data, `paralog` for one copy's depth,
@@ -330,6 +330,8 @@ type TellProgress<'r> = dyn FnMut(DetectionProgress<'_>) + 'r;
 struct FittedRates {
     cohort: CohortRates,
     samples: Vec<SampleRates>,
+    /// The rates each round started with, and last those the first pass ended with.
+    by_round: Vec<(CohortRates, Vec<SampleRates>)>,
     rounds: usize,
     last_change: f64,
     bytes_held: usize,
@@ -373,6 +375,7 @@ impl Fit<'_> {
                 own_over_shared_depth: f64::INFINITY,
             },
             samples: vec![SampleRates::default(); self.samples.len()],
+            by_round: Vec::new(),
             rounds: 0,
             last_change: 1.0,
             bytes_held: 0,
@@ -384,6 +387,9 @@ impl Fit<'_> {
         held.resize_with(count, || None);
         let mut bytes_in_evidence = 0;
         while fitted.rounds < settings.most_rounds {
+            fitted
+                .by_round
+                .push((fitted.cohort, fitted.samples.clone()));
             let mut counts: Vec<Vec<SampleCounts>> = Vec::with_capacity(count);
             let mut parts = Vec::with_capacity(count);
             for (at, piece) in self.rate_pieces.iter().enumerate() {
@@ -434,6 +440,9 @@ impl Fit<'_> {
                 break;
             }
         }
+        fitted
+            .by_round
+            .push((fitted.cohort, fitted.samples.clone()));
         Ok(fitted)
     }
 
@@ -469,6 +478,7 @@ impl Fit<'_> {
             sites: 0,
             bytes_held: rates.bytes_held,
         };
+        let last = rates.by_round.len() - 1;
         let mut shares = vec![GenomeShares::default(); self.samples.len()];
         let mut open = vec![OpenSegments::default(); self.samples.len()];
         for (at, piece) in self.pieces.iter().enumerate() {
@@ -481,34 +491,29 @@ impl Fit<'_> {
             }
             let evidence = read(piece)?;
             let mut state = PieceState::unknown(&evidence);
-            state.fit_frequencies_alone(&evidence, self.table, &rates.cohort);
+            state.fit_frequencies_alone(&evidence, self.table, &rates.by_round[0].0);
             let mut rounds = 0;
             let mut settled = false;
             let mut counts = Vec::new();
-            // **In the first round no depth is taken as shared by all the samples.** No carrier is
-            // known yet, so the raised depth of a common duplication would pass for a bias of the
-            // place and hide it.
-            let before_any_carrier = CohortRates {
-                own_over_shared_depth: f64::INFINITY,
-                ..rates.cohort
-            };
-            while !settled && rounds < self.settings.most_rounds {
+            // **Each round has the rates the first pass had in its round of that number**, and the
+            // last ones once those run out. Started from the last rates, borderline windows would
+            // support one another from the first round: in the tomato, 1,500 more segments of a few
+            // windows, at 1.2 to 1.3 times the depth. And a common duplication would pass for a
+            // depth bias of the place, before any carrier is known.
+            while !settled && rounds < self.settings.most_rounds.max(rates.by_round.len()) {
+                let (cohort, samples) = &rates.by_round[rounds.min(last)];
                 counts = state.round(
                     &evidence,
                     self.table,
                     self.depths,
-                    if rounds == 0 {
-                        &before_any_carrier
-                    } else {
-                        &rates.cohort
-                    },
-                    &rates.samples,
+                    cohort,
+                    samples,
                     self.settings,
                     kind_of(rounds),
                 );
                 rounds += 1;
-                settled = rounds > ROUNDS_ON_DEPTH
-                    && fit::has_settled(fit::most_changed(&counts, evidence.windows));
+                settled =
+                    rounds > last && fit::has_settled(fit::most_changed(&counts, evidence.windows));
             }
             found.most_piece_rounds = found.most_piece_rounds.max(rounds);
             found.pieces_not_settled += usize::from(!settled);

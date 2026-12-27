@@ -21,7 +21,7 @@ def job(x):
         if f[2]!='*': T[(int(f[0]),f[1],f[2])]=[dose(g) for g in f[3:]]
     v=f'{D}/{arm}/calls.vcf.gz'; assert names(v)==S,(names(v)[:3])
     seg=defaultdict(list)
-    if arm=='seg':
+    if arm in('seg','segtoday'):
         for l in list(open(D+'/found.duplicated.tsv'))[1:]:
             f=l.split('\t'); seg[f[0]].append((int(f[2]),int(f[3])))
     C={}
@@ -43,7 +43,7 @@ def job(x):
     fit={}
     return x,{k:dict(v) for k,v in out.items()}
 if __name__=='__main__':
-    base=sys.argv[1]; J=[(base,k,d,a) for k in('old','new') for d in('3x','10x','30x') for a in('today','base','seg') if os.path.exists(f'{base}/{k}.{d}/done')]
+    base=sys.argv[1]; J=[(base,k,d,a) for k in('old','new') for d in('3x','10x','30x') for a in('today','base','seg','segtoday') if os.path.exists(f'{base}/{k}.{d}/{a}/calls.vcf.gz')]
     with Pool(3) as p: res=p.map(job,J,1)
     json.dump([[list(x[1:]),o] for x,o in res],open(base+'/scores.json','w'))
     E=['right','missed','no call','masked variant','het as hom','hom as het','false het','false hom','no call ref','masked ref']
