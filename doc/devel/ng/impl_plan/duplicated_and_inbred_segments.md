@@ -231,3 +231,83 @@ segments", never a confident wrong one.
   (`window_coverage.md` §8).
 - **Real copy-number variants**, where the reference itself is right and a sample has gained a copy,
   look the same as a hidden duplication. `./.` is the intended answer for both.
+
+## 7. The build (owner, 2026-12-27: go ahead)
+
+The owner approved building the command, with three conditions:
+
+- **The rest of `pvc` keeps working without segments.** They will not always exist: no command
+  writes them below five samples, and `call-from-alignments` has no psps. A chromosome without
+  segments is one segment, not duplicated, at the sample's fitted inbreeding coefficient. So the
+  duplication filter at the end and the fitted coefficient stay.
+- **Duplications of 1 or 2 kb are expected to be missed**: they have few reads and few
+  heterozygotes. The filter at the end is what is left for them.
+- **Cohorts of thousands of samples must fit in memory.**
+
+### 7.1 The command
+
+`pvc detect-segments --reference … --psp … --output segments.tsv`, between `generate-psps` and
+`estimate-parameters`. One text file for the cohort, with a line for each segment and one for each
+sample, tied to its psps by the digest that the inbred-segments file already uses. Below five samples
+it writes the file with no segments and says so. `estimate-parameters` and `call-from-psps` take it
+with `--segments`; without the option they do what they do today.
+
+### 7.2 Memory for thousands of samples
+
+Today's test program goes round the whole genome up to 30 times and keeps every sample's states for
+all of it: about 7 of the 20 GB extrapolated for 1,000 samples, whatever the size of the pieces read.
+**Two passes replace the rounds:**
+
+1. **The rates** (how often duplications start and how long they last, how depth scatters in each
+   sample, and the others in `CohortRates` and `SampleRates`) are fitted by rounds on pieces spread
+   evenly over the genome. A genome smaller than the pieces together is used whole.
+2. **The segments** are found with the rates fixed, one piece at a time: read once, solved until its
+   states settle, written, freed. Pieces overlap, and each gives only the segments of its own middle.
+
+Memory then grows with the samples and the size of a piece, not with the genome. **To measure before
+adopting it:** the segments against today's on the tomato and the simulated cohorts; the size of the
+overlap; memory and time at 63, 252 and 1,008 samples, the last two cloned.
+
+### 7.3 `estimate-parameters`
+
+What a sample shows inside its own duplicated segments is left out; the other samples' reads there
+stay. Each kind of evidence allows it differently:
+
+| evidence | where its position is | what is done |
+|---|---|---|
+| SNP and indel sites, and contamination, which is fitted from them | known | left out as "not walked" when the census is read |
+| repeats | known, by their order | left out in the same place, with their share of the bases compared |
+| sites for the misplaced-read table of samples at 15 reads or more | **dropped when the psp is written** | the position is stored with each site: a new census version, psps made again |
+| base-quality tables and misreads after runs | summed over the genome | left as they are: a read in a duplication is misread as often as any other |
+
+The last row has one exception to check: a difference between the copies can be counted as a misread.
+
+**The inbred segments come from the file**, and are not looked for again. The pass over the psp
+records then has one use left, the misplaced-read tables of samples below 15 reads. It leaves out
+their duplicated segments too, and is skipped when no sample needs it.
+
+### 7.4 `call-from-psps`
+
+- **Duplicated segments:** a sample's records that touch one of its duplicated segments are dropped as
+  its psp is read, where records before the wanted region already are. The sample then has no reads
+  there: `./.`, nothing added to allele frequencies, QUAL or the final filter. The step that fills
+  genotypes from nearby sites must not fill these.
+- **Inbred segments:** calling needs the probability that a site is inbred *judged from the other
+  sites*, or the site's own reads count twice. The detection's probability of a window includes the
+  window's own sites, so it has to give a second one without them.
+
+### 7.5 The ends of a duplicated segment
+
+Up to 250 bases of a duplication stay outside, because windows are 500 bases long. In the first
+simulated cohort at 30 reads this left 113 more false heterozygotes in carriers, at 6 sites. The two
+windows at each end are to be judged again in steps of 100 bases, the summary's own depth windows.
+
+### 7.6 Order
+
+1. Today's filter against the corrected one, each with the segments (running).
+2. The two passes of §7.2, with the comparison.
+3. The ends (§7.5), and the inbred probability without the window's own sites (§7.4).
+4. The command and its file.
+5. `call-from-psps`, then `estimate-parameters`.
+6. The comparison of the report's §9 again, with the real commands in place of reads removed from the
+   alignments; HG002 and HG06807, which must not change without segments.
