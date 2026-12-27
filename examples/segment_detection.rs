@@ -3,10 +3,13 @@
 //!
 //! usage: segment_detection --reference <fasta> --output <prefix> [--threads n]
 //!        [--divergence x] [--starts x] [--length windows] [--prior-samples x] [--depth-factor x]
-//!        [--stretch windows] [--rounds n] [--one-contig] <psp or directory>...
+//!        [--stretch windows] [--rounds n] [--rates-mb n] [--piece-mb n]
+//!        [--overlap-mb n] [--held-mb n] <psp or directory>...
 //!
 //! Writes `<prefix>.duplicated.tsv`, `<prefix>.inbred.tsv` and `<prefix>.samples.tsv`.
-use pop_var_caller::segment_detection::{DetectionSettings, Segment, detect_segments};
+use pop_var_caller::segment_detection::{
+    DetectionProgress, DetectionSettings, Segment, detect_segments,
+};
 use pop_var_caller::segment_summary::SegmentSummaryReader;
 use std::io::Write;
 use std::path::PathBuf;
@@ -30,7 +33,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--depth-factor" => settings.depth_correlation_factor = value()?.parse()?,
             "--stretch" => settings.depth_stretch_windows = value()?.parse()?,
             "--rounds" => settings.most_rounds = value()?.parse()?,
-            "--one-contig" => settings.hold_one_contig = true,
+            "--rates-mb" => settings.rates_mb = value()?.parse()?,
+            "--piece-mb" => settings.piece_mb = value()?.parse()?,
+            "--overlap-mb" => settings.overlap_mb = value()?.parse()?,
+            "--held-mb" => settings.most_bytes_held = value()?.parse::<usize>()? * 1_000_000,
             path if std::path::Path::new(path).is_dir() => {
                 let mut inside: Vec<PathBuf> = std::fs::read_dir(path)?
                     .map(|entry| entry.map(|entry| entry.path()))
@@ -55,28 +61,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|it| it.name.clone())
         .collect();
     let started = std::time::Instant::now();
-    let found = detect_segments(
-        &mut readers,
-        &reference,
-        &settings,
-        |round, rates, change| {
-            eprintln!(
+    let found = detect_segments(&mut readers, &reference, &settings, |progress| {
+        let seconds = started.elapsed().as_secs_f64();
+        match progress {
+            DetectionProgress::Rates(round, rates, change) => eprintln!(
                 "round {round}: changed {change:.5}, diversity {:.2e}, divergence {:.2e}, \
-             duplication starts {:.2e} a window and lasts {:.1} windows, own over shared depth {:.2}, {:.1} s",
+                     duplication starts {:.2e} a window and lasts {:.1} windows, own over shared \
+                     depth {:.2}, {seconds:.1} s",
                 rates.diversity,
                 rates.copy_divergence,
                 rates.duplication_start,
                 rates.duplication_windows,
                 rates.own_over_shared_depth,
-                started.elapsed().as_secs_f64()
-            );
-        },
-    )?;
+            ),
+            DetectionProgress::Piece(done, of, rounds) => {
+                eprintln!("piece {done} of {of}: {rounds} rounds, {seconds:.1} s");
+            }
+        }
+    })?;
     eprintln!(
-        "{} samples, {} sites, {} rounds, {:.0} MB held, {:.1} s",
+        "{} samples, {} sites, {} rounds for the rates, at most {} for a piece, {} pieces not \
+         settled, {:.0} MB held, {:.1} s",
         found.samples.len(),
         found.sites,
         found.rounds,
+        found.most_piece_rounds,
+        found.pieces_not_settled,
         found.bytes_held as f64 / 1e6,
         started.elapsed().as_secs_f64()
     );

@@ -23,6 +23,12 @@
 //! [`fit`] goes round: the sums over samples from every sample's states, then every sample's
 //! states from the sums without it. [`evidence`] reads the summaries and picks the sites.
 //!
+//! **Two passes, so that memory does not grow with the genome.** The first goes round on
+//! [`pieces`] spread over it, until the rates settle: how often duplications start, how long they
+//! last, how each sample's depth scatters. The second takes the genome a piece at a time, with the
+//! rates fixed: it reads the piece, goes round until its states settle, keeps the segments, and
+//! frees the rest.
+//!
 //! **What it depends on**: `segment_summary` for the data, `paralog` for one copy's depth,
 //! `float` and `genetics` for the arithmetic. Nothing depends on it.
 
@@ -31,6 +37,7 @@ mod cohort;
 mod depth;
 mod evidence;
 mod fit;
+mod pieces;
 mod read_split;
 mod track;
 
@@ -45,8 +52,9 @@ use crate::segment_summary::{SegmentSummaryError, SegmentSummaryReader};
 use crate::types::ContigId;
 use chain::{CLUSTERS, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, INBRED};
 use depth::OneCopyDepth;
-use evidence::{ContigEvidence, STARTING_COPY_DIVERGENCE, STARTING_DIVERSITY, read_contig};
-use fit::{ContigState, Round, SampleCounts, SampleRates};
+use evidence::{PieceEvidence, STARTING_COPY_DIVERGENCE, STARTING_DIVERSITY, read_piece};
+use fit::{PieceState, Round, SampleCounts, SampleRates};
+use pieces::Piece;
 use read_split::{COPIES_WHEN_DUPLICATED, ReadLikelihoodTable};
 
 /// The windows the genome is cut in: those one copy's depth is fitted from.
@@ -98,11 +106,17 @@ pub struct DetectionSettings {
     pub depth_stretch_windows: usize,
     /// Multiplies that number, to see what it does: 1.
     pub depth_correlation_factor: f64,
-    /// Rounds of the fit at most.
+    /// Rounds at most, in the first pass and in each piece of the second.
     pub most_rounds: usize,
-    /// Read each contig again in every round instead of holding them all: the memory is one
-    /// contig's, the time grows by the reading.
-    pub hold_one_contig: bool,
+    /// How much of the genome the first pass uses, in megabases; all of it where it has less.
+    pub rates_mb: u32,
+    /// How many megabases each piece of the second pass answers for.
+    pub piece_mb: u32,
+    /// How many megabases more it reads on either side.
+    pub overlap_mb: u32,
+    /// The first pass keeps its pieces in memory between rounds while they take less than this
+    /// many bytes, and reads each again every round where they take more.
+    pub most_bytes_held: usize,
 }
 
 impl Default for DetectionSettings {
@@ -116,7 +130,10 @@ impl Default for DetectionSettings {
             depth_stretch_windows: 20,
             depth_correlation_factor: 1.0,
             most_rounds: 30,
-            hold_one_contig: false,
+            rates_mb: 40,
+            piece_mb: 5,
+            overlap_mb: 1,
+            most_bytes_held: 4_000_000_000,
         }
     }
 }
@@ -172,16 +189,30 @@ pub struct CohortSegments {
     /// In the order the summaries were given.
     pub samples: Vec<SampleSegments>,
     pub rates: CohortRates,
+    /// Of the first pass.
     pub rounds: usize,
-    /// The largest share of any sample's windows that the last round changed.
+    /// The largest share of any sample's windows that its last round changed.
     pub last_change: f64,
+    /// The most rounds a piece of the second pass took.
+    pub most_piece_rounds: usize,
+    /// How many pieces had not settled after [`DetectionSettings::most_rounds`].
+    pub pieces_not_settled: usize,
     pub sites: usize,
     /// The most bytes the evidence and the states took at once.
     pub bytes_held: usize,
 }
 
-/// **Find every sample's duplicated and inbred segments.** `progress` is told each round's number,
-/// rates and change.
+/// How far the detection has come.
+#[derive(Debug, Clone, Copy)]
+pub enum DetectionProgress<'a> {
+    /// A round of the first pass ended: its number, the rates, and the largest share of any
+    /// sample's windows that it changed.
+    Rates(usize, &'a CohortRates, f64),
+    /// A piece of the second pass ended: how many have, of how many, and its rounds.
+    Piece(usize, usize, usize),
+}
+
+/// **Find every sample's duplicated and inbred segments.**
 ///
 /// # Errors
 ///
@@ -190,7 +221,7 @@ pub fn detect_segments(
     readers: &mut [SegmentSummaryReader],
     reference: &Path,
     settings: &DetectionSettings,
-    mut progress: impl FnMut(usize, &CohortRates, f64),
+    mut progress: impl FnMut(DetectionProgress<'_>),
 ) -> Result<CohortSegments, SegmentDetectionError> {
     let Some(first) = readers.first() else {
         return Err(SegmentDetectionError::NoSamples);
@@ -217,6 +248,8 @@ pub fn detect_segments(
             (contig, identity.name.clone(), identity.length as u32)
         })
         .collect();
+    let lengths: Vec<(ContigId, u32)> =
+        names.iter().map(|(id, _, length)| (*id, *length)).collect();
     let fitted: Vec<Result<OneCopyDepth, String>> = readers
         .iter()
         .map(|reader| {
@@ -229,166 +262,272 @@ pub fn detect_segments(
         .map(|(reader, depth)| (reader.sample().to_owned(), depth.as_ref().err().cloned()))
         .collect();
     let depths: Vec<Option<OneCopyDepth>> = fitted.into_iter().map(Result::ok).collect();
+    let with_reads: std::collections::HashSet<(ContigId, u32)> = readers
+        .iter()
+        .flat_map(|reader| {
+            reader
+                .block_places()
+                .map(|place| (place.contig, place.number))
+        })
+        .collect();
     let table = ReadLikelihoodTable::new();
-    let mut read = |contig: usize| {
-        let (id, name, length) = &names[contig];
+    let mut read = |piece: &Piece| {
+        let (_, name, length) = names
+            .iter()
+            .find(|(id, _, _)| *id == piece.contig)
+            .expect("pieces are cut from these contigs");
+        let (first, bases) = piece.bases(*length);
         let mut fasta = RawChromReader::for_contig(reference, name)?;
-        let bases = fasta.fetch(1, *length)?;
-        read_contig(readers, *id, bases, &depths, &table)
+        let bases = fasta.fetch(first, bases)?;
+        read_piece(readers, piece, bases, &depths, &table)
     };
-    let found = Fit {
+    // A run over part of the genome has pieces without a read in any sample: nothing to find.
+    let with_a_read = |core: u32, overlap: u32| -> Vec<Piece> {
+        pieces::cut(&lengths, core, overlap)
+            .into_iter()
+            .filter(|piece| {
+                piece
+                    .core
+                    .clone()
+                    .any(|block| with_reads.contains(&(piece.contig, block)))
+            })
+            .collect()
+    };
+    Fit {
         samples: &samples,
         depths: &depths,
         table: &table,
         settings,
-        contigs: names.iter().map(|(id, _, _)| *id).collect(),
-    };
-    found.run(&mut read, &mut progress)
+        rate_pieces: pieces::spread(
+            with_a_read(RATE_PIECE_MB, 0),
+            settings.rates_mb.div_ceil(RATE_PIECE_MB) as usize,
+        ),
+        pieces: with_a_read(settings.piece_mb, settings.overlap_mb),
+    }
+    .run(&mut read, &mut progress)
 }
 
-/// The fit over however many contigs `read` gives.
+/// The size of the first pass's pieces, in megabases: small, so that a few cover many places.
+const RATE_PIECE_MB: u32 = 2;
+
+/// The two passes over whatever pieces `read` gives.
 struct Fit<'a> {
     /// Each sample's name, and why it has no depth.
     samples: &'a [(String, Option<String>)],
     depths: &'a [Option<OneCopyDepth>],
     table: &'a ReadLikelihoodTable,
     settings: &'a DetectionSettings,
-    contigs: Vec<ContigId>,
+    /// The first pass's.
+    rate_pieces: Vec<Piece>,
+    /// The second pass's, in genome order.
+    pieces: Vec<Piece>,
+}
+
+type ReadPiece<'r> = dyn FnMut(&Piece) -> Result<PieceEvidence, SegmentDetectionError> + 'r;
+type TellProgress<'r> = dyn FnMut(DetectionProgress<'_>) + 'r;
+
+/// The first pass's result.
+struct FittedRates {
+    cohort: CohortRates,
+    samples: Vec<SampleRates>,
+    rounds: usize,
+    last_change: f64,
+    bytes_held: usize,
+}
+
+/// What a round does, by its number, in both passes.
+fn kind_of(round: usize) -> Round {
+    if round < ROUNDS_ON_DEPTH {
+        Round::DepthDecides
+    } else if round < ROUNDS_OF_WHOLE_STEPS {
+        Round::AllEvidence
+    } else {
+        Round::HalfSteps
+    }
 }
 
 impl Fit<'_> {
     fn run(
         &self,
-        read: &mut dyn FnMut(usize) -> Result<ContigEvidence, SegmentDetectionError>,
-        progress: &mut dyn FnMut(usize, &CohortRates, f64),
+        read: &mut ReadPiece<'_>,
+        progress: &mut TellProgress<'_>,
     ) -> Result<CohortSegments, SegmentDetectionError> {
+        let rates = self.fit_the_rates(read, progress)?;
+        self.find_the_segments(rates, read, progress)
+    }
+
+    /// **The first pass**: rounds over the pieces spread along the genome, each followed by the
+    /// rates it gives.
+    fn fit_the_rates(
+        &self,
+        read: &mut ReadPiece<'_>,
+        progress: &mut TellProgress<'_>,
+    ) -> Result<FittedRates, SegmentDetectionError> {
         let settings = self.settings;
-        let mut cohort = CohortRates {
-            diversity: STARTING_DIVERSITY,
-            copy_divergence: settings.copy_divergence_beforehand,
-            duplication_start: settings.duplication_start_beforehand,
-            duplication_windows: settings.duplication_windows_beforehand,
-            own_over_shared_depth: f64::INFINITY,
+        let mut fitted = FittedRates {
+            cohort: CohortRates {
+                diversity: STARTING_DIVERSITY,
+                copy_divergence: settings.copy_divergence_beforehand,
+                duplication_start: settings.duplication_start_beforehand,
+                duplication_windows: settings.duplication_windows_beforehand,
+                own_over_shared_depth: f64::INFINITY,
+            },
+            samples: vec![SampleRates::default(); self.samples.len()],
+            rounds: 0,
+            last_change: 1.0,
+            bytes_held: 0,
         };
-        let mut samples = vec![SampleRates::default(); self.samples.len()];
-        let mut states: Vec<Option<ContigState>> = Vec::new();
-        states.resize_with(self.contigs.len(), || None);
-        let mut held: Vec<Option<ContigEvidence>> = Vec::new();
-        held.resize_with(self.contigs.len(), || None);
-        let keeps = !settings.hold_one_contig || self.contigs.len() == 1;
-        let (mut sites, mut bytes_held) = (0, 0);
-        let (mut rounds, mut last_change) = (0, 1.0);
-        let mut counts: Vec<Vec<SampleCounts>> = Vec::new();
-        while rounds < settings.most_rounds {
-            counts.clear();
-            let mut parts = Vec::with_capacity(self.contigs.len());
-            sites = 0;
-            for contig in 0..self.contigs.len() {
-                let evidence = match held[contig].take() {
+        let count = self.rate_pieces.len();
+        let mut states: Vec<Option<PieceState>> = Vec::new();
+        states.resize_with(count, || None);
+        let mut held: Vec<Option<PieceEvidence>> = Vec::new();
+        held.resize_with(count, || None);
+        let mut bytes_in_evidence = 0;
+        while fitted.rounds < settings.most_rounds {
+            let mut counts: Vec<Vec<SampleCounts>> = Vec::with_capacity(count);
+            let mut parts = Vec::with_capacity(count);
+            for (at, piece) in self.rate_pieces.iter().enumerate() {
+                let kept = held[at].take();
+                let was_kept = kept.is_some();
+                let evidence = match kept {
                     Some(evidence) => evidence,
-                    None => read(contig)?,
+                    None => read(piece)?,
                 };
-                let state = states[contig].get_or_insert_with(|| {
-                    let mut state = ContigState::unknown(&evidence);
-                    state.fit_frequencies_alone(&evidence, self.table, &cohort);
+                let state = states[at].get_or_insert_with(|| {
+                    let mut state = PieceState::unknown(&evidence);
+                    state.fit_frequencies_alone(&evidence, self.table, &fitted.cohort);
                     state
                 });
                 counts.push(state.round(
                     &evidence,
                     self.table,
                     self.depths,
-                    &cohort,
-                    &samples,
+                    &fitted.cohort,
+                    &fitted.samples,
                     settings,
-                    if rounds < ROUNDS_ON_DEPTH {
-                        Round::DepthDecides
-                    } else if rounds < ROUNDS_OF_WHOLE_STEPS {
-                        Round::AllEvidence
-                    } else {
-                        Round::HalfSteps
-                    },
+                    kind_of(fitted.rounds),
                 ));
                 parts.push(fit::parts_of(state));
-                sites += evidence.sites.len();
-                let now = evidence.bytes()
-                    + held
-                        .iter()
-                        .flatten()
-                        .map(ContigEvidence::bytes)
-                        .sum::<usize>()
-                    + states
-                        .iter()
-                        .flatten()
-                        .map(ContigState::bytes)
-                        .sum::<usize>();
-                bytes_held = bytes_held.max(now);
-                if keeps {
-                    held[contig] = Some(evidence);
+                let bytes = evidence.bytes();
+                let states: usize = states.iter().flatten().map(PieceState::bytes).sum();
+                let others = bytes_in_evidence - if was_kept { bytes } else { 0 };
+                fitted.bytes_held = fitted.bytes_held.max(others + bytes + states);
+                if was_kept || others + bytes <= settings.most_bytes_held {
+                    held[at] = Some(evidence);
+                    bytes_in_evidence = others + bytes;
                 }
             }
-            rounds += 1;
-            last_change =
-                fit::update_from_parts(&parts, &counts, &mut cohort, &mut samples, settings);
-            progress(rounds, &cohort, last_change);
-            if rounds > ROUNDS_ON_DEPTH && fit::has_settled(last_change) {
+            fitted.rounds += 1;
+            fitted.last_change = fit::update_from_parts(
+                &parts,
+                &counts,
+                &mut fitted.cohort,
+                &mut fitted.samples,
+                settings,
+            );
+            progress(DetectionProgress::Rates(
+                fitted.rounds,
+                &fitted.cohort,
+                fitted.last_change,
+            ));
+            if fitted.rounds > ROUNDS_ON_DEPTH && fit::has_settled(fitted.last_change) {
                 break;
             }
         }
-        let mut found: Vec<SampleSegments> = self
-            .samples
-            .iter()
-            .zip(&samples)
-            .map(|((name, no_depth), rates)| SampleSegments {
-                sample: name.clone(),
-                duplicated: Vec::new(),
-                inbred: Vec::new(),
-                inbreeding_coefficient: 0.0,
-                switches_per_mb: 0.0,
-                decided_share: 0.0,
-                false_heterozygote_rate: rates.false_heterozygote,
-                windows_per_depth: rates.scatter.windows_per_depth,
-                no_depth: no_depth.clone(),
-            })
-            .collect();
+        Ok(fitted)
+    }
+
+    /// **The second pass**: each piece solved with the rates fixed, and its segments kept.
+    fn find_the_segments(
+        &self,
+        rates: FittedRates,
+        read: &mut ReadPiece<'_>,
+        progress: &mut TellProgress<'_>,
+    ) -> Result<CohortSegments, SegmentDetectionError> {
+        let mut found = CohortSegments {
+            samples: self
+                .samples
+                .iter()
+                .zip(&rates.samples)
+                .map(|((name, no_depth), rates)| SampleSegments {
+                    sample: name.clone(),
+                    duplicated: Vec::new(),
+                    inbred: Vec::new(),
+                    inbreeding_coefficient: 0.0,
+                    switches_per_mb: 0.0,
+                    decided_share: 0.0,
+                    false_heterozygote_rate: rates.false_heterozygote,
+                    windows_per_depth: rates.scatter.windows_per_depth,
+                    no_depth: no_depth.clone(),
+                })
+                .collect(),
+            rates: rates.cohort,
+            rounds: rates.rounds,
+            last_change: rates.last_change,
+            most_piece_rounds: 0,
+            pieces_not_settled: 0,
+            sites: 0,
+            bytes_held: rates.bytes_held,
+        };
         let mut shares = vec![GenomeShares::default(); self.samples.len()];
-        for (contig, state) in states.iter().enumerate() {
-            let Some(state) = state else { continue };
-            let evidence = match held[contig].take() {
-                Some(evidence) => evidence,
-                None => read(contig)?,
+        let mut open = vec![OpenSegments::default(); self.samples.len()];
+        for (at, piece) in self.pieces.iter().enumerate() {
+            let goes_on = at > 0 && {
+                let before = &self.pieces[at - 1];
+                before.contig == piece.contig && before.core.end == piece.core.start
             };
+            if !goes_on {
+                close_all(&mut open, &mut found.samples);
+            }
+            let evidence = read(piece)?;
+            let mut state = PieceState::unknown(&evidence);
+            state.fit_frequencies_alone(&evidence, self.table, &rates.cohort);
+            let mut rounds = 0;
+            let mut settled = false;
+            let mut counts = Vec::new();
+            while !settled && rounds < self.settings.most_rounds {
+                counts = state.round(
+                    &evidence,
+                    self.table,
+                    self.depths,
+                    &rates.cohort,
+                    &rates.samples,
+                    self.settings,
+                    kind_of(rounds),
+                );
+                rounds += 1;
+                settled = rounds > ROUNDS_ON_DEPTH
+                    && fit::has_settled(fit::most_changed(&counts, evidence.windows));
+            }
+            found.most_piece_rounds = found.most_piece_rounds.max(rounds);
+            found.pieces_not_settled += usize::from(!settled);
+            found.bytes_held = found.bytes_held.max(evidence.bytes() + state.bytes());
+            found.sites +=
+                evidence.first_site[evidence.core.end] - evidence.first_site[evidence.core.start];
             for (sample, track) in state.tracks.iter().enumerate() {
+                shares[sample].crossings += counts[sample].moves.crossings;
                 add_segments(
-                    &mut found[sample],
+                    &mut found.samples[sample],
+                    &mut open[sample],
                     &mut shares[sample],
-                    self.contigs[contig],
+                    piece.contig,
                     track,
-                    &evidence.samples[sample].relative_depth,
-                    &evidence.samples[sample].covered,
+                    &evidence,
+                    sample,
                 );
             }
+            progress(DetectionProgress::Piece(at + 1, self.pieces.len(), rounds));
         }
-        for (sample, shares) in shares.iter().enumerate() {
-            let crossings: f64 = counts
-                .iter()
-                .map(|contig| contig[sample].moves.crossings)
-                .sum();
-            let one = &mut found[sample];
+        close_all(&mut open, &mut found.samples);
+        for (one, shares) in found.samples.iter_mut().zip(&shares) {
             one.inbreeding_coefficient =
                 crate::calling::local_inbreeding::model::AUTOZYGOUS_COEFFICIENT * shares.inbred
                     / shares.one_copy.max(1.0);
             one.switches_per_mb =
-                crossings / (shares.windows.max(1.0) * f64::from(WINDOW_BP) / 1e6);
+                shares.crossings / (shares.windows.max(1.0) * f64::from(WINDOW_BP) / 1e6);
             one.decided_share = shares.decided / shares.windows.max(1.0);
         }
-        Ok(CohortSegments {
-            samples: found,
-            rates: cohort,
-            rounds,
-            last_change,
-            sites,
-            bytes_held,
-        })
+        Ok(found)
     }
 }
 
@@ -399,11 +538,14 @@ struct GenomeShares {
     one_copy: f64,
     inbred: f64,
     decided: f64,
+    /// Expected moves between inbred and non-inbred genome.
+    crossings: f64,
 }
 
-/// A segment being read off a track.
+/// A segment being read off a track, in windows of its contig.
 #[derive(Debug, Clone, Copy)]
 struct OpenSegment {
+    contig: ContigId,
     first: usize,
     last: usize,
     probability: f64,
@@ -412,32 +554,50 @@ struct OpenSegment {
     depth_windows: f64,
 }
 
-/// Read one contig's segments off a sample's track: the runs of windows where a state is more
+impl OpenSegment {
+    fn closed(self) -> Segment {
+        let windows = (self.last - self.first + 1) as f64;
+        Segment {
+            contig: self.contig,
+            first: self.first as u64 * u64::from(WINDOW_BP) + 1,
+            last: (self.last as u64 + 1) * u64::from(WINDOW_BP),
+            // The rounded probabilities of a window can add up to slightly more than 1.
+            probability: (self.probability / windows).min(1.0),
+            copies: self.copies / windows,
+            relative_depth: self.depth / self.depth_windows.max(1.0),
+        }
+    }
+}
+
+/// A sample's duplicated and inbred segments not yet ended: the next piece may continue them.
+#[derive(Debug, Clone, Copy, Default)]
+struct OpenSegments {
+    duplicated: Option<OpenSegment>,
+    inbred: Option<OpenSegment>,
+}
+
+/// End every sample's open segments, where a contig ends or a piece is not the next one along it.
+fn close_all(open: &mut [OpenSegments], found: &mut [SampleSegments]) {
+    for (open, found) in open.iter_mut().zip(found) {
+        let OpenSegments { duplicated, inbred } = std::mem::take(open);
+        found.duplicated.extend(duplicated.map(OpenSegment::closed));
+        found.inbred.extend(inbred.map(OpenSegment::closed));
+    }
+}
+
+/// Read a piece's own segments off a sample's track: the runs of windows where a state is more
 /// likely than not.
 fn add_segments(
     found: &mut SampleSegments,
+    open: &mut OpenSegments,
     shares: &mut GenomeShares,
     contig: ContigId,
     track: &track::StateTrack,
-    relative_depth: &[f32],
-    covered: &[u16],
+    evidence: &PieceEvidence,
+    sample: usize,
 ) {
-    let mut open: [Option<OpenSegment>; 2] = [None, None];
-    let close = |open: &mut Option<OpenSegment>, into: &mut Vec<Segment>| {
-        if let Some(segment) = open.take() {
-            let windows = (segment.last - segment.first + 1) as f64;
-            into.push(Segment {
-                contig,
-                first: segment.first as u64 * u64::from(WINDOW_BP) + 1,
-                last: (segment.last as u64 + 1) * u64::from(WINDOW_BP),
-                // The rounded probabilities of a window can add up to slightly more than 1.
-                probability: (segment.probability / windows).min(1.0),
-                copies: segment.copies / windows,
-                relative_depth: segment.depth / segment.depth_windows.max(1.0),
-            });
-        }
-    };
-    for (window, states) in track.range(0, track.windows()) {
+    let reads = &evidence.samples[sample];
+    for (window, states) in track.range(evidence.core.start, evidence.core.end) {
         let share = |state: usize| f64::from(states[state]) / 255.0;
         let duplicated = f64::from(cohort::duplicated(states)) / 255.0;
         let around: f64 = (DUPLICATED_IN_INBRED..DUPLICATED_IN_RANDOM)
@@ -456,8 +616,8 @@ fn add_segments(
         } else {
             2.0
         };
-        let depth = f64::from(relative_depth[window]);
-        if covered[window] > 0 {
+        let depth = f64::from(reads.relative_depth[window]);
+        if reads.covered[window] > 0 {
             shares.windows += 1.0;
             shares.one_copy += 1.0 - duplicated;
             shares.inbred += share(INBRED) + share(CLUSTERS.start);
@@ -465,25 +625,30 @@ fn add_segments(
                 shares.decided += 1.0;
             }
         }
-        for (kind, probability, copies) in [(0, duplicated, mean_copies), (1, inbred, 2.0)] {
+        for (open, into, probability, copies) in [
+            (
+                &mut open.duplicated,
+                &mut found.duplicated,
+                duplicated,
+                mean_copies,
+            ),
+            (&mut open.inbred, &mut found.inbred, inbred, 2.0),
+        ] {
             if probability < 0.5 {
-                let into = if kind == 0 {
-                    &mut found.duplicated
-                } else {
-                    &mut found.inbred
-                };
-                close(&mut open[kind], into);
+                into.extend(open.take().map(OpenSegment::closed));
                 continue;
             }
-            let segment = open[kind].get_or_insert(OpenSegment {
-                first: window,
-                last: window,
+            let on_contig = evidence.starts_at + window;
+            let segment = open.get_or_insert(OpenSegment {
+                contig,
+                first: on_contig,
+                last: on_contig,
                 probability: 0.0,
                 copies: 0.0,
                 depth: 0.0,
                 depth_windows: 0.0,
             });
-            segment.last = window;
+            segment.last = on_contig;
             segment.probability += probability;
             segment.copies += copies;
             if depth.is_finite() {
@@ -492,8 +657,6 @@ fn add_segments(
             }
         }
     }
-    close(&mut open[0], &mut found.duplicated);
-    close(&mut open[1], &mut found.inbred);
 }
 
 #[cfg(test)]

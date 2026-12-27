@@ -68,6 +68,8 @@ pub(super) struct ChainScratch {
     /// By window, whether the sample has reads there: only then do its moves count. Across a stretch
     /// without reads the model moves as often as it did beforehand, whatever the sample is.
     pub has_reads: Vec<bool>,
+    /// The windows whose moves count, those the piece answers for.
+    pub core: std::ops::Range<usize>,
     filtered: Vec<[f64; STATES]>,
     scale: Vec<f64>,
     /// Each window's probability by state: the result.
@@ -164,7 +166,7 @@ fn step_back(after: &[f64; STATES], one_copy: &OneCopyMatrix, place: PlaceMoves)
     before
 }
 
-/// **Every window's probability by state, given the whole contig**, left in `scratch.posterior`;
+/// **Every window's probability by state, given the whole piece**, left in `scratch.posterior`;
 /// returns the logarithm of the likelihood (against the emissions' scale) and the expected moves.
 pub(super) fn forward_backward(
     scratch: &mut ChainScratch,
@@ -226,7 +228,7 @@ pub(super) fn forward_backward(
         let moved = |from: usize, to: usize| {
             previous[from] * one_copy[from][to] * (1.0 - place.starts) * arriving[to] / total
         };
-        if !scratch.has_reads[window] {
+        if !scratch.has_reads[window] || !scratch.core.contains(&window) {
             after = step_back(&arriving, &one_copy, place);
             continue;
         }
@@ -243,11 +245,11 @@ pub(super) fn forward_backward(
             + moved(DIVERGED, INBRED);
         after = step_back(&arriving, &one_copy, place);
     }
-    for (posterior, _) in scratch
-        .posterior
-        .iter()
-        .zip(&scratch.has_reads)
-        .filter(|(_, has_reads)| **has_reads)
+    for posterior in scratch
+        .core
+        .clone()
+        .filter(|&window| scratch.has_reads[window])
+        .map(|window| &scratch.posterior[window])
     {
         for (sum, share) in expected.in_state.iter_mut().zip(posterior) {
             *sum += share;
@@ -297,7 +299,10 @@ mod tests {
     /// inbred after, with nothing said in between about inbreeding.
     #[test]
     fn a_duplication_remembers_the_genome_around_it() {
-        let mut scratch = ChainScratch::default();
+        let mut scratch = ChainScratch {
+            core: 0..60,
+            ..ChainScratch::default()
+        };
         for window in 0..60 {
             let mut emission = [1e-6; STATES];
             if (20..40).contains(&window) {

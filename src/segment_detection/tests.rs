@@ -73,7 +73,7 @@ impl MadeUpCohort {
         }
     }
 
-    fn evidence(&self) -> ContigEvidence {
+    fn evidence(&self) -> PieceEvidence {
         let mut draws = Draws(self.seed << 32);
         // One variant a kilobase, and in the planted segment one base in 100 that differs between
         // the copies, or from the distant chromosome.
@@ -87,13 +87,14 @@ impl MadeUpCohort {
             }
         }
         let depth_model = OneCopyDepth::for_tests(self.depth, self.bias);
-        let mut evidence = ContigEvidence {
+        let mut evidence = PieceEvidence {
             windows: WINDOWS,
+            core: 0..WINDOWS,
             sites: sites
                 .iter()
                 .map(|&(position, _)| CandidateSite { position, base: 2 })
                 .collect(),
-            ..ContigEvidence::default()
+            ..PieceEvidence::default()
         };
         evidence.index_sites();
         for (at, &planted) in self.planted.iter().enumerate() {
@@ -164,21 +165,30 @@ impl MadeUpCohort {
 }
 
 fn detect_in(
-    contigs: Vec<ContigEvidence>,
+    contigs: Vec<PieceEvidence>,
     depths: &[Option<OneCopyDepth>],
     settings: &DetectionSettings,
 ) -> CohortSegments {
     let samples: Vec<(String, Option<String>)> = (0..depths.len())
         .map(|at| (format!("S{at}"), None))
         .collect();
+    let whole = |at: usize| Piece {
+        contig: ContigId(at as u32),
+        blocks: 0..1,
+        core: 0..1,
+    };
     Fit {
         samples: &samples,
         depths,
         table: &ReadLikelihoodTable::new(),
         settings,
-        contigs: (0..contigs.len()).map(|at| ContigId(at as u32)).collect(),
+        rate_pieces: (0..contigs.len()).map(whole).collect(),
+        pieces: (0..contigs.len()).map(whole).collect(),
     }
-    .run(&mut |at| Ok(contigs[at].clone()), &mut |_, _, _| {})
+    .run(
+        &mut |piece| Ok(contigs[piece.contig.get() as usize].clone()),
+        &mut |_| {},
+    )
     .expect("evidence in memory is always read")
 }
 
@@ -328,7 +338,7 @@ fn neither_the_order_of_the_samples_nor_the_threads_change_the_result() {
     };
     let evidence = cohort.evidence();
     let depths = vec![Some(OneCopyDepth::for_tests(cohort.depth, cohort.bias)); 13];
-    let run = |evidence: &ContigEvidence, threads: usize| {
+    let run = |evidence: &PieceEvidence, threads: usize| {
         rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
@@ -354,9 +364,9 @@ fn neither_the_order_of_the_samples_nor_the_threads_change_the_result() {
     }
 }
 
-/// **Reading each contig again every round gives what holding them all does.**
+/// **Reading each piece again every round gives what holding them all does.**
 #[test]
-fn one_contig_at_a_time_gives_the_same_result() {
+fn reading_the_pieces_again_every_round_gives_the_same_result() {
     let mut cohort = MadeUpCohort::new(planted_in(2, 4, Planted::Duplication));
     let first = cohort.evidence();
     cohort.seed = 2;
@@ -367,11 +377,91 @@ fn one_contig_at_a_time_gives_the_same_result() {
         contigs,
         &depths,
         &DetectionSettings {
-            hold_one_contig: true,
+            most_bytes_held: 0,
             ..DetectionSettings::default()
         },
     );
     assert!(again.bytes_held < held.bytes_held);
     assert_eq!(held.samples, again.samples);
     assert_eq!(held.rates, again.rates);
+}
+
+/// The windows `from..to` of a contig's evidence, answering for `core`.
+fn part_of(whole: &PieceEvidence, from: usize, to: usize, core: Range<usize>) -> PieceEvidence {
+    let sites = whole.first_site[from]..whole.first_site[to];
+    let mut part = PieceEvidence {
+        starts_at: from,
+        windows: to - from,
+        core: core.start - from..core.end - from,
+        sites: whole.sites[sites.clone()].to_vec(),
+        ..PieceEvidence::default()
+    };
+    part.index_sites();
+    for sample in &whole.samples {
+        part.samples.push(SampleEvidence {
+            reads: sample.reads[sites.clone()].to_vec(),
+            relative_depth: sample.relative_depth[from..to].to_vec(),
+            covered: sample.covered[from..to].to_vec(),
+            mean_reads: sample.mean_reads[from..to].to_vec(),
+            revealing_bases: sample.revealing_bases[from..to].to_vec(),
+            unlisted_for_diverged: sample.unlisted_for_diverged[from..to].to_vec(),
+            unlisted_for_varying: sample.unlisted_for_varying[from..to].to_vec(),
+        });
+    }
+    part
+}
+
+/// **A duplication cut by the border between two pieces is one segment**, the one found with the
+/// contig whole.
+#[test]
+fn a_duplication_across_two_pieces_is_one_segment() {
+    let cohort = MadeUpCohort::new(planted_in(3, 7, Planted::Duplication));
+    let evidence = cohort.evidence();
+    let depths = vec![Some(OneCopyDepth::for_tests(cohort.depth, cohort.bias)); 10];
+    let whole = detect_in(
+        vec![evidence.clone()],
+        &depths,
+        &DetectionSettings::default(),
+    );
+    // The border is inside the planted segment.
+    let border = PLANTED.start + 20;
+    let halves = [
+        part_of(&evidence, 0, border + 300, 0..border),
+        part_of(&evidence, border - 300, WINDOWS, border..WINDOWS),
+    ];
+    let samples: Vec<(String, Option<String>)> =
+        (0..10).map(|at| (format!("S{at}"), None)).collect();
+    let piece = |at: u32| Piece {
+        contig: ContigId(0),
+        blocks: at..at + 1,
+        core: at..at + 1,
+    };
+    let cut = Fit {
+        samples: &samples,
+        depths: &depths,
+        table: &ReadLikelihoodTable::new(),
+        settings: &DetectionSettings::default(),
+        rate_pieces: vec![piece(9)],
+        pieces: vec![piece(0), piece(1)],
+    }
+    .run(
+        &mut |piece| {
+            Ok(match piece.core.start {
+                9 => evidence.clone(),
+                at => halves[at as usize].clone(),
+            })
+        },
+        &mut |_| {},
+    )
+    .expect("evidence in memory is always read");
+    assert_eq!(cut.sites, whole.sites);
+    for (one, other) in cut.samples.iter().zip(&whole.samples) {
+        let ends = |segments: &[Segment]| -> Vec<(u64, u64)> {
+            segments.iter().map(|s| (s.first, s.last)).collect()
+        };
+        assert_eq!(ends(&one.duplicated), ends(&other.duplicated));
+        assert_eq!(ends(&one.inbred), ends(&other.inbred));
+        assert!((one.inbreeding_coefficient - other.inbreeding_coefficient).abs() < 1e-3);
+        assert!((one.switches_per_mb - other.switches_per_mb).abs() < 1e-2);
+    }
 }

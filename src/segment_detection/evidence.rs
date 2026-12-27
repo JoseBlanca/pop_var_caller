@@ -1,21 +1,23 @@
-//! **What the summaries of a cohort say of one contig**, gathered into the form the model reads:
+//! **What the summaries of a cohort say of one piece of a contig**, gathered into the form the model reads:
 //! the sites where some sample is likely to differ from the reference, each sample's reads there,
 //! and each sample's depth along the contig.
+
+use std::ops::Range;
 
 use rayon::prelude::*;
 
 use super::depth::OneCopyDepth;
+use super::pieces::{Piece, WINDOWS_IN_BLOCK};
 use super::read_split::{ReadLikelihoodTable, capped_reads, chance_unseen, odds_against_reference};
 use super::{SegmentDetectionError, WINDOW_BP};
 use crate::float::{ln, ln_1p};
 use crate::segment_summary::{
-    BLOCK_BP, BlockPlace, DEPTH_WINDOW_BP, EvidenceAtPosition, SegmentSummaryReader, ShownAllele,
+    BlockPlace, DEPTH_WINDOW_BP, EvidenceAtPosition, SegmentSummaryReader, ShownAllele,
     SummaryBlock,
 };
 use crate::types::{ContigId, Position};
 use crate::window_coverage::MIN_WINDOW_POSITIONS;
 
-const _: () = assert!(BLOCK_BP.is_multiple_of(WINDOW_BP));
 const DEPTH_WINDOWS: usize = (WINDOW_BP / DEPTH_WINDOW_BP) as usize;
 
 /// **How often a base is taken to vary between two chromosomes of the population when the sites
@@ -36,7 +38,7 @@ pub(super) struct CandidateSite {
     pub base: u8,
 }
 
-/// One sample's evidence on one contig.
+/// One sample's evidence on one piece of a contig.
 #[derive(Debug, Clone, Default)]
 pub(super) struct SampleEvidence {
     /// Reads of the reference and of the site's base, a pair for each site.
@@ -58,24 +60,30 @@ pub(super) struct SampleEvidence {
     pub unlisted_for_varying: Vec<f32>,
 }
 
-/// The cohort's evidence on one contig.
+/// The cohort's evidence on one piece of a contig. Windows are numbered from the piece's first.
 #[derive(Debug, Clone, Default)]
-pub(super) struct ContigEvidence {
+pub(super) struct PieceEvidence {
+    /// The number of the piece's first window on the contig.
+    pub starts_at: usize,
     pub windows: usize,
+    /// The windows this piece answers for: the others are there so that the ones at its ends are
+    /// judged with what lies around them, and the neighbouring pieces answer for those.
+    pub core: Range<usize>,
     pub sites: Vec<CandidateSite>,
     /// Where each window's sites start in `sites`; one more entry than windows.
     pub first_site: Vec<usize>,
     pub samples: Vec<SampleEvidence>,
 }
 
-impl ContigEvidence {
+impl PieceEvidence {
     /// Set `first_site` from the sites.
     pub(super) fn index_sites(&mut self) {
         self.first_site.clear();
         let mut at = 0;
         for window in 0..=self.windows {
             while at < self.sites.len()
-                && ((self.sites[at].position - 1) / WINDOW_BP) as usize <= window.wrapping_sub(1)
+                && ((self.sites[at].position - 1) / WINDOW_BP) as usize - self.starts_at
+                    <= window.wrapping_sub(1)
                 && window > 0
             {
                 at += 1;
@@ -106,7 +114,7 @@ struct BlockReading {
     shown: Vec<ShownBase>,
 }
 
-/// The share of G and C among the bases of each window of the contig.
+/// The share of G and C among each window's bases; `bases` starts where a window does.
 #[must_use]
 pub(super) fn gc_by_window(bases: &[u8]) -> Vec<f32> {
     bases
@@ -196,13 +204,15 @@ fn read_shown_bases(reading: &mut BlockReading) {
     }
 }
 
-/// Add one block to a sample's evidence: `sites` are the block's.
+/// Add one block to a sample's evidence: `sites` are the block's, `windows` its windows, numbered
+/// from the piece's first, which is `starts_at` on the contig.
 #[allow(clippy::too_many_arguments)]
 fn add_block(
     sample: &mut SampleEvidence,
     reading: &BlockReading,
     sites: &[CandidateSite],
-    windows: std::ops::Range<usize>,
+    windows: Range<usize>,
+    starts_at: usize,
     gc: &[f32],
     depth: Option<&OneCopyDepth>,
     likelihoods: &ReadLikelihoodTable,
@@ -266,35 +276,39 @@ fn add_block(
             continue;
         }
         let [het, _] = odds_against_reference(likelihoods.of(shown.reads));
-        let window = ((site.position - 1) / WINDOW_BP) as usize;
+        let window = ((site.position - 1) / WINDOW_BP) as usize - starts_at;
         sample.unlisted_for_diverged[window] += ln_1p(STARTING_COPY_DIVERGENCE * het) as f32;
         sample.unlisted_for_varying[window] += ln_1p(chance_of_new_variant * het) as f32;
     }
 }
 
-/// **Read one contig from every summary**, a megabase at a time: no more than one block a sample
-/// is ever decoded.
-pub(super) fn read_contig(
+/// **Read one piece of a contig from every summary**, a megabase at a time: no more than one block
+/// a sample is ever decoded. `bases` are the piece's.
+pub(super) fn read_piece(
     readers: &mut [SegmentSummaryReader],
-    contig: ContigId,
+    piece: &Piece,
     bases: &[u8],
     depths: &[Option<OneCopyDepth>],
     likelihoods: &ReadLikelihoodTable,
-) -> Result<ContigEvidence, SegmentDetectionError> {
+) -> Result<PieceEvidence, SegmentDetectionError> {
     let gc = gc_by_window(bases);
-    let blocks = (bases.len() as u32).div_ceil(BLOCK_BP);
     let shares = trial_shares(readers.len());
     let chance_of_new_variant = 2.0 * STARTING_DIVERSITY / (readers.len() as f64 + 1.0);
-    let mut evidence = ContigEvidence {
+    let starts_at = piece.first_window();
+    let mut evidence = PieceEvidence {
+        starts_at,
         windows: gc.len(),
+        core: piece.core_windows(gc.len()),
         samples: vec![SampleEvidence::default(); readers.len()],
-        ..ContigEvidence::default()
+        ..PieceEvidence::default()
     };
     let mut readings: Vec<BlockReading> = Vec::new();
     readings.resize_with(readers.len(), BlockReading::default);
-    let windows_in_block = (BLOCK_BP / WINDOW_BP) as usize;
-    for number in 0..blocks {
-        let place = BlockPlace { contig, number };
+    for (at, number) in piece.blocks.clone().enumerate() {
+        let place = BlockPlace {
+            contig: piece.contig,
+            number,
+        };
         readers
             .par_iter_mut()
             .zip(&mut readings)
@@ -312,8 +326,8 @@ pub(super) fn read_contig(
             &mut evidence.sites,
         );
         let sites = &evidence.sites[before..];
-        let first = number as usize * windows_in_block;
-        let windows = first..(first + windows_in_block).min(gc.len());
+        let first = at * WINDOWS_IN_BLOCK;
+        let windows = first..(first + WINDOWS_IN_BLOCK).min(gc.len());
         evidence
             .samples
             .par_iter_mut()
@@ -325,6 +339,7 @@ pub(super) fn read_contig(
                     reading,
                     sites,
                     windows.clone(),
+                    starts_at,
                     &gc,
                     depth.as_ref(),
                     likelihoods,

@@ -12,7 +12,7 @@ use super::cohort::{
 };
 use super::depth::{DepthScatter, OneCopyDepth};
 use super::evidence::{
-    ContigEvidence, STARTING_COPY_DIVERGENCE, STARTING_DIVERSITY, SampleEvidence,
+    PieceEvidence, STARTING_COPY_DIVERGENCE, STARTING_DIVERSITY, SampleEvidence,
 };
 use super::read_split::{COPY_NUMBERS, ReadLikelihoodTable};
 use super::track::{RoundedStates, StateTrack};
@@ -114,9 +114,9 @@ pub(super) enum Round {
     HalfSteps,
 }
 
-/// What the fit holds of one contig between rounds.
+/// What the fit holds of one piece between rounds.
 #[derive(Debug, Default)]
-pub(super) struct ContigState {
+pub(super) struct PieceState {
     /// By sample.
     pub tracks: Vec<StateTrack>,
     sites: Vec<SiteSums>,
@@ -125,7 +125,7 @@ pub(super) struct ContigState {
     windows: Vec<WindowSums>,
 }
 
-/// What one sample's pass over one contig leaves for the rates.
+/// What one sample's pass over one piece leaves for the rates.
 #[derive(Debug, Clone, Default)]
 pub(super) struct SampleCounts {
     pub moves: ExpectedMoves,
@@ -156,9 +156,9 @@ struct SampleScratch {
     deviations: Vec<f64>,
 }
 
-impl ContigState {
+impl PieceState {
     /// Nothing known: every sample as likely inbred as not, and nothing duplicated.
-    pub(super) fn unknown(evidence: &ContigEvidence) -> Self {
+    pub(super) fn unknown(evidence: &PieceEvidence) -> Self {
         let mut states: RoundedStates = [0; STATES];
         states[INBRED] = 127;
         states[RANDOM] = 128;
@@ -177,7 +177,7 @@ impl ContigState {
     }
 
     /// **Sum the samples' parts**, every stretch of 512 windows on whichever thread is free.
-    fn sum_the_samples(&mut self, evidence: &ContigEvidence, table: &ReadLikelihoodTable) {
+    fn sum_the_samples(&mut self, evidence: &PieceEvidence, table: &ReadLikelihoodTable) {
         const STRETCH: usize = 512;
         let tracks = &self.tracks;
         let frequencies = &self.frequencies;
@@ -240,7 +240,7 @@ impl ContigState {
     /// The first rounds: allele frequencies with every sample's states unknown.
     pub(super) fn fit_frequencies_alone(
         &mut self,
-        evidence: &ContigEvidence,
+        evidence: &PieceEvidence,
         table: &ReadLikelihoodTable,
         rates: &CohortRates,
     ) {
@@ -254,7 +254,7 @@ impl ContigState {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn round(
         &mut self,
-        evidence: &ContigEvidence,
+        evidence: &PieceEvidence,
         table: &ReadLikelihoodTable,
         depths: &[Option<OneCopyDepth>],
         cohort: &CohortRates,
@@ -289,7 +289,7 @@ impl ContigState {
     #[allow(clippy::too_many_arguments)]
     fn judge_sample(
         &self,
-        evidence: &ContigEvidence,
+        evidence: &PieceEvidence,
         table: &ReadLikelihoodTable,
         sample: usize,
         depth: Option<&OneCopyDepth>,
@@ -320,6 +320,7 @@ impl ContigState {
             .chain
             .has_reads
             .extend(reads.covered.iter().map(|&bases| bases > 0));
+        scratch.chain.core = evidence.core.clone();
         scratch.expected_sites.clear();
         scratch.relative_depth.clear();
         let mut before: Option<RoundedStates> = None;
@@ -484,7 +485,7 @@ impl ContigState {
         (track, counts)
     }
 
-    /// The contig's part of the sums the cohort's rates are fitted from.
+    /// The piece's part of the sums the cohort's rates are fitted from.
     fn rate_parts(&self) -> RateParts {
         let varying = self.sites.iter().filter(|site| site.varies()).count() as f64;
         let mut parts = [varying, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
@@ -535,7 +536,7 @@ pub(super) type RateParts = [f64; 9];
 /// neighbour counting by the share of its reads that reach both. Sites where the sample shows the
 /// alternative allele and those where it does not are counted apart.
 fn share_of_own_reads(
-    evidence: &ContigEvidence,
+    evidence: &PieceEvidence,
     sample: &SampleEvidence,
     read_span: f64,
     weights: &mut Vec<f32>,
@@ -623,12 +624,12 @@ fn scatter_of(stretches: &mut StretchDeviations) -> Option<DepthScatter> {
 /// The standard deviation of a normal variable over the median distance from its centre.
 const NORMAL_SPREAD_PER_MEDIAN: f64 = 1.4826;
 
-/// What a contig says of the cohort's rates, for [`update_from_parts`].
-pub(super) fn parts_of(state: &ContigState) -> RateParts {
+/// What a piece says of the cohort's rates, for [`update_from_parts`].
+pub(super) fn parts_of(state: &PieceState) -> RateParts {
     state.rate_parts()
 }
 
-/// **The rates after a round**, from each contig's part (`counts` is by contig, then by sample);
+/// **The rates after a round**, from each piece's part (`counts` is by piece, then by sample);
 /// returns how much the sample that changed most changed.
 pub(super) fn update_from_parts(
     parts: &[RateParts],
@@ -645,8 +646,8 @@ pub(super) fn update_from_parts(
         LARGEST_FALSE_HETEROZYGOTE_RATE * cohort.diversity * harmonic(samples.len() as f64);
     for (sample, rates) in samples.iter_mut().enumerate() {
         let mut total = SampleCounts::default();
-        for contig in counts {
-            let one = &contig[sample];
+        for piece in counts {
+            let one = &piece[sample];
             for (sum, more) in total.moves.in_state.iter_mut().zip(one.moves.in_state) {
                 *sum += more;
             }
@@ -702,7 +703,7 @@ pub(super) fn update_from_parts(
             rates.scatter.windows_per_depth *= settings.depth_correlation_factor;
         }
     }
-    let total = |part: usize| parts.iter().map(|contig| contig[part]).sum::<f64>();
+    let total = |part: usize| parts.iter().map(|piece| piece[part]).sum::<f64>();
     let samples_harmonic = harmonic(samples.len() as f64);
     cohort.diversity = ((total(0) + 1.0) / (total(1) + 1.0 / STARTING_DIVERSITY)).clamp(1e-5, 0.02);
     // The beforehand divergence weighs as much as a duplicated segment of 10 kb.
@@ -720,6 +721,15 @@ pub(super) fn update_from_parts(
         f64::INFINITY
     };
     most_changed
+}
+
+/// **How much the sample that changed most changed in a piece of `windows` windows.** Out of all
+/// the windows, not of those with reads: windows without reads change too.
+pub(super) fn most_changed(counts: &[SampleCounts], windows: usize) -> f64 {
+    counts
+        .iter()
+        .map(|one| one.changed_windows / windows.max(1) as f64)
+        .fold(0.0, f64::max)
 }
 
 /// Whether a round that changed the states this much was the last one needed.
