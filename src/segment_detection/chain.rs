@@ -33,6 +33,25 @@ pub(super) const DUPLICATED_IN_INBRED: usize = ONE_COPY_STATES;
 /// The first duplicated state inside non-inbred genome.
 pub(super) const DUPLICATED_IN_RANDOM: usize = ONE_COPY_STATES + DUPLICATED_KINDS;
 
+/// **The depths a state can have**: one copy's, a patch's, and one for each number of copies of a
+/// duplication ([`super::read_split::COPIES_BY_KIND`] has each number twice).
+pub(super) const DEPTHS: usize = 2 + DUPLICATED_KINDS / 2;
+pub(super) const ONE_COPY_DEPTH: usize = 0;
+pub(super) const PATCH_DEPTH: usize = 1;
+
+const fn depth_of(state: usize) -> usize {
+    if state >= ONE_COPY_STATES {
+        PATCH_DEPTH + 1 + (state - ONE_COPY_STATES) % (DUPLICATED_KINDS / 2)
+    } else if state >= PATCHES.start {
+        PATCH_DEPTH
+    } else {
+        ONE_COPY_DEPTH
+    }
+}
+
+/// The likelihood of a window's depth `[in the window before][in this one]`.
+pub(super) type DepthByMove = [[f64; DEPTHS]; DEPTHS];
+
 /// How often a sample moves between its one-copy states, each a chance per window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct OneCopyMoves {
@@ -71,8 +90,12 @@ pub(super) struct ExpectedMoves {
 /// Working space, reused from sample to sample.
 #[derive(Debug, Default)]
 pub(super) struct ChainScratch {
-    /// Each window's likelihood by state, the largest 1.
+    /// Each window's likelihood by state, the largest 1, without what its depth says of the number of
+    /// copies.
     pub emissions: Vec<[f64; STATES]>,
+    /// What its depth says, given the state of the window before; and with nothing known of it.
+    pub depth: Vec<DepthByMove>,
+    pub depth_alone: Vec<[f64; DEPTHS]>,
     /// By window, for the boundary before it.
     pub places: Vec<PlaceMoves>,
     /// By window, whether the sample has reads there: only then do its moves count. Across a stretch
@@ -184,52 +207,80 @@ fn cluster_starts(around: usize, place: PlaceMoves) -> (f64, f64) {
 }
 
 /// The probabilities after a boundary, from those before it.
-fn step(before: &[f64; STATES], one_copy: &OneCopyMatrix, place: PlaceMoves) -> [f64; STATES] {
+fn step(
+    before: &[f64; STATES],
+    one_copy: &OneCopyMatrix,
+    place: PlaceMoves,
+    depth: &DepthByMove,
+) -> [f64; STATES] {
     let mut after = [0.0; STATES];
     let PlaceMoves { starts, ends, .. } = place;
-    let mut one_copy_around = [0.0; 2];
+    // What can enter a duplication, by the depth it comes from.
+    let mut free = [[0.0; DEPTHS]; 2];
     for from in 0..ONE_COPY_STATES {
-        one_copy_around[GENOME_AROUND[from]] += before[from];
+        let by_depth = &depth[depth_of(from)];
+        free[GENOME_AROUND[from]][depth_of(from)] += before[from];
         for to in 0..ONE_COPY_STATES {
-            after[to] += before[from] * one_copy[from][to] * (1.0 - starts);
+            after[to] +=
+                before[from] * one_copy[from][to] * (1.0 - starts) * by_depth[depth_of(to)];
         }
     }
     for around in 0..2 {
         let states = FIRST_DUPLICATED[around]..FIRST_DUPLICATED[around] + DUPLICATED_KINDS;
-        let duplicated: f64 = before[states.clone()].iter().sum();
-        for (state, share) in where_a_duplication_ends(around, place) {
-            after[state] += duplicated * ends * (1.0 - starts) * share;
+        for state in states.clone() {
+            let ended = before[state] * ends;
+            free[around][depth_of(state)] += ended;
+            for (to, share) in where_a_duplication_ends(around, place) {
+                after[to] += ended * (1.0 - starts) * share * depth[depth_of(state)][depth_of(to)];
+            }
         }
-        let entering = (one_copy_around[around] + duplicated * ends) * starts * EACH;
         for state in states {
-            after[state] = before[state] * (1.0 - ends) + entering;
+            let own = depth_of(state);
+            let entering: f64 = (0..DEPTHS)
+                .map(|from| free[around][from] * depth[from][own])
+                .sum();
+            after[state] =
+                before[state] * (1.0 - ends) * depth[own][own] + entering * starts * EACH;
         }
     }
     after
 }
 
 /// The same boundary, read backwards: the chance of what follows given each state before it.
-fn step_back(after: &[f64; STATES], one_copy: &OneCopyMatrix, place: PlaceMoves) -> [f64; STATES] {
+fn step_back(
+    after: &[f64; STATES],
+    one_copy: &OneCopyMatrix,
+    place: PlaceMoves,
+    depth: &DepthByMove,
+) -> [f64; STATES] {
     let mut before = [0.0; STATES];
     let PlaceMoves { starts, ends, .. } = place;
-    let mut entering = [0.0; 2];
+    // By the depth it is entered from.
+    let mut entering = [[0.0; DEPTHS]; 2];
     for around in 0..2 {
         let states = FIRST_DUPLICATED[around]..FIRST_DUPLICATED[around] + DUPLICATED_KINDS;
-        entering[around] = after[states.clone()].iter().sum::<f64>() * EACH * starts;
-        let left: f64 = where_a_duplication_ends(around, place)
-            .iter()
-            .map(|&(state, share)| after[state] * share)
-            .sum();
+        for (from, entering) in entering[around].iter_mut().enumerate() {
+            let sum: f64 = states
+                .clone()
+                .map(|to| after[to] * depth[from][depth_of(to)])
+                .sum();
+            *entering = sum * EACH * starts;
+        }
         for state in states {
-            before[state] =
-                after[state] * (1.0 - ends) + ends * (left * (1.0 - starts) + entering[around]);
+            let own = depth_of(state);
+            let left: f64 = where_a_duplication_ends(around, place)
+                .iter()
+                .map(|&(to, share)| after[to] * share * depth[own][depth_of(to)])
+                .sum();
+            before[state] = after[state] * (1.0 - ends) * depth[own][own]
+                + ends * (left * (1.0 - starts) + entering[around][own]);
         }
     }
     for from in 0..ONE_COPY_STATES {
         let stays: f64 = (0..ONE_COPY_STATES)
-            .map(|to| one_copy[from][to] * after[to])
+            .map(|to| one_copy[from][to] * after[to] * depth[depth_of(from)][depth_of(to)])
             .sum();
-        before[from] = stays * (1.0 - starts) + entering[GENOME_AROUND[from]];
+        before[from] = stays * (1.0 - starts) + entering[GENOME_AROUND[from]][depth_of(from)];
     }
     before
 }
@@ -249,7 +300,13 @@ pub(super) fn inbred_genome(states: &[f64; STATES]) -> f64 {
 pub(super) type Leans = [f32; 3];
 
 /// [`ChainScratch::leans`] of one window, from what the other windows say of its state.
-fn leans_of(others: &[f64; STATES], emission: &[f64; STATES]) -> Leans {
+fn leans_of(
+    others: &[f64; STATES],
+    emission: &[f64; STATES],
+    depth_alone: &[f64; DEPTHS],
+) -> Leans {
+    let emission: [f64; STATES] =
+        std::array::from_fn(|state| emission[state] * depth_alone[depth_of(state)]);
     let mut around = [f64::MIN_POSITIVE; 2];
     let (mut one_copy, mut weight) = (0.0, f64::MIN_POSITIVE);
     for state in 0..DENSE.start {
@@ -302,8 +359,13 @@ pub(super) fn forward_backward(
     let mut before = [0.0; STATES];
     before[INBRED] = moves.share_inbred();
     before[RANDOM] = 1.0 - before[INBRED];
-    for (emission, &place) in scratch.emissions.iter().zip(&scratch.places) {
-        let mut now = step(&before, &with_clusters(&one_copy, place), place);
+    for ((emission, &place), depth) in scratch
+        .emissions
+        .iter()
+        .zip(&scratch.places)
+        .zip(&scratch.depth)
+    {
+        let mut now = step(&before, &with_clusters(&one_copy, place), place, depth);
         scratch.predicted.push(now);
         let mut total = 0.0;
         for (value, likelihood) in now.iter_mut().zip(emission) {
@@ -337,7 +399,11 @@ pub(super) fn forward_backward(
         }
         scratch.inbred_from_the_others[window] =
             (inbred_genome(&others) / others.iter().sum::<f64>()) as f32;
-        scratch.leans[window] = leans_of(&others, &scratch.emissions[window]);
+        scratch.leans[window] = leans_of(
+            &others,
+            &scratch.emissions[window],
+            &scratch.depth_alone[window],
+        );
         if window == 0 {
             break;
         }
@@ -347,13 +413,19 @@ pub(super) fn forward_backward(
                 after[state] * scratch.emissions[window][state] / scratch.scale[window];
         }
         let place = scratch.places[window];
+        let depth = &scratch.depth[window];
         let one_copy = with_clusters(&one_copy, place);
         let previous = &scratch.filtered[window - 1];
         let moved = |from: usize, to: usize| {
-            previous[from] * one_copy[from][to] * (1.0 - place.starts) * arriving[to] / total
+            previous[from]
+                * one_copy[from][to]
+                * (1.0 - place.starts)
+                * depth[depth_of(from)][depth_of(to)]
+                * arriving[to]
+                / total
         };
         if !scratch.has_reads[window] || !scratch.core.contains(&window) {
-            after = step_back(&arriving, &one_copy, place);
+            after = step_back(&arriving, &one_copy, place, depth);
             continue;
         }
         expected.inbred_ends += moved(INBRED, RANDOM);
@@ -372,7 +444,7 @@ pub(super) fn forward_backward(
             + moved(DIVERGED, INBRED)
             + moved(RANDOM, FIXED)
             + moved(FIXED, RANDOM);
-        after = step_back(&arriving, &one_copy, place);
+        after = step_back(&arriving, &one_copy, place, depth);
     }
     for posterior in scratch
         .core
@@ -398,6 +470,9 @@ mod tests {
         diverged_ends: 0.02,
     };
 
+    /// A window whose depth says nothing.
+    const NOTHING: DepthByMove = [[1.0; DEPTHS]; DEPTHS];
+
     /// **A boundary loses no probability**, and reading it backwards gives the same joint
     /// probability as reading it forwards.
     #[test]
@@ -416,9 +491,14 @@ mod tests {
             before[state] = (state + 1) as f64 / (STATES * (STATES + 1) / 2) as f64;
             after[state] = 1.0 / (state + 2) as f64;
         }
-        let forwards = step(&before, &matrix, place);
+        let forwards = step(&before, &matrix, place, &NOTHING);
         assert!((forwards.iter().sum::<f64>() - 1.0).abs() < 1e-12);
-        let backwards = step_back(&after, &matrix, place);
+        // Whatever the depth says of each move.
+        let depth: DepthByMove = std::array::from_fn(|from| {
+            std::array::from_fn(|to| 0.3 + (from * 7 + to * 3) as f64 / 11.0)
+        });
+        let forwards = step(&before, &matrix, place, &depth);
+        let backwards = step_back(&after, &matrix, place, &depth);
         let joint = |a: &[f64; STATES], b: &[f64; STATES]| -> f64 {
             a.iter().zip(b).map(|(x, y)| x * y).sum()
         };
@@ -445,6 +525,8 @@ mod tests {
             }
             scratch.emissions.push(emission);
             scratch.has_reads.push(true);
+            scratch.depth.push(NOTHING);
+            scratch.depth_alone.push([1.0; DEPTHS]);
             scratch.places.push(PlaceMoves {
                 starts: 0.001,
                 ends: 0.05,
@@ -476,6 +558,8 @@ mod tests {
                 emission[RANDOM] = if window == 20 { 1.0 } else { 0.5 };
                 scratch.emissions.push(emission);
                 scratch.has_reads.push(true);
+                scratch.depth.push(NOTHING);
+                scratch.depth_alone.push([1.0; DEPTHS]);
                 scratch.places.push(PlaceMoves {
                     starts: 0.001,
                     ends: 0.05,

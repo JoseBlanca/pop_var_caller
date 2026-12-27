@@ -4,17 +4,17 @@
 use rayon::prelude::*;
 
 use super::chain::{
-    ChainScratch, DENSE, DIVERGED, DUPLICATED_IN_INBRED, ExpectedMoves, FIXED, INBRED, Leans,
-    OneCopyMoves, PATCHES, PlaceMoves, RANDOM, STATES, forward_backward,
+    ChainScratch, DENSE, DEPTHS, DIVERGED, DUPLICATED_IN_INBRED, ExpectedMoves, FIXED, INBRED,
+    Leans, OneCopyMoves, PATCHES, PlaceMoves, RANDOM, STATES, forward_backward,
 };
 use super::cohort::{
     SiteExpectation, SiteRates, SiteSums, WindowSums, real, site_part, whole, window_part,
 };
-use super::depth::{DepthScatter, OneCopyDepth};
+use super::depth::{DepthScatter, FromEachDepth, OneCopyDepth};
 use super::evidence::{
     PieceEvidence, STARTING_COPY_DIVERGENCE, STARTING_DIVERSITY, SampleEvidence,
 };
-use super::read_split::{DUPLICATED_KINDS, PATCH_SHARES, ReadLikelihoodTable};
+use super::read_split::{PATCH_SHARES, ReadLikelihoodTable};
 use super::track::{RoundedStates, StateTrack};
 use super::{DetectionSettings, WINDOW_BP};
 use crate::calling::local_inbreeding::model::LARGEST_FALSE_HETEROZYGOTE_RATE;
@@ -76,6 +76,7 @@ impl Default for SampleRates {
             false_heterozygote: 1e-5,
             scatter: DepthScatter {
                 windows_per_depth: 2.0,
+                neighbours_alike: 1.0 / 3.0,
                 variance_factor: 1.0,
             },
         }
@@ -149,8 +150,9 @@ pub(super) struct SampleCounts {
 }
 
 /// For [`DepthScatter`]: by stretch of windows with one copy, the mean of their
-/// depths' deviations times the square root of their number, and the mean of their squares.
-type StretchDeviations = Vec<[f32; 2]>;
+/// depths' deviations times the square root of their number, the mean of their squares, and the
+/// mean product of each with the next.
+type StretchDeviations = Vec<[f32; 3]>;
 
 /// Working space of one thread.
 #[derive(Debug, Default)]
@@ -347,6 +349,8 @@ impl PieceState {
         );
         scratch.chain.emissions.clear();
         scratch.chain.places.clear();
+        scratch.chain.depth.clear();
+        scratch.chain.depth_alone.clear();
         scratch.chain.has_reads.clear();
         scratch
             .chain
@@ -356,6 +360,7 @@ impl PieceState {
         scratch.expected_sites.clear();
         scratch.relative_depth.clear();
         let mut before: Option<RoundedStates> = None;
+        let mut depth_before: Option<FromEachDepth> = None;
         for (window, states) in self.tracks[sample].range(0, evidence.windows) {
             let mean_reads = f64::from(reads.mean_reads[window]);
             let rest = self.windows[window].without(&window_part(
@@ -370,8 +375,6 @@ impl PieceState {
             scratch.relative_depth.push(relative_depth);
             before = Some(*states);
             let mut log = [0.0f64; STATES];
-            // What depth says of each duplicated state against one copy.
-            let mut gains = [0.0f64; 2 * DUPLICATED_KINDS];
             // By genome around and share of another copy's reads: what patches say, first by depth.
             let mut patches = [[0.0f64; PATCH_SHARES]; 2];
             if let Some(depth) = depth
@@ -381,16 +384,16 @@ impl PieceState {
                     relative_depth,
                     f64::from(reads.covered[window]),
                     &own.scatter,
+                    depth_before.as_ref(),
                 );
-                patches = [fit.patch.map(|value| value - fit.one_copy); 2];
-                for (kind, value) in fit.duplicated.iter().enumerate() {
-                    let gain = value - fit.one_copy;
-                    gains[kind] = gain;
-                    gains[DUPLICATED_KINDS + kind] = gain;
-                }
-            } else if depth.is_none() {
-                // A sample whose depth cannot be read is never called duplicated.
-                gains.fill(-1e3);
+                patches = [fit.patch; 2];
+                depth_before = Some(fit.from_each);
+                scratch.chain.depth.push(fit.by_move);
+                scratch.chain.depth_alone.push(fit.alone);
+            } else {
+                depth_before = None;
+                scratch.chain.depth.push([[1.0; DEPTHS]; DEPTHS]);
+                scratch.chain.depth_alone.push([1.0; DEPTHS]);
             }
 
             // The bases that are not sites: what they would have shown, and what little they did.
@@ -467,17 +470,20 @@ impl PieceState {
             }
             log[PATCHES.start + DIVERGED] = log[PATCHES.start + RANDOM];
             log[PATCHES.start + FIXED] = log[PATCHES.start + INBRED];
-            for (value, gain) in log[DUPLICATED_IN_INBRED..].iter_mut().zip(gains) {
-                *value += gain;
-            }
             scratch.expected_sites.push(expected);
             if kind == Round::DepthDecides {
-                let best = log[RANDOM..DUPLICATED_IN_INBRED]
+                let best = log[RANDOM..PATCHES.start]
                     .iter()
                     .copied()
                     .fold(f64::NEG_INFINITY, f64::max);
-                for (value, depth) in log[DUPLICATED_IN_INBRED..].iter_mut().zip(gains) {
-                    *value = value.max(best + depth);
+                for value in &mut log[DUPLICATED_IN_INBRED..] {
+                    *value = value.max(best);
+                }
+            }
+            if depth.is_none() {
+                // A sample whose depth cannot be read is never called duplicated.
+                for value in &mut log[DUPLICATED_IN_INBRED..] {
+                    *value -= 1e3;
                 }
             }
             let top = log.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -675,7 +681,12 @@ fn deviations_of(
         let n = scratch.len() as f64;
         let sum = scratch.iter().sum::<f64>();
         let squares = scratch.iter().map(|d| d * d).sum::<f64>();
-        stretches.push([(sum / n.sqrt()) as f32, (squares / n) as f32]);
+        let products = scratch.windows(2).map(|two| two[0] * two[1]).sum::<f64>();
+        stretches.push([
+            (sum / n.sqrt()) as f32,
+            (squares / n) as f32,
+            (products / (n - 1.0)) as f32,
+        ]);
     }
     stretches
 }
@@ -689,19 +700,24 @@ fn scatter_of(stretches: &mut StretchDeviations) -> Option<DepthScatter> {
         return None;
     }
     let middle = stretches.len() / 2;
-    let mut median_of = |key: &dyn Fn(&[f32; 2]) -> f64| {
+    let mut median_of = |key: &dyn Fn(&[f32; 3]) -> f64| {
         let (_, at, _) = stretches.select_nth_unstable_by(middle, |a, b| key(a).total_cmp(&key(b)));
         key(at)
     };
     let centre = median_of(&|it| f64::from(it[0]));
     let far = median_of(&|it| (f64::from(it[0]) - centre).abs());
     let one = median_of(&|it| f64::from(it[1]));
+    let next = median_of(&|it| f64::from(it[2]));
     let spread = NORMAL_SPREAD_PER_MEDIAN * far;
     (one > 0.0).then(|| DepthScatter {
         windows_per_depth: (spread * spread / one).max(1.0),
+        neighbours_alike: (next / one).clamp(0.0, MOST_ALIKE),
         variance_factor: one,
     })
 }
+
+/// Neighbouring windows are never taken to tell each other's depth better than this.
+const MOST_ALIKE: f64 = 0.9;
 
 /// The standard deviation of a normal variable over the median distance from its centre.
 const NORMAL_SPREAD_PER_MEDIAN: f64 = 1.4826;
