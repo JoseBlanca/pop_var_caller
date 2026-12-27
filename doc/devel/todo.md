@@ -885,7 +885,7 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   filter is used, without them today's. After the detection was improved, tomato heterozygotes at
   full depth are 66,883 with the filter and 82,019 without it (299,192 without it before). In the
   simulated cohorts the filter removes no right genotype.
-- **open:** differences between copies that are indels are not in the segment summary (needs a new psp
+- **open:** differences between copies inside repeats are not in the segment summary (needs a new psp
   version); time and memory at thousands of samples; positions of the misplaced-read table's sites
   (needs a new census version); `--refine-genotypes` with segments; outbred cohorts tested on
   made-up evidence only.
