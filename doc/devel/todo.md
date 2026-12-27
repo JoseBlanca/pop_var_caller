@@ -717,8 +717,9 @@ removing a worktree loses no commit.
   cut from the window can read `GQ` 37 at `DP` 0; say so in `vcf_output.md` or count them.
   Wording: a membership row is sometimes written with 16 decimals; `--ploidy 4 disagrees with …`
   advises a fit `estimate-parameters` refuses. Not covered: a real cohort of hundreds of samples
-  (the size runs clone the 63 tomato psp files up to 1,008), `estimate-parameters` at 1,008
-  samples to its end, a cohort over a whole chromosome.
+  (the size runs clone the 63 tomato psp files up to 1,008), a cohort over a whole chromosome.
+  `estimate-parameters` at 1,008 cloned samples has since run to its end on rick (2026-12-26):
+  5 h 48 min; the call with its parameters took 584 s and 818 MB.
 
 ### 15. Review of the exact posterior (2026-12-20): what is left
 
@@ -833,6 +834,55 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   and 300 reads (`~/dv-gap-day/false-snps-10x/arms/` on rick).
 - The suite compares the two callers at "all calls", which are different operating points: add
   a comparison at equal false counts or at a QUAL cut.
+
+### 19. Accuracy of `principled` after the misplaced-read fix (2026-12-26 and 27)
+
+- **status:** measured, nothing pending. The accuracy suite on rick with `principled` 28032e73 (pvc
+  59f86354), against `main` (165dbe91), `principled` of 24 December (9b47eaa5) and DeepVariant.
+- **HG002, whole genome**, wrong calls plus missed variants, SNPs and indels, by genotype match:
+
+  | reads a position | parameters | `main` | 24 December | now | DeepVariant |
+  |---|---|---:|---:|---:|---:|
+  | 30 | defaults | 49,402 | 48,210 | 48,210 | 38,672 |
+  | 30 | fitted | 49,972 | 46,221 | 46,116 | 38,672 |
+  | 10 | defaults | 298,822 | 288,988 | 288,982 | 287,490 |
+  | 10 | fitted | 305,887 | 291,944 | 291,941 | 287,490 |
+
+- **The fix itself moves little here:** at 30 reads with fitted parameters, 594 more false SNPs and
+  711 fewer missed. At 10 reads almost nothing, as expected: the misplaced-read table is fitted only
+  from 15 reads a position.
+- **False SNPs above `main`:** 30 reads, defaults, 10,545 -> 11,921; 10 reads, fitted,
+  34,092 -> 43,538 (topic 18 has the cause of the second).
+- **The other benchmarks, false plus missed:** chromosome 20 with defaults 36,509 -> 35,502, fitted
+  36,462 -> 35,567 (DeepVariant 35,836); the panel 1,307 -> 1,275 and 1,390 -> 1,311 (DeepVariant
+  1,301); `inbreeding_sim` within 0.4 % of `main`.
+- **Worse than `main`:** HG002's tandem-repeat regions with fitted parameters, false calls
+  13,722 -> 15,328, for missed 109,643 -> 108,032 (DeepVariant 12,012 and 105,655).
+
+### 20. Duplicated and inbred segments found before the fits and the calling
+
+- **status:** waiting for owner: whether to build the command into `pvc`. A test program and a
+  comparison exist on branch `dup-inbred-segments` (laptop worktree
+  `pop_var_caller-dup-inbred-segments`, last commit e839a51a), not merged, not pushed to origin.
+- **why:** segments duplicated in some tomato accessions give false heterozygotes, and those make
+  pvc reject the accessions' inbred segments: `estimate-parameters`' own check passes 20 of 63
+  accessions. The hidden-duplication filter runs after the calling, too late to help, and removes
+  the site for every sample.
+- **what it is:** each psp keeps a summary of depth and heterozygosity along the genome, written by
+  `generate-psps` in its one pass (built on the branch); a new command, between `generate-psps` and
+  `estimate-parameters`, finds the cohort's duplicated and inbred segments. The carriers of a
+  duplicated segment get `./.` there and the site stays for the others (owner agreed, 2026-12-26).
+- **measured:** report `doc/devel/reports/segment_detection_2026-12-26.md` and plan
+  `doc/devel/ng/impl_plan/duplicated_and_inbred_segments.md`, both on the branch. Inbred segments
+  pass in 63 of 63 accessions with all reads and 58 at 3 reads. Tomato, 30 Mb, all reads:
+  heterozygous SNPs 172,474 today, 110,959 with the corrected duplication filter alone, 86,814 with
+  the filter and the segments. Simulated cohort with varied duplications at 10 reads, missed
+  variants: 5,309, 22,150 and 565.
+- **the corrected filter is not to be adopted alone:** it misses more variants than today's in all
+  six simulated runs.
+- **not measured:** today's filter together with the segments. Recommended as the first step.
+- **open:** up to 250 bases at segment edges stay outside; memory at thousands of samples; one to
+  four samples (recommended: write no segments).
 
 ## Robustness table: every module against every kind of error
 
