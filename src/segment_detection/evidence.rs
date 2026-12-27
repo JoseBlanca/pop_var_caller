@@ -12,8 +12,8 @@ use super::read_split::{ReadLikelihoodTable, capped_reads, chance_unseen, odds_a
 use super::{SegmentDetectionError, WINDOW_BP};
 use crate::float::{ln, ln_1p};
 use crate::segment_summary::{
-    BlockPlace, DEPTH_WINDOW_BP, EvidenceAtPosition, SegmentSummaryReader, ShownAllele,
-    SummaryBlock,
+    AlleleReads, BlockPlace, DEPTH_WINDOW_BP, EvidenceAtPosition, SegmentSummaryReader,
+    ShownAllele, SummaryBlock,
 };
 use crate::types::Position;
 use crate::window_coverage::MIN_WINDOW_POSITIONS;
@@ -29,13 +29,15 @@ pub(super) const STARTING_DIVERSITY: f64 = 1e-3;
 /// 1 in 100, the middle of the 0.5 to 2% simulated.
 pub(super) const STARTING_COPY_DIVERGENCE: f64 = 0.01;
 
-/// One base that is not the reference's at one position, followed in every sample.
+/// One allele that is not the reference's at one position, followed in every sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct CandidateSite {
     /// 1-based, on the contig.
     pub position: u32,
-    /// As [`ShownAllele`] numbers the bases, 1 to 4.
-    pub base: u8,
+    /// As [`ShownAllele`] numbers them: a base, 1 to 4, or an insertion or deletion that starts after
+    /// this one, 5. Every insertion and deletion at a position counts as one allele: the summary does
+    /// not say which.
+    pub allele: u8,
 }
 
 /// One sample's evidence on one piece of a contig.
@@ -99,10 +101,13 @@ impl PieceEvidence {
     }
 }
 
-/// One stored position of one sample: a base with reads that is not the reference's.
+/// The alleles a site can have besides the reference.
+const OTHER_ALLELES: u32 = ShownAllele::COUNT as u32 - 1;
+
+/// One stored position of one sample: an allele with reads that is not the reference's.
 #[derive(Debug, Clone, Copy)]
-struct ShownBase {
-    /// Offset in the block times 4, plus the base less 1.
+struct Shown {
+    /// Offset in the block times [`OTHER_ALLELES`], plus the allele less 1.
     key: u32,
     reads: [u8; 2],
 }
@@ -111,7 +116,7 @@ struct ShownBase {
 #[derive(Debug, Default)]
 struct BlockReading {
     block: SummaryBlock,
-    shown: Vec<ShownBase>,
+    shown: Vec<Shown>,
 }
 
 /// The share of G and C among each window's bases; `bases` starts where a window does.
@@ -145,7 +150,7 @@ fn trial_shares(samples: usize) -> Vec<f64> {
     shares
 }
 
-/// **Choose the block's sites**: the bases more likely to vary in this cohort than not, at a prior
+/// **Choose the block's sites**: the alleles more likely to vary in this cohort than not, at a prior
 /// of [`STARTING_DIVERSITY`].
 fn choose_sites(
     readings: &[BlockReading],
@@ -154,7 +159,7 @@ fn choose_sites(
     first_position: u32,
     into: &mut Vec<CandidateSite>,
 ) {
-    let mut shown: Vec<ShownBase> = readings
+    let mut shown: Vec<Shown> = readings
         .iter()
         .flat_map(|reading| reading.shown.iter().copied())
         .collect();
@@ -179,29 +184,34 @@ fn choose_sites(
             best + ln(STARTING_DIVERSITY) > 0.0
         })
         .map(|group| CandidateSite {
-            position: first_position + group[0].key / 4,
-            base: (group[0].key % 4) as u8 + 1,
+            position: first_position + group[0].key / OTHER_ALLELES,
+            allele: (group[0].key % OTHER_ALLELES) as u8 + 1,
         })
         .collect();
     into.extend(chosen);
 }
 
-/// One sample's block: its bases that are not the reference's.
-fn read_shown_bases(reading: &mut BlockReading) {
+/// One sample's block: its alleles that are not the reference's.
+fn read_shown_alleles(reading: &mut BlockReading) {
     reading.shown.clear();
-    let first = reading.block.place().first_position().get();
+    let first = reading.block.place().first_position();
     for stored in reading.block.allele_reads() {
-        let reference = f64::from(stored.of(ShownAllele::Reference));
-        for base in 1..=4u32 {
-            let reads = stored.of(ShownAllele::ALL[base as usize]);
-            if reads > 0 {
-                reading.shown.push(ShownBase {
-                    key: (stored.position.get() - first) as u32 * 4 + base - 1,
-                    reads: capped_reads(reference, f64::from(reads)),
-                });
-            }
-        }
+        reading.shown.extend(shown_at(stored, first));
     }
+}
+
+/// The alleles with reads at one stored position of the block that starts at `first`, those of
+/// insertions and deletions included.
+fn shown_at(stored: &AlleleReads, first: Position) -> impl Iterator<Item = Shown> + '_ {
+    let reference = f64::from(stored.of(ShownAllele::Reference));
+    let offset = (stored.position.get() - first.get()) as u32;
+    (1..=OTHER_ALLELES).filter_map(move |allele| {
+        let reads = stored.of(ShownAllele::ALL[allele as usize]);
+        (reads > 0).then(|| Shown {
+            key: offset * OTHER_ALLELES + allele - 1,
+            reads: capped_reads(reference, f64::from(reads)),
+        })
+    })
 }
 
 /// Add one block to a sample's evidence: `sites` are the block's, `windows` its windows, numbered
@@ -225,7 +235,7 @@ fn add_block(
             EvidenceAtPosition::NoReads => [0, 0],
             EvidenceAtPosition::Counted(reads) => capped_reads(
                 f64::from(reads.of(ShownAllele::Reference)),
-                f64::from(reads.of(ShownAllele::ALL[usize::from(site.base)])),
+                f64::from(reads.of(ShownAllele::ALL[usize::from(site.allele)])),
             ),
             EvidenceAtPosition::ReferenceWithExpectedReads(reads) => capped_reads(reads, 0.0),
         };
@@ -266,8 +276,8 @@ fn add_block(
     let mut next = 0;
     for shown in &reading.shown {
         let site = CandidateSite {
-            position: first + shown.key / 4,
-            base: (shown.key % 4) as u8 + 1,
+            position: first + shown.key / OTHER_ALLELES,
+            allele: (shown.key % OTHER_ALLELES) as u8 + 1,
         };
         while next < sites.len() && sites[next] < site {
             next += 1;
@@ -314,7 +324,7 @@ pub(super) fn read_piece(
             .zip(&mut readings)
             .try_for_each(|(reader, reading)| {
                 reader.read_block(place, &mut reading.block)?;
-                read_shown_bases(reading);
+                read_shown_alleles(reading);
                 Ok::<(), SegmentDetectionError>(())
             })?;
         let before = evidence.sites.len();
@@ -349,4 +359,44 @@ pub(super) fn read_piece(
     }
     evidence.index_sites();
     Ok(evidence)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **An insertion or deletion is a site like a base is**: two copies that differ only by them
+    /// were invisible, and gave false heterozygotes at every one.
+    #[test]
+    fn a_site_is_chosen_for_an_indel_and_for_each_base_beside_it() {
+        let first = Position(1_000_001);
+        let stored = [
+            AlleleReads::for_tests(Position(1_000_001), [5, 0, 0, 0, 0, 6]),
+            AlleleReads::for_tests(Position(1_000_750), [4, 0, 0, 5, 0, 5]),
+        ];
+        let readings: Vec<BlockReading> = (0..4)
+            .map(|_| BlockReading {
+                shown: stored.iter().flat_map(|it| shown_at(it, first)).collect(),
+                ..BlockReading::default()
+            })
+            .collect();
+        let mut sites = Vec::new();
+        choose_sites(
+            &readings,
+            &ReadLikelihoodTable::new(),
+            &trial_shares(4),
+            1_000_001,
+            &mut sites,
+        );
+        let indel = ShownAllele::Other as u8;
+        let found: Vec<(u32, u8)> = sites.iter().map(|it| (it.position, it.allele)).collect();
+        assert_eq!(
+            found,
+            [
+                (1_000_001, indel),
+                (1_000_750, ShownAllele::G as u8),
+                (1_000_750, indel)
+            ]
+        );
+    }
 }

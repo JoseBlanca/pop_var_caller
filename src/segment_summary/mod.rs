@@ -100,6 +100,11 @@ pub struct AlleleReads {
 }
 
 impl AlleleReads {
+    #[cfg(test)]
+    pub(crate) fn for_tests(position: Position, reads: [u32; ShownAllele::COUNT]) -> Self {
+        Self { position, reads }
+    }
+
     /// The reads that show `allele`.
     #[must_use]
     pub fn of(&self, allele: ShownAllele) -> u32 {

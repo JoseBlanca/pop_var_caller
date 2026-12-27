@@ -446,8 +446,7 @@ its 1,794 false ones; HG06807, 424 of 471,064 and 655 of 4,365.
 
 ### Limits
 
-- **Differences between copies that are indels are not seen**: the psp's segment summary holds
-  single-base differences only. Adding them needs a new psp version.
+- **Differences between copies that are indels were not seen** when this was measured. §12 adds them.
 - **In a repeat family that most of the cohort has, the samples without it have some windows called
   duplicated** at 3 reads: 1 to 4 in 100 on made-up cohorts.
 - **It is slower**: 8.6 minutes for the 63 tomato accessions, 30 Mb, 14 threads, at full depth, in
@@ -458,3 +457,48 @@ its 1,794 false ones; HG06807, 424 of 471,064 and 655 of 4,365.
 written with a standard error of exactly zero, and `estimate-parameters` then refused its own file. It
 happened to SRS3394598 at full depth. The error now includes the width of the grid the coefficient is
 looked for on, 0.0029 at least.
+
+## 12. Insertions and deletions that differ between copies (2026-12-27)
+
+**The psp did not have to change.** Its segment summary already counts, at each stored position
+outside repeats, the reads with an insertion or deletion that starts there. The detection read only
+the counts of the four bases. It now follows an insertion or deletion as one more allele of the
+position. The summary does not say which one it is, so all those at a position count as one.
+
+**The stored counts can be used as they are.** In the second simulated cohort at 30 reads, true indel
+heterozygotes with at least 20 cases a kind show the variant in 46.7 to 50.1% of the reads, against
+49.5% for SNPs. None of the 8,977 homozygous reference genotypes at those indels had one stored.
+
+**Simulated cohorts, with the real commands:**
+
+| cohort, reads | right, §11 | right, now | false heterozygotes without the final filter, §11 | now | with the filter, now |
+|---|---:|---:|---:|---:|---:|
+| first, 3 | 135,192 | 135,137 | 129 | 87 | 84 |
+| first, 10 | 155,119 | 155,104 | 54 | 30 | 25 |
+| first, 30 | 156,018 | 156,002 | 31 | 12 | 10 |
+| second, 3 | 92,395 | 92,374 | 49 | 47 | 47 |
+| second, 10 | 103,368 | 103,374 | 21 | 19 | 19 |
+
+The second cohort at 30 reads had not finished when this was written. **In these cohorts the final
+filter has almost nothing left to remove**, at most 5 false heterozygotes.
+
+**Tomato: little changes.** Heterozygotes:
+
+| | | §11, with the filter | without | now, with the filter | without |
+|---|---|---:|---:|---:|---:|
+| all reads | SNPs with two alleles | 66,883 | 82,019 | 66,849 | 81,671 |
+| | sites with an indel | 16,944 | 18,653 | 16,857 | 18,158 |
+| 3 reads | SNPs with two alleles | 57,273 | 74,306 | 57,158 | 75,547 |
+| | sites with an indel | 7,530 | 8,425 | 7,912 | 8,826 |
+
+With the segments of §10, sites with an indel had 49,958 heterozygotes without the filter at full
+depth, and 15,443 at 3 reads. So most of what could be gained there had come already from the SNPs
+around them.
+
+**The humans, each alone, with the test program:** 777 of HG002's true variants are inside segments,
+for 732, and 296 of its false ones, for 282; in HG06807, 457 for 424 and 667 for 655.
+
+**Time:** 10.3 minutes for the tomato at full depth, for 8.6.
+
+**What is still not seen: differences inside repeats.** There the summary has the depth and no counts
+of alleles. Adding them would need a new version of the psp.

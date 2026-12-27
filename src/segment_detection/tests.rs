@@ -107,7 +107,7 @@ impl MadeUpCohort {
             core: 0..WINDOWS,
             sites: sites
                 .iter()
-                .map(|&(position, _)| CandidateSite { position, base: 2 })
+                .map(|&(position, _)| CandidateSite { position, allele: 2 })
                 .collect(),
             ..PieceEvidence::default()
         };
