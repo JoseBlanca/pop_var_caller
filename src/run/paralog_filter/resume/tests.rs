@@ -70,6 +70,7 @@ fn a_resume_point_is_read_back_as_it_was_written() {
         target_fdr: TargetFdr::try_new(0.01).expect("a target"),
         tag_instead_of_dropping: true,
         window_bases: 50_000,
+        carriers_are_left_out: true,
     };
     let metadata = the_metadata(&inbreeding);
     let ploidy = Ploidy::try_new(2).expect("two copies");
@@ -152,6 +153,7 @@ fn a_resume_point_from_another_spill_layout_is_refused() {
             target_fdr: TargetFdr::try_new(0.01).expect("a target"),
             tag_instead_of_dropping: false,
             window_bases: 0,
+            carriers_are_left_out: false,
         },
         &the_metadata(&inbreeding),
         Ploidy::try_new(2).expect("two copies"),

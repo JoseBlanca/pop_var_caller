@@ -1108,6 +1108,7 @@ fn a_file_without_the_deep_samples_rows_is_refused_by_the_command() {
         skip_contamination: false,
         sequencing_batches: None,
         start_from: None,
+        segments: None,
         threads: 0,
     })
     .expect("the cohort fits");
@@ -1252,4 +1253,73 @@ fn a_segments_file_of_other_psps_is_refused() {
         "{refusal}"
     );
     assert!(!with.output.exists());
+}
+
+/// **Parameters fitted with a segments file are used with that file and no other**: the fit leaves
+/// the sample out in its duplicated segment, records which file it was given, and a calling run
+/// given none or another is refused.
+#[test]
+fn parameters_fitted_with_segments_are_called_with_the_same_segments() {
+    use crate::calling::parameters_file::ParametersFile;
+    use crate::cli::estimate_parameters::{EstimateParametersArgs, run_estimate_parameters};
+    use crate::segment_detection::file::DuplicatedSegments;
+
+    let cohort = crate::cli::test_fixtures::a_varying_cohort_with_sequencing_errors_on_disk();
+    let args = psps_of_a_cohort_that_varies(&cohort);
+    let whole_contig =
+        DuplicatedSegments::of_one(0, 1, crate::cli::test_fixtures::VARYING_CONTIG.1 as u64);
+    let with = with_the_first_sample_duplicated(&args, whole_contig, "with.vcf");
+    let other = with_the_first_sample_duplicated(&args, Default::default(), "other.vcf");
+    let fit = |segments: &Option<std::path::PathBuf>, name: &str| {
+        let output = args.output.with_file_name(name);
+        run_estimate_parameters(&EstimateParametersArgs {
+            reference: args.reference.clone(),
+            catalog: args.catalog.clone(),
+            psps: args.psps.clone(),
+            output: output.clone(),
+            force: true,
+            log: None,
+            ploidy: 2,
+            inbreeding: None,
+            str_param_estimates_at_once: None,
+            skip_contamination: false,
+            sequencing_batches: None,
+            start_from: None,
+            segments: segments.clone(),
+            threads: 0,
+        })
+        .expect("the cohort fits");
+        output
+    };
+    let fitted = fit(&with.segments, "with.parameters.toml");
+    let read = |path: &Path| {
+        ParametersFile::from_toml(&std::fs::read_to_string(path).expect("it reads"))
+            .expect("it parses")
+    };
+    let section = read(&fitted).autozygosity.expect("the section");
+    assert!(section.segments_file.is_some() && section.by_sample.is_empty());
+    // The sample left out everywhere changes what the others are fitted with.
+    let without = fit(&None, "without.parameters.toml");
+    assert_ne!(
+        read(&fitted).ordinary_site_prior,
+        read(&without).ordinary_site_prior
+    );
+
+    let calls = |run: &CallFromPspsArgs, parameters: &Path| {
+        run_call_from_psps(&CallFromPspsArgs {
+            parameters: Some(parameters.to_path_buf()),
+            defaults: false,
+            ..run.clone()
+        })
+    };
+    for run in [&args, &other] {
+        let refusal = calls(run, &fitted).expect_err("not the file it was fitted with");
+        assert!(
+            matches!(refusal, CallFromPspsCliError::Segments(_)),
+            "{refusal}"
+        );
+    }
+    calls(&with, &fitted).expect("the file it was fitted with");
+    calls(&with, &without).expect("parameters fitted without segments");
+    calls(&args, &without).expect("a run without segments");
 }

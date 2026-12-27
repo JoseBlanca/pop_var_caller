@@ -55,7 +55,9 @@ use crate::cli::inbreeding_segments::{self, AutozygosityStepError};
 use crate::cli::psp_inputs::{PspArgumentRefusal, psps_named};
 use crate::cli::run_ground::{self, GroundError};
 use crate::cli::run_output::{self, LogFileError};
-use crate::cli::segments_of_the_run::SegmentsOfTheRun;
+use crate::cli::segments_of_the_run::{
+    SegmentsOfTheRun, refuse_parameters_fitted_with_other_segments,
+};
 use crate::fasta::ContigList;
 use crate::parameter_estimation::joint::loci::ReferenceDigest;
 use crate::read::input::read_groups::ReadGroups;
@@ -164,7 +166,8 @@ pub struct CallFromPspsArgs {
     ///
     /// A sample gets `./.` inside the segments it carries duplicated, where its reads come from
     /// several copies, and adds nothing to those sites; the other samples are called there as
-    /// anywhere. Each sample's inbreeding along the genome is taken from this file too, in place of
+    /// anywhere, and the hidden-duplication filter looks for the duplications still left, also where
+    /// the samples without one differ among themselves. Each sample's inbreeding along the genome is taken from this file too, in place of
     /// the segments beside the parameters file, unless `--no-inbreeding-segments` is given. Only
     /// at ploidy 2. Cannot be used with `--refine-genotypes`, which would fill those `./.` in.
     #[arg(long, value_name = "FILE", conflicts_with = "refine_genotypes")]
@@ -506,7 +509,11 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         args.advanced.hidden_dup_tag,
     )
     .map_err(|source| CallFromPspsCliError::ParalogTargetIsNotAFraction { source })?
-    .map(|asked| asked.with_window(args.advanced.hidden_dup_window));
+    .map(|asked| {
+        asked
+            .with_window(args.advanced.hidden_dup_window)
+            .with_the_carriers_left_out(args.segments.is_some())
+    });
 
     let asked_ploidy = calling_run::ploidy_asked_for(args.calling.ploidy)?;
     let candidate_selection =
@@ -759,6 +766,9 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
             &contig_names,
         )?),
     };
+    if let Some(parameters) = args.parameters.as_deref() {
+        refuse_parameters_fitted_with_other_segments(parameters, segments.as_ref())?;
+    }
     let caller = match &segments {
         Some(segments) => caller.with_duplicated_segments(segments.duplicated()),
         None => caller,

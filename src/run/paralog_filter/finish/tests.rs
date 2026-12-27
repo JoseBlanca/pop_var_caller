@@ -145,6 +145,7 @@ fn an_ordinary_request() -> WhatTheOperatorAskedFor {
         target_fdr: TargetFdr::try_new(0.01).expect("a target"),
         tag_instead_of_dropping: false,
         window_bases: 0,
+        carriers_are_left_out: false,
     }
 }
 

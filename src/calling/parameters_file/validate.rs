@@ -3067,6 +3067,7 @@ mod tests {
         use crate::calling::parameters_file::{Autozygosity, AutozygosityRow};
         let section = || {
             Some(Autozygosity {
+                segments_file: None,
                 by_sample: vec![AutozygosityRow {
                     sample: "plant_a".to_owned(),
                     autozygous_segment_bp: 812_345.0,

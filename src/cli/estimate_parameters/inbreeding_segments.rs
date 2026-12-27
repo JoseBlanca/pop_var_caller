@@ -51,6 +51,7 @@ use crate::cli::inbreeding_segments::{
 use crate::read::input::reference::OpenReference;
 use crate::reference_info::ReferenceInfo;
 use crate::run::{OpenPspCohort, PspVariantCaller, Segmentation, StoredCohortInputs};
+use crate::segment_detection::file::DuplicatedSegments;
 use crate::types::{GenomeRegion, InbreedingF};
 
 /// **How much memory the fit's batch of samples' likelihoods may take**, in bytes, which sets how
@@ -117,6 +118,9 @@ pub(super) struct WhatTheStepWalks<'a> {
     pub reference: Arc<ReferenceInfo>,
     /// The ground the psps were walked over, cut by their repeat criteria.
     pub segmentation: Segmentation,
+    /// Each sample's duplicated segments, in sample-name order, where it is taken as without reads;
+    /// empty for a run without a segments file.
+    pub duplicated: Vec<DuplicatedSegments>,
 }
 
 /// What the step hands back for `estimate-parameters` to write.
@@ -156,6 +160,36 @@ pub(super) fn estimate_the_segments(
     estimated
 }
 
+/// **The first pass for its misplacement tables alone**, on a run whose segments come from a file:
+/// `fitted` with the rows of the samples too shallow to be fitted from their census.
+pub(super) fn fit_the_shallow_samples_tables(
+    fitted: ParametersFile,
+    output: &Path,
+    walked: WhatTheStepWalks<'_>,
+) -> Result<ParametersFile, AutozygosityStepError> {
+    let emission_path = scratch_beside(output, "autozygosity_emissions.partial");
+    let first = first_pass_over_the_psps(&fitted.to_toml(), output, &emission_path, walked);
+    let _ = std::fs::remove_file(&emission_path);
+    with_the_first_passs_tables(fitted, first?.misplacement, output)
+}
+
+/// `file` with the misplacement rows the first pass fitted, as a run reads it back.
+fn with_the_first_passs_tables(
+    mut file: ParametersFile,
+    section: Option<crate::calling::parameters_file::Misplacement>,
+    output: &Path,
+) -> Result<ParametersFile, AutozygosityStepError> {
+    let Some(section) = section else {
+        return Ok(file);
+    };
+    for line in first_pass_misplacement::report_lines(&section) {
+        tracing::info!("{line}");
+    }
+    file.misplacement = Some(section);
+    file.format_version = file.format_version.max(FORMAT_THAT_ADDED_THE_MISPLACEMENT);
+    parsed(&file.to_toml(), output)
+}
+
 /// [`estimate_the_segments`], with the scratch file the first pass writes its emissions to.
 fn estimate_with_emissions_at(
     fitted_text: &str,
@@ -170,15 +204,8 @@ fn estimate_with_emissions_at(
     // wrote, which shaped the segments. The file is carried as text between the steps, as it
     // was when each step read it back from the disk, so the bytes written do not depend on
     // which command runs the step.
-    let mut file = parsed(fitted_text, output)?;
-    if let Some(section) = first.misplacement {
-        for line in first_pass_misplacement::report_lines(&section) {
-            tracing::info!("{line}");
-        }
-        file.misplacement = Some(section);
-        file.format_version = file.format_version.max(FORMAT_THAT_ADDED_THE_MISPLACEMENT);
-        file = parsed(&file.to_toml(), output)?;
-    }
+    let file = parsed(fitted_text, output)?;
+    let file = with_the_first_passs_tables(file, first.misplacement, output)?;
     let fingerprint = fingerprint_of(file.clone(), &first.psps)?;
     let fit = fit_every_sample(emission_path, first.emission, &first.sample_names, &file)?;
 
@@ -349,6 +376,11 @@ fn first_pass_over_the_psps(
         crate::run::records::DEFAULT_MIN_SITE_QUALITY,
         crate::calling::quality::artifact_correction::DEFAULT_LOW_BASE_QUALITY_WEIGHT,
     ));
+    let caller = if walked.duplicated.is_empty() {
+        caller
+    } else {
+        caller.with_duplicated_segments(walked.duplicated)
+    };
     let sample_names: Vec<String> = caller.sample_names().map(str::to_owned).collect();
     let contig_names: Vec<String> = contigs
         .entries
@@ -871,6 +903,7 @@ mod tests {
             skip_contamination: false,
             sequencing_batches: None,
             start_from: None,
+            segments: None,
             threads: 0,
         };
         let (file, _) = fit_and_assemble(&args).expect("the cohort fits");
@@ -927,6 +960,7 @@ mod tests {
                     psps: cohort.paths(),
                     reference: with_checksums,
                     segmentation,
+                    duplicated: Vec::new(),
                 },
             )
             .expect("the first pass runs");
@@ -971,6 +1005,7 @@ mod tests {
                 psps: &psps,
                 reference: with_checksums,
                 segmentation,
+                duplicated: Vec::new(),
             },
         )
         .expect("the step runs");

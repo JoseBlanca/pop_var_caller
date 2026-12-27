@@ -926,6 +926,14 @@ mod tests {
         )
     }
 
+    /// The model of a run whose carriers are left out in their duplicated segments.
+    fn either_allele() -> ParalogModelParams {
+        ParalogModelParams {
+            one_copy_samples_carry_either_allele: true,
+            ..Default::default()
+        }
+    }
+
     fn score(samples: &[Option<SampleObservation>]) -> ParalogScore {
         let sds = vec![SIGMA0; samples.len()];
         score_locus_for_paralogy(
@@ -1028,6 +1036,8 @@ mod tests {
         for (case, samples, params) in [
             ("ordinary", &ordinary, ParalogModelParams::default()),
             ("inbred hets", &inbred_hets, ParalogModelParams::default()),
+            ("ordinary, either allele", &ordinary, either_allele()),
+            ("inbred hets, either allele", &inbred_hets, either_allele()),
             ("carriers, grid from zero", &carriers, from_zero),
         ] {
             let inbreeding: Vec<f64> = samples
@@ -1068,19 +1078,17 @@ mod tests {
             samples
         };
         let cohort = |hets, depth, reads, f| {
-            score(&locus(hets, depth, reads, f)).paralog_log_likelihood_ratio
+            let samples = locus(hets, depth, reads, f);
+            let inbreeding = vec![f; samples.len()];
+            score_locus_for_paralogy(
+                &LocusObservations { samples: &samples },
+                &vec![SIGMA0; samples.len()],
+                &ParalogScorePrecompute::new(&either_allele(), &inbreeding, samples.len()),
+            )
+            .paralog_log_likelihood_ratio
         };
         // Production's model cannot explain the 18 and keeps the site.
-        let samples = locus(22, 1.8, 36, 0.95);
-        let production = ParalogModelParams {
-            one_copy_samples_carry_either_allele: false,
-            ..Default::default()
-        };
-        let old = score_locus_for_paralogy(
-            &LocusObservations { samples: &samples },
-            &vec![SIGMA0; samples.len()],
-            &ParalogScorePrecompute::new(&production, &vec![0.95; samples.len()], samples.len()),
-        );
+        let old = score(&locus(22, 1.8, 36, 0.95));
         assert!(old.paralog_log_likelihood_ratio < -20.0);
         assert!(cohort(22, 1.8, 36, 0.95) > 20.0);
         assert!(cohort(0, 1.0, 20, 0.95) < -1.0);
