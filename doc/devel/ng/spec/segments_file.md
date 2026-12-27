@@ -1,0 +1,84 @@
+# ng — the segments file
+
+*Reference, 2026-12-27. Written by `pvc detect-segments`, read by `estimate-parameters --segments`
+and `call-from-psps --segments`. How the segments are found is in
+[`../impl_plan/duplicated_and_inbred_segments.md`](../impl_plan/duplicated_and_inbred_segments.md)
+§4.1 and §7; the code is `src/segment_detection/file.rs`.*
+
+## 1. What it is for
+
+Some samples of a cohort carry a stretch of the genome in more copies than the reference has. Their
+reads from every copy land on the one the reference shows, and where the copies differ the sample
+looks heterozygous. The file says, for each sample, where those **duplicated segments** are, so that
+the sample is called `./.` there and the other samples are called as usual.
+
+The file also says how inbred each sample is **along its genome**: a selfed line is homozygous
+almost everywhere, except where a segment came in from a recent cross. Calling uses the coefficient
+of the place it is calling.
+
+Both are optional. A run without the file treats each chromosome as one segment that is not
+duplicated, with the sample's genome-wide inbreeding coefficient.
+
+## 2. An example
+
+Fields are separated by tabs; they are aligned here for reading.
+
+```text
+##pvc-segments=1
+##psp-set-digest=d0f5f8638bf7f451
+sample      C01  segments  0.787369  0.5143  0.9979  9500  2  2
+duplicated  C01  chr01     177001    182000  4.00    1.000
+duplicated  C01  chr01     415001    419500  3.00    0.999
+inbreeding  C01  chr01     1         0.989800
+inbreeding  C01  chr01     2310001   0.012400
+sample      C02  not_inbred  0.041200  0.0000  0.9120  0  0  0
+```
+
+C01 carries two duplicated segments, of 5,000 and 4,500 bases. It is inbred from the start of
+`chr01` to position 2,310,000, and not inbred from there on.
+
+## 3. The lines
+
+**Positions are 1-based and both ends are inside.** Contigs are named as in the reference.
+
+The first two lines are the format, `1`, and the digest of the psps the segments were found in. The
+digest covers each psp's sample name and its closing record, in any order of the files.
+
+Each sample has one `sample` line, followed by its own lines:
+
+| line | fields after the sample's name |
+|---|---|
+| `sample` | outcome (§4); inbreeding coefficient over the genome; how often inbred and not inbred genome alternate, per megabase; share of the genome where the two are told apart with a probability of 0.9 or more; duplicated bases; number of `duplicated` lines; number of `inbreeding` lines |
+| `duplicated` | contig; first position; last position; copies, on average over the segment; probability that it is duplicated, on average over the segment |
+| `inbreeding` | contig; first position; inbreeding coefficient |
+
+An `inbreeding` line holds from its position to the next one's on the same contig, or to the
+contig's end. The coefficient of a place is judged from the genome around it and not from the place
+itself: calling multiplies it by the reads of that same place, which would otherwise count twice.
+
+## 4. The outcome of a sample
+
+| outcome | what it means | how the sample is called |
+|---|---|---|
+| `segments` | inbred segments were found and can be trusted | with its `inbreeding` lines |
+| `not_inbred` | no inbred segment was found | at its genome-wide coefficient |
+| `untrustworthy` | inbred and not inbred genome alternate more than 5 times a megabase, or fewer than 75 of every 100 windows are told apart | at its genome-wide coefficient |
+| `too_few_samples` | the cohort has fewer than 5 samples, and no segments were looked for | at its genome-wide coefficient |
+
+The genome-wide coefficient is the one in the parameters file. A coefficient the user gave with
+`--inbreeding` is used everywhere, whatever the outcome.
+
+**Duplicated segments count whatever the outcome.**
+
+## 5. When a file is refused
+
+- **The psps are not the ones it was made from.** Each sample is judged beside the others, so its
+  segments can change when a sample is added, removed or written again.
+- **It is cut short or altered**: a sample has fewer or more lines than its `sample` line says,
+  its segments are out of order or overlap, or a contig is not in the reference.
+- **The parameters were fitted with another segments file, or this run was given none.** Such
+  parameters describe the samples without their duplicated segments. `[autozygosity]` in the
+  parameters file holds the digest of the segments file (`segments_file`).
+
+Parameters fitted **without** a segments file can be used with one. The run warns that their numbers
+include the reads of the duplicated segments.

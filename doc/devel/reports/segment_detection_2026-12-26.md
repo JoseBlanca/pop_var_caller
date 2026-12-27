@@ -326,3 +326,40 @@ depths, are what correct calls would show, not proof of them.
 `estimate-parameters`' own check on inbred segments go from 20 to 29 at full depth and from 20 to 46 at
 3 reads, where this program passes 63 and 58. That command should therefore take the inbred segments
 found here and not look for them again.
+
+## 10. Which duplication filter to use with the segments (2026-12-27)
+
+§9 changed two things at once: the filter at the end, and the segments. The missing set is **today's
+filter with the segments**.
+
+**Simulated cohorts:** the same genotypes as the corrected filter with the segments in five of the six
+runs. In the first cohort at 30 reads, 233 false heterozygotes against 183.
+
+**Tomato, SNPs with two alleles, both sets with the segments:**
+
+| | filter | sites | heterozygotes | differ between 3 reads and all, in 10,000 |
+|---|---|---:|---:|---:|
+| all reads | today's | 511,688 | 114,041 | 21.9 |
+| | corrected | 506,767 | 86,814 | 16.6 |
+| 3 reads | today's | 500,568 | 73,100 | |
+| | corrected | 499,205 | 67,904 | |
+
+**The heterozygotes that only today's filter keeps look like copies the reference lacks.** At full
+depth, for every site called with today's filter:
+
+| | sites with a heterozygote | heterozygotes | a site, on average | with fewer than 3 variant reads in 10 | at sites with 10 or more heterozygous samples |
+|---|---:|---:|---:|---:|---:|
+| the corrected filter keeps the site | 60,970 | 86,256 | 1.4 | 9% | 11% |
+| only today's filter keeps it | 4,314 | 27,785 | 6.4 | 33% | 61% |
+
+Lines this inbred are rarely heterozygous at one site in ten or more accessions at once. Copies that
+the reference lacks do look like that, and they show fewer variant reads than half. There is no truth
+here to count how many of the 27,785 are false.
+
+**So the corrected filter is used when a run is given segments, and today's when it is not** (§9: alone,
+the corrected one misses more true variants than today's in all six simulated runs).
+
+**Correction to §4 and §6: the inbred segments of the tomato.** The data stop at 30 Mb. The program
+that held the genome whole continued each last segment to the end of the chromosome, at 91 Mb, so its
+total length of inbred segments was 5,593 Mb where 1,820 Mb have reads. The two-pass program stops at
+the reads. Within the first 30 Mb the two agree on every inbred segment's length, to 1 base in 1,000.

@@ -270,37 +270,54 @@ overlap; memory and time at 63, 252 and 1,008 samples, the last two cloned.
 
 ### 7.3 `estimate-parameters`
 
-What a sample shows inside its own duplicated segments is left out; the other samples' reads there
-stay. Each kind of evidence allows it differently:
+**Built 2026-12-27**, except for the third row of the table. What a sample shows inside its own
+duplicated segments is left out; the other samples' reads there stay. Each kind of evidence allows
+it differently:
 
 | evidence | where its position is | what is done |
 |---|---|---|
-| SNP and indel sites, and contamination, which is fitted from them | known | left out as "not walked" when the census is read |
-| repeats | known, by their order | left out in the same place, with their share of the bases compared |
-| sites for the misplaced-read table of samples at 15 reads or more | **dropped when the psp is written** | the position is stored with each site: a new census version, psps made again |
+| SNP and indel sites, and contamination, which is fitted from them | known | left out as "not walked" when the census is read (`joint/census/left_out.rs`) |
+| repeats | known, by their order | left out in the same place, with their share of the bases compared; the reads that cross no repeat stay, because only their total is kept |
+| sites for the misplaced-read table of samples at 15 reads or more | **dropped when the psp is written** | not built: the position has to be stored with each site, which is a new census version, and the psps made again |
 | base-quality tables and misreads after runs | summed over the genome | left as they are: a read in a duplication is misread as often as any other |
 
 The last row has one exception to check: a difference between the copies can be counted as a misread.
 
 **The inbred segments come from the file**, and are not looked for again. The pass over the psp
-records then has one use left, the misplaced-read tables of samples below 15 reads. It leaves out
-their duplicated segments too, and is skipped when no sample needs it.
+records has one use left, the misplaced-read tables of samples below 15 reads in a cohort. It leaves
+out their duplicated segments too, and is skipped when no sample needs it.
+
+The parameters file records the digest of the segments file. `call-from-psps` refuses such parameters
+without that same file: they describe the samples without their duplicated segments.
 
 ### 7.4 `call-from-psps`
 
+**Built 2026-12-27.**
+
 - **Duplicated segments:** a sample's records that touch one of its duplicated segments are dropped as
   its psp is read, where records before the wanted region already are. The sample then has no reads
-  there: `./.`, nothing added to allele frequencies, QUAL or the final filter. The step that fills
-  genotypes from nearby sites must not fill these.
-- **Inbred segments:** calling needs the probability that a site is inbred *judged from the other
-  sites*, or the site's own reads count twice. The detection's probability of a window includes the
-  window's own sites, so it has to give a second one without them.
+  there: `./.`, nothing added to allele frequencies, QUAL or the final filter.
+- **Inbred segments:** the coefficient of a window is judged from the other windows, because calling
+  multiplies it by the reads of that same window, which would otherwise count twice.
+- **The final filter** uses the corrected model of §3 when it is given segments, and today's model
+  when it is not. The report's §10 has the comparison.
+- **`--refine-genotypes` is refused together with `--segments`** for now: it fills genotypes of
+  samples without reads from the sites around, and would fill these.
 
 ### 7.5 The ends of a duplicated segment
 
-Up to 250 bases of a duplication stay outside, because windows are 500 bases long. In the first
-simulated cohort at 30 reads this left 113 more false heterozygotes in carriers, at 6 sites. The two
-windows at each end are to be judged again in steps of 100 bases, the summary's own depth windows.
+**Not built.** Windows are 500 bases long, so an end is misplaced by about 100 bases on average, in
+or out. What that costs in the six simulated cohorts, counting the false heterozygotes of carriers in
+the part of the duplication left outside:
+
+| cohort | 3 reads | 10 reads | 30 reads |
+|---|---:|---:|---:|
+| first (720 ends) | 12 | 7 | 174, at 15 sites |
+| second (324 ends) | 1 | 5 | 6 |
+
+So it matters at high depth only. The two windows at each end would be judged again in steps of 100
+bases, the summary's own depth windows. That needs the depth of those steps kept, and the carriers
+that share an end judged together.
 
 ### 7.6 Order
 
