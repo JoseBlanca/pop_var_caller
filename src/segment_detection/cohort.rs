@@ -6,9 +6,10 @@
 //! exactly what the others put in.
 
 use super::chain::{
-    CLUSTERS, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, INBRED, RANDOM,
+    DENSE, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, FIXED, INBRED, Leans, PATCHES,
+    RANDOM,
 };
-use super::read_split::{COPY_NUMBERS, ReadLikelihood};
+use super::read_split::{COPY_NUMBERS, PATCH_SHARES, ReadLikelihood};
 use super::track::RoundedStates;
 use crate::calling::local_inbreeding::model::AUTOZYGOUS_COEFFICIENT;
 use crate::float::{exp, ln};
@@ -42,6 +43,12 @@ const VARIES_EXTRA_ALTERNATIVE: usize = 1;
 const REFERENCE_EXTRA_ALTERNATIVE: usize = 2;
 const ALTERNATIVE_EXTRA_REFERENCE: usize = 3;
 const ALL_ALTERNATIVE: usize = 4;
+/// The arrangements whose extra copies, or distant chromosome, carry the alternative allele.
+const EXTRA_ALTERNATIVE: [usize; 3] = [
+    VARIES_EXTRA_ALTERNATIVE,
+    REFERENCE_EXTRA_ALTERNATIVE,
+    ALL_ALTERNATIVE,
+];
 /// Every other arrangement's likelihood is kept relative to this one's.
 const ALL_REFERENCE: usize = 5;
 
@@ -89,6 +96,10 @@ impl SiteSums {
     }
 }
 
+/// The shares of carriers among the samples at which [`WindowSums::joint`] is held, each as likely
+/// beforehand.
+const CARRIER_SHARES: [f64; 6] = [0.02, 0.05, 0.12, 0.3, 0.6, 0.9];
+
 /// **What the samples together show of a window.**
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct WindowSums {
@@ -97,8 +108,10 @@ pub(super) struct WindowSums {
     /// Samples in which a duplication starts at the window, and in which one ended before it.
     pub starts: i64,
     pub ends: i64,
-    /// The same of clusters of misplaced reads.
+    /// The same of clusters of heterozygotes, of either kind.
     pub clustered: i64,
+    /// Samples in a cluster where another copy's reads are placed.
+    pub patches: i64,
     pub cluster_starts: i64,
     pub cluster_ends: i64,
     /// Chromosomes of the samples with one copy that have reads here.
@@ -112,6 +125,11 @@ pub(super) struct WindowSums {
     pub depth_excess: i64,
     pub depth_excess_squared: i64,
     pub depth_samples: i64,
+    /// **Whether there is anything here at all, all the samples together**: the logarithm of the
+    /// likelihood of everybody's evidence if this share of them carries [`DENSE`] heterozygotes,
+    /// [`PATCHES`] of another copy, or a duplication, over that if nobody does. Ten samples that
+    /// each lean a little are strong evidence, though none is by itself.
+    joint: [[i64; CARRIER_SHARES.len()]; 3],
 }
 
 impl WindowSums {
@@ -120,6 +138,7 @@ impl WindowSums {
         self.starts += other.starts;
         self.ends += other.ends;
         self.clustered += other.clustered;
+        self.patches += other.patches;
         self.cluster_starts += other.cluster_starts;
         self.cluster_ends += other.cluster_ends;
         self.chromosomes += other.chromosomes;
@@ -127,6 +146,14 @@ impl WindowSums {
         self.depth_excess += other.depth_excess;
         self.depth_excess_squared += other.depth_excess_squared;
         self.depth_samples += other.depth_samples;
+        for (sum, more) in self
+            .joint
+            .iter_mut()
+            .flatten()
+            .zip(other.joint.iter().flatten())
+        {
+            *sum += more;
+        }
     }
     pub(super) fn without(&self, own: &Self) -> Self {
         Self {
@@ -134,6 +161,7 @@ impl WindowSums {
             starts: self.starts - own.starts,
             ends: self.ends - own.ends,
             clustered: self.clustered - own.clustered,
+            patches: self.patches - own.patches,
             cluster_starts: self.cluster_starts - own.cluster_starts,
             cluster_ends: self.cluster_ends - own.cluster_ends,
             chromosomes: self.chromosomes - own.chromosomes,
@@ -141,7 +169,29 @@ impl WindowSums {
             depth_excess: self.depth_excess - own.depth_excess,
             depth_excess_squared: self.depth_excess_squared - own.depth_excess_squared,
             depth_samples: self.depth_samples - own.depth_samples,
+            joint: std::array::from_fn(|kind| {
+                std::array::from_fn(|share| self.joint[kind][share] - own.joint[kind][share])
+            }),
         }
+    }
+
+    /// **The chance that one more sample carries what these show together**: dense heterozygotes,
+    /// patches and a duplication. For each, the chance that it is what lies here, `beforehand` before
+    /// looking at them, times the share that carries it. The three compete: only one lies here.
+    pub(super) fn carried_by_the_next(&self, beforehand: f64) -> [f64; 3] {
+        let sums = self.joint.map(|by_share| by_share.map(real));
+        let top = sums.iter().flatten().copied().fold(0.0, f64::max);
+        let mut total = (1.0 - 3.0 * beforehand) * exp(-top);
+        let carried = sums.map(|by_share| {
+            let mut carried = 0.0;
+            for (sum, share) in by_share.into_iter().zip(CARRIER_SHARES) {
+                let likelihood = beforehand * exp(sum - top) / CARRIER_SHARES.len() as f64;
+                total += likelihood;
+                carried += share * likelihood;
+            }
+            carried
+        });
+        carried.map(|carried| carried / total)
     }
 
     /// **The depth that the window gives every sample, over what its GC content does**: the mean
@@ -166,13 +216,21 @@ pub(super) fn duplicated(states: &RoundedStates) -> u32 {
         .sum()
 }
 
-/// The probability of a cluster of misplaced reads, in 255ths.
+/// The probability of a cluster of heterozygotes, of either kind, in 255ths.
 fn clustered(states: &RoundedStates) -> u32 {
-    states[CLUSTERS].iter().map(|&p| u32::from(p)).sum()
+    states[DENSE.start..PATCHES.end]
+        .iter()
+        .map(|&p| u32::from(p))
+        .sum()
+}
+
+/// The probability of a cluster where another copy's reads are placed, in 255ths.
+pub(super) fn patches(states: &RoundedStates) -> u32 {
+    states[PATCHES].iter().map(|&p| u32::from(p)).sum()
 }
 
 /// The probability of the states that teach where the heterozygotes are ([`ARRANGEMENTS`]), in
-/// 255ths: duplicated, a distant chromosome, misplaced reads.
+/// 255ths: duplicated, a distant chromosome, dense heterozygotes, patches of another copy.
 fn teaching(states: &RoundedStates) -> u32 {
     states[DIVERGED..].iter().map(|&p| u32::from(p)).sum()
 }
@@ -183,6 +241,7 @@ pub(super) fn window_part(
     before: Option<&RoundedStates>,
     mean_reads: f64,
     relative_depth: f64,
+    leans: Leans,
 ) -> WindowSums {
     let share = |p: u32| f64::from(p) / 255.0;
     let now = duplicated(states);
@@ -205,12 +264,14 @@ pub(super) fn window_part(
         starts: whole(share(now.saturating_sub(then))),
         ends: whole(share(then.saturating_sub(now))),
         clustered: whole(share(clustered_now)),
+        patches: whole(share(patches(states))),
         cluster_starts: whole(share(clustered_now.saturating_sub(clustered_then))),
         cluster_ends: whole(share(clustered_then.saturating_sub(clustered_now))),
         chromosomes: whole(
             has_reads
                 * share(
                     u32::from(states[INBRED])
+                        + u32::from(states[FIXED])
                         + 2 * (u32::from(states[RANDOM]) + u32::from(states[DIVERGED])),
                 ),
         ),
@@ -218,6 +279,9 @@ pub(super) fn window_part(
         depth_excess: whole(one_copy * excess),
         depth_excess_squared: whole(one_copy * excess * excess),
         depth_samples: whole(one_copy),
+        joint: leans.map(|lean| {
+            CARRIER_SHARES.map(|share| whole(ln(1.0 - share + share * f64::from(lean))))
+        }),
     }
 }
 
@@ -269,6 +333,16 @@ fn diverged_likelihoods(one_copy: &[f32; 3], frequency: f64) -> [f64; ARRANGEMEN
     likelihoods
 }
 
+/// The same where the distant chromosome is on both sides.
+#[inline]
+fn fixed_likelihoods(one_copy: &[f32; 3]) -> [f64; ARRANGEMENTS] {
+    let mut likelihoods = [f64::from(one_copy[0]); ARRANGEMENTS];
+    for arrangement in EXTRA_ALTERNATIVE {
+        likelihoods[arrangement] = f64::from(one_copy[2]);
+    }
+    likelihoods
+}
+
 /// A likelihood no reads fall below, whatever the state: one site in a million is wrong in a way
 /// the model does not know.
 const UNEXPLAINED: f64 = 1e-6;
@@ -286,7 +360,10 @@ pub(super) fn site_part(
     }
     let share = |state: usize| f64::from(states[state]) / 255.0;
     let genotypes = proportions(frequency);
-    let (inbred, random) = (share(INBRED), share(RANDOM) + share(DIVERGED));
+    let (inbred, random) = (
+        share(INBRED) + share(FIXED),
+        share(RANDOM) + share(DIVERGED),
+    );
     let expected_share = |genotypes: &[f64; 3]| {
         let one = genotypes[1] * f64::from(likelihood.one_copy[1]);
         let two = genotypes[2] * f64::from(likelihood.one_copy[2]);
@@ -299,12 +376,11 @@ pub(super) fn site_part(
         );
         part.chromosomes = whole(inbred + 2.0 * random);
     }
-    // Misplaced reads show heterozygotes at the share of any of the other states.
-    let each = 1.0 / (COPY_NUMBERS + 1) as f64;
-    let [in_inbred, in_random, in_diverged] =
-        std::array::from_fn(|around| each * share(CLUSTERS.start + around));
-    let diverged = share(DIVERGED) + in_inbred + in_random + in_diverged;
-    let clusters = [in_inbred, in_random + in_diverged];
+    let diverged = share(DIVERGED) + DENSE.map(share).sum::<f64>();
+    let patch = [
+        share(PATCHES.start) + share(PATCHES.start + FIXED),
+        share(PATCHES.start + 1) + share(PATCHES.start + 2),
+    ];
     let teaches = f64::from(teaching(states)) / 255.0;
     if teaches > 0.0 {
         let mut mixed = [UNEXPLAINED; ARRANGEMENTS];
@@ -313,13 +389,23 @@ pub(super) fn site_part(
             .enumerate()
         {
             for copies in 0..COPY_NUMBERS {
-                let weight = (share(first + copies) + clusters[around]) / teaches;
+                let weight = share(first + copies) / teaches;
                 if weight > 0.0 {
-                    let here =
-                        arrangement_likelihoods(&likelihood.duplicated[copies], &genotypes[around]);
-                    for (sum, value) in mixed.iter_mut().zip(here) {
-                        *sum += weight * value;
+                    for by_extra in [
+                        &likelihood.duplicated[copies],
+                        &likelihood.duplicated_in_part[copies],
+                    ] {
+                        let here = arrangement_likelihoods(by_extra, &genotypes[around]);
+                        for (sum, value) in mixed.iter_mut().zip(here) {
+                            *sum += 0.5 * weight * value;
+                        }
                     }
+                }
+            }
+            if patch[around] > 0.0 {
+                let here = arrangement_likelihoods(&likelihood.patch, &genotypes[around]);
+                for (sum, value) in mixed.iter_mut().zip(here) {
+                    *sum += patch[around] / teaches * value;
                 }
             }
         }
@@ -327,6 +413,15 @@ pub(super) fn site_part(
             let here = diverged_likelihoods(&likelihood.one_copy, frequency);
             for (sum, value) in mixed.iter_mut().zip(here) {
                 *sum += diverged / teaches * value;
+            }
+        }
+        let fixed = share(FIXED);
+        if fixed > 0.0 {
+            for (sum, value) in mixed
+                .iter_mut()
+                .zip(fixed_likelihoods(&likelihood.one_copy))
+            {
+                *sum += fixed / teaches * value;
             }
         }
         let reference = ln(mixed[ALL_REFERENCE]);
@@ -346,6 +441,9 @@ pub(super) struct SiteExpectation {
     /// The probability of each arrangement of a carrier's copies, or of a distant chromosome and
     /// the one beside it.
     arrangements: [f64; ARRANGEMENTS],
+    /// Of the chance that a copy differs here, the part that rests on how often copies differ, and
+    /// not on what the other samples show.
+    unheralded: f64,
 }
 
 /// The rates the expectation of a site rests on.
@@ -366,14 +464,24 @@ pub(super) struct SiteRates {
 pub(super) struct SiteJudgement {
     /// Inbred, not inbred, one distant chromosome.
     pub one_copy: [f64; 3],
+    /// Inbred, with the distant chromosome on both sides.
+    pub fixed: f64,
     /// By genome around and copy number.
     pub duplicated: [[f64; COPY_NUMBERS]; 2],
+    /// The same where only some of the extra copies' reads are placed here.
+    pub duplicated_in_part: [[f64; COPY_NUMBERS]; 2],
+    /// Some of another copy's reads placed here, by genome around and by their share.
+    pub patch: [[f64; PATCH_SHARES]; 2],
     /// If inbred: the chance that the site is a false heterozygote.
     pub false_heterozygote: f64,
     /// If one chromosome is distant: the chance that it differs from the other.
     pub chromosomes_differ: f64,
+    /// If the distant chromosome is on both sides: the chance that it differs from the reference.
+    pub fixed_differs: f64,
     /// If duplicated: the chance that the copies differ.
     pub copies_differ: f64,
+    /// [`SiteExpectation::unheralded`].
+    pub unheralded: f64,
 }
 
 impl SiteExpectation {
@@ -410,6 +518,7 @@ impl SiteExpectation {
             prior
         };
         let mut arrangements = prior;
+        let mut unheralded = q * rates.copy_divergence / carries;
         if others.arrangements.iter().any(|&sum| sum != 0) {
             let top = others
                 .arrangements
@@ -432,62 +541,112 @@ impl SiteExpectation {
                 *value =
                     own_copy * *value + (1.0 - own_copy) * known / total.max(f64::MIN_POSITIVE);
             }
+            unheralded *= own_copy * prior[REFERENCE_EXTRA_ALTERNATIVE]
+                / arrangements[REFERENCE_EXTRA_ALTERNATIVE].max(f64::MIN_POSITIVE);
         }
         Self {
             genotypes: [inbred, random],
             frequency: p,
             arrangements,
+            unheralded,
         }
+    }
+
+    /// The sum of `values` over the arrangements in which the copies differ, each by its chance.
+    fn where_copies_differ(&self, values: &[f64; ARRANGEMENTS]) -> f64 {
+        (VARIES_EXTRA_ALTERNATIVE..=ALTERNATIVE_EXTRA_REFERENCE)
+            .map(|arrangement| self.arrangements[arrangement] * values[arrangement])
+            .sum()
     }
 
     /// Judge one sample's reads.
     pub(super) fn judge(&self, likelihood: &ReadLikelihood, rates: &SiteRates) -> SiteJudgement {
         let heterozygote = f64::from(likelihood.one_copy[1]);
         let false_heterozygote = rates.false_heterozygote * heterozygote;
-        let by_arrangement = diverged_likelihoods(&likelihood.one_copy, self.frequency);
-        let mut diverged = [0.0; ARRANGEMENTS];
-        for (joint, (share, value)) in diverged
-            .iter_mut()
-            .zip(self.arrangements.iter().zip(by_arrangement))
-        {
-            *joint = share * value;
-        }
+        let (p, q) = (self.frequency, 1.0 - self.frequency);
+        let share_alike = 1.0 - self.where_copies_differ(&[1.0; ARRANGEMENTS]);
+        // A distant chromosome and the other are judged as two copies are, below.
+        let chromosomes_differ = {
+            let mut values = diverged_likelihoods(&likelihood.one_copy, self.frequency);
+            values[REFERENCE_EXTRA_ALTERNATIVE] *= q;
+            values[ALTERNATIVE_EXTRA_REFERENCE] *= p;
+            self.where_copies_differ(&values)
+        };
+        let chromosomes_alike = share_alike * sum_over(&[q, 0.0, p], &likelihood.one_copy);
         let unexplained = false_heterozygote + UNEXPLAINED;
         let one_copy = [
             sum_over(&self.genotypes[0], &likelihood.one_copy) + unexplained,
             sum_over(&self.genotypes[1], &likelihood.one_copy) + unexplained,
-            diverged.iter().sum::<f64>() + unexplained,
+            chromosomes_differ + chromosomes_alike + unexplained,
         ];
-        let mut duplicated = [[unexplained; COPY_NUMBERS]; 2];
+        // **Where the copies do not differ, a carrier is judged as a sample with one copy.** Carriers
+        // share a haplotype, and so do the samples of an introgressed block that all have one copy:
+        // to expect of the first the alleles the other carriers have, and of the second only the
+        // cohort's frequencies, would take every shared haplotype for a duplication.
+        // Where the two chromosomes differ, the extra copy is like one of them, and the reads split
+        // as its number says.
+        let alike = |by_extra: &[[f32; 3]; 2], around: usize| {
+            let either = 0.5 * (by_extra[0][1] + by_extra[1][1]);
+            let [reference, _, alternative] = likelihood.one_copy;
+            share_alike * sum_over(&self.genotypes[around], &[reference, either, alternative])
+        };
+        // **And where they do, its own copy is judged as anyone's**, even if the other carriers all
+        // have the same allele there: at three reads a homozygous alternative passes for an
+        // alternative copy beside another with the reference, and a block that ten samples share
+        // homozygous would look like one that they share duplicated.
+        let differing = |by_extra: &[[f32; 3]; 2], around: usize| {
+            let genotypes = &self.genotypes[around];
+            let mut values = arrangement_likelihoods(by_extra, genotypes);
+            values[REFERENCE_EXTRA_ALTERNATIVE] *= genotypes[0];
+            values[ALTERNATIVE_EXTRA_REFERENCE] *= genotypes[2];
+            self.where_copies_differ(&values)
+        };
         let (mut differ, mut all) = (0.0, 0.0);
-        for (around, by_copies) in duplicated.iter_mut().enumerate() {
-            for (copies, likelihood_here) in by_copies.iter_mut().enumerate() {
-                let by_arrangement = arrangement_likelihoods(
-                    &likelihood.duplicated[copies],
-                    &self.genotypes[around],
-                );
-                let mut total = 0.0;
-                for (arrangement, value) in by_arrangement.iter().enumerate() {
-                    let joint = self.arrangements[arrangement] * value;
-                    total += joint;
-                    if (VARIES_EXTRA_ALTERNATIVE..=ALTERNATIVE_EXTRA_REFERENCE)
-                        .contains(&arrangement)
-                    {
-                        differ += joint;
-                    }
-                }
-                all += total;
-                *likelihood_here += total;
-            }
-        }
+        let mut judged = |by_copies: &[[[f32; 3]; 2]; COPY_NUMBERS]| {
+            std::array::from_fn(|around| {
+                by_copies.each_ref().map(|by_extra| {
+                    let differing = differing(by_extra, around);
+                    let total = differing + alike(by_extra, around);
+                    differ += differing;
+                    all += total;
+                    total + unexplained
+                })
+            })
+        };
+        let duplicated = judged(&likelihood.duplicated);
+        let duplicated_in_part = judged(&likelihood.duplicated_in_part);
+        let patch = std::array::from_fn(|around| {
+            likelihood
+                .patch_at
+                .each_ref()
+                .map(|at| differing(at, around) + alike(at, around) + unexplained)
+        });
+        let fixed_alternative = EXTRA_ALTERNATIVE
+            .iter()
+            .map(|&arrangement| self.arrangements[arrangement])
+            .sum::<f64>()
+            * f64::from(likelihood.one_copy[2]);
+        let fixed = fixed_alternative
+            + unexplained
+            + [
+                VARIES_EXTRA_REFERENCE,
+                ALTERNATIVE_EXTRA_REFERENCE,
+                ALL_REFERENCE,
+            ]
+            .iter()
+            .map(|&arrangement| self.arrangements[arrangement])
+            .sum::<f64>()
+                * f64::from(likelihood.one_copy[0]);
         SiteJudgement {
+            fixed,
+            fixed_differs: fixed_alternative / fixed,
+            unheralded: self.unheralded,
+            patch,
             one_copy,
             duplicated,
+            duplicated_in_part,
             false_heterozygote: false_heterozygote / one_copy[0],
-            chromosomes_differ: diverged[VARIES_EXTRA_ALTERNATIVE..=ALTERNATIVE_EXTRA_REFERENCE]
-                .iter()
-                .sum::<f64>()
-                / one_copy[2],
+            chromosomes_differ: chromosomes_differ / one_copy[2],
             copies_differ: differ / all.max(f64::MIN_POSITIVE),
         }
     }

@@ -10,9 +10,8 @@
 //! copy, so it has no heterozygotes but false ones.
 //!
 //! The genome is cut in windows of 500 bases. In each, a sample is in one of a few states: with one
-//! copy and inbred, with one copy and not inbred, in a few kilobases of misplaced
-//! reads, or duplicated at one of four copy numbers
-//! ([`chain`] has them all). What is known of each window comes from three places:
+//! copy and inbred, with one copy and not inbred, in a patch of another copy's reads, or duplicated at
+//! one of four copy numbers ([`chain`] has them all). What is known of each window comes from three places:
 //!
 //! - its **depth** ([`depth`]) against what one copy gives;
 //! - its **reads of each allele** ([`read_split`]);
@@ -54,7 +53,7 @@ use crate::fasta::ChromRefFetchError;
 use crate::raw_chrom_reader::RawChromReader;
 use crate::segment_summary::{SegmentSummaryError, SegmentSummaryReader};
 use crate::types::ContigId;
-use chain::{CLUSTERS, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, INBRED};
+use chain::{DENSE, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, FIXED, INBRED};
 use depth::OneCopyDepth;
 use evidence::{PieceEvidence, STARTING_COPY_DIVERGENCE, STARTING_DIVERSITY, read_piece};
 use fit::{PieceState, Round, SampleCounts, SampleRates};
@@ -568,6 +567,10 @@ impl Fit<'_> {
     }
 }
 
+/// The copies written for a patch, whose number its few reads do not tell: the fewest a duplication
+/// has.
+const COPIES_OF_A_PATCH: f64 = 3.0;
+
 /// How many windows with reads a sample has, and of what kind.
 #[derive(Debug, Clone, Copy, Default)]
 struct GenomeShares {
@@ -664,11 +667,14 @@ fn add_segments(
     let reads = &evidence.samples[sample];
     for (window, states) in track.range(evidence.core.start, evidence.core.end) {
         let share = |state: usize| f64::from(states[state]) / 255.0;
-        let duplicated = f64::from(cohort::duplicated(states)) / 255.0;
-        let around: f64 = (DUPLICATED_IN_INBRED..DUPLICATED_IN_RANDOM)
+        let patches = f64::from(cohort::patches(states)) / 255.0;
+        // A patch of another copy is written as what it is, a duplication seen in part.
+        let duplicated = f64::from(cohort::duplicated(states)) / 255.0 + patches;
+        let inbred_one_copy = [INBRED, FIXED, DENSE.start + INBRED, DENSE.start + FIXED]
             .map(share)
-            .sum();
-        let inbred = share(INBRED) + share(CLUSTERS.start) + around;
+            .iter()
+            .sum::<f64>();
+        let inbred = chain::inbred_genome(&states.map(|p| f64::from(p) / 255.0));
         let copies = |first: usize| -> f64 {
             COPIES_WHEN_DUPLICATED
                 .iter()
@@ -677,7 +683,10 @@ fn add_segments(
                 .sum()
         };
         let mean_copies = if duplicated > 0.0 {
-            (copies(DUPLICATED_IN_INBRED) + copies(DUPLICATED_IN_RANDOM)) / duplicated
+            (copies(DUPLICATED_IN_INBRED)
+                + copies(DUPLICATED_IN_RANDOM)
+                + COPIES_OF_A_PATCH * patches)
+                / duplicated
         } else {
             2.0
         };
@@ -685,7 +694,7 @@ fn add_segments(
         if reads.covered[window] > 0 {
             shares.windows += 1.0;
             shares.one_copy += 1.0 - duplicated;
-            shares.inbred += share(INBRED) + share(CLUSTERS.start);
+            shares.inbred += inbred_one_copy;
             if inbred >= 0.9 || inbred <= 0.1 {
                 shares.decided += 1.0;
             }

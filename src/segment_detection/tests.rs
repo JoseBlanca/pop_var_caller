@@ -44,12 +44,24 @@ enum Planted {
     Duplication,
     /// One copy; one chromosome from a distant population.
     DistantChromosome,
+    /// One copy; both chromosomes with the alternative allele at every site, a block from a distant
+    /// population that inbreeding has fixed.
+    HomozygousBlock,
+    /// Some of another copy's reads: 3 in 10 of those here, over one copy's.
+    Patch,
+    /// Reads of many distant copies of a repeat, 1.6 times one copy's over one copy's, no copy with
+    /// all of its reads: by site, the alternative allele has from none to half of the reads, and half
+    /// of the carriers lack it.
+    RepeatFamily,
 }
 
 /// A cohort with one contig: the first `outbred` samples outbred, the others inbred.
 struct MadeUpCohort {
     outbred: usize,
     planted: Vec<Planted>,
+    /// The windows it is planted in, and the sites in each of them.
+    at: Range<usize>,
+    sites_a_window: u32,
     depth: f64,
     /// The share of the samples with one copy that are homozygous for the alternative allele where
     /// the copies differ.
@@ -65,6 +77,8 @@ impl MadeUpCohort {
         Self {
             outbred: 0,
             planted,
+            at: PLANTED,
+            sites_a_window: 5,
             depth: 10.0,
             alternative_with_one_copy: 0.0,
             bias: 0.05,
@@ -78,10 +92,11 @@ impl MadeUpCohort {
         // One variant a kilobase, and in the planted segment one base in 100 that differs between
         // the copies, or from the distant chromosome.
         let mut sites: Vec<(u32, Option<f64>)> = Vec::new();
+        let spacing = (WINDOW_BP / self.sites_a_window).min(100);
         for window in 0..WINDOWS {
             let first = window as u32 * WINDOW_BP + 1;
-            if PLANTED.contains(&window) {
-                sites.extend((0..5).map(|n| (first + n * 100, None)));
+            if self.at.contains(&window) {
+                sites.extend((0..self.sites_a_window).map(|n| (first + n * spacing, None)));
             } else if window % 2 == 0 {
                 sites.push((first + 250, Some(draws.uniform().powi(2))));
             }
@@ -105,10 +120,11 @@ impl MadeUpCohort {
                 if window % self.bias_windows == 0 {
                     level = (1.0 + self.bias * draws.normal()).max(0.1);
                 }
-                let copies = if planted == Planted::Duplication && PLANTED.contains(&window) {
-                    2.0
-                } else {
-                    1.0
+                let copies = match planted {
+                    Planted::Duplication if self.at.contains(&window) => 2.0,
+                    Planted::Patch if self.at.contains(&window) => 1.0 / 0.7,
+                    Planted::RepeatFamily if self.at.contains(&window) => 2.6,
+                    _ => 1.0,
                 };
                 levels.push(level * copies);
                 let bases = f64::from(WINDOW_BP);
@@ -139,6 +155,12 @@ impl MadeUpCohort {
                     }
                     (None, Planted::Nothing) => {
                         f64::from(u8::from(draws.uniform() < self.alternative_with_one_copy))
+                    }
+                    (None, Planted::HomozygousBlock) => 1.0,
+                    (None, Planted::Patch) => 0.3,
+                    (None, Planted::RepeatFamily) => {
+                        let share = 0.5 * Draws(u64::from(position)).uniform();
+                        if draws.uniform() < 0.5 { share } else { 0.0 }
                     }
                     (None, _) => 0.5,
                 };
@@ -281,6 +303,118 @@ fn a_distant_chromosome_at_normal_depth_is_neither_duplicated_nor_inbred() {
                 } else {
                     assert!(inbred > 0.95, "{at} at {depth}: {inbred}");
                 }
+            }
+        }
+    }
+}
+
+/// **A duplication of one window that no carrier shows by itself is found when several carry it**,
+/// in them and in no one else: alone, two differences in 500 bases are not enough.
+#[test]
+fn a_patch_too_short_for_one_sample_is_found_in_several() {
+    let found_in = |carriers: usize| {
+        let cohort = MadeUpCohort {
+            at: 730..731,
+            sites_a_window: 2,
+            ..MadeUpCohort::new(planted_in(carriers, 20 - carriers, Planted::Patch))
+        };
+        let found = cohort.detect();
+        for one in &found.samples[carriers..] {
+            assert_eq!(one.duplicated, [], "{}", one.sample);
+        }
+        found.samples[..carriers]
+            .iter()
+            .filter(|one| {
+                one.duplicated
+                    .iter()
+                    .any(|s| s.first <= 730 * 500 + 1 && s.last >= 731 * 500)
+            })
+            .count()
+    };
+    assert_eq!(found_in(1), 0);
+    let found = found_in(8);
+    assert!(found >= 6, "{found} of 8");
+}
+
+/// **A repeat family that most of the cohort has is duplicated**, though no copy places all of its
+/// reads, so that the alternative is in few of them. With only whole extra copies in the model, the
+/// sites spoke for common variants in outbred genome, and the more samples took that answer the
+/// likelier it looked to the rest: at 3 reads one carrier had 65% of the stretch found, though its
+/// depth is 2.6 times one copy's. The samples without the family have a few windows of it called at
+/// this depth, under 1 in 20 on average.
+#[test]
+fn a_repeat_family_most_samples_have_is_duplicated() {
+    let cohort = MadeUpCohort {
+        depth: 3.0,
+        sites_a_window: 70,
+        ..MadeUpCohort::new(planted_in(42, 21, Planted::RepeatFamily))
+    };
+    let mut in_the_others = 0.0;
+    for (at, sample) in cohort.detect().samples.iter().enumerate() {
+        let (inside, outside) = cover(&sample.duplicated);
+        if at < 42 {
+            assert!(inside > 0.95, "{at}: {inside}");
+        } else {
+            in_the_others += inside / 21.0;
+        }
+        assert!(outside < 0.01, "{at}: {outside}");
+    }
+    assert!(in_the_others < 0.05, "{in_the_others}");
+}
+
+/// **A block that several samples share homozygous is not duplicated**, at 3 reads either, where a
+/// homozygous site and two copies that differ look alike: that the carriers share it says only that
+/// they share an ancestor.
+#[test]
+fn a_block_shared_homozygous_is_not_duplicated() {
+    for depth in [3.0, 10.0, 30.0] {
+        let cohort = MadeUpCohort {
+            depth,
+            ..MadeUpCohort::new(planted_in(7, 13, Planted::HomozygousBlock))
+        };
+        for sample in cohort.detect().samples {
+            assert_eq!(sample.duplicated, [], "{} at {depth}", sample.sample);
+        }
+    }
+}
+
+/// **A sample homozygous for a block that others carry on one chromosome is inbred there**, at 3
+/// reads too, where three alternative reads at a site do not rule out a heterozygote.
+#[test]
+fn a_block_is_inbred_where_it_is_homozygous_though_others_have_it_on_one_chromosome() {
+    for depth in [3.0, 10.0] {
+        let mut planted = planted_in(3, 17, Planted::DistantChromosome);
+        planted[3] = Planted::HomozygousBlock;
+        let cohort = MadeUpCohort {
+            depth,
+            ..MadeUpCohort::new(planted)
+        };
+        for (at, sample) in cohort.detect().samples.iter().enumerate() {
+            assert_eq!(sample.duplicated, [], "{at} at {depth}");
+            let (inbred, _) = cover(&sample.inbred);
+            if at < 3 {
+                assert!(inbred < 0.05, "{at} at {depth}: {inbred}");
+            } else {
+                assert!(inbred > 0.95, "{at} at {depth}: {inbred}");
+            }
+        }
+    }
+}
+
+/// **In an outbred cohort, real heterozygotes close together are not a duplication**, though many
+/// samples have them: half the reads show the variant, and the depth is one copy's.
+#[test]
+fn real_heterozygotes_of_an_outbred_cohort_are_not_a_duplication() {
+    for depth in [10.0, 30.0] {
+        for at in [730..731, 730..734, PLANTED] {
+            let cohort = MadeUpCohort {
+                outbred: 20,
+                at,
+                depth,
+                ..MadeUpCohort::new(planted_in(6, 14, Planted::DistantChromosome))
+            };
+            for sample in cohort.detect().samples {
+                assert_eq!(sample.duplicated, [], "{} at {depth}", sample.sample);
             }
         }
     }
