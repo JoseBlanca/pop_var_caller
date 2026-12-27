@@ -10,13 +10,22 @@ use crate::paralog::DEFAULT_ALLELE_DISPERSION;
 /// number were the ones fitted with the measured error rates (plan §2).
 const MISREAD_SHARE: f64 = 0.01;
 
-/// **The copies a sample can hold where it is duplicated**, all of them counted:
-/// three when the extra copy
-/// is on one chromosome, four when it is on both, six and eight for two and three extra copies on
-/// both. The same as the hidden-duplication filter's. Eight stands for eight or more.
-pub(super) const COPIES_WHEN_DUPLICATED: [u8; COPY_NUMBERS] = [3, 4, 6, 8];
+/// **The kinds of duplication, by the copies a sample then holds**, all of them counted: three when
+/// the extra copy is on one chromosome, four when it is on both, six and eight for two and three
+/// extra copies on both. The same as the hidden-duplication filter's. Eight stands for eight or
+/// more.
+///
+/// Each number comes twice: first with all the reads of the extra copies placed here, then
+/// ([`FIRST_PLACED_IN_PART`]) with **copies too different for all their reads to be placed**. A
+/// repeat family's distant copies look like that: in a stretch of the tomato that 42 of 63
+/// accessions have at 2.6 to 3.2 times the depth, half of the sites where the copies differ show the
+/// alternative in fewer than one read in six. It is a property of the duplication, the same all along
+/// it: chosen anew in each window, it cost a duplication some evidence in every one, and stretches
+/// of low depth were lost.
+pub(super) const COPIES_BY_KIND: [u8; DUPLICATED_KINDS] = [3, 4, 6, 8, 3, 4, 6, 8];
 /// How many there are.
-pub(super) const COPY_NUMBERS: usize = 4;
+pub(super) const DUPLICATED_KINDS: usize = 8;
+const FIRST_PLACED_IN_PART: usize = 4;
 
 /// **The share of a site's reads that are another copy's where only some of its reads are placed**,
 /// in twenty-fourths: a sixth, a quarter, a third and a half, each as likely. A half is what one
@@ -36,18 +45,13 @@ const MOST_READS: u32 = 127;
 pub(super) struct ReadLikelihood {
     /// With one copy: by how many of the two chromosomes carry the alternative allele.
     pub one_copy: [f32; 3],
-    /// Duplicated: by copy number, by whether the extra copies carry the alternative allele (0 no,
-    /// 1 yes), and by how many of the reference copy's two chromosomes do.
+    /// Duplicated: by kind ([`COPIES_BY_KIND`]), by whether the extra copies carry the alternative
+    /// allele (0 no, 1 yes), and by how many of the reference copy's two chromosomes do.
     ///
     /// With two or three extra copies on a chromosome, "yes" means at least one of
-    /// them, each number being as likely.
-    pub duplicated: [[[f32; 3]; 2]; COPY_NUMBERS],
-    /// The same where **the extra copies are too different for all their reads to be placed here**:
-    /// "yes" then means any share of the reads up to all the extra copies', in twenty-fourths, each
-    /// as likely. A repeat family's distant copies look like this: in a stretch of the tomato that
-    /// 42 of 63 accessions have at 2.6 to 3.2 times the depth, half of the sites where the copies
-    /// differ show the alternative in fewer than one read in six.
-    pub duplicated_in_part: [[[f32; 3]; 2]; COPY_NUMBERS],
+    /// them, each number being as likely. Where their reads are placed only in part, it means any
+    /// share of the reads up to all the extra copies', in twenty-fourths, each as likely.
+    pub duplicated: [[[f32; 3]; 2]; DUPLICATED_KINDS],
     /// With some of another copy's reads placed here: by whether that copy carries the alternative
     /// allele, and by how many of the one copy's two chromosomes do. The mean over
     /// [`PATCH_READ_SHARES`], and at each.
@@ -94,29 +98,22 @@ fn likelihood_of(reference: u32, alternative: u32) -> ReadLikelihood {
     }
     let top = by_share.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let by_share = by_share.map(|value| exp(value - top));
-    let mut duplicated = [[[0.0f32; 3]; 2]; COPY_NUMBERS];
-    let mut duplicated_in_part = duplicated;
-    for ((copies, by_extra), in_part) in COPIES_WHEN_DUPLICATED
-        .iter()
-        .zip(&mut duplicated)
-        .zip(&mut duplicated_in_part)
-    {
+    let mut duplicated = [[[0.0f32; 3]; 2]; DUPLICATED_KINDS];
+    for (kind, (copies, by_extra)) in COPIES_BY_KIND.iter().zip(&mut duplicated).enumerate() {
         let unit = 24 / usize::from(*copies);
         let extra = usize::from(*copies) - 2;
+        // In twenty-fourths. Extra copies on both chromosomes come in pairs.
+        let step = match (kind >= FIRST_PLACED_IN_PART, extra) {
+            (true, _) => 1,
+            (false, 1) => unit,
+            (false, _) => 2 * unit,
+        };
+        let numbers = extra * unit / step;
         for chromosomes in 0..3 {
-            by_extra[0][chromosomes] = by_share[chromosomes * unit] as f32;
-            // Extra copies on both chromosomes come in pairs.
-            let step = if extra == 1 { 1 } else { 2 };
-            let numbers = extra / step;
-            let sum: f64 = (1..=numbers)
-                .map(|n| by_share[(chromosomes + n * step) * unit])
-                .sum();
-            by_extra[1][chromosomes] = (sum / numbers as f64) as f32;
             let own = chromosomes * unit;
-            let any_share = &by_share[own + 1..=own + extra * unit];
-            in_part[0][chromosomes] = by_extra[0][chromosomes];
-            in_part[1][chromosomes] =
-                (any_share.iter().sum::<f64>() / any_share.len() as f64) as f32;
+            by_extra[0][chromosomes] = by_share[own] as f32;
+            let sum: f64 = (1..=numbers).map(|n| by_share[own + n * step]).sum();
+            by_extra[1][chromosomes] = (sum / numbers as f64) as f32;
         }
     }
     let patch_at = PATCH_READ_SHARES.map(|share| {
@@ -140,7 +137,6 @@ fn likelihood_of(reference: u32, alternative: u32) -> ReadLikelihood {
         patch_at,
         one_copy: [by_share[0] as f32, by_share[12] as f32, by_share[24] as f32],
         duplicated,
-        duplicated_in_part,
     }
 }
 

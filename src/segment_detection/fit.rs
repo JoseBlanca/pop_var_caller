@@ -14,7 +14,7 @@ use super::depth::{DepthScatter, OneCopyDepth};
 use super::evidence::{
     PieceEvidence, STARTING_COPY_DIVERGENCE, STARTING_DIVERSITY, SampleEvidence,
 };
-use super::read_split::{COPY_NUMBERS, PATCH_SHARES, ReadLikelihoodTable};
+use super::read_split::{DUPLICATED_KINDS, PATCH_SHARES, ReadLikelihoodTable};
 use super::track::{RoundedStates, StateTrack};
 use super::{DetectionSettings, WINDOW_BP};
 use crate::calling::local_inbreeding::model::LARGEST_FALSE_HETEROZYGOTE_RATE;
@@ -371,7 +371,7 @@ impl PieceState {
             before = Some(*states);
             let mut log = [0.0f64; STATES];
             // What depth says of each duplicated state against one copy.
-            let mut gains = [0.0f64; 2 * COPY_NUMBERS];
+            let mut gains = [0.0f64; 2 * DUPLICATED_KINDS];
             // By genome around and share of another copy's reads: what patches say, first by depth.
             let mut patches = [[0.0f64; PATCH_SHARES]; 2];
             if let Some(depth) = depth
@@ -383,10 +383,10 @@ impl PieceState {
                     &own.scatter,
                 );
                 patches = [fit.patch.map(|value| value - fit.one_copy); 2];
-                for (copies, value) in fit.duplicated.iter().enumerate() {
+                for (kind, value) in fit.duplicated.iter().enumerate() {
                     let gain = value - fit.one_copy;
-                    gains[copies] = gain;
-                    gains[COPY_NUMBERS + copies] = gain;
+                    gains[kind] = gain;
+                    gains[DUPLICATED_KINDS + kind] = gain;
                 }
             } else if depth.is_none() {
                 // A sample whose depth cannot be read is never called duplicated.
@@ -414,9 +414,6 @@ impl PieceState {
             }
 
             let mut expected = [0.0; 3];
-            // By genome around and copy number: what the sites say if all the extra copies' reads are
-            // placed in this window, and if only some are.
-            let mut duplicated = [[[0.0f64; COPY_NUMBERS]; 2]; 2];
             // New differences: of a distant chromosome, between copies, and of a distant chromosome on
             // both sides.
             let mut new = [0.0; 3];
@@ -443,17 +440,11 @@ impl PieceState {
                 {
                     *sum += weight * ln(*value);
                 }
-                for (sums, values) in duplicated
+                for (sum, value) in log[DUPLICATED_IN_INBRED..]
                     .iter_mut()
-                    .zip([&judged.duplicated, &judged.duplicated_in_part])
+                    .zip(judged.duplicated.as_flattened())
                 {
-                    for (sum, value) in sums
-                        .as_flattened_mut()
-                        .iter_mut()
-                        .zip(values.as_flattened())
-                    {
-                        *sum += weight * ln(*value);
-                    }
+                    *sum += weight * ln(*value);
                 }
                 expected[0] += judged.false_heterozygote;
                 expected[1] += judged.chromosomes_differ;
@@ -468,14 +459,6 @@ impl PieceState {
             let between_copies = any_density(new[1], exposed, cohort.copy_divergence);
             for value in &mut log[PATCHES.start..] {
                 *value += between_copies;
-            }
-            let [placed_whole, placed_in_part] = &duplicated;
-            for ((value, &whole), &in_part) in log[DUPLICATED_IN_INBRED..]
-                .iter_mut()
-                .zip(placed_whole.as_flattened())
-                .zip(placed_in_part.as_flattened())
-            {
-                *value += mean_of_logarithms(&[whole, in_part]);
             }
             let distant = log[DIVERGED];
             log[DENSE].fill(distant);

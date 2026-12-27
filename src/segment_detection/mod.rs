@@ -58,7 +58,7 @@ use depth::OneCopyDepth;
 use evidence::{PieceEvidence, STARTING_COPY_DIVERGENCE, STARTING_DIVERSITY, read_piece};
 use fit::{PieceState, Round, SampleCounts, SampleRates};
 use pieces::Piece;
-use read_split::{COPIES_WHEN_DUPLICATED, ReadLikelihoodTable};
+use read_split::{COPIES_BY_KIND, ReadLikelihoodTable};
 
 /// The windows the genome is cut in: those one copy's depth is fitted from.
 pub const WINDOW_BP: u32 = crate::window_coverage::WINDOW_BP;
@@ -676,7 +676,7 @@ fn add_segments(
             .sum::<f64>();
         let inbred = chain::inbred_genome(&states.map(|p| f64::from(p) / 255.0));
         let copies = |first: usize| -> f64 {
-            COPIES_WHEN_DUPLICATED
+            COPIES_BY_KIND
                 .iter()
                 .enumerate()
                 .map(|(at, &copies)| f64::from(copies) * share(first + at))

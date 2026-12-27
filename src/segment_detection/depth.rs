@@ -9,7 +9,7 @@ use crate::paralog::{
 use crate::window_coverage::SampleHistogram;
 
 use super::WINDOW_BP;
-use super::read_split::{COPIES_WHEN_DUPLICATED, COPY_NUMBERS, PATCH_READ_SHARES, PATCH_SHARES};
+use super::read_split::{COPIES_BY_KIND, DUPLICATED_KINDS, PATCH_READ_SHARES, PATCH_SHARES};
 
 /// **The share of windows whose depth says nothing of the copy number**: collapsed repeats,
 /// deletions, unmappable sequence. 1 in 100. It bounds what one window's depth can say.
@@ -44,11 +44,11 @@ pub(super) struct DepthScatter {
 }
 
 /// The logarithm of the density of a window's depth at one copy, and at each number of
-/// [`COPIES_WHEN_DUPLICATED`].
+/// [`COPIES_BY_KIND`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct DepthFit {
     pub one_copy: f64,
-    pub duplicated: [f64; COPY_NUMBERS],
+    pub duplicated: [f64; DUPLICATED_KINDS],
     /// At each of [`PATCH_READ_SHARES`]: the window has the other copy's reads over some part of it,
     /// any part as likely as another, so its depth lies between one copy's and what that share adds.
     pub patch: [f64; PATCH_SHARES],
@@ -127,7 +127,7 @@ impl OneCopyDepth {
         DepthFit {
             patch,
             one_copy: at(1.0),
-            duplicated: COPIES_WHEN_DUPLICATED.map(|copies| at(f64::from(copies) / 2.0)),
+            duplicated: COPIES_BY_KIND.map(|copies| at(f64::from(copies) / 2.0)),
         }
     }
 

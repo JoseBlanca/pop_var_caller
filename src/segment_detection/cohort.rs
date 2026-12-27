@@ -9,7 +9,7 @@ use super::chain::{
     DENSE, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, FIXED, INBRED, Leans, PATCHES,
     RANDOM,
 };
-use super::read_split::{COPY_NUMBERS, PATCH_SHARES, ReadLikelihood};
+use super::read_split::{DUPLICATED_KINDS, PATCH_SHARES, ReadLikelihood};
 use super::track::RoundedStates;
 use crate::calling::local_inbreeding::model::AUTOZYGOUS_COEFFICIENT;
 use crate::float::{exp, ln};
@@ -388,17 +388,13 @@ pub(super) fn site_part(
             .into_iter()
             .enumerate()
         {
-            for copies in 0..COPY_NUMBERS {
-                let weight = share(first + copies) / teaches;
+            for kind in 0..DUPLICATED_KINDS {
+                let weight = share(first + kind) / teaches;
                 if weight > 0.0 {
-                    for by_extra in [
-                        &likelihood.duplicated[copies],
-                        &likelihood.duplicated_in_part[copies],
-                    ] {
-                        let here = arrangement_likelihoods(by_extra, &genotypes[around]);
-                        for (sum, value) in mixed.iter_mut().zip(here) {
-                            *sum += 0.5 * weight * value;
-                        }
+                    let here =
+                        arrangement_likelihoods(&likelihood.duplicated[kind], &genotypes[around]);
+                    for (sum, value) in mixed.iter_mut().zip(here) {
+                        *sum += weight * value;
                     }
                 }
             }
@@ -466,10 +462,8 @@ pub(super) struct SiteJudgement {
     pub one_copy: [f64; 3],
     /// Inbred, with the distant chromosome on both sides.
     pub fixed: f64,
-    /// By genome around and copy number.
-    pub duplicated: [[f64; COPY_NUMBERS]; 2],
-    /// The same where only some of the extra copies' reads are placed here.
-    pub duplicated_in_part: [[f64; COPY_NUMBERS]; 2],
+    /// By genome around and kind ([`super::read_split::COPIES_BY_KIND`]).
+    pub duplicated: [[f64; DUPLICATED_KINDS]; 2],
     /// Some of another copy's reads placed here, by genome around and by their share.
     pub patch: [[f64; PATCH_SHARES]; 2],
     /// If inbred: the chance that the site is a false heterozygote.
@@ -602,19 +596,15 @@ impl SiteExpectation {
             self.where_copies_differ(&values)
         };
         let (mut differ, mut all) = (0.0, 0.0);
-        let mut judged = |by_copies: &[[[f32; 3]; 2]; COPY_NUMBERS]| {
-            std::array::from_fn(|around| {
-                by_copies.each_ref().map(|by_extra| {
-                    let differing = differing(by_extra, around);
-                    let total = differing + alike(by_extra, around);
-                    differ += differing;
-                    all += total;
-                    total + unexplained
-                })
+        let duplicated = std::array::from_fn(|around| {
+            likelihood.duplicated.each_ref().map(|by_extra| {
+                let differing = differing(by_extra, around);
+                let total = differing + alike(by_extra, around);
+                differ += differing;
+                all += total;
+                total + unexplained
             })
-        };
-        let duplicated = judged(&likelihood.duplicated);
-        let duplicated_in_part = judged(&likelihood.duplicated_in_part);
+        });
         let patch = std::array::from_fn(|around| {
             likelihood
                 .patch_at
@@ -644,7 +634,6 @@ impl SiteExpectation {
             patch,
             one_copy,
             duplicated,
-            duplicated_in_part,
             false_heterozygote: false_heterozygote / one_copy[0],
             chromosomes_differ: chromosomes_differ / one_copy[2],
             copies_differ: differ / all.max(f64::MIN_POSITIVE),

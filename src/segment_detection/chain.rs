@@ -1,14 +1,14 @@
 //! **The states a sample passes through along the genome, and their probabilities given all its
 //! evidence** (a hidden Markov model over windows).
 
-use super::read_split::COPY_NUMBERS;
+use super::read_split::DUPLICATED_KINDS;
 use crate::calling::local_inbreeding::model::AUTOZYGOUS_COEFFICIENT;
 
 /// How many states have one copy.
 pub(super) const ONE_COPY_STATES: usize = 12;
-/// How many states there are: those with one copy, and each duplicated copy number inside inbred
+/// How many states there are: those with one copy, and each kind of duplication inside inbred
 /// and inside non-inbred genome.
-pub(super) const STATES: usize = ONE_COPY_STATES + 2 * COPY_NUMBERS;
+pub(super) const STATES: usize = ONE_COPY_STATES + 2 * DUPLICATED_KINDS;
 /// One copy; the two chromosomes are one ancestral copy.
 pub(super) const INBRED: usize = 0;
 /// One copy; two independent chromosomes of the population.
@@ -28,10 +28,10 @@ pub(super) const DENSE: std::ops::Range<usize> = 4..8;
 /// when only some of its reads are placed here** (the copies are too different elsewhere),
 /// inside each of the same four states. A duplication too, seen in patches.
 pub(super) const PATCHES: std::ops::Range<usize> = 8..12;
-/// The first duplicated state inside inbred genome, one for each copy number.
+/// The first duplicated state inside inbred genome, one for each kind.
 pub(super) const DUPLICATED_IN_INBRED: usize = ONE_COPY_STATES;
 /// The first duplicated state inside non-inbred genome.
-pub(super) const DUPLICATED_IN_RANDOM: usize = ONE_COPY_STATES + COPY_NUMBERS;
+pub(super) const DUPLICATED_IN_RANDOM: usize = ONE_COPY_STATES + DUPLICATED_KINDS;
 
 /// How often a sample moves between its one-copy states, each a chance per window.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -159,7 +159,7 @@ fn with_clusters(matrix: &OneCopyMatrix, place: PlaceMoves) -> OneCopyMatrix {
 /// sample is back in it where the duplication ends.
 const GENOME_AROUND: [usize; ONE_COPY_STATES] = [0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0];
 const FIRST_DUPLICATED: [usize; 2] = [DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM];
-const EACH: f64 = 1.0 / COPY_NUMBERS as f64;
+const EACH: f64 = 1.0 / DUPLICATED_KINDS as f64;
 
 /// **Where a sample is once a duplication ends**: back in the genome around it, or in a cluster
 /// inside that genome, as the window that holds the duplication's last bases looks.
@@ -195,7 +195,7 @@ fn step(before: &[f64; STATES], one_copy: &OneCopyMatrix, place: PlaceMoves) -> 
         }
     }
     for around in 0..2 {
-        let states = FIRST_DUPLICATED[around]..FIRST_DUPLICATED[around] + COPY_NUMBERS;
+        let states = FIRST_DUPLICATED[around]..FIRST_DUPLICATED[around] + DUPLICATED_KINDS;
         let duplicated: f64 = before[states.clone()].iter().sum();
         for (state, share) in where_a_duplication_ends(around, place) {
             after[state] += duplicated * ends * (1.0 - starts) * share;
@@ -214,7 +214,7 @@ fn step_back(after: &[f64; STATES], one_copy: &OneCopyMatrix, place: PlaceMoves)
     let PlaceMoves { starts, ends, .. } = place;
     let mut entering = [0.0; 2];
     for around in 0..2 {
-        let states = FIRST_DUPLICATED[around]..FIRST_DUPLICATED[around] + COPY_NUMBERS;
+        let states = FIRST_DUPLICATED[around]..FIRST_DUPLICATED[around] + DUPLICATED_KINDS;
         entering[around] = after[states.clone()].iter().sum::<f64>() * EACH * starts;
         let left: f64 = where_a_duplication_ends(around, place)
             .iter()
