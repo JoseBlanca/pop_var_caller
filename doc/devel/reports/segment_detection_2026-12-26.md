@@ -29,6 +29,8 @@ duplications the variants missed at 10 reads fall from 5,309 to 565.
 
 ## 2. The model
 
+*(As first built. §11 has what was added on 27 December, and why.)*
+
 The genome is cut in windows of 500 bases. In each window a sample is in one of these states:
 
 | state | depth | heterozygotes |
@@ -363,3 +365,96 @@ the corrected one misses more true variants than today's in all six simulated ru
 that held the genome whole continued each last segment to the end of the chromosome, at 91 Mb, so its
 total length of inbred segments was 5,593 Mb where 1,820 Mb have reads. The two-pass program stops at
 the reads. Within the first 30 Mb the two agree on every inbred segment's length, to 1 base in 1,000.
+
+## 11. Finding what the final filter removes (2026-12-27)
+
+With the segments of §10, the hidden-duplication filter still removed 212,378 heterozygotes of the
+tomato at full depth. The owner asked for the detection to find them itself. **It now leaves 15,136 to
+the filter, 7 in 100 of them; at 3 reads, 17,033 of 80,205, 21 in 100.**
+
+### Where they were
+
+At full depth, 77 in 100 were in windows the program called "misplaced reads", which it recognised and
+did not write; 17 in 100 were in inbred genome and 6 in 100 in non-inbred genome.
+
+### What was added to the model of §2
+
+| what | why |
+|---|---|
+| "misplaced reads" are now two states: real dense heterozygotes, with half the reads, and **patches of another copy's reads**, with a sixth to a half of them. Patches are written as duplicated | this is where most of them were |
+| **a distant chromosome on both sides**: an introgressed block that inbreeding has fixed | without it such a block looked duplicated, or not inbred: at 3 reads the simulated cohorts had 525 false heterozygotes for 48 |
+| how often copies differ varies from window to window | a window with one or two differences was penalised as if it should have had many |
+| **the samples together say whether anything lies at a window** | ten samples that each lean a little are strong evidence, though none is alone |
+| a duplication may end in a cluster of dense heterozygotes | the window with its last bases is only partly duplicated |
+| **extra copies too different for all their reads to be placed**, as in a repeat family. It is a property of the whole duplication | see below |
+
+The last one came from 10.80 to 10.90 Mb, where 42 of the 63 accessions have 2.6 to 3.2 times the
+depth. About 11 bases in 100 differ there, and at half of those sites the alternative is in fewer than
+one read in six. The model allowed only whole extra copies, at least a third of the reads at that
+depth. So at 3 reads the sites spoke for common variants in outbred genome, and the more samples took
+that answer the likelier it looked to the rest. Only 28% of the carriers' stretch was found.
+
+### Tomato, SNPs with two alleles, with the real commands
+
+"Without the filter" keeps the sites it removes; the other filters stay.
+
+| | segments | filter | heterozygotes | in the median accession | in SRS3394598 | differ between 3 reads and all, in 10,000 |
+|---|---|---|---:|---:|---:|---:|
+| all reads | §10 | with | 86,814 | 329 | 41,004 | 16.6 |
+| | | without | 299,192 | 3,396 | 44,972 | 50.1 |
+| | new | with | 66,883 | 167 | 40,210 | 11.9 |
+| | | without | 82,019 | 264 | 40,391 | 13.8 |
+| 3 reads | §10 | with | 67,904 | 209 | 33,448 | |
+| | | without | 148,109 | 1,145 | 35,300 | |
+| | new | with | 57,273 | 122 | 31,611 | |
+| | | without | 74,306 | 239 | 31,893 | |
+
+**The price is more `./.`**: 6.9% of the genotypes at the sites called, for 4.1% before, at full
+depth. The outbred accession, SRS3394598, loses 2% of its heterozygotes at full depth and 5% at 3
+reads.
+
+**What the filter still removes looks mostly false**, though there is no truth to count it with. At
+sites with 8 reads or more, 55 in 100 of those heterozygotes have fewer than 4 variant reads in 10,
+against 22 in 100 of those it keeps. Three accessions, SRS3394555, SRS3394573 and SRS3394579, have
+5,240 of the 15,136; why is not known.
+
+### Simulated cohorts, with the real commands
+
+Genotypes of 30 samples, SNPs and indels, as in §9.
+
+| cohort, reads | segments | right | false heterozygotes with the filter | without |
+|---|---|---:|---:|---:|
+| first, 3 | §10 | 135,215 | 89 | 136 |
+| | new | 135,192 | 87 | 129 |
+| first, 10 | §10 | 155,137 | 27 | 103 |
+| | new | 155,119 | 28 | 54 |
+| first, 30 | §10 | 156,029 | 9 | 633 |
+| | new | 156,018 | 9 | 31 |
+| second, 3 | §10 | 92,199 | 48 | 48 |
+| | new | 92,395 | 49 | 49 |
+| second, 10 | §10 | 103,407 | 15 | 18 |
+| | new | 103,368 | 18 | 21 |
+
+The second cohort at 30 reads had not finished when this was written. **The filter removes no right
+genotype in any of these runs**: with it and without it the count is the same.
+
+### Humans, each alone
+
+`detect-segments` writes no segments below five samples, so this is the test program only, and says
+what the model would do. Inside its segments, HG002 has 732 of its 375,665 true variants and 282 of
+its 1,794 false ones; HG06807, 424 of 471,064 and 655 of 4,365.
+
+### Limits
+
+- **Differences between copies that are indels are not seen**: the psp's segment summary holds
+  single-base differences only. Adding them needs a new psp version.
+- **In a repeat family that most of the cohort has, the samples without it have some windows called
+  duplicated** at 3 reads: 1 to 4 in 100 on made-up cohorts.
+- **It is slower**: 8.6 minutes for the 63 tomato accessions, 30 Mb, 14 threads, at full depth, in
+  0.7 GB. In each of the two tomato runs one piece of the six was still changing after 30 rounds.
+- Outbred cohorts were tested on made-up evidence only.
+
+**Also corrected:** where a cohort has genetic groups, a sample's inbreeding coefficient could be
+written with a standard error of exactly zero, and `estimate-parameters` then refused its own file. It
+happened to SRS3394598 at full depth. The error now includes the width of the grid the coefficient is
+looked for on, 0.0029 at least.

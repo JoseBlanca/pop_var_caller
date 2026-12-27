@@ -319,6 +319,11 @@ So it matters at high depth only. The two windows at each end would be judged ag
 bases, the summary's own depth windows. That needs the depth of those steps kept, and the carriers
 that share an end judged together.
 
+**Since then (2026-12-27)** a duplication may end in a cluster of dense heterozygotes, which takes
+the window that holds its last bases (the report's §11). In the first cohort at 30 reads, false
+heterozygotes without the final filter went from 633 to about 31, so the steps of 100 bases are not
+needed for now.
+
 ### 7.6 Order
 
 1. Today's filter against the corrected one, each with the segments (running).

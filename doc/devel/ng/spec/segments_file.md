@@ -52,6 +52,10 @@ Each sample has one `sample` line, followed by its own lines:
 | `duplicated` | contig; first position; last position; copies, on average over the segment; probability that it is duplicated, on average over the segment |
 | `inbreeding` | contig; first position; inbreeding coefficient |
 
+**A `duplicated` line is also written where only patches of another copy's reads are placed**, a few
+kilobases at a time, because the copies are too different in between. The number of copies cannot be
+told from so few reads: those windows count as 3 in the average, the fewest a duplication has.
+
 An `inbreeding` line holds from its position to the next one's on the same contig, or to the
 contig's end. The coefficient of a place is judged from the genome around it and not from the place
 itself: calling multiplies it by the reads of that same place, which would otherwise count twice.
