@@ -485,12 +485,23 @@ impl Fit<'_> {
             let mut rounds = 0;
             let mut settled = false;
             let mut counts = Vec::new();
+            // **In the first round no depth is taken as shared by all the samples.** No carrier is
+            // known yet, so the raised depth of a common duplication would pass for a bias of the
+            // place and hide it.
+            let before_any_carrier = CohortRates {
+                own_over_shared_depth: f64::INFINITY,
+                ..rates.cohort
+            };
             while !settled && rounds < self.settings.most_rounds {
                 counts = state.round(
                     &evidence,
                     self.table,
                     self.depths,
-                    &rates.cohort,
+                    if rounds == 0 {
+                        &before_any_carrier
+                    } else {
+                        &rates.cohort
+                    },
                     &rates.samples,
                     self.settings,
                     kind_of(rounds),
