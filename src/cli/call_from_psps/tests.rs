@@ -224,6 +224,7 @@ fn a_cohort_of_psps_walked_over(walked: Option<&str>) -> (ACohortOnDisk, CallFro
         psps: vec![psp_path_for(&psps, "zeta"), psp_path_for(&psps, "alpha")],
         output: cohort.directory.path().join("calls.vcf"),
         no_inbreeding_segments: false,
+        segments: None,
         regions: None,
         parameters: None,
         defaults: true,
@@ -275,6 +276,7 @@ fn psps_of_a_cohort_that_varies(
         psps: vec![psps],
         output: cohort.directory.path().join("calls.vcf"),
         no_inbreeding_segments: false,
+        segments: None,
         regions: None,
         parameters: None,
         defaults: true,
@@ -444,6 +446,7 @@ fn a_cohort_is_called_under_the_repeat_settings_its_psps_were_written_with() {
         psps: vec![psp_path_for(&psps, "zeta"), psp_path_for(&psps, "alpha")],
         output: cohort.directory.path().join("pure.vcf"),
         no_inbreeding_segments: false,
+        segments: None,
         calling: crate::cli::calling_run::CallingFlags {
             log: Some(cohort.directory.path().join("pure.log")),
             tmp_dir: None,
@@ -663,6 +666,7 @@ fn regions_equal_to_the_psps_ground_call_what_no_regions_calls() {
         regions: Some(asked),
         output: cohort.directory.path().join("with_regions.vcf"),
         no_inbreeding_segments: false,
+        segments: None,
         ..plain.clone()
     };
 
@@ -1024,6 +1028,7 @@ fn explaining_loci_writes_the_explanation_and_the_same_vcf() {
     let explained = CallFromPspsArgs {
         output: directory.join("explained.vcf"),
         no_inbreeding_segments: false,
+        segments: None,
         explain_loci: Some(vec![bed, tsv.clone()]),
         ..plain.clone()
     };
@@ -1132,6 +1137,7 @@ fn a_file_without_the_deep_samples_rows_is_refused_by_the_command() {
             .collect(),
         output: directory.join("calls.vcf"),
         no_inbreeding_segments: false,
+        segments: None,
         regions: None,
         parameters: Some(fitted),
         defaults: false,
@@ -1149,4 +1155,101 @@ fn a_file_without_the_deep_samples_rows_is_refused_by_the_command() {
         rendered.contains("sample one") && rendered.contains("run estimate-parameters"),
         "{rendered}"
     );
+}
+
+/// Write a segments file for the psps of `args` in which the first sample carries `duplicated` and
+/// no sample has inbred segments, and give back `args` reading it.
+fn with_the_first_sample_duplicated(
+    args: &CallFromPspsArgs,
+    duplicated: crate::segment_detection::file::DuplicatedSegments,
+    output: &str,
+) -> CallFromPspsArgs {
+    use crate::segment_detection::file::{SampleInFile, text_of};
+    let paths = psps_named(&args.psps).expect("the psps are named");
+    let mut samples: Vec<SampleInFile> = paths
+        .iter()
+        .map(|path| {
+            let psp = crate::psp::PspReader::open(path).expect("a finished psp opens");
+            SampleInFile::not_looked_at(&psp.header().sample)
+        })
+        .collect();
+    samples[0].duplicated = duplicated;
+    let digest = inbreeding_segments::psp_set_digest_of(&paths).expect("the psps open");
+    let contigs = [crate::cli::test_fixtures::VARYING_CONTIG.0.to_owned()];
+    let file = args.output.with_file_name(format!("{output}.segments"));
+    std::fs::write(&file, text_of(digest, &samples, &contigs)).expect("the file is written");
+    CallFromPspsArgs {
+        output: args.output.with_file_name(output),
+        segments: Some(file),
+        ..args.clone()
+    }
+}
+
+/// **A sample is `./.` inside the segments it carries duplicated, and nothing else changes**: the
+/// other samples keep their calls there, and the records elsewhere are the ones of a run without
+/// segments. A file that holds no segment changes nothing at all.
+#[test]
+fn a_duplicated_segment_leaves_only_its_carrier_uncalled() {
+    let cohort = crate::cli::test_fixtures::a_varying_cohort_on_disk();
+    let args = psps_of_a_cohort_that_varies(&cohort);
+    run_call_from_psps(&args).expect("the cohort calls");
+    let (plain, _) = comparable_lines_of(&args.output);
+    let genotypes = |line: &str| -> Vec<String> {
+        line.split('\t')
+            .skip(9)
+            .map(|column| column.split(':').next().unwrap_or("").to_owned())
+            .collect()
+    };
+    let is_record = |line: &&String| !line.starts_with('#');
+    // A site only the second sample varies at.
+    let theirs = plain
+        .iter()
+        .filter(is_record)
+        .find(|line| genotypes(line) == ["0/0", "0/1"])
+        .expect("the second sample has a site of its own");
+    let position: u64 = theirs.split('\t').nth(1).unwrap().parse().unwrap();
+
+    let none = with_the_first_sample_duplicated(&args, Default::default(), "none.vcf");
+    run_call_from_psps(&none).expect("the cohort calls with a file of no segments");
+    assert_eq!(comparable_lines_of(&none.output).0, plain);
+
+    let here = crate::segment_detection::file::DuplicatedSegments::of_one(0, position, position);
+    let one = with_the_first_sample_duplicated(&args, here, "one.vcf");
+    run_call_from_psps(&one).expect("the cohort calls with a duplicated segment");
+    let (with_segments, _) = comparable_lines_of(&one.output);
+    assert_eq!(with_segments.len(), plain.len());
+    for (before, after) in plain.iter().zip(&with_segments) {
+        if before == theirs {
+            assert_eq!(genotypes(after), ["./.", "0/1"], "{after}");
+        } else {
+            assert_eq!(after, before);
+        }
+    }
+}
+
+/// **A segments file made for other psps is refused**, before anything is called.
+#[test]
+fn a_segments_file_of_other_psps_is_refused() {
+    let cohort = crate::cli::test_fixtures::a_varying_cohort_on_disk();
+    let args = psps_of_a_cohort_that_varies(&cohort);
+    let with = with_the_first_sample_duplicated(&args, Default::default(), "other.vcf");
+    let file = with.segments.clone().expect("a segments file");
+    let digest = |text: &str| text.lines().nth(1).expect("a digest line").to_owned();
+    let text = std::fs::read_to_string(&file).expect("the file reads");
+    let zeros: String = digest(&text)
+        .chars()
+        .rev()
+        .enumerate()
+        .map(|(at, it)| if at < 16 { '0' } else { it })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    std::fs::write(&file, text.replace(&digest(&text), &zeros)).expect("the file is written");
+    let refusal = run_call_from_psps(&with).expect_err("the psps are not the file's");
+    assert!(
+        matches!(refusal, CallFromPspsCliError::Segments(_)),
+        "{refusal}"
+    );
+    assert!(!with.output.exists());
 }

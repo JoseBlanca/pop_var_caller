@@ -30,6 +30,7 @@ pub mod repeat_catalog;
 pub mod resume_calling;
 pub mod run_ground;
 pub mod run_output;
+pub mod segments_of_the_run;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
 pub mod typed_regions;

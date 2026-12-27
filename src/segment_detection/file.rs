@@ -68,6 +68,20 @@ impl DuplicatedSegments {
         })
     }
 
+    /// The bases from `first` to `last` of one contig, for the tests of what reads them.
+    #[cfg(test)]
+    pub(crate) fn of_one(contig: u32, first: u64, last: u64) -> Self {
+        let segment = DuplicatedSegment {
+            first,
+            last,
+            copies: 4.0,
+            probability: 1.0,
+        };
+        Self {
+            by_contig: BTreeMap::from([(contig, vec![segment])]),
+        }
+    }
+
     /// The segments, with their contig's index.
     pub fn iter(&self) -> impl Iterator<Item = (u32, &DuplicatedSegment)> {
         self.by_contig

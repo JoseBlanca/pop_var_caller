@@ -54,6 +54,7 @@ use crate::psp::LiveSet;
 use crate::psp::RecordHead;
 use crate::psp::record::{LocatedRecord, RecordLayout, decode_the_body_of};
 use crate::read::misplacement::ReadStray;
+use crate::segment_detection::file::DuplicatedSegments;
 
 mod held_live_sets;
 use held_live_sets::HeldLiveSets;
@@ -351,6 +352,9 @@ pub struct PspSummarySource<'a> {
     /// ending before it is dropped unread. `None` for a run over the whole file, which keeps
     /// every record it walks.
     nothing_wanted_before: Option<GenomePosition>,
+    /// **The sample's duplicated segments**: a record touching one is dropped unread, so there the
+    /// sample is as one without reads. `None` for a run without segments.
+    duplicated: Option<std::sync::Arc<DuplicatedSegments>>,
 }
 
 /// One stored record as the walk leaves it: summarised with its body kept, or dropped for its
@@ -411,6 +415,16 @@ impl<'a> PspSummarySource<'a> {
         self
     }
 
+    /// Drop, as they are read, the records that touch one of the sample's duplicated segments.
+    #[must_use]
+    pub fn without_the_duplicated(
+        mut self,
+        duplicated: Option<std::sync::Arc<DuplicatedSegments>>,
+    ) -> Self {
+        self.duplicated = duplicated.filter(|segments| !segments.is_empty());
+        self
+    }
+
     /// Drop, as they are read, the records with a read group deeper than `ceiling`, or keep every
     /// record for `None` ([`depth_ceiling`](super::depth_ceiling)).
     ///
@@ -461,6 +475,7 @@ impl<'a> PspSummarySource<'a> {
             last_region: None,
             read: StoredSampleTallies::default(),
             nothing_wanted_before: None,
+            duplicated: None,
         })
     }
 
@@ -519,6 +534,7 @@ impl<'a> PspSummarySource<'a> {
             last_region: None,
             read: StoredSampleTallies::default(),
             nothing_wanted_before: Some(first_wanted),
+            duplicated: None,
         })
     }
 
@@ -623,7 +639,8 @@ impl<'a> PspSummarySource<'a> {
     }
 
     /// The next record walked, as [`next_summary`](Self::next_summary) hands it over — or
-    /// `Ok(None)` for one that ends before [`Self::nothing_wanted_before`] and was dropped.
+    /// `Ok(None)` for one that was dropped: it ends before [`Self::nothing_wanted_before`], or
+    /// touches one of the sample's duplicated segments.
     fn next_summary_wanted_or_not(&mut self) -> Option<Result<Option<Summarised>, RunError>> {
         let streamed = match self.walk.next_keeping(&mut self.kept)? {
             Ok(streamed) => streamed,
@@ -659,6 +676,13 @@ impl<'a> PspSummarySource<'a> {
         if self
             .nothing_wanted_before
             .is_some_and(|wanted_from| ends_at < wanted_from)
+            || self.duplicated.as_ref().is_some_and(|segments| {
+                segments.touch(
+                    region.contig.get(),
+                    region.start.get(),
+                    ends_at.position.get(),
+                )
+            })
         {
             // **Dropped the way the depth ceiling drops a record**: its bytes leave the arena and
             // its reads are not written into the held live sets, so the next kept record is
@@ -1659,6 +1683,31 @@ mod tests {
             a_sample().len(),
             "a source over the whole file keeps every record whatever it is told"
         );
+    }
+
+    /// **A sample's duplicated segments take out the records that touch them and no other**, on
+    /// their own contig, and the records after one are read as if it had not been there.
+    #[test]
+    fn the_records_touching_a_duplicated_segment_are_dropped() {
+        let (_dir, path) = a_psp_of(&a_sample());
+        let all = {
+            let mut psp = PspReader::open(&path).expect("a finished psp opens");
+            let mut source = PspSummarySource::over(&mut psp, &as_walked()).expect("it starts");
+            starts_drawn(&mut source)
+        };
+        let (first, last) = (1_101, 2_101);
+        let dropped = |start: &GenomePosition| {
+            start.contig == ContigId(0) && (first..=last).contains(&start.position.get())
+        };
+        assert_eq!(all.iter().filter(|it| dropped(it)).count(), 6);
+
+        let segments = std::sync::Arc::new(DuplicatedSegments::of_one(0, first, last));
+        let mut psp = PspReader::open(&path).expect("a finished psp opens");
+        let mut source = PspSummarySource::over(&mut psp, &as_walked())
+            .expect("the walk starts")
+            .without_the_duplicated(Some(segments));
+        let expected: Vec<GenomePosition> = all.into_iter().filter(|it| !dropped(it)).collect();
+        assert_eq!(starts_drawn(&mut source), expected);
     }
 
     /// **The sample a failure names is the file's own**, not something a caller passed beside

@@ -2165,6 +2165,7 @@ mod tests {
                 .collect(),
             output: calls.clone(),
             no_inbreeding_segments: false,
+            segments: None,
             regions: None,
             parameters: Some(parameters.clone()),
             defaults: false,
