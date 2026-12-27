@@ -861,9 +861,10 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
 
 ### 20. Duplicated and inbred segments found before the fits and the calling
 
-- **status:** waiting for owner: whether to build the command into `pvc`. A test program and a
-  comparison exist on branch `dup-inbred-segments` (laptop worktree
-  `pop_var_caller-dup-inbred-segments`, last commit e839a51a), not merged, not pushed to origin.
+- **status:** built on branch `dup-inbred-segments` (laptop worktree
+  `pop_var_caller-dup-inbred-segments`, 9eff29bb), not merged, not pushed to origin. **Waiting for
+  owner:** whether the hidden-duplication filter stays at the end of runs that are given segments
+  (recommended: yes).
 - **why:** segments duplicated in some tomato accessions give false heterozygotes, and those make
   pvc reject the accessions' inbred segments: `estimate-parameters`' own check passes 20 of 63
   accessions. The hidden-duplication filter runs after the calling, too late to help, and removes
@@ -880,9 +881,14 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   variants: 5,309, 22,150 and 565.
 - **the corrected filter is not to be adopted alone:** it misses more variants than today's in all
   six simulated runs.
-- **not measured:** today's filter together with the segments. Recommended as the first step.
-- **open:** up to 250 bases at segment edges stay outside; memory at thousands of samples; one to
-  four samples (recommended: write no segments).
+- **filter and segments together (2026-12-27, report §10 and §11):** with segments the corrected
+  filter is used, without them today's. After the detection was improved, tomato heterozygotes at
+  full depth are 66,883 with the filter and 82,019 without it (299,192 without it before). In the
+  simulated cohorts the filter removes no right genotype.
+- **open:** differences between copies that are indels are not in the segment summary (needs a new psp
+  version); time and memory at thousands of samples; positions of the misplaced-read table's sites
+  (needs a new census version); `--refine-genotypes` with segments; outbred cohorts tested on
+  made-up evidence only.
 
 ## Robustness table: every module against every kind of error
 
