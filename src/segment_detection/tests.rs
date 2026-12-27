@@ -3,6 +3,8 @@
 
 use std::ops::Range;
 
+use super::chain::STATES;
+use super::cohort::WindowSums;
 use super::evidence::{CandidateSite, SampleEvidence};
 use super::read_split::{capped_reads, chance_unseen};
 use super::*;
@@ -107,7 +109,10 @@ impl MadeUpCohort {
             core: 0..WINDOWS,
             sites: sites
                 .iter()
-                .map(|&(position, _)| CandidateSite { position, allele: 2 })
+                .map(|&(position, _)| CandidateSite {
+                    position,
+                    allele: 2,
+                })
                 .collect(),
             ..PieceEvidence::default()
         };
@@ -598,4 +603,86 @@ fn a_duplication_across_two_pieces_is_one_segment() {
         assert!((one.inbreeding_coefficient - other.inbreeding_coefficient).abs() < 1e-3);
         assert!((one.switches_per_mb - other.switches_per_mb).abs() < 1e-2);
     }
+}
+
+/// **Where samples lack a place and only copies elsewhere give it reads, those are not
+/// heterozygotes**: in the middle of an empty stretch that the others have, 5 windows at one copy's
+/// depth, half the reads with the alternative. The whole stretch is written as duplicated.
+#[test]
+fn reads_in_a_place_the_sample_lacks_are_another_copys() {
+    let cohort = MadeUpCohort {
+        at: 728..733,
+        depth: 20.0,
+        ..MadeUpCohort::new(planted_in(3, 12, Planted::DistantChromosome))
+    };
+    let mut evidence = cohort.evidence();
+    for sample in &mut evidence.samples[..3] {
+        for window in PLANTED.filter(|window| !cohort.at.contains(window)) {
+            sample.relative_depth[window] = f32::NAN;
+            sample.covered[window] = 0;
+            sample.mean_reads[window] = 0.0;
+            sample.revealing_bases[window] = 0.0;
+            for site in evidence.first_site[window]..evidence.first_site[window + 1] {
+                sample.reads[site] = [0, 0];
+            }
+        }
+    }
+    let depths = vec![Some(OneCopyDepth::for_tests(cohort.depth, cohort.bias)); 15];
+    let found = detect_in(vec![evidence], &depths, &DetectionSettings::default());
+    for (at, sample) in found.samples.iter().enumerate() {
+        let (inside, outside) = cover(&sample.duplicated);
+        if at < 3 {
+            assert!(inside > 0.95 && outside < 0.05, "{at}: {inside} {outside}");
+        } else {
+            assert_eq!(inside + outside, 0.0, "{at}");
+        }
+    }
+}
+
+/// **Two kilobases that give everybody half the depth do not cut a duplication**, though its carriers
+/// have there what one copy has elsewhere.
+#[test]
+fn a_place_of_low_depth_does_not_cut_a_duplication() {
+    let cohort = MadeUpCohort {
+        depth: 20.0,
+        ..MadeUpCohort::new(planted_in(5, 10, Planted::Duplication))
+    };
+    let mut evidence = cohort.evidence();
+    for sample in &mut evidence.samples {
+        for window in 728..732 {
+            sample.relative_depth[window] *= 0.5;
+            sample.mean_reads[window] *= 0.5;
+        }
+    }
+    let depths = vec![Some(OneCopyDepth::for_tests(cohort.depth, cohort.bias)); 15];
+    let found = detect_in(vec![evidence], &depths, &DetectionSettings::default());
+    for (at, sample) in found.samples.iter().enumerate() {
+        let segments = sample.duplicated.len();
+        assert_eq!(
+            segments,
+            usize::from(at < 5),
+            "{at}: {:?}",
+            sample.duplicated
+        );
+    }
+}
+
+/// **A window is low for everybody only as far as the samples agree**: half of them with a tenth of
+/// the depth, whose copy is too different to map, tell nothing of the rest.
+#[test]
+fn some_samples_without_reads_do_not_make_a_window_low() {
+    let sums = |depths: &[f64]| {
+        let mut all = WindowSums::default();
+        for &depth in depths {
+            let mut inbred = [0; STATES];
+            inbred[INBRED] = 255;
+            all.add(&cohort::window_part(
+                &inbred, None, 20.0, depth, false, None, [1.0; 3],
+            ));
+        }
+        all.shared_depth(1.0)
+    };
+    assert!(sums(&[0.5, 0.52, 0.48, 0.5, 0.55, 0.45, 0.5, 0.5]) < 0.75);
+    assert!(sums(&[0.5]) > 0.95);
+    assert!(sums(&[0.1, 0.1, 0.1, 0.1, 1.0, 1.0, 1.0, 1.0]) > 0.95);
 }

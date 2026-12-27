@@ -9,7 +9,9 @@ use crate::paralog::{
 use crate::window_coverage::SampleHistogram;
 
 use super::WINDOW_BP;
-use super::chain::{DEPTHS, DepthByMove, ONE_COPY_DEPTH, PATCH_DEPTH};
+use super::chain::{
+    COPY_NUMBERS, DEPTHS, DepthByMove, NONE_HERE_DEPTH, ONE_COPY_DEPTH, PATCH_DEPTH,
+};
 use super::read_split::{COPIES_BY_KIND, PATCH_READ_SHARES, PATCH_SHARES};
 
 /// **The share of windows whose depth says nothing of the copy number**: collapsed repeats,
@@ -17,6 +19,9 @@ use super::read_split::{COPIES_BY_KIND, PATCH_READ_SHARES, PATCH_SHARES};
 const UNINFORMATIVE_SHARE: f64 = 0.01;
 /// The most a patch's depth can be, against one copy's: with half the reads another's.
 const DEEPEST_PATCH: f64 = 2.0;
+/// The most depth a place gets from copies elsewhere when the sample has none here, against one
+/// copy's: anything up to it is as likely.
+const DEEPEST_OTHERS: f64 = 3.0;
 /// The spread of those windows' depths, in copies: flat from none to twice the largest number
 /// modelled.
 const UNINFORMATIVE_RANGE: f64 = 2.0 * DEFAULT_MAX_RELATIVE_COPY_NUMBER;
@@ -103,6 +108,17 @@ impl OneCopyDepth {
             + level * level * self.bias_variance
     }
 
+    /// **What a window without depth says**: `chance_empty` is how often the others have none there. The
+    /// sample's own reads may also be so few that a window has none by chance.
+    pub(super) fn of_an_empty_window(&self, chance_empty: f64) -> (DepthByMove, [f64; DEPTHS]) {
+        let by_chance = exp(-1.0 / self.sampling_variance.max(f64::MIN_POSITIVE));
+        let with_a_copy = chance_empty.max(by_chance).min(1.0);
+        let mut to = [1.0; DEPTHS];
+        // A place without a copy is as often empty as not.
+        to[NONE_HERE_DEPTH] = (0.5 / with_a_copy).max(1.0);
+        ([to; DEPTHS], to)
+    }
+
     /// How far a one-copy window's depth is from one copy, in standard deviations.
     pub(super) fn deviation(&self, relative_depth: f64, covered: f64) -> f64 {
         (relative_depth - 1.0) / self.variance(1.0, covered).sqrt()
@@ -147,8 +163,11 @@ impl OneCopyDepth {
         };
         let mut levels = [None; DEPTHS];
         levels[ONE_COPY_DEPTH] = Some(of(1.0));
-        for (level, copies) in levels[PATCH_DEPTH + 1..].iter_mut().zip(COPIES_BY_KIND) {
-            *level = Some(of(f64::from(copies) / 2.0));
+        for (level, copies) in levels[PATCH_DEPTH + 1..]
+            .iter_mut()
+            .zip(&COPIES_BY_KIND[..COPY_NUMBERS])
+        {
+            *level = Some(of(f64::from(*copies) / 2.0));
         }
         // Copies alike enough for one's reads to be placed on the other swap them. A patch may lose as
         // many of its own as it gets, and has then one copy's depth; or lose none, and then its depth is
@@ -169,17 +188,31 @@ impl OneCopyDepth {
         };
         let patch = patch_at(None);
         let patches = mean(&patch);
-        let alone = levels.map(|level| level.map_or(patches, |level| likelihood(level, None)));
+        // Without a copy here, as much as copies elsewhere happen to give. Low depth is no sign of it:
+        // a copy too different for most of its reads to be placed looks the same.
+        let none_here = |with_a_copy: f64| {
+            if depth < 1.0 {
+                with_a_copy
+            } else {
+                (std::f64::consts::TAU * one_copy_variance).sqrt() / DEEPEST_OTHERS
+            }
+        };
+        let mut alone = levels.map(|level| level.map_or(patches, |level| likelihood(level, None)));
+        alone[NONE_HERE_DEPTH] = none_here(alone[ONE_COPY_DEPTH]);
         // Slow drift makes a stretch agree with itself further than neighbours tell. What is left of it
         // weighs on the windows of a stretch, and not on a jump.
         let neighbours_count_as = (1.0 + alike) / (1.0 - alike);
         let along = (neighbours_count_as / scatter.windows_per_depth).min(1.0);
         let likelihoods: DepthByMove = std::array::from_fn(|from| {
-            let expected = before.map(|before| alike * before[from]);
-            levels.map(|level| match level {
+            let expected = before
+                .filter(|_| from != NONE_HERE_DEPTH)
+                .map(|before| alike * before[from]);
+            let mut to = levels.map(|level| match level {
                 Some(level) => likelihood(level, expected),
                 None => mean(&patch_at(expected)),
-            })
+            });
+            to[NONE_HERE_DEPTH] = none_here(to[ONE_COPY_DEPTH]);
+            to
         });
         let stays = likelihoods[ONE_COPY_DEPTH][ONE_COPY_DEPTH];
         let by_move = std::array::from_fn(|from| {

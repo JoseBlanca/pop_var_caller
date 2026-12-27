@@ -22,9 +22,16 @@ const MISREAD_SHARE: f64 = 0.01;
 /// alternative in fewer than one read in six. It is a property of the duplication, the same all along
 /// it: chosen anew in each window, it cost a duplication some evidence in every one, and stretches
 /// of low depth were lost.
-pub(super) const COPIES_BY_KIND: [u8; DUPLICATED_KINDS] = [3, 4, 6, 8, 3, 4, 6, 8];
+///
+/// The last kind is [`NONE_HERE`].
+pub(super) const COPIES_BY_KIND: [u8; DUPLICATED_KINDS] = [3, 4, 6, 8, 3, 4, 6, 8, 3];
 /// How many there are.
-pub(super) const DUPLICATED_KINDS: usize = 8;
+pub(super) const DUPLICATED_KINDS: usize = 9;
+/// **The sample has no copy here, and copies elsewhere whose reads are placed here**: the place is
+/// empty but for some kilobases where every read is another copy's. In the tomato 13 of 63 accessions
+/// lack 4.735 to 4.765 Mb of chromosome 1, and show 142 heterozygotes in the 2.5 kb of it that have
+/// reads. How many copies those are is not known; it is written as the fewest a duplication has.
+pub(super) const NONE_HERE: usize = 8;
 const FIRST_PLACED_IN_PART: usize = 4;
 
 /// **The share of a site's reads that are another copy's where only some of its reads are placed**,
@@ -109,6 +116,12 @@ fn likelihood_of(reference: u32, alternative: u32) -> ReadLikelihood {
             (false, _) => 2 * unit,
         };
         let numbers = extra * unit / step;
+        if kind == NONE_HERE {
+            // Whatever the reference copy's alleles are, no read is of them.
+            let any: f64 = by_share[1..].iter().sum();
+            *by_extra = [[by_share[0] as f32; 3], [(any / 24.0) as f32; 3]];
+            continue;
+        }
         for chromosomes in 0..3 {
             let own = chromosomes * unit;
             by_extra[0][chromosomes] = by_share[own] as f32;

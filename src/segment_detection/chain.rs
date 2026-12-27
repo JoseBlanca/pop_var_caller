@@ -1,7 +1,7 @@
 //! **The states a sample passes through along the genome, and their probabilities given all its
 //! evidence** (a hidden Markov model over windows).
 
-use super::read_split::DUPLICATED_KINDS;
+use super::read_split::{DUPLICATED_KINDS, NONE_HERE};
 use crate::calling::local_inbreeding::model::AUTOZYGOUS_COEFFICIENT;
 
 /// How many states have one copy.
@@ -33,15 +33,21 @@ pub(super) const DUPLICATED_IN_INBRED: usize = ONE_COPY_STATES;
 /// The first duplicated state inside non-inbred genome.
 pub(super) const DUPLICATED_IN_RANDOM: usize = ONE_COPY_STATES + DUPLICATED_KINDS;
 
-/// **The depths a state can have**: one copy's, a patch's, and one for each number of copies of a
-/// duplication ([`super::read_split::COPIES_BY_KIND`] has each number twice).
-pub(super) const DEPTHS: usize = 2 + DUPLICATED_KINDS / 2;
+/// **The depths a state can have**: one copy's, a patch's, one for each number of copies of a
+/// duplication ([`super::read_split::COPIES_BY_KIND`] has each number twice), and that of a place
+/// the sample has no copy of ([`NONE_HERE`]).
+pub(super) const DEPTHS: usize = PATCH_DEPTH + 1 + COPY_NUMBERS + 1;
+pub(super) const COPY_NUMBERS: usize = NONE_HERE / 2;
+pub(super) const NONE_HERE_DEPTH: usize = DEPTHS - 1;
 pub(super) const ONE_COPY_DEPTH: usize = 0;
 pub(super) const PATCH_DEPTH: usize = 1;
 
 const fn depth_of(state: usize) -> usize {
     if state >= ONE_COPY_STATES {
-        PATCH_DEPTH + 1 + (state - ONE_COPY_STATES) % (DUPLICATED_KINDS / 2)
+        match (state - ONE_COPY_STATES) % DUPLICATED_KINDS {
+            NONE_HERE => NONE_HERE_DEPTH,
+            kind => PATCH_DEPTH + 1 + kind % COPY_NUMBERS,
+        }
     } else if state >= PATCHES.start {
         PATCH_DEPTH
     } else {
@@ -51,6 +57,9 @@ const fn depth_of(state: usize) -> usize {
 
 /// The likelihood of a window's depth `[in the window before][in this one]`.
 pub(super) type DepthByMove = [[f64; DEPTHS]; DEPTHS];
+
+/// A window whose depth says nothing.
+pub(super) const NO_DEPTH: DepthByMove = [[1.0; DEPTHS]; DEPTHS];
 
 /// How often a sample moves between its one-copy states, each a chance per window.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -110,6 +119,11 @@ pub(super) struct ChainScratch {
     /// **The probability that the genome is inbred at each window, judged from all the others**: what
     /// calling takes, which then looks at the window's reads itself and would count them twice.
     pub inbred_from_the_others: Vec<f32>,
+    /// **The probability of one copy at each window, judged from all the others**: whether its depth can
+    /// tell what the place gives everybody ([`super::cohort::WindowSums::shared_depth`]). Judged from
+    /// the window too, the carriers of a duplication would count as one copy just where the place gives
+    /// so little that they look it.
+    pub one_copy_from_the_others: Vec<f32>,
     /// By window: how many times likelier its own evidence is with [`DENSE`] heterozygotes, with
     /// [`PATCHES`] of another copy, and with a duplication, than in the genome that the other
     /// windows say the sample has there.
@@ -346,6 +360,8 @@ pub(super) fn forward_backward(
     scratch.predicted.clear();
     scratch.inbred_from_the_others.clear();
     scratch.inbred_from_the_others.resize(windows, 0.0);
+    scratch.one_copy_from_the_others.clear();
+    scratch.one_copy_from_the_others.resize(windows, 1.0);
     scratch.leans.clear();
     scratch.leans.resize(windows, [1.0; 3]);
     scratch.scale.clear();
@@ -365,8 +381,11 @@ pub(super) fn forward_backward(
         .zip(&scratch.places)
         .zip(&scratch.depth)
     {
-        let mut now = step(&before, &with_clusters(&one_copy, place), place, depth);
-        scratch.predicted.push(now);
+        let moves = with_clusters(&one_copy, place);
+        scratch
+            .predicted
+            .push(step(&before, &moves, place, &NO_DEPTH));
+        let mut now = step(&before, &moves, place, depth);
         let mut total = 0.0;
         for (value, likelihood) in now.iter_mut().zip(emission) {
             *value *= likelihood;
@@ -399,6 +418,8 @@ pub(super) fn forward_backward(
         }
         scratch.inbred_from_the_others[window] =
             (inbred_genome(&others) / others.iter().sum::<f64>()) as f32;
+        scratch.one_copy_from_the_others[window] =
+            (others[..ONE_COPY_STATES].iter().sum::<f64>() / others.iter().sum::<f64>()) as f32;
         scratch.leans[window] = leans_of(
             &others,
             &scratch.emissions[window],
@@ -470,9 +491,6 @@ mod tests {
         diverged_ends: 0.02,
     };
 
-    /// A window whose depth says nothing.
-    const NOTHING: DepthByMove = [[1.0; DEPTHS]; DEPTHS];
-
     /// **A boundary loses no probability**, and reading it backwards gives the same joint
     /// probability as reading it forwards.
     #[test]
@@ -491,7 +509,7 @@ mod tests {
             before[state] = (state + 1) as f64 / (STATES * (STATES + 1) / 2) as f64;
             after[state] = 1.0 / (state + 2) as f64;
         }
-        let forwards = step(&before, &matrix, place, &NOTHING);
+        let forwards = step(&before, &matrix, place, &NO_DEPTH);
         assert!((forwards.iter().sum::<f64>() - 1.0).abs() < 1e-12);
         // Whatever the depth says of each move.
         let depth: DepthByMove = std::array::from_fn(|from| {
@@ -525,7 +543,7 @@ mod tests {
             }
             scratch.emissions.push(emission);
             scratch.has_reads.push(true);
-            scratch.depth.push(NOTHING);
+            scratch.depth.push(NO_DEPTH);
             scratch.depth_alone.push([1.0; DEPTHS]);
             scratch.places.push(PlaceMoves {
                 starts: 0.001,
@@ -558,7 +576,7 @@ mod tests {
                 emission[RANDOM] = if window == 20 { 1.0 } else { 0.5 };
                 scratch.emissions.push(emission);
                 scratch.has_reads.push(true);
-                scratch.depth.push(NOTHING);
+                scratch.depth.push(NO_DEPTH);
                 scratch.depth_alone.push([1.0; DEPTHS]);
                 scratch.places.push(PlaceMoves {
                     starts: 0.001,

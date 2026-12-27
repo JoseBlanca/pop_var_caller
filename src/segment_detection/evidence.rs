@@ -77,6 +77,13 @@ pub(super) struct PieceEvidence {
     pub samples: Vec<SampleEvidence>,
 }
 
+impl SampleEvidence {
+    /// Whether too few of the window's bases have reads for it to have a depth.
+    pub(super) fn is_empty(&self, window: usize) -> bool {
+        u32::from(self.covered[window]) < MIN_WINDOW_POSITIONS
+    }
+}
+
 impl PieceEvidence {
     /// Set `first_site` from the sites.
     pub(super) fn index_sites(&mut self) {

@@ -9,7 +9,7 @@ use super::chain::{
     DENSE, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, FIXED, INBRED, Leans, PATCHES,
     RANDOM,
 };
-use super::read_split::{DUPLICATED_KINDS, PATCH_SHARES, ReadLikelihood};
+use super::read_split::{DUPLICATED_KINDS, NONE_HERE, PATCH_SHARES, ReadLikelihood};
 use super::track::RoundedStates;
 use crate::calling::local_inbreeding::model::AUTOZYGOUS_COEFFICIENT;
 use crate::float::{exp, ln};
@@ -96,6 +96,9 @@ impl SiteSums {
     }
 }
 
+/// A window that gives less depth than this tells nothing of the number of copies.
+const LEAST_SHARED_DEPTH: f64 = 0.4;
+
 /// The shares of carriers among the samples at which [`WindowSums::joint`] is held, each as likely
 /// beforehand.
 const CARRIER_SHARES: [f64; 6] = [0.02, 0.05, 0.12, 0.3, 0.6, 0.9];
@@ -125,6 +128,8 @@ pub(super) struct WindowSums {
     pub depth_excess: i64,
     pub depth_excess_squared: i64,
     pub depth_samples: i64,
+    /// Samples with no depth here though they are not known to lack the place.
+    pub empty: i64,
     /// **Whether there is anything here at all, all the samples together**: the logarithm of the
     /// likelihood of everybody's evidence if this share of them carries [`DENSE`] heterozygotes,
     /// [`PATCHES`] of another copy, or a duplication, over that if nobody does. Ten samples that
@@ -146,6 +151,7 @@ impl WindowSums {
         self.depth_excess += other.depth_excess;
         self.depth_excess_squared += other.depth_excess_squared;
         self.depth_samples += other.depth_samples;
+        self.empty += other.empty;
         for (sum, more) in self
             .joint
             .iter_mut()
@@ -169,6 +175,7 @@ impl WindowSums {
             depth_excess: self.depth_excess - own.depth_excess,
             depth_excess_squared: self.depth_excess_squared - own.depth_excess_squared,
             depth_samples: self.depth_samples - own.depth_samples,
+            empty: self.empty - own.empty,
             joint: std::array::from_fn(|kind| {
                 std::array::from_fn(|share| self.joint[kind][share] - own.joint[kind][share])
             }),
@@ -194,17 +201,34 @@ impl WindowSums {
         carried.map(|carried| carried / total)
     }
 
+    /// **The chance that a sample with a copy has no depth here**, from the others: 1 in 2 with none
+    /// to tell, and near 1 where nobody has reads.
+    pub(super) fn chance_empty(&self) -> f64 {
+        let empty = real(self.empty).max(0.0);
+        (empty + 1.0) / (empty + real(self.depth_samples).max(0.0) + 2.0)
+    }
+
     /// **The depth that the window gives every sample, over what its GC content does**: the mean
     /// excess of the samples with one copy, drawn towards none. `own_over_shared` is how many
     /// times larger a sample's own scatter is than the scatter all samples share, the weight that
     /// makes the mean the best guess. A window where no sample has one copy gives 1.
     ///
-    /// **Never less than 1.** Where the others have few reads, many lack the sequence or have one
-    /// too different to map, which says nothing of a sample that has it: at one copy's depth it
-    /// would look like two copies beside them.
+    /// **Below 1 only as far as the others agree.** Where some have few reads because their copy is too
+    /// different to map, that says nothing of a sample whose copy is not: it would look like two copies
+    /// beside them. So a low window is taken to give what a sample one standard deviation above their
+    /// mean has, however rare such windows are.
     pub(super) fn shared_depth(&self, own_over_shared: f64) -> f64 {
-        let excess = real(self.depth_excess).max(0.0);
-        1.0 + excess / (real(self.depth_samples).max(0.0) + own_over_shared)
+        let samples = real(self.depth_samples).max(0.0);
+        let excess = real(self.depth_excess);
+        if excess >= 0.0 {
+            return 1.0 + excess / (samples + own_over_shared);
+        }
+        // With one more sample that has the usual depth, so that one alone, or two, show little.
+        let counted = samples + 1.0;
+        let mean = excess / counted;
+        let squares = real(self.depth_excess_squared).max(0.0) / counted;
+        let spread = (squares - mean * mean).max(0.0).sqrt();
+        (1.0 + (mean + spread).min(0.0)).max(LEAST_SHARED_DEPTH)
     }
 }
 
@@ -214,6 +238,12 @@ pub(super) fn duplicated(states: &RoundedStates) -> u32 {
         .iter()
         .map(|&p| u32::from(p))
         .sum()
+}
+
+/// The probability that the sample lacks the place ([`NONE_HERE`]), in 255ths.
+fn lacking(states: &RoundedStates) -> u32 {
+    u32::from(states[DUPLICATED_IN_INBRED + NONE_HERE])
+        + u32::from(states[DUPLICATED_IN_RANDOM + NONE_HERE])
 }
 
 /// The probability of a cluster of heterozygotes, of either kind, in 255ths.
@@ -241,6 +271,8 @@ pub(super) fn window_part(
     before: Option<&RoundedStates>,
     mean_reads: f64,
     relative_depth: f64,
+    empty: bool,
+    one_copy_from_the_others: Option<f64>,
     leans: Leans,
 ) -> WindowSums {
     let share = |p: u32| f64::from(p) / 255.0;
@@ -254,7 +286,7 @@ pub(super) fn window_part(
     // decide for the others.
     let excess = (relative_depth - 1.0).clamp(-1.0, 1.0);
     let one_copy = if relative_depth.is_finite() {
-        1.0 - share(now)
+        one_copy_from_the_others.unwrap_or(1.0 - share(now))
     } else {
         0.0
     };
@@ -279,6 +311,7 @@ pub(super) fn window_part(
         depth_excess: whole(one_copy * excess),
         depth_excess_squared: whole(one_copy * excess * excess),
         depth_samples: whole(one_copy),
+        empty: whole(f64::from(u8::from(empty)) * (1.0 - share(lacking(states)))),
         joint: leans.map(|lean| {
             CARRIER_SHARES.map(|share| whole(ln(1.0 - share + share * f64::from(lean))))
         }),

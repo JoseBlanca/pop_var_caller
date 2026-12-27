@@ -5,7 +5,7 @@ use rayon::prelude::*;
 
 use super::chain::{
     ChainScratch, DENSE, DEPTHS, DIVERGED, DUPLICATED_IN_INBRED, ExpectedMoves, FIXED, INBRED,
-    Leans, OneCopyMoves, PATCHES, PlaceMoves, RANDOM, STATES, forward_backward,
+    Leans, NO_DEPTH, OneCopyMoves, PATCHES, PlaceMoves, RANDOM, STATES, forward_backward,
 };
 use super::cohort::{
     SiteExpectation, SiteRates, SiteSums, WindowSums, real, site_part, whole, window_part,
@@ -125,6 +125,8 @@ pub(super) struct PieceState {
     pub inbred_from_the_others: Vec<Vec<f32>>,
     /// By sample and window ([`ChainScratch::leans`]), from the last round; empty before the first.
     leans: Vec<Vec<Leans>>,
+    /// By sample and window ([`ChainScratch::one_copy_from_the_others`]), as `leans`.
+    one_copy_from_the_others: Vec<Vec<f32>>,
     sites: Vec<SiteSums>,
     /// Each site's frequency in the round before, which every sample's part was computed with.
     frequencies: Vec<f32>,
@@ -144,6 +146,8 @@ pub(super) struct SampleCounts {
     inbred_from_the_others: Vec<f32>,
     /// [`PieceState::leans`], for the sample.
     leans: Vec<Leans>,
+    /// [`PieceState::one_copy_from_the_others`], for the sample.
+    one_copy_from_the_others: Vec<f32>,
     changed_windows: f64,
     /// Windows with reads.
     windows: f64,
@@ -177,6 +181,7 @@ impl PieceState {
             tracks: vec![StateTrack::uniform(states, evidence.windows); evidence.samples.len()],
             inbred_from_the_others: Vec::new(),
             leans: Vec::new(),
+            one_copy_from_the_others: Vec::new(),
             sites: Vec::new(),
             frequencies: vec![0.1; evidence.sites.len()],
             windows: Vec::new(),
@@ -197,6 +202,11 @@ impl PieceState {
                 .iter()
                 .map(|windows| 12 * windows.len())
                 .sum::<usize>()
+            + self
+                .one_copy_from_the_others
+                .iter()
+                .map(|windows| 4 * windows.len())
+                .sum::<usize>()
     }
 
     /// **Sum the samples' parts**, every stretch of 512 windows on whichever thread is free.
@@ -205,6 +215,7 @@ impl PieceState {
         let tracks = &self.tracks;
         let frequencies = &self.frequencies;
         let leans = &self.leans;
+        let one_copy_from_the_others = &self.one_copy_from_the_others;
         let parts: Vec<(Vec<SiteSums>, Vec<WindowSums>)> = (0..evidence.windows)
             .into_par_iter()
             .step_by(STRETCH)
@@ -228,6 +239,8 @@ impl PieceState {
                             before.as_ref(),
                             f64::from(sample.mean_reads[window]),
                             f64::from(sample.relative_depth[window]),
+                            sample.is_empty(window),
+                            at_window(one_copy_from_the_others, at, window),
                             lean_of(leans, at, window),
                         ));
                         before = Some(*states);
@@ -315,6 +328,10 @@ impl PieceState {
             .iter_mut()
             .map(|one| std::mem::take(&mut one.leans))
             .collect();
+        self.one_copy_from_the_others = counts
+            .iter_mut()
+            .map(|one| std::mem::take(&mut one.one_copy_from_the_others))
+            .collect();
         self.update_frequencies(cohort.diversity);
         self.tracks = tracks;
         counts
@@ -368,6 +385,8 @@ impl PieceState {
                 before.as_ref(),
                 mean_reads,
                 f64::from(reads.relative_depth[window]),
+                reads.is_empty(window),
+                at_window(&self.one_copy_from_the_others, sample, window),
                 lean_of(&self.leans, sample, window),
             ));
             let relative_depth = f64::from(reads.relative_depth[window])
@@ -392,8 +411,14 @@ impl PieceState {
                 scratch.chain.depth_alone.push(fit.alone);
             } else {
                 depth_before = None;
-                scratch.chain.depth.push([[1.0; DEPTHS]; DEPTHS]);
-                scratch.chain.depth_alone.push([1.0; DEPTHS]);
+                let (by_move, alone) = match depth {
+                    Some(depth) if reads.is_empty(window) => {
+                        depth.of_an_empty_window(rest.chance_empty())
+                    }
+                    _ => (NO_DEPTH, [1.0; DEPTHS]),
+                };
+                scratch.chain.depth.push(by_move);
+                scratch.chain.depth_alone.push(alone);
             }
 
             // The bases that are not sites: what they would have shown, and what little they did.
@@ -530,6 +555,7 @@ impl PieceState {
         let mut counts = SampleCounts {
             inbred_from_the_others: scratch.chain.inbred_from_the_others.clone(),
             leans: scratch.chain.leans.clone(),
+            one_copy_from_the_others: scratch.chain.one_copy_from_the_others.clone(),
             moves,
             changed_windows: track.changed_windows_since(&self.tracks[sample]),
             windows: reads.covered.iter().filter(|&&bases| bases > 0).count() as f64,
@@ -590,6 +616,11 @@ impl PieceState {
 fn mean_of_logarithms(values: &[f64]) -> f64 {
     let top = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     top + ln(values.iter().map(|&value| exp(value - top)).sum::<f64>() / values.len() as f64)
+}
+
+/// A sample's value at a window; none before the first round.
+fn at_window(values: &[Vec<f32>], sample: usize, window: usize) -> Option<f64> {
+    values.get(sample).map(|windows| f64::from(windows[window]))
 }
 
 /// A sample's leans at a window: neither way before the first round.
