@@ -48,10 +48,6 @@ impl StateTrack {
         }
     }
 
-    pub(super) fn windows(&self) -> usize {
-        self.windows
-    }
-
     /// The windows from `first` to `end`, each with its probabilities.
     pub(super) fn range(
         &self,

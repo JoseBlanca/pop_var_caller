@@ -14,6 +14,7 @@ pub mod calling_run;
 pub mod command_line;
 #[cfg(test)]
 mod cross_platform_digests;
+pub mod detect_segments;
 pub mod environment_switches;
 pub mod estimate_contamination;
 pub mod estimate_parameters;
@@ -38,6 +39,7 @@ pub use call_from_alignments::{
 };
 pub use call_from_psps::{CallFromPspsArgs, CallFromPspsCliError, run_call_from_psps};
 pub use command_line::{Cli, DevCommand, PopVarCallerCommand};
+pub use detect_segments::{DetectSegmentsArgs, DetectSegmentsCliError, run_detect_segments};
 pub use estimate_contamination::{
     EstimateContaminationArgs, EstimateContaminationCliError, run_estimate_contamination,
 };

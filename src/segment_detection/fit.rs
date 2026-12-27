@@ -119,6 +119,8 @@ pub(super) enum Round {
 pub(super) struct PieceState {
     /// By sample.
     pub tracks: Vec<StateTrack>,
+    /// By sample and window ([`ChainScratch::inbred_from_the_others`]), from the last round.
+    pub inbred_from_the_others: Vec<Vec<f32>>,
     sites: Vec<SiteSums>,
     /// Each site's frequency in the round before, which every sample's part was computed with.
     frequencies: Vec<f32>,
@@ -134,6 +136,8 @@ pub(super) struct SampleCounts {
     differences: f64,
     differing_bases: f64,
     deviations: StretchDeviations,
+    /// [`PieceState::inbred_from_the_others`], for the sample.
+    inbred_from_the_others: Vec<f32>,
     changed_windows: f64,
     /// Windows with reads.
     windows: f64,
@@ -164,6 +168,7 @@ impl PieceState {
         states[RANDOM] = 128;
         Self {
             tracks: vec![StateTrack::uniform(states, evidence.windows); evidence.samples.len()],
+            inbred_from_the_others: Vec::new(),
             sites: Vec::new(),
             frequencies: vec![0.1; evidence.sites.len()],
             windows: Vec::new(),
@@ -174,6 +179,11 @@ impl PieceState {
         self.sites.len() * (size_of::<SiteSums>() + 4)
             + self.windows.len() * size_of::<WindowSums>()
             + self.tracks.iter().map(StateTrack::bytes).sum::<usize>()
+            + self
+                .inbred_from_the_others
+                .iter()
+                .map(|windows| 4 * windows.len())
+                .sum::<usize>()
     }
 
     /// **Sum the samples' parts**, every stretch of 512 windows on whichever thread is free.
@@ -280,7 +290,12 @@ impl PieceState {
                 )
             })
             .collect();
-        let (tracks, counts) = results.into_iter().unzip();
+        let (tracks, mut counts): (Vec<StateTrack>, Vec<SampleCounts>) =
+            results.into_iter().unzip();
+        self.inbred_from_the_others = counts
+            .iter_mut()
+            .map(|one| std::mem::take(&mut one.inbred_from_the_others))
+            .collect();
         self.update_frequencies(cohort.diversity);
         self.tracks = tracks;
         counts
@@ -458,6 +473,7 @@ impl PieceState {
         }
         let track = StateTrack::of(&scratch.chain.posterior);
         let mut counts = SampleCounts {
+            inbred_from_the_others: scratch.chain.inbred_from_the_others.clone(),
             moves,
             changed_windows: track.changed_windows_since(&self.tracks[sample]),
             windows: reads.covered.iter().filter(|&&bases| bases > 0).count() as f64,

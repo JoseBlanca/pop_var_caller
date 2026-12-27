@@ -258,7 +258,7 @@ pub(crate) fn fingerprint_of(
 /// # Errors
 ///
 /// When a psp cannot be opened.
-fn psp_set_digest_of(psps: &[PathBuf]) -> Result<u64, AutozygosityStepError> {
+pub(crate) fn psp_set_digest_of(psps: &[PathBuf]) -> Result<u64, AutozygosityStepError> {
     let mut identities = Vec::with_capacity(psps.len());
     for path in psps {
         let mut identity = Vec::new();

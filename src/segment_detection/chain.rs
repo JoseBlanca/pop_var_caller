@@ -72,6 +72,11 @@ pub(super) struct ChainScratch {
     pub core: std::ops::Range<usize>,
     filtered: Vec<[f64; STATES]>,
     scale: Vec<f64>,
+    /// By window, the probabilities before its own evidence is looked at.
+    predicted: Vec<[f64; STATES]>,
+    /// **The probability that the genome is inbred at each window, judged from all the others**: what
+    /// calling takes, which then looks at the window's reads itself and would count them twice.
+    pub inbred_from_the_others: Vec<f32>,
     /// Each window's probability by state: the result.
     pub posterior: Vec<[f64; STATES]>,
 }
@@ -166,6 +171,15 @@ fn step_back(after: &[f64; STATES], one_copy: &OneCopyMatrix, place: PlaceMoves)
     before
 }
 
+/// The share of `states` whose genome is inbred, duplicated or not.
+fn inbred_genome(states: &[f64; STATES]) -> f64 {
+    states[INBRED]
+        + states[CLUSTERS.start]
+        + states[DUPLICATED_IN_INBRED..DUPLICATED_IN_RANDOM]
+            .iter()
+            .sum::<f64>()
+}
+
 /// **Every window's probability by state, given the whole piece**, left in `scratch.posterior`;
 /// returns the logarithm of the likelihood (against the emissions' scale) and the expected moves.
 pub(super) fn forward_backward(
@@ -175,6 +189,9 @@ pub(super) fn forward_backward(
     let windows = scratch.emissions.len();
     let one_copy = moves.matrix();
     scratch.filtered.clear();
+    scratch.predicted.clear();
+    scratch.inbred_from_the_others.clear();
+    scratch.inbred_from_the_others.resize(windows, 0.0);
     scratch.scale.clear();
     scratch.posterior.clear();
     scratch.posterior.resize(windows, [0.0; STATES]);
@@ -188,6 +205,7 @@ pub(super) fn forward_backward(
     before[RANDOM] = 1.0 - before[INBRED];
     for (emission, &place) in scratch.emissions.iter().zip(&scratch.places) {
         let mut now = step(&before, &with_clusters(&one_copy, place), place);
+        scratch.predicted.push(now);
         let mut total = 0.0;
         for (value, likelihood) in now.iter_mut().zip(emission) {
             *value *= likelihood;
@@ -214,6 +232,12 @@ pub(super) fn forward_backward(
         for value in &mut scratch.posterior[window] {
             *value /= total;
         }
+        let mut others = [0.0; STATES];
+        for state in 0..STATES {
+            others[state] = scratch.predicted[window][state] * after[state];
+        }
+        scratch.inbred_from_the_others[window] =
+            (inbred_genome(&others) / others.iter().sum::<f64>()) as f32;
         if window == 0 {
             break;
         }
@@ -328,5 +352,40 @@ mod tests {
             .sum();
         assert!(inside > 0.99, "{inside}");
         assert!(scratch.posterior[41][INBRED] > 0.95);
+    }
+
+    /// **A window's own evidence does not reach the probability judged from the others**: one window
+    /// that says non-inbred, inside inbred genome, is inbred by its neighbours and not by itself.
+    #[test]
+    fn a_window_is_judged_from_the_others_without_its_own_evidence() {
+        let run = |own: f64| {
+            let mut scratch = ChainScratch {
+                core: 0..41,
+                ..ChainScratch::default()
+            };
+            for window in 0..41 {
+                let mut emission = [1e-9; STATES];
+                emission[INBRED] = if window == 20 { own } else { 1.0 };
+                emission[RANDOM] = if window == 20 { 1.0 } else { 0.5 };
+                scratch.emissions.push(emission);
+                scratch.has_reads.push(true);
+                scratch.places.push(PlaceMoves {
+                    starts: 0.001,
+                    ends: 0.05,
+                    cluster_starts: 0.001,
+                    cluster_ends: 0.25,
+                });
+            }
+            forward_backward(&mut scratch, &MOVES);
+            (
+                scratch.posterior[20][INBRED],
+                scratch.inbred_from_the_others[20],
+            )
+        };
+        let (agreeing, agreeing_others) = run(1.0);
+        let (against, against_others) = run(1e-6);
+        assert!(agreeing > 0.9 && against < 0.1, "{agreeing} {against}");
+        assert!(agreeing_others > 0.9);
+        assert!((agreeing_others - against_others).abs() < 1e-6);
     }
 }

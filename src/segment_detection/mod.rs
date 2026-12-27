@@ -36,6 +36,7 @@ mod chain;
 mod cohort;
 mod depth;
 mod evidence;
+pub mod file;
 mod fit;
 mod pieces;
 mod read_split;
@@ -45,7 +46,10 @@ use std::path::Path;
 
 pub use fit::CohortRates;
 
-use crate::calling::local_inbreeding::model::{LEAST_DECIDED_SHARE, MOST_SWITCHES_PER_MB};
+use crate::calling::local_inbreeding::model::{
+    AUTOZYGOUS_COEFFICIENT, LEAST_DECIDED_SHARE, MOST_SWITCHES_PER_MB,
+};
+use crate::calling::local_inbreeding::segments::changes_the_prior;
 use crate::fasta::ChromRefFetchError;
 use crate::raw_chrom_reader::RawChromReader;
 use crate::segment_summary::{SegmentSummaryError, SegmentSummaryReader};
@@ -152,6 +156,14 @@ pub struct Segment {
     pub relative_depth: f64,
 }
 
+/// An inbreeding coefficient, and the 1-based position it holds from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CoefficientFrom {
+    pub contig: ContigId,
+    pub first: u64,
+    pub coefficient: f64,
+}
+
 /// What was found in one sample.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SampleSegments {
@@ -159,6 +171,9 @@ pub struct SampleSegments {
     pub duplicated: Vec<Segment>,
     /// Inbred genome, across the duplications inside it.
     pub inbred: Vec<Segment>,
+    /// **The coefficient to call each place with**: each entry holds from its first position to the
+    /// next entry, or to the contig's end. A window's is judged from the other windows.
+    pub coefficients: Vec<CoefficientFrom>,
     /// The share of the one-copy genome that is inbred, times 0.99, the most a coefficient may be.
     pub inbreeding_coefficient: f64,
     /// How often inbred and non-inbred genome alternate, a megabase.
@@ -462,6 +477,7 @@ impl Fit<'_> {
                     sample: name.clone(),
                     duplicated: Vec::new(),
                     inbred: Vec::new(),
+                    coefficients: Vec::new(),
                     inbreeding_coefficient: 0.0,
                     switches_per_mb: 0.0,
                     decided_share: 0.0,
@@ -531,14 +547,19 @@ impl Fit<'_> {
                     &evidence,
                     sample,
                 );
+                add_coefficients(
+                    &mut found.samples[sample].coefficients,
+                    piece.contig,
+                    &state.inbred_from_the_others[sample],
+                    &evidence,
+                );
             }
             progress(DetectionProgress::Piece(at + 1, self.pieces.len(), rounds));
         }
         close_all(&mut open, &mut found.samples);
         for (one, shares) in found.samples.iter_mut().zip(&shares) {
             one.inbreeding_coefficient =
-                crate::calling::local_inbreeding::model::AUTOZYGOUS_COEFFICIENT * shares.inbred
-                    / shares.one_copy.max(1.0);
+                AUTOZYGOUS_COEFFICIENT * shares.inbred / shares.one_copy.max(1.0);
             one.switches_per_mb =
                 shares.crossings / (shares.windows.max(1.0) * f64::from(WINDOW_BP) / 1e6);
             one.decided_share = shares.decided / shares.windows.max(1.0);
@@ -598,6 +619,34 @@ fn close_all(open: &mut [OpenSegments], found: &mut [SampleSegments]) {
         let OpenSegments { duplicated, inbred } = std::mem::take(open);
         found.duplicated.extend(duplicated.map(OpenSegment::closed));
         found.inbred.extend(inbred.map(OpenSegment::closed));
+    }
+}
+
+/// Add a piece's coefficients: a new one only where the prior it gives calling changes, so that
+/// there are few.
+fn add_coefficients(
+    found: &mut Vec<CoefficientFrom>,
+    contig: ContigId,
+    inbred: &[f32],
+    evidence: &PieceEvidence,
+) {
+    for window in evidence.core.clone() {
+        let coefficient = AUTOZYGOUS_COEFFICIENT * f64::from(inbred[window]).min(1.0);
+        let first = match found.last() {
+            Some(last) if last.contig == contig => {
+                if !changes_the_prior(last.coefficient, coefficient) {
+                    continue;
+                }
+                (evidence.starts_at + window) as u64 * u64::from(WINDOW_BP) + 1
+            }
+            // A contig's first holds from its start, whatever the first piece with reads.
+            _ => 1,
+        };
+        found.push(CoefficientFrom {
+            contig,
+            first,
+            coefficient,
+        });
     }
 }
 
