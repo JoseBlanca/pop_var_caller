@@ -19,6 +19,8 @@ use super::read_split::{COPIES_BY_KIND, PATCH_READ_SHARES, PATCH_SHARES};
 const UNINFORMATIVE_SHARE: f64 = 0.01;
 /// The most a patch's depth can be, against one copy's: with half the reads another's.
 const DEEPEST_PATCH: f64 = 2.0;
+/// How much of a place that the sample has no copy of is without reads: as likely as not.
+const EMPTY_WITHOUT_A_COPY: f64 = 0.5;
 /// The most depth a place gets from copies elsewhere when the sample has none here, against one
 /// copy's: anything up to it is as likely.
 const DEEPEST_OTHERS: f64 = 3.0;
@@ -114,8 +116,7 @@ impl OneCopyDepth {
         let by_chance = exp(-1.0 / self.sampling_variance.max(f64::MIN_POSITIVE));
         let with_a_copy = chance_empty.max(by_chance).min(1.0);
         let mut to = [1.0; DEPTHS];
-        // A place without a copy is as often empty as not.
-        to[NONE_HERE_DEPTH] = (0.5 / with_a_copy).max(1.0);
+        to[NONE_HERE_DEPTH] = (EMPTY_WITHOUT_A_COPY / with_a_copy).max(1.0);
         ([to; DEPTHS], to)
     }
 
@@ -190,12 +191,14 @@ impl OneCopyDepth {
         let patches = mean(&patch);
         // Without a copy here, as much as copies elsewhere happen to give. Low depth is no sign of it:
         // a copy too different for most of its reads to be placed looks the same.
+        // But it has reads, and such a place is as often empty as not.
         let none_here = |with_a_copy: f64| {
-            if depth < 1.0 {
-                with_a_copy
-            } else {
-                (std::f64::consts::TAU * one_copy_variance).sqrt() / DEEPEST_OTHERS
-            }
+            (1.0 - EMPTY_WITHOUT_A_COPY)
+                * if depth < 1.0 {
+                    with_a_copy
+                } else {
+                    (std::f64::consts::TAU * one_copy_variance).sqrt() / DEEPEST_OTHERS
+                }
         };
         let mut alone = levels.map(|level| level.map_or(patches, |level| likelihood(level, None)));
         alone[NONE_HERE_DEPTH] = none_here(alone[ONE_COPY_DEPTH]);

@@ -686,3 +686,15 @@ fn some_samples_without_reads_do_not_make_a_window_low() {
     assert!(sums(&[0.5]) > 0.95);
     assert!(sums(&[0.1, 0.1, 0.1, 0.1, 1.0, 1.0, 1.0, 1.0]) > 0.95);
 }
+
+/// **A distant chromosome over 30 kb is not reads of copies elsewhere**: every window of it has reads.
+#[test]
+fn a_long_block_with_reads_everywhere_is_not_a_place_the_sample_lacks() {
+    let cohort = MadeUpCohort {
+        depth: 20.0,
+        ..MadeUpCohort::new(planted_in(3, 27, Planted::DistantChromosome))
+    };
+    for (at, sample) in cohort.detect().samples.iter().enumerate() {
+        assert_eq!(sample.duplicated, [], "{at}");
+    }
+}
