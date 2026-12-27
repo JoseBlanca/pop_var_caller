@@ -416,7 +416,7 @@ reads.
 **What the filter still removes looks mostly false**, though there is no truth to count it with. At
 sites with 8 reads or more, 55 in 100 of those heterozygotes have fewer than 4 variant reads in 10,
 against 22 in 100 of those it keeps. Three accessions, SRS3394555, SRS3394573 and SRS3394579, have
-5,240 of the 15,136; why is not known.
+5,240 of the 15,136. §13 says where these heterozygotes are.
 
 ### Simulated cohorts, with the real commands
 
@@ -435,14 +435,14 @@ Genotypes of 30 samples, SNPs and indels, as in §9.
 | second, 10 | §10 | 103,407 | 15 | 18 |
 | | new | 103,368 | 18 | 21 |
 
-The second cohort at 30 reads had not finished when this was written. **The filter removes no right
+The second cohort at 30 reads was run only with the detection of §12. **The filter removes no right
 genotype in any of these runs**: with it and without it the count is the same.
 
 ### Humans, each alone
 
 `detect-segments` writes no segments below five samples, so this is the test program only, and says
-what the model would do. Inside its segments, HG002 has 732 of its 375,665 true variants and 282 of
-its 1,794 false ones; HG06807, 424 of 471,064 and 655 of 4,365.
+what the model would do. The counts are in §12. Those first written here were too low: the script that
+counted them left out half of the kinds of duplication.
 
 ### Limits
 
@@ -478,8 +478,9 @@ heterozygotes with at least 20 cases a kind show the variant in 46.7 to 50.1% of
 | first, 30 | 156,018 | 156,002 | 31 | 12 | 10 |
 | second, 3 | 92,395 | 92,374 | 49 | 47 | 47 |
 | second, 10 | 103,368 | 103,374 | 21 | 19 | 19 |
+| second, 30 | not run | 103,694 | not run | 4 | 4 |
 
-The second cohort at 30 reads had not finished when this was written. **In these cohorts the final
+**In these cohorts the final
 filter has almost nothing left to remove**, at most 5 false heterozygotes.
 
 **Tomato: little changes.** Heterozygotes:
@@ -495,10 +496,39 @@ With the segments of §10, sites with an indel had 49,958 heterozygotes without 
 depth, and 15,443 at 3 reads. So most of what could be gained there had come already from the SNPs
 around them.
 
-**The humans, each alone, with the test program:** 777 of HG002's true variants are inside segments,
-for 732, and 296 of its false ones, for 282; in HG06807, 457 for 424 and 667 for 655.
+**The humans, each alone, with the test program:** inside its segments HG002 has 780 of its 375,665
+true variants and 307 of its 1,794 false ones; HG06807 has 842 of 471,064 and 699 of 4,365.
 
 **Time:** 10.3 minutes for the tomato at full depth, for 8.6.
 
 **What is still not seen: differences inside repeats.** There the summary has the depth and no counts
 of alleles. Adding them would need a new version of the psp.
+
+## 13. Where the heterozygotes the filter still removes are (2026-12-27)
+
+Tomato, all reads, SNPs with two alleles, with the segments of §12: the filter removes 14,822
+heterozygotes at 3,358 sites. **They are not inside recognised duplications**, where the genotype is
+`./.`: 30 of the 14,822 touch a 500-base window whose likeliest state is duplicated. The detection
+called the accession's window inbred for 6,433 of them, not inbred for 5,503, and a distant chromosome
+or dense heterozygotes for nearly all the rest.
+
+**For 63 in 100, other accessions have a recognised duplication in the same window.** For 37 in 100
+nobody has.
+
+Each heterozygote is counted once, in the first row that fits it:
+
+| | removed | share |
+|---|---:|---:|
+| in a window beside, or partly in, a duplicated segment of the same accession | 4,079 | 28% |
+| the detection gave duplication a chance of 5 in 100 or more, and not enough | 2,379 | 16% |
+| 5 or more accessions are heterozygous at the site | 4,593 | 31% |
+| fewer than 5 are, and it is SRS3394555, SRS3394573 or SRS3394579 | 2,704 | 18% |
+| the rest | 1,067 | 7% |
+
+- **First row**: segments that end too early. The median depth there is 1.14 times the normal one.
+- **Third row**: 787 of them are at 4.750 to 4.755 Mb and 281 in the next 5 kb. At 423 of its 631 sites
+  no accession is homozygous for the variant. A variant that common in selfing accessions would have
+  homozygotes.
+- **Fourth row**: 2,233 are at sites where exactly three accessions are heterozygous. Most depths are
+  high, 1.34 times the normal one in the median, but at some places depth is normal and half the reads
+  have the variant, as at 19,238,413. Those may be real.
