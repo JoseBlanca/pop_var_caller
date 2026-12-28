@@ -861,7 +861,7 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
 
 ### 20. Duplicated and inbred segments found before the fits and the calling
 
-- **status:** merged into `principled` on 2026-12-28 (e1eb44ba), not pushed. The hidden-duplication
+- **status:** merged into `principled` on 2026-12-28 (e1eb44ba). The hidden-duplication
   filter stays at the end of the calling, with segments or without (owner).
 - **why:** segments duplicated in some tomato accessions give false heterozygotes, and those make
   pvc reject the accessions' inbred segments: `estimate-parameters`' own check passes 20 of 63
@@ -887,6 +887,10 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   (28,673 of about 230,000 windows wrongly called duplicated in a diverse cohort at 10 reads) and
   were corrected (477). A second tomato region and cohorts of 5 and 10 accessions work: with all
   reads and no filter, 60 Mb to the end of the chromosome goes from 239,206 heterozygotes to 57,686.
+- **dropped (owner, 2026-12-28): segments for duplications the reference itself contains.** Where at
+  least a quarter of the reads cannot be placed, the alternative base is in another copy at 68% of
+  HG002's false heterozygotes and 77% of its true ones (HG06807: 46% and 64%), so it does not tell
+  them apart. Report `manifest_duplications_2026-12-28.md`, on branch `dv-gap`.
 - **open:** differences between copies inside repeats are not in the segment summary (needs a new psp
   version); a place shared by 52 accessions at 0.92–0.94 Mb; time and memory at thousands of
   samples; positions of the misplaced-read table's sites (needs a new census version);
