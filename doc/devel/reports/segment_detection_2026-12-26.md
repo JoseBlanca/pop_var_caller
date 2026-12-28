@@ -700,3 +700,42 @@ removes are outside the segments, for 23,412 in §14:
 **It is slower**: 14.7 minutes at full depth, for 13.3, and 11.0 at 3 reads, for 7.5, with 14 threads and
 both running at once; 741 and 862 MiB at most. Three pieces of six at 3 reads were still changing after
 31 rounds, for one before.
+
+## 16. Patches of another copy's reads (2026-12-28)
+
+A patch is a stretch where only some of another copy's reads are placed. §15 left 4,941 heterozygotes in
+windows that are duplicated or a patch at full depth and a distant chromosome at 3 reads. **95% of those
+measured were in runs of 5 windows or more**, most at 1.2 to 1.5 times the depth. The share of the reads
+that are the other copy's was chosen anew in every window, and each choice cost the patch some evidence.
+Each share is now a state of its own, held from the patch's start to its end (commit 2cf54f02).
+
+Heterozygotes at SNPs with two alleles, with the real commands:
+
+| | | with the filter | without | gap | in SRS3394598, without |
+|---|---|---:|---:|---:|---:|
+| all reads | §15 | 58,136 | 65,118 | 6,982 | 40,237 |
+| | now | 57,619 | 64,549 | **6,930** | 40,204 |
+| 3 reads | §15 | 50,735 | 63,066 | 12,331 | 31,597 |
+| | now | 49,696 | 60,653 | **10,957** | 31,450 |
+
+By the test program at 3 reads, 16,094 of the 86,497 heterozygotes that the filter without segments
+removes are outside the segments, for 18,132. Of the 4,941, 3,903 are left. 10,966 of all those left are
+in groups shorter than a read.
+
+- **What it costs.** SRS3394598, the outbred accession, has 147 fewer heterozygotes at 3 reads and 33 fewer
+  at full depth, without the filter. In all the accessions about 110,000 fewer genotypes are called
+  homozygous reference at 3 reads, 5 in 1,000, because more of the genome is `./.`. In made-up cohorts
+  where 20 of 40 samples share a patch of 60 kb, each of the other 20 has 7% of it called at most in the
+  sparsest case, for 5%.
+- **Checks.** False heterozygotes outside the segments of the six simulated cohorts: 196, 62, 42, 146, 70 and
+  62, for 196, 61, 43, 146, 71 and 62. False windows in made-up cohorts without duplications: 0 to 0.6 in
+  32,000, as in §15. The whole suite: 6,239 passed, none failed. The new test is of the chain of states
+  alone: no made-up cohort was found that the code before gets wrong and this one right.
+- **Time**: 11.0 minutes at 3 reads, as before, and 15.3 at full depth, for 14.7; 945 and 911 MiB at most, for
+  862 and 741. All the pieces settle at 3 reads with the test program; at full depth two of six do not.
+- **A sample whose depth cannot be read** is no longer called duplicated in part. Without depth, a long
+  patch with half of the reads looks like a distant chromosome.
+
+**Tried and not kept**: holding also whether the other copy's reads come on top of the sample's own or in
+place of them. It left 15,733 outside, 361 fewer, and slow drift of the depth then passed for a
+duplication of 64 kb in a test. In one simulated cohort 123 right genotypes were lost.
