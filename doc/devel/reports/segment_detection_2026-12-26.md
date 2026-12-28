@@ -852,3 +852,46 @@ correction was not tuned against them.
 - **The outbred cohorts are simulated**, and their variants are independent but for small clusters. Real ones
   have longer shared haplotypes. The only real outbred sample measured is SRS3394598.
 - **Fewer than 5 samples** give no inbred segments, as before.
+
+## 18. What the differences inside repeats would add (2026-12-28)
+
+The segment summary has the depth inside tandem repeats (STR segments and bundles of the repeat
+catalogue) and no counts of alleles (§12). Adding them needs a new version of the psp. **It would reach
+too little to be worth it.**
+
+Measured on the called genotypes of the 63 tomato accessions, chromosome 1, 0–30 Mb, with the code
+merged into `principled`. Genotypes at repeats stand in for the counts the summary would keep.
+
+**A repeat is good evidence, and there are few.** Calls made without segments, inside and outside each
+accession's own duplicated segments:
+
+| | all reads | 3 reads |
+|---|---:|---:|
+| repeats called heterozygous inside duplicated segments | 20,531 of 77,911 (26%) | 7,286 of 46,026 (16%) |
+| repeats called heterozygous outside | 6,403 of 893,575 (0.7%) | 2,337 of 717,532 (0.3%) |
+| SNP and indel heterozygotes inside duplicated segments | 2,082,506 | 1,213,359 |
+| heterozygous repeats for each 100 of those | 1.0 | 0.6 |
+
+**Few of the heterozygotes that are left have such a repeat beside them.** SNPs with two alleles, calls
+with segments, the ones the final filter removes included. SRS3394598, the outbred accession, is left
+out: its 40,102 heterozygotes with all reads and 31,721 at 3 reads are mostly expected to be real.
+
+| in the other 62 accessions | all reads | 3 reads |
+|---|---:|---:|
+| SNP heterozygotes left | 30,139 | 37,044 |
+| with a heterozygous repeat within 750 bases | 3,537 (12%) | 2,225 (6%) |
+| ... and at most 5 SNP or indel heterozygotes there, itself included | 895 (3%) | 356 (1%) |
+| of those the final filter removes, with a heterozygous repeat within 750 bases | 459 of 10,216 (4%) | 532 of 16,809 (3%) |
+
+The third row is where a repeat could change the decision. In the rest of the second row the accession
+already has 6 or more heterozygotes in those 1,500 bases, and the segment was still not found: what is
+missing there is not one more position.
+
+**The heterozygotes at repeats themselves are few too**: 5,036 with all reads, of which the final filter
+removes 94, and 2,018 at 3 reads, of which it removes 23.
+
+**What this does not say.** A repeat where the copies differ but the caller wrote a homozygote is not
+counted, so the summary's own counts could show somewhat more. The figures are of tomato, where the
+true heterozygotes are few; no other species was measured.
+
+Scripts: `scripts/segment_detection/repeat_evidence.py` and `repeat_evidence_beside_snps.py`.

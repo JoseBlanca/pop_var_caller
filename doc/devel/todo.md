@@ -891,8 +891,11 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   least a quarter of the reads cannot be placed, the alternative base is in another copy at 68% of
   HG002's false heterozygotes and 77% of its true ones (HG06807: 46% and 64%), so it does not tell
   them apart. Report `manifest_duplications_2026-12-28.md`, on branch `dv-gap`.
-- **open:** differences between copies inside repeats are not in the segment summary (needs a new psp
-  version); a place shared by 52 accessions at 0.92–0.94 Mb; time and memory at thousands of
+- **differences between copies inside repeats: measured, recommended against (2026-12-28, report
+  §18). Waiting for owner.** They would add 1 position for every 100 the detection already has inside
+  duplicated segments, and could decide at most 3% of tomato's remaining heterozygotes with all reads
+  and 1% at 3 reads, for a new psp version.
+- **open:** a place shared by 52 accessions at 0.92–0.94 Mb; time and memory at thousands of
   samples; positions of the misplaced-read table's sites (needs a new census version);
   `--refine-genotypes` with segments; the SNP and indel fit is slow on outbred cohorts (over an hour
   for 4 Mb at 10 reads, 2 threads).
