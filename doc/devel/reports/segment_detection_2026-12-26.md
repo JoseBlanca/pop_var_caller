@@ -895,3 +895,83 @@ counted, so the summary's own counts could show somewhat more. The figures are o
 true heterozygotes are few; no other species was measured.
 
 Scripts: `scripts/segment_detection/repeat_evidence.py` and `repeat_evidence_beside_snps.py`.
+
+## 19. Genotype refinement together with the segments (2026-12-28)
+
+`--refine-genotypes` re-calls each sample from the samples it shares stretches of chromosome with, and
+writes genotypes where a sample had no reads. pvc refuses it together with `--segments`, because the
+`./.` of a duplicated segment look to it like places without reads (plan §7).
+
+**With a small change the two work together, and the refusal can go.** On branch
+`refine-with-segments` a sample is left out of the records that touch one of its own duplicated
+segments: its genotype stays as calling wrote it, its walk reads nothing there, and no other sample
+copies it there. Refinement already treated a column without numbers that way.
+
+Four arms of the calling step, on the same psps and fits: segments alone; both, with the change;
+both, with refinement free to fill the `./.`; and refinement without segments. Sites the final filter
+keeps.
+
+### Inside the duplicated segments
+
+Genotypes in the carriers' own segments, simulated cohorts of 30, 3 reads:
+
+| cohort | arm | right variant | false heterozygote | false homozygote |
+|---|---|---:|---:|---:|
+| second inbred | with the change | 0 | 0 | 0 |
+| | free to fill | 199 | 0 | 265 |
+| outbred, 1 heterozygote a kilobase | with the change | 0 | 0 | 0 |
+| | free to fill | 226 | 1,037 | 6 |
+| outbred, 4.5 a kilobase | with the change | 0 | 0 | 0 |
+| | free to fill | 319 | 168 | 10 |
+
+At 3 and at 10 reads, in all four cohorts, the arm with the change has inside the segments exactly
+the counts of segments alone. **Filling is not worth having**: in the second inbred cohort and the
+first outbred one, more of the variants it writes are wrong than right.
+
+In the tomato (63 accessions, chromosome 1, 0–30 Mb), refinement free to fill would write a genotype
+at 1.13 million of the 1.92 million SNP genotypes left `./.` there with all reads, and at 0.72 of 1.27
+million at 3 reads. With the change it writes none.
+
+### Outside them
+
+Simulated, 3 reads, everything outside duplications:
+
+| cohort | | segments alone | both | refinement alone |
+|---|---|---:|---:|---:|
+| first inbred | right variants | 135,133 | 152,415 | 152,415 |
+| | false heterozygotes | 75 | 213 | 220 |
+| second inbred | right variants | 92,372 | 100,527 | 91,029 |
+| | false heterozygotes | 41 | 128 | 198 |
+| outbred, 1 a kilobase | right variants | 205,781 | 221,368 | 215,209 |
+| | false heterozygotes | 2,036 | 5,766 | 5,513 |
+| outbred, 4.5 a kilobase | right variants | 742,616 | 757,358 | 750,128 |
+| | false heterozygotes | 13,460 | 23,147 | 19,250 |
+
+- **Both together have as many right variants as refinement alone, or more**, in every cohort at 3 and
+  at 10 reads: 9,498 more in the second inbred one at 3 reads.
+- **Refinement adds false heterozygotes in shallow data, with segments or without.** In the outbred
+  cohorts both together have 5% and 20% more of them than refinement alone, at 3% and 1% more right
+  variants. At 10 reads the numbers are small: 254 with segments alone, 455 with both and 436 with
+  refinement alone in the first outbred cohort.
+- **In the part of a duplication the detection missed**, at 3 reads, both together have 4,431 false
+  heterozygotes in the first outbred cohort for 3,504 with segments alone, and 4,828 for 4,302 in the
+  second.
+
+Tomato, SNPs outside the accession's own segments, SRS3394598 left out:
+
+| | all reads, segments alone | both | 3 reads, segments alone | both |
+|---|---:|---:|---:|---:|
+| heterozygotes | 19,980 | 22,132 | 20,248 | 29,717 |
+| `./.` | 170,466 | 56,523 | 2,192,213 | 103,153 |
+
+At 3 reads refinement writes 2.09 million genotypes more, and 9,469 more of them are heterozygotes.
+There is no truth to say how many are false, and refinement without segments was not run on the tomato,
+so how much of the rise is refinement's own is not measured there.
+
+### What the change still lacks
+
+- `pvc resume-calling` does not know the segments, so a resumed run would fill them in.
+- The measurement's switch (`PVC_TEST_REFINE_FILLS`) has to come out.
+- Only the tests of the refinement stage were run (27 passed, one of them new), not the whole suite.
+
+Scripts: `scripts/segment_detection/refine_with_segments_{run.sh,score.py,tomato.py}`.

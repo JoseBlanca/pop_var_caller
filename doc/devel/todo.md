@@ -897,7 +897,8 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   and 1% at 3 reads, for a new psp version.
 - **open:** a place shared by 52 accessions at 0.92–0.94 Mb; time and memory at thousands of
   samples; positions of the misplaced-read table's sites (needs a new census version);
-  `--refine-genotypes` with segments; the SNP and indel fit is slow on outbred cohorts (over an hour
+  `--refine-genotypes` with segments works on branch `refine-with-segments` (2026-12-28, report
+  §19), left to do there: `resume-calling`, the measurement's switch, the whole suite; the SNP and indel fit is slow on outbred cohorts (over an hour
   for 4 Mb at 10 reads, 2 threads).
 
 ## Robustness table: every module against every kind of error
