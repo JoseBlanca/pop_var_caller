@@ -7,7 +7,7 @@
 
 use super::chain::{
     DENSE, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, DUPLICATED_LIKE_RANDOM, FIXED,
-    INBRED, Leans, PATCHES, RANDOM,
+    GENOMES, INBRED, Leans, PATCHES, RANDOM, patch,
 };
 use super::read_split::{DUPLICATED_KINDS, NONE_HERE, PATCH_SHARES, ReadLikelihood};
 use super::track::RoundedStates;
@@ -273,10 +273,12 @@ fn teaching(states: &RoundedStates) -> u32 {
 /// itself for whatever else a patch would show and this one does not: none would ever be the first.
 fn half_in_patches(states: &RoundedStates) -> RoundedStates {
     let mut states = *states;
-    for around in 0..DENSE.start {
-        let half = states[around] / 2;
-        states[around] -= half;
-        states[PATCHES.start + around] += half;
+    for around in 0..GENOMES {
+        let each = states[around] / (2 * PATCH_SHARES as u8);
+        states[around] -= each * PATCH_SHARES as u8;
+        for share in 0..PATCH_SHARES {
+            states[patch(share, around)] += each;
+        }
     }
     states
 }
@@ -453,10 +455,6 @@ pub(super) fn site_part(
         part.chromosomes = whole(inbred + 2.0 * random);
     }
     let diverged = share(DIVERGED) + DENSE.map(share).sum::<f64>();
-    let patch = [
-        share(PATCHES.start) + share(PATCHES.start + FIXED),
-        share(PATCHES.start + 1) + share(PATCHES.start + 2),
-    ];
     let teaches = f64::from(teaching(states)) / 255.0;
     if teaches > 0.0 {
         let mut mixed = [UNEXPLAINED; ARRANGEMENTS];
@@ -476,10 +474,14 @@ pub(super) fn site_part(
                     }
                 }
             }
-            if patch[around] > 0.0 {
-                let here = arrangement_likelihoods(&likelihood.patch, &genotypes[around]);
-                for (sum, value) in mixed.iter_mut().zip(here) {
-                    *sum += patch[around] / teaches * value;
+            for (at, by_extra) in likelihood.patch_at.iter().enumerate() {
+                let genomes = [[INBRED, FIXED], [RANDOM, DIVERGED]][around];
+                let states: f64 = genomes.map(|genome| share(patch(at, genome))).iter().sum();
+                if states > 0.0 {
+                    let here = arrangement_likelihoods(by_extra, &genotypes[around]);
+                    for (sum, value) in mixed.iter_mut().zip(here) {
+                        *sum += states / teaches * value;
+                    }
                 }
             }
         }

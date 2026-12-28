@@ -1,11 +1,13 @@
 //! **The states a sample passes through along the genome, and their probabilities given all its
 //! evidence** (a hidden Markov model over windows).
 
-use super::read_split::{DUPLICATED_KINDS, NONE_HERE};
+use super::read_split::{DUPLICATED_KINDS, NONE_HERE, PATCH_SHARES};
 use crate::calling::local_inbreeding::model::AUTOZYGOUS_COEFFICIENT;
 
 /// How many states have one copy.
-pub(super) const ONE_COPY_STATES: usize = 12;
+pub(super) const ONE_COPY_STATES: usize = PATCHES.end;
+/// The first of them, the genomes a cluster of heterozygotes can be inside of.
+pub(super) const GENOMES: usize = 4;
 /// How many states there are: those with one copy, and those of a duplication inside inbred and
 /// inside non-inbred genome.
 pub(super) const STATES: usize = DUPLICATED_IN_RANDOM + DUPLICATED_KINDS;
@@ -27,7 +29,18 @@ pub(super) const DENSE: std::ops::Range<usize> = 4..8;
 /// Dense heterozygotes over a few kilobases, at the share of the reads that **another copy's gives
 /// when only some of its reads are placed here** (the copies are too different elsewhere),
 /// inside each of the same four states. A duplication too, seen in patches.
-pub(super) const PATCHES: std::ops::Range<usize> = 8..12;
+///
+/// By share of the reads ([`super::read_split::PATCH_READ_SHARES`]), then by genome around
+/// ([`patch`]). **A patch has one share from its start to its end**: chosen anew in each window, it cost
+/// a patch some evidence in every one, and patches of 5 windows or more passed for a distant
+/// chromosome.
+pub(super) const PATCHES: std::ops::Range<usize> = 8..8 + PATCH_SHARES * GENOMES;
+/// The state of a patch at the share numbered `share`, inside the genome `around`.
+pub(super) const fn patch(share: usize, around: usize) -> usize {
+    PATCHES.start + share * GENOMES + around
+}
+/// The clusters there can be inside each genome: [`DENSE`], and [`PATCHES`] at each share.
+const CLUSTERS: usize = 1 + PATCH_SHARES;
 /// The first duplicated state inside inbred genome, one for each kind, where the reference copy's
 /// two alleles are alike.
 pub(super) const DUPLICATED_IN_INBRED: usize = ONE_COPY_STATES;
@@ -140,17 +153,17 @@ pub(super) struct ChainScratch {
     pub posterior: Vec<[f64; STATES]>,
 }
 
-type OneCopyMatrix = [[f64; ONE_COPY_STATES]; ONE_COPY_STATES];
+type GenomeMatrix = [[f64; GENOMES]; GENOMES];
 
 impl OneCopyMoves {
     fn share_inbred(&self) -> f64 {
         self.random_ends / (self.random_ends + self.inbred_ends)
     }
 
-    /// `[from][to]` over the one-copy states.
-    fn matrix(&self) -> OneCopyMatrix {
+    /// `[from][to]` over the genomes.
+    fn matrix(&self) -> GenomeMatrix {
         let inbred = self.share_inbred();
-        let mut matrix = [[0.0; ONE_COPY_STATES]; ONE_COPY_STATES];
+        let mut matrix = [[0.0; GENOMES]; GENOMES];
         matrix[INBRED][RANDOM] = self.inbred_ends;
         // A distant chromosome is on both sides where the genome is inbred, and on one where it is not:
         // on both as often as the rest of the sample's genome is inbred, where it starts and where it
@@ -171,36 +184,52 @@ impl OneCopyMoves {
     }
 }
 
-/// `matrix`, which has no clusters, with those that start and end at this place: at one boundary a
-/// sample's genome changes or a cluster starts, not both.
-fn with_clusters(matrix: &OneCopyMatrix, place: PlaceMoves) -> OneCopyMatrix {
-    let mut matrix = *matrix;
-    for around in 0..DENSE.start {
-        // A fixed block's alleles are known from its other carriers. A cluster inside it would explain
-        // any site that disagrees, at less than the cost of the block not being there.
-        let (dense, patches) = if around == FIXED {
-            (0.0, 0.0)
-        } else {
-            cluster_starts(GENOME_AROUND[around], place)
-        };
-        for chance in &mut matrix[around][..DENSE.start] {
-            *chance *= 1.0 - dense - patches;
+/// **The moves between one-copy states at one boundary.** A cluster starts from the genome around it
+/// and ends in it, so those moves are kept apart from the ones between genomes.
+struct OneCopyStep {
+    /// `[from][to]`, without clusters.
+    genomes: GenomeMatrix,
+    /// By genome around: the chance that each of [`CLUSTERS`] starts.
+    starts: [[f64; CLUSTERS]; GENOMES],
+    ends: f64,
+}
+
+impl OneCopyStep {
+    /// `matrix`, with the clusters that start and end at this place: at one boundary a sample's genome
+    /// changes or a cluster starts, not both.
+    fn at(matrix: &GenomeMatrix, place: PlaceMoves) -> Self {
+        let mut genomes = *matrix;
+        let mut starts = [[0.0; CLUSTERS]; GENOMES];
+        for around in 0..GENOMES {
+            // A fixed block's alleles are known from its other carriers. A cluster inside it would
+            // explain any site that disagrees, at less than the cost of the block not being there.
+            if around != FIXED {
+                starts[around] = cluster_starts(GENOME_AROUND[around], place);
+            }
+            let any: f64 = starts[around].iter().sum();
+            for chance in &mut genomes[around] {
+                *chance *= 1.0 - any;
+            }
         }
-        for (cluster, starts) in [
-            (DENSE.start + around, dense),
-            (PATCHES.start + around, patches),
-        ] {
-            matrix[around][cluster] = starts;
-            matrix[cluster][around] = place.cluster_ends;
-            matrix[cluster][cluster] = 1.0 - place.cluster_ends;
+        Self {
+            genomes,
+            starts,
+            ends: place.cluster_ends,
         }
     }
-    matrix
 }
 
 /// Which genome a one-copy state is part of: 0 inbred, 1 not. A duplication remembers it, and the
 /// sample is back in it where the duplication ends.
-const GENOME_AROUND: [usize; ONE_COPY_STATES] = [0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0];
+const GENOME_AROUND: [usize; ONE_COPY_STATES] = {
+    let mut around = [0; ONE_COPY_STATES];
+    let mut state = 0;
+    while state < ONE_COPY_STATES {
+        around[state] = [0, 1, 1, 0][state % GENOMES];
+        state += 1;
+    }
+    around
+};
 /// The duplicated states by the genome around them; one is as likely as another.
 const DUPLICATED: [std::ops::Range<usize>; 2] = [
     DUPLICATED_IN_INBRED..DUPLICATED_IN_RANDOM,
@@ -209,30 +238,31 @@ const DUPLICATED: [std::ops::Range<usize>; 2] = [
 
 /// **Where a sample is once a duplication ends**: back in the genome around it, or in a cluster
 /// inside that genome, as the window that holds the duplication's last bases looks.
-fn where_a_duplication_ends(around: usize, place: PlaceMoves) -> [(usize, f64); 3] {
-    let (dense, patches) = cluster_starts(around, place);
-    [
-        (around, 1.0 - dense - patches),
-        (DENSE.start + around, dense),
-        (PATCHES.start + around, patches),
-    ]
+fn where_a_duplication_ends(around: usize, place: PlaceMoves) -> [(usize, f64); 1 + CLUSTERS] {
+    let starts = cluster_starts(around, place);
+    std::array::from_fn(|to| match to {
+        0 => (around, 1.0 - starts.iter().sum::<f64>()),
+        cluster => (
+            DENSE.start + (cluster - 1) * GENOMES + around,
+            starts[cluster - 1],
+        ),
+    })
 }
 
-/// **How often dense heterozygotes, and patches of another copy, start here** in inbred genome (0)
-/// and in non-inbred (1). Inbred genome has no two chromosomes to differ, so there only the few
-/// heterozygotes inbreeding leaves can be real: dense ones are another copy's reads.
-fn cluster_starts(around: usize, place: PlaceMoves) -> (f64, f64) {
+/// **How often dense heterozygotes, and patches of another copy at each share, start here** in inbred
+/// genome (0) and in non-inbred (1). Inbred genome has no two chromosomes to differ, so there only the
+/// few heterozygotes inbreeding leaves can be real: dense ones are another copy's reads.
+fn cluster_starts(around: usize, place: PlaceMoves) -> [f64; CLUSTERS] {
     let real = [1.0 - AUTOZYGOUS_COEFFICIENT, 1.0][around];
-    (
-        place.cluster_starts * (1.0 - place.patches) * real,
-        place.cluster_starts * place.patches,
-    )
+    let mut starts = [place.cluster_starts * place.patches / PATCH_SHARES as f64; CLUSTERS];
+    starts[0] = place.cluster_starts * (1.0 - place.patches) * real;
+    starts
 }
 
 /// The probabilities after a boundary, from those before it.
 fn step(
     before: &[f64; STATES],
-    one_copy: &OneCopyMatrix,
+    one_copy: &OneCopyStep,
     place: PlaceMoves,
     depth: &DepthByMove,
 ) -> [f64; STATES] {
@@ -243,9 +273,19 @@ fn step(
     for from in 0..ONE_COPY_STATES {
         let by_depth = &depth[depth_of(from)];
         free[GENOME_AROUND[from]][depth_of(from)] += before[from];
-        for to in 0..ONE_COPY_STATES {
-            after[to] +=
-                before[from] * one_copy[from][to] * (1.0 - starts) * by_depth[depth_of(to)];
+        let here = before[from] * (1.0 - starts);
+        let around = from % GENOMES;
+        if from < GENOMES {
+            for (to, chance) in one_copy.genomes[from].iter().enumerate() {
+                after[to] += here * chance * by_depth[depth_of(to)];
+            }
+            for (cluster, chance) in one_copy.starts[from].iter().enumerate() {
+                let to = DENSE.start + cluster * GENOMES + around;
+                after[to] += here * chance * by_depth[depth_of(to)];
+            }
+        } else {
+            after[around] += here * one_copy.ends * by_depth[depth_of(around)];
+            after[from] += here * (1.0 - one_copy.ends) * by_depth[depth_of(from)];
         }
     }
     for around in 0..2 {
@@ -273,7 +313,7 @@ fn step(
 /// The same boundary, read backwards: the chance of what follows given each state before it.
 fn step_back(
     after: &[f64; STATES],
-    one_copy: &OneCopyMatrix,
+    one_copy: &OneCopyStep,
     place: PlaceMoves,
     depth: &DepthByMove,
 ) -> [f64; STATES] {
@@ -302,9 +342,22 @@ fn step_back(
         }
     }
     for from in 0..ONE_COPY_STATES {
-        let stays: f64 = (0..ONE_COPY_STATES)
-            .map(|to| one_copy[from][to] * after[to] * depth[depth_of(from)][depth_of(to)])
-            .sum();
+        let by_depth = &depth[depth_of(from)];
+        let around = from % GENOMES;
+        let stays: f64 = if from < GENOMES {
+            let genomes = one_copy.genomes[from].iter().enumerate();
+            let clusters = one_copy.starts[from]
+                .iter()
+                .enumerate()
+                .map(|(cluster, chance)| (DENSE.start + cluster * GENOMES + around, chance));
+            genomes
+                .chain(clusters)
+                .map(|(to, chance)| chance * after[to] * by_depth[depth_of(to)])
+                .sum()
+        } else {
+            one_copy.ends * after[around] * by_depth[depth_of(around)]
+                + (1.0 - one_copy.ends) * after[from] * by_depth[depth_of(from)]
+        };
         before[from] = stays * (1.0 - starts) + entering[GENOME_AROUND[from]][depth_of(from)];
     }
     before
@@ -334,7 +387,7 @@ fn leans_of(
         std::array::from_fn(|state| emission[state] * depth_alone[depth_of(state)]);
     let mut around = [f64::MIN_POSITIVE; 2];
     let (mut one_copy, mut weight) = (0.0, f64::MIN_POSITIVE);
-    for state in 0..DENSE.start {
+    for state in 0..GENOMES {
         around[GENOME_AROUND[state]] += others[state];
         one_copy += others[state] * emission[state];
         weight += others[state];
@@ -343,7 +396,10 @@ fn leans_of(
     let total = around[0] + around[1];
     let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len() as f64;
     let dense = [emission[DENSE.start], emission[DENSE.start + 1]];
-    let patches = [emission[PATCHES.start], emission[PATCHES.start + 1]];
+    let patches = [INBRED, RANDOM].map(|around| {
+        let by_share: [f64; PATCH_SHARES] = std::array::from_fn(|at| emission[patch(at, around)]);
+        mean(&by_share)
+    });
     let duplicated = [
         mean(&emission[DUPLICATED_IN_INBRED..DUPLICATED_IN_RANDOM]),
         mean(&emission[DUPLICATED_IN_RANDOM..]),
@@ -392,7 +448,7 @@ pub(super) fn forward_backward(
         .zip(&scratch.places)
         .zip(&scratch.depth)
     {
-        let moves = with_clusters(&one_copy, place);
+        let moves = OneCopyStep::at(&one_copy, place);
         scratch
             .predicted
             .push(step(&before, &moves, place, &NO_DEPTH));
@@ -446,11 +502,11 @@ pub(super) fn forward_backward(
         }
         let place = scratch.places[window];
         let depth = &scratch.depth[window];
-        let one_copy = with_clusters(&one_copy, place);
+        let one_copy = OneCopyStep::at(&one_copy, place);
         let previous = &scratch.filtered[window - 1];
-        let moved = |from: usize, to: usize| {
+        let moved = |from: usize, to: usize, chance: f64| {
             previous[from]
-                * one_copy[from][to]
+                * chance
                 * (1.0 - place.starts)
                 * depth[depth_of(from)][depth_of(to)]
                 * arriving[to]
@@ -460,22 +516,25 @@ pub(super) fn forward_backward(
             after = step_back(&arriving, &one_copy, place, depth);
             continue;
         }
-        expected.inbred_ends += moved(INBRED, RANDOM);
-        expected.random_ends += moved(RANDOM, INBRED);
+        let crossed = |from: usize, to: usize| moved(from, to, one_copy.genomes[from][to]);
+        expected.inbred_ends += crossed(INBRED, RANDOM);
+        expected.random_ends += crossed(RANDOM, INBRED);
         for distant in [DIVERGED, FIXED] {
-            expected.diverged_starts += moved(INBRED, distant) + moved(RANDOM, distant);
-            expected.diverged_ends += moved(distant, INBRED) + moved(distant, RANDOM);
+            expected.diverged_starts += crossed(INBRED, distant) + crossed(RANDOM, distant);
+            expected.diverged_ends += crossed(distant, INBRED) + crossed(distant, RANDOM);
         }
-        for around in 0..DENSE.start {
-            expected.cluster_starts +=
-                moved(around, DENSE.start + around) + moved(around, PATCHES.start + around);
+        for around in 0..GENOMES {
+            for (cluster, &chance) in one_copy.starts[around].iter().enumerate() {
+                expected.cluster_starts +=
+                    moved(around, DENSE.start + cluster * GENOMES + around, chance);
+            }
         }
-        expected.crossings += moved(INBRED, RANDOM)
-            + moved(RANDOM, INBRED)
-            + moved(INBRED, DIVERGED)
-            + moved(DIVERGED, INBRED)
-            + moved(RANDOM, FIXED)
-            + moved(FIXED, RANDOM);
+        expected.crossings += crossed(INBRED, RANDOM)
+            + crossed(RANDOM, INBRED)
+            + crossed(INBRED, DIVERGED)
+            + crossed(DIVERGED, INBRED)
+            + crossed(RANDOM, FIXED)
+            + crossed(FIXED, RANDOM);
         after = step_back(&arriving, &one_copy, place, depth);
     }
     for posterior in scratch
@@ -513,7 +572,7 @@ mod tests {
             cluster_ends: 0.3,
             patches: 0.5,
         };
-        let matrix = with_clusters(&MOVES.matrix(), place);
+        let matrix = OneCopyStep::at(&MOVES.matrix(), place);
         let mut before = [0.0; STATES];
         let mut after = [0.0; STATES];
         for state in 0..STATES {
@@ -570,6 +629,43 @@ mod tests {
             .sum();
         assert!(inside > 0.99, "{inside}");
         assert!(scratch.posterior[41][INBRED] > 0.95);
+    }
+
+    /// **A patch has one share of the reads from its start to its end.** Here one share explains every
+    /// window twice as well as a distant chromosome does, and the others badly. The mean over shares,
+    /// taken in each window, would be behind the distant chromosome in all of them.
+    #[test]
+    fn a_long_patch_keeps_its_share() {
+        let mut scratch = ChainScratch {
+            core: 0..60,
+            ..ChainScratch::default()
+        };
+        for window in 0..60 {
+            let mut emission = [1e-6; STATES];
+            if (20..40).contains(&window) {
+                emission[DIVERGED] = 0.5;
+                emission[PATCHES].fill(0.05);
+                for around in 0..GENOMES {
+                    emission[patch(1, around)] = 1.0;
+                }
+            } else {
+                emission[INBRED] = 1.0;
+            }
+            scratch.emissions.push(emission);
+            scratch.has_reads.push(true);
+            scratch.depth.push(NO_DEPTH);
+            scratch.depth_alone.push([1.0; DEPTHS]);
+            scratch.places.push(PlaceMoves {
+                starts: 0.001,
+                ends: 0.05,
+                cluster_starts: 0.001,
+                cluster_ends: 0.25,
+                patches: 0.5,
+            });
+        }
+        forward_backward(&mut scratch, &MOVES);
+        let posterior = &scratch.posterior[30];
+        assert!(posterior[patch(1, INBRED)] > 0.9, "{posterior:?}");
     }
 
     /// **A window's own evidence does not reach the probability judged from the others**: one window

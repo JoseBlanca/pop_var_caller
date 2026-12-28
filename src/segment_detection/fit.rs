@@ -6,7 +6,7 @@ use rayon::prelude::*;
 use super::chain::{
     ChainScratch, DENSE, DEPTHS, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM,
     DUPLICATED_LIKE_RANDOM, ExpectedMoves, FIXED, INBRED, Leans, NO_DEPTH, OneCopyMoves, PATCHES,
-    PlaceMoves, RANDOM, STATES, forward_backward,
+    PlaceMoves, RANDOM, STATES, forward_backward, patch,
 };
 use super::cohort::{
     SiteExpectation, SiteRates, SiteSums, WindowSums, real, site_part, whole, window_part,
@@ -561,11 +561,21 @@ impl PieceState {
             }
             let distant = log[DIVERGED];
             log[DENSE].fill(distant);
-            for (around, by_share) in patches.iter().enumerate() {
-                log[PATCHES.start + around] += mean_of_logarithms(by_share);
+            for (at, [inbred, random]) in patches[0]
+                .iter()
+                .zip(&patches[1])
+                .map(|(a, b)| [a, b])
+                .enumerate()
+            {
+                for (around, value) in [
+                    (INBRED, inbred),
+                    (RANDOM, random),
+                    (DIVERGED, random),
+                    (FIXED, inbred),
+                ] {
+                    log[patch(at, around)] += value;
+                }
             }
-            log[PATCHES.start + DIVERGED] = log[PATCHES.start + RANDOM];
-            log[PATCHES.start + FIXED] = log[PATCHES.start + INBRED];
             log.copy_within(
                 DUPLICATED_LIKE_RANDOM..DUPLICATED_IN_RANDOM,
                 DUPLICATED_IN_RANDOM,
@@ -580,8 +590,9 @@ impl PieceState {
                 }
             }
             if depth.is_none() {
-                // A sample whose depth cannot be read is never called duplicated.
-                for value in &mut log[DUPLICATED_IN_INBRED..] {
+                // A sample whose depth cannot be read is never called duplicated, nor in part: a long patch
+                // with half of the reads looks like a distant chromosome.
+                for value in &mut log[PATCHES.start..] {
                     *value -= 1e3;
                 }
             }
@@ -684,12 +695,6 @@ impl PieceState {
         }
         parts
     }
-}
-
-/// The logarithm of the mean of likelihoods given as logarithms.
-fn mean_of_logarithms(values: &[f64]) -> f64 {
-    let top = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    top + ln(values.iter().map(|&value| exp(value - top)).sum::<f64>() / values.len() as f64)
 }
 
 /// A sample's value at a window; none before the first round.

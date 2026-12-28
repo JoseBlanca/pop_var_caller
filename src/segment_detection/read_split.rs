@@ -60,9 +60,7 @@ pub(super) struct ReadLikelihood {
     /// share of the reads up to all the extra copies', in twenty-fourths, each as likely.
     pub duplicated: [[[f32; 3]; 2]; DUPLICATED_KINDS],
     /// With some of another copy's reads placed here: by whether that copy carries the alternative
-    /// allele, and by how many of the one copy's two chromosomes do. The mean over
-    /// [`PATCH_READ_SHARES`], and at each.
-    pub patch: [[f32; 3]; 2],
+    /// allele, and by how many of the one copy's two chromosomes do; at each of [`PATCH_READ_SHARES`].
     pub patch_at: [[[f32; 3]; 2]; PATCH_SHARES],
 }
 
@@ -136,17 +134,7 @@ fn likelihood_of(reference: u32, alternative: u32) -> ReadLikelihood {
             })
         })
     });
-    let patch = std::array::from_fn(|extra| {
-        std::array::from_fn(|chromosomes| {
-            let sum: f32 = patch_at
-                .iter()
-                .map(|at: &[[f32; 3]; 2]| at[extra][chromosomes])
-                .sum();
-            sum / PATCH_SHARES as f32
-        })
-    });
     ReadLikelihood {
-        patch,
         patch_at,
         one_copy: [by_share[0] as f32, by_share[12] as f32, by_share[24] as f32],
         duplicated,
