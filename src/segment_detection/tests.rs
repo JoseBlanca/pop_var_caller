@@ -70,6 +70,9 @@ struct MadeUpCohort {
     /// The windows it is planted in, and the sites in each of them.
     at: Range<usize>,
     sites_a_window: u32,
+    /// Variants in every window, at frequencies of 0.05 to 0.95; 0 for one a kilobase outside the
+    /// planted segment, most of them rare.
+    variants_a_window: u32,
     depth: f64,
     /// The share of the samples with one copy that are homozygous for the alternative allele where
     /// the copies differ.
@@ -87,6 +90,7 @@ impl MadeUpCohort {
             planted,
             at: PLANTED,
             sites_a_window: 5,
+            variants_a_window: 0,
             depth: 10.0,
             alternative_with_one_copy: 0.0,
             bias: 0.05,
@@ -105,10 +109,16 @@ impl MadeUpCohort {
             let first = window as u32 * WINDOW_BP + 1;
             if self.at.contains(&window) {
                 sites.extend((0..self.sites_a_window).map(|n| (first + n * spacing, None)));
-            } else if window % 2 == 0 {
+            } else if self.variants_a_window == 0 && window % 2 == 0 {
                 sites.push((first + 250, Some(draws.uniform().powi(2))));
             }
         }
+        for variant in 0..WINDOWS as u32 * self.variants_a_window {
+            // 40 bases from any site of the planted segment.
+            let position = variant * (WINDOW_BP / self.variants_a_window) + 41;
+            sites.push((position, Some(0.05 + 0.9 * draws.uniform())));
+        }
+        sites.sort_by_key(|&(position, _)| position);
         let depth_model = OneCopyDepth::for_tests(self.depth, self.bias);
         let mut evidence = PieceEvidence {
             windows: WINDOWS,
@@ -452,6 +462,36 @@ fn real_heterozygotes_of_an_outbred_cohort_are_not_a_duplication() {
     assert!(called * 50_000.0 <= windows, "{called} of {windows}");
 }
 
+/// **Nor are those of a diverse one, with 12 variants a kilobase, where 9 samples share a block from a
+/// distant population.** The other 21 lack the alternative allele at every site of the block. Reads of
+/// copies elsewhere, in a place the samples lack, explained that better than two chromosomes did, though
+/// all the samples had one copy's depth all along it: 540 windows were called.
+#[test]
+fn a_diverse_outbred_cohort_does_not_lack_places_it_has_reads_in() {
+    for seed in 1..=3 {
+        let cohort = MadeUpCohort {
+            outbred: 30,
+            variants_a_window: 6,
+            bias: 0.12,
+            bias_windows: 60,
+            seed,
+            ..MadeUpCohort::new(planted_in(9, 21, Planted::HomozygousBlock))
+        };
+        let found = cohort.detect();
+        let windows: u64 = found
+            .samples
+            .iter()
+            .flat_map(|sample| &sample.duplicated)
+            .map(|segment| (segment.last + 1 - segment.first) / u64::from(WINDOW_BP))
+            .sum();
+        // 1 in 1,000.
+        assert!(
+            windows * 1_000 <= (30 * WINDOWS) as u64,
+            "{windows} in cohort {seed}"
+        );
+    }
+}
+
 /// **One sample alone** has its duplication found, and nothing else.
 #[test]
 fn one_sample_alone_has_its_duplication_found() {
@@ -644,8 +684,9 @@ fn a_duplication_across_two_pieces_is_one_segment() {
 }
 
 /// **Where samples lack a place and only copies elsewhere give it reads, those are not
-/// heterozygotes**: in the middle of an empty stretch that the others have, 5 windows at one copy's
-/// depth, half the reads with the alternative. The whole stretch is written as duplicated.
+/// heterozygotes**: in the middle of an empty stretch that the others have, 5 windows with reads, half
+/// of them with the alternative. The whole stretch is written as duplicated. The depths are those of
+/// tomato accession SRS3394556 at 4.7535 Mb of chromosome 1, against one copy's.
 #[test]
 fn reads_in_a_place_the_sample_lacks_are_another_copys() {
     let cohort = MadeUpCohort {
@@ -662,6 +703,14 @@ fn reads_in_a_place_the_sample_lacks_are_another_copys() {
             sample.revealing_bases[window] = 0.0;
             for site in evidence.first_site[window]..evidence.first_site[window + 1] {
                 sample.reads[site] = [0, 0];
+            }
+        }
+        for (window, depth) in cohort.at.clone().zip([0.47, 0.72, 1.96, 1.74, 0.98]) {
+            sample.relative_depth[window] *= depth;
+            sample.mean_reads[window] *= depth;
+            for site in evidence.first_site[window]..evidence.first_site[window + 1] {
+                sample.reads[site] =
+                    sample.reads[site].map(|reads| (f32::from(reads) * depth).round() as u8);
             }
         }
     }

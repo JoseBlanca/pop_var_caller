@@ -225,7 +225,7 @@ def plan(reference_fa, out_dir, settings):
         cluster_of.append(c)
         while len(background) < n_bg and rng.random() >= bg["cluster_stop"]:
             end = v[0] + len(v[1])
-            v = draw_difference(rng, seq, occ, end + MIN_SPACING, end + bg["cluster_gap"],
+            v = draw_difference(rng, seq, occ, end + MIN_SPACING, min(L, end + bg["cluster_gap"]),
                                 bg["indel_share"], tries=50)
             if v is None:
                 break

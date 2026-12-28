@@ -189,15 +189,17 @@ impl OneCopyDepth {
         };
         let patch = patch_at(None);
         let patches = mean(&patch);
-        // Without a copy here, as much as copies elsewhere happen to give. Low depth is no sign of it:
-        // a copy too different for most of its reads to be placed looks the same.
+        // Without a copy here, as much as copies elsewhere happen to give: any depth is as likely, so a
+        // stretch that keeps to one copy's depth speaks against it. Low depth is no sign of it: a copy
+        // too different for most of its reads to be placed looks the same.
         // But it has reads, and such a place is as often empty as not.
+        let any_depth = (std::f64::consts::TAU * one_copy_variance).sqrt() / DEEPEST_OTHERS;
         let none_here = |with_a_copy: f64| {
             (1.0 - EMPTY_WITHOUT_A_COPY)
                 * if depth < 1.0 {
-                    with_a_copy
+                    with_a_copy.min(any_depth)
                 } else {
-                    (std::f64::consts::TAU * one_copy_variance).sqrt() / DEEPEST_OTHERS
+                    any_depth
                 }
         };
         let mut alone = levels.map(|level| level.map_or(patches, |level| likelihood(level, None)));
@@ -221,7 +223,7 @@ impl OneCopyDepth {
         let by_move = std::array::from_fn(|from| {
             std::array::from_fn(|to| {
                 let over = likelihoods[from][to] / stays;
-                if from == to {
+                if from == to && from != NONE_HERE_DEPTH {
                     exp(along * ln(over))
                 } else {
                     over
