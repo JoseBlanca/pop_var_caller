@@ -1420,3 +1420,78 @@ fn a_window_over_the_memory_limit_warns_and_changes_nothing() {
         );
     }
 }
+
+/// **A sample stays as calling wrote it inside a segment it carries duplicated**, with reads there
+/// or without, and the pass goes on re-calling it outside and the other samples inside.
+#[test]
+fn a_duplicated_segment_is_not_filled_in() {
+    let cohort = test_cohort(CohortShape {
+        samples: 20,
+        founders: 4,
+        records: 400,
+        spacing: 500,
+        segment_bases: 300_000.0,
+        inbred: false,
+        depth: 1.0,
+        read_error: 0.01,
+        seed: 21,
+        silent_from: None,
+    });
+    let (carrier, first, last) = (3_usize, 50_usize, 90_usize);
+    let position = |index: usize| 1 + index as u64 * 500;
+    let run = |duplicated: Option<Vec<DuplicatedSegments>>| {
+        let decision = decide(NeighbourEvidenceSwitch::On, &[0.05; 20], diploid());
+        let decision = match duplicated {
+            Some(duplicated) => decision.with_duplicated_segments(duplicated),
+            None => decision,
+        };
+        let mut stage = NeighbourEvidenceStage::new(&decision, vec![2_000_000]);
+        let mut output = Vec::new();
+        for (index, line) in cohort.lines.iter().enumerate() {
+            stage
+                .push(
+                    place(0, position(index)),
+                    line.clone().into_bytes(),
+                    RecordFragments::default(),
+                    &mut output,
+                )
+                .expect("within the window budget");
+        }
+        stage.finish(&mut output).expect("within the window budget");
+        output
+    };
+    let mut duplicated = vec![DuplicatedSegments::default(); 20];
+    duplicated[carrier] = DuplicatedSegments::of_one(0, position(first), position(last));
+    let column = |line: &[u8], sample: usize| {
+        String::from_utf8_lossy(line)
+            .split('\t')
+            .nth(9 + sample)
+            .expect("a column")
+            .to_string()
+    };
+    let left_out = run(Some(duplicated));
+    let all = run(None);
+    let (mut inside, mut changed_without) = (0, 0);
+    for (place, line) in &left_out {
+        let index = ((place.at.position.0 - 1) / 500) as usize;
+        if (first..=last).contains(&index) {
+            inside += 1;
+            let genotype =
+                |text: String| text.split(':').next().unwrap_or_default().replace('|', "/");
+            assert_eq!(
+                genotype(column(line, carrier)),
+                genotype(column(cohort.lines[index].as_bytes(), carrier)),
+                "record {index}"
+            );
+            if let Some((_, line)) = all.iter().find(|(other, _)| other.at == place.at) {
+                changed_without += usize::from(
+                    column(line, carrier) != column(cohort.lines[index].as_bytes(), carrier),
+                );
+            }
+        }
+    }
+    assert!(
+        inside > 0 && changed_without > 0,
+        "{inside} {changed_without}"
+    );
+}

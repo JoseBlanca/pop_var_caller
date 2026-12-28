@@ -482,6 +482,8 @@ impl RefinementParts {
             // The memory check is not kept: a resumed run reads its own limit, and names its own
             // scratch directory.
             memory_watch: crate::neighbour_evidence::peak::MemoryWatch::default(),
+            // TODO before merging: a resumed run must know them, or it fills them in.
+            duplicated: std::sync::Arc::from([]),
         })
     }
 }

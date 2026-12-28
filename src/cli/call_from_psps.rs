@@ -169,8 +169,8 @@ pub struct CallFromPspsArgs {
     /// anywhere, and the hidden-duplication filter looks for the duplications still left, also where
     /// the samples without one differ among themselves. Each sample's inbreeding along the genome is taken from this file too, in place of
     /// the segments beside the parameters file, unless `--no-inbreeding-segments` is given. Only
-    /// at ploidy 2. Cannot be used with `--refine-genotypes`, which would fill those `./.` in.
-    #[arg(long, value_name = "FILE", conflicts_with = "refine_genotypes")]
+    /// at ploidy 2. `--refine-genotypes` leaves those `./.` as they are.
+    #[arg(long, value_name = "FILE")]
     pub segments: Option<PathBuf>,
 
     // The flags both calling commands share, in the order `--help` lists them.
@@ -838,21 +838,27 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
     } else {
         metadata
     };
-    let metadata =
-        metadata.the_neighbour_evidence_decision(calling_run::neighbour_evidence_decision(
-            args.advanced.refine_genotypes,
-            &inbreeding_by_sample,
-            ploidy,
-            args.advanced.phase_min_path_agreement,
-            calling_run::RefineWindowArgs {
-                window_bytes: args.advanced.refine_window_bytes,
-                window_floor: args.advanced.refine_window_floor,
-                core_floor: args.advanced.refine_core_floor,
-                margin_density: args.advanced.refine_margin_density,
-                window_max: args.advanced.refine_window_max,
-                core_max: args.advanced.refine_core_max,
-            },
-        ));
+    let decision = calling_run::neighbour_evidence_decision(
+        args.advanced.refine_genotypes,
+        &inbreeding_by_sample,
+        ploidy,
+        args.advanced.phase_min_path_agreement,
+        calling_run::RefineWindowArgs {
+            window_bytes: args.advanced.refine_window_bytes,
+            window_floor: args.advanced.refine_window_floor,
+            core_floor: args.advanced.refine_core_floor,
+            margin_density: args.advanced.refine_margin_density,
+            window_max: args.advanced.refine_window_max,
+            core_max: args.advanced.refine_core_max,
+        },
+    );
+    let decision = match &segments {
+        // TODO before merging: remove. The measurement's arm where refinement fills them in.
+        Some(_) if std::env::var_os("PVC_TEST_REFINE_FILLS").is_some() => decision,
+        Some(segments) => decision.with_duplicated_segments(segments.duplicated()),
+        None => decision,
+    };
+    let metadata = metadata.the_neighbour_evidence_decision(decision);
     // **Fragments are gathered only where the output will read them**, which the header just
     // settled: refinement, if the decision above runs it, or phase from reads alone at ploidy two.
     // Elsewhere — any other ploidy — gathering them would cost the calling threads, the ordered
