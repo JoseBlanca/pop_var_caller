@@ -861,20 +861,18 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
 
 ### 20. Duplicated and inbred segments found before the fits and the calling
 
-- **status:** built on branch `dup-inbred-segments` (laptop worktree
-  `pop_var_caller-dup-inbred-segments`, 9eff29bb), not merged, not pushed to origin. **Waiting for
-  owner:** whether the hidden-duplication filter stays at the end of runs that are given segments
-  (recommended: yes).
+- **status:** merged into `principled` on 2026-12-28 (e1eb44ba), not pushed. The hidden-duplication
+  filter stays at the end of the calling, with segments or without (owner).
 - **why:** segments duplicated in some tomato accessions give false heterozygotes, and those make
   pvc reject the accessions' inbred segments: `estimate-parameters`' own check passes 20 of 63
   accessions. The hidden-duplication filter runs after the calling, too late to help, and removes
   the site for every sample.
 - **what it is:** each psp keeps a summary of depth and heterozygosity along the genome, written by
-  `generate-psps` in its one pass (built on the branch); a new command, between `generate-psps` and
+  `generate-psps` in its one pass; a new command, between `generate-psps` and
   `estimate-parameters`, finds the cohort's duplicated and inbred segments. The carriers of a
   duplicated segment get `./.` there and the site stays for the others (owner agreed, 2026-12-26).
 - **measured:** report `doc/devel/reports/segment_detection_2026-12-26.md` and plan
-  `doc/devel/ng/impl_plan/duplicated_and_inbred_segments.md`, both on the branch. Inbred segments
+  `doc/devel/ng/impl_plan/duplicated_and_inbred_segments.md`. Inbred segments
   pass in 63 of 63 accessions with all reads and 58 at 3 reads. Tomato, 30 Mb, all reads:
   heterozygous SNPs 172,474 today, 110,959 with the corrected duplication filter alone, 86,814 with
   the filter and the segments. Simulated cohort with varied duplications at 10 reads, missed
@@ -885,10 +883,15 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   filter is used, without them today's. After the detection was improved, tomato heterozygotes at
   full depth are 66,883 with the filter and 82,019 without it (299,192 without it before). In the
   simulated cohorts the filter removes no right genotype.
+- **checks before the merge (2026-12-28, report §17):** outbred simulated cohorts failed at first
+  (28,673 of about 230,000 windows wrongly called duplicated in a diverse cohort at 10 reads) and
+  were corrected (477). A second tomato region and cohorts of 5 and 10 accessions work: with all
+  reads and no filter, 60 Mb to the end of the chromosome goes from 239,206 heterozygotes to 57,686.
 - **open:** differences between copies inside repeats are not in the segment summary (needs a new psp
-  version); time and memory at thousands of samples; positions of the misplaced-read table's sites
-  (needs a new census version); `--refine-genotypes` with segments; outbred cohorts tested on
-  made-up evidence only.
+  version); a place shared by 52 accessions at 0.92–0.94 Mb; time and memory at thousands of
+  samples; positions of the misplaced-read table's sites (needs a new census version);
+  `--refine-genotypes` with segments; the SNP and indel fit is slow on outbred cohorts (over an hour
+  for 4 Mb at 10 reads, 2 threads).
 
 ## Robustness table: every module against every kind of error
 
