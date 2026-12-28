@@ -61,7 +61,10 @@ use crate::calling::parameters_file::{DeclaredInbreeding, ParametersFile, Parame
 use crate::cli::generate_psps::PSP_FILE_EXTENSION;
 use crate::cli::psp_inputs::{PspArgumentRefusal, psps_named};
 use crate::cli::run_ground::{self, GroundError};
-use crate::parameter_estimation::joint::census::{CohortCensusEvidence, SampleCensusEvidence};
+use crate::cli::segments_of_the_run::SegmentsOfTheRun;
+use crate::parameter_estimation::joint::census::{
+    CohortCensusEvidence, KeptLociPlaces, LeftOutLoci, SampleCensusEvidence,
+};
 use crate::parameter_estimation::joint::fit::{
     DuplicatedPositions, EarlierFit, FrequencyDensity, JointFitConfig, SiteClassNoise,
 };
@@ -186,6 +189,14 @@ pub struct EstimateParametersArgs {
     /// fit from it does not converge, or when fewer than two samples have reads.
     #[arg(long, value_name = "FILE", help_heading = "Advanced")]
     pub start_from: Option<PathBuf>,
+
+    /// The segments file `pvc detect-segments` wrote for these psps.
+    ///
+    /// Each sample is left out of the fits inside the segments it carries duplicated, where its
+    /// reads come from several copies. Its inbred segments are the file's, so none are estimated
+    /// here; `call-from-psps` must be given the same file.
+    #[arg(long, value_name = "FILE")]
+    pub segments: Option<PathBuf>,
 
     /// **Removed; a run that gives it is refused** with
     /// [`EstimateParametersCliError::RemovedOption`]. It chose how many repeat-tract strata the
@@ -430,6 +441,9 @@ pub enum EstimateParametersCliError {
     /// file could not be written.
     #[error(transparent)]
     InbreedingSegments(#[from] crate::cli::inbreeding_segments::AutozygosityStepError),
+    /// The `--segments` file could not be used.
+    #[error(transparent)]
+    Segments(#[from] crate::cli::segments_of_the_run::SegmentsOfTheRunError),
 }
 
 /// Fit `--psp`'s cohort and write `--output`.
@@ -456,7 +470,8 @@ pub fn run_estimate_parameters(
         });
     }
     use crate::cli::inbreeding_segments::{
-        STEP_VARIABLE, the_step_is_left_out, without_segments_estimated, write_replacing,
+        STEP_VARIABLE, fitted_with_the_segments_file, the_step_is_left_out,
+        without_segments_estimated, write_replacing,
     };
     // Judged before the fit, so a word the variable does not take costs nothing.
     let segments_left_out = the_step_is_left_out()?;
@@ -474,6 +489,8 @@ pub fn run_estimate_parameters(
         psps,
         reference,
         segmentation,
+        segments,
+        tables_left_to_the_first_pass,
     } = fit_the_cohort(args)?;
 
     // **The inbreeding segments, estimated under the numbers just fitted**
@@ -481,7 +498,25 @@ pub fn run_estimate_parameters(
     // run never has to guess from whether a segments file is there.
     let segments_path =
         crate::calling::local_inbreeding::segments::segments_path_beside(&args.output);
-    let (file, segments_text) = if segments_left_out {
+    let (file, segments_text) = if let Some(segments) = &segments {
+        // **The segments are the file's.** The walk over the psps still fits the misplacement
+        // tables of the samples too shallow for their own reads, where there are any.
+        let file = if tables_left_to_the_first_pass {
+            inbreeding_segments::fit_the_shallow_samples_tables(
+                file,
+                &args.output,
+                inbreeding_segments::WhatTheStepWalks {
+                    psps: &psps,
+                    reference,
+                    segmentation,
+                    duplicated: segments.duplicated(),
+                },
+            )?
+        } else {
+            file
+        };
+        (fitted_with_the_segments_file(file, segments.digest()), None)
+    } else if segments_left_out {
         tracing::info!(
             "inbreeding segments: not estimated ({STEP_VARIABLE}=off); the parameters file says \
              so, and calling uses each sample's genome-wide coefficient"
@@ -495,6 +530,7 @@ pub fn run_estimate_parameters(
                 psps: &psps,
                 reference,
                 segmentation,
+                duplicated: Vec::new(),
             },
         )?;
         (estimated.file, Some(estimated.segments_text))
@@ -621,6 +657,11 @@ struct FittedCohort {
     reference: std::sync::Arc<ReferenceInfo>,
     /// The ground the psps were walked over, cut by their repeat criteria.
     segmentation: Segmentation,
+    /// The `--segments` file, for the samples in name order.
+    segments: Option<SegmentsOfTheRun>,
+    /// Whether a sample's misplacement table is fitted by the walk over the psps and not from its
+    /// census.
+    tables_left_to_the_first_pass: bool,
 }
 
 /// The fits alone, as a parameters file and its sample count — which is what lets a test read
@@ -675,6 +716,23 @@ fn fit_the_cohort(
         with_checksums,
     } = open_the_censuses(args)?;
     let contig_of = contig_id_of(&plan);
+    let segments = args
+        .segments
+        .as_deref()
+        .map(|path| {
+            let sample_names: Vec<String> = cohort.sample_names().map(str::to_owned).collect();
+            let contig_names: Vec<String> = with_checksums
+                .contig_list()
+                .entries
+                .iter()
+                .map(|entry| entry.name.clone())
+                .collect();
+            SegmentsOfTheRun::read(path, cohort.paths(), &sample_names, &contig_names)
+        })
+        .transpose()?;
+    if let Some(segments) = &segments {
+        leave_the_duplicated_segments_out(&mut evidence, &plan, &contig_of, segments);
+    }
     let pooled = every_read_group_pooled(&evidence);
     let read_groups = read_groups_of(&evidence, cohort.paths());
     let reference = ReferenceDigest::of(&with_checksums).map_err(|source| {
@@ -794,12 +852,21 @@ fn fit_the_cohort(
         &fit.tracts_left_out,
     );
     file.misplacement = misplacement;
+    let tables_left_to_the_first_pass = cohort.read_stray().is_ok_and(|model| {
+        model == crate::read::misplacement::ReadStray::On
+            && misplacement_shapes.iter().any(|sample| {
+                sample.route
+                    == crate::parameter_estimation::misplacement_table::SampleRoute::SettledSites
+            })
+    });
     Ok(FittedCohort {
         file: a_file_the_next_run_can_read(file)?,
         samples,
         psps: cohort.paths().to_vec(),
         reference: with_checksums,
         segmentation,
+        segments,
+        tables_left_to_the_first_pass,
     })
 }
 
@@ -1178,6 +1245,30 @@ pub fn open_the_censuses(
         segmentation,
         with_checksums,
     })
+}
+
+/// Take each sample's kept positions and repeat tracts in its duplicated segments out of its
+/// census, and say how many.
+fn leave_the_duplicated_segments_out(
+    evidence: &mut CohortCensusEvidence,
+    plan: &CensusPlan,
+    contig_of: &dyn Fn(&str) -> Option<ContigId>,
+    segments: &SegmentsOfTheRun,
+) {
+    let places = KeptLociPlaces::of(&plan.loci, contig_of);
+    let left_out: Vec<LeftOutLoci> = segments
+        .duplicated_regions()
+        .map(|regions| places.within(regions))
+        .collect();
+    let (positions, tracts) = left_out
+        .iter()
+        .map(LeftOutLoci::counts)
+        .fold((0, 0), |sum, one| (sum.0 + one.0, sum.1 + one.1));
+    tracing::info!(
+        "segments: {positions} positions and {tracts} repeat tracts left out of the fits, over all \
+         samples"
+    );
+    evidence.leave_out(left_out);
 }
 
 /// **The identifier the records use for a contig's name**, from the run's contig list.

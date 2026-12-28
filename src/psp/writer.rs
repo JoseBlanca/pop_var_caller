@@ -49,8 +49,7 @@ pub struct WriteStats {
     /// **Handed back because the caller has no other way to say what its own payload cost in
     /// the file**, and reopening the finished psp to read the footer would be a second answer
     /// to a question this call already knows. For a sample walk the payload is that sample's
-    /// census (`psp_census_pair.md` §3.1), so this is how much of a psp the parameters fit
-    /// reads and the rest is what it does not.
+    /// census (`psp_census_pair.md` §3.1) and its segment summary (`segment_summary.md` §3).
     pub trailer_bytes: u64,
 }
 
@@ -487,7 +486,21 @@ impl PspWriter {
     /// **What it writes, it reads back before believing it.** The index and the footer are
     /// decoded by the very functions a reader will use, and a failure is refused here rather
     /// than left on disk — see [`Self::check_the_index_and_footer_read_back`].
-    pub fn finish(mut self, trailer: &[u8]) -> Result<WriteStats, PspWriteError> {
+    pub fn finish(self, trailer: &[u8]) -> Result<WriteStats, PspWriteError> {
+        self.finish_with_trailer_in_parts(&[trailer])
+    }
+
+    /// [`finish`](Self::finish) with a trailer held in parts, written one behind the other: for a
+    /// payload whose parts are tens of megabytes each, so that they need not be copied into one
+    /// buffer first. The file is the same as with the parts joined.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`finish`](Self::finish).
+    pub fn finish_with_trailer_in_parts(
+        mut self,
+        trailer: &[&[u8]],
+    ) -> Result<WriteStats, PspWriteError> {
         // **A writer that lost a block cannot produce a whole file, and must not produce a file
         // that looks whole.** See the `spent` field for what that looked like before this
         // existed.
@@ -541,14 +554,16 @@ impl PspWriter {
             index_offset,
             index_bytes: index_bytes.len() as u64,
             trailer_offset: index_offset + index_bytes.len() as u64,
-            trailer_bytes: trailer.len() as u64,
+            trailer_bytes: trailer.iter().map(|part| part.len() as u64).sum(),
             n_blocks: self.index.len() as u64,
             index_checksum: index::checksum_index(&index_bytes),
         };
         self.check_the_index_and_footer_read_back(&index_bytes, &footer)?;
 
         self.put(&index_bytes, "writing the block index")?;
-        self.put(trailer, "writing the trailer")?;
+        for part in trailer {
+            self.put(part, "writing the trailer")?;
+        }
         self.put(&encode_footer(&footer), "writing the footer")?;
 
         // **Every byte of the file is accounted for by a section the footer names.** The blocks

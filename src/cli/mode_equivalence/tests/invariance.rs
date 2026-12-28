@@ -156,6 +156,7 @@ fn fitted(cohort: &AVaryingCohort, psps: &Path, samples: &[&str], output: &Path)
         skip_contamination: false,
         sequencing_batches: None,
         start_from: None,
+        segments: None,
         threads: 0,
     })
     .expect("the cohort fits");

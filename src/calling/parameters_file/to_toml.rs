@@ -65,13 +65,13 @@ use crate::parameter_estimation::joint::ssr_fit::penalised_fit::{
 };
 
 use super::{
-    BaseQualityCalibrationRow, CensusTerm, ContaminationMeasurement, ContaminationRow, CurveReach,
-    EvidenceCount, GroupOfNumbers, InbreedingRow, InformationalNumber, LevelOrigin, LevelSmoothing,
-    MembershipRow, MisreadAfterRunRow, MisreadBase, PairedNumber, ParametersFile,
-    PeriodAlleleLengthVariationRow, ReadGroupBatchRow, ReadGroupRow, SampleBatchRow, SeedRung,
-    ShareSmoothing, SharesOrigin, SlippageGroupRow, SlippageRow, SnpIndelFitStart, StartOutcome,
-    StratumAlleleLengthVariationRow, StutterMultiplierRow, SubstitutionRateRow, Warrant,
-    WarrantedValue,
+    Autozygosity, BaseQualityCalibrationRow, CensusTerm, ContaminationMeasurement,
+    ContaminationRow, CurveReach, EvidenceCount, GroupOfNumbers, InbreedingRow,
+    InformationalNumber, LevelOrigin, LevelSmoothing, MembershipRow, MisreadAfterRunRow,
+    MisreadBase, PairedNumber, ParametersFile, PeriodAlleleLengthVariationRow, ReadGroupBatchRow,
+    ReadGroupRow, SampleBatchRow, SeedRung, ShareSmoothing, SharesOrigin, SlippageGroupRow,
+    SlippageRow, SnpIndelFitStart, StartOutcome, StratumAlleleLengthVariationRow,
+    StutterMultiplierRow, SubstitutionRateRow, Warrant, WarrantedValue,
 };
 
 impl ParametersFile {
@@ -642,7 +642,25 @@ impl ParametersFile {
         // **Calling does not read this one**: it reads the segments file written beside this file.
         // **With no rows the section says that the segments were not estimated**, which is
         // not the same as a file without the section: `call-from-psps` refuses that one.
-        if let Some(autozygosity) = &self.autozygosity
+        if let Some(Autozygosity {
+            by_sample,
+            segments_file: Some(segments_file),
+        }) = &self.autozygosity
+        {
+            section(&mut out, "autozygosity");
+            note(
+                &mut out,
+                &[
+                    "The parameters were fitted with a segments file of `pvc detect-segments`, each sample left out in the segments it carries duplicated. `segments_file` is that file's digest: calling must be given the same file, and takes each sample's inbreeding along the genome from it.",
+                ],
+            );
+            scalar(&mut out, "segments_file", &format!("\"{segments_file}\""));
+            one_a_line(
+                &mut out,
+                "by_sample",
+                by_sample.iter().map(an_autozygosity_row),
+            );
+        } else if let Some(autozygosity) = &self.autozygosity
             && autozygosity.by_sample.is_empty()
         {
             section(&mut out, "autozygosity");

@@ -51,8 +51,10 @@ use crate::parameter_estimation::misread_after_runs::MisreadCountsByEntry;
 use crate::repeat_catalog::StratumCounts;
 use crate::types::ReadGroupId;
 
+mod left_out;
 mod writer;
 
+pub use left_out::{KeptLociPlaces, LeftOutLoci};
 pub use writer::CensusWriter;
 #[cfg(test)]
 use writer::thin_to_cap;
@@ -628,6 +630,14 @@ impl WalkedBits {
     pub fn set(&mut self, locus: usize) {
         assert!(locus < self.len, "locus {locus} is outside the selection");
         self.bits[locus / 8] |= 1 << (locus % 8);
+    }
+
+    /// # Panics
+    ///
+    /// As [`Self::set`].
+    fn clear(&mut self, locus: usize) {
+        assert!(locus < self.len, "locus {locus} is outside the selection");
+        self.bits[locus / 8] &= !(1 << (locus % 8));
     }
 
     pub fn get(&self, locus: usize) -> bool {
@@ -1578,6 +1588,10 @@ pub struct SampleCensusEvidence {
     /// sequenced through it**, per read group (`str_context_error_fit.md` §3). Empty where the walk
     /// counted none.
     misread_after_runs: BTreeMap<ReadGroupId, MisreadCountsByEntry>,
+    /// **The kept loci in the sample's duplicated segments**, which a section read from a file
+    /// loses as it is decoded. Empty for a run without segments, and for a sample held in memory,
+    /// whose sections lost them once.
+    left_out: LeftOutLoci,
     sections: Sections,
 }
 
@@ -1596,6 +1610,7 @@ impl SampleCensusEvidence {
             declared,
             minted,
             misread_after_runs: BTreeMap::new(),
+            left_out: LeftOutLoci::default(),
             sections: Sections::resident(sections),
         }
     }
@@ -1621,6 +1636,7 @@ impl SampleCensusEvidence {
             declared,
             minted,
             misread_after_runs: BTreeMap::new(),
+            left_out: LeftOutLoci::default(),
             sections: Sections::backed(path, at, directory),
         }
     }
@@ -1941,7 +1957,25 @@ impl SampleCensusEvidence {
         keys: &[SectionKey],
         into: &mut Vec<Section>,
     ) -> Result<(), CensusError> {
-        self.sections.fill(keys, into)
+        self.sections.fill(keys, into)?;
+        if !self.left_out.is_empty() {
+            for (key, section) in keys.iter().zip(into) {
+                self.left_out.take_out_of(key.stratum(), section);
+            }
+        }
+        Ok(())
+    }
+
+    /// **Read the kept loci of `left_out` as if no walk had been there**, in every section asked
+    /// for from here on.
+    pub fn leave_out(&mut self, left_out: LeftOutLoci) {
+        if let Sections::Resident(sections) = &mut self.sections {
+            for (key, section) in sections {
+                left_out.take_out_of(key.stratum(), section);
+            }
+        } else {
+            self.left_out = left_out;
+        }
     }
 
     /// This sample's ordinary-position sections for `keys`, borrowed from what it holds or from
@@ -2421,6 +2455,19 @@ impl CohortCensusEvidence {
             .map(|((sample, keys), filled)| sample.borrow_misplacement_sites(keys, filled))
             .collect();
         Ok(f(&lent))
+    }
+
+    /// Leave each sample's own loci out of what it answers with
+    /// ([`SampleCensusEvidence::leave_out`]).
+    ///
+    /// # Panics
+    ///
+    /// When there is not one entry a sample.
+    pub fn leave_out(&mut self, by_sample: Vec<LeftOutLoci>) {
+        assert_eq!(by_sample.len(), self.samples.len(), "one entry a sample");
+        for (sample, left_out) in self.samples.iter_mut().zip(by_sample) {
+            sample.leave_out(left_out);
+        }
     }
 
     /// The samples themselves, for a caller that has to write them down.

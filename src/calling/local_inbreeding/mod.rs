@@ -44,7 +44,7 @@ impl LocalInbreeding {
             Self::Constant(coefficient) => *coefficient,
             Self::Segments(samples) => {
                 let sample = &samples[run_sample];
-                if sample.is_declared() || sample.is_not_inbred() || sample.is_untrustworthy() {
+                if sample.outcome != segments::SEGMENTS {
                     return genome_wide;
                 }
                 let value = sample.coefficient_at(region.contig.get(), region.start.get());

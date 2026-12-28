@@ -137,6 +137,16 @@ at every position kept.
 ([`ng_fit_stage_b_2026-09-05.md`](../../reports/implementations/ng_fit_stage_b_2026-09-05.md)) —
 and it is always built. There is no walk without a census.
 
+*Amended 2026-12-26:* **the trailer now holds two things: the census, and behind it the sample's
+segment summary** ([`segment_summary.md`](segment_summary.md)). Both come from the same walk, and
+the type the walk seals the file with ([`PspTrailer`, `psp_writer_line.rs`](../../../../src/run/psp_writer_line.rs))
+holds both or neither, so a psp cannot carry the summary of another walk. The census's own bytes and
+version did not change. Wherever this document takes the trailer's extent for the census's (§5), read
+the trailer less the summary, whose last 34 bytes give its length
+([`census_extent_in`, `segment_summary/reader.rs`](../../../../src/segment_summary/reader.rs)); a psp
+without a summary is all census, as before. A command that replaces the trailer, such as §8's, would
+have to write both: the summary can be made again from the psp's records.
+
 ### 3.2 One `.partial` file, one rename — simpler than today
 
 `generate-psps` writes the psp to a `.partial` name and renames it whole; today it does the same for

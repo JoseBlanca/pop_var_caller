@@ -113,6 +113,7 @@ pub fn save(
             target_fdr_bits: asked_for.target_fdr.get().to_bits(),
             tag_instead_of_dropping: asked_for.tag_instead_of_dropping,
             window_bases: asked_for.window_bases,
+            carriers_are_left_out: asked_for.carriers_are_left_out,
         },
         header: HeaderParts::of(metadata),
         refinement: metadata.neighbour_evidence().map(RefinementParts::of),
@@ -182,6 +183,7 @@ pub fn load(directory: &Path) -> Result<ResumePoint, ResumeError> {
             .map_err(|why| invalid("the target FDR", why.to_string()))?,
         tag_instead_of_dropping: manifest.hidden_dup.tag_instead_of_dropping,
         window_bases: manifest.hidden_dup.window_bases,
+        carriers_are_left_out: manifest.hidden_dup.carriers_are_left_out,
     };
     let samples = manifest.header.sample_names.len();
     if inbreeding.len() != samples {
@@ -318,6 +320,9 @@ struct HiddenDupAsked {
     target_fdr_bits: u64,
     tag_instead_of_dropping: bool,
     window_bases: u64,
+    /// Absent in a manifest written before calling took segments.
+    #[serde(default)]
+    carriers_are_left_out: bool,
 }
 
 #[derive(Serialize, Deserialize)]

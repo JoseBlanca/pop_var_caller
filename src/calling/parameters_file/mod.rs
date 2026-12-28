@@ -1621,6 +1621,11 @@ pub struct MisplacementClassRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Autozygosity {
+    /// **The digest of the `detect-segments` file the parameters were fitted with**, each sample
+    /// left out in its duplicated segments; there is then no row, and calling takes the inbred
+    /// segments from that file. `None` for a fit without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments_file: Option<String>,
     /// One row a sample, in sample-name order. **No row says that the segments were not
     /// estimated** (`estimate-parameters` was told to leave the step out), which
     /// `call-from-psps` tells from a file without the section.
@@ -3106,6 +3111,7 @@ pub(crate) mod tests {
     fn the_autozygosity_section_survives_the_text() {
         let mut file = a_file_using_every_shape();
         file.autozygosity = Some(Autozygosity {
+            segments_file: None,
             by_sample: vec![AutozygosityRow {
                 sample: "plant_a".to_owned(),
                 autozygous_segment_bp: 812_345.0,
@@ -3126,6 +3132,14 @@ pub(crate) mod tests {
         });
         let text = file.to_toml();
         assert!(text.contains("[autozygosity]"));
+        assert_eq!(ParametersFile::from_toml(&text).expect("reads back"), file);
+
+        // A fit with a segments file names it and holds no row.
+        file.autozygosity = Some(Autozygosity {
+            segments_file: Some("0123456789abcdef".to_owned()),
+            by_sample: Vec::new(),
+        });
+        let text = file.to_toml();
         assert_eq!(ParametersFile::from_toml(&text).expect("reads back"), file);
     }
 

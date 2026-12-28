@@ -23,7 +23,7 @@
 //! of 0.01; the cohort's distribution of `F` over that grid is the one that makes all the samples'
 //! likelihoods together most probable, fitted by EM (a nonparametric maximum-likelihood prior); each
 //! sample's coefficient is then the mean of its posterior, and its standard error the posterior's
-//! spread. A deep sample's likelihood is narrow, so its own reads decide its coefficient. A shallow
+//! spread, the width of a grid step included. A deep sample's likelihood is narrow, so its own reads decide its coefficient. A shallow
 //! sample's is nearly flat — a marker with one read adds the same to it whatever `F` — so it takes
 //! what the rest of the cohort shows.
 //!
@@ -47,6 +47,12 @@ pub const LARGEST: f64 = 0.99;
 /// The grid's points: `F = k / 100` for `k` from 0 to 99, so its top is [`LARGEST`].
 const GRID_POINTS: usize = 100;
 
+/// The variance of a coefficient known only to the nearest grid point: a step's square over 12.
+/// It is added to every posterior's, because a deep sample's whole posterior can sit on one point,
+/// and its spread over the points is then exactly zero — a claim to know the coefficient exactly,
+/// which the parameters file refuses.
+const WITHIN_A_STEP: f64 = 1.0 / (12.0 * (GRID_POINTS * GRID_POINTS) as f64);
+
 /// The prior's EM stops after this many rounds…
 const MAX_ROUNDS: usize = 10_000;
 
@@ -61,7 +67,8 @@ const FLOOR: f64 = 1e-6;
 pub struct SampleInbreeding {
     /// The mean of its posterior over `F`, under the cohort's prior.
     pub coefficient: f64,
-    /// The posterior's standard deviation.
+    /// The posterior's standard deviation, the width of a grid step included ([`WITHIN_A_STEP`]):
+    /// never below 0.0029.
     pub standard_error: f64,
     /// The markers its reads say something about its inbreeding at: with two or more reads
     /// ([`MarkerLikelihoods::markers_informative_about_inbreeding`]). A marker with one read adds
@@ -271,7 +278,7 @@ fn posterior_means(curves: &[[f64; GRID_POINTS]]) -> Vec<(f64, f64)> {
                 })
                 .sum::<f64>()
                 / evidence;
-            (mean.clamp(0.0, LARGEST), variance.sqrt())
+            (mean.clamp(0.0, LARGEST), (variance + WITHIN_A_STEP).sqrt())
         })
         .collect()
 }
@@ -309,6 +316,16 @@ mod tests {
     fn one_sample_keeps_its_own_peak() {
         let means = posterior_means(&[narrow_at(0.37, 1e4)]);
         assert!((means[0].0 - 0.37).abs() < 0.005, "{means:?}");
+    }
+
+    /// **A sample whose whole posterior sits on one grid point still has a standard error.** One of
+    /// 63 tomato accessions at full depth, outbred, came out at F 1e-281 with a spread of exactly
+    /// zero, and `estimate-parameters` refused to write its own file.
+    #[test]
+    fn a_coefficient_held_at_one_grid_point_is_known_to_the_grids_step() {
+        let (mean, spread) = posterior_means(&[narrow_at(0.0, 1e9), narrow_at(0.9, 1e9)])[0];
+        assert!(mean < 1e-9, "{mean}");
+        assert!((spread - 0.01 / 12.0_f64.sqrt()).abs() < 1e-6, "{spread}");
     }
 
     /// **A likelihood that is not a number stops the fit.** It used to come back as a coefficient
@@ -360,8 +377,14 @@ mod tests {
             let mut out = [0.0_f32; 3];
             leave_one_out_frequencies(&table, &[1.0, 1.0, 1.0], &[0.3], 1, 0, &mut out);
             let uncertain = 0.42 / 0.91;
-            for (got, want) in out.iter().zip([2.0 / 4.0, uncertain / 4.0, (uncertain + 2.0) / 4.0]) {
-                assert!((f64::from(*got) - want).abs() < 1e-6, "{out:?} against {want}");
+            for (got, want) in out
+                .iter()
+                .zip([2.0 / 4.0, uncertain / 4.0, (uncertain + 2.0) / 4.0])
+            {
+                assert!(
+                    (f64::from(*got) - want).abs() < 1e-6,
+                    "{out:?} against {want}"
+                );
             }
         }
     }

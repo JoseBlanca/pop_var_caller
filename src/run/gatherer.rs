@@ -63,6 +63,7 @@ use super::read_preparation_provenance::ReadPreparation;
 use super::recalibration::recalibrate_sample;
 use super::walker::{WalkReference, run_generators};
 use super::{RunError, RunSegments, Segmentation, WalkProgress};
+use crate::segment_summary::SegmentSummaryGatherer;
 
 /// What one sample's walk opens and how it filters — the per-sample counterpart of direct
 /// mode's [`AlignmentInputs`](super::AlignmentInputs), minus everything that only exists at
@@ -114,10 +115,29 @@ pub struct SampleObservationGatherer {
     /// is built and the walk runs under the read-stray model, fed the loci the psp stores, and
     /// attached to the census when it is finished (`read_stray.md` §3.3).
     misplacement_sites: Option<MisplacementSiteGatherer>,
+    /// **The sample's segment summary being gathered, or nothing**: gathered wherever a census is,
+    /// fed the loci the psp stores, and sealed behind the census (`segment_summary.md` §3).
+    segment_summary: Option<SegmentSummaryGatherer>,
     /// The walk. When the run keeps a census, it also walks the flank bases beside each repeat
     /// ([`CensusPlan::str_flanks`]) for the census alone, and keeps their loci aside for
     /// [`feed_flanks_before`](Self::feed_flanks_before).
     loci: SampleLocusObservationsIterator<RunSegments>,
+}
+
+/// **What writing one sample's psp leaves to report.**
+#[derive(Debug)]
+pub struct WrittenPsp {
+    /// What reached the file.
+    pub stats: WriteStats,
+    /// How many of its bytes are the sample's census.
+    pub census_bytes: u64,
+    /// How many of its bytes are the sample's segment summary.
+    pub segment_summary_bytes: u64,
+    /// The walk's final tally.
+    pub counts: LocusCounts,
+    /// **Why this sample's reads were dropped, per read group, over the whole walk.**
+    /// `generate-psps` warns from it when the filters dropped every read of a sample.
+    pub read_filters: Vec<(Option<ReadGroupId>, ReadFilterCounts)>,
 }
 
 /// **What a run needs to build the census inside each sample's psp**, shared by every sample of
@@ -547,6 +567,7 @@ impl SampleObservationGatherer {
         let misplacement_sites = (census.is_some()
             && header.read_stray == crate::read::misplacement::ReadStray::On)
             .then(|| MisplacementSiteGatherer::new(read_groups.iter().map(|(id, _)| id)));
+        let segment_summary = census.is_some().then(SegmentSummaryGatherer::new);
         let census_only_regions = match census_plan {
             Some(plan) if census.is_some() && !plan.str_flanks.is_empty() => {
                 Some(Arc::clone(&plan.str_flanks))
@@ -566,6 +587,7 @@ impl SampleObservationGatherer {
             reached: WalkProgress::NothingYet,
             census,
             misplacement_sites,
+            segment_summary,
             loci,
         })
     }
@@ -602,7 +624,7 @@ impl SampleObservationGatherer {
     }
 
     /// Drain this walk into a psp at `path`: header, every observation as one record, then the
-    /// seal — and **the seal carries this sample's census as the file's trailer**
+    /// seal — and **the seal carries this sample's census and segment summary as the file's trailer**
     /// (`psp_census_pair.md` §3.1), so one walk makes one file and there is no second path to
     /// name. A walk opened without a census plan seals an empty trailer, which is what every
     /// psp in this tree carried before. Returns the store's write totals and the walk's final
@@ -630,29 +652,17 @@ impl SampleObservationGatherer {
     /// A census that will not encode ([`RunError::CensusNotEncoded`]) fails before the seal, so
     /// it too leaves no readable psp.
     pub fn write_psp(self, path: &Path) -> Result<(WriteStats, LocusCounts), RunError> {
-        self.write_psp_and_count_reads(path)
-            .map(|(stats, counts, _)| (stats, counts))
+        self.write_psp_and_report(path)
+            .map(|written| (written.stats, written.counts))
     }
 
-    /// [`write_psp`](Self::write_psp), with **why this sample's reads were dropped, per read
-    /// group, over the whole walk** as a third value: the walk is consumed here, and nothing
-    /// else can read its read-filter counts afterwards. `generate-psps` warns from them when
-    /// the filters dropped every read of a sample.
+    /// [`write_psp`](Self::write_psp), with everything else a report of the walk needs
+    /// ([`WrittenPsp`]): the walk is consumed here, and nothing can read it afterwards.
     ///
     /// # Errors
     ///
     /// Those of [`write_psp`](Self::write_psp).
-    pub fn write_psp_and_count_reads(
-        mut self,
-        path: &Path,
-    ) -> Result<
-        (
-            WriteStats,
-            LocusCounts,
-            Vec<(Option<ReadGroupId>, ReadFilterCounts)>,
-        ),
-        RunError,
-    > {
+    pub fn write_psp_and_report(mut self, path: &Path) -> Result<WrittenPsp, RunError> {
         let writer = PspWriter::create(path, self.header.clone()).map_err(|source| {
             RunError::PspNotWritten {
                 path: path.to_path_buf(),
@@ -689,13 +699,31 @@ impl SampleObservationGatherer {
                 Some(sites) => evidence.with_misplacement_sites(sites),
                 None => evidence,
             });
-        let trailer = Self::census_as_a_trailer(evidence.as_ref(), &self.header.sample)?;
+        let trailer = match evidence.zip(self.segment_summary.take()) {
+            Some((evidence, summary)) => PspTrailer::CensusAndSegmentSummary {
+                census: Self::encoded_census(&evidence, &self.header.sample)?,
+                segment_summary: summary.finish(),
+            },
+            None => PspTrailer::Nothing,
+        };
+        let (census_bytes, segment_summary_bytes) = match &trailer {
+            PspTrailer::CensusAndSegmentSummary {
+                census,
+                segment_summary,
+            } => (census.len() as u64, segment_summary.len() as u64),
+            PspTrailer::Nothing => (0, 0),
+        };
         let stats = line.finish(trailer)?;
-        let read_filters = self.loci.generators().read_filter_counts();
-        Ok((stats, counts, read_filters))
+        Ok(WrittenPsp {
+            stats,
+            census_bytes,
+            segment_summary_bytes,
+            counts,
+            read_filters: self.loci.generators().read_filter_counts(),
+        })
     }
 
-    /// **The sample's census, encoded as the psp's trailer** — empty for a walk that built none.
+    /// **The sample's census, encoded for the psp's trailer.**
     ///
     /// **It names no psp, and cannot.** A census kept in a file of its own used to name the psp
     /// it was built from, so that a pair which had come apart could be caught; a census that *is*
@@ -710,19 +738,13 @@ impl SampleObservationGatherer {
     /// **No test covers that branch and none can.** A `Vec<u8>` as an `io::Write` never returns
     /// an error, so the failure exists to keep `write_census`'s signature honest rather than to
     /// be raised — which is why it is carried rather than unwrapped.
-    fn census_as_a_trailer(
-        evidence: Option<&SampleCensusEvidence>,
-        sample: &str,
-    ) -> Result<PspTrailer, RunError> {
-        let Some(evidence) = evidence else {
-            return Ok(PspTrailer::Nothing);
-        };
+    fn encoded_census(evidence: &SampleCensusEvidence, sample: &str) -> Result<Vec<u8>, RunError> {
         let mut bytes = Vec::new();
         write_census(evidence, &mut bytes).map_err(|source| RunError::CensusNotEncoded {
             sample: sample.to_string(),
             source: Box::new(source),
         })?;
-        Ok(PspTrailer::Census(bytes))
+        Ok(bytes)
     }
 }
 
@@ -836,6 +858,7 @@ impl std::fmt::Debug for SampleObservationGatherer {
             reached,
             census,
             misplacement_sites: _,
+            segment_summary: _,
             loci: _,
         } = self;
         formatter
@@ -886,6 +909,11 @@ impl Iterator for SampleObservationGatherer {
                 // first pass never scores them.
                 if let Some(sites) = self.misplacement_sites.as_mut() {
                     sites.offer(&observation);
+                }
+                // **Here for the same reason**: a flank base's reads are in its repeat's record,
+                // which gives the depth there, and counting them twice would double it.
+                if let Some(summary) = self.segment_summary.as_mut() {
+                    summary.offer(&observation);
                 }
                 Some(Ok(observation))
             }

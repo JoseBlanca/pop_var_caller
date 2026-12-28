@@ -270,6 +270,10 @@ container is built so that it does not have to be: because the payload is opaque
 or reshaping it is a writer-side change and **not a container version bump**. That is the property
 this section exists to protect, and it is worth more than any particular list would be.
 
+*Amended 2026-12-26:* `generate-psps` writes the census ([`psp_census_pair.md`](psp_census_pair.md))
+and, behind it, the sample's segment summary ([`segment_summary.md`](segment_summary.md)), which
+holds the coverage-against-GC histogram. The container's version did not change.
+
 ---
 
 ## 4. What the format fixes, and what the file carries

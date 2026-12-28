@@ -32,8 +32,8 @@ use pop_var_caller::cli::environment_switches;
 use pop_var_caller::cli::run_output;
 use pop_var_caller::cli::{
     Cli, DevCommand, PopVarCallerCommand, run_call_from_alignments, run_call_from_psps,
-    run_estimate_contamination, run_estimate_parameters, run_generate_psps, run_inspect_psp,
-    run_repeat_catalog, run_resume_calling, run_typed_regions,
+    run_detect_segments, run_estimate_contamination, run_estimate_parameters, run_generate_psps,
+    run_inspect_psp, run_repeat_catalog, run_resume_calling, run_typed_regions,
 };
 use pop_var_caller::error_render::format_error_chain;
 
@@ -91,6 +91,9 @@ fn main() {
         }
         PopVarCallerCommand::GeneratePsps(args) => {
             run_generate_psps(&args).map_err(|e| format_error_chain(&e))
+        }
+        PopVarCallerCommand::DetectSegments(args) => {
+            run_detect_segments(&args).map_err(|e| format_error_chain(&e))
         }
         PopVarCallerCommand::EstimateParameters(args) => {
             run_estimate_parameters(&args).map_err(|e| format_error_chain(&e))

@@ -199,7 +199,10 @@ pub(crate) fn with_autozygosity(
     mut rows: Vec<AutozygosityRow>,
 ) -> ParametersFile {
     rows.sort_by(|one, other| one.sample.cmp(&other.sample));
-    file.autozygosity = Some(Autozygosity { by_sample: rows });
+    file.autozygosity = Some(Autozygosity {
+        by_sample: rows,
+        segments_file: None,
+    });
     file.format_version = file.format_version.max(FORMAT_THAT_ADDED_THE_AUTOZYGOSITY);
     file
 }
@@ -208,6 +211,19 @@ pub(crate) fn with_autozygosity(
 /// ([`WhatTheFileSays::NotEstimated`]).
 pub(crate) fn without_segments_estimated(file: ParametersFile) -> ParametersFile {
     with_autozygosity(file, Vec::new())
+}
+
+/// **The parameters file saying that it was fitted with the segments file of this digest**, whose
+/// inbred segments calling uses: no segments were estimated beside it.
+pub(crate) fn fitted_with_the_segments_file(
+    file: ParametersFile,
+    segments_file: &str,
+) -> ParametersFile {
+    let mut file = without_segments_estimated(file);
+    if let Some(section) = &mut file.autozygosity {
+        section.segments_file = Some(segments_file.to_owned());
+    }
+    file
 }
 
 /// **What a parameters file says about the inbreeding segments.**
@@ -258,7 +274,7 @@ pub(crate) fn fingerprint_of(
 /// # Errors
 ///
 /// When a psp cannot be opened.
-fn psp_set_digest_of(psps: &[PathBuf]) -> Result<u64, AutozygosityStepError> {
+pub(crate) fn psp_set_digest_of(psps: &[PathBuf]) -> Result<u64, AutozygosityStepError> {
     let mut identities = Vec::with_capacity(psps.len());
     for path in psps {
         let mut identity = Vec::new();

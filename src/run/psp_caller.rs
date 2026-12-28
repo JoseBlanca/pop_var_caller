@@ -55,6 +55,7 @@ use crate::region_typing::GenomeRegions;
 use crate::run::edge_deletion_gathering::{EdgeDeletionGathering, EdgeDeletionGatheringCounts};
 use crate::run::fragment_keeper::{FragmentKeeper, KeptRecord};
 use crate::run::side_pool::SidePool;
+use crate::segment_detection::file::DuplicatedSegments;
 use crate::types::{Bp, GenomePosition, ReadGroupId};
 use crate::vcf::VcfRecord;
 use crate::window_coverage::{SampleHistogram, WindowCoverage};
@@ -605,6 +606,8 @@ pub struct PspVariantCaller {
     /// The run's own settings: the depth ceiling, the loci to explain, the site-quality floor,
     /// the low-base-quality weight and whether fragments are gathered.
     settings: CallingSettings,
+    /// Each sample's duplicated segments, in the run's order; empty for a run without segments.
+    duplicated: Vec<Arc<DuplicatedSegments>>,
 }
 
 impl PspVariantCaller {
@@ -717,6 +720,7 @@ impl PspVariantCaller {
             calling_loop_config,
             candidate_selection,
             merge_parameters,
+            duplicated: Vec::new(),
             psp_prefetch_budget_bytes: DEFAULT_PSP_PREFETCH_BUDGET_BYTES,
             max_reads_per_position: crate::locus_generation::pileup::DEFAULT_MAX_READS_PER_POSITION,
             settings: CallingSettings {
@@ -738,6 +742,23 @@ impl PspVariantCaller {
         source: crate::calling::local_inbreeding::LocalInbreeding,
     ) -> Self {
         self.parameters.set_local_inbreeding(source);
+        self
+    }
+
+    /// **The same caller, taking each sample as without reads in its duplicated segments**: it gets
+    /// `./.` there and adds nothing to the site's allele frequencies, quality or filters.
+    ///
+    /// # Panics
+    ///
+    /// When there is not one entry for each of the run's samples.
+    #[must_use]
+    pub fn with_duplicated_segments(mut self, duplicated: Vec<DuplicatedSegments>) -> Self {
+        assert_eq!(
+            duplicated.len(),
+            self.sample_names().count(),
+            "one list of duplicated segments for each sample of the run"
+        );
+        self.duplicated = duplicated.into_iter().map(Arc::new).collect();
         self
     }
 
@@ -880,6 +901,7 @@ impl PspVariantCaller {
             psp_prefetch_budget_bytes,
             max_reads_per_position,
             settings,
+            duplicated,
         } = self;
         let padding_reference = walk_reference.accessor();
         let reference_for_the_merge = walk_reference.accessor();
@@ -907,7 +929,11 @@ impl PspVariantCaller {
         let measured_over = first_wanted.map(|_| segmentation.inputs().analysed_regions.clone());
         let prefetch = PspPrefetch::start(&psps, &paths, psp_prefetch_budget_bytes);
         let mut sources = Vec::with_capacity(psps.len());
-        for (psp, sample) in psps.iter_mut().zip(read_groups.read_groups_per_sample()) {
+        for (at, (psp, sample)) in psps
+            .iter_mut()
+            .zip(read_groups.read_groups_per_sample())
+            .enumerate()
+        {
             assert_eq!(
                 psp.header().sample.as_str(),
                 &*sample.sample,
@@ -931,7 +957,8 @@ impl PspVariantCaller {
             sources.push(
                 source
                     .with_read_cap(read_cap)
-                    .with_depth_ceiling(Some(settings.depth_ceiling)),
+                    .with_depth_ceiling(Some(settings.depth_ceiling))
+                    .without_the_duplicated(duplicated.get(at).cloned()),
             );
         }
         let inputs = CohortCallingInputs {
@@ -995,6 +1022,7 @@ impl PspVariantCaller {
             psp_prefetch_budget_bytes,
             max_reads_per_position,
             settings,
+            duplicated,
         } = self;
         // **One accessor for the whole run, never shared** — it walks forward with the merge
         // and releases what it has passed, exactly as direct mode's does.
@@ -1039,7 +1067,11 @@ impl PspVariantCaller {
         // cache is dropped, at the end of the calling pass.
         let prefetch = PspPrefetch::start(&psps, &paths, psp_prefetch_budget_bytes);
         let mut sources = Vec::with_capacity(psps.len());
-        for (psp, sample) in psps.iter_mut().zip(read_groups.read_groups_per_sample()) {
+        for (at, (psp, sample)) in psps
+            .iter_mut()
+            .zip(read_groups.read_groups_per_sample())
+            .enumerate()
+        {
             // **The one place two per-sample lists are walked together**, and a mis-pairing
             // here would hand one sample's records another sample's read-group numbers —
             // scored against another individual's calibration, with every number in range and
@@ -1075,7 +1107,8 @@ impl PspVariantCaller {
             sources.push(
                 source
                     .with_read_cap(read_cap)
-                    .with_depth_ceiling(Some(settings.depth_ceiling)),
+                    .with_depth_ceiling(Some(settings.depth_ceiling))
+                    .without_the_duplicated(duplicated.get(at).cloned()),
             );
         }
 

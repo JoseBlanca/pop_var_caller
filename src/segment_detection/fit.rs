@@ -1,0 +1,975 @@
+//! **The fit**: the cohort's sums from every sample's states, then every sample's states from the
+//! others' sums, by turns until the states settle.
+
+use rayon::prelude::*;
+
+use super::chain::{
+    ChainScratch, DENSE, DEPTHS, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM,
+    DUPLICATED_LIKE_RANDOM, ExpectedMoves, FIXED, INBRED, Leans, NO_DEPTH, OneCopyMoves, PATCHES,
+    PlaceMoves, RANDOM, STATES, forward_backward, patch,
+};
+use super::cohort::{
+    SiteExpectation, SiteRates, SiteSums, WindowSums, real, site_part, whole, window_part,
+};
+use super::depth::{DepthScatter, FromEachDepth, OneCopyDepth};
+use super::evidence::{
+    PieceEvidence, STARTING_COPY_DIVERGENCE, STARTING_DIVERSITY, SampleEvidence,
+};
+use super::read_split::{PATCH_SHARES, ReadLikelihood, ReadLikelihoodTable};
+use super::track::{RoundedStates, StateTrack};
+use super::{DetectionSettings, WINDOW_BP};
+use crate::calling::local_inbreeding::model::LARGEST_FALSE_HETEROZYGOTE_RATE;
+use crate::float::{exp, ln};
+use crate::genetics::lgamma;
+
+/// **A segment of inbred, or of non-inbred, genome is 50 kb long or more on average**, as in the
+/// model of inbred segments (`local_autozygosity.md` §3.3), in windows.
+const SHORTEST_SEGMENT: f64 = 50_000.0 / WINDOW_BP as f64;
+/// A cluster of dense heterozygotes lasts 2 kb on average, and clusters start 500 kb apart or more:
+/// the same model's starting length, and its bound.
+const CLUSTER_LENGTH: f64 = 2_000.0 / WINDOW_BP as f64;
+const SHORTEST_CLUSTER_GAP: f64 = 500_000.0 / WINDOW_BP as f64;
+
+/// Rounds in which only the allele frequencies are fitted, before any state is.
+const FREQUENCY_ROUNDS: usize = 6;
+/// The states have settled when, in every sample, less than 1 window in 1,000 changes.
+const SETTLED: f64 = 1e-3;
+
+/// How often things happen, in the whole cohort. Fitted.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CohortRates {
+    /// How often a base varies between two chromosomes of the population.
+    pub diversity: f64,
+    /// How often a base differs between the copies of a duplication, or between a sample's own
+    /// chromosome and one from a distant population. One number for both, so that the density of
+    /// heterozygotes never tells one from the other: only depth and the split of the reads do.
+    pub copy_divergence: f64,
+    /// The chance that a duplication not in the reference starts at a given window, comparing
+    /// one chromosome with the reference.
+    pub duplication_start: f64,
+    /// The mean length of a duplicated segment, in windows.
+    pub duplication_windows: f64,
+    /// How many times larger the variance of a sample's own depth along the genome is than that of
+    /// the part all samples share; infinite where they share none.
+    pub own_over_shared_depth: f64,
+}
+
+/// One sample's own numbers. Fitted.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SampleRates {
+    pub moves: OneCopyMoves,
+    /// How often a cluster of dense heterozygotes starts, a window, where no other sample is known.
+    pub cluster_starts: f64,
+    pub false_heterozygote: f64,
+    pub scatter: DepthScatter,
+}
+
+impl Default for SampleRates {
+    fn default() -> Self {
+        Self {
+            moves: OneCopyMoves {
+                inbred_ends: EXPECTED_BEFOREHAND.inbred_ends,
+                random_ends: EXPECTED_BEFOREHAND.random_ends,
+                diverged_starts: EXPECTED_BEFOREHAND.diverged_starts,
+                diverged_ends: EXPECTED_BEFOREHAND.diverged_ends,
+            },
+            cluster_starts: EXPECTED_BEFOREHAND.cluster_starts,
+            false_heterozygote: 1e-5,
+            scatter: DepthScatter {
+                windows_per_depth: 2.0,
+                neighbours_alike: 1.0 / 3.0,
+                variance_factor: 1.0,
+            },
+        }
+    }
+}
+
+/// The rates beforehand, each worth one event: segments of 1 Mb, a distant chromosome's block of
+/// 200 kb every 10 Mb, a cluster every megabase.
+const EXPECTED_BEFOREHAND: ExpectedRates = ExpectedRates {
+    inbred_ends: 1.0 / 2_000.0,
+    random_ends: 1.0 / 2_000.0,
+    diverged_starts: 1.0 / 20_000.0,
+    diverged_ends: 1.0 / 400.0,
+    cluster_starts: 1.0 / 2_000.0,
+};
+struct ExpectedRates {
+    inbred_ends: f64,
+    random_ends: f64,
+    diverged_starts: f64,
+    diverged_ends: f64,
+    cluster_starts: f64,
+}
+
+/// **What a round does with the sites.** The carriers of a duplication learn from each other
+/// where the copies differ. Before any is known, each sees the others' heterozygotes as evidence
+/// of a common variant, which one copy explains better, and none would ever be the first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Round {
+    /// The first rounds: as [`Round::DepthDecides`], and all the samples teach where the copies of a
+    /// patch would differ ([`SiteSums::taught_by_all`]).
+    AllTeach,
+    /// The rounds after: a duplication explains a window's sites as well as non-inbred genome does,
+    /// so that depth alone decides between the two.
+    DepthDecides,
+    /// The sites speak too.
+    AllEvidence,
+    /// The last rounds: each sample's states are the mean of what the round found and what they
+    /// were. All the samples are judged at once against the round before, so two that depend on
+    /// each other can swap answers for ever; halfway steps meet.
+    HalfSteps,
+}
+
+/// [`window_part`], where all the samples teach (`taught`) or not.
+#[allow(clippy::too_many_arguments)]
+fn window_part_of(
+    taught: bool,
+    states: &RoundedStates,
+    before: Option<&RoundedStates>,
+    sample: &SampleEvidence,
+    window: usize,
+    one_copy_from_the_others: Option<f64>,
+    leans: Leans,
+) -> WindowSums {
+    let mean_reads = f64::from(sample.mean_reads[window]);
+    let part = window_part(
+        states,
+        before,
+        mean_reads,
+        f64::from(sample.relative_depth[window]),
+        sample.is_empty(window),
+        one_copy_from_the_others,
+        leans,
+    );
+    if taught {
+        part.taught_by_all(states, mean_reads)
+    } else {
+        part
+    }
+}
+
+/// [`site_part`], where all the samples teach (`taught`) or not.
+fn site_part_of(
+    taught: bool,
+    states: &RoundedStates,
+    reads: [u8; 2],
+    likelihood: &ReadLikelihood,
+    frequency: f64,
+) -> SiteSums {
+    let part = site_part(states, reads, likelihood, frequency);
+    if taught && reads != [0, 0] {
+        part.taught_by_all(states, reads, likelihood, frequency)
+    } else {
+        part
+    }
+}
+
+/// What the fit holds of one piece between rounds.
+#[derive(Debug, Default)]
+pub(super) struct PieceState {
+    /// By sample.
+    pub tracks: Vec<StateTrack>,
+    /// By sample and window ([`ChainScratch::inbred_from_the_others`]), from the last round.
+    pub inbred_from_the_others: Vec<Vec<f32>>,
+    /// By sample and window ([`ChainScratch::leans`]), from the last round; empty before the first.
+    leans: Vec<Vec<Leans>>,
+    /// By sample and window ([`ChainScratch::one_copy_from_the_others`]), as `leans`.
+    one_copy_from_the_others: Vec<Vec<f32>>,
+    sites: Vec<SiteSums>,
+    /// Each site's frequency in the round before, which every sample's part was computed with.
+    frequencies: Vec<f32>,
+    windows: Vec<WindowSums>,
+    /// Whether all the samples teach in this round ([`Round::AllTeach`]).
+    taught: bool,
+}
+
+/// What one sample's pass over one piece leaves for the rates.
+#[derive(Debug, Clone, Default)]
+pub(super) struct SampleCounts {
+    pub moves: ExpectedMoves,
+    false_heterozygotes: f64,
+    inbred_bases: f64,
+    differences: f64,
+    differing_bases: f64,
+    deviations: StretchDeviations,
+    /// [`PieceState::inbred_from_the_others`], for the sample.
+    inbred_from_the_others: Vec<f32>,
+    /// [`PieceState::leans`], for the sample.
+    leans: Vec<Leans>,
+    /// [`PieceState::one_copy_from_the_others`], for the sample.
+    one_copy_from_the_others: Vec<f32>,
+    changed_windows: f64,
+    /// Windows with reads.
+    windows: f64,
+}
+
+/// For [`DepthScatter`]: by stretch of windows with one copy, the mean of their
+/// depths' deviations times the square root of their number, the mean of their squares, and the
+/// mean product of each with the next.
+type StretchDeviations = Vec<[f32; 3]>;
+
+/// Working space of one thread.
+#[derive(Debug, Default)]
+struct SampleScratch {
+    chain: ChainScratch,
+    /// By window: false heterozygotes if inbred, heterozygotes if diverged, differences between
+    /// copies if duplicated.
+    expected_sites: Vec<[f64; 3]>,
+    overlap: Vec<f32>,
+    /// By window: the depth in copies, with the bias all samples share taken out.
+    relative_depth: Vec<f64>,
+    deviations: Vec<f64>,
+}
+
+impl PieceState {
+    /// Nothing known: every sample as likely inbred as not, and nothing duplicated.
+    pub(super) fn unknown(evidence: &PieceEvidence) -> Self {
+        let mut states: RoundedStates = [0; STATES];
+        states[INBRED] = 127;
+        states[RANDOM] = 128;
+        Self {
+            tracks: vec![StateTrack::uniform(states, evidence.windows); evidence.samples.len()],
+            inbred_from_the_others: Vec::new(),
+            leans: Vec::new(),
+            one_copy_from_the_others: Vec::new(),
+            sites: Vec::new(),
+            frequencies: vec![0.1; evidence.sites.len()],
+            windows: Vec::new(),
+            taught: false,
+        }
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        self.sites.len() * (size_of::<SiteSums>() + 4)
+            + self.windows.len() * size_of::<WindowSums>()
+            + self.tracks.iter().map(StateTrack::bytes).sum::<usize>()
+            + self
+                .inbred_from_the_others
+                .iter()
+                .map(|windows| 4 * windows.len())
+                .sum::<usize>()
+            + self
+                .leans
+                .iter()
+                .map(|windows| 12 * windows.len())
+                .sum::<usize>()
+            + self
+                .one_copy_from_the_others
+                .iter()
+                .map(|windows| 4 * windows.len())
+                .sum::<usize>()
+    }
+
+    /// **Sum the samples' parts**, every stretch of 512 windows on whichever thread is free.
+    fn sum_the_samples(&mut self, evidence: &PieceEvidence, table: &ReadLikelihoodTable) {
+        const STRETCH: usize = 512;
+        let tracks = &self.tracks;
+        let frequencies = &self.frequencies;
+        let leans = &self.leans;
+        let taught = self.taught;
+        let one_copy_from_the_others = &self.one_copy_from_the_others;
+        let parts: Vec<(Vec<SiteSums>, Vec<WindowSums>)> = (0..evidence.windows)
+            .into_par_iter()
+            .step_by(STRETCH)
+            .map(|first| {
+                let end = (first + STRETCH).min(evidence.windows);
+                let first_site = evidence.first_site[first];
+                let mut sites = vec![SiteSums::default(); evidence.first_site[end] - first_site];
+                let mut windows = vec![WindowSums::default(); end - first];
+                for (at, (track, sample)) in tracks.iter().zip(&evidence.samples).enumerate() {
+                    let mut before = (first > 0)
+                        .then(|| {
+                            track
+                                .range(first - 1, first)
+                                .next()
+                                .map(|(_, states)| *states)
+                        })
+                        .flatten();
+                    for (window, states) in track.range(first, end) {
+                        windows[window - first].add(&window_part_of(
+                            taught,
+                            states,
+                            before.as_ref(),
+                            sample,
+                            window,
+                            at_window(one_copy_from_the_others, at, window),
+                            lean_of(leans, at, window),
+                        ));
+                        before = Some(*states);
+                        for site in evidence.first_site[window]..evidence.first_site[window + 1] {
+                            let reads = sample.reads[site];
+                            sites[site - first_site].add(&site_part_of(
+                                taught,
+                                states,
+                                reads,
+                                table.of(reads),
+                                f64::from(frequencies[site]),
+                            ));
+                        }
+                    }
+                }
+                (sites, windows)
+            })
+            .collect();
+        self.sites.clear();
+        self.windows.clear();
+        for (sites, windows) in parts {
+            self.sites.extend(sites);
+            self.windows.extend(windows);
+        }
+    }
+
+    fn update_frequencies(&mut self, diversity: f64) {
+        self.frequencies.clear();
+        self.frequencies.extend(
+            self.sites
+                .iter()
+                .map(|site| site.frequency(diversity) as f32),
+        );
+    }
+
+    /// The first rounds: allele frequencies with every sample's states unknown.
+    pub(super) fn fit_frequencies_alone(
+        &mut self,
+        evidence: &PieceEvidence,
+        table: &ReadLikelihoodTable,
+        rates: &CohortRates,
+    ) {
+        for _ in 0..FREQUENCY_ROUNDS {
+            self.sum_the_samples(evidence, table);
+            self.update_frequencies(rates.diversity);
+        }
+    }
+
+    /// **One round**: the cohort's sums, then every sample's states judged against the others'.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn round(
+        &mut self,
+        evidence: &PieceEvidence,
+        table: &ReadLikelihoodTable,
+        depths: &[Option<OneCopyDepth>],
+        cohort: &CohortRates,
+        samples: &[SampleRates],
+        settings: &DetectionSettings,
+        kind: Round,
+    ) -> Vec<SampleCounts> {
+        self.taught = kind == Round::AllTeach;
+        self.sum_the_samples(evidence, table);
+        let this = &*self;
+        let results: Vec<(StateTrack, SampleCounts)> = (0..samples.len())
+            .into_par_iter()
+            .map_init(SampleScratch::default, |scratch, sample| {
+                this.judge_sample(
+                    evidence,
+                    table,
+                    sample,
+                    depths[sample].as_ref(),
+                    cohort,
+                    &samples[sample],
+                    settings,
+                    kind,
+                    scratch,
+                )
+            })
+            .collect();
+        let (tracks, mut counts): (Vec<StateTrack>, Vec<SampleCounts>) =
+            results.into_iter().unzip();
+        self.inbred_from_the_others = counts
+            .iter_mut()
+            .map(|one| std::mem::take(&mut one.inbred_from_the_others))
+            .collect();
+        self.leans = counts
+            .iter_mut()
+            .map(|one| std::mem::take(&mut one.leans))
+            .collect();
+        self.one_copy_from_the_others = counts
+            .iter_mut()
+            .map(|one| std::mem::take(&mut one.one_copy_from_the_others))
+            .collect();
+        self.update_frequencies(cohort.diversity);
+        self.tracks = tracks;
+        counts
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn judge_sample(
+        &self,
+        evidence: &PieceEvidence,
+        table: &ReadLikelihoodTable,
+        sample: usize,
+        depth: Option<&OneCopyDepth>,
+        cohort: &CohortRates,
+        own: &SampleRates,
+        settings: &DetectionSettings,
+        kind: Round,
+        scratch: &mut SampleScratch,
+    ) -> (StateTrack, SampleCounts) {
+        let reads = &evidence.samples[sample];
+        let others = self.tracks.len() as f64 - 1.0;
+        let site_rates = SiteRates {
+            diversity: cohort.diversity,
+            copy_divergence: cohort.copy_divergence,
+            false_heterozygote: own.false_heterozygote,
+            own_copy_share: settings.own_copy_share,
+        };
+        share_of_own_reads(
+            evidence,
+            reads,
+            depth.map_or(150.0, |depth| depth.read_span),
+            &mut scratch.overlap,
+        );
+        scratch.chain.emissions.clear();
+        scratch.chain.places.clear();
+        scratch.chain.depth.clear();
+        scratch.chain.depth_alone.clear();
+        scratch.chain.has_reads.clear();
+        scratch
+            .chain
+            .has_reads
+            .extend(reads.covered.iter().map(|&bases| bases > 0));
+        scratch.chain.core = evidence.core.clone();
+        scratch.expected_sites.clear();
+        scratch.relative_depth.clear();
+        let mut before: Option<RoundedStates> = None;
+        let mut depth_before: Option<FromEachDepth> = None;
+        let mut shares_before: Option<[f64; 2]> = None;
+        for (window, states) in self.tracks[sample].range(0, evidence.windows) {
+            let taught = self.taught;
+            let rest = self.windows[window].without(&window_part_of(
+                taught,
+                states,
+                before.as_ref(),
+                reads,
+                window,
+                at_window(&self.one_copy_from_the_others, sample, window),
+                lean_of(&self.leans, sample, window),
+            ));
+            let relative_depth = f64::from(reads.relative_depth[window])
+                / rest.shared_depth(cohort.own_over_shared_depth);
+            scratch.relative_depth.push(relative_depth);
+            before = Some(*states);
+            let mut log = [0.0f64; STATES];
+            // By genome around and share of another copy's reads: what patches say, first by depth.
+            let mut patches = [[0.0f64; PATCH_SHARES]; 2];
+            if let Some(depth) = depth
+                && relative_depth.is_finite()
+            {
+                let fit = depth.fit_of(
+                    relative_depth,
+                    f64::from(reads.covered[window]),
+                    &own.scatter,
+                    depth_before.as_ref(),
+                );
+                patches = [fit.patch; 2];
+                depth_before = Some(fit.from_each);
+                scratch.chain.depth.push(fit.by_move);
+                scratch.chain.depth_alone.push(fit.alone);
+            } else {
+                depth_before = None;
+                let (by_move, alone) = match depth {
+                    Some(depth) if reads.is_empty(window) => {
+                        depth.of_an_empty_window(rest.chance_empty())
+                    }
+                    _ => (NO_DEPTH, [1.0; DEPTHS]),
+                };
+                scratch.chain.depth.push(by_move);
+                scratch.chain.depth_alone.push(alone);
+            }
+
+            // The bases that are not sites: what they would have shown, and what little they did.
+            let chromosomes = real(rest.chromosomes).max(0.0);
+            let varying = 2.0 * cohort.diversity / (chromosomes + 2.0);
+            let bases = f64::from(reads.revealing_bases[window]);
+            let unlisted = f64::from(reads.unlisted_for_diverged[window]);
+            let private = |unseen: i64| {
+                let own_copy = settings.own_copy_share;
+                cohort.copy_divergence * (own_copy + (1.0 - own_copy) * exp(-real(unseen).max(0.0)))
+            };
+            let dense = |rate: f64| -rate * bases + unlisted * rate / STARTING_COPY_DIVERGENCE;
+            log[INBRED] -= own.false_heterozygote * bases;
+            log[RANDOM] += -(varying + own.false_heterozygote) * bases
+                + f64::from(reads.unlisted_for_varying[window]);
+            // When all teach, it is what a patch would show. A distant chromosome is judged by itself:
+            // taught too, it takes half the carriers of a patch, and keeps them.
+            let unseen_by_distant = if taught { 0 } else { rest.unseen };
+            let few_differ = dense(private(unseen_by_distant));
+            log[DIVERGED] += few_differ;
+            let mut distant_in_random = few_differ;
+            log[FIXED] += few_differ;
+            let few_differ = dense(private(rest.unseen));
+            for value in &mut log[PATCHES.start..] {
+                *value += few_differ;
+            }
+
+            let mut expected = [0.0; 3];
+            // New differences: of a distant chromosome, between copies, and of a distant chromosome on
+            // both sides.
+            let mut new = [0.0; 3];
+            for site in evidence.first_site[window]..evidence.first_site[window + 1] {
+                let pair = reads.reads[site];
+                if pair == [0, 0] {
+                    continue;
+                }
+                let likelihood = table.of(pair);
+                let part = site_part_of(
+                    taught,
+                    states,
+                    pair,
+                    likelihood,
+                    f64::from(self.frequencies[site]),
+                );
+                let judged =
+                    SiteExpectation::from_the_others(&self.sites[site], &part, &site_rates)
+                        .judge(likelihood, &site_rates);
+                let distant = if taught {
+                    SiteExpectation::from_the_others_alleles(&self.sites[site], &part, &site_rates)
+                        .judge(likelihood, &site_rates)
+                } else {
+                    judged
+                };
+                let weight = f64::from(scratch.overlap[site]);
+                let one_copy = judged.one_copy.map(|value| weight * ln(value));
+                log[INBRED] += one_copy[0];
+                log[RANDOM] += one_copy[1];
+                log[DIVERGED] += weight * ln(distant.one_copy[2]);
+                log[FIXED] += weight * ln(distant.fixed);
+                distant_in_random += weight * ln(distant.distant_in_random);
+                for (sum, value) in patches
+                    .iter_mut()
+                    .flatten()
+                    .zip(judged.patch.as_flattened())
+                {
+                    *sum += weight * ln(*value);
+                }
+                for (sum, value) in log[DUPLICATED_IN_INBRED..DUPLICATED_IN_RANDOM]
+                    .iter_mut()
+                    .zip(judged.duplicated.as_flattened())
+                {
+                    *sum += weight * ln(*value);
+                }
+                expected[0] += judged.false_heterozygote;
+                expected[1] += distant.chromosomes_differ;
+                expected[2] += judged.copies_differ;
+                new[0] += weight * distant.unheralded * distant.chromosomes_differ;
+                new[1] += weight * judged.unheralded * judged.copies_differ;
+                new[2] += weight * distant.unheralded * distant.fixed_differs;
+            }
+            let exposed = |unseen: i64| bases * private(unseen) / cohort.copy_divergence;
+            let by_distant = exposed(unseen_by_distant);
+            let any_dense = any_density(new[0], by_distant, cohort.copy_divergence);
+            log[DIVERGED] += any_dense;
+            log[FIXED] += any_density(new[2], by_distant, cohort.copy_divergence);
+            let between_copies = any_density(new[1], exposed(rest.unseen), cohort.copy_divergence);
+            for value in &mut log[PATCHES.start..] {
+                *value += between_copies;
+            }
+            let distant = log[DIVERGED];
+            log[DENSE].fill(distant);
+            log[DENSE.start + RANDOM] = distant_in_random + any_dense;
+            for (at, [inbred, random]) in patches[0]
+                .iter()
+                .zip(&patches[1])
+                .map(|(a, b)| [a, b])
+                .enumerate()
+            {
+                for (around, value) in [
+                    (INBRED, inbred),
+                    (RANDOM, random),
+                    (DIVERGED, random),
+                    (FIXED, inbred),
+                ] {
+                    log[patch(at, around)] += value;
+                }
+            }
+            log.copy_within(
+                DUPLICATED_LIKE_RANDOM..DUPLICATED_IN_RANDOM,
+                DUPLICATED_IN_RANDOM,
+            );
+            scratch.expected_sites.push(expected);
+            if matches!(kind, Round::AllTeach | Round::DepthDecides) {
+                // Not as well as a distant block on both chromosomes does, which a plain inbred sample
+                // looks like: nothing would then keep the duplication from spreading to all of them.
+                let best = log[RANDOM].max(log[DIVERGED]);
+                for value in &mut log[DUPLICATED_IN_INBRED..] {
+                    *value = value.max(best);
+                }
+            }
+            if depth.is_none() {
+                // A sample whose depth cannot be read is never called duplicated, nor in part: a long patch
+                // with half of the reads looks like a distant chromosome.
+                for value in &mut log[PATCHES.start..] {
+                    *value -= 1e3;
+                }
+            }
+            let top = log.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            scratch
+                .chain
+                .emissions
+                .push(log.map(|value| exp(value - top)));
+
+            // The others' duplications start and end where this sample's is likeliest to, and so do
+            // clusters of dense heterozygotes, which come from the same repeats or the same distant
+            // haplotype. What was known beforehand weighs as much as `prior_samples` samples.
+            let weight = settings.prior_samples;
+            let chance = |events: f64, could: f64, beforehand: f64| {
+                ((events + weight * beforehand) / (could.max(events) + weight)).min(0.5)
+            };
+            let count = |sum: i64| real(sum).max(0.0);
+            let (carriers, clustered) = (count(rest.carriers), count(rest.clustered));
+            let (starts, ends) = (count(rest.starts), count(rest.ends));
+            let (cluster_starts, cluster_ends) =
+                (count(rest.cluster_starts), count(rest.cluster_ends));
+            // Those that could start are the ones that had not in the window before, and those that
+            // could end the ones that had.
+            let carried_before = carriers - starts + ends;
+            let clustered_before = clustered - cluster_starts + cluster_ends;
+            let ends = chance(ends, carried_before, 1.0 / cohort.duplication_windows);
+            let cluster_ends = chance(cluster_ends, clustered_before, 1.0 / CLUSTER_LENGTH);
+            let in_the_cohort = (cohort.duplication_start * harmonic(others.max(1.0))).min(0.1);
+            let [dense, patch, duplication] = rest.carried_by_the_next(in_the_cohort);
+            let together = [dense + patch, duplication];
+            let together_before = shares_before.replace(together).unwrap_or(together);
+            let cluster_enters = entering(together[0], together_before[0], cluster_ends);
+            let enters = entering(duplication, together_before[1], ends);
+            let either = |one: f64, other: f64| (one + other - one * other).min(0.5);
+            let cluster_starts = chance(
+                cluster_starts,
+                others - carriers - clustered_before,
+                own.cluster_starts,
+            );
+            let known_patches = (count(rest.patches) + 0.5 * weight) / (clustered + weight);
+            let patches_together = cluster_enters * patch / (dense + patch).max(f64::MIN_POSITIVE);
+            scratch.chain.places.push(PlaceMoves {
+                starts: either(
+                    chance(starts, others - carried_before, cohort.duplication_start),
+                    enters,
+                ),
+                ends,
+                cluster_starts: either(cluster_starts, cluster_enters),
+                cluster_ends,
+                patches: (known_patches * cluster_starts + patches_together)
+                    / (cluster_starts + cluster_enters),
+            });
+        }
+        let (_, moves) = forward_backward(&mut scratch.chain, &own.moves);
+        if kind == Round::HalfSteps {
+            self.tracks[sample].halve_the_way(&mut scratch.chain.posterior);
+        }
+        let track = StateTrack::of(&scratch.chain.posterior);
+        let mut counts = SampleCounts {
+            inbred_from_the_others: scratch.chain.inbred_from_the_others.clone(),
+            leans: scratch.chain.leans.clone(),
+            one_copy_from_the_others: scratch.chain.one_copy_from_the_others.clone(),
+            moves,
+            changed_windows: track.changed_windows_since(&self.tracks[sample]),
+            windows: reads.covered.iter().filter(|&&bases| bases > 0).count() as f64,
+            ..SampleCounts::default()
+        };
+        for (window, posterior) in scratch.chain.posterior.iter().enumerate() {
+            let expected = scratch.expected_sites[window];
+            let bases = f64::from(reads.revealing_bases[window]);
+            let duplicated: f64 = posterior[DUPLICATED_IN_INBRED..].iter().sum();
+            counts.false_heterozygotes += posterior[INBRED] * expected[0];
+            counts.inbred_bases += posterior[INBRED] * bases;
+            counts.differences += posterior[DIVERGED] * expected[1] + duplicated * expected[2];
+            counts.differing_bases += (posterior[DIVERGED] + duplicated) * bases;
+        }
+        if let Some(depth) = depth {
+            counts.deviations = deviations_of(
+                depth,
+                &reads.covered,
+                &scratch.relative_depth,
+                &scratch.chain.posterior,
+                settings.depth_stretch_windows,
+                &mut scratch.deviations,
+            );
+        }
+        (track, counts)
+    }
+
+    /// The piece's part of the sums the cohort's rates are fitted from.
+    fn rate_parts(&self) -> RateParts {
+        let varying = self.sites.iter().filter(|site| site.varies()).count() as f64;
+        let mut parts = [varying, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        for sums in &self.windows {
+            let chromosomes = real(sums.chromosomes);
+            if chromosomes >= 1.0 {
+                // 1 + 1/2 + … + 1/n: under neutrality, as many times more bases vary in n
+                // chromosomes than between one and the reference.
+                parts[1] += f64::from(WINDOW_BP) * harmonic(chromosomes);
+            }
+            // Several samples starting at one window are one duplication.
+            parts[2] += 1.0 - exp(-real(sums.starts));
+            parts[3] += real(sums.carriers);
+            parts[4] += real(sums.ends);
+            // Two samples' excesses multiplied average the variance of what they share.
+            let (samples, excess) = (real(sums.depth_samples), real(sums.depth_excess));
+            let squared = real(sums.depth_excess_squared);
+            if samples > 1.5 {
+                parts[5] += excess * excess - squared;
+                parts[6] += samples * (samples - 1.0);
+                parts[7] += squared;
+                parts[8] += samples;
+            }
+        }
+        parts
+    }
+}
+
+/// **The chance to enter something between two windows**, so that a share `before` of the samples has it
+/// in the first and a share `now` in the second, when those that have it leave with a chance of `ends`.
+///
+/// The share itself, taken as the chance, would be paid at every window by a sample that has nothing
+/// there: in a block that others have, that alone made a patch of it.
+fn entering(now: f64, before: f64, ends: f64) -> f64 {
+    ((now - before * (1.0 - ends)) / (1.0 - before).max(f64::MIN_POSITIVE)).clamp(0.0, 0.5)
+}
+
+/// A sample's value at a window; none before the first round.
+fn at_window(values: &[Vec<f32>], sample: usize, window: usize) -> Option<f64> {
+    values.get(sample).map(|windows| f64::from(windows[window]))
+}
+
+/// A sample's leans at a window: neither way before the first round.
+fn lean_of(leans: &[Vec<Leans>], sample: usize, window: usize) -> Leans {
+    leans
+        .get(sample)
+        .map_or([1.0; 3], |windows| windows[window])
+}
+
+/// **What a window's likelihood gains when the density of differences is not the same everywhere.**
+/// `differences` among `bases` were judged at the mean density; here the density is drawn anew for
+/// the window, from an exponential distribution with that mean, the least that can be said of it.
+fn any_density(differences: f64, bases: f64, mean: f64) -> f64 {
+    let at_the_mean = differences * ln(mean) - mean * bases;
+    let at_any =
+        lgamma(differences + 1.0) - ln(mean) - (differences + 1.0) * ln(1.0 / mean + bases);
+    at_any - at_the_mean
+}
+
+/// 1 + 1/2 + … + 1/`n`, to within 2 in 100 from `n` = 1 on.
+fn harmonic(n: f64) -> f64 {
+    ln(n + 0.5) + 0.577_215_7
+}
+
+/// Sites that vary, and what their number is divided by; duplications that start; carriers'
+/// windows, and their ends; products of two samples' excess depth, and how many; excesses
+/// squared, and how many.
+pub(super) type RateParts = [f64; 9];
+
+/// **Neighbouring sites within a read's length are seen by the same reads**, so together they are
+/// worth less than each alone. A site's weight is one over the number of sites its reads show, a
+/// neighbour counting by the share of its reads that reach both. Sites where the sample shows the
+/// alternative allele and those where it does not are counted apart.
+fn share_of_own_reads(
+    evidence: &PieceEvidence,
+    sample: &SampleEvidence,
+    read_span: f64,
+    weights: &mut Vec<f32>,
+) {
+    let sites = &evidence.sites;
+    let shows = |site: usize| sample.reads[site][1] > 0;
+    weights.clear();
+    weights.resize(sites.len(), 1.0);
+    for site in 0..sites.len() {
+        for next in site + 1..sites.len() {
+            let distance = f64::from(sites[next].position - sites[site].position);
+            if distance >= read_span {
+                break;
+            }
+            if shows(site) == shows(next) {
+                let shared = (1.0 - distance / read_span) as f32;
+                weights[site] += shared;
+                weights[next] += shared;
+            }
+        }
+    }
+    for weight in weights.iter_mut() {
+        *weight = 1.0 / *weight;
+    }
+}
+
+/// How the depth of the one-copy genome scatters, by window and by stretch of `length` windows.
+fn deviations_of(
+    depth: &OneCopyDepth,
+    covered: &[u16],
+    relative_depth: &[f64],
+    posterior: &[[f64; STATES]],
+    length: usize,
+    scratch: &mut Vec<f64>,
+) -> StretchDeviations {
+    let mut stretches = StretchDeviations::new();
+    for first in (0..posterior.len()).step_by(length) {
+        scratch.clear();
+        for window in first..(first + length).min(posterior.len()) {
+            let one_copy: f64 = posterior[window][..DUPLICATED_IN_INBRED].iter().sum();
+            let relative = relative_depth[window];
+            if one_copy > 0.5 && relative.is_finite() {
+                // Three standard deviations at most, so that no collapsed repeat decides.
+                scratch.push(
+                    depth
+                        .deviation(relative, f64::from(covered[window]))
+                        .clamp(-3.0, 3.0),
+                );
+            }
+        }
+        if 2 * scratch.len() < length {
+            continue;
+        }
+        let n = scratch.len() as f64;
+        let sum = scratch.iter().sum::<f64>();
+        let squares = scratch.iter().map(|d| d * d).sum::<f64>();
+        let products = scratch.windows(2).map(|two| two[0] * two[1]).sum::<f64>();
+        stretches.push([
+            (sum / n.sqrt()) as f32,
+            (squares / n) as f32,
+            (products / (n - 1.0)) as f32,
+        ]);
+    }
+    stretches
+}
+
+/// **How a sample's depth scatters.** If they were independent, the sum of n deviations
+/// over the square root of n would scatter as one deviation does; it scatters more by this many
+/// times ([`DepthScatter::windows_per_depth`]). Medians, so that duplications not yet found, up to
+/// half the genome, do not count as ordinary scatter.
+fn scatter_of(stretches: &mut StretchDeviations) -> Option<DepthScatter> {
+    if stretches.len() < 10 {
+        return None;
+    }
+    let middle = stretches.len() / 2;
+    let mut median_of = |key: &dyn Fn(&[f32; 3]) -> f64| {
+        let (_, at, _) = stretches.select_nth_unstable_by(middle, |a, b| key(a).total_cmp(&key(b)));
+        key(at)
+    };
+    let centre = median_of(&|it| f64::from(it[0]));
+    let far = median_of(&|it| (f64::from(it[0]) - centre).abs());
+    let one = median_of(&|it| f64::from(it[1]));
+    let next = median_of(&|it| f64::from(it[2]));
+    let spread = NORMAL_SPREAD_PER_MEDIAN * far;
+    (one > 0.0).then(|| DepthScatter {
+        windows_per_depth: (spread * spread / one).max(1.0),
+        neighbours_alike: (next / one).clamp(0.0, MOST_ALIKE),
+        variance_factor: one,
+    })
+}
+
+/// Neighbouring windows are never taken to tell each other's depth better than this.
+const MOST_ALIKE: f64 = 0.9;
+
+/// The standard deviation of a normal variable over the median distance from its centre.
+const NORMAL_SPREAD_PER_MEDIAN: f64 = 1.4826;
+
+/// What a piece says of the cohort's rates, for [`update_from_parts`].
+pub(super) fn parts_of(state: &PieceState) -> RateParts {
+    state.rate_parts()
+}
+
+/// **The rates after a round**, from each piece's part (`counts` is by piece, then by sample);
+/// returns how much the sample that changed most changed.
+pub(super) fn update_from_parts(
+    parts: &[RateParts],
+    counts: &[Vec<SampleCounts>],
+    cohort: &mut CohortRates,
+    samples: &mut [SampleRates],
+    settings: &DetectionSettings,
+) -> f64 {
+    let mut most_changed = 0.0f64;
+    let (mut differences, mut differing_bases) = (0i64, 0i64);
+    let mut windows = 0.0f64;
+    // Bases that vary in the cohort, as many as at the last round's diversity.
+    let most_false_heterozygotes =
+        LARGEST_FALSE_HETEROZYGOTE_RATE * cohort.diversity * harmonic(samples.len() as f64);
+    for (sample, rates) in samples.iter_mut().enumerate() {
+        let mut total = SampleCounts::default();
+        for piece in counts {
+            let one = &piece[sample];
+            for (sum, more) in total.moves.in_state.iter_mut().zip(one.moves.in_state) {
+                *sum += more;
+            }
+            total.moves.inbred_ends += one.moves.inbred_ends;
+            total.moves.random_ends += one.moves.random_ends;
+            total.moves.diverged_starts += one.moves.diverged_starts;
+            total.moves.diverged_ends += one.moves.diverged_ends;
+            total.moves.cluster_starts += one.moves.cluster_starts;
+            total.false_heterozygotes += one.false_heterozygotes;
+            total.inbred_bases += one.inbred_bases;
+            total.differences += one.differences;
+            total.differing_bases += one.differing_bases;
+            total.deviations.extend_from_slice(&one.deviations);
+            total.changed_windows += one.changed_windows;
+            total.windows += one.windows;
+        }
+        windows = windows.max(total.windows);
+        most_changed = most_changed.max(total.changed_windows / total.windows.max(1.0));
+        differences += whole(total.differences);
+        differing_bases += whole(total.differing_bases);
+        let moves = &total.moves;
+        // Each rate as if one more event had been seen, in the time it takes beforehand.
+        let rate =
+            |events: f64, time: f64, beforehand: f64| (events + 1.0) / (time + 1.0 / beforehand);
+        let [inbred, random, diverged, fixed, ..] = moves.in_state;
+        let diverged = diverged + fixed;
+        rates.moves.inbred_ends = rate(moves.inbred_ends, inbred, EXPECTED_BEFOREHAND.inbred_ends)
+            .min(1.0 / SHORTEST_SEGMENT);
+        rates.moves.random_ends = rate(moves.random_ends, random, EXPECTED_BEFOREHAND.random_ends)
+            .min(1.0 / SHORTEST_SEGMENT);
+        rates.moves.diverged_starts = rate(
+            moves.diverged_starts,
+            inbred + random,
+            EXPECTED_BEFOREHAND.diverged_starts,
+        )
+        .min(1.0 / SHORTEST_SEGMENT);
+        rates.moves.diverged_ends = rate(
+            moves.diverged_ends,
+            diverged,
+            EXPECTED_BEFOREHAND.diverged_ends,
+        )
+        .min(1.0 / SHORTEST_SEGMENT);
+        rates.cluster_starts = rate(
+            moves.cluster_starts,
+            inbred + random + diverged,
+            EXPECTED_BEFOREHAND.cluster_starts,
+        )
+        .min(1.0 / SHORTEST_CLUSTER_GAP);
+        rates.false_heterozygote = ((total.false_heterozygotes + 1.0)
+            / (total.inbred_bases + 100_000.0))
+            .min(most_false_heterozygotes);
+        if let Some(scatter) = scatter_of(&mut total.deviations) {
+            rates.scatter = scatter;
+            rates.scatter.windows_per_depth *= settings.depth_correlation_factor;
+        }
+    }
+    let total = |part: usize| parts.iter().map(|piece| piece[part]).sum::<f64>();
+    let samples_harmonic = harmonic(samples.len() as f64);
+    cohort.diversity = ((total(0) + 1.0) / (total(1) + 1.0 / STARTING_DIVERSITY)).clamp(1e-5, 0.02);
+    // The beforehand divergence weighs as much as a duplicated segment of 10 kb.
+    cohort.copy_divergence = (real(differences) + 10_000.0 * settings.copy_divergence_beforehand)
+        / (real(differing_bases) + 10_000.0);
+    cohort.duplication_start = (total(2) + 1.0)
+        / (windows * samples_harmonic + 1.0 / settings.duplication_start_beforehand);
+    cohort.duplication_windows =
+        ((total(3) + settings.duplication_windows_beforehand) / (total(4) + 1.0)).max(2.0);
+    let shared = total(5) / total(6).max(1.0);
+    let whole_variance = total(7) / total(8).max(1.0);
+    cohort.own_over_shared_depth = if shared > 0.0 {
+        ((whole_variance - shared) / shared).max(0.0)
+    } else {
+        f64::INFINITY
+    };
+    most_changed
+}
+
+/// **How much the sample that changed most changed in a piece of `windows` windows.** Out of all
+/// the windows, not of those with reads: windows without reads change too.
+pub(super) fn most_changed(counts: &[SampleCounts], windows: usize) -> f64 {
+    counts
+        .iter()
+        .map(|one| one.changed_windows / windows.max(1) as f64)
+        .fold(0.0, f64::max)
+}
+
+/// Whether a round that changed the states this much was the last one needed.
+pub(super) fn has_settled(most_changed: f64) -> bool {
+    most_changed < SETTLED
+}

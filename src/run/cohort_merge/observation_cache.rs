@@ -513,20 +513,10 @@ struct WindowCoverageInProgress {
 }
 
 impl WindowCoverageInProgress {
-    /// A measurement that has seen nothing, configured from the run's constants.
-    ///
-    /// **The configuration is spelled here and nowhere else**, which is what
-    /// `WindowCoverageConfig`'s own doc asks for: it has no `Default`, so the run's values live
-    /// at the one site that builds an accumulator.
+    /// A measurement that has seen nothing.
     fn new() -> Self {
         Self {
-            accumulator: WindowCoverageAccumulator::new(WindowCoverageConfig {
-                window_bp: window_coverage::WINDOW_BP,
-                gc_bins: window_coverage::GC_BINS,
-                depth_bins: window_coverage::DEPTH_BINS,
-                depth_range_in_medians: window_coverage::DEPTH_RANGE_IN_MEDIANS,
-                min_window_positions: window_coverage::MIN_WINDOW_POSITIONS,
-            }),
+            accumulator: WindowCoverageAccumulator::new(WindowCoverageConfig::SHIPPED),
             finalised: Vec::new(),
             observed_through: None,
             measured_over: None,

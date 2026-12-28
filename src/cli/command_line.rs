@@ -6,6 +6,7 @@ use clap::{ArgMatches, CommandFactory, Parser, Subcommand};
 
 use super::call_from_alignments::CallFromAlignmentsArgs;
 use super::call_from_psps::CallFromPspsArgs;
+use super::detect_segments::DetectSegmentsArgs;
 use super::estimate_contamination::EstimateContaminationArgs;
 use super::estimate_parameters::EstimateParametersArgs;
 use super::generate_psps::GeneratePspsArgs;
@@ -75,6 +76,13 @@ pub enum PopVarCallerCommand {
     /// Samples given together are written one after another; to spread a cohort over cores or
     /// machines, run one command per sample, all with the same `--regions`.
     GeneratePsps(GeneratePspsArgs),
+
+    /// Find each sample's duplicated and inbred segments from psp files.
+    ///
+    /// A duplicated segment is one a sample carries in more copies than the reference has, whose
+    /// copies' differences look like heterozygotes; an inbred one is where its two chromosomes are
+    /// the same. Needs a cohort of five samples or more.
+    DetectSegments(DetectSegmentsArgs),
 
     /// Fit the model's parameters from psp files.
     ///

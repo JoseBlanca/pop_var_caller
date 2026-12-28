@@ -1034,11 +1034,12 @@ fn the_per_sample_line_prints_the_numbers_it_names() {
         sample: "zeta".to_string(),
         psp: PathBuf::from("psps/zeta.psp"),
         census_bytes: 812,
+        segment_summary_bytes: 95,
         stats: crate::psp::WriteStats {
             records: 41,
             blocks: 3,
             bytes: 6007,
-            trailer_bytes: 812,
+            trailer_bytes: 907,
         },
         counts: crate::locus_generation::LocusCounts {
             regions_in: 17,
@@ -1063,7 +1064,7 @@ fn the_per_sample_line_prints_the_numbers_it_names() {
     assert!(line.contains("6007 bytes"), "{line}");
     assert!(line.contains("psps/zeta.psp"), "{line}");
     assert!(
-        line.contains("of which 812 bytes are its census"),
+        line.contains("of which 812 bytes are its census and 95 its segment summary"),
         "the census's share of the psp is the one census fact this line carries, now that there \
          is no second file to name: {line}",
     );
@@ -1093,11 +1094,12 @@ fn a_walk_that_covered_its_whole_ground_carries_no_uncovered_clause() {
         sample: "zeta".to_string(),
         psp: PathBuf::from("psps/zeta.psp"),
         census_bytes: 812,
+        segment_summary_bytes: 95,
         stats: crate::psp::WriteStats {
             records: 41,
             blocks: 3,
             bytes: 6007,
-            trailer_bytes: 812,
+            trailer_bytes: 907,
         },
         counts: crate::locus_generation::LocusCounts {
             regions_in: 11,
@@ -1348,12 +1350,13 @@ fn the_report_says_how_much_of_each_psp_is_its_census() {
             sample.sample,
         );
         assert_eq!(
-            sample.census_bytes as usize,
+            (sample.census_bytes + sample.segment_summary_bytes) as usize,
             bytes.len(),
-            "{}'s reported census size is the trailer its psp actually carries",
+            "{}'s reported sizes are the trailer its psp actually carries",
             sample.sample,
         );
-        decode_census(&bytes).expect("and the bytes it counted are a census");
+        let bytes = &bytes[..sample.census_bytes as usize];
+        decode_census(bytes).expect("and the bytes it counted are a census");
         assert!(
             lines.contains(&format!("{} bytes are its census", sample.census_bytes)),
             "the report prints the size it recorded:\n{lines}",
@@ -1361,6 +1364,11 @@ fn the_report_says_how_much_of_each_psp_is_its_census() {
     }
     let psp_total: u64 = report.samples.iter().map(|it| it.stats.bytes).sum();
     let census_total: u64 = report.samples.iter().map(|it| it.census_bytes).sum();
+    let summary_total: u64 = report
+        .samples
+        .iter()
+        .map(|it| it.segment_summary_bytes)
+        .sum();
     assert_ne!(
         psp_total, census_total,
         "the fixture has to separate the two totals, or the assertion below cannot tell them \
@@ -1368,7 +1376,8 @@ fn the_report_says_how_much_of_each_psp_is_its_census() {
     );
     assert!(
         lines.contains(&format!(
-            "{psp_total} bytes of psp, of which {census_total} bytes are census"
+            "{psp_total} bytes of psp, of which {census_total} bytes are census and \
+             {summary_total} segment summaries"
         )),
         "and the summary totals the censuses rather than the psps twice:\n{lines}",
     );
@@ -1560,4 +1569,47 @@ fn a_cohort_with_reads_kept_carries_no_such_warning() {
         "zeta's reads are kept"
     );
     assert_eq!(report.warning_that_the_filters_took_every_read(), None);
+}
+
+/// **A sample's segment summary does not depend on how the ground was split**: the whole reference,
+/// and the same ground given as touching intervals of a BED file in another order, give the same
+/// bytes. The intervals cut the reference inside windows, at 137 and at 301.
+#[test]
+fn the_segment_summary_does_not_depend_on_how_the_ground_is_split() {
+    let cohort = crate::cli::test_fixtures::a_varying_cohort_with_sequencing_errors_on_disk();
+    let (_dirs, _zeta, _alpha, args) = a_cohort_on_disk();
+    let mut args = GeneratePspsArgs {
+        reference: cohort.reference.clone(),
+        catalog: Some(cohort.catalog.clone()),
+        alignments: cohort.alignments.clone(),
+        ..args
+    };
+    let split = cohort.directory.path().join("split.bed");
+    std::fs::write(&split, "chrV\t301\t600\nchrV\t0\t137\nchrV\t137\t301\n")
+        .expect("a bed on disk");
+
+    let summaries = [None, Some(split)].map(|regions| {
+        args.output_dir =
+            cohort
+                .directory
+                .path()
+                .join(if regions.is_some() { "split" } else { "whole" });
+        args.regions = regions;
+        let report = walk_every_sample(&args).expect("the cohort walks");
+        report
+            .samples
+            .iter()
+            .map(|outcome| {
+                let trailer = PspReader::open(&outcome.psp)
+                    .expect("a finished psp opens")
+                    .trailer()
+                    .expect("its trailer reads");
+                let summary = trailer[outcome.census_bytes as usize..].to_vec();
+                assert_eq!(summary.len() as u64, outcome.segment_summary_bytes);
+                summary
+            })
+            .collect::<Vec<_>>()
+    });
+    assert!(!summaries[0].is_empty());
+    assert_eq!(summaries[0], summaries[1]);
 }
