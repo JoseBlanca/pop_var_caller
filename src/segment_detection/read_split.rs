@@ -28,9 +28,9 @@ pub(super) const COPIES_BY_KIND: [u8; DUPLICATED_KINDS] = [3, 4, 6, 8, 3, 4, 6, 
 /// How many there are.
 pub(super) const DUPLICATED_KINDS: usize = 9;
 /// **The sample has no copy here, and copies elsewhere whose reads are placed here**: the place is
-/// empty but for some kilobases where every read is another copy's. In the tomato 13 of 63 accessions
-/// lack 4.735 to 4.765 Mb of chromosome 1, and show 142 heterozygotes in the 2.5 kb of it that have
-/// reads. How many copies those are is not known; it is written as the fewest a duplication has.
+/// empty but for some kilobases where every read is another copy's. In the tomato 12 of 63 accessions
+/// lack 4.7125 to 4.7695 Mb of chromosome 1, and show 114 to 160 heterozygotes each in the kilobases
+/// of it that have reads. How many copies those are is not known; it is written as the fewest a duplication has.
 pub(super) const NONE_HERE: usize = 8;
 const FIRST_PLACED_IN_PART: usize = 4;
 

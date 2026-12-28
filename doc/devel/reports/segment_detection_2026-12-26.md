@@ -532,3 +532,81 @@ Each heterozygote is counted once, in the first row that fits it:
 - **Fourth row**: 2,233 are at sites where exactly three accessions are heterozygous. Most depths are
   high, 1.34 times the normal one in the median, but at some places depth is normal and half the reads
   have the variant, as at 19,238,413. Those may be real.
+
+## 14. Closing the gap with the final filter (2026-12-28)
+
+The owner asked for the detection to find by itself what the final filter removes. At full depth, the
+filter without segments removes 225,980 heterozygotes of the tomato. The detection of §12 had 204,931
+of them inside its segments, and left 21,049. **It now leaves 14,065, and half of those are in groups
+shorter than a read.**
+
+Here each accession's heterozygotes are put in one group while the next is within 1,000 bases:
+
+| length of the group | left by §12 | left now | covered now |
+|---|---:|---:|---:|
+| over 2,000 bases | 6,488 | 1,655 | 97% |
+| 500 to 2,000 | 4,639 | 3,438 | 95% |
+| 150 to 500 | 2,669 | 1,900 | 95% |
+| under 150 | 7,253 | 7,072 | 87% |
+
+The last row is not duplicated segments. The same few reads show every site of such a group: SRS3394593
+has 19/4, 21/4, 19/4, 19/3 and 18/3 reads, reference and variant, at five sites within 27 bases of
+12,374,023, at normal depth.
+
+### What was wrong
+
+| what the model did | what it does now |
+|---|---|
+| **It hardly listened to depth in a short duplication.** Neighbouring windows' depths agree, so every window's was divided by about 3. That is right along a stretch, and wrong where depth jumps: 25 reads at 1.5 times the depth said 2 to 1 for a duplication | each window's depth is judged from the one before it. The correlation of neighbours is measured in each sample: 0.37 in the median accession at full depth. A jump keeps its whole weight |
+| **It had no state for a place the sample lacks.** At 4.7125 to 4.7695 Mb, 12 of the 63 accessions have no reads, but for 2.5 kb where copies elsewhere give them reads, half with each allele, at about normal depth | a new kind of duplication, no copy here. The windows without reads around it, where the others have reads, give it away; windows with reads count against it |
+| **It corrected a window that gives everybody more depth, never one that gives less.** At 6.033 to 6.0345 Mb carriers have 1.0 to 1.5 times the depth, and the accession without the duplication 0.5 to 0.8 | it corrects both, the second only as far as the samples with one copy agree |
+| a patch of another copy's reads always added depth | it may have lost as many of its own reads as it got |
+
+### Heterozygotes the filter keeps
+
+The segments also cover 35.5% of the heterozygotes that the filter without segments keeps, for 30.4%
+with §12. **They look like those it removes.** Of the 9,070 newly covered, 203 are in SRS3394598, the
+one outbred accession, 5 in 1,000 of its heterozygotes. The rest are in inbred accessions, where few
+are real. With 10 reads or more, 52% of them have 35 to 65% of variant reads, against 54% of those the
+filter removes and 73% of those neither touches.
+
+### What was tried and not kept
+
+- **Starting from the filter's own answer**, to see whether the detection only fails to reach a better
+  one. With the model of §12, 1,449 of the 14,822 heterozygotes stayed. With this one, over 10 to 15 Mb,
+  coverage goes from 95.8 to 96.2% at full depth and from 78.6 to 79.8% at 3 reads. A search for the
+  better of two answers would gain no more than that.
+- **Low depth as a sign of a patch, or of a place the sample lacks.** Both took copies that are only hard
+  to map, and right genotypes with them.
+
+### Checks
+
+- Simulated cohorts, with the test program: the right genotypes outside the segments change by at most
+  8 of 155,994 in the first cohort and by 11 fewer to 77 more in the second. False ones change by 3 at most.
+- **One human alone**, for which `detect-segments` writes nothing: the segments would have 1,239 true and
+  368 false variants of HG002, for 780 and 307, and 1,256 and 807 of HG06807, for 842 and 699.
+
+### Tomato, with the real commands
+
+Heterozygotes at SNPs with two alleles. The gap is what the filter still removes when the segments are
+given.
+
+| | | with the filter | without | gap | in SRS3394598, without |
+|---|---|---:|---:|---:|---:|
+| all reads | §12 | 66,849 | 81,671 | 14,822 | 40,352 |
+| | now | 61,158 | 70,721 | 9,563 | 40,340 |
+| 3 reads | §12 | 57,158 | 75,547 | 18,389 | 31,815 |
+| | now | 53,060 | 72,714 | 19,654 | 31,912 |
+
+Of 10,000 genotypes called at both depths, 10.9 differ with the filter, for 11.8, and 12.8 without it,
+for 13.8.
+
+**At 3 reads the gap did not close.** The segments there cover 72.9% of what the filter without segments
+removes, for 74.1% with §12: 5,413 heterozygotes were gained and 6,410 lost. Many of the lost are at
+places that turned over as a whole. At 10.96 Mb §12 had 23 carriers and now there are 4: the model has
+two stable answers, a duplication in many accessions or common variants in genome that is not inbred,
+and at 3 reads little decides between them. Tempering the depth that samples share, or changing what a
+patch's depth can be, moved coverage by about 1 point over 10 to 15 Mb.
+
+**It is slower**: 13.3 minutes at full depth, for 10.3. One piece of six was still changing after 30
+rounds.
