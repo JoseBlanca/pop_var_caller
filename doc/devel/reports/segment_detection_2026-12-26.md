@@ -610,3 +610,93 @@ patch's depth can be, moved coverage by about 1 point over 10 to 15 Mb.
 
 **It is slower**: 13.3 minutes at full depth, for 10.3. One piece of six was still changing after 30
 rounds.
+
+## 15. The gap at 3 reads (2026-12-28)
+
+§14 left the gap at 3 reads open: with the segments given, the final filter still removed 19,654
+heterozygotes of the tomato, for 18,389 with §12. **It now removes 12,331, and 6,982 at full depth, for
+9,563.**
+
+### What was wrong
+
+| what the model did | what it does now |
+|---|---|
+| **A duplication told it that the genome around was not inbred.** The extra copies of a repeat differ from carrier to carrier, which looks like a reference copy with two alleles. At 10.96 Mb, 26 accessions left a duplication that 45 share as not inbred | inside inbred genome a duplication may look either way, one or the other from its start to its end. It says at most 2 to 1 for non-inbred genome |
+| **A distant block was on one chromosome or on both, as likely**, whatever the sample | on both as often as the rest of the sample's genome is inbred |
+| **No accession could be the first with a patch of another copy's reads.** At 26.383 Mb, 61 of 63 have one at full depth, and none was found at 3 reads: each saw the others' heterozygotes as a common variant | in the first three rounds every sample's reads also teach what a patch there would show |
+| **In the first rounds, where depth decides, a duplication explained the sites as well as inbred genome does**, and spread to samples without it | it explains them as well as non-inbred genome does, no better |
+
+### A version that covered more and left more to the filter
+
+The first form of these changes (commit 2d121560) covered 78.5% of what the filter without segments
+removes at 3 reads, for 72.9% in §14. **With the real commands it was much worse**: the filter had
+30,565 heterozygotes to remove. Coverage only counts the heterozygotes called without segments. It
+does not see the new ones that a wrong segment makes: where the genome is said not to be inbred, calling
+expects heterozygotes, and calls them from 2 or 3 reads.
+
+About 16,700 of the new ones were at places that had turned from duplicated to not inbred, most of them
+at 10.75 to 10.77 Mb and 5.96 to 6.15 Mb. Around 30 accessions share a duplication there, at about twice
+the depth. At 5,993,238, 15 of them have reads with each allele, 2/3, 3/4, 4/3, and no other accession
+has the variant. There were two causes. The two ways a duplication may look were averaged in every window,
+which costs up to a factor of two each time, and a long duplication lost to non-inbred genome. And the
+duplication had spread to nearly all 63 samples in the first rounds, the last row of the table above, so
+that its carriers could not be told apart. Both are corrected in commit 87570a5a.
+
+Windows duplicated at full depth and not inbred at 3 reads count this error directly: 3,210 in §14,
+5,600 in the first form, 1,999 now. (Counted against one full-depth answer, that of the first form.)
+
+### Tomato, with the real commands
+
+Heterozygotes at SNPs with two alleles, as in §14:
+
+| | | with the filter | without | gap | in SRS3394598, without |
+|---|---|---:|---:|---:|---:|
+| all reads | §14 | 61,158 | 70,721 | 9,563 | 40,340 |
+| | first form | 58,426 | 65,616 | 7,190 | 40,223 |
+| | now | 58,136 | 65,118 | **6,982** | 40,237 |
+| 3 reads | §14 | 53,060 | 72,714 | 19,654 | 31,912 |
+| | first form | 51,281 | 81,846 | 30,565 | 31,994 |
+| | now | 50,735 | 63,066 | **12,331** | 31,597 |
+
+Of 10,000 genotypes called at both depths, 10.6 differ with the filter, for 10.9, and 11.8 without it,
+for 12.8. At sites with insertions or deletions the filter removes 467 heterozygotes at 3 reads, for 917,
+and 543 at full depth, for 694.
+
+**What it costs**: SRS3394598, the one outbred accession, has 103 fewer heterozygotes at full depth and
+315 fewer at 3 reads without the filter, 3 and 10 in 1,000. Some of those are likely real.
+
+### What is left
+
+By the test program at 3 reads, 18,132 of the 86,497 heterozygotes that the filter without segments
+removes are outside the segments, for 23,412 in §14:
+
+- 8,691 are duplicated at full depth and inbred with one copy at 3 reads. Two thirds of everything left
+  is in groups shorter than a read, which are few reads seen many times.
+- 4,941 are duplicated or a patch at full depth and a distant chromosome at 3 reads. A patch's share of
+  another copy's reads is chosen anew in each window, the same mistake as the first form's. It has not
+  been tried otherwise.
+- At 0.92 to 0.94 Mb, 52 accessions are duplicated at full depth and mostly not inbred or a distant
+  chromosome at 3 reads.
+
+### What was tried and not kept
+
+- Letting the samples teach only where few carriers are known: no gain. Letting them teach in the last
+  rounds too: up to 3 false windows in a made-up cohort of 32,000.
+- Letting them teach distant chromosomes as well: 201 false heterozygotes, for 43, in the first simulated
+  cohort at 30 reads.
+- Letting patches look either way too, as duplications do: worse.
+
+### Checks
+
+- The six simulated cohorts keep 196, 61, 43, 146, 71 and 62 false heterozygotes outside the segments, for
+  196, 61, 43, 142, 71 and 62 in §14.
+- Made-up cohorts without duplications, 32,000 windows each: 0.2 to 0.6 windows are called duplicated in
+  one at 3 reads and 0 to 0.25 at 10 and 30, for 0 to 0.06 in §14. **That is more than before**, about
+  one window in 60,000 at worst.
+- Three new tests, one for each of the first and third rows of the table and one for the averaging. Each
+  fails on the code before its change. **The last row has no test of its own**: only the tomato shows it.
+- The whole suite: 6,238 passed, none failed.
+
+**It is slower**: 14.7 minutes at full depth, for 13.3, and 11.0 at 3 reads, for 7.5, with 14 threads and
+both running at once; 741 and 862 MiB at most. Three pieces of six at 3 reads were still changing after
+31 rounds, for one before.

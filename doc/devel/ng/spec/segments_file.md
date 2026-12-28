@@ -56,6 +56,11 @@ Each sample has one `sample` line, followed by its own lines:
 kilobases at a time, because the copies are too different in between. The number of copies cannot be
 told from so few reads: those windows count as 3 in the average, the fewest a duplication has.
 
+**And where the sample lacks the place and copies elsewhere give it reads.** In the tomato, 12 of 63
+accessions have no reads from 4.7125 to 4.7695 Mb of chromosome 1, but for a few kilobases where every
+read is another copy's. The whole place is written as one segment, or a few. How many copies there are
+is not known; it is written as 3.
+
 An `inbreeding` line holds from its position to the next one's on the same contig, or to the
 contig's end. The coefficient of a place is judged from the genome around it and not from the place
 itself: calling multiplies it by the reads of that same place, which would otherwise count twice.
