@@ -739,3 +739,116 @@ in groups shorter than a read.
 **Tried and not kept**: holding also whether the other copy's reads come on top of the sample's own or in
 place of them. It left 15,733 outside, 361 fewer, and slow drift of the depth then passed for a
 duplication of 64 kb in a test. In one simulated cohort 123 right genotypes were lost.
+
+## 17. Three checks before merging: outbred cohorts, another region, small cohorts (2026-12-28)
+
+Everything up to §16 was measured on inbred cohorts, on the first 30 Mb of tomato chromosome 1, and on 63
+or 30 samples. **The module failed the first of these checks, and was corrected** (commits f9693d43 and
+0b582160). The numbers below are of the corrected code, with the real commands, unless they say otherwise.
+
+### Outbred cohorts
+
+Two cohorts of 30 were simulated with an inbreeding coefficient of 0, over the same 4 Mb and with the same
+duplications as the inbred ones. In one a sample has about 1 heterozygote a kilobase, as a human; in the
+other about 4.5. Both also have three blocks from a distant population, of 200 to 500 kb.
+
+Windows called duplicated where the sample has no duplication, of about 230,000, and windows found of the
+9,912 that are duplicated, by the test program:
+
+| | reads | false, before | false, now | found, before | found, now |
+|---|---:|---:|---:|---:|---:|
+| 1 a kilobase | 10 | 3,181 | **213** | 8,620 | 8,790 |
+| 4.5 a kilobase | 10 | 28,673 | **477** | 8,700 | 8,654 |
+
+At 3 reads there are now 358 and 114. The code before was not measured there in the same way.
+
+What was wrong:
+
+- **"The sample lacks the place" cost next to nothing at one copy's depth.** That state is for a place whose
+  reads all come from copies elsewhere, at any depth. A window a little below one copy's depth cost it a
+  factor of two. Once all 30 samples were in it, nobody was left to tell which alleles are common.
+- **Not having what others have was paid again at every window.** The share of samples that have something at
+  a window was used as the chance that it starts there. A patch does not pay that, so it won by the length of
+  the stretch alone, with no more evidence than ordinary genome had.
+- **A patch beside a distant chromosome explained any heterozygote.** There are none there now, as inside a
+  fixed block since §14.
+- **Dense heterozygotes in non-inbred genome left no room for the sample's own variants**, and a patch with
+  half of the reads did.
+
+SNP genotypes outside the planted duplications, with the final filter:
+
+| | reads | right heterozygotes, without segments | with | true heterozygotes in a segment, `./.` |
+|---|---:|---:|---:|---:|
+| 1 a kilobase | 3 | 58,930 | 59,306 | 534 |
+| | 10 | 89,104 | 89,081 | 208 |
+| | 30 | 91,303 | 91,077 | 203 |
+| 4.5 a kilobase | 3 | 232,746 | 235,726 | 177 |
+| | 10 | 344,588 | 346,481 | 756 |
+| | 30 | 353,299 | 353,904 | 593 |
+
+Inside the duplications of their carriers, false heterozygotes without the final filter fall from 29,573 to
+2,352 at 10 reads in the first cohort, and from 30,151 to 2,772 in the second.
+
+### Another region: 60 Mb to the end of chromosome 1
+
+30.9 Mb of the same 63 accessions, on which nothing had been tuned. Heterozygotes at SNPs with two alleles:
+
+| | | with the filter | without | gap | in SRS3394598, without |
+|---|---|---:|---:|---:|---:|
+| all reads | no segments | 84,054 | 239,206 | 155,152 | 15,716 |
+| | segments | 52,351 | 57,686 | **5,335** | 13,618 |
+| 3 reads | no segments | 47,890 | 141,586 | 93,696 | 8,964 |
+| | segments | 42,059 | 57,606 | **15,547** | 10,450 |
+
+Genotypes called at both depths differ in 13.7 of 10,000 with the filter, for 23.0 without segments; without
+the filter, in 14.8 for 55.0. As in the first region, the gap is larger at 3 reads.
+
+### Small cohorts
+
+Two cohorts of 5 accessions and two of 10, over the first 30 Mb; one of each has the outbred accession,
+SRS3394598. Heterozygotes in all their samples, without the final filter:
+
+| | all reads, no segments | segments | 3 reads, no segments | segments |
+|---|---:|---:|---:|---:|
+| 5 | 101,737 | 1,356 | 60,253 | 1,567 |
+| 5, with SRS3394598 | 269,554 | 51,911 | 152,288 | 27,611 |
+| 10 | 303,335 | 6,640 | 195,912 | 6,551 |
+| 10, with SRS3394598 | 228,245 | 46,772 | 147,480 | 33,771 |
+
+**At 3 reads and with the filter on, segments do not lower the heterozygotes of the small cohorts without
+SRS3394598**: 1,497 for 1,202 with 5 samples, and 5,358 for 5,275 with 10. Those genotypes do agree better
+with the ones that the 63 accessions together give: 9.9 differences in 10,000 for 11.9, and 5.9 for 10.3.
+
+**SRS3394598 at 3 reads among 5 samples loses heterozygotes**: 20,988 with segments and 23,588 without, for
+about 31,400 in the cohort of 63. Before the correction 774 of 39,987 were in a segment; most of the rest is
+lost with or without segments. In the cohort of 10 with it, the 3-read genotypes agree less with those of the
+63 accessions: 28.6 differences in 10,000 for 21.3 without segments. Before the correction, 924 of its 4,499
+alternative homozygotes were called heterozygous there, for 201 without segments. Its inbred segments are not
+trusted in that cohort, so one coefficient serves its whole genome. That it is the cause was not tested.
+
+### What the correction costs in the first region
+
+| | | with the filter | without | gap | in SRS3394598, without |
+|---|---|---:|---:|---:|---:|
+| all reads | §16 | 57,619 | 64,549 | 6,930 | 40,204 |
+| | now | 60,071 | 66,710 | **6,639** | 40,190 |
+| 3 reads | §16 | 49,696 | 60,653 | 10,957 | 31,450 |
+| | now | 51,662 | 65,377 | **13,715** | 31,727 |
+
+2,161 more heterozygotes without the filter at full depth and 4,724 more at 3 reads, 3% and 8%. The segments
+cover 3% and 4% fewer windows. The losses are spread out: the 10 places of 20 kb that gain most have 1,508 and
+1,544 of them. Many are the ends of a duplication, or patches of 1 to 5 windows that many accessions share. The
+correction was not tuned against them.
+
+- **Inbred simulated cohorts**: false heterozygotes outside the segments are 215, 69, 53, 146, 71 and 62, for
+  214, 69, 46, 146, 70 and 62. In the newer cohorts, false windows go from 170, 33 and 92 to 31, 8 and 63 at 3,
+  10 and 30 reads.
+- **Tests**: 6,240 passed, none failed. One is new, of a diverse outbred cohort with a block, and fails on
+  the code of §16. The one of a place that samples lack now has the depths seen in the tomato: before, its
+  windows all had exactly one copy's.
+
+### What is not known
+
+- **The outbred cohorts are simulated**, and their variants are independent but for small clusters. Real ones
+  have longer shared haplotypes. The only real outbred sample measured is SRS3394598.
+- **Fewer than 5 samples** give no inbred segments, as before.
