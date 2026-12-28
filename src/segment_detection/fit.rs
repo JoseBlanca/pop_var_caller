@@ -432,6 +432,7 @@ impl PieceState {
         scratch.relative_depth.clear();
         let mut before: Option<RoundedStates> = None;
         let mut depth_before: Option<FromEachDepth> = None;
+        let mut shares_before: Option<[f64; 2]> = None;
         for (window, states) in self.tracks[sample].range(0, evidence.windows) {
             let taught = self.taught;
             let rest = self.windows[window].without(&window_part_of(
@@ -493,6 +494,7 @@ impl PieceState {
             let unseen_by_distant = if taught { 0 } else { rest.unseen };
             let few_differ = dense(private(unseen_by_distant));
             log[DIVERGED] += few_differ;
+            let mut distant_in_random = few_differ;
             log[FIXED] += few_differ;
             let few_differ = dense(private(rest.unseen));
             for value in &mut log[PATCHES.start..] {
@@ -531,6 +533,7 @@ impl PieceState {
                 log[RANDOM] += one_copy[1];
                 log[DIVERGED] += weight * ln(distant.one_copy[2]);
                 log[FIXED] += weight * ln(distant.fixed);
+                distant_in_random += weight * ln(distant.distant_in_random);
                 for (sum, value) in patches
                     .iter_mut()
                     .flatten()
@@ -553,7 +556,8 @@ impl PieceState {
             }
             let exposed = |unseen: i64| bases * private(unseen) / cohort.copy_divergence;
             let by_distant = exposed(unseen_by_distant);
-            log[DIVERGED] += any_density(new[0], by_distant, cohort.copy_divergence);
+            let any_dense = any_density(new[0], by_distant, cohort.copy_divergence);
+            log[DIVERGED] += any_dense;
             log[FIXED] += any_density(new[2], by_distant, cohort.copy_divergence);
             let between_copies = any_density(new[1], exposed(rest.unseen), cohort.copy_divergence);
             for value in &mut log[PATCHES.start..] {
@@ -561,6 +565,7 @@ impl PieceState {
             }
             let distant = log[DIVERGED];
             log[DENSE].fill(distant);
+            log[DENSE.start + RANDOM] = distant_in_random + any_dense;
             for (at, [inbred, random]) in patches[0]
                 .iter()
                 .zip(&patches[1])
@@ -606,30 +611,44 @@ impl PieceState {
             // clusters of dense heterozygotes, which come from the same repeats or the same distant
             // haplotype. What was known beforehand weighs as much as `prior_samples` samples.
             let weight = settings.prior_samples;
-            let chance = |events: i64, could: f64, beforehand: f64| {
-                ((real(events).max(0.0) + weight * beforehand) / (could.max(0.0) + weight)).min(0.5)
+            let chance = |events: f64, could: f64, beforehand: f64| {
+                ((events + weight * beforehand) / (could.max(events) + weight)).min(0.5)
             };
-            let carriers = real(rest.carriers).max(0.0);
-            let clustered = real(rest.clustered).max(0.0);
+            let count = |sum: i64| real(sum).max(0.0);
+            let (carriers, clustered) = (count(rest.carriers), count(rest.clustered));
+            let (starts, ends) = (count(rest.starts), count(rest.ends));
+            let (cluster_starts, cluster_ends) =
+                (count(rest.cluster_starts), count(rest.cluster_ends));
+            // Those that could start are the ones that had not in the window before, and those that
+            // could end the ones that had.
+            let carried_before = carriers - starts + ends;
+            let clustered_before = clustered - cluster_starts + cluster_ends;
+            let ends = chance(ends, carried_before, 1.0 / cohort.duplication_windows);
+            let cluster_ends = chance(cluster_ends, clustered_before, 1.0 / CLUSTER_LENGTH);
             let in_the_cohort = (cohort.duplication_start * harmonic(others.max(1.0))).min(0.1);
             let [dense, patch, duplication] = rest.carried_by_the_next(in_the_cohort);
+            let together = [dense + patch, duplication];
+            let together_before = shares_before.replace(together).unwrap_or(together);
+            let cluster_enters = entering(together[0], together_before[0], cluster_ends);
+            let enters = entering(duplication, together_before[1], ends);
             let either = |one: f64, other: f64| (one + other - one * other).min(0.5);
             let cluster_starts = chance(
-                rest.cluster_starts,
-                others - carriers - clustered,
+                cluster_starts,
+                others - carriers - clustered_before,
                 own.cluster_starts,
             );
-            let known_patches = (real(rest.patches).max(0.0) + 0.5 * weight) / (clustered + weight);
+            let known_patches = (count(rest.patches) + 0.5 * weight) / (clustered + weight);
+            let patches_together = cluster_enters * patch / (dense + patch).max(f64::MIN_POSITIVE);
             scratch.chain.places.push(PlaceMoves {
                 starts: either(
-                    chance(rest.starts, others - carriers, cohort.duplication_start),
-                    duplication,
+                    chance(starts, others - carried_before, cohort.duplication_start),
+                    enters,
                 ),
-                ends: chance(rest.ends, carriers, 1.0 / cohort.duplication_windows),
-                cluster_starts: either(cluster_starts, dense + patch),
-                cluster_ends: chance(rest.cluster_ends, clustered, 1.0 / CLUSTER_LENGTH),
-                patches: (known_patches * cluster_starts + patch)
-                    / (cluster_starts + dense + patch),
+                ends,
+                cluster_starts: either(cluster_starts, cluster_enters),
+                cluster_ends,
+                patches: (known_patches * cluster_starts + patches_together)
+                    / (cluster_starts + cluster_enters),
             });
         }
         let (_, moves) = forward_backward(&mut scratch.chain, &own.moves);
@@ -695,6 +714,15 @@ impl PieceState {
         }
         parts
     }
+}
+
+/// **The chance to enter something between two windows**, so that a share `before` of the samples has it
+/// in the first and a share `now` in the second, when those that have it leave with a chance of `ends`.
+///
+/// The share itself, taken as the chance, would be paid at every window by a sample that has nothing
+/// there: in a block that others have, that alone made a patch of it.
+fn entering(now: f64, before: f64, ends: f64) -> f64 {
+    ((now - before * (1.0 - ends)) / (1.0 - before).max(f64::MIN_POSITIVE)).clamp(0.0, 0.5)
 }
 
 /// A sample's value at a window; none before the first round.

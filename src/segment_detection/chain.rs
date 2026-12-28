@@ -201,9 +201,9 @@ impl OneCopyStep {
         let mut genomes = *matrix;
         let mut starts = [[0.0; CLUSTERS]; GENOMES];
         for around in 0..GENOMES {
-            // A fixed block's alleles are known from its other carriers. A cluster inside it would
-            // explain any site that disagrees, at less than the cost of the block not being there.
-            if around != FIXED {
+            // A distant chromosome's alleles are known from its other carriers. A cluster beside one
+            // would explain any site that disagrees, at less than the cost of the block not being there.
+            if around == INBRED || around == RANDOM {
                 starts[around] = cluster_starts(GENOME_AROUND[around], place);
             }
             let any: f64 = starts[around].iter().sum();
@@ -216,6 +216,20 @@ impl OneCopyStep {
             starts,
             ends: place.cluster_ends,
         }
+    }
+
+    /// **Which clusters one that goes on can turn into, and how likely**: dense heterozygotes into a
+    /// patch, a patch into dense heterozygotes. Where most samples have dense heterozygotes, one that has
+    /// none pays for it; without this, one in a patch would not, and patches would be the way out.
+    fn turns(&self, from: usize) -> impl Iterator<Item = (usize, f64)> {
+        let around = from % GENOMES;
+        let clusters = if DENSE.contains(&from) {
+            1..CLUSTERS
+        } else {
+            0..1
+        };
+        let starts = self.starts[around];
+        clusters.map(move |cluster| (DENSE.start + cluster * GENOMES + around, starts[cluster]))
     }
 }
 
@@ -285,7 +299,12 @@ fn step(
             }
         } else {
             after[around] += here * one_copy.ends * by_depth[depth_of(around)];
-            after[from] += here * (1.0 - one_copy.ends) * by_depth[depth_of(from)];
+            let mut stays = 1.0;
+            for (to, chance) in one_copy.turns(from) {
+                after[to] += here * (1.0 - one_copy.ends) * chance * by_depth[depth_of(to)];
+                stays -= chance;
+            }
+            after[from] += here * (1.0 - one_copy.ends) * stays * by_depth[depth_of(from)];
         }
     }
     for around in 0..2 {
@@ -355,8 +374,14 @@ fn step_back(
                 .map(|(to, chance)| chance * after[to] * by_depth[depth_of(to)])
                 .sum()
         } else {
+            let (mut stays, mut goes_on) = (1.0, 0.0);
+            for (to, chance) in one_copy.turns(from) {
+                goes_on += chance * after[to] * by_depth[depth_of(to)];
+                stays -= chance;
+            }
+            goes_on += stays * after[from] * by_depth[depth_of(from)];
             one_copy.ends * after[around] * by_depth[depth_of(around)]
-                + (1.0 - one_copy.ends) * after[from] * by_depth[depth_of(from)]
+                + (1.0 - one_copy.ends) * goes_on
         };
         before[from] = stays * (1.0 - starts) + entering[GENOME_AROUND[from]][depth_of(from)];
     }

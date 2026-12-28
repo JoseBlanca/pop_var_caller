@@ -540,6 +540,9 @@ pub(super) struct SiteRates {
 pub(super) struct SiteJudgement {
     /// Inbred, not inbred, one distant chromosome.
     pub one_copy: [f64; 3],
+    /// Not inbred, one distant chromosome over a few kilobases: where it is not known to differ from
+    /// the other, the two vary as any two do.
+    pub distant_in_random: f64,
     /// Inbred, with the distant chromosome on both sides.
     pub fixed: f64,
     /// With the reference copy's two alleles alike, and as in non-inbred genome; by kind
@@ -722,6 +725,9 @@ impl SiteExpectation {
             .sum::<f64>()
                 * f64::from(likelihood.one_copy[0]);
         SiteJudgement {
+            distant_in_random: chromosomes_differ
+                + share_alike * sum_over(&self.genotypes[1], &likelihood.one_copy)
+                + unexplained,
             fixed,
             fixed_differs: fixed_alternative / fixed,
             unheralded: self.unheralded,

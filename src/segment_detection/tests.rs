@@ -462,31 +462,35 @@ fn real_heterozygotes_of_an_outbred_cohort_are_not_a_duplication() {
     assert!(called * 50_000.0 <= windows, "{called} of {windows}");
 }
 
-/// **Nor are those of a diverse one, with 12 variants a kilobase, where 9 samples share a block from a
-/// distant population.** The other 21 lack the alternative allele at every site of the block. Reads of
-/// copies elsewhere, in a place the samples lack, explained that better than two chromosomes did, though
-/// all the samples had one copy's depth all along it: 540 windows were called.
+/// **Nor are those of a diverse one, with 12 variants a kilobase, where 3 chromosomes in 10 have a block
+/// from a distant population**: 3 samples on both, 12 on one. The other 15 lack the alternative allele at
+/// every site of the block. Reads of copies elsewhere, in a place the samples lack, explained that better
+/// than two chromosomes did, though all the samples had one copy's depth all along it; and
+/// half of the reads from another copy, better than one distant chromosome.
 #[test]
-fn a_diverse_outbred_cohort_does_not_lack_places_it_has_reads_in() {
-    for seed in 1..=3 {
+fn a_block_in_a_diverse_outbred_cohort_is_not_duplicated() {
+    let mut planted = planted_in(12, 15, Planted::DistantChromosome);
+    planted.extend([Planted::HomozygousBlock; 3]);
+    for seed in 1..=4 {
         let cohort = MadeUpCohort {
             outbred: 30,
             variants_a_window: 6,
+            at: 600..900,
             bias: 0.12,
             bias_windows: 60,
             seed,
-            ..MadeUpCohort::new(planted_in(9, 21, Planted::HomozygousBlock))
+            ..MadeUpCohort::new(planted.clone())
         };
-        let found = cohort.detect();
-        let windows: u64 = found
+        let windows: u64 = cohort
+            .detect()
             .samples
             .iter()
             .flat_map(|sample| &sample.duplicated)
             .map(|segment| (segment.last + 1 - segment.first) / u64::from(WINDOW_BP))
             .sum();
-        // 1 in 1,000.
+        // 1 in 500.
         assert!(
-            windows * 1_000 <= (30 * WINDOWS) as u64,
+            windows * 500 <= (30 * WINDOWS) as u64,
             "{windows} in cohort {seed}"
         );
     }
