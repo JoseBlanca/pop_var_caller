@@ -53,7 +53,7 @@ use crate::fasta::ChromRefFetchError;
 use crate::raw_chrom_reader::RawChromReader;
 use crate::segment_summary::{SegmentSummaryError, SegmentSummaryReader};
 use crate::types::ContigId;
-use chain::{DENSE, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, FIXED, INBRED};
+use chain::{DENSE, DUPLICATED_IN_INBRED, FIXED, INBRED};
 use depth::OneCopyDepth;
 use evidence::{PieceEvidence, STARTING_COPY_DIVERGENCE, STARTING_DIVERSITY, read_piece};
 use fit::{PieceState, Round, SampleCounts, SampleRates};
@@ -683,18 +683,13 @@ fn add_segments(
             .iter()
             .sum::<f64>();
         let inbred = chain::inbred_genome(&states.map(|p| f64::from(p) / 255.0));
-        let copies = |first: usize| -> f64 {
-            COPIES_BY_KIND
-                .iter()
-                .enumerate()
-                .map(|(at, &copies)| f64::from(copies) * share(first + at))
-                .sum()
-        };
+        let copies: f64 = states[DUPLICATED_IN_INBRED..]
+            .iter()
+            .zip(COPIES_BY_KIND.iter().cycle())
+            .map(|(&p, &copies)| f64::from(copies) * f64::from(p) / 255.0)
+            .sum();
         let mean_copies = if duplicated > 0.0 {
-            (copies(DUPLICATED_IN_INBRED)
-                + copies(DUPLICATED_IN_RANDOM)
-                + COPIES_OF_A_PATCH * patches)
-                / duplicated
+            (copies + COPIES_OF_A_PATCH * patches) / duplicated
         } else {
             2.0
         };

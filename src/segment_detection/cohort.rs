@@ -6,8 +6,8 @@
 //! exactly what the others put in.
 
 use super::chain::{
-    DENSE, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, FIXED, INBRED, Leans, PATCHES,
-    RANDOM,
+    DENSE, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, DUPLICATED_LIKE_RANDOM, FIXED,
+    INBRED, Leans, PATCHES, RANDOM,
 };
 use super::read_split::{DUPLICATED_KINDS, NONE_HERE, PATCH_SHARES, ReadLikelihood};
 use super::track::RoundedStates;
@@ -242,8 +242,11 @@ pub(super) fn duplicated(states: &RoundedStates) -> u32 {
 
 /// The probability that the sample lacks the place ([`NONE_HERE`]), in 255ths.
 fn lacking(states: &RoundedStates) -> u32 {
-    u32::from(states[DUPLICATED_IN_INBRED + NONE_HERE])
-        + u32::from(states[DUPLICATED_IN_RANDOM + NONE_HERE])
+    states[DUPLICATED_IN_INBRED + NONE_HERE..]
+        .iter()
+        .step_by(DUPLICATED_KINDS)
+        .map(|&p| u32::from(p))
+        .sum()
 }
 
 /// The probability of a cluster of heterozygotes, of either kind, in 255ths.
@@ -457,12 +460,14 @@ pub(super) fn site_part(
     let teaches = f64::from(teaching(states)) / 255.0;
     if teaches > 0.0 {
         let mut mixed = [UNEXPLAINED; ARRANGEMENTS];
-        for (around, first) in [DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM]
-            .into_iter()
-            .enumerate()
-        {
+        for around in 0..2 {
             for kind in 0..DUPLICATED_KINDS {
-                let weight = share(first + kind) / teaches;
+                let states = if around == 0 {
+                    share(DUPLICATED_IN_INBRED + kind)
+                } else {
+                    share(DUPLICATED_LIKE_RANDOM + kind) + share(DUPLICATED_IN_RANDOM + kind)
+                };
+                let weight = states / teaches;
                 if weight > 0.0 {
                     let here =
                         arrangement_likelihoods(&likelihood.duplicated[kind], &genotypes[around]);
@@ -535,7 +540,8 @@ pub(super) struct SiteJudgement {
     pub one_copy: [f64; 3],
     /// Inbred, with the distant chromosome on both sides.
     pub fixed: f64,
-    /// By genome around and kind ([`super::read_split::COPIES_BY_KIND`]).
+    /// With the reference copy's two alleles alike, and as in non-inbred genome; by kind
+    /// ([`super::read_split::COPIES_BY_KIND`]).
     pub duplicated: [[f64; DUPLICATED_KINDS]; 2],
     /// Some of another copy's reads placed here, by genome around and by their share.
     pub patch: [[f64; PATCH_SHARES]; 2],

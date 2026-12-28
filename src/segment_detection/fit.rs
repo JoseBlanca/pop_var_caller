@@ -5,8 +5,8 @@ use rayon::prelude::*;
 
 use super::chain::{
     ChainScratch, DENSE, DEPTHS, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM,
-    ExpectedMoves, FIXED, INBRED, Leans, NO_DEPTH, OneCopyMoves, PATCHES, PlaceMoves, RANDOM,
-    STATES, forward_backward,
+    DUPLICATED_LIKE_RANDOM, ExpectedMoves, FIXED, INBRED, Leans, NO_DEPTH, OneCopyMoves, PATCHES,
+    PlaceMoves, RANDOM, STATES, forward_backward,
 };
 use super::cohort::{
     SiteExpectation, SiteRates, SiteSums, WindowSums, real, site_part, whole, window_part,
@@ -15,7 +15,7 @@ use super::depth::{DepthScatter, FromEachDepth, OneCopyDepth};
 use super::evidence::{
     PieceEvidence, STARTING_COPY_DIVERGENCE, STARTING_DIVERSITY, SampleEvidence,
 };
-use super::read_split::{DUPLICATED_KINDS, PATCH_SHARES, ReadLikelihood, ReadLikelihoodTable};
+use super::read_split::{PATCH_SHARES, ReadLikelihood, ReadLikelihoodTable};
 use super::track::{RoundedStates, StateTrack};
 use super::{DetectionSettings, WINDOW_BP};
 use crate::calling::local_inbreeding::model::LARGEST_FALSE_HETEROZYGOTE_RATE;
@@ -538,7 +538,7 @@ impl PieceState {
                 {
                     *sum += weight * ln(*value);
                 }
-                for (sum, value) in log[DUPLICATED_IN_INBRED..]
+                for (sum, value) in log[DUPLICATED_IN_INBRED..DUPLICATED_IN_RANDOM]
                     .iter_mut()
                     .zip(judged.duplicated.as_flattened())
                 {
@@ -566,22 +566,15 @@ impl PieceState {
             }
             log[PATCHES.start + DIVERGED] = log[PATCHES.start + RANDOM];
             log[PATCHES.start + FIXED] = log[PATCHES.start + INBRED];
-            // **A duplication says nothing of whether the genome around it is inbred.** Extra copies
-            // that differ from carrier to carrier look like a reference copy with two alleles. Over a
-            // long duplication that added up to certainty, and the sample left it as not inbred.
-            for state in 0..DUPLICATED_KINDS {
-                let [inbred, random] =
-                    [DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM].map(|it| it + state);
-                let either = mean_of_logarithms(&[log[inbred], log[random]]);
-                log[inbred] = either;
-                log[random] = either;
-            }
+            log.copy_within(
+                DUPLICATED_LIKE_RANDOM..DUPLICATED_IN_RANDOM,
+                DUPLICATED_IN_RANDOM,
+            );
             scratch.expected_sites.push(expected);
             if matches!(kind, Round::AllTeach | Round::DepthDecides) {
-                let best = log[RANDOM..PATCHES.start]
-                    .iter()
-                    .copied()
-                    .fold(f64::NEG_INFINITY, f64::max);
+                // Not as well as a distant block on both chromosomes does, which a plain inbred sample
+                // looks like: nothing would then keep the duplication from spreading to all of them.
+                let best = log[RANDOM].max(log[DIVERGED]);
                 for value in &mut log[DUPLICATED_IN_INBRED..] {
                     *value = value.max(best);
                 }

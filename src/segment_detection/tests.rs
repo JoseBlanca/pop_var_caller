@@ -58,6 +58,9 @@ enum Planted {
     /// As [`Planted::Patch`], where each sample's own copy has either allele, as often: a common variant
     /// under another copy's reads.
     PatchOverVariant,
+    /// An extra copy on each chromosome that varies from carrier to carrier: at each site it has the
+    /// alternative allele in half of them, whatever the sample's own copy has.
+    VaryingDuplication,
 }
 
 /// A cohort with one contig: the first `outbred` samples outbred, the others inbred.
@@ -129,7 +132,11 @@ impl MadeUpCohort {
                     level = (1.0 + self.bias * draws.normal()).max(0.1);
                 }
                 let copies = match planted {
-                    Planted::Duplication if self.at.contains(&window) => 2.0,
+                    Planted::Duplication | Planted::VaryingDuplication
+                        if self.at.contains(&window) =>
+                    {
+                        2.0
+                    }
                     Planted::Patch | Planted::PatchOverVariant if self.at.contains(&window) => {
                         1.0 / 0.7
                     }
@@ -174,6 +181,11 @@ impl MadeUpCohort {
                     }
                     (None, Planted::PatchOverVariant) => {
                         0.3 + 0.7 * f64::from(u8::from(draws.uniform() < 0.5))
+                    }
+                    (None, Planted::VaryingDuplication) => {
+                        let own = draws.uniform() < self.alternative_with_one_copy;
+                        let extra = draws.uniform() < 0.5;
+                        0.5 * (f64::from(u8::from(own)) + f64::from(u8::from(extra)))
                     }
                     (None, _) => 0.5,
                 };
@@ -763,5 +775,29 @@ fn a_patch_over_a_common_variant_is_found_at_three_reads() {
             .filter(|one| cover(&one.duplicated).0 > 0.0)
             .count();
         assert!(found >= 15, "{found} of 30 in cohort {seed}");
+    }
+}
+
+/// **A long duplication whose extra copies vary is not taken for genome that is not inbred**, which
+/// explains one window's sites about as well. Where the choice between the two was made anew in each
+/// window, less than two thirds of these blocks were found at 3 reads.
+#[test]
+fn a_long_duplication_that_varies_is_found_at_three_reads() {
+    for seed in 1..=2 {
+        let cohort = MadeUpCohort {
+            at: 560..PLANTED.end,
+            sites_a_window: 5,
+            depth: 3.0,
+            bias: 0.22,
+            alternative_with_one_copy: 0.4,
+            seed,
+            ..MadeUpCohort::new(planted_in(25, 25, Planted::VaryingDuplication))
+        };
+        let found = cohort.detect().samples[..25]
+            .iter()
+            .map(|one| cover(&one.duplicated).0)
+            .sum::<f64>()
+            / 25.0;
+        assert!(found > 0.85, "{found} in cohort {seed}");
     }
 }

@@ -6,9 +6,9 @@ use crate::calling::local_inbreeding::model::AUTOZYGOUS_COEFFICIENT;
 
 /// How many states have one copy.
 pub(super) const ONE_COPY_STATES: usize = 12;
-/// How many states there are: those with one copy, and each kind of duplication inside inbred
-/// and inside non-inbred genome.
-pub(super) const STATES: usize = ONE_COPY_STATES + 2 * DUPLICATED_KINDS;
+/// How many states there are: those with one copy, and those of a duplication inside inbred and
+/// inside non-inbred genome.
+pub(super) const STATES: usize = DUPLICATED_IN_RANDOM + DUPLICATED_KINDS;
 /// One copy; the two chromosomes are one ancestral copy.
 pub(super) const INBRED: usize = 0;
 /// One copy; two independent chromosomes of the population.
@@ -28,10 +28,18 @@ pub(super) const DENSE: std::ops::Range<usize> = 4..8;
 /// when only some of its reads are placed here** (the copies are too different elsewhere),
 /// inside each of the same four states. A duplication too, seen in patches.
 pub(super) const PATCHES: std::ops::Range<usize> = 8..12;
-/// The first duplicated state inside inbred genome, one for each kind.
+/// The first duplicated state inside inbred genome, one for each kind, where the reference copy's
+/// two alleles are alike.
 pub(super) const DUPLICATED_IN_INBRED: usize = ONE_COPY_STATES;
-/// The first duplicated state inside non-inbred genome.
-pub(super) const DUPLICATED_IN_RANDOM: usize = ONE_COPY_STATES + DUPLICATED_KINDS;
+/// **The first duplicated state inside inbred genome that looks as one inside non-inbred genome
+/// does**, one for each kind. Extra copies that differ from carrier to carrier look like a reference
+/// copy with two alleles, and over a long duplication that added up to certainty that the genome
+/// around it is not inbred. As a state of its own, which holds from the duplication's start to its
+/// end, it says so once, by a factor of two at most.
+pub(super) const DUPLICATED_LIKE_RANDOM: usize = DUPLICATED_IN_INBRED + DUPLICATED_KINDS;
+/// The first duplicated state inside non-inbred genome, where the reference copy's two alleles are two
+/// draws, one for each kind.
+pub(super) const DUPLICATED_IN_RANDOM: usize = DUPLICATED_LIKE_RANDOM + DUPLICATED_KINDS;
 
 /// **The depths a state can have**: one copy's, a patch's, one for each number of copies of a
 /// duplication ([`super::read_split::COPIES_BY_KIND`] has each number twice), and that of a place
@@ -193,8 +201,11 @@ fn with_clusters(matrix: &OneCopyMatrix, place: PlaceMoves) -> OneCopyMatrix {
 /// Which genome a one-copy state is part of: 0 inbred, 1 not. A duplication remembers it, and the
 /// sample is back in it where the duplication ends.
 const GENOME_AROUND: [usize; ONE_COPY_STATES] = [0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0];
-const FIRST_DUPLICATED: [usize; 2] = [DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM];
-const EACH: f64 = 1.0 / DUPLICATED_KINDS as f64;
+/// The duplicated states by the genome around them; one is as likely as another.
+const DUPLICATED: [std::ops::Range<usize>; 2] = [
+    DUPLICATED_IN_INBRED..DUPLICATED_IN_RANDOM,
+    DUPLICATED_IN_RANDOM..STATES,
+];
 
 /// **Where a sample is once a duplication ends**: back in the genome around it, or in a cluster
 /// inside that genome, as the window that holds the duplication's last bases looks.
@@ -238,7 +249,8 @@ fn step(
         }
     }
     for around in 0..2 {
-        let states = FIRST_DUPLICATED[around]..FIRST_DUPLICATED[around] + DUPLICATED_KINDS;
+        let states = DUPLICATED[around].clone();
+        let each = 1.0 / states.len() as f64;
         for state in states.clone() {
             let ended = before[state] * ends;
             free[around][depth_of(state)] += ended;
@@ -252,7 +264,7 @@ fn step(
                 .map(|from| free[around][from] * depth[from][own])
                 .sum();
             after[state] =
-                before[state] * (1.0 - ends) * depth[own][own] + entering * starts * EACH;
+                before[state] * (1.0 - ends) * depth[own][own] + entering * starts * each;
         }
     }
     after
@@ -270,13 +282,14 @@ fn step_back(
     // By the depth it is entered from.
     let mut entering = [[0.0; DEPTHS]; 2];
     for around in 0..2 {
-        let states = FIRST_DUPLICATED[around]..FIRST_DUPLICATED[around] + DUPLICATED_KINDS;
+        let states = DUPLICATED[around].clone();
+        let each = 1.0 / states.len() as f64;
         for (from, entering) in entering[around].iter_mut().enumerate() {
             let sum: f64 = states
                 .clone()
                 .map(|to| after[to] * depth[from][depth_of(to)])
                 .sum();
-            *entering = sum * EACH * starts;
+            *entering = sum * each * starts;
         }
         for state in states {
             let own = depth_of(state);
