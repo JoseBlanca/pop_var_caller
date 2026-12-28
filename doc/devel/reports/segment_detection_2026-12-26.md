@@ -725,8 +725,8 @@ in groups shorter than a read.
 - **What it costs.** SRS3394598, the outbred accession, has 147 fewer heterozygotes at 3 reads and 33 fewer
   at full depth, without the filter. In all the accessions about 110,000 fewer genotypes are called
   homozygous reference at 3 reads, 5 in 1,000, because more of the genome is `./.`. In made-up cohorts
-  where 20 of 40 samples share a patch of 60 kb, each of the other 20 has 7% of it called at most in the
-  sparsest case, for 5%.
+  where 20 of 40 samples share a patch of 60 kb, the other 20 have 7 to 8% of it called on average
+  where the copies differ at 2 sites a window, for 4 to 5% before.
 - **Checks.** False heterozygotes outside the segments of the six simulated cohorts: 196, 62, 42, 146, 70 and
   62, for 196, 61, 43, 146, 71 and 62. False windows in made-up cohorts without duplications: 0 to 0.6 in
   32,000, as in §15. The whole suite: 6,239 passed, none failed. The new test is of the chain of states
