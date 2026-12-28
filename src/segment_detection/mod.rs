@@ -63,12 +63,16 @@ use read_split::{COPIES_BY_KIND, ReadLikelihoodTable};
 /// The windows the genome is cut in: those one copy's depth is fitted from.
 pub const WINDOW_BP: u32 = crate::window_coverage::WINDOW_BP;
 
-/// How many rounds start from depth ([`Round::DepthDecides`]): one to find the first carriers, one
-/// for the rest to be judged beside them.
+/// How many rounds let every sample teach ([`Round::AllTeach`]): one to find what each sample leans
+/// to, one to add the leans up, and one for every sample to be judged with their sum. With two, a
+/// patch that nearly everybody has was often lost before its sum counted.
+const ROUNDS_TAUGHT_BY_ALL: usize = 3;
+/// How many rounds after those start from depth ([`Round::DepthDecides`]): one to find the first
+/// carriers of a duplication, one for the rest to be judged beside them.
 const ROUNDS_ON_DEPTH: usize = 2;
 /// How many rounds go all the way to what they find; the ones after go half
 /// ([`Round::HalfSteps`]).
-const ROUNDS_OF_WHOLE_STEPS: usize = 8;
+const ROUNDS_OF_WHOLE_STEPS: usize = 11;
 
 /// Why no segments were found.
 #[derive(Debug, thiserror::Error)]
@@ -353,7 +357,9 @@ struct FittedRates {
 
 /// What a round does, by its number, in both passes.
 fn kind_of(round: usize) -> Round {
-    if round < ROUNDS_ON_DEPTH {
+    if round < ROUNDS_TAUGHT_BY_ALL {
+        Round::AllTeach
+    } else if round < ROUNDS_TAUGHT_BY_ALL + ROUNDS_ON_DEPTH {
         Round::DepthDecides
     } else if round < ROUNDS_OF_WHOLE_STEPS {
         Round::AllEvidence
@@ -450,7 +456,9 @@ impl Fit<'_> {
                 &fitted.cohort,
                 fitted.last_change,
             ));
-            if fitted.rounds > ROUNDS_ON_DEPTH && fit::has_settled(fitted.last_change) {
+            if fitted.rounds > ROUNDS_TAUGHT_BY_ALL + ROUNDS_ON_DEPTH
+                && fit::has_settled(fitted.last_change)
+            {
                 break;
             }
         }

@@ -4,8 +4,9 @@
 use rayon::prelude::*;
 
 use super::chain::{
-    ChainScratch, DENSE, DEPTHS, DIVERGED, DUPLICATED_IN_INBRED, ExpectedMoves, FIXED, INBRED,
-    Leans, NO_DEPTH, OneCopyMoves, PATCHES, PlaceMoves, RANDOM, STATES, forward_backward,
+    ChainScratch, DENSE, DEPTHS, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM,
+    ExpectedMoves, FIXED, INBRED, Leans, NO_DEPTH, OneCopyMoves, PATCHES, PlaceMoves, RANDOM,
+    STATES, forward_backward,
 };
 use super::cohort::{
     SiteExpectation, SiteRates, SiteSums, WindowSums, real, site_part, whole, window_part,
@@ -14,7 +15,7 @@ use super::depth::{DepthScatter, FromEachDepth, OneCopyDepth};
 use super::evidence::{
     PieceEvidence, STARTING_COPY_DIVERGENCE, STARTING_DIVERSITY, SampleEvidence,
 };
-use super::read_split::{PATCH_SHARES, ReadLikelihoodTable};
+use super::read_split::{DUPLICATED_KINDS, PATCH_SHARES, ReadLikelihood, ReadLikelihoodTable};
 use super::track::{RoundedStates, StateTrack};
 use super::{DetectionSettings, WINDOW_BP};
 use crate::calling::local_inbreeding::model::LARGEST_FALSE_HETEROZYGOTE_RATE;
@@ -105,15 +106,62 @@ struct ExpectedRates {
 /// of a common variant, which one copy explains better, and none would ever be the first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Round {
-    /// The first rounds: a duplication explains a window's sites as well as non-inbred genome
-    /// does, so that depth alone decides between the two.
+    /// The first rounds: as [`Round::DepthDecides`], and all the samples teach where the copies of a
+    /// patch would differ ([`SiteSums::taught_by_all`]).
+    AllTeach,
+    /// The rounds after: a duplication explains a window's sites as well as non-inbred genome does,
+    /// so that depth alone decides between the two.
     DepthDecides,
-    /// The rounds after: the sites speak too.
+    /// The sites speak too.
     AllEvidence,
     /// The last rounds: each sample's states are the mean of what the round found and what they
     /// were. All the samples are judged at once against the round before, so two that depend on
     /// each other can swap answers for ever; halfway steps meet.
     HalfSteps,
+}
+
+/// [`window_part`], where all the samples teach (`taught`) or not.
+#[allow(clippy::too_many_arguments)]
+fn window_part_of(
+    taught: bool,
+    states: &RoundedStates,
+    before: Option<&RoundedStates>,
+    sample: &SampleEvidence,
+    window: usize,
+    one_copy_from_the_others: Option<f64>,
+    leans: Leans,
+) -> WindowSums {
+    let mean_reads = f64::from(sample.mean_reads[window]);
+    let part = window_part(
+        states,
+        before,
+        mean_reads,
+        f64::from(sample.relative_depth[window]),
+        sample.is_empty(window),
+        one_copy_from_the_others,
+        leans,
+    );
+    if taught {
+        part.taught_by_all(states, mean_reads)
+    } else {
+        part
+    }
+}
+
+/// [`site_part`], where all the samples teach (`taught`) or not.
+fn site_part_of(
+    taught: bool,
+    states: &RoundedStates,
+    reads: [u8; 2],
+    likelihood: &ReadLikelihood,
+    frequency: f64,
+) -> SiteSums {
+    let part = site_part(states, reads, likelihood, frequency);
+    if taught && reads != [0, 0] {
+        part.taught_by_all(states, reads, likelihood, frequency)
+    } else {
+        part
+    }
 }
 
 /// What the fit holds of one piece between rounds.
@@ -131,6 +179,8 @@ pub(super) struct PieceState {
     /// Each site's frequency in the round before, which every sample's part was computed with.
     frequencies: Vec<f32>,
     windows: Vec<WindowSums>,
+    /// Whether all the samples teach in this round ([`Round::AllTeach`]).
+    taught: bool,
 }
 
 /// What one sample's pass over one piece leaves for the rates.
@@ -185,6 +235,7 @@ impl PieceState {
             sites: Vec::new(),
             frequencies: vec![0.1; evidence.sites.len()],
             windows: Vec::new(),
+            taught: false,
         }
     }
 
@@ -215,6 +266,7 @@ impl PieceState {
         let tracks = &self.tracks;
         let frequencies = &self.frequencies;
         let leans = &self.leans;
+        let taught = self.taught;
         let one_copy_from_the_others = &self.one_copy_from_the_others;
         let parts: Vec<(Vec<SiteSums>, Vec<WindowSums>)> = (0..evidence.windows)
             .into_par_iter()
@@ -234,19 +286,20 @@ impl PieceState {
                         })
                         .flatten();
                     for (window, states) in track.range(first, end) {
-                        windows[window - first].add(&window_part(
+                        windows[window - first].add(&window_part_of(
+                            taught,
                             states,
                             before.as_ref(),
-                            f64::from(sample.mean_reads[window]),
-                            f64::from(sample.relative_depth[window]),
-                            sample.is_empty(window),
+                            sample,
+                            window,
                             at_window(one_copy_from_the_others, at, window),
                             lean_of(leans, at, window),
                         ));
                         before = Some(*states);
                         for site in evidence.first_site[window]..evidence.first_site[window + 1] {
                             let reads = sample.reads[site];
-                            sites[site - first_site].add(&site_part(
+                            sites[site - first_site].add(&site_part_of(
+                                taught,
                                 states,
                                 reads,
                                 table.of(reads),
@@ -300,6 +353,7 @@ impl PieceState {
         settings: &DetectionSettings,
         kind: Round,
     ) -> Vec<SampleCounts> {
+        self.taught = kind == Round::AllTeach;
         self.sum_the_samples(evidence, table);
         let this = &*self;
         let results: Vec<(StateTrack, SampleCounts)> = (0..samples.len())
@@ -379,13 +433,13 @@ impl PieceState {
         let mut before: Option<RoundedStates> = None;
         let mut depth_before: Option<FromEachDepth> = None;
         for (window, states) in self.tracks[sample].range(0, evidence.windows) {
-            let mean_reads = f64::from(reads.mean_reads[window]);
-            let rest = self.windows[window].without(&window_part(
+            let taught = self.taught;
+            let rest = self.windows[window].without(&window_part_of(
+                taught,
                 states,
                 before.as_ref(),
-                mean_reads,
-                f64::from(reads.relative_depth[window]),
-                reads.is_empty(window),
+                reads,
+                window,
                 at_window(&self.one_copy_from_the_others, sample, window),
                 lean_of(&self.leans, sample, window),
             ));
@@ -434,11 +488,15 @@ impl PieceState {
             log[INBRED] -= own.false_heterozygote * bases;
             log[RANDOM] += -(varying + own.false_heterozygote) * bases
                 + f64::from(reads.unlisted_for_varying[window]);
-            let diverged = dense(private(rest.unseen));
-            log[DIVERGED] += diverged;
-            log[FIXED] += diverged;
+            // When all teach, it is what a patch would show. A distant chromosome is judged by itself:
+            // taught too, it takes half the carriers of a patch, and keeps them.
+            let unseen_by_distant = if taught { 0 } else { rest.unseen };
+            let few_differ = dense(private(unseen_by_distant));
+            log[DIVERGED] += few_differ;
+            log[FIXED] += few_differ;
+            let few_differ = dense(private(rest.unseen));
             for value in &mut log[PATCHES.start..] {
-                *value += diverged;
+                *value += few_differ;
             }
 
             let mut expected = [0.0; 3];
@@ -451,16 +509,28 @@ impl PieceState {
                     continue;
                 }
                 let likelihood = table.of(pair);
-                let part = site_part(states, pair, likelihood, f64::from(self.frequencies[site]));
+                let part = site_part_of(
+                    taught,
+                    states,
+                    pair,
+                    likelihood,
+                    f64::from(self.frequencies[site]),
+                );
                 let judged =
                     SiteExpectation::from_the_others(&self.sites[site], &part, &site_rates)
                         .judge(likelihood, &site_rates);
+                let distant = if taught {
+                    SiteExpectation::from_the_others_alleles(&self.sites[site], &part, &site_rates)
+                        .judge(likelihood, &site_rates)
+                } else {
+                    judged
+                };
                 let weight = f64::from(scratch.overlap[site]);
                 let one_copy = judged.one_copy.map(|value| weight * ln(value));
                 log[INBRED] += one_copy[0];
                 log[RANDOM] += one_copy[1];
-                log[DIVERGED] += one_copy[2];
-                log[FIXED] += weight * ln(judged.fixed);
+                log[DIVERGED] += weight * ln(distant.one_copy[2]);
+                log[FIXED] += weight * ln(distant.fixed);
                 for (sum, value) in patches
                     .iter_mut()
                     .flatten()
@@ -475,16 +545,17 @@ impl PieceState {
                     *sum += weight * ln(*value);
                 }
                 expected[0] += judged.false_heterozygote;
-                expected[1] += judged.chromosomes_differ;
+                expected[1] += distant.chromosomes_differ;
                 expected[2] += judged.copies_differ;
-                new[0] += weight * judged.unheralded * judged.chromosomes_differ;
+                new[0] += weight * distant.unheralded * distant.chromosomes_differ;
                 new[1] += weight * judged.unheralded * judged.copies_differ;
-                new[2] += weight * judged.unheralded * judged.fixed_differs;
+                new[2] += weight * distant.unheralded * distant.fixed_differs;
             }
-            let exposed = bases * private(rest.unseen) / cohort.copy_divergence;
-            log[DIVERGED] += any_density(new[0], exposed, cohort.copy_divergence);
-            log[FIXED] += any_density(new[2], exposed, cohort.copy_divergence);
-            let between_copies = any_density(new[1], exposed, cohort.copy_divergence);
+            let exposed = |unseen: i64| bases * private(unseen) / cohort.copy_divergence;
+            let by_distant = exposed(unseen_by_distant);
+            log[DIVERGED] += any_density(new[0], by_distant, cohort.copy_divergence);
+            log[FIXED] += any_density(new[2], by_distant, cohort.copy_divergence);
+            let between_copies = any_density(new[1], exposed(rest.unseen), cohort.copy_divergence);
             for value in &mut log[PATCHES.start..] {
                 *value += between_copies;
             }
@@ -495,8 +566,18 @@ impl PieceState {
             }
             log[PATCHES.start + DIVERGED] = log[PATCHES.start + RANDOM];
             log[PATCHES.start + FIXED] = log[PATCHES.start + INBRED];
+            // **A duplication says nothing of whether the genome around it is inbred.** Extra copies
+            // that differ from carrier to carrier look like a reference copy with two alleles. Over a
+            // long duplication that added up to certainty, and the sample left it as not inbred.
+            for state in 0..DUPLICATED_KINDS {
+                let [inbred, random] =
+                    [DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM].map(|it| it + state);
+                let either = mean_of_logarithms(&[log[inbred], log[random]]);
+                log[inbred] = either;
+                log[random] = either;
+            }
             scratch.expected_sites.push(expected);
-            if kind == Round::DepthDecides {
+            if matches!(kind, Round::AllTeach | Round::DepthDecides) {
                 let best = log[RANDOM..PATCHES.start]
                     .iter()
                     .copied()

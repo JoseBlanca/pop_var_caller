@@ -265,6 +265,47 @@ fn teaching(states: &RoundedStates) -> u32 {
     states[DIVERGED..].iter().map(|&p| u32::from(p)).sum()
 }
 
+/// **As if a patch were as likely as the one copy each sample seems to have.** Where nearly everybody
+/// has another copy's reads, each sees the others' heterozygotes as a common variant, and pays by
+/// itself for whatever else a patch would show and this one does not: none would ever be the first.
+fn half_in_patches(states: &RoundedStates) -> RoundedStates {
+    let mut states = *states;
+    for around in 0..DENSE.start {
+        let half = states[around] / 2;
+        states[around] -= half;
+        states[PATCHES.start + around] += half;
+    }
+    states
+}
+
+impl SiteSums {
+    /// `self`, with what [`half_in_patches`] teaches of the copies in place of what its states do.
+    pub(super) fn taught_by_all(
+        mut self,
+        states: &RoundedStates,
+        reads: [u8; 2],
+        likelihood: &ReadLikelihood,
+        frequency: f64,
+    ) -> Self {
+        self.arrangements =
+            site_part(&half_in_patches(states), reads, likelihood, frequency).arrangements;
+        self
+    }
+}
+
+impl WindowSums {
+    /// As [`SiteSums::taught_by_all`].
+    pub(super) fn taught_by_all(mut self, states: &RoundedStates, mean_reads: f64) -> Self {
+        self.unseen = unseen(&half_in_patches(states), mean_reads);
+        self
+    }
+}
+
+/// [`WindowSums::unseen`] of one sample.
+fn unseen(states: &RoundedStates, mean_reads: f64) -> i64 {
+    whole(f64::from(teaching(states)) / 255.0 * mean_reads * std::f64::consts::LN_2)
+}
+
 /// One sample's part of a window's sums. `before` is its state in the window before.
 pub(super) fn window_part(
     states: &RoundedStates,
@@ -281,7 +322,6 @@ pub(super) fn window_part(
     let clustered_now = clustered(states);
     let clustered_then = before.map_or(clustered_now, clustered);
     let has_reads = f64::from(u8::from(mean_reads > 0.0));
-    let per_read = std::f64::consts::LN_2;
     // No further than one copy's worth either way, so that one sample's collapsed repeat does not
     // decide for the others.
     let excess = (relative_depth - 1.0).clamp(-1.0, 1.0);
@@ -307,7 +347,7 @@ pub(super) fn window_part(
                         + 2 * (u32::from(states[RANDOM]) + u32::from(states[DIVERGED])),
                 ),
         ),
-        unseen: whole(share(teaching(states)) * mean_reads * per_read),
+        unseen: unseen(states, mean_reads),
         depth_excess: whole(one_copy * excess),
         depth_excess_squared: whole(one_copy * excess * excess),
         depth_samples: whole(one_copy),
@@ -577,6 +617,19 @@ impl SiteExpectation {
             arrangements,
             unheralded,
         }
+    }
+
+    /// The same with nothing known of where the others' copies differ, only of their alleles.
+    pub(super) fn from_the_others_alleles(
+        all: &SiteSums,
+        own: &SiteSums,
+        rates: &SiteRates,
+    ) -> Self {
+        let alleles = |sums: &SiteSums| SiteSums {
+            arrangements: [0; ARRANGEMENTS - 1],
+            ..*sums
+        };
+        Self::from_the_others(&alleles(all), &alleles(own), rates)
     }
 
     /// The sum of `values` over the arrangements in which the copies differ, each by its chance.

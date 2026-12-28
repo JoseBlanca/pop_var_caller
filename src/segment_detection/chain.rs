@@ -132,9 +132,6 @@ pub(super) struct ChainScratch {
     pub posterior: Vec<[f64; STATES]>,
 }
 
-/// A distant chromosome is on one side or on both, as likely.
-const EITHER: f64 = 0.5;
-
 type OneCopyMatrix = [[f64; ONE_COPY_STATES]; ONE_COPY_STATES];
 
 impl OneCopyMoves {
@@ -147,11 +144,12 @@ impl OneCopyMoves {
         let inbred = self.share_inbred();
         let mut matrix = [[0.0; ONE_COPY_STATES]; ONE_COPY_STATES];
         matrix[INBRED][RANDOM] = self.inbred_ends;
-        // The distant chromosome of an inbred stretch is fixed, and that of a non-inbred one is not,
-        // unless the stretch changes there too.
+        // A distant chromosome is on both sides where the genome is inbred, and on one where it is not:
+        // on both as often as the rest of the sample's genome is inbred, where it starts and where it
+        // ends.
         for from in [INBRED, RANDOM] {
-            matrix[from][DIVERGED] = self.diverged_starts * EITHER;
-            matrix[from][FIXED] = self.diverged_starts * EITHER;
+            matrix[from][DIVERGED] = self.diverged_starts * (1.0 - inbred);
+            matrix[from][FIXED] = self.diverged_starts * inbred;
         }
         matrix[FIXED][INBRED] = self.diverged_ends * inbred;
         matrix[FIXED][RANDOM] = self.diverged_ends * (1.0 - inbred);

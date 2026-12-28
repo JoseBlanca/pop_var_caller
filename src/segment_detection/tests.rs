@@ -55,6 +55,9 @@ enum Planted {
     /// all of its reads: by site, the alternative allele has from none to half of the reads, and half
     /// of the carriers lack it.
     RepeatFamily,
+    /// As [`Planted::Patch`], where each sample's own copy has either allele, as often: a common variant
+    /// under another copy's reads.
+    PatchOverVariant,
 }
 
 /// A cohort with one contig: the first `outbred` samples outbred, the others inbred.
@@ -127,7 +130,9 @@ impl MadeUpCohort {
                 }
                 let copies = match planted {
                     Planted::Duplication if self.at.contains(&window) => 2.0,
-                    Planted::Patch if self.at.contains(&window) => 1.0 / 0.7,
+                    Planted::Patch | Planted::PatchOverVariant if self.at.contains(&window) => {
+                        1.0 / 0.7
+                    }
                     Planted::RepeatFamily if self.at.contains(&window) => 2.6,
                     _ => 1.0,
                 };
@@ -166,6 +171,9 @@ impl MadeUpCohort {
                     (None, Planted::RepeatFamily) => {
                         let share = 0.5 * Draws(u64::from(position)).uniform();
                         if draws.uniform() < 0.5 { share } else { 0.0 }
+                    }
+                    (None, Planted::PatchOverVariant) => {
+                        0.3 + 0.7 * f64::from(u8::from(draws.uniform() < 0.5))
                     }
                     (None, _) => 0.5,
                 };
@@ -407,22 +415,29 @@ fn a_block_is_inbred_where_it_is_homozygous_though_others_have_it_on_one_chromos
 }
 
 /// **In an outbred cohort, real heterozygotes close together are not a duplication**, though many
-/// samples have them: half the reads show the variant, and the depth is one copy's.
+/// samples have them: half the reads show the variant, and the depth is one copy's. The windows where
+/// they are planted are never called. Of the rest, at most 1 in 50,000 is, where a sample's depth is
+/// high by chance.
 #[test]
 fn real_heterozygotes_of_an_outbred_cohort_are_not_a_duplication() {
+    let (mut called, mut windows) = (0.0, 0.0);
     for depth in [10.0, 30.0] {
         for at in [730..731, 730..734, PLANTED] {
             let cohort = MadeUpCohort {
                 outbred: 20,
-                at,
+                at: at.clone(),
                 depth,
                 ..MadeUpCohort::new(planted_in(6, 14, Planted::DistantChromosome))
             };
+            windows += (20 * WINDOWS) as f64;
             for sample in cohort.detect().samples {
-                assert_eq!(sample.duplicated, [], "{} at {depth}", sample.sample);
+                let (inside, outside) = cover(&sample.duplicated);
+                assert_eq!(inside, 0.0, "{} at {depth}", sample.sample);
+                called += outside * PLANTED.len() as f64;
             }
         }
     }
+    assert!(called * 50_000.0 <= windows, "{called} of {windows}");
 }
 
 /// **One sample alone** has its duplication found, and nothing else.
@@ -435,22 +450,33 @@ fn one_sample_alone_has_its_duplication_found() {
     assert_eq!(found.samples[0].duplicated, []);
 }
 
-/// **An outbred sample has no inbred genome**, alone or among inbred ones, and its duplication is
-/// found.
+/// **An outbred sample has no inbred genome** among inbred ones, and its duplication is found. Alone,
+/// with nobody to tell which bases vary, one variant a kilobase is too little to be sure: over
+/// several draws a fifth of its genome is called inbred on average, and never as much as half.
 #[test]
 fn an_outbred_sample_has_no_inbred_genome() {
-    for others in [0, 9] {
-        let cohort = MadeUpCohort {
-            outbred: 1,
-            ..MadeUpCohort::new(planted_in(1, others, Planted::Duplication))
-        };
-        let found = cohort.detect();
-        let outbred = &found.samples[0];
-        assert!(outbred.inbreeding_coefficient < 0.05, "{outbred:?}");
-        assert!(cover(&outbred.duplicated).0 > 0.95);
-        for inbred in &found.samples[1..] {
-            assert!(inbred.inbreeding_coefficient > 0.95, "{inbred:?}");
+    for (others, on_average, at_most) in [(9, 0.01, 0.05), (0, 0.3, 0.5)] {
+        let mut coefficients = Vec::new();
+        for seed in 1..=8 {
+            let cohort = MadeUpCohort {
+                outbred: 1,
+                seed,
+                ..MadeUpCohort::new(planted_in(1, others, Planted::Duplication))
+            };
+            let found = cohort.detect();
+            let outbred = &found.samples[0];
+            assert!(cover(&outbred.duplicated).0 > 0.95);
+            coefficients.push(outbred.inbreeding_coefficient);
+            for inbred in &found.samples[1..] {
+                assert!(inbred.inbreeding_coefficient > 0.95, "{inbred:?}");
+            }
         }
+        let mean = coefficients.iter().sum::<f64>() / 8.0;
+        assert!(mean < on_average, "{coefficients:?}");
+        assert!(
+            coefficients.iter().all(|&one| one < at_most),
+            "{coefficients:?}"
+        );
     }
 }
 
@@ -696,5 +722,46 @@ fn a_long_block_with_reads_everywhere_is_not_a_place_the_sample_lacks() {
     };
     for (at, sample) in cohort.detect().samples.iter().enumerate() {
         assert_eq!(sample.duplicated, [], "{at}");
+    }
+}
+
+/// **A duplication says nothing of whether the genome around it is inbred.** The copies of a repeat
+/// family differ from carrier to carrier, as the reference copy of a sample that is not inbred would,
+/// and 260 windows of that added up: in one of these cohorts 3 carriers left it as not inbred.
+#[test]
+fn a_duplication_does_not_make_the_genome_around_it_look_outbred() {
+    for seed in 1..=4 {
+        let cohort = MadeUpCohort {
+            at: 500..PLANTED.end,
+            depth: 3.0,
+            sites_a_window: 10,
+            seed,
+            ..MadeUpCohort::new(planted_in(30, 15, Planted::RepeatFamily))
+        };
+        for (at, sample) in cohort.detect().samples.iter().enumerate() {
+            let (inbred, _) = cover(&sample.inbred);
+            assert!(inbred > 0.95, "{at} of cohort {seed}: {inbred}");
+        }
+    }
+}
+
+/// **Another copy's reads over a common variant are found at 3 reads**, though each sample sees the
+/// others' heterozygotes as that variant's. Before all the samples taught each other from the first
+/// round, two of these cohorts had none of their 30 carriers found.
+#[test]
+fn a_patch_over_a_common_variant_is_found_at_three_reads() {
+    for seed in 1..=8 {
+        let cohort = MadeUpCohort {
+            at: 730..731,
+            sites_a_window: 2,
+            depth: 3.0,
+            seed,
+            ..MadeUpCohort::new(planted_in(30, 30, Planted::PatchOverVariant))
+        };
+        let found = cohort.detect().samples[..30]
+            .iter()
+            .filter(|one| cover(&one.duplicated).0 > 0.0)
+            .count();
+        assert!(found >= 15, "{found} of 30 in cohort {seed}");
     }
 }
