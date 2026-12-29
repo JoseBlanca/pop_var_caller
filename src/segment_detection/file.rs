@@ -52,6 +52,17 @@ pub struct DuplicatedSegments {
 }
 
 impl DuplicatedSegments {
+    /// The segments given with their contig's index, each contig's in increasing position and
+    /// apart from one another.
+    #[must_use]
+    pub fn from_segments(segments: impl IntoIterator<Item = (u32, DuplicatedSegment)>) -> Self {
+        let mut by_contig: BTreeMap<u32, Vec<DuplicatedSegment>> = BTreeMap::new();
+        for (contig, segment) in segments {
+            by_contig.entry(contig).or_default().push(segment);
+        }
+        Self { by_contig }
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.by_contig.is_empty()

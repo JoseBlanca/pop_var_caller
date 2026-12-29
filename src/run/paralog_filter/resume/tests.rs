@@ -37,8 +37,25 @@ fn the_metadata(inbreeding: &[InbreedingF]) -> VcfHeaderMetadata {
         decide(NeighbourEvidenceSwitch::On, &coefficients, ploidy)
             .with_window_bytes(123_456_789)
             .with_window_floor(250_000)
-            .with_path_agreement(PathAgreement::try_new(0.7).expect("a share")),
+            .with_path_agreement(PathAgreement::try_new(0.7).expect("a share"))
+            .with_duplicated_segments(vec![
+                DuplicatedSegments::default(),
+                DuplicatedSegments::from_segments([
+                    (0, a_duplicated_segment(10, 90)),
+                    (0, a_duplicated_segment(200, 250)),
+                    (1, a_duplicated_segment(1_500, 1_999)),
+                ]),
+            ]),
     )
+}
+
+fn a_duplicated_segment(first: u64, last: u64) -> DuplicatedSegment {
+    DuplicatedSegment {
+        first,
+        last,
+        copies: 4.0 / 3.0,
+        probability: 0.1 + 0.2,
+    }
 }
 
 /// **A resume point comes back as the values calling handed the filter**, bit for bit: the
@@ -130,6 +147,22 @@ fn a_resume_point_is_read_back_as_it_was_written() {
     assert_eq!(back.ploidy, ploidy);
     assert_eq!(back.walked, Some(walked));
     assert_eq!(back.spill.entries_written(), spill.entries_written());
+}
+
+/// **A manifest whose duplicated segments are not one entry a sample is refused**: a sample's
+/// segments given to another would leave the wrong one out of refinement.
+#[test]
+fn duplicated_segments_of_another_number_of_samples_are_refused() {
+    let inbreeding = vec![InbreedingF::try_new(0.5).expect("a fraction"); 2];
+    let metadata = the_metadata(&inbreeding);
+    let decision = metadata.neighbour_evidence().expect("a decision");
+    let read_back = RefinementParts::of(decision).into_decision(&inbreeding);
+    assert_eq!(read_back.expect("one entry a sample"), *decision);
+    let one_sample_more = vec![inbreeding[0]; 3];
+    assert!(matches!(
+        RefinementParts::of(decision).into_decision(&one_sample_more),
+        Err(ResumeError::Invalid { .. })
+    ));
 }
 
 /// **A manifest from a build whose spill is laid out otherwise is refused**, rather than its

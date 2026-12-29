@@ -1228,6 +1228,71 @@ fn a_duplicated_segment_leaves_only_its_carrier_uncalled() {
     }
 }
 
+/// **A run with refinement and segments that is resumed writes what an unbroken one writes, the
+/// carrier still `./.` in its duplicated segment.** The run stops in the writing pass, on a
+/// refinement window of one byte, and `resume-calling` finishes it at the default size.
+#[test]
+fn a_resumed_run_leaves_the_carriers_duplicated_segment_uncalled() {
+    use crate::cli::resume_calling::{ResumeCallingArgs, run_resume_calling};
+    use crate::neighbour_evidence::windows::DEFAULT_WINDOW_BYTES;
+
+    let cohort = crate::cli::test_fixtures::a_varying_cohort_on_disk();
+    let args = psps_of_a_cohort_that_varies(&cohort);
+    let whole_contig = crate::segment_detection::file::DuplicatedSegments::of_one(
+        0,
+        1,
+        crate::cli::test_fixtures::VARYING_CONTIG.1 as u64,
+    );
+    let mut unbroken = with_the_first_sample_duplicated(&args, whole_contig, "unbroken.vcf");
+    unbroken.advanced.refine_genotypes = true;
+    // The filter must run for the run to have a spill to be resumed from; no record reaches this.
+    unbroken.advanced.hidden_dup_fdr = 1e-12;
+    run_call_from_psps(&unbroken).expect("the cohort calls with segments and refinement");
+
+    let scratch = args.output.with_file_name("scratch");
+    std::fs::create_dir_all(&scratch).expect("the scratch directory");
+    let mut stopped = unbroken.clone();
+    stopped.output = args.output.with_file_name("stopped.vcf");
+    stopped.advanced.refine_window_bytes = 1;
+    stopped.calling.tmp_dir = Some(scratch.clone());
+    run_call_from_psps(&stopped).expect_err("refinement cannot fit a one-byte window");
+    let kept: Vec<_> = std::fs::read_dir(&scratch)
+        .expect("the directory lists")
+        .map(|entry| entry.expect("an entry").path())
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let resumed = args.output.with_file_name("resumed.vcf");
+    run_resume_calling(&ResumeCallingArgs {
+        scratch_dir: kept[0].clone(),
+        output: resumed.clone(),
+        threads: 0,
+        force: false,
+        log: Some(args.output.with_file_name("resumed.log")),
+        keep_tmp_on_error: false,
+        refine_window_bytes: Some(DEFAULT_WINDOW_BYTES),
+        refine_window_floor: None,
+        refine_margin_density: None,
+        refine_core_floor: None,
+        phase_min_path_agreement: None,
+    })
+    .expect("the run resumes and finishes");
+
+    let records = |path: &Path| -> Vec<String> {
+        comparable_lines_of(path)
+            .0
+            .into_iter()
+            .filter(|line| !line.starts_with('#'))
+            .collect()
+    };
+    let expected = records(&unbroken.output);
+    assert!(!expected.is_empty());
+    for line in &expected {
+        let carrier = line.split('\t').nth(9).expect("the first sample's column");
+        assert!(carrier.starts_with("./."), "{line}");
+    }
+    assert_eq!(records(&resumed), expected);
+}
+
 /// **A segments file made for other psps is refused**, before anything is called.
 #[test]
 fn a_segments_file_of_other_psps_is_refused() {

@@ -301,8 +301,11 @@ without that same file: they describe the samples without their duplicated segme
   multiplies it by the reads of that same window, which would otherwise count twice.
 - **The final filter** uses the corrected model of §3 when it is given segments, and today's model
   when it is not. The report's §10 has the comparison.
-- **`--refine-genotypes` is refused together with `--segments`** for now: it fills genotypes of
-  samples without reads from the sites around, and would fill these.
+- **`--refine-genotypes` leaves a sample out of the records that touch one of its duplicated
+  segments** (2026-12-29): its `./.` stays, and no other sample copies it there. Refinement fills
+  genotypes of samples without reads from the sites around, and free to do so it wrote more wrong
+  variants than right ones there in two of four simulated cohorts at 3 reads (the report's §19).
+  The segments are kept with the run's scratch, so `resume-calling` leaves the same samples out.
 
 ### 7.5 The ends of a duplicated segment
 

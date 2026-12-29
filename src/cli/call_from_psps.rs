@@ -853,8 +853,6 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         },
     );
     let decision = match &segments {
-        // TODO before merging: remove. The measurement's arm where refinement fills them in.
-        Some(_) if std::env::var_os("PVC_TEST_REFINE_FILLS").is_some() => decision,
         Some(segments) => decision.with_duplicated_segments(segments.duplicated()),
         None => decision,
     };

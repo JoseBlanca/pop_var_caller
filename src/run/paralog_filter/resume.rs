@@ -36,6 +36,7 @@ use crate::neighbour_evidence::stage::NeighbourEvidenceDecision;
 use crate::neighbour_evidence::windows::{MarginThinning, WindowSizes};
 use crate::region_typing::GenomeRegions;
 use crate::regions::{ContigBounds, Region};
+use crate::segment_detection::file::{DuplicatedSegment, DuplicatedSegments};
 use crate::types::{InbreedingF, Ploidy};
 use crate::vcf::header::{HeaderContig, VcfHeaderMetadata};
 use crate::window_coverage::SampleHistogram;
@@ -426,6 +427,45 @@ struct RefinementParts {
     margin_density_thousandths: Option<u32>,
     path_agreement_bits: u64,
     reads_in_draw: bool,
+    /// Each sample's duplicated segments (`--segments`), in the run's sample order, so that the
+    /// resumed run too leaves each sample as calling wrote it inside its own. Absent for a run
+    /// given none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    duplicated: Option<Vec<Vec<DuplicatedParts>>>,
+}
+
+/// One duplicated segment of one sample; positions 1-based, both ends inside.
+#[derive(Serialize, Deserialize)]
+struct DuplicatedParts {
+    contig: u32,
+    first: u64,
+    last: u64,
+    copies_bits: u64,
+    probability_bits: u64,
+}
+
+impl DuplicatedParts {
+    fn of(contig: u32, segment: &DuplicatedSegment) -> Self {
+        Self {
+            contig,
+            first: segment.first,
+            last: segment.last,
+            copies_bits: segment.copies.to_bits(),
+            probability_bits: segment.probability.to_bits(),
+        }
+    }
+
+    fn into_segment(self) -> (u32, DuplicatedSegment) {
+        (
+            self.contig,
+            DuplicatedSegment {
+                first: self.first,
+                last: self.last,
+                copies: f64::from_bits(self.copies_bits),
+                probability: f64::from_bits(self.probability_bits),
+            },
+        )
+    }
 }
 
 impl RefinementParts {
@@ -445,6 +485,18 @@ impl RefinementParts {
                 .map(|thinning| thinning.thousandths_per_kb.get()),
             path_agreement_bits: decision.path_agreement.get().to_bits(),
             reads_in_draw: decision.reads_in_draw,
+            duplicated: (!decision.duplicated.is_empty()).then(|| {
+                decision
+                    .duplicated
+                    .iter()
+                    .map(|sample| {
+                        sample
+                            .iter()
+                            .map(|(contig, segment)| DuplicatedParts::of(contig, segment))
+                            .collect()
+                    })
+                    .collect()
+            }),
         }
     }
 
@@ -458,6 +510,22 @@ impl RefinementParts {
                 what: "the phase path agreement".to_string(),
                 why: "not a share in (0, 1]".to_string(),
             })?;
+        let duplicated: Vec<DuplicatedSegments> = self
+            .duplicated
+            .unwrap_or_default()
+            .into_iter()
+            .map(|sample| {
+                DuplicatedSegments::from_segments(
+                    sample.into_iter().map(DuplicatedParts::into_segment),
+                )
+            })
+            .collect();
+        if !duplicated.is_empty() && duplicated.len() != inbreeding.len() {
+            return Err(ResumeError::Invalid {
+                what: "the duplicated segments".to_string(),
+                why: format!("{} for {} samples", duplicated.len(), inbreeding.len()),
+            });
+        }
         Ok(NeighbourEvidenceDecision {
             ran: self.ran,
             why: self.why,
@@ -482,8 +550,7 @@ impl RefinementParts {
             // The memory check is not kept: a resumed run reads its own limit, and names its own
             // scratch directory.
             memory_watch: crate::neighbour_evidence::peak::MemoryWatch::default(),
-            // TODO before merging: a resumed run must know them, or it fills them in.
-            duplicated: std::sync::Arc::from([]),
+            duplicated: duplicated.into(),
         })
     }
 }

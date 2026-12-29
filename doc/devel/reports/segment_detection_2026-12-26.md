@@ -968,10 +968,11 @@ At 3 reads refinement writes 2.09 million genotypes more, and 9,469 more of them
 There is no truth to say how many are false, and refinement without segments was not run on the tomato,
 so how much of the rise is refinement's own is not measured there.
 
-### What the change still lacks
+### Finished since (2026-12-29)
 
-- `pvc resume-calling` does not know the segments, so a resumed run would fill them in.
-- The measurement's switch (`PVC_TEST_REFINE_FILLS`) has to come out.
-- Only the tests of the refinement stage were run (27 passed, one of them new), not the whole suite.
+- `pvc resume-calling` keeps the segments: a run stopped in its writing pass and resumed writes the
+  records an unbroken run writes, the carriers still `./.` (one new end-to-end test).
+- The measurement's switch (`PVC_TEST_REFINE_FILLS`) is out. The arm *free to fill* in the script
+  below ran with commit f12041cc and cannot be run with later ones.
 
 Scripts: `scripts/segment_detection/refine_with_segments_{run.sh,score.py,tomato.py}`.
