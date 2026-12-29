@@ -75,10 +75,21 @@ def pvc_generate_psps(ctx, reference, catalog, alignments_by_sample, regions, ou
     return cmds
 
 
-def pvc_estimate_parameters(ctx, reference, catalog, psps, out, log, inbreeding=None):
-    """`inbreeding` states one F for every sample (`--inbreeding`) instead of fitting each one's."""
+def pvc_detect_segments(ctx, reference, psps, out, log):
+    """Each sample's duplicated and inbred segments, for `--segments` in the fit and the calling."""
+    psp_args = " ".join(f"--psp {q(p)}" for p in psps)
+    return ("detect_segments",
+            f"{q(ctx.pvc_bin)} detect-segments --reference {q(reference)} {psp_args} "
+            f"--threads {ctx.threads} --output {q(out)} --log {q(log)} --force")
+
+
+def pvc_estimate_parameters(ctx, reference, catalog, psps, out, log, inbreeding=None,
+                            segments=None):
+    """`inbreeding` states one F for every sample (`--inbreeding`) instead of fitting each one's;
+    `segments` is `detect-segments`' file."""
     psp_args = " ".join(f"--psp {q(p)}" for p in psps)
     stated = f"--inbreeding {inbreeding} " if inbreeding is not None else ""
+    stated += f"--segments {q(segments)} " if segments else ""
     return ("estimate_parameters",
             f"{q(ctx.pvc_bin)} estimate-parameters --reference {q(reference)} "
             f"--catalog {q(catalog)} {psp_args} {stated}--threads {ctx.threads} --output {q(out)} "

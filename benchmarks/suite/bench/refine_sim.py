@@ -16,7 +16,8 @@ than tomato's: a harder test than a real cross (owner, 2026-11-05).
 | stage                                          | kind       | made                 |
 |------------------------------------------------|------------|----------------------|
 | haplotypes (msprime), simulate, map, coverage  | input      | once                 |
-| pvc: psps, parameters, calls off and on        | pvc        | every pvc commit     |
+| pvc: psps, parameters, calls off and on,       | pvc        | every pvc commit     |
+| without and with `detect-segments`' file       |            |                      |
 | GATK; GATK then Beagle 4.1; STITCH             | competitor | once                 |
 | scoring, each call set                         | score      | with its call set    |
 
@@ -52,7 +53,10 @@ Simulated. Three cohorts over one drawn 4 Mb genome (STR segments and bundles, S
 mapped with minimap2: an F2 (two inbred parents at 30×, 100 F2 at 1×, one crossover per contig per
 meiosis, so recombination far denser than in a real chromosome), and two natural populations from a
 coalescent simulation (msprime), 400 samples each, 100 at each of 30×, 10×, 5× and 2×, one outbred
-and one selfing to F = 0.9. pvc fits its parameters, then calls with refinement off and on. The
+and one selfing to F = 0.9. pvc fits its parameters, then calls with refinement off and on;
+and the same with the segments of `detect-segments` given to the fit and the calling (no sample
+carries a duplication here, so they show what the inbred segments bring and what a wrongly found
+duplication costs). The
 `depth` column is the group of samples. Competitors: GATK; GATK then Beagle 4.1 from GATK's
 genotype likelihoods; STITCH from the reads at GATK's SNP sites (SNPs only). Beagle and STITCH are
 given the simulation's true recombination rate and effective size. Genotypes are scored by
@@ -64,7 +68,11 @@ heterozygotes of one phase set.
 GENOME = "genome_bp=4000000 contigs=4"
 SLICE_GENOME = "genome_bp=300000 contigs=1 segments_per_period=10 bundles=10"
 MSPRIME = "uv run --no-project --python 3.12 --with msprime==1.3.3 python"
-ARMS = {"off": "pvc (refinement off)", "on": "pvc (refinement on)"}
+ARMS = {"off": "pvc (refinement off)", "on": "pvc (refinement on)",
+        "segments": "pvc (segments, refinement off)",
+        "segments_on": "pvc (segments, refinement on)"}
+# The arms that fit and call with `detect-segments`' file (the duplicated and inbred segments).
+SEGMENT_ARMS = ("segments", "segments_on")
 # The simulated reads are made once and kept. Their fingerprint is the settings and this number, not
 # the simulator's or the haplotype script's source: a change to either does not remake them. Raise
 # it when such a change should reach the benchmark. The sources' checksums are kept in the step's
@@ -221,10 +229,24 @@ def _configuration(ctx, cfg, settings, inbreeding, groups):
                           "generate-psps")
                 + time_rows(dict(base, caller="pvc", caller_version=ctx.version("pvc")), m_fit,
                             "estimate-parameters"))
+        segments = os.path.join(d, "segments.txt")
+        params_segments = os.path.join(d, "fitted_with_segments.parameters.toml")
+        m_detect = run_commands([callers.pvc_detect_segments(
+            ctx, reference, psps, segments, os.path.join(d, "detect.log"))], logs)
+        _, fit_segments = callers.pvc_estimate_parameters(
+            ctx, reference, catalog, psps, params_segments, os.path.join(d, "fit_segments.log"),
+            segments=segments)
+        m_fit_segments = run_commands([("estimate_parameters_segments", fit_segments)], logs)
+        with_segments = dict(base, caller="pvc (segments)", caller_version=ctx.version("pvc"))
+        rows += (time_rows(with_segments, m_detect, "detect-segments")
+                 + time_rows(with_segments, m_fit_segments, "estimate-parameters"))
         for arm, label in ARMS.items():
+            extra = "--refine-genotypes" if arm.endswith("on") else ""
+            if arm in SEGMENT_ARMS:
+                extra = f"--segments {q(segments)} {extra}".strip()
             _, command = callers.pvc_call_from_psps(
                 ctx, reference, catalog, psps, calls[arm], os.path.join(d, f"call_{arm}.log"),
-                parameters=params, extra="--refine-genotypes" if arm == "on" else "")
+                parameters=params_segments if arm in SEGMENT_ARMS else params, extra=extra)
             m_call = run_commands([(f"call_from_psps_refine_{arm}", command)], logs)
             rows += time_rows(dict(base, caller=label, caller_version=ctx.version("pvc")), m_call,
                               "call-from-psps")
