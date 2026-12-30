@@ -1068,6 +1068,16 @@ with 6960d741 and **26,667 now, 709 fewer than merged**. It has 2.5 Mb called du
 In the other 62 accessions at 3 reads, 3,961 heterozygotes agree with all reads for 3,916 before, and
 16,878 do not for 16,332.
 
+### Without segments
+
+Of these corrections only the coverage model (3c70e1c8) is used without segments. The same F2 called
+again without them has an identical fit, and with refinement 102,836 right SNP genotypes for 102,861,
+683 wrong for 728, 134,067 right STR genotypes for 133,905 and 955 wrong for 954. Between one and
+four records appear or disappear, of about 2,650.
+
+The accuracy benchmarks of humans, stutter and inbreeding ran with 1deb25cb, before the corrections:
+their 14,536 results are identical to those of `principled` (59f86354). They use no segments.
+
 ### Limits
 
 - Outbred cohorts at 3 reads lose 20 carriers of 324 against the merged detection.
