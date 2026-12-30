@@ -572,7 +572,14 @@ impl PieceState {
             // would have patches wherever they show no difference.
             let by_copies = exposed(rest.unseen);
             let in_patches = any_density(new[1], by_copies, mean, mean);
-            let in_duplicated = any_density(new[1], by_copies, mean, differ_here);
+            // **The carriers share the price of a place without differences.** The first of them pays it whole,
+            // at the cohort's mean, and each of the rest given those before it: on average over who comes
+            // first, one part in as many as they are. If each took the others' as already paid, two samples
+            // could hold each other up in a duplication that neither has, and a sample alone could be held up
+            // by the small doubts about many.
+            let first = 1.0 / (1.0 + real(rest.carriers).max(0.0));
+            let in_duplicated = first * in_patches
+                + (1.0 - first) * any_density(new[1], by_copies, mean, differ_here);
             for value in &mut log[PATCHES] {
                 *value += in_patches;
             }
