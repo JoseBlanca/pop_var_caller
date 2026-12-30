@@ -36,6 +36,7 @@ mod accumulator;
 /// observation cache (`run::cohort_merge::observation_cache`) walks every record through it.
 pub mod depth;
 mod depth_grid;
+pub(crate) use depth_grid::depth_grid_bin_around;
 pub mod histogram_line;
 
 #[cfg(test)]

@@ -55,7 +55,7 @@
 
 use thiserror::Error;
 
-use crate::window_coverage::CoverageByGcHistogram;
+use crate::window_coverage::{CoverageByGcHistogram, depth_grid_bin_around};
 
 /// Default minimum tile count for a GC bin's curve value to be trusted;
 /// thinner bins are gap-filled from neighbours (prototype `>= 50`).
@@ -464,16 +464,25 @@ fn validate_config(cfg: &CoverageFitConfig) -> Result<(), CoverageModelError> {
 /// either side.
 ///
 /// A window's depth is averaged over its covered bases, so every window where no two reads overlap
-/// has a depth of exactly 1, however few its reads are. All of them share one bin, while the
-/// one-copy peak spreads over dozens. In shallow samples that bin can hold more windows than any
-/// bin of the peak: in 3 of 63 tomato accessions at 3 reads a position it held 24 in 1,000 and the
+/// has a depth of exactly 1, however few its reads are. All of them share a bin or two, while the
+/// one-copy peak spreads over dozens. In shallow samples those can hold more windows than any
+/// bin of the peak: in 3 of 63 tomato accessions at 3 reads a position one held 24 in 1,000 and the
 /// fullest bin of the peak 22 or 23, which put the mode at a third of the median.
+///
+/// **Two bins when the edge between them is near 1**: windows are counted on a finer grid first, and
+/// the count of the grid's bin that has 1 in it is shared out to every bin here that it overlaps
+/// ([`depth_grid_bin_around`]). On simulated F2 at one read a base, cutting down one of the two left
+/// 388,172 windows in the other, where the fullest bin of the peak had 87,684.
 fn without_windows_of_single_reads(depth_marginal: &[u64], depth_bin_width: f64) -> Vec<u64> {
     let mut marginal = depth_marginal.to_vec();
-    let one = (1.0 / depth_bin_width) as usize;
-    if one >= 1 && one + 1 < marginal.len() {
-        let beside = (marginal[one - 1] + marginal[one + 1]) / 2;
-        marginal[one] = marginal[one].min(beside);
+    let (low, high) = depth_grid_bin_around(1.0);
+    let first = (low / depth_bin_width) as usize;
+    let last = (high / depth_bin_width) as usize;
+    if first >= 1 && last + 1 < marginal.len() {
+        let beside = (marginal[first - 1] + marginal[last + 1]) / 2;
+        for bin in &mut marginal[first..=last] {
+            *bin = (*bin).min(beside);
+        }
     }
     marginal
 }
@@ -877,6 +886,29 @@ mod tests {
         let model = SingleCopyCoverageModel::fit(&h, &CoverageFitConfig::default()).expect("fit");
         assert!(
             approx(model.single_copy_scale(), 3.05, 0.06),
+            "{}",
+            model.single_copy_scale()
+        );
+    }
+
+    /// The same where the edge between two bins is near a depth of 1, and the pile is in both.
+    #[test]
+    fn windows_of_single_reads_in_two_bins_are_not_the_one_copy_peak() {
+        // One of the simulated F2 samples: the edge is at 1.0025.
+        let width = 0.037_13;
+        let mut tiles = vec![
+            (0.25, 1.0 - 0.5 * width, 900),
+            (0.25, 1.0 + 0.5 * width, 2_400),
+        ];
+        for bin in 28..110 {
+            let depth = (f64::from(bin) + 0.5) * width;
+            let count = 600.0 * (-0.5 * ((depth - 1.6) / 0.45).powi(2)).exp();
+            tiles.push((0.25, depth, count as u32));
+        }
+        let h = hist(1, 400, width, 500, &tiles);
+        let model = SingleCopyCoverageModel::fit(&h, &CoverageFitConfig::default()).expect("fit");
+        assert!(
+            approx(model.single_copy_scale(), 1.6, 0.06),
             "{}",
             model.single_copy_scale()
         );
