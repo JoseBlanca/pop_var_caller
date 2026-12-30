@@ -522,6 +522,10 @@ pub(super) struct SiteExpectation {
     /// Of the chance that a copy differs here, the part that rests on how often copies differ, and
     /// not on what the other samples show.
     unheralded: f64,
+    /// The chance that the other carriers' copies differ here because copies do, and not because the
+    /// place varies among everybody: in an outbred cohort most of the differences are of that kind,
+    /// and a sample's own are not counted either ([`SiteExpectation::unheralded`]).
+    pub others_differ: f64,
 }
 
 /// The rates the expectation of a site rests on.
@@ -599,6 +603,7 @@ impl SiteExpectation {
         };
         let mut arrangements = prior;
         let mut unheralded = q * rates.copy_divergence / carries;
+        let mut others_differ = 0.0;
         if others.arrangements.iter().any(|&sum| sum != 0) {
             let top = others
                 .arrangements
@@ -615,6 +620,11 @@ impl SiteExpectation {
                 *value *= exp(evidence - top);
                 total += *value;
             }
+            others_differ = unheralded
+                * known[VARIES_EXTRA_ALTERNATIVE..=ALTERNATIVE_EXTRA_REFERENCE]
+                    .iter()
+                    .sum::<f64>()
+                / total.max(f64::MIN_POSITIVE);
             // Where others carry such a copy, it is mostly the same one.
             let own_copy = rates.own_copy_share;
             for (value, known) in arrangements.iter_mut().zip(known) {
@@ -629,6 +639,7 @@ impl SiteExpectation {
             frequency: p,
             arrangements,
             unheralded,
+            others_differ,
         }
     }
 

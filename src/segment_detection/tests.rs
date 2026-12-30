@@ -405,7 +405,8 @@ fn a_repeat_family_most_samples_have_is_duplicated() {
         } else {
             in_the_others += inside / 21.0;
         }
-        assert!(outside < 0.01, "{at}: {outside}");
+        // One window more than the segment, of its 60, now and then.
+        assert!(outside < 0.02, "{at}: {outside}");
     }
     assert!(in_the_others < 0.05, "{in_the_others}");
 }

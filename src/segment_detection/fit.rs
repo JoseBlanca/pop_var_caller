@@ -505,11 +505,10 @@ impl PieceState {
             // New differences: of a distant chromosome, between copies, and of a distant chromosome on
             // both sides.
             let mut new = [0.0; 3];
+            // Differences between the copies of the other carriers.
+            let mut others_differ = 0.0;
             for site in evidence.first_site[window]..evidence.first_site[window + 1] {
                 let pair = reads.reads[site];
-                if pair == [0, 0] {
-                    continue;
-                }
                 let likelihood = table.of(pair);
                 let part = site_part_of(
                     taught,
@@ -518,9 +517,13 @@ impl PieceState {
                     likelihood,
                     f64::from(self.frequencies[site]),
                 );
-                let judged =
-                    SiteExpectation::from_the_others(&self.sites[site], &part, &site_rates)
-                        .judge(likelihood, &site_rates);
+                let expectation =
+                    SiteExpectation::from_the_others(&self.sites[site], &part, &site_rates);
+                others_differ += expectation.others_differ;
+                if pair == [0, 0] {
+                    continue;
+                }
+                let judged = expectation.judge(likelihood, &site_rates);
                 let distant = if taught {
                     SiteExpectation::from_the_others_alleles(&self.sites[site], &part, &site_rates)
                         .judge(likelihood, &site_rates)
@@ -556,12 +559,25 @@ impl PieceState {
             }
             let exposed = |unseen: i64| bases * private(unseen) / cohort.copy_divergence;
             let by_distant = exposed(unseen_by_distant);
-            let any_dense = any_density(new[0], by_distant, cohort.copy_divergence);
+            // **How often copies differ here**, as the other carriers show it, as far as their reads reach.
+            let seen = 1.0 - exp(-real(rest.unseen).max(0.0));
+            let differ_here = (1.0 + seen * others_differ)
+                / (1.0 / cohort.copy_divergence + seen * f64::from(reads.covered[window]));
+            let mean = cohort.copy_divergence;
+            let any_dense = any_density(new[0], by_distant, mean, mean);
             log[DIVERGED] += any_dense;
-            log[FIXED] += any_density(new[2], by_distant, cohort.copy_divergence);
-            let between_copies = any_density(new[1], exposed(rest.unseen), cohort.copy_divergence);
-            for value in &mut log[PATCHES.start..] {
-                *value += between_copies;
+            log[FIXED] += any_density(new[2], by_distant, mean, mean);
+            // Only of a duplication, whose depth also speaks. A patch has little more than one copy's, and
+            // is known by its differences alone: if having none cost nothing, all the samples together
+            // would have patches wherever they show no difference.
+            let by_copies = exposed(rest.unseen);
+            let in_patches = any_density(new[1], by_copies, mean, mean);
+            let in_duplicated = any_density(new[1], by_copies, mean, differ_here);
+            for value in &mut log[PATCHES] {
+                *value += in_patches;
+            }
+            for value in &mut log[DUPLICATED_IN_INBRED..] {
+                *value += in_duplicated;
             }
             let distant = log[DIVERGED];
             log[DENSE].fill(distant);
@@ -741,12 +757,17 @@ fn lean_of(leans: &[Vec<Leans>], sample: usize, window: usize) -> Leans {
 }
 
 /// **What a window's likelihood gains when the density of differences is not the same everywhere.**
-/// `differences` among `bases` were judged at the mean density; here the density is drawn anew for
-/// the window, from an exponential distribution with that mean, the least that can be said of it.
-fn any_density(differences: f64, bases: f64, mean: f64) -> f64 {
+/// `differences` among `bases` were judged at the cohort's mean density; here the density is drawn
+/// anew for the window, from an exponential distribution, the least that can be said of it. Its mean
+/// is `here`: the cohort's, or what the other carriers show of the place.
+///
+/// Places differ a hundredfold (in the tomato, from 2 to 190 differences a kilobase). Judged at the
+/// cohort's mean, a carrier paid in every window of a duplication of few differences for those that
+/// its own copy does not have.
+fn any_density(differences: f64, bases: f64, mean: f64, here: f64) -> f64 {
     let at_the_mean = differences * ln(mean) - mean * bases;
     let at_any =
-        lgamma(differences + 1.0) - ln(mean) - (differences + 1.0) * ln(1.0 / mean + bases);
+        lgamma(differences + 1.0) - ln(here) - (differences + 1.0) * ln(1.0 / here + bases);
     at_any - at_the_mean
 }
 
@@ -975,4 +996,43 @@ pub(super) fn most_changed(counts: &[SampleCounts], windows: usize) -> f64 {
 /// Whether a round that changed the states this much was the last one needed.
 pub(super) fn has_settled(most_changed: f64) -> bool {
     most_changed < SETTLED
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn any_density_is_the_mean_over_an_exponential_distribution() {
+        let mean = 0.08;
+        for here in [mean, 0.008] {
+            for (differences, bases) in [(0.0, 25.0), (0.0, 500.0), (2.0, 25.0), (12.0, 400.0)] {
+                let step = 5e-6;
+                let sum: f64 = (0..400_000)
+                    .map(|at| (f64::from(at) + 0.5) * step)
+                    .map(|density| {
+                        step / here
+                            * exp(differences * ln(density) - (bases + 1.0 / here) * density)
+                    })
+                    .sum();
+                let expected = ln(sum) - (differences * ln(mean) - mean * bases);
+                let formula = any_density(differences, bases, mean, here);
+                assert!(
+                    (formula - expected).abs() < 1e-3,
+                    "{formula} and {expected}"
+                );
+            }
+        }
+    }
+
+    /// **A carrier pays little for having no differences of its own where the others show few**, in a
+    /// cohort whose copies usually differ much. Paid in each window, it broke up a duplication of
+    /// 200 kb in 29 tomato accessions at three reads.
+    #[test]
+    fn few_differences_cost_little_where_the_others_show_few() {
+        let (mean, bases) = (0.085, 25.0);
+        let cost = |here| mean * bases - any_density(0.0, bases, mean, here);
+        assert!(cost(mean) > 1.0, "{}", cost(mean));
+        assert!(cost(0.008) < 0.25, "{}", cost(0.008));
+    }
 }
