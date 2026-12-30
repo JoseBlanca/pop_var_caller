@@ -976,3 +976,108 @@ so how much of the rise is refinement's own is not measured there.
   below ran with commit f12041cc and cannot be run with later ones.
 
 Scripts: `scripts/segment_detection/refine_with_segments_{run.sh,score.py,tomato.py}`.
+
+## 20. False duplications in very shallow cohorts (2026-12-30)
+
+The accuracy benchmarks include a simulated F2: 100 samples at 1 read, 408 Mb of genome over all
+samples, with no duplication planted. **The detection merged on 2026-12-28 called 167 Mb of it
+duplicated, 41%.** With refinement on, right SNP genotypes fell from 102,861 without segments to
+80,749 with them. Now it calls 0.75 Mb, and segments no longer harm that cohort.
+
+### What was wrong
+
+1. **Depth** (74269fd4). The summary keeps reads per *covered* base. At 1 read a sample with three
+   copies shows 1.22 times the normal value, not 1.5, and the model expected 1.5.
+2. **The same reads counted twice** (74269fd4). The number of samples already called duplicated at a
+   place and the joint evidence of all samples were added. Now the larger of the two is taken.
+3. **The extra copy's allele** (74269fd4). It could only be the allele of the sample's own
+   chromosome. Now it may be any allele, at the cohort's frequencies.
+4. **The coverage model of the final filter** (3c70e1c8). At very low depth the windows with depth 1
+   can fall in two bins, and the model kept one of them. One copy was then taken as 1.02 reads. This
+   part is also used without segments.
+5. **How much the copies differ at a place.** These corrections lost real duplications in the tomato at
+   3 reads: the 205 kb block at 6.0 Mb went from 62% found to 46%. The model expected in every
+   place the cohort's mean, 8.6 differences in 100 bases, and that block has 0.7. Now each carrier
+   expects what the other carriers show there (6960d741).
+6. **Who pays for a place without differences** (e9bad67c). See the next part.
+
+### An error the totals hid
+
+With 6960d741 the tomato's heterozygotes at 3 reads fell from 51,662 to 44,774, which looked like
+false heterozygotes gone. **The fall was in one accession, SRS3394598, the outbred one**: 6.8 Mb of it
+were called duplicated, for 2.2 Mb before. Of the 7,830 heterozygotes it lost, 6,898 are also
+heterozygous with all reads.
+
+Small doubts about the 62 accessions that carry nothing, or one to four others called there, were
+enough to tell the model "the copies here do not differ", and then SRS3394598 could be called
+duplicated without showing any difference. Now the N carriers of a place share the price: each pays 1/N of the
+price at the cohort's mean, and an accession on its own pays all of it.
+
+**Always look at SRS3394598 apart from the other 62 accessions.** No simulated cohort has one outbred
+sample among inbred ones, so no test there covers this case.
+
+### Simulated cohorts
+
+*Merged* is the detection of 2026-12-28. Carriers found of those planted, and sequence falsely called
+duplicated:
+
+| | merged | now |
+|---|---:|---:|
+| F2, 1 read: false | 167 Mb | 0.75 Mb |
+| inbred: carriers, of 1,566 | 1,558 | 1,558 |
+| inbred: false | 135 kb | 57 kb |
+| outbred, 10 to 30 reads: carriers, of 648 | 591 | 592 |
+| outbred, 10 to 30 reads: false | 740 kb | 788 kb |
+| outbred, 3 reads: carriers, of 324 | 240 | **220** |
+| outbred, 3 reads: false | 359 kb | 127 kb |
+
+Genotypes of the F2 with refinement on:
+
+| | without segments | segments, merged | segments, now |
+|---|---:|---:|---:|
+| SNP, right | 102,861 | 80,749 | 102,936 |
+| SNP, wrong | 728 | 1,253 | 679 |
+| SNP, `./.` | 2,811 | 24,398 | 2,985 |
+| STR, right | 133,905 | 67,438 | 133,569 |
+| STR, wrong | 954 | 5,357 | 899 |
+| STR, `./.` | 5,641 | 68,305 | 6,132 |
+| indel, right | 10,581 | 8,358 | 10,564 |
+| indel, wrong | 117 | 238 | 104 |
+| indel, `./.` | 302 | 2,404 | 332 |
+
+### Tomato, 63 accessions, 0-30 Mb, with the real commands
+
+SNPs with two alleles, whole cohort:
+
+| | all reads, merged | now | 3 reads, merged | now |
+|---|---:|---:|---:|---:|
+| duplicated, Mb over all accessions | 152.0 | 153.4 | 120.9 | 120.5 |
+| heterozygotes with the final filter | 60,071 | 58,524 | 51,662 | 51,567 |
+| heterozygotes without it | 70,416 | 68,575 | 68,863 | **72,757** |
+| what the filter still removes | 10,345 | 10,051 | 17,201 | **21,190** |
+| genotypes that differ between depths, in 10,000 | | | 10.9 | 10.7 |
+
+**In the tomato the calls are about as good as before, not better.** At 3 reads the final filter has
+3,989 more heterozygotes left to remove.
+
+SRS3394598 has 39,939 to 40,091 heterozygotes with all reads, depending on the version. Against the
+table of 40,091, at 3 reads 27,376 of them were heterozygous with the merged detection, 20,857
+with 6960d741 and **26,667 now, 709 fewer than merged**. It has 2.5 Mb called duplicated, for 2.2 Mb;
+0.42 Mb of the 0.52 Mb new are not called with all reads.
+
+In the other 62 accessions at 3 reads, 3,961 heterozygotes agree with all reads for 3,916 before, and
+16,878 do not for 16,332.
+
+### Limits
+
+- Outbred cohorts at 3 reads lose 20 carriers of 324 against the merged detection.
+- The 4.5 kb at 11.0575-11.062 Mb, almost at normal depth, are lost at 3 reads: 79% of the
+  block around them is found, for 90% before.
+- One false place at normal depth in the second outbred cohort at 10 reads, 2.746-2.755 Mb.
+- Two tests were loosened: `a_patch_over_a_common_variant_is_found_at_three_reads`, and
+  `a_repeat_family_most_samples_have_is_duplicated`, which now accepts one window more than the 60
+  planted.
+- Letting carriers teach the allele frequencies was tried twice and made 3 reads much worse.
+
+Scripts: `scripts/segment_detection/tomato_arms.py`,
+`scripts/segment_detection/tomato_hets_against_full_depth.py`.

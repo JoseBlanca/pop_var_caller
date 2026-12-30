@@ -895,10 +895,16 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   §18).** They would add 1 position for every 100 the detection already has inside
   duplicated segments, and could decide at most 3% of tomato's remaining heterozygotes with all reads
   and 1% at 3 reads, for a new psp version.
+- **branch `refine-with-segments`, not merged (2026-12-30, report §19 and §20):** genotype refinement
+  works with the segments, `resume-calling` included. The benchmarks showed the merged detection
+  calling 167 of 408 Mb of a simulated F2 at 1 read duplicated; now 0.75 Mb, and right SNP genotypes
+  after refinement are 102,936, for 80,749 before and 102,861 without segments. In the tomato the
+  calls are about as good as before. Worse than before: 220 carriers found for 240, of 324, in
+  outbred cohorts at 3 reads, and 709 of the 27,376 heterozygotes of the outbred tomato accession
+  that all reads confirm, lost at 3 reads.
 - **open:** a place shared by 52 accessions at 0.92–0.94 Mb; time and memory at thousands of
   samples; positions of the misplaced-read table's sites (needs a new census version);
-  `--refine-genotypes` with segments works on branch `refine-with-segments` (2026-12-28, report
-  §19), left to do there: `resume-calling`, the measurement's switch, the whole suite; the SNP and indel fit is slow on outbred cohorts (over an hour
+  the SNP and indel fit is slow on outbred cohorts (over an hour
   for 4 Mb at 10 reads, 2 threads).
 
 ## Robustness table: every module against every kind of error

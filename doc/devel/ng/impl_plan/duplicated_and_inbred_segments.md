@@ -307,6 +307,10 @@ without that same file: they describe the samples without their duplicated segme
   variants than right ones there in two of four simulated cohorts at 3 reads (the report's §19).
   The segments are kept with the run's scratch, so `resume-calling` leaves the same samples out.
 
+- **How much the copies differ at a place** (2026-12-30) is judged from the other carriers there, and
+  the carriers share the price of a place without differences: an accession on its own pays all of it.
+  Depth is read as reads per covered base, which matters below about 3 reads (the report's §20).
+
 ### 7.5 The ends of a duplicated segment
 
 **Not built.** Windows are 500 bases long, so an end is misplaced by about 100 bases on average, in
