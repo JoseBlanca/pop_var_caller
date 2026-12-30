@@ -1078,6 +1078,27 @@ four records appear or disappear, of about 2,650.
 The accuracy benchmarks of humans, stutter and inbreeding ran with 1deb25cb, before the corrections:
 their 14,536 results are identical to those of `principled` (59f86354). They use no segments.
 
+### Found, not fixed: with segments, the final filter drops real one-base repeats
+
+Simulated cohort `natural_F0`: 400 outbred samples at 2 to 30 reads, no duplication planted. With
+the merged detection and refinement on, wrong STR genotypes go from 8,327 without segments to 10,798
+with them, and from 330 to 947 in the samples at 30 reads. The final filter drops 43 records with
+segments and none without, and every carrier of a dropped variant then counts as wrong. The new
+detection leaves almost no false duplication in this cohort (0.04 Mb for 3.45), but the filter still
+marks 23 records in half of the genome.
+
+**The cause is stutter.** At chr1:65485, a run of 18 Gs, about one read in five shows another length
+in nearly every sample. The filter allows 1 read in 100 to disagree with a genotype, and reads the
+rest as an extra copy. Without segments the samples with only the variant allele rule that out. With
+segments one-copy samples may carry either allele (§10), and nothing rules it out any more. **This
+is in `principled` since the segments were merged.**
+
+Checked with the inputs the filter reads at the 30 records of chr1 that score above 0. Computed again
+outside pvc, all 30 scores come out as pvc's. With the share of other-length reads of each repeat in
+place of 1 in 100, the 11 records it drops go from 7.8-37.1 to between -8.0 and -2.7; the cut is at
+5.95. That share was estimated from the same reads; a correction would use the stutter rate pvc has
+already fitted for the repeat, passed to the filter with the record.
+
 ### Limits
 
 - Outbred cohorts at 3 reads lose 20 carriers of 324 against the merged detection.

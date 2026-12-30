@@ -902,6 +902,9 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   calls are about as good as before. Worse than before: 220 carriers found for 240, of 324, in
   outbred cohorts at 3 reads, and 709 of the 27,376 heterozygotes of the outbred tomato accession
   that all reads confirm, lost at 3 reads.
+- **open, in `principled`: with segments, the final filter takes stutter for an extra copy** and drops
+  real one-base repeats: 43 records in a simulated cohort of 400 outbred samples, none without
+  segments (report §20). Correction proposed: give the filter each repeat's fitted stutter rate.
 - **open:** a place shared by 52 accessions at 0.92–0.94 Mb; time and memory at thousands of
   samples; positions of the misplaced-read table's sites (needs a new census version);
   the SNP and indel fit is slow on outbred cohorts (over an hour
