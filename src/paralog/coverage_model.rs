@@ -163,6 +163,10 @@ pub struct CoverageFitConfig {
     /// the depth histogram's overflow bin (the sample's single-copy depth has
     /// exceeded the histogram range). See [`DEFAULT_MAX_OVERFLOW_FRACTION`].
     pub max_overflow_fraction: f64,
+    /// Take the median depth as the single-copy scale where the mode is below it. With a read or two a
+    /// position the most frequent window depth is the least there can be, one read, and says nothing
+    /// of the sample's depth.
+    pub scale_not_below_median: bool,
 }
 
 impl Default for CoverageFitConfig {
@@ -175,6 +179,7 @@ impl Default for CoverageFitConfig {
             single_copy_depth_sd_override: None,
             mode_median_ratio_bounds: ModeMedianRatioBounds::DEFAULT,
             max_overflow_fraction: DEFAULT_MAX_OVERFLOW_FRACTION,
+            scale_not_below_median: false,
         }
     }
 }
@@ -298,6 +303,12 @@ impl SingleCopyCoverageModel {
                 hi: bounds.hi,
             });
         }
+
+        let single_copy_scale = if cfg.scale_not_below_median {
+            single_copy_scale.max(median)
+        } else {
+            single_copy_scale
+        };
 
         // 2. GC-bias curve = per-GC-bin weighted median of rel over the
         //    single-copy band, gap-filled from neighbours, then smoothed.

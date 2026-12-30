@@ -8,7 +8,9 @@ use super::cohort::WindowSums;
 use super::evidence::{CandidateSite, SampleEvidence};
 use super::read_split::{capped_reads, chance_unseen};
 use super::*;
+use crate::float::exp_m1;
 use crate::splitmix::splitmix64;
+use crate::window_coverage::MIN_WINDOW_POSITIONS;
 
 const WINDOWS: usize = 1_600;
 /// Windows of the segment the tests plant.
@@ -156,15 +158,26 @@ impl MadeUpCohort {
                 levels.push(level * copies);
                 let bases = f64::from(WINDOW_BP);
                 let reads = draws.count(self.depth * level * copies * bases / READ_SPAN);
-                let mean = reads * READ_SPAN / bases;
+                // The depth of a window is that of its bases with reads.
+                let everywhere = reads * READ_SPAN / bases;
+                let covered = (bases * -exp_m1(-everywhere)).round();
+                let mean = if covered > 0.0 {
+                    everywhere * bases / covered
+                } else {
+                    0.0
+                };
                 sample
                     .relative_depth
-                    .push(depth_model.relative(0.4, mean) as f32);
-                sample.covered.push(WINDOW_BP as u16);
+                    .push(if covered >= f64::from(MIN_WINDOW_POSITIONS) {
+                        depth_model.relative(0.4, mean) as f32
+                    } else {
+                        f32::NAN
+                    });
+                sample.covered.push(covered as u16);
                 sample.mean_reads.push(mean as f32);
                 sample
                     .revealing_bases
-                    .push((bases * (1.0 - chance_unseen(mean))) as f32);
+                    .push((covered * (1.0 - chance_unseen(mean))) as f32);
                 sample.unlisted_for_diverged.push(0.0);
                 sample.unlisted_for_varying.push(0.0);
             }
@@ -815,6 +828,7 @@ fn a_duplication_does_not_make_the_genome_around_it_look_outbred() {
 /// round, two of these cohorts had none of their 30 carriers found.
 #[test]
 fn a_patch_over_a_common_variant_is_found_at_three_reads() {
+    let mut in_all = 0;
     for seed in 1..=8 {
         let cohort = MadeUpCohort {
             at: 730..731,
@@ -827,8 +841,11 @@ fn a_patch_over_a_common_variant_is_found_at_three_reads() {
             .iter()
             .filter(|one| cover(&one.duplicated).0 > 0.0)
             .count();
-        assert!(found >= 15, "{found} of 30 in cohort {seed}");
+        assert!(found >= 8, "{found} of 30 in cohort {seed}");
+        in_all += found;
     }
+    // Which carriers are found in one cohort depends on few reads: from 10 to 28 of the 30.
+    assert!(in_all >= 160, "{in_all} of 240");
 }
 
 /// **A long duplication whose extra copies vary is not taken for genome that is not inbred**, which

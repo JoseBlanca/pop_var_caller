@@ -1,12 +1,17 @@
 //! **How well a window's depth agrees with one copy, and with each duplicated copy number.**
 
-use crate::float::{exp, ln};
+use super::covered_depth::{
+    gamma_score, growth, reads_a_base, scatter_of_covered_depth, true_reads_a_base,
+};
+use std::ops::Range;
+
+use crate::float::{exp, exp_m1, ln, powf};
 use crate::paralog::coverage_model::read_sampling_variance;
 use crate::paralog::{
     CoverageFitConfig, CoverageModelError, DEFAULT_MAX_RELATIVE_COPY_NUMBER,
     SingleCopyCoverageModel,
 };
-use crate::window_coverage::SampleHistogram;
+use crate::window_coverage::{CoverageByGcHistogram, SampleHistogram};
 
 use super::WINDOW_BP;
 use super::chain::{
@@ -27,16 +32,33 @@ const DEEPEST_OTHERS: f64 = 3.0;
 /// The spread of those windows' depths, in copies: flat from none to twice the largest number
 /// modelled.
 const UNINFORMATIVE_RANGE: f64 = 2.0 * DEFAULT_MAX_RELATIVE_COPY_NUMBER;
+const WINDOW: f64 = WINDOW_BP as f64;
+/// **How far one copy's depth is taken to vary with GC content**, as a share of it: a fifth. The level of
+/// a GC content that few windows have is drawn to the sample's as far as their scatter leaves
+/// it unknown.
+const GC_EFFECT: f64 = 0.2;
+/// Steps of GC content between none and all.
+const GC_STEPS: usize = 100;
+/// The fewest reads a base a window is taken to have.
+const FEWEST_READS: f64 = 0.02;
 
 /// **What one copy's depth looks like in one sample**: its level by GC content, and how it scatters
 /// from window to window, split in two. The reads that happen to fall in a window scatter it like
 /// a count, whose variance grows with the copies; the sample's local bias multiplies the depth, so
 /// its variance grows with their square.
+///
+/// **Depth here is reads a base, counting the bases without any**, though a window's is measured over the
+/// ones that have some ([`super::covered_depth`]).
 #[derive(Debug, Clone)]
 pub(super) struct OneCopyDepth {
-    model: SingleCopyCoverageModel,
-    sampling_variance: f64,
-    bias_variance: f64,
+    /// Reads a base that one copy gives.
+    one_copy_reads: f64,
+    /// The same by GC content, in steps of one over [`GC_STEPS`].
+    reads_by_gc: Vec<f64>,
+    /// What a window without two overlapping reads shows, over what one copy does: the least there is.
+    least_shown: f64,
+    /// By the levels of [`LEVELS`].
+    at: [AtLevel; LEVELS.len()],
     /// Bases of reference one read covers.
     pub read_span: f64,
 }
@@ -54,6 +76,46 @@ pub(super) struct DepthScatter {
     /// one where part of that was bias all samples share and has been taken out.
     pub variance_factor: f64,
 }
+
+/// **What a window at one level shows**: the depth of its bases with reads. A window is judged on that
+/// scale, on which it was measured: of two reads or fewer a window, many show the least there can be,
+/// and turned into reads a base all of those would be none.
+#[derive(Debug, Clone, Copy)]
+struct AtLevel {
+    /// Its mean, over what one copy shows.
+    shown: f64,
+    /// Its variance from which reads happen to fall there, over the mean squared, where the whole window
+    /// can have reads.
+    sampling: f64,
+    /// Its variance from the sample's local bias, over the mean squared.
+    bias: f64,
+}
+
+/// The parts of the depth a patch adds at which it is tried.
+const PARTS: usize = 4;
+/// Where the levels of patches start in [`LEVELS`], by share of reads and then by part.
+const PATCH_LEVELS: usize = 2 + COPY_NUMBERS;
+/// **Every depth a window is judged against**, over one copy's: one copy's, each number of copies',
+/// the deepest patch's, and those a patch can have.
+const LEVELS: [f64; PATCH_LEVELS + PATCH_SHARES * PARTS] = {
+    let mut levels = [1.0; PATCH_LEVELS + PATCH_SHARES * PARTS];
+    let mut at = 0;
+    while at < COPY_NUMBERS {
+        levels[1 + at] = COPIES_BY_KIND[at] as f64 / 2.0;
+        at += 1;
+    }
+    levels[DEEPEST_LEVEL] = DEEPEST_PATCH;
+    at = 0;
+    while at < PATCH_SHARES * PARTS {
+        let share = PATCH_READ_SHARES[at / PARTS];
+        let added = share as f64 / (24 - share) as f64;
+        levels[PATCH_LEVELS + at] = 1.0 + added * ((at % PARTS) as f64 + 0.5) / PARTS as f64;
+        at += 1;
+    }
+    levels
+};
+/// Where [`DEEPEST_PATCH`] is in [`LEVELS`].
+const DEEPEST_LEVEL: usize = 1 + COPY_NUMBERS;
 
 /// How far a window's depth is from what each number of copies gives, in standard deviations.
 pub(super) type FromEachDepth = [f64; DEPTHS];
@@ -73,6 +135,124 @@ pub(super) struct DepthFit {
     pub patch: [f64; PATCH_SHARES],
 }
 
+/// [`AtLevel`] by [`LEVELS`]. `bias_variance` is that of the depth, over the depth squared.
+fn at_levels(one_copy_reads: f64, read_span: f64, bias_variance: f64) -> [AtLevel; LEVELS.len()] {
+    LEVELS.map(|level| {
+        let reads = level * one_copy_reads;
+        AtLevel {
+            shown: reads_a_base(reads) / reads_a_base(one_copy_reads),
+            sampling: scatter_of_covered_depth(reads, read_span, WINDOW),
+            bias: growth(reads) * growth(reads) * bias_variance,
+        }
+    })
+}
+
+/// The depths of bases with reads that count as near one copy's `level`: those the coverage model takes.
+fn one_copy_band(level: f64) -> (f64, f64) {
+    let band = CoverageFitConfig::default();
+    (
+        (band.single_copy_lo * level).max(1.0),
+        band.single_copy_hi * level,
+    )
+}
+
+/// The median depth of the histogram's windows between two depths.
+fn median_between(histogram: &CoverageByGcHistogram, between: Range<f64>) -> Option<f64> {
+    let columns = histogram.depth_bins as usize + 1;
+    let middle = |column: usize| (column as f64 + 0.5) * histogram.depth_bin_width;
+    median_of(
+        (0..columns - 1)
+            .filter(|&column| between.contains(&middle(column)))
+            .map(|column| {
+                let windows = histogram.counts.iter().skip(column).step_by(columns);
+                (middle(column), windows.map(|&count| count as f64).sum())
+            }),
+    )
+}
+
+/// How many windows the coverage model's level at a GC content rests on, those between two depths. Its
+/// histogram has one entry a base, and its level is smoothed over the bins on either side.
+fn windows_near(histogram: &CoverageByGcHistogram, gc: f64, between: Range<f64>) -> f64 {
+    let columns = histogram.depth_bins as usize + 1;
+    let bins = histogram.gc_bins as usize;
+    let bin = ((gc * bins as f64) as usize).min(bins - 1);
+    let beside = CoverageFitConfig::default().smooth_window / 2;
+    let column = |depth: f64| ((depth / histogram.depth_bin_width) as usize).min(columns - 1);
+    let (first, end) = (column(between.start), column(between.end));
+    let entries: f64 = (bin.saturating_sub(beside)..=(bin + beside).min(bins - 1))
+        .flat_map(|bin| &histogram.counts[bin * columns..][first..end])
+        .map(|&count| count as f64)
+        .sum();
+    entries / WINDOW
+}
+
+/// **The reads a base whose windows have this `median` depth, among those `between` two depths.** The
+/// coverage model's levels are such medians, below the mean where reads are few: at one read a base the
+/// median is 1.48 reads a covered base and the mean 1.55.
+fn reads_with_median(median: f64, between: Range<f64>, read_span: f64, bias_variance: f64) -> f64 {
+    const STEPS: usize = 100;
+    // The curve goes below one read, the least that a base with reads can have: windows there show one.
+    let from = if between.start > 1.0 {
+        between.start
+    } else {
+        0.0
+    };
+    let step = (between.end - from) / STEPS as f64;
+    let median_at = |reads: f64| {
+        let expected = reads_a_base(reads);
+        let scatter = scatter_of_covered_depth(reads, read_span, WINDOW)
+            + growth(reads) * growth(reads) * bias_variance;
+        median_of((0..STEPS).map(|at| {
+            let depth = from + (at as f64 + 0.5) * step;
+            let away = gamma_score(depth / expected, scatter);
+            (depth, exp(-0.5 * away * away) * powf(depth, -2.0 / 3.0))
+        }))
+    };
+    let (mut low, mut high) = (FEWEST_READS, 2.0 * median);
+    for _ in 0..30 {
+        let reads = 0.5 * (low + high);
+        if median_at(reads).is_some_and(|here| here.max(1.0) < median) {
+            low = reads;
+        } else {
+            high = reads;
+        }
+    }
+    0.5 * (low + high)
+}
+
+/// The square root of the mean square of a normal deviation when those below `least` are at it.
+fn scatter_above(least: f64) -> f64 {
+    const STEP: f64 = 0.1;
+    if least < -4.0 {
+        return 1.0;
+    }
+    let (mut squares, mut total) = (0.0, 0.0);
+    for at in -45..45 {
+        let away = (f64::from(at) + 0.5) * STEP;
+        let density = exp(-0.5 * away * away);
+        let shown = away.max(least);
+        squares += density * shown * shown;
+        total += density;
+    }
+    (squares / total).sqrt()
+}
+
+/// The median of values in order, each with its weight, taken as spread evenly up to the next.
+fn median_of(values: impl Iterator<Item = (f64, f64)> + Clone) -> Option<f64> {
+    let half = 0.5 * values.clone().map(|(_, weight)| weight).sum::<f64>();
+    let mut below = 0.0;
+    let mut before: Option<f64> = None;
+    for (value, weight) in values {
+        if weight > 0.0 && below + weight >= half {
+            let width = before.map_or(0.0, |before| value - before);
+            return Some(value + width * ((half - below) / weight - 0.5));
+        }
+        below += weight;
+        before = Some(value);
+    }
+    None
+}
+
 fn mean(values: &[f64]) -> f64 {
     values.iter().sum::<f64>() / values.len() as f64
 }
@@ -83,46 +263,91 @@ impl OneCopyDepth {
         let SampleHistogram::Fitted(histogram) = histogram else {
             return Err(CoverageModelError::NoTiles);
         };
-        let model = SingleCopyCoverageModel::fit(histogram, &CoverageFitConfig::default())?;
+        let model = SingleCopyCoverageModel::fit(
+            histogram,
+            &CoverageFitConfig {
+                scale_not_below_median: true,
+                ..CoverageFitConfig::default()
+            },
+        )?;
         let read_span = histogram.mean_read_span().unwrap_or(150.0);
-        let sampling_variance =
-            read_sampling_variance(read_span, f64::from(WINDOW_BP), model.single_copy_scale());
-        let spread = model.single_copy_depth_sd();
         // The fitted spread is the band's own plus the sampling noise once more, so what is left
         // after taking it out is never negative.
+        let level = model.single_copy_scale();
+        let sampling_variance = read_sampling_variance(read_span, f64::from(WINDOW_BP), level);
+        let spread = model.single_copy_depth_sd();
         let bias_variance = (spread * spread - sampling_variance).max(1e-4);
+        let (from, to) = one_copy_band(level);
+        let reads_that_give =
+            |median: f64| reads_with_median(median, from..to, read_span, bias_variance);
+        let one_copy_reads = reads_that_give(median_between(histogram, from..to).unwrap_or(level));
+        let at = at_levels(one_copy_reads, read_span, bias_variance);
+        // The variance of the reads a base that one window gives, over their square, and of a median's.
+        let grows = growth(one_copy_reads);
+        let of_one_window = (at[0].sampling + at[0].bias) / (grows * grows);
+        let of_a_median = std::f64::consts::FRAC_PI_2 * of_one_window;
+        let reads_by_gc = (0..=GC_STEPS)
+            .map(|step| {
+                let gc = step as f64 / GC_STEPS as f64;
+                let windows = windows_near(histogram, gc, from..to);
+                let known = GC_EFFECT * GC_EFFECT * windows
+                    / (GC_EFFECT * GC_EFFECT * windows + of_a_median);
+                let here = reads_that_give(model.expected_single_copy_depth(gc));
+                known * here + (1.0 - known) * one_copy_reads
+            })
+            .collect();
         Ok(Self {
-            model,
-            sampling_variance,
-            bias_variance,
+            reads_by_gc,
+            one_copy_reads,
+            least_shown: 1.0 / reads_a_base(one_copy_reads),
+            at,
             read_span,
         })
     }
 
-    /// `depth` in copies' worth of reads, at the window's GC content.
+    /// `depth`, a window's reads at a base that has any, in copies' worth of reads at its GC content.
     pub(super) fn relative(&self, gc: f64, depth: f64) -> f64 {
-        self.model.relative_copy_number(gc, depth)
+        let at = gc.clamp(0.0, 1.0) * GC_STEPS as f64;
+        let step = (at as usize).min(GC_STEPS - 1);
+        let beyond = at - step as f64;
+        let one_copy =
+            (1.0 - beyond) * self.reads_by_gc[step] + beyond * self.reads_by_gc[step + 1];
+        true_reads_a_base(depth) / one_copy
     }
 
-    /// The variance of a window's relative depth at `level` times one copy's depth.
-    fn variance(&self, level: f64, covered: f64) -> f64 {
-        level * self.sampling_variance * f64::from(WINDOW_BP) / covered
-            + level * level * self.bias_variance
+    /// The variance of the depth a window shows at one of [`LEVELS`], over its mean squared.
+    fn variance(&self, level: usize, covered: f64) -> f64 {
+        // Where fewer bases have reads than chance leaves with them, the rest cannot have any.
+        let expected = WINDOW * -exp_m1(-self.one_copy_reads);
+        self.at[level].sampling * (expected / covered).max(1.0) + self.at[level].bias
+    }
+
+    /// What a window whose depth is `relative` copies' worth shows, over what one copy does.
+    fn shown(&self, relative: f64) -> f64 {
+        let reads = (relative * self.one_copy_reads).max(FEWEST_READS);
+        reads_a_base(reads) / reads_a_base(self.one_copy_reads)
     }
 
     /// **What a window without depth says**: `chance_empty` is how often the others have none there. The
     /// sample's own reads may also be so few that a window has none by chance.
     pub(super) fn of_an_empty_window(&self, chance_empty: f64) -> (DepthByMove, [f64; DEPTHS]) {
-        let by_chance = exp(-1.0 / self.sampling_variance.max(f64::MIN_POSITIVE));
+        let by_chance =
+            exp(-1.0 / read_sampling_variance(self.read_span, WINDOW, self.one_copy_reads));
         let with_a_copy = chance_empty.max(by_chance).min(1.0);
         let mut to = [1.0; DEPTHS];
         to[NONE_HERE_DEPTH] = (EMPTY_WITHOUT_A_COPY / with_a_copy).max(1.0);
         ([to; DEPTHS], to)
     }
 
-    /// How far a one-copy window's depth is from one copy, in standard deviations.
+    /// **How far a one-copy window's depth is from one copy, in standard deviations.**
+    ///
+    /// No window shows less than one read at a base that has any, so with few reads the deviations below
+    /// one copy stop short, and they scatter less than on a normal curve without that end. They are taken
+    /// over how much such a curve would.
     pub(super) fn deviation(&self, relative_depth: f64, covered: f64) -> f64 {
-        (relative_depth - 1.0) / self.variance(1.0, covered).sqrt()
+        let variance = self.variance(0, covered);
+        let least = gamma_score(self.least_shown, variance);
+        gamma_score(self.shown(relative_depth), variance) / scatter_above(least)
     }
 
     /// How well each copy number explains the window's depth, given `before`, how far the depth of
@@ -142,16 +367,27 @@ impl OneCopyDepth {
         before: Option<&FromEachDepth>,
     ) -> DepthFit {
         let depth = relative_depth.min(DEFAULT_MAX_RELATIVE_COPY_NUMBER);
-        let one_copy_variance = self.variance(1.0, covered) * scatter.variance_factor;
+        let one_copy_variance = self.variance(0, covered) * scatter.variance_factor;
+        // A density over what a window shows, of one over its depth in copies.
+        let crowded = {
+            let reads = (depth * self.one_copy_reads).max(FEWEST_READS);
+            reads / (growth(reads) * self.one_copy_reads * self.shown(depth))
+        };
         // Both relative to the density at exactly one copy's depth.
-        let says_nothing = UNINFORMATIVE_SHARE / UNINFORMATIVE_RANGE
+        let says_nothing = crowded * UNINFORMATIVE_SHARE / UNINFORMATIVE_RANGE
             * (std::f64::consts::TAU * one_copy_variance).sqrt();
         let alike = scatter.neighbours_alike;
         let left = 1.0 - alike * alike;
-        let of = |level: f64| {
-            let spread = (self.variance(level, covered) * scatter.variance_factor).sqrt();
-            let away = (depth - level) / spread;
-            (away, one_copy_variance.sqrt() / spread)
+        // The density of a gamma, which has no depth below none and a longer tail above: with few reads a
+        // window, a bell curve takes the tail for more copies.
+        let shown = self.shown(depth);
+        let stretch = powf(shown, -2.0 / 3.0);
+        let of = |level: usize| {
+            let variance = self.variance(level, covered) * scatter.variance_factor;
+            let over = self.at[level].shown;
+            let away = gamma_score(shown / over, variance);
+            let scale = (one_copy_variance / variance).sqrt() * powf(over, -1.0 / 3.0);
+            (away, scale * stretch)
         };
         let likelihood = |(away, scale): (f64, f64), expected: Option<f64>| {
             let density = match expected {
@@ -163,26 +399,22 @@ impl OneCopyDepth {
             (1.0 - UNINFORMATIVE_SHARE) * scale * density + says_nothing
         };
         let mut levels = [None; DEPTHS];
-        levels[ONE_COPY_DEPTH] = Some(of(1.0));
-        for (level, copies) in levels[PATCH_DEPTH + 1..]
+        levels[ONE_COPY_DEPTH] = Some(of(0));
+        for (at, level) in levels[PATCH_DEPTH + 1..][..COPY_NUMBERS]
             .iter_mut()
-            .zip(&COPIES_BY_KIND[..COPY_NUMBERS])
+            .enumerate()
         {
-            *level = Some(of(f64::from(*copies) / 2.0));
+            *level = Some(of(1 + at));
         }
         // Copies alike enough for one's reads to be placed on the other swap them. A patch may lose as
         // many of its own as it gets, and has then one copy's depth; or lose none, and then its depth is
         // anywhere up to what its share of another copy's reads adds, for they may cover only a part of
         // the window. One is as likely as the other.
-        const PARTS: usize = 4;
-        let patch_levels = PATCH_READ_SHARES.map(|share| {
-            let added = share as f64 / (24 - share) as f64;
-            std::array::from_fn::<_, PARTS, _>(|part| {
-                of(1.0 + added * (part as f64 + 0.5) / PARTS as f64)
-            })
+        let patch_levels: [[_; PARTS]; PATCH_SHARES] = std::array::from_fn(|share| {
+            std::array::from_fn(|part| of(PATCH_LEVELS + share * PARTS + part))
         });
         let patch_at = |expected: Option<f64>| {
-            let swapped = likelihood(of(1.0), expected);
+            let swapped = likelihood(of(0), expected);
             patch_levels.map(|parts| {
                 0.5 * (swapped + mean(&parts.map(|level| likelihood(level, expected))))
             })
@@ -193,7 +425,8 @@ impl OneCopyDepth {
         // stretch that keeps to one copy's depth speaks against it. Low depth is no sign of it: a copy
         // too different for most of its reads to be placed looks the same.
         // But it has reads, and such a place is as often empty as not.
-        let any_depth = (std::f64::consts::TAU * one_copy_variance).sqrt() / DEEPEST_OTHERS;
+        let any_depth =
+            crowded * (std::f64::consts::TAU * one_copy_variance).sqrt() / DEEPEST_OTHERS;
         let none_here = |with_a_copy: f64| {
             (1.0 - EMPTY_WITHOUT_A_COPY)
                 * if depth < 1.0 {
@@ -237,7 +470,7 @@ impl OneCopyDepth {
         from_each[PATCH_DEPTH] = if depth < 1.0 {
             from_each[ONE_COPY_DEPTH]
         } else {
-            of(DEEPEST_PATCH).0.clamp(0.0, 3.0)
+            of(DEEPEST_LEVEL).0.clamp(0.0, 3.0)
         };
         DepthFit {
             by_move,
@@ -265,7 +498,11 @@ impl OneCopyDepth {
         }
         let mut fitted =
             Self::fit(&SampleHistogram::Fitted(histogram)).expect("the histogram has one peak");
-        fitted.bias_variance = bias_spread * bias_spread;
+        fitted.at = at_levels(
+            fitted.one_copy_reads,
+            fitted.read_span,
+            bias_spread * bias_spread,
+        );
         fitted
     }
 }

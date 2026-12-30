@@ -631,7 +631,10 @@ impl PieceState {
             let together_before = shares_before.replace(together).unwrap_or(together);
             let cluster_enters = entering(together[0], together_before[0], cluster_ends);
             let enters = entering(duplication, together_before[1], ends);
-            let either = |one: f64, other: f64| (one + other - one * other).min(0.5);
+            // **The larger of two chances, not their sum**: the samples called and the evidence of them all
+            // come from the same reads. Added, where each sample's reads say little the share called
+            // doubled in every round, until all were.
+            let either = |one: f64, other: f64| one.max(other).min(0.5);
             let cluster_starts = chance(
                 cluster_starts,
                 others - carriers - clustered_before,

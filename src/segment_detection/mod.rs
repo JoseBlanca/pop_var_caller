@@ -33,6 +33,7 @@
 
 mod chain;
 mod cohort;
+mod covered_depth;
 mod depth;
 mod evidence;
 pub mod file;

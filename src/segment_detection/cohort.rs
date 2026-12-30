@@ -9,7 +9,9 @@ use super::chain::{
     DENSE, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, DUPLICATED_LIKE_RANDOM, FIXED,
     GENOMES, INBRED, Leans, PATCHES, RANDOM, patch,
 };
-use super::read_split::{DUPLICATED_KINDS, NONE_HERE, PATCH_SHARES, ReadLikelihood};
+use super::read_split::{
+    COPIES_BY_KIND, DUPLICATED_KINDS, NONE_HERE, PATCH_SHARES, ReadLikelihood,
+};
 use super::track::RoundedStates;
 use crate::calling::local_inbreeding::model::AUTOZYGOUS_COEFFICIENT;
 use crate::float::{exp, ln};
@@ -674,9 +676,24 @@ impl SiteExpectation {
         // share a haplotype, and so do the samples of an introgressed block that all have one copy:
         // to expect of the first the alleles the other carriers have, and of the second only the
         // cohort's frequencies, would take every shared haplotype for a duplication.
-        // Where the two chromosomes differ, the extra copy is like one of them, and the reads split
-        // as its number says.
-        let alike = |by_extra: &[[f32; 3]; 2], around: usize| {
+        //
+        // **The extra copy is a chromosome of the population too**: it has the allele of the chromosome
+        // it is on, or any other's, at the cohort's frequencies, the two as likely. With only the
+        // first, the variants of a sample spoke against a duplication in every window, and over 400
+        // windows outweighed twice the depth.
+        let alike = |by_extra: &[[f32; 3]; 2], around: usize, on_both: bool| {
+            let [reference, halves, alternative] = likelihood.one_copy;
+            let either = if on_both {
+                halves
+            } else {
+                0.5 * (by_extra[0][1] + by_extra[1][1])
+            };
+            let genotypes = &self.genotypes[around];
+            let own = sum_over(genotypes, &[reference, either, alternative]);
+            let any = q * sum_over(genotypes, &by_extra[0]) + p * sum_over(genotypes, &by_extra[1]);
+            share_alike * 0.5 * (own + any)
+        };
+        let alike_in_patch = |by_extra: &[[f32; 3]; 2], around: usize| {
             let either = 0.5 * (by_extra[0][1] + by_extra[1][1]);
             let [reference, _, alternative] = likelihood.one_copy;
             share_alike * sum_over(&self.genotypes[around], &[reference, either, alternative])
@@ -694,9 +711,11 @@ impl SiteExpectation {
         };
         let (mut differ, mut all) = (0.0, 0.0);
         let duplicated = std::array::from_fn(|around| {
-            likelihood.duplicated.each_ref().map(|by_extra| {
+            std::array::from_fn(|kind| {
+                let by_extra = &likelihood.duplicated[kind];
+                let on_both = COPIES_BY_KIND[kind] > 3;
                 let differing = differing(by_extra, around);
-                let total = differing + alike(by_extra, around);
+                let total = differing + alike(by_extra, around, on_both);
                 differ += differing;
                 all += total;
                 total + unexplained
@@ -706,7 +725,7 @@ impl SiteExpectation {
             likelihood
                 .patch_at
                 .each_ref()
-                .map(|at| differing(at, around) + alike(at, around) + unexplained)
+                .map(|at| differing(at, around) + alike_in_patch(at, around) + unexplained)
         });
         let fixed_alternative = EXTRA_ALTERNATIVE
             .iter()
