@@ -1228,6 +1228,82 @@ fn a_duplicated_segment_leaves_only_its_carrier_uncalled() {
     }
 }
 
+/// **A record that crosses the end of a sample's duplicated segment leaves the sample out, whole.**
+///
+/// The sample's deletion is inside the segment, and its records of the bases beside it, outside the
+/// segment, say that its reads matched the reference there. Read alone they made the sample
+/// homozygous for the reference.
+#[test]
+fn a_record_across_the_end_of_a_duplicated_segment_leaves_its_carrier_uncalled() {
+    use crate::cli::test_fixtures::{FIRST_SAMPLES_DELETION, SECOND_SAMPLES_DELETION};
+    use crate::segment_detection::file::DuplicatedSegments;
+    let cohort = crate::cli::test_fixtures::a_varying_cohort_with_overlapping_deletions_on_disk();
+    let args = psps_of_a_cohort_that_varies(&cohort);
+    run_call_from_psps(&args).expect("the cohort calls");
+    let (plain, _) = comparable_lines_of(&args.output);
+    let columns = |line: &str| -> Vec<String> { line.split('\t').map(str::to_owned).collect() };
+    let position = |line: &str| -> Option<u64> { columns(line).get(1)?.parse().ok() };
+    // The deletions' first bases, 1-based; the record starts at the base before the wider one.
+    let own = FIRST_SAMPLES_DELETION.0 as u64 + 1;
+    let start = SECOND_SAMPLES_DELETION.0 as u64;
+    let end = SECOND_SAMPLES_DELETION.1 as u64;
+    let elsewhere = |lines: &[String]| -> Vec<String> {
+        lines
+            .iter()
+            .filter(|it| position(it).is_none_or(|at| at < start - 5 || at > end + 5))
+            .cloned()
+            .collect()
+    };
+    let here = |lines: &[String]| -> Vec<Vec<String>> {
+        lines
+            .iter()
+            .filter(|it| position(it).is_some_and(|at| (start - 5..=end + 5).contains(&at)))
+            .map(|it| columns(it))
+            .collect()
+    };
+    let before = here(&plain);
+    assert_eq!(
+        before.len(),
+        1,
+        "one record of the two deletions: {before:?}"
+    );
+    assert_eq!(before[0][4].split(',').count(), 2, "{before:?}");
+    for sample in [9, 10] {
+        assert!(!before[0][sample].starts_with("0/0"), "{before:?}");
+        assert!(!before[0][sample].starts_with("./."), "{before:?}");
+    }
+
+    for (name, from, to) in [
+        ("starts_on_its_deletion.vcf", own, own + 60),
+        ("starts_past_its_deletion.vcf", end, end + 60),
+        ("ends_on_its_deletion.vcf", start - 60, own),
+        ("ends_on_the_first_base.vcf", start - 60, start),
+    ] {
+        let run =
+            with_the_first_sample_duplicated(&args, DuplicatedSegments::of_one(0, from, to), name);
+        run_call_from_psps(&run).expect("the cohort calls with a duplicated segment");
+        let (with_segments, _) = comparable_lines_of(&run.output);
+        assert_eq!(elsewhere(&with_segments), elsewhere(&plain), "{name}");
+        let after = here(&with_segments);
+        assert_eq!(after.len(), 1, "{name}: {after:?}");
+        let genotype = |of: &str| of.split(':').next().map(str::to_owned);
+        assert_eq!(
+            genotype(&after[0][9]).as_deref(),
+            Some("./."),
+            "{name}: {after:?}"
+        );
+        // The other sample is called as a cohort without the first one's reads there calls it: its
+        // own deletion, and not the allele only the first showed.
+        assert_eq!(
+            genotype(&after[0][10]).as_deref(),
+            Some("0/1"),
+            "{name}: {after:?}"
+        );
+        assert_eq!(after[0][4].split(',').count(), 1, "{name}: {after:?}");
+        assert!(after[0][7].contains("AN=2"), "{name}: {after:?}");
+    }
+}
+
 /// **A run with refinement and segments that is resumed writes what an unbroken one writes, the
 /// carrier still `./.` in its duplicated segment.** The run stops in the writing pass, on a
 /// refinement window of one byte, and `resume-calling` finishes it at the default size.

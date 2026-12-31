@@ -1034,6 +1034,7 @@ pub fn build_region(
             observations: Some(observations_per_sample),
             summaries: None,
             finalised_windows: None,
+            duplicated: &[],
         },
         max_cohort_locus_span,
         min_alt_reads,
@@ -1118,15 +1119,20 @@ pub fn build_region_handing_over_windowed<'a, E>(
         // comparison and that locus is skipped by *every* builder — lost from the run with
         // nothing to say so, and at twenty-base regions that is about one locus in twenty.
         // Pinned by `a_locus_opening_on_the_regions_first_base_belongs_to_that_region`.
-        if locus.region.contig > builder_region.contig
-            || (locus.region.contig == builder_region.contig
-                && locus.region.start > builder_region.end)
+        //
+        // **What counts is where the locus began as the whole cohort's records closed it**
+        // (`began_at`). One closed again without the samples in their duplicated segments can
+        // begin further on, in a later builder's ground, and that builder does not see all of it.
+        if locus.began_at.contig > builder_region.contig
+            || (locus.began_at.contig == builder_region.contig
+                && locus.began_at.position > builder_region.end)
         {
             // The walk yields loci in contig-then-position order, so nothing after this one
             // can start inside this ground either. A later builder owns the rest.
             break;
         }
-        if locus.region.contig != builder_region.contig || locus.region.start < builder_region.start
+        if locus.began_at.contig != builder_region.contig
+            || locus.began_at.position < builder_region.start
         {
             closer.recycle(locus.members);
             continue;
@@ -2356,6 +2362,7 @@ mod tests {
                 observations: None,
                 summaries: None,
                 finalised_windows: Some(&per_sample),
+                duplicated: &[],
             },
         );
 

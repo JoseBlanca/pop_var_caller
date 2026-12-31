@@ -79,6 +79,17 @@ impl DuplicatedSegments {
         })
     }
 
+    /// **Whether one duplicated segment holds every base from `first` to `last`.**
+    #[must_use]
+    pub fn hold(&self, contig: u32, first: u64, last: u64) -> bool {
+        self.by_contig.get(&contig).is_some_and(|segments| {
+            let next = segments.partition_point(|segment| segment.last < first);
+            segments
+                .get(next)
+                .is_some_and(|segment| segment.first <= first && last <= segment.last)
+        })
+    }
+
     /// The bases from `first` to `last` of one contig, for the tests of what reads them.
     #[cfg(test)]
     pub(crate) fn of_one(contig: u32, first: u64, last: u64) -> Self {
@@ -550,6 +561,21 @@ mod tests {
         assert!(duplicated.touch(0, 2_001, 9_001));
         assert!(!duplicated.touch(1, 501, 600));
         assert!(!duplicated.touch(7, 1, 1_000_000));
+    }
+
+    #[test]
+    fn a_segment_holds_a_place_only_with_both_its_ends() {
+        let duplicated = SampleInFile::found(&a_sample("a")).duplicated;
+        assert!(duplicated.hold(0, 501, 2_000));
+        assert!(duplicated.hold(0, 700, 700));
+        assert!(!duplicated.hold(0, 500, 700));
+        assert!(!duplicated.hold(0, 1_999, 2_001));
+        assert!(
+            !duplicated.hold(0, 600, 9_100),
+            "two segments, and a gap between"
+        );
+        assert!(!duplicated.hold(0, 3_000, 3_000));
+        assert!(!duplicated.hold(7, 700, 700));
     }
 
     /// **The inbreeding of a sample that is not trusted is not written**, and its duplications are.

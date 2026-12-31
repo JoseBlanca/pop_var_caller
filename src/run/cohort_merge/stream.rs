@@ -1010,4 +1010,172 @@ mod tests {
             );
         }
     }
+
+    /// **Leaving samples out of a cohort's loci is merging the cohort without their records of
+    /// those loci**, over 150 random layouts of records and duplicated segments.
+    ///
+    /// What the merge must give is written down the long way: close every locus over the whole
+    /// cohort, delete each sample's records of the ones its segments touch, and merge what is left.
+    /// The coverage windows are compared apart, as the deleted records are measured where the merge
+    /// that leaves samples out still holds them: they, and everything else, must not depend on the
+    /// width of the building regions or on how many are in flight.
+    ///
+    /// Every other layout loses the records wholly inside a segment first, as a psp's source drops
+    /// them.
+    #[test]
+    fn leaving_a_sample_out_is_merging_without_its_records_of_the_locus() {
+        use super::super::close::LocusCloser;
+        use crate::segment_detection::file::{DuplicatedSegment, DuplicatedSegments};
+        use std::sync::Arc;
+
+        let mut state = 0x5EED_u64;
+        let mut draw = move |bound: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % bound
+        };
+        let last_start = 900;
+        let analysed = [region(1, 1_100)];
+        let (mut left_out, mut begin_elsewhere, mut fell_apart, mut with_calls) = (0, 0, 0, 0);
+        for layout in 0..150 {
+            let samples = 2 + draw(4) as usize;
+            let mut cohort: Vec<Vec<SampleLocusObservations>> = Vec::new();
+            let mut duplicated = Vec::new();
+            for _ in 0..samples {
+                let mut records = Vec::new();
+                let mut at = 1 + draw(10);
+                while at <= last_start {
+                    let bases = if draw(10) == 0 {
+                        1 + draw(40)
+                    } else {
+                        1 + draw(3)
+                    };
+                    let end = at + bases - 1;
+                    let reference = vec![b'A'; bases as usize];
+                    // One record in three shows something.
+                    let shown: &[u8] = if draw(3) == 0 { b"T" } else { &reference };
+                    records.push(member(region(at, end), &reference, shown));
+                    at = end + 1 + draw(12);
+                }
+                cohort.push(records);
+                let mut segments = Vec::new();
+                let mut from = 1 + draw(300);
+                while from < last_start && draw(4) != 0 {
+                    let to = from + draw(80);
+                    segments.push((
+                        0,
+                        DuplicatedSegment {
+                            first: from,
+                            last: to,
+                            copies: 4.0,
+                            probability: 1.0,
+                        },
+                    ));
+                    from = to + 2 + draw(200);
+                }
+                let segments = DuplicatedSegments::from_segments(segments);
+                if layout % 2 == 1 {
+                    let records = cohort.last_mut().expect("just pushed");
+                    records.retain(|it| !segments.hold(0, it.region.start.get(), it.reach().get()));
+                }
+                duplicated.push(Arc::new(segments));
+            }
+            // The long way.
+            let mut deleted = vec![Vec::new(); samples];
+            let views: Vec<&[SampleLocusObservations]> = cohort.iter().map(Vec::as_slice).collect();
+            for locus in
+                LocusCloser::over(&views, MaxCohortLocusSpan::DEFAULT, MinAltReads::DEFAULT)
+            {
+                for of in &locus.members {
+                    if duplicated[of.sample].touch(
+                        0,
+                        locus.region.start.get(),
+                        locus.region.end.get(),
+                    ) {
+                        deleted[of.sample].extend(of.from..of.to);
+                        left_out += 1;
+                    }
+                }
+            }
+            let mut without = cohort.clone();
+            for (records, deleted) in without.iter_mut().zip(&deleted) {
+                let mut index = 0;
+                records.retain(|_| {
+                    index += 1;
+                    deleted.binary_search(&(index - 1)).is_err()
+                });
+            }
+
+            // Each locus rendered, its windows apart, and the refused spans.
+            let merged = |cohort: &[Vec<SampleLocusObservations>],
+                          segments: &[Arc<DuplicatedSegments>],
+                          bases: u32,
+                          regions: usize| {
+                let mut cache = ObservationCache::over_fixture(
+                    cohort
+                        .iter()
+                        .map(|sample| KeepingSource::over(sample))
+                        .collect(),
+                )
+                .leaving_out(segments);
+                let (mut loci, mut windows, mut refused) = (Vec::new(), Vec::new(), Vec::new());
+                let displaced = merge_and_call_streaming(
+                    &analysed,
+                    &mut cache,
+                    width(bases),
+                    in_flight(regions),
+                    MaxCohortLocusSpan::DEFAULT,
+                    MinAltReads::DEFAULT,
+                    || (),
+                    |(), mut built, _| {
+                        let windows = std::mem::take(&mut built.window_coverage);
+                        (format!("{built:?}"), format!("{windows:?}"))
+                    },
+                    &mut |(locus, of_it)| {
+                        loci.push(locus);
+                        windows.push(of_it);
+                    },
+                    &mut refused,
+                )
+                .expect("the fixture sources hold");
+                assert_eq!(displaced, 0, "layout {layout}: a locus displaced");
+                (loci, refused, windows)
+            };
+            let (expected, expected_refused, _) = merged(&without, &[], 1_100, 1);
+            let (loci, refused, windows) = merged(&cohort, &duplicated, 1_100, 1);
+            assert_eq!(loci, expected, "layout {layout}");
+            assert_eq!(refused, expected_refused, "layout {layout}");
+            with_calls += usize::from(!loci.is_empty());
+
+            for (bases, regions) in [(1, 1), (7, 5), (20, 1), (20, 3), (200, 2)] {
+                let again = merged(&cohort, &duplicated, bases, regions);
+                let which = format!("layout {layout}, {bases} bases, {regions} in flight");
+                assert_eq!(again.0, loci, "{which}");
+                assert_eq!(again.1, refused, "{which}");
+                assert_eq!(again.2, windows, "{which}");
+            }
+
+            // That the layouts reach the shapes this is about.
+            let window = super::super::observation_cache::WindowedCohort {
+                duplicated: &duplicated,
+                ..views.as_slice().into()
+            };
+            let mut previous = None;
+            for locus in LocusCloser::over_windowed(
+                &window,
+                MaxCohortLocusSpan::DEFAULT,
+                MinAltReads::DEFAULT,
+            ) {
+                begin_elsewhere += usize::from(locus.began_at.position != locus.region.start);
+                fell_apart += usize::from(previous == Some(locus.began_at));
+                previous = Some(locus.began_at);
+            }
+        }
+        assert!(
+            left_out > 1_000 && begin_elsewhere > 100 && fell_apart > 100 && with_calls > 100,
+            "{left_out} left out, {begin_elsewhere} begin elsewhere, {fell_apart} fell apart, \
+             {with_calls} layouts with calls"
+        );
+    }
 }

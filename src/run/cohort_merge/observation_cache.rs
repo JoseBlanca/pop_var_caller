@@ -40,6 +40,7 @@ use crate::locus_generation::SampleLocusObservations;
 use crate::ref_seq::{ContigTable, EvictableRefSeq, RefSeq, RefSeqError};
 use crate::region_typing::GenomeRegions;
 use crate::run::explain::{DroppedLoci, ExplainRegions};
+use crate::segment_detection::file::DuplicatedSegments;
 use crate::types::{ContigId, GenomePosition, GenomeRegion, Position};
 use crate::window_coverage::depth::{EvidenceForOneRecord, for_each_reported_depth};
 use crate::window_coverage::{
@@ -400,6 +401,8 @@ pub struct ObservationCache<S> {
     ///
     /// **Shared, not owned**, so that a sealed round ([`RoundView`]) notes into the same log.
     dropped_loci: Option<std::sync::Arc<DroppedLoci>>,
+    /// Each sample's duplicated segments, in the run's order; empty for a run without segments.
+    duplicated: std::sync::Arc<[std::sync::Arc<DuplicatedSegments>]>,
 }
 
 /// One sample's reader and the observations drawn from it that have not been evicted.
@@ -510,6 +513,9 @@ struct WindowCoverageInProgress {
     /// test cohort one stray record halved the read span the coverage model's noise width is
     /// fitted from, and moved `PARALOG_LR` at a repeat tract from −5.07 to −6.99.
     measured_over: Option<std::sync::Arc<[GenomeRegion]>>,
+    /// **The sample's duplicated segments**, whose records are not measured: the sample is left
+    /// out there. `None` for a run without segments.
+    duplicated: Option<std::sync::Arc<DuplicatedSegments>>,
 }
 
 impl WindowCoverageInProgress {
@@ -520,15 +526,24 @@ impl WindowCoverageInProgress {
             finalised: Vec::new(),
             observed_through: None,
             measured_over: None,
+            duplicated: None,
         }
     }
 
     /// Whether this run measures `summary`'s positions: always, unless the run measures only
-    /// part of the ground and `summary` overlaps none of it.
+    /// part of the ground and `summary` overlaps none of it, or `summary` touches a duplicated
+    /// segment of the sample.
     fn measures(&self, summary: LocusSummary) -> bool {
         self.measured_over.as_deref().is_none_or(|ground| {
             first_span_reaching(ground, summary.start_position())
                 .is_some_and(|span| span.start <= summary.reach())
+        }) && self.duplicated.as_ref().is_none_or(|segments| {
+            let region = summary.region();
+            !segments.touch(
+                region.contig.get(),
+                region.start.get(),
+                summary.reach().get(),
+            )
         })
     }
 
@@ -548,7 +563,7 @@ impl WindowCoverageInProgress {
         let more_ground_on_this_contig = self
             .measured_over
             .as_deref()
-            .is_some_and(|ground| first_span_reaching(ground, first_base).is_some());
+            .is_none_or(|ground| first_span_reaching(ground, first_base).is_some());
         if !more_ground_on_this_contig {
             self.accumulator.close_open_windows();
         }
@@ -614,6 +629,7 @@ impl WindowCoverageInProgress {
             finalised,
             observed_through,
             measured_over: _,
+            duplicated: _,
         } = self;
         // **A record dropped for its depth contributes no coverage**: it has no evidence to
         // measure, and the ground under it is called for nobody. **It still moves the frontier
@@ -766,6 +782,9 @@ pub struct WindowedCohort<'a> {
     /// `None` for a window built from records alone, which is what every fixture that predates
     /// the measurement hands over.
     pub finalised_windows: Option<&'a [&'a [(GenomePosition, WindowCoverage)]]>,
+    /// Each sample's duplicated segments, or empty for a run without segments: what the closing
+    /// walk leaves a sample out of a locus by.
+    pub duplicated: &'a [std::sync::Arc<DuplicatedSegments>],
 }
 
 impl<'a> WindowedCohort<'a> {
@@ -889,6 +908,7 @@ impl WindowedCohort<'static> {
             observations: None,
             summaries: None,
             finalised_windows: None,
+            duplicated: &[],
         }
     }
 }
@@ -900,6 +920,7 @@ impl<'a> From<&'a [&'a [SampleLocusObservations]]> for WindowedCohort<'a> {
             observations: Some(observations),
             summaries: None,
             finalised_windows: None,
+            duplicated: &[],
         }
     }
 }
@@ -941,6 +962,7 @@ impl<S> ObservationCache<S> {
             keeps_evidence: false,
             told_of_each_cover: None,
             dropped_loci: None,
+            duplicated: std::sync::Arc::default(),
         }
     }
 
@@ -982,6 +1004,33 @@ impl<S> ObservationCache<S> {
         let ground: std::sync::Arc<[GenomeRegion]> = ground.iter().collect();
         for sample in &mut self.samples {
             sample.window_coverage.measured_over = Some(std::sync::Arc::clone(&ground));
+        }
+        self
+    }
+
+    /// **The same cache, leaving each sample out of every locus that touches one of its duplicated
+    /// segments** ([`LocusCloser`](super::close::LocusCloser)), and out of the coverage
+    /// measurement there. One entry a sample in the run's order, or none for a run without
+    /// segments.
+    ///
+    /// # Panics
+    ///
+    /// When there are entries, and not one for each sample.
+    #[must_use]
+    pub fn leaving_out(mut self, duplicated: &[std::sync::Arc<DuplicatedSegments>]) -> Self {
+        assert!(
+            duplicated.is_empty() || duplicated.len() == self.samples.len(),
+            "{} lists of duplicated segments for {} samples",
+            duplicated.len(),
+            self.samples.len()
+        );
+        for (sample, segments) in self.samples.iter_mut().zip(duplicated) {
+            sample.window_coverage.duplicated =
+                (!segments.is_empty()).then(|| std::sync::Arc::clone(segments));
+        }
+        // A cohort in which nobody carries one is merged as a run without segments.
+        if duplicated.iter().any(|segments| !segments.is_empty()) {
+            self.duplicated = duplicated.into();
         }
         self
     }
@@ -1064,6 +1113,7 @@ impl<S> ObservationCache<S> {
                     finalised: _,
                     observed_through: _,
                     measured_over: _,
+                    duplicated: _,
                 } = window_coverage;
                 let (_tail_windows, histogram) = accumulator.finish();
                 (source, histogram)
@@ -1169,6 +1219,7 @@ impl<S> ObservationCache<S> {
                 observations: &sample.held_observations,
                 finalised_windows: &sample.window_coverage.finalised,
             }),
+            &self.duplicated,
             f,
         )
     }
@@ -1397,6 +1448,10 @@ where
 
         // The fixpoint: sweep until a whole sweep moves nothing.
         while self.sweep(&mut chain_reach)? {}
+        if !self.duplicated.is_empty() {
+            chain_reach = self.the_reach_with_samples_left_out(region, chain_reach);
+            while self.sweep(&mut chain_reach)? {}
+        }
 
         self.close_the_cover(region, chain_reach, &mut measure_each_sample_in_turn)
     }
@@ -1442,7 +1497,50 @@ where
     /// `GenomeRegion` has public fields and no constructor enforcing `start <= end`, and an
     /// inverted region must not put the chain's reach before the ground it is meant to cover.
     fn where_the_chain_reaches_before_any_sweep(&self, region: GenomeRegion) -> GenomePosition {
-        let last_base = region.end.max(region.start).get();
+        self.half_a_window_past(GenomePosition {
+            contig: region.contig,
+            position: region.end.max(region.start),
+        })
+    }
+
+    /// **How far a cover draws in a run that leaves samples out**: half a window past the last
+    /// locus that begins in `region`, and never back from `drawn_to`.
+    ///
+    /// A locus begins at its first base, and half a window past the region's end is enough for
+    /// that base's window. But a locus closed again without a sample can begin further on, past the
+    /// region's end, and still be this region's ([`LocusCloser`](super::close::LocusCloser)); its
+    /// first base is somewhere in the locus it was part of. `drawn_to` is a reach the sweeps have
+    /// settled, so every record of such a locus is held.
+    fn the_reach_with_samples_left_out(
+        &self,
+        region: GenomeRegion,
+        drawn_to: GenomePosition,
+    ) -> GenomePosition {
+        let mut last_of_a_locus = GenomePosition {
+            contig: region.contig,
+            position: region.end.max(region.start),
+        };
+        loop {
+            let before = last_of_a_locus;
+            for sample in &self.samples {
+                let begun = sample
+                    .held_summaries
+                    .partition_point(|summary| summary.start_position() <= last_of_a_locus);
+                if let Some(last) = begun.checked_sub(1) {
+                    last_of_a_locus =
+                        last_of_a_locus.max(sample.held_summaries[last].reach_position());
+                }
+            }
+            if last_of_a_locus == before {
+                break;
+            }
+        }
+        self.half_a_window_past(last_of_a_locus).max(drawn_to)
+    }
+
+    /// Half a coverage window past `position`, or the contig's end if that comes first.
+    fn half_a_window_past(&self, position: GenomePosition) -> GenomePosition {
+        let last_base = position.position.get();
         // **A contig the table does not name gets no clamp**, and needs none: the fetch over its
         // ground refuses it by name (`RefSeqError::UnknownContig`) whatever the reach was, which
         // is what `a_failed_fetch_names_the_ground_the_cover_held` covers.
@@ -1450,7 +1548,7 @@ where
             .reference
             .contigs()
             .entries
-            .get(region.contig.get() as usize)
+            .get(position.contig.get() as usize)
             .map_or(u64::MAX, |contig| contig.length);
         // **The clamp may not pull the reach *back*.** A region already at or past its contig's
         // last base — which a caller may hand over, since nothing here checks a region against the
@@ -1460,7 +1558,7 @@ where
         let with_the_look_ahead =
             last_base.saturating_add(u64::from(window_coverage::WINDOW_BP / 2));
         GenomePosition {
-            contig: region.contig,
+            contig: position.contig,
             position: Position(with_the_look_ahead.min(no_further_than)),
         }
     }
@@ -1485,6 +1583,7 @@ where
 
         self.tell_of_the_cover(region);
         let mut chain_reach = self.where_the_chain_reaches_before_any_sweep(region);
+        let mut looked_past_the_loci = self.duplicated.is_empty();
         loop {
             let snapshot = chain_reach;
             let widest = self
@@ -1500,7 +1599,12 @@ where
                 })
                 .try_reduce(|| snapshot, |left, right| Ok(left.max(right)))?;
             if widest == chain_reach {
-                break;
+                if looked_past_the_loci {
+                    break;
+                }
+                looked_past_the_loci = true;
+                chain_reach = self.the_reach_with_samples_left_out(region, chain_reach);
+                continue;
             }
             chain_reach = widest;
         }
@@ -1627,6 +1731,7 @@ where
                 covered_to: _,
                 told_of_each_cover: _,
                 dropped_loci: _,
+                duplicated: _,
             } = self;
             // **The buffer's own first position, not the ground's**, so that which contig the
             // bases are on and where they start cannot be two answers: `fetch_the_ground` is
@@ -2130,6 +2235,7 @@ fn window_over_held<'a, R>(
     covered_to: Option<GenomePosition>,
     keeps_evidence: bool,
     samples: impl ExactSizeIterator<Item = SampleHeld<'a>>,
+    duplicated: &[std::sync::Arc<DuplicatedSegments>],
     f: impl FnOnce(&WindowedCohort<'_>) -> R,
 ) -> R {
     let left_edge = left_edge_of(span);
@@ -2177,6 +2283,7 @@ fn window_over_held<'a, R>(
         observations: records,
         summaries: Some(&summaries_per_sample),
         finalised_windows: Some(&finalised_windows_per_sample),
+        duplicated,
     })
 }
 

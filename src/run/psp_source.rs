@@ -352,8 +352,15 @@ pub struct PspSummarySource<'a> {
     /// ending before it is dropped unread. `None` for a run over the whole file, which keeps
     /// every record it walks.
     nothing_wanted_before: Option<GenomePosition>,
-    /// **The sample's duplicated segments**: a record touching one is dropped unread, so there the
-    /// sample is as one without reads. `None` for a run without segments.
+    /// **The sample's duplicated segments**: a record wholly inside one is dropped unread. `None`
+    /// for a run without segments.
+    ///
+    /// **This only saves work; who is left out of a locus is the merge's to say**
+    /// ([`LocusCloser`](super::cohort_merge::close::LocusCloser)). A locus that would have had such
+    /// a record in it touches the segment, so the sample is left out of it with the record or
+    /// without; without it, the record does not join two loci of the other samples in one either. A
+    /// record crossing a segment's end is handed over: dropped here, the sample's records beside it
+    /// would be taken for the whole of what it showed.
     duplicated: Option<std::sync::Arc<DuplicatedSegments>>,
 }
 
@@ -415,7 +422,7 @@ impl<'a> PspSummarySource<'a> {
         self
     }
 
-    /// Drop, as they are read, the records that touch one of the sample's duplicated segments.
+    /// Drop, as they are read, the records wholly inside one of the sample's duplicated segments.
     #[must_use]
     pub fn without_the_duplicated(
         mut self,
@@ -640,7 +647,7 @@ impl<'a> PspSummarySource<'a> {
 
     /// The next record walked, as [`next_summary`](Self::next_summary) hands it over — or
     /// `Ok(None)` for one that was dropped: it ends before [`Self::nothing_wanted_before`], or
-    /// touches one of the sample's duplicated segments.
+    /// lies wholly inside one of the sample's duplicated segments.
     fn next_summary_wanted_or_not(&mut self) -> Option<Result<Option<Summarised>, RunError>> {
         let streamed = match self.walk.next_keeping(&mut self.kept)? {
             Ok(streamed) => streamed,
@@ -677,7 +684,7 @@ impl<'a> PspSummarySource<'a> {
             .nothing_wanted_before
             .is_some_and(|wanted_from| ends_at < wanted_from)
             || self.duplicated.as_ref().is_some_and(|segments| {
-                segments.touch(
+                segments.hold(
                     region.contig.get(),
                     region.start.get(),
                     ends_at.position.get(),
@@ -1685,29 +1692,50 @@ mod tests {
         );
     }
 
-    /// **A sample's duplicated segments take out the records that touch them and no other**, on
-    /// their own contig, and the records after one are read as if it had not been there.
+    /// **A sample's duplicated segments take out the records wholly inside one and no other**, on
+    /// their own contig, and the records after one are read as if it had not been there. A record
+    /// that crosses a segment's end stays: who is left out of a locus is the merge's to say.
     #[test]
-    fn the_records_touching_a_duplicated_segment_are_dropped() {
-        let (_dir, path) = a_psp_of(&a_sample());
-        let all = {
-            let mut psp = PspReader::open(&path).expect("a finished psp opens");
-            let mut source = PspSummarySource::over(&mut psp, &as_walked()).expect("it starts");
-            starts_drawn(&mut source)
+    fn the_records_inside_a_duplicated_segment_are_dropped_and_those_across_its_ends_are_not() {
+        use crate::segment_detection::file::DuplicatedSegment;
+        // Each record's contig, first base and width.
+        let records = [
+            (0, 1_000, 1),
+            (0, 1_010, 5), // crosses the first segment's start
+            (0, 1_020, 1),
+            (0, 1_026, 5), // ends on its last base
+            (0, 1_040, 1),
+            (0, 1_046, 9), // crosses the second one's end
+            (0, 1_060, 1),
+            (1, 1_020, 1),
+        ];
+        let (_dir, path) =
+            a_psp_of(&records.map(|(contig, start, width)| a_record(contig, start, width)));
+        let segment = |first, last| {
+            let segment = DuplicatedSegment {
+                first,
+                last,
+                copies: 4.0,
+                probability: 1.0,
+            };
+            (0, segment)
         };
-        let (first, last) = (1_101, 2_101);
-        let dropped = |start: &GenomePosition| {
-            start.contig == ContigId(0) && (first..=last).contains(&start.position.get())
-        };
-        assert_eq!(all.iter().filter(|it| dropped(it)).count(), 6);
-
-        let segments = std::sync::Arc::new(DuplicatedSegments::of_one(0, first, last));
+        let segments = std::sync::Arc::new(DuplicatedSegments::from_segments([
+            segment(1_012, 1_030),
+            segment(1_035, 1_050),
+        ]));
         let mut psp = PspReader::open(&path).expect("a finished psp opens");
         let mut source = PspSummarySource::over(&mut psp, &as_walked())
             .expect("the walk starts")
             .without_the_duplicated(Some(segments));
-        let expected: Vec<GenomePosition> = all.into_iter().filter(|it| !dropped(it)).collect();
-        assert_eq!(starts_drawn(&mut source), expected);
+        let kept: Vec<(u32, u64)> = starts_drawn(&mut source)
+            .iter()
+            .map(|it| (it.contig.get(), it.position.get()))
+            .collect();
+        assert_eq!(
+            kept,
+            [(0, 1_000), (0, 1_010), (0, 1_046), (0, 1_060), (1, 1_020)]
+        );
     }
 
     /// **The sample a failure names is the file's own**, not something a caller passed beside

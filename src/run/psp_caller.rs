@@ -977,6 +977,7 @@ impl PspVariantCaller {
                 Box::new(reference_for_the_merge),
                 prefetch,
                 measured_over.as_ref(),
+                &duplicated,
             ),
             inputs,
             prior,
@@ -1176,6 +1177,7 @@ impl PspVariantCaller {
                         Box::new(reference_for_the_merge),
                         prefetch,
                         measured_over.as_ref(),
+                        &duplicated,
                     ),
                     inputs,
                     genotyper,
@@ -1189,6 +1191,7 @@ impl PspVariantCaller {
                         Box::new(reference_for_the_merge),
                         prefetch,
                         measured_over.as_ref(),
+                        &duplicated,
                     ),
                     inputs,
                     genotyper,
@@ -1930,13 +1933,15 @@ where
 /// The merge's cache over `sources`, telling `prefetch` where every cover begins when there is
 /// one. **The prefetch moves into the hook**, so it stops when the calling pass drops the cache.
 /// With `measured_over`, the cache measures window coverage only over records overlapping it.
+/// `duplicated` is each sample's duplicated segments, or empty.
 fn cache_over<'a>(
     sources: Vec<PspSummarySource<'a>>,
     reference: Box<dyn MergeReference + Send + Sync>,
     prefetch: Option<PspPrefetch>,
     measured_over: Option<&GenomeRegions>,
+    duplicated: &[Arc<DuplicatedSegments>],
 ) -> ObservationCache<PspSummarySource<'a>> {
-    let cache = ObservationCache::over(sources, reference);
+    let cache = ObservationCache::over(sources, reference).leaving_out(duplicated);
     let cache = match measured_over {
         Some(ground) => cache.measuring_coverage_only_over(ground),
         None => cache,

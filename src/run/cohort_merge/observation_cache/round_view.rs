@@ -22,6 +22,7 @@ use super::{
 };
 use crate::locus_generation::SampleLocusObservations;
 use crate::run::explain::DroppedLoci;
+use crate::segment_detection::file::DuplicatedSegments;
 use crate::types::{GenomePosition, GenomeRegion};
 use crate::window_coverage::WindowCoverage;
 
@@ -43,6 +44,8 @@ pub struct RoundView<E> {
     keeps_evidence: bool,
     covered_to: Option<GenomePosition>,
     dropped_loci: Option<Arc<DroppedLoci>>,
+    /// The cache's.
+    duplicated: Arc<[Arc<DuplicatedSegments>]>,
 }
 
 impl<S, E> ObservationCache<S>
@@ -99,6 +102,7 @@ where
             keeps_evidence,
             covered_to: self.covered_to,
             dropped_loci: self.dropped_loci.clone(),
+            duplicated: Arc::clone(&self.duplicated),
         }
     }
 }
@@ -123,6 +127,7 @@ impl<E> RoundView<E> {
                 observations: &sample.observations,
                 finalised_windows: &sample.windows,
             }),
+            &self.duplicated,
             f,
         )
     }

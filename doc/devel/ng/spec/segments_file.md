@@ -12,6 +12,13 @@ reads from every copy land on the one the reference shows, and where the copies 
 looks heterozygous. The file says, for each sample, where those **duplicated segments** are, so that
 the sample is called `./.` there and the other samples are called as usual.
 
+**A record that a segment only touches is `./.` too.** Take a deletion of `chr01` 182,000–182,005 and
+the sample of §2, whose segment ends at 182,000: the sample is left out of the whole record, because
+part of the reads that show the deletion, or do not, come from the other copies. Records of other
+samples can be the wider ones: if the sample shows a SNP at 182,004 and another sample a deletion
+from 181,999 that reaches it, the first is left out of the record that holds both. How the merge
+does it is in [`cohort_merge.md`](cohort_merge.md) §4.7.
+
 The file also says how inbred each sample is **along its genome**: a selfed line is homozygous
 almost everywhere, except where a segment came in from a recent cross. Calling uses the coefficient
 of the place it is calling.
