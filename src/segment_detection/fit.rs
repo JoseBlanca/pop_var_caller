@@ -12,9 +12,7 @@ use super::cohort::{
     SiteExpectation, SiteRates, SiteSums, WindowSums, real, site_part, whole, window_part,
 };
 use super::depth::{DepthScatter, FromEachDepth, OneCopyDepth};
-use super::evidence::{
-    PieceEvidence, STARTING_COPY_DIVERGENCE, STARTING_DIVERSITY, SampleEvidence,
-};
+use super::evidence::{PieceEvidence, STARTING_DIVERSITY, SampleEvidence};
 use super::read_split::{PATCH_SHARES, ReadLikelihood, ReadLikelihoodTable};
 use super::track::{RoundedStates, StateTrack};
 use super::{DetectionSettings, WINDOW_BP};
@@ -435,6 +433,7 @@ impl PieceState {
         let mut before: Option<RoundedStates> = None;
         let mut depth_before: Option<FromEachDepth> = None;
         let mut shares_before: Option<[f64; 2]> = None;
+        let mut first_unlisted = 0;
         for (window, states) in self.tracks[sample].range(0, evidence.windows) {
             let taught = self.taught;
             let rest = self.windows[window].without(&window_part_of(
@@ -479,27 +478,42 @@ impl PieceState {
                 scratch.chain.depth_alone.push(alone);
             }
 
-            // The bases that are not sites: what they would have shown, and what little they did.
+            // The bases that are not sites: what they would have shown, and what little they did. A false
+            // heterozygote may be at any of them, whatever the state, as at the sites.
             let chromosomes = real(rest.chromosomes).max(0.0);
             let varying = 2.0 * cohort.diversity / (chromosomes + 2.0);
             let bases = f64::from(reads.revealing_bases[window]);
-            let unlisted = f64::from(reads.unlisted_for_diverged[window]);
+            let on_contig = (evidence.starts_at + window) as u32;
+            let unlisted = first_unlisted
+                ..first_unlisted
+                    + reads.unlisted[first_unlisted..]
+                        .iter()
+                        .take_while(|one| (one.position - 1) / WINDOW_BP <= on_contig)
+                        .count();
+            first_unlisted = unlisted.end;
             let private = |unseen: i64| {
                 let own_copy = settings.own_copy_share;
                 cohort.copy_divergence * (own_copy + (1.0 - own_copy) * exp(-real(unseen).max(0.0)))
             };
-            let dense = |rate: f64| -rate * bases + unlisted * rate / STARTING_COPY_DIVERGENCE;
-            log[INBRED] -= own.false_heterozygote * bases;
-            log[RANDOM] += -(varying + own.false_heterozygote) * bases
-                + f64::from(reads.unlisted_for_varying[window]);
             // When all teach, it is what a patch would show. A distant chromosome is judged by itself:
             // taught too, it takes half the carriers of a patch, and keeps them.
             let unseen_by_distant = if taught { 0 } else { rest.unseen };
-            let few_differ = dense(private(unseen_by_distant));
+            let rates = [
+                0.0,
+                varying,
+                private(unseen_by_distant),
+                private(rest.unseen),
+            ]
+            .map(|rate| rate + own.false_heterozygote);
+            let shown = reads.unlisted_show(window, unlisted, rates);
+            let of_unlisted = |at: usize| shown[at] - rates[at] * bases;
+            log[INBRED] += of_unlisted(0);
+            log[RANDOM] += of_unlisted(1);
+            let few_differ = of_unlisted(2);
             log[DIVERGED] += few_differ;
             let mut distant_in_random = few_differ;
             log[FIXED] += few_differ;
-            let few_differ = dense(private(rest.unseen));
+            let few_differ = of_unlisted(3);
             for value in &mut log[PATCHES.start..] {
                 *value += few_differ;
             }
@@ -772,6 +786,14 @@ fn lean_of(leans: &[Vec<Leans>], sample: usize, window: usize) -> Leans {
 /// Places differ a hundredfold (in the tomato, from 2 to 190 differences a kilobase). Judged at the
 /// cohort's mean, a carrier paid in every window of a duplication of few differences for those that
 /// its own copy does not have.
+///
+/// **Only the differences at sites move the density.** The positions that are not sites are judged at the
+/// cohort's mean, although at a lower density more of them would be misread bases: a window without a
+/// site that differs gets both a low density and their full worth. That is an error left on purpose. With
+/// them in the integral, at 3 reads, 2,600 fewer tomato windows are called that all the reads do not
+/// confirm, of 5,600; but a duplication of 200 kb that 29 accessions share, at 1.8 times the depth, is lost
+/// in 9 of them and broken up in the rest (1,341 windows for 4,491). What the positions add without right
+/// pays there for what [`SiteExpectation::judge`] leaves out (`doc/devel/todo.md`, topic 20).
 fn any_density(differences: f64, bases: f64, mean: f64, here: f64) -> f64 {
     let at_the_mean = differences * ln(mean) - mean * bases;
     let at_any =

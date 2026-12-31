@@ -196,8 +196,7 @@ impl MadeUpCohort {
                 sample
                     .revealing_bases
                     .push((covered * (1.0 - chance_unseen(mean))) as f32);
-                sample.unlisted_for_diverged.push(0.0);
-                sample.unlisted_for_varying.push(0.0);
+                sample.faint_odds.push(0.0);
             }
             for &(position, frequency) in &sites {
                 let window = ((position - 1) / WINDOW_BP) as usize;
@@ -660,8 +659,8 @@ fn part_of(whole: &PieceEvidence, from: usize, to: usize, core: Range<usize>) ->
             covered: sample.covered[from..to].to_vec(),
             mean_reads: sample.mean_reads[from..to].to_vec(),
             revealing_bases: sample.revealing_bases[from..to].to_vec(),
-            unlisted_for_diverged: sample.unlisted_for_diverged[from..to].to_vec(),
-            unlisted_for_varying: sample.unlisted_for_varying[from..to].to_vec(),
+            unlisted: Vec::new(),
+            faint_odds: sample.faint_odds[from..to].to_vec(),
         });
     }
     part.measure_reachable();

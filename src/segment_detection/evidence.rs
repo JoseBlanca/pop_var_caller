@@ -25,7 +25,7 @@ const DEPTH_WINDOWS: usize = (WINDOW_BP / DEPTH_WINDOW_BP) as usize;
 /// **How often a base is taken to vary between two chromosomes of the population when the sites
 /// are chosen**, 1 in 1,000, before the cohort's own number is fitted. It decides which
 /// positions are followed one by one in every sample; the others still count, see
-/// [`SampleEvidence::unlisted_for_diverged`].
+/// [`SampleEvidence::unlisted`].
 pub(super) const STARTING_DIVERSITY: f64 = 1e-3;
 /// **How often two copies of a duplication are taken to differ, a base**, before it is fitted:
 /// 1 in 100, the middle of the 0.5 to 2% simulated.
@@ -57,12 +57,34 @@ pub(super) struct SampleEvidence {
     /// **How many of the window's bases would have shown a heterozygote**: the covered ones, each
     /// counted by the chance that its reads give one away.
     pub revealing_bases: Vec<f32>,
-    /// The logarithm of how much likelier the reads at the positions that are not sites become
-    /// when one base in 100 is a heterozygote ([`STARTING_COPY_DIVERGENCE`]).
-    pub unlisted_for_diverged: Vec<f32>,
-    /// The same at the rate of new variants in this cohort's size.
-    pub unlisted_for_varying: Vec<f32>,
+    /// The positions that are not sites where the reads may well be a heterozygote's, in order.
+    pub unlisted: Vec<UnlistedPosition>,
+    /// By window: the sum of [`UnlistedPosition::heterozygote_odds`] at the others that are not sites, each
+    /// of [`FAINT_ODDS`] at most. Of numbers so small the sum is all that matters.
+    pub faint_odds: Vec<f32>,
 }
+
+/// A position where one sample shows an allele that is not the reference's, and that is not a site:
+/// the cohort as a whole shows too little of it.
+///
+/// **Each counts whole, also where one read shows several**, unlike the sites
+/// (`share_of_own_reads` in [`super::fit`]). At the sites both what a sample shows and what it does not
+/// are weighed; here the bases that show nothing are one sum, each at its full price. Were the
+/// positions alone given less, a place would speak the more against a second copy the denser its
+/// differences: 24 of them in 500 bases, each seen by one read of three and at a tenth of its worth, would
+/// count as errors. Nor is a read's word given twice: that one read comes from the other copy is one
+/// chance in two, not one in two for each difference on it, so the product is less than it should be.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct UnlistedPosition {
+    /// 1-based, on the contig.
+    pub position: u32,
+    /// How many times likelier a heterozygote makes the reads than a reference homozygote does.
+    pub heterozygote_odds: f32,
+}
+
+/// At odds of 1 or less, the logarithm of 1 + rate × odds is the rate times the odds to within 5 in 100 at
+/// a rate of 1 in 10, the most that copies differ.
+const FAINT_ODDS: f64 = 1.0;
 
 /// The cohort's evidence on one piece of a contig. Windows are numbered from the piece's first.
 #[derive(Debug, Clone, Default)]
@@ -90,6 +112,26 @@ pub(super) struct SeenShare {
 }
 
 impl SampleEvidence {
+    /// **What the unlisted positions of a window say of heterozygotes at each of these `rates`**: the
+    /// logarithm of how much likelier the rate makes their reads than none at all does. What the rate costs
+    /// at every base is counted apart, over [`SampleEvidence::revealing_bases`]. `positions` are those of
+    /// [`SampleEvidence::unlisted`] in the window.
+    pub(super) fn unlisted_show<const RATES: usize>(
+        &self,
+        window: usize,
+        positions: Range<usize>,
+        rates: [f64; RATES],
+    ) -> [f64; RATES] {
+        let faint = f64::from(self.faint_odds[window]);
+        rates.map(|rate| {
+            rate * faint
+                + self.unlisted[positions.clone()]
+                    .iter()
+                    .map(|one| ln_1p(rate * f64::from(one.heterozygote_odds)))
+                    .sum::<f64>()
+        })
+    }
+
     /// Whether too few of the window's bases have reads for it to have a depth.
     pub(super) fn is_empty(&self, window: usize) -> bool {
         u32::from(self.covered[window]) < MIN_WINDOW_POSITIONS
@@ -157,7 +199,12 @@ impl PieceEvidence {
     /// Bytes held, for reporting.
     pub(super) fn bytes(&self) -> usize {
         self.sites.len() * (size_of::<CandidateSite>() + 2 * self.samples.len())
-            + self.windows * (12 + 22 * self.samples.len())
+            + self.windows * (12 + 18 * self.samples.len())
+            + self
+                .samples
+                .iter()
+                .map(|sample| sample.unlisted.len() * size_of::<UnlistedPosition>())
+                .sum::<usize>()
     }
 }
 
@@ -286,7 +333,6 @@ fn add_block(
     gc: &[f32],
     depth: Option<&OneCopyDepth>,
     likelihoods: &ReadLikelihoodTable,
-    chance_of_new_variant: f64,
 ) {
     let block = &reading.block;
     let first = block.place().first_position().get() as u32;
@@ -330,8 +376,7 @@ fn add_block(
         sample.covered.push(covered as u16);
         sample.mean_reads.push(mean as f32);
         sample.revealing_bases.push(revealing as f32);
-        sample.unlisted_for_diverged.push(0.0);
-        sample.unlisted_for_varying.push(0.0);
+        sample.faint_odds.push(0.0);
     }
     let mut next = 0;
     for shown in &reading.shown {
@@ -347,8 +392,14 @@ fn add_block(
         }
         let [het, _] = odds_against_reference(likelihoods.of(shown.reads));
         let window = ((site.position - 1) / WINDOW_BP) as usize - starts_at;
-        sample.unlisted_for_diverged[window] += ln_1p(STARTING_COPY_DIVERGENCE * het) as f32;
-        sample.unlisted_for_varying[window] += ln_1p(chance_of_new_variant * het) as f32;
+        if het <= FAINT_ODDS {
+            sample.faint_odds[window] += het as f32;
+        } else {
+            sample.unlisted.push(UnlistedPosition {
+                position: site.position,
+                heterozygote_odds: het as f32,
+            });
+        }
     }
 }
 
@@ -363,7 +414,6 @@ pub(super) fn read_piece(
 ) -> Result<PieceEvidence, SegmentDetectionError> {
     let gc = gc_by_window(bases);
     let shares = trial_shares(readers.len());
-    let chance_of_new_variant = 2.0 * STARTING_DIVERSITY / (readers.len() as f64 + 1.0);
     let starts_at = piece.first_window();
     let mut evidence = PieceEvidence {
         starts_at,
@@ -413,7 +463,6 @@ pub(super) fn read_piece(
                     &gc,
                     depth.as_ref(),
                     likelihoods,
-                    chance_of_new_variant,
                 );
             });
     }
@@ -425,6 +474,23 @@ pub(super) fn read_piece(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **An unlisted position is worth ln(1 + rate × odds) at whatever rate the round has**, a tenth of
+    /// what it was given: its worth at 1 in 100, times the rate over 1 in 100, was 68 here.
+    #[test]
+    fn an_unlisted_position_is_judged_at_the_rate_of_the_round() {
+        let sample = SampleEvidence {
+            unlisted: vec![UnlistedPosition {
+                position: 40,
+                heterozygote_odds: 1e6,
+            }],
+            faint_odds: vec![0.5],
+            ..SampleEvidence::default()
+        };
+        let [few, many] = sample.unlisted_show(0, 0..1, [1e-5, 0.074]);
+        assert!((few - ln(11.0)).abs() < 1e-4, "{few:?}");
+        assert!((many - (11.21 + 0.037)).abs() < 0.01, "{many:?}");
+    }
 
     /// **An insertion or deletion is a site like a base is**: two copies that differ only by them
     /// were invisible, and gave false heterozygotes at every one.

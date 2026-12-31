@@ -351,8 +351,8 @@ fn a_pieces_evidence_is_what_the_files_hold() {
             (f64::from(sample.mean_reads[weak]) - READS).abs() < 6.0,
             "{at}"
         );
-        let unlisted = sample.unlisted_for_diverged[weak];
-        assert_eq!(unlisted > 0.0, at == WEAK_SAMPLE, "{at}: {unlisted}");
+        let unlisted = sample.unlisted.iter().any(|one| one.position == WEAK + 1);
+        assert_eq!(unlisted, at == WEAK_SAMPLE, "{at}: {:?}", sample.unlisted);
     }
     // The first site of the duplication, and its reads.
     let site = evidence.first_site[duplicated.start];
