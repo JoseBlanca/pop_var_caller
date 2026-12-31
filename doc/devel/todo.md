@@ -905,6 +905,22 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
 - **open, in `principled`: with segments, the final filter takes stutter for an extra copy** and drops
   real one-base repeats: 43 records in a simulated cohort of 400 outbred samples, none without
   segments (report §20). Correction proposed: give the filter each repeat's fitted stutter rate.
+- **open: a loss in the model of the duplications that stands for homozygous blocks that samples share**
+  (review `segments_detection_2026-12-31.md`, M3). At each site where the copies differ, the chance
+  that the sample's own copy has the same allele as the extra ones is left out, up to 1.1 log units
+  against a duplication at each common variant. Of the 162 planted carriers of an outbred simulated
+  cohort at 3 reads, 27 are missed because of it (121 found, 148 with that chance counted).
+  Counting it calls 1.0 of the 5.9 Mb of homozygous introgressed blocks of an inbred cohort
+  duplicated, for none today. The likely way out is a haplotype shared by several samples as a state of
+  the place, like the duplication itself, in place of a loss at every site.
+- **open, and to be done together with the one before: an error in favour of duplications that pays for
+  part of that loss.** A window is judged at any density of differences, but the positions that only one
+  sample shows and the cohort does not list keep the worth they have at the cohort's mean density
+  (`any_density` in `src/segment_detection/fit.rs`). The exact form multiplies the likelihood at a density d by 1 + d x odds for each of
+  them and averages over d; the product is a polynomial in d, so the average is exact. Tried on
+  2026-12-31, tomato at 3 reads: 3,046 windows not confirmed by all the reads for 5,629, but 55,902
+  confirmed for 61,557, and a 200 kb duplication of 29 accessions at 6.0 Mb falls from 4,491 windows
+  to 1,341. With the chance that M3 leaves out counted too, it is back at 4,140.
 - **open:** a place shared by 52 accessions at 0.92–0.94 Mb; time and memory at thousands of
   samples; positions of the misplaced-read table's sites (needs a new census version);
   the SNP and indel fit is slow on outbred cohorts (over an hour

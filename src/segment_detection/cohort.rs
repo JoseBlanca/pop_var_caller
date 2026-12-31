@@ -720,10 +720,19 @@ impl SiteExpectation {
             let [reference, _, alternative] = likelihood.one_copy;
             share_alike * sum_over(&self.genotypes[around], &[reference, either, alternative])
         };
-        // **And where they do, its own copy is judged as anyone's**, even if the other carriers all
-        // have the same allele there: at three reads a homozygous alternative passes for an
-        // alternative copy beside another with the reference, and a block that ten samples share
-        // homozygous would look like one that they share duplicated.
+        // **And where they do, only the chance that its own copy has the other allele is counted**, even if
+        // the other carriers all have it. The chance that both have the same allele is left out, and not
+        // given to any other state, so the chances do not add up to 1: with reads that say nothing a
+        // duplication gets 0.88 of its likelihood in inbred genome and 0.82 in the rest, and 0.55 and
+        // 0.33 with 5 known carriers. That is a loss of up to 1.1 in the logarithm at each common variant,
+        // whatever the reads.
+        //
+        // It is kept because it stands for something the model lacks, a haplotype that several samples
+        // share homozygous: at three reads a homozygous alternative passes for an alternative copy beside
+        // another with the reference. Counted, the chance left out finds 27 more of the 162 planted
+        // carriers in an outbred cohort at 3 reads (148 for 121), and calls 1.0 of the 5.9 Mb of
+        // homozygous introgressed blocks of an inbred one duplicated, for none. The way out would be to
+        // make that haplotype a state of the place (`doc/devel/todo.md`, topic 20).
         let differing = |by_extra: &[[f32; 3]; 2], around: usize| {
             let genotypes = &self.genotypes[around];
             let mut values = arrangement_likelihoods(by_extra, genotypes);
