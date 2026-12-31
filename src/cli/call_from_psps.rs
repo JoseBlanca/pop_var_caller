@@ -164,12 +164,16 @@ pub struct CallFromPspsArgs {
 
     /// The segments file `pvc detect-segments` wrote for these psps.
     ///
-    /// A sample gets `./.` inside the segments it carries duplicated, where its reads come from
-    /// several copies, and adds nothing to those sites; the other samples are called there as
-    /// anywhere, and the hidden-duplication filter looks for the duplications still left, also where
-    /// the samples without one differ among themselves. Each sample's inbreeding along the genome is taken from this file too, in place of
-    /// the segments beside the parameters file, unless `--no-inbreeding-segments` is given. Only
-    /// at ploidy 2. `--refine-genotypes` leaves those `./.` as they are.
+    /// A sample gets `./.` in every record that touches a segment it carries duplicated, where its
+    /// reads come from several copies, and adds nothing to those sites; the other samples are called
+    /// there as anywhere. `--refine-genotypes` leaves those `./.` as they are.
+    ///
+    /// The hidden-duplication filter then also considers duplications at sites where the samples
+    /// with one copy carry both alleles, unless the cohort was too small to look for segments.
+    ///
+    /// Each sample's inbreeding along the genome is taken from this file too, in place of the
+    /// segments beside the parameters file, unless `--no-inbreeding-segments` is given. Only at
+    /// ploidy 2.
     #[arg(long, value_name = "FILE")]
     pub segments: Option<PathBuf>,
 

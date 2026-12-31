@@ -80,12 +80,16 @@ itself: calling multiplies it by the reads of that same place, which would other
 | `segments` | inbred segments were found and can be trusted | with its `inbreeding` lines |
 | `not_inbred` | no inbred segment was found | at its genome-wide coefficient |
 | `untrustworthy` | inbred and not inbred genome alternate more than 5 times a megabase, or fewer than 75 of every 100 windows are told apart | at its genome-wide coefficient |
-| `too_few_samples` | the cohort has fewer than 5 samples, and no segments were looked for | at its genome-wide coefficient |
+| `too_few_samples` | the cohort has fewer than 5 samples, and no segments were looked for; every sample has this outcome | at its genome-wide coefficient |
 
 The genome-wide coefficient is the one in the parameters file. A coefficient the user gave with
 `--inbreeding` is used everywhere, whatever the outcome.
 
 **Duplicated segments count whatever the outcome.**
+
+**The final filter uses another model where segments were looked for**, found or not: samples with one
+copy may carry either allele ([`hidden_paralog_filter.md`](hidden_paralog_filter.md) §3.2). With
+`too_few_samples` it is the filter of a run without the file.
 
 ## 5. When a file is refused
 
