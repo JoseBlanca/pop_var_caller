@@ -455,7 +455,7 @@ impl Fit<'_> {
                 for (sum, more) in counts.iter_mut().zip(of_piece) {
                     sum.add(more);
                 }
-                for (sum, more) in parts.iter_mut().zip(state.rate_parts()) {
+                for (sum, more) in parts.iter_mut().zip(state.rate_parts(&evidence)) {
                     *sum += more;
                 }
                 let bytes = evidence.bytes();

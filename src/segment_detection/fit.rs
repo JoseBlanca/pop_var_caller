@@ -764,16 +764,11 @@ impl PieceState {
     }
 
     /// The piece's part of the sums the cohort's rates are fitted from.
-    pub(super) fn rate_parts(&self) -> RateParts {
+    pub(super) fn rate_parts(&self, evidence: &PieceEvidence) -> RateParts {
         let varying = self.sites.iter().filter(|site| site.varies()).count() as f64;
         let mut parts = [varying, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-        for sums in &self.windows {
-            let chromosomes = real(sums.chromosomes);
-            if chromosomes >= 1.0 {
-                // 1 + 1/2 + … + 1/n: under neutrality, as many times more bases vary in n
-                // chromosomes than between one and the reference.
-                parts[1] += f64::from(WINDOW_BP) * harmonic(chromosomes);
-            }
+        for (sums, &reachable) in self.windows.iter().zip(&evidence.reachable) {
+            parts[1] += f64::from(reachable) * variation_seen(real(sums.chromosomes));
             // Several samples starting at one window are one duplication.
             parts[2] += 1.0 - exp(-real(sums.starts));
             parts[3] += real(sums.carriers);
@@ -851,6 +846,16 @@ fn differences_shown_here(differ: f64, revealed_bases: f64, mean: f64) -> f64 {
 fn shared_by_the_carriers(for_the_first: f64, for_the_rest: f64, other_carriers: f64) -> f64 {
     let first = 1.0 / (1.0 + other_carriers);
     first * for_the_first + (1.0 - first) * for_the_rest
+}
+
+/// **How many times more bases vary in this many `chromosomes` than between one and the reference**:
+/// under neutrality 1 + 1/2 + … + 1/n of them. Less than one is one seen in that share of the bases.
+fn variation_seen(chromosomes: f64) -> f64 {
+    if chromosomes < 1.0 {
+        chromosomes.max(0.0)
+    } else {
+        harmonic(chromosomes)
+    }
 }
 
 /// 1 + 1/2 + … + 1/`n`, to within 2 in 100 from `n` = 1 on.
@@ -1081,6 +1086,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// **The bases that vary among few chromosomes**: in one, as many as between it and the reference; in
+    /// 0.63 of one, a sample at one read, that share of them.
+    #[test]
+    fn the_variation_of_less_than_a_chromosome_is_its_share() {
+        assert_eq!(variation_seen(0.63), 0.63);
+        assert!((variation_seen(1.0) - 1.0).abs() < 0.02);
+        assert!((variation_seen(4.0) - 25.0 / 12.0).abs() < 0.01);
+        assert_eq!(variation_seen(-1e-6), 0.0);
     }
 
     /// **A place without differences costs the first carrier all that it does at the cohort's mean, and the

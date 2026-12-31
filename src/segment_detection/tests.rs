@@ -1071,3 +1071,21 @@ fn samples_without_reads_do_not_hide_what_others_lack() {
         }
     }
 }
+
+/// The chromosomes that a window's reads see of one sample: one where it is inbred, wherever it has a read;
+/// otherwise twice the chance that both are among them, one at one read.
+#[test]
+fn chromosomes_are_counted_where_they_are_seen() {
+    let mut inbred = [0; STATES];
+    inbred[INBRED] = 255;
+    let mut random = [0; STATES];
+    random[INBRED + 1] = 255;
+    let of = |states, covered, revealed| {
+        let seen = SeenShare { covered, revealed };
+        let part = cohort::window_part(states, None, seen, 1.0, 0.0, None, [1.0; 3]);
+        cohort::real(part.chromosomes)
+    };
+    assert!((of(&inbred, 0.63, 0.3) - 0.63).abs() < 1e-5);
+    assert!((of(&random, 1.0, 0.5) - 1.0).abs() < 1e-5);
+    assert!((of(&random, 1.0, 0.999) - 1.998).abs() < 1e-5);
+}

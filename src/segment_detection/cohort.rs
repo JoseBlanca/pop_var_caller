@@ -120,7 +120,9 @@ pub(super) struct WindowSums {
     pub patches: i64,
     pub cluster_starts: i64,
     pub cluster_ends: i64,
-    /// Chromosomes of the samples with one copy that have reads here.
+    /// Chromosomes of the samples with one copy seen at a base of the window, on average over those that
+    /// can have reads: of an inbred sample one wherever it has a read, and of the others twice the chance
+    /// that their reads would show a heterozygote, which at one read is one and at many two.
     pub chromosomes: i64,
     /// **The chance that no carrier, nor any sample with a distant chromosome, would have shown a
     /// difference at a base of the window that can have reads**, as minus its logarithm: a sum over the
@@ -340,7 +342,6 @@ pub(super) fn window_part(
     let then = before.map_or(now, duplicated);
     let clustered_now = clustered(states);
     let clustered_then = before.map_or(clustered_now, clustered);
-    let has_reads = f64::from(u8::from(seen.covered > 0.0));
     // No further than one copy's worth either way, so that one sample's collapsed repeat does not
     // decide for the others.
     let excess = (relative_depth - 1.0).clamp(-1.0, 1.0);
@@ -359,12 +360,10 @@ pub(super) fn window_part(
         cluster_starts: whole(share(clustered_now.saturating_sub(clustered_then))),
         cluster_ends: whole(share(clustered_then.saturating_sub(clustered_now))),
         chromosomes: whole(
-            has_reads
-                * share(
-                    u32::from(states[INBRED])
-                        + u32::from(states[FIXED])
-                        + 2 * (u32::from(states[RANDOM]) + u32::from(states[DIVERGED])),
-                ),
+            seen.covered * share(u32::from(states[INBRED]) + u32::from(states[FIXED]))
+                + 2.0
+                    * seen.revealed
+                    * share(u32::from(states[RANDOM]) + u32::from(states[DIVERGED])),
         ),
         unseen: unseen(states, seen),
         depth_excess: whole(one_copy * excess),
