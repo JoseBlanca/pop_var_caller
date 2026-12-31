@@ -39,11 +39,15 @@ impl StateTrack {
         track
     }
 
-    /// Move `posterior` halfway back to this track.
+    /// **Move `posterior` halfway back to this track**, in whole 255ths: half the distance, and where that
+    /// is not whole, the 255th nearer to where `posterior` was. So the steps get there: rounded back, one
+    /// 255th never went, and every state that a sample once had kept one for ever.
     pub(super) fn halve_the_way(&self, posterior: &mut [[f64; STATES]]) {
         for ((_, before), now) in self.range(0, self.windows).zip(posterior) {
             for (value, &was) in now.iter_mut().zip(before) {
-                *value = 0.5 * (*value + f64::from(was) / 255.0);
+                let (was, to) = (i32::from(was), (*value * 255.0).round() as i32);
+                let left = (to - was) / 2;
+                *value = f64::from(to - left) / 255.0;
             }
         }
     }
@@ -94,6 +98,28 @@ impl StateTrack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **Halfway steps arrive**: a state that nothing speaks for any more has no part left. Before, 25 in 255
+    /// of what was duplicated stayed for ever, and the states added up to 280.
+    #[test]
+    fn halfway_steps_arrive() {
+        let mut was = [0; STATES];
+        let mut to = [0.0; STATES];
+        for state in 0..25 {
+            was[state + 10] = 10;
+        }
+        was[0] = 5;
+        to[0] = 1.0;
+        let mut track = StateTrack::uniform(was, 1);
+        for _ in 0..9 {
+            let mut posterior = [to];
+            track.halve_the_way(&mut posterior);
+            track = StateTrack::of(&posterior);
+        }
+        let (_, states) = track.range(0, 1).next().expect("it has one window");
+        assert_eq!(states[0], 255);
+        assert_eq!(states[1..], [0; STATES - 1]);
+    }
 
     #[test]
     fn a_track_gives_back_each_window_rounded() {
