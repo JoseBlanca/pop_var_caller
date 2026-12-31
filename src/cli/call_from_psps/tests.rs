@@ -1189,7 +1189,14 @@ fn with_segments_written(
         .collect();
     change(&mut samples);
     let digest = inbreeding_segments::psp_set_digest_of(&paths).expect("the psps open");
-    let contigs = [crate::cli::test_fixtures::VARYING_CONTIG.0.to_owned()];
+    let (name, length) = crate::cli::test_fixtures::VARYING_CONTIG;
+    let contigs = crate::fasta::ContigList {
+        entries: vec![crate::fasta::ContigEntry {
+            name: name.to_owned(),
+            length: length as u64,
+            md5: None,
+        }],
+    };
     let file = args.output.with_file_name(format!("{output}.segments"));
     std::fs::write(&file, text_of(digest, &samples, &contigs)).expect("the file is written");
     CallFromPspsArgs {

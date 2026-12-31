@@ -27,6 +27,7 @@ use super::SampleSegments;
 use crate::calling::local_inbreeding::segments::{
     NOT_INBRED, SEGMENTS, SampleSegments as InbreedingAlongGenome, UNTRUSTWORTHY,
 };
+use crate::fasta::ContigList;
 
 const FORMAT_KEY: &str = "##pvc-segments=";
 const FORMAT: &str = "1";
@@ -180,16 +181,23 @@ impl SampleInFile {
     }
 }
 
-/// The file's text. `psp_set` is the digest of the psps the segments were found in.
+/// The file's text. `psp_set` is the digest of the psps the segments were found in, and `contigs`
+/// the reference's.
+///
+/// **A segment ends at its contig's end at the latest.** The detection works in windows of
+/// [`WINDOW_BP`](super::WINDOW_BP) bases, and a contig's last window reaches past its last base.
 #[must_use]
-pub fn text_of(psp_set: u64, samples: &[SampleInFile], contig_names: &[String]) -> String {
+pub fn text_of(psp_set: u64, samples: &[SampleInFile], contigs: &ContigList) -> String {
+    let last_of = |contig: u32, segment: &DuplicatedSegment| {
+        segment.last.min(contigs.entries[contig as usize].length)
+    };
     let mut text = format!("{FORMAT_KEY}{FORMAT}\n{DIGEST_KEY}{psp_set:016x}\n");
     for one in samples {
         let name = &one.inbreeding.sample;
         let duplicated_bases: u64 = one
             .duplicated
             .iter()
-            .map(|(_, segment)| segment.last + 1 - segment.first)
+            .map(|(contig, segment)| last_of(contig, segment) + 1 - segment.first)
             .sum();
         let _ = writeln!(
             text,
@@ -205,9 +213,9 @@ pub fn text_of(psp_set: u64, samples: &[SampleInFile], contig_names: &[String]) 
             let _ = writeln!(
                 text,
                 "duplicated\t{name}\t{}\t{}\t{}\t{:.2}\t{:.3}",
-                contig_names[contig as usize],
+                contigs.entries[contig as usize].name,
                 segment.first,
-                segment.last,
+                last_of(contig, segment),
                 segment.copies,
                 segment.probability,
             );
@@ -217,7 +225,7 @@ pub fn text_of(psp_set: u64, samples: &[SampleInFile], contig_names: &[String]) 
                 let _ = writeln!(
                     text,
                     "inbreeding\t{name}\t{}\t{first}\t{coefficient:.6}",
-                    contig_names[contig as usize],
+                    contigs.entries[contig as usize].name,
                 );
             }
         }
@@ -229,12 +237,6 @@ pub fn text_of(psp_set: u64, samples: &[SampleInFile], contig_names: &[String]) 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SegmentsFileError {
-    #[error("the segments file {} could not be read", path.display())]
-    Unreadable {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
     #[error(
         "{}, line {line}: {problem}; run `pvc detect-segments` again to write the file",
         path.display()
@@ -257,26 +259,36 @@ pub enum SegmentsFileError {
         path.display()
     )]
     NoSuchSample { path: PathBuf, sample: String },
+    #[error(
+        "{} has {count} samples that this run's psps do not hold, {samples} among them, and yet \
+         names these psps as the ones it was made from: it was altered. Run `pvc detect-segments` \
+         again on these psps",
+        path.display()
+    )]
+    SamplesOfNoPsp {
+        path: PathBuf,
+        count: usize,
+        /// The first few, by name.
+        samples: String,
+    },
 }
 
-/// **Read the file for a run**: one entry for each of `run_samples`, in that order.
+/// **The file's `text` for a run**: one entry for each of `run_samples`, in that order. `path` is
+/// where the text was read, named in refusals.
 ///
 /// # Errors
 ///
-/// The file cannot be read or is not whole, was made from other psps than `psp_set` stands for, or
-/// lacks one of the run's samples.
+/// The text is not whole or holds an impossible value, was made from other psps than `psp_set`
+/// stands for, lacks one of the run's samples, or has one the run has not.
 pub fn read(
     path: &Path,
+    text: &str,
     psp_set: u64,
     run_samples: &[String],
-    contig_names: &[String],
+    contigs: &ContigList,
 ) -> Result<Vec<SampleInFile>, SegmentsFileError> {
-    let text = std::fs::read_to_string(path).map_err(|source| SegmentsFileError::Unreadable {
-        path: path.to_path_buf(),
-        source,
-    })?;
     let (found, mut by_name) =
-        parse(&text, contig_names).map_err(|(line, problem)| SegmentsFileError::Malformed {
+        parse(text, contigs).map_err(|(line, problem)| SegmentsFileError::Malformed {
             path: path.to_path_buf(),
             line,
             problem,
@@ -286,7 +298,7 @@ pub fn read(
             path: path.to_path_buf(),
         });
     }
-    run_samples
+    let of_the_run = run_samples
         .iter()
         .map(|sample| {
             by_name
@@ -296,17 +308,28 @@ pub fn read(
                     sample: sample.clone(),
                 })
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    if !by_name.is_empty() {
+        let mut others: Vec<String> = by_name.into_keys().collect();
+        others.sort_unstable();
+        return Err(SegmentsFileError::SamplesOfNoPsp {
+            path: path.to_path_buf(),
+            count: others.len(),
+            samples: others[..others.len().min(3)].join(", "),
+        });
+    }
+    Ok(of_the_run)
 }
 
 type Parsed = (u64, HashMap<String, SampleInFile>);
 
 /// The digest and the samples, or the line that is wrong and how.
-fn parse(text: &str, contig_names: &[String]) -> Result<Parsed, (usize, String)> {
-    let contigs: HashMap<&str, u32> = contig_names
+fn parse(text: &str, contigs: &ContigList) -> Result<Parsed, (usize, String)> {
+    let contigs: HashMap<&str, (u32, u64)> = contigs
+        .entries
         .iter()
         .enumerate()
-        .map(|(index, name)| (name.as_str(), index as u32))
+        .map(|(index, contig)| (contig.name.as_str(), (index as u32, contig.length)))
         .collect();
     let mut lines = text.lines().enumerate().map(|(at, line)| (at + 1, line));
     let mut header = |key: &str| {
@@ -323,15 +346,27 @@ fn parse(text: &str, contig_names: &[String]) -> Result<Parsed, (usize, String)>
         .map_err(|_| (2, "the digest is not hexadecimal".to_owned()))?;
     let mut samples: HashMap<String, SampleInFile> = HashMap::new();
     // The sample being read, and how many lines of each kind it still lacks.
-    let mut current: Option<(SampleInFile, usize, usize)> = None;
+    let mut current: Option<InProgress> = None;
     let mut last_line = 2;
-    let mut finish = |done: Option<(SampleInFile, usize, usize)>, line: usize| {
-        let Some((sample, duplicated, inbreeding)) = done else {
+    let mut finish = |done: Option<InProgress>, line: usize| {
+        let Some(InProgress {
+            sample,
+            duplicated_left,
+            coefficients_left,
+            bases_left,
+        }) = done
+        else {
             return Ok(());
         };
         let name = sample.inbreeding.sample.clone();
-        if duplicated + inbreeding != 0 {
+        if duplicated_left != 0 || coefficients_left != 0 {
             return Err((line, format!("the lines of sample {name} are not all here")));
+        }
+        if bases_left != 0 {
+            return Err((
+                line,
+                format!("the duplicated segments of sample {name} do not add up to its bases"),
+            ));
         }
         match samples.insert(name.clone(), sample) {
             None => Ok(()),
@@ -349,7 +384,7 @@ fn parse(text: &str, contig_names: &[String]) -> Result<Parsed, (usize, String)>
             inbreeding,
             switches,
             decided,
-            _,
+            duplicated_bases,
             duplicated,
             coefficients,
         ] = fields[..]
@@ -362,25 +397,33 @@ fn parse(text: &str, contig_names: &[String]) -> Result<Parsed, (usize, String)>
             along.genome_wide_mixture = coefficient_in(inbreeding).ok_or_else(|| {
                 wrong("the inbreeding coefficient is not a number from 0 to below 1")
             })?;
-            let count = |field: &str| field.parse().map_err(|_| wrong("a count is not a number"));
-            let measure = |field: &str| {
+            let count = |field: &str| {
                 field
-                    .parse()
-                    .map_err(|_| wrong("a measure is not a number"))
+                    .parse::<u64>()
+                    .map_err(|_| wrong("a count is not a whole number"))
             };
-            current = Some((
-                SampleInFile {
+            current = Some(InProgress {
+                sample: SampleInFile {
                     duplicated: DuplicatedSegments::default(),
                     inbreeding: along,
-                    switches_per_mb: measure(switches)?,
-                    decided_share: measure(decided)?,
+                    switches_per_mb: number_in(switches, 0.0..=f64::MAX)
+                        .ok_or_else(|| wrong("the alternations per megabase are not a number"))?,
+                    decided_share: number_in(decided, 0.0..=1.0)
+                        .ok_or_else(|| wrong("the share told apart is not a number from 0 to 1"))?,
                 },
-                count(duplicated)?,
-                count(coefficients)?,
-            ));
+                duplicated_left: count(duplicated)?,
+                coefficients_left: count(coefficients)?,
+                bases_left: count(duplicated_bases)?,
+            });
             continue;
         }
-        let Some((sample, duplicated_left, coefficients_left)) = current.as_mut() else {
+        let Some(InProgress {
+            sample,
+            duplicated_left,
+            coefficients_left,
+            bases_left,
+        }) = current.as_mut()
+        else {
             return Err(wrong("a segment before any sample"));
         };
         let left = match fields[0] {
@@ -400,46 +443,48 @@ fn parse(text: &str, contig_names: &[String]) -> Result<Parsed, (usize, String)>
                 .copied()
                 .ok_or_else(|| wrong("a contig that is not in this run's reference"))
         };
-        let position = |field: &str| {
+        let position = |field: &str, length: u64| {
             field
                 .parse::<u64>()
-                .map_err(|_| wrong("a position is not a number"))
+                .ok()
+                .filter(|position| (1..=length).contains(position))
+                .ok_or_else(|| wrong("a position is not a number from 1 to the contig's length"))
         };
         match fields[..] {
             ["duplicated", _, name, first, last, copies, probability] => {
+                let (contig, length) = contig(name)?;
                 let segment = DuplicatedSegment {
-                    first: position(first)?,
-                    last: position(last)?,
-                    copies: copies
-                        .parse()
-                        .map_err(|_| wrong("the copies are not a number"))?,
-                    probability: probability
-                        .parse()
-                        .map_err(|_| wrong("the probability is not a number"))?,
+                    first: position(first, length)?,
+                    last: position(last, length)?,
+                    copies: number_in(copies, 0.0..=f64::MAX)
+                        .ok_or_else(|| wrong("the copies are not a number of 0 or more"))?,
+                    probability: number_in(probability, 0.0..=1.0)
+                        .ok_or_else(|| wrong("the probability is not a number from 0 to 1"))?,
                 };
-                let before = sample
-                    .duplicated
-                    .by_contig
-                    .entry(contig(name)?)
-                    .or_default();
+                let before = sample.duplicated.by_contig.entry(contig).or_default();
                 if segment.last < segment.first
                     || before.last().is_some_and(|it| it.last >= segment.first)
                 {
                     return Err(wrong("duplicated segments out of order"));
                 }
+                *bases_left = bases_left
+                    .checked_sub(segment.last + 1 - segment.first)
+                    .ok_or_else(|| wrong("more duplicated bases than the sample's line says"))?;
                 before.push(segment);
             }
             ["inbreeding", _, name, first, coefficient] => {
-                let first = position(first)?;
+                let (contig, length) = contig(name)?;
+                let first = position(first, length)?;
                 let coefficient = coefficient_in(coefficient)
                     .ok_or_else(|| wrong("a coefficient is not a number from 0 to below 1"))?;
-                let before = sample
-                    .inbreeding
-                    .by_contig
-                    .entry(contig(name)?)
-                    .or_default();
+                let before = sample.inbreeding.by_contig.entry(contig).or_default();
                 if before.last().is_some_and(|&(it, _)| it >= first) {
                     return Err(wrong("inbreeding segments out of order"));
+                }
+                if before.is_empty() && first != 1 {
+                    return Err(wrong(
+                        "a contig's first inbreeding segment does not begin at its first base",
+                    ));
                 }
                 before.push((first, coefficient));
             }
@@ -450,6 +495,15 @@ fn parse(text: &str, contig_names: &[String]) -> Result<Parsed, (usize, String)>
     Ok((digest, samples))
 }
 
+/// A sample whose lines are being read, and what is still due of what its first line announces.
+struct InProgress {
+    sample: SampleInFile,
+    duplicated_left: u64,
+    coefficients_left: u64,
+    /// Of its duplicated segments.
+    bases_left: u64,
+}
+
 fn coefficient_in(field: &str) -> Option<f64> {
     field
         .parse()
@@ -457,14 +511,27 @@ fn coefficient_in(field: &str) -> Option<f64> {
         .filter(|value| (0.0..1.0).contains(value))
 }
 
+/// The number in `field` if it is within `allowed`, which `NaN` and an infinite one never are.
+fn number_in(field: &str, allowed: std::ops::RangeInclusive<f64>) -> Option<f64> {
+    field.parse().ok().filter(|value| allowed.contains(value))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{CoefficientFrom, Segment};
     use super::*;
+    use crate::fasta::ContigEntry;
     use crate::types::ContigId;
 
-    fn names() -> Vec<String> {
-        ["one", "two"].map(str::to_owned).to_vec()
+    fn contigs() -> ContigList {
+        let entries = [("one", 60_000), ("two", 700)].map(|(name, length)| ContigEntry {
+            name: name.to_owned(),
+            length,
+            md5: None,
+        });
+        ContigList {
+            entries: entries.to_vec(),
+        }
     }
 
     fn a_sample(name: &str) -> SampleSegments {
@@ -504,14 +571,14 @@ mod tests {
             SampleInFile::found(&a_sample("a")),
             SampleInFile::found(&a_sample("b")),
         ];
-        let text = text_of(0xab, &samples, &names());
+        let text = text_of(0xab, &samples, &contigs());
         (samples, text)
     }
 
     #[test]
     fn a_file_is_read_back_as_it_was_written() {
         let (samples, text) = a_file();
-        let (digest, read) = parse(&text, &names()).expect("a whole file");
+        let (digest, read) = parse(&text, &contigs()).expect("a whole file");
         assert_eq!(digest, 0xab);
         assert_eq!(read["a"], samples[0]);
         assert_eq!(read["b"], samples[1]);
@@ -527,28 +594,88 @@ mod tests {
         for kept in 1..lines.len() {
             let whole = kept >= 2 && (kept - 2) % (sample_lines / 2) == 0;
             let cut = lines[..kept].join("\n");
-            assert_eq!(parse(&cut, &names()).is_ok(), whole, "{kept} lines");
+            assert_eq!(parse(&cut, &contigs()).is_ok(), whole, "{kept} lines");
         }
     }
 
     #[test]
     fn other_psps_and_missing_samples_are_refused() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let path = directory.path().join("segments.tsv");
-        std::fs::write(&path, a_file().1).expect("the file is written");
-        let read = |digest: u64, sample: &str| read(&path, digest, &[sample.to_owned()], &names());
-        assert_eq!(
-            read(0xab, "b").expect("b is there")[0].inbreeding.sample,
-            "b"
-        );
+        let (_, text) = a_file();
+        let read = |digest: u64, samples: &[&str]| {
+            let samples: Vec<String> = samples.iter().map(|&it| it.to_owned()).collect();
+            read(Path::new("it.tsv"), &text, digest, &samples, &contigs())
+        };
+        let both = read(0xab, &["b", "a"]).expect("both are there");
+        assert_eq!(both[0].inbreeding.sample, "b");
+        assert_eq!(both[1].inbreeding.sample, "a");
         assert!(matches!(
-            read(0xac, "b"),
+            read(0xac, &["a", "b"]),
             Err(SegmentsFileError::OtherPsps { .. })
         ));
         assert!(matches!(
-            read(0xab, "c"),
+            read(0xab, &["a", "b", "c"]),
             Err(SegmentsFileError::NoSuchSample { .. })
         ));
+        // The digest is these psps', which hold no sample b.
+        assert!(matches!(
+            read(0xab, &["a"]),
+            Err(SegmentsFileError::SamplesOfNoPsp { count: 1, .. })
+        ));
+    }
+
+    /// **A segment of the detection's last window ends with its contig**, whose last base that
+    /// window reaches past.
+    #[test]
+    fn a_segment_past_its_contigs_end_is_written_to_end_there() {
+        let mut found = a_sample("a");
+        found.duplicated = vec![Segment {
+            contig: ContigId(1),
+            first: 501,
+            last: 1_000,
+            probability: 1.0,
+            copies: 4.0,
+            relative_depth: 2.0,
+        }];
+        let text = text_of(0xab, &[SampleInFile::found(&found)], &contigs());
+        let (_, read) = parse(&text, &contigs()).expect("a file its own reader takes");
+        let (_, segment) = read["a"].duplicated.iter().next().expect("the segment");
+        assert_eq!((segment.first, segment.last), (501, 700));
+        assert!(text.contains("\t200\t1\t3\n"), "its bases, too: {text}");
+    }
+
+    /// **A value no detection writes is refused**, with the line it is on.
+    #[test]
+    fn impossible_values_are_refused() {
+        let (_, text) = a_file();
+        // Of the first sample: its line, its first duplicated segment, its first coefficient.
+        let whole = [
+            "sample\ta\tsegments\t0.750000\t0.5000\t0.9000\t2500\t3\t3",
+            "duplicated\ta\tone\t501\t2000\t4.00\t0.987",
+            "inbreeding\ta\tone\t1\t0.990000",
+        ];
+        for (line, field, values) in [
+            (0, 3, &["NaN", "-0.1", "1"][..]),
+            (0, 4, &["NaN", "inf", "-1"]),
+            (0, 5, &["NaN", "1.1", "-0.1"]),
+            (0, 6, &["2499", "2501", "-1", "many"]),
+            (1, 3, &["0", "2001", "-5"]),
+            (1, 4, &["500", "60001", "9001"]),
+            (1, 5, &["NaN", "inf", "-1"]),
+            (1, 6, &["NaN", "1.001", "-0.1"]),
+            (2, 3, &["0", "2", "60001"]),
+            (2, 4, &["NaN", "-0.1", "1"]),
+        ] {
+            assert!(text.contains(whole[line]), "{} in\n{text}", whole[line]);
+            for value in values {
+                let mut fields: Vec<&str> = whole[line].split('\t').collect();
+                fields[field] = value;
+                let altered = text.replacen(whole[line], &fields.join("\t"), 1);
+                assert!(
+                    parse(&altered, &contigs()).is_err(),
+                    "line {line}, field {field}: {value}"
+                );
+            }
+        }
     }
 
     #[test]

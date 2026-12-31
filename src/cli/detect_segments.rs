@@ -17,6 +17,7 @@ use crate::calling::local_inbreeding::model::FEWEST_SAMPLES_FOR_COHORT_FREQUENCI
 use crate::cli::generate_psps::PSP_FILE_EXTENSION;
 use crate::cli::inbreeding_segments::{AutozygosityStepError, psp_set_digest_of, write_replacing};
 use crate::cli::psp_inputs::{PspArgumentRefusal, psps_named};
+use crate::fasta::{ContigEntry, ContigList};
 use crate::segment_detection::file::{SampleInFile, text_of};
 use crate::segment_detection::{
     DetectionProgress, DetectionSettings, SegmentDetectionError, detect_segments,
@@ -158,11 +159,17 @@ pub fn run_detect_segments(args: &DetectSegmentsArgs) -> Result<(), DetectSegmen
             sample: twice.sample().to_owned(),
         });
     }
-    let contig_names: Vec<String> = readers[0]
-        .contigs()
-        .iter()
-        .map(|contig| contig.name.clone())
-        .collect();
+    let contigs = ContigList {
+        entries: readers[0]
+            .contigs()
+            .iter()
+            .map(|contig| ContigEntry {
+                name: contig.name.clone(),
+                length: contig.length,
+                md5: None,
+            })
+            .collect(),
+    };
     let samples = if readers.len() < FEWEST_SAMPLES {
         tracing::warn!(
             "no segments were looked for: with fewer than {FEWEST_SAMPLES} samples a duplication \
@@ -176,7 +183,7 @@ pub fn run_detect_segments(args: &DetectSegmentsArgs) -> Result<(), DetectSegmen
     } else {
         found_in(&mut readers, args)?
     };
-    let text = text_of(psp_set_digest_of(&paths)?, &samples, &contig_names);
+    let text = text_of(psp_set_digest_of(&paths)?, &samples, &contigs);
     write_replacing(&args.output, text.as_bytes())?;
     tracing::info!(
         "done: segments of {} samples written to {} in {}",

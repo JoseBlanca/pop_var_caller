@@ -721,13 +721,12 @@ fn fit_the_cohort(
         .as_deref()
         .map(|path| {
             let sample_names: Vec<String> = cohort.sample_names().map(str::to_owned).collect();
-            let contig_names: Vec<String> = with_checksums
-                .contig_list()
-                .entries
-                .iter()
-                .map(|entry| entry.name.clone())
-                .collect();
-            SegmentsOfTheRun::read(path, cohort.paths(), &sample_names, &contig_names)
+            SegmentsOfTheRun::read(
+                path,
+                cohort.paths(),
+                &sample_names,
+                &with_checksums.contig_list(),
+            )
         })
         .transpose()?;
     if let Some(segments) = &segments {

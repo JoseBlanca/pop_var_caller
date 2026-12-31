@@ -46,7 +46,8 @@ C01 carries two duplicated segments, of 5,000 and 4,500 bases. It is inbred from
 
 ## 3. The lines
 
-**Positions are 1-based and both ends are inside.** Contigs are named as in the reference.
+**Positions are 1-based and both ends are inside.** Contigs are named as in the reference. Segments
+are whole windows of 500 bases, but for one that reaches the end of its contig, which ends there.
 
 The first two lines are the format, `1`, and the digest of the psps the segments were found in. The
 digest covers each psp's sample name and its closing record, in any order of the files.
@@ -91,7 +92,14 @@ The genome-wide coefficient is the one in the parameters file. A coefficient the
 - **The psps are not the ones it was made from.** Each sample is judged beside the others, so its
   segments can change when a sample is added, removed or written again.
 - **It is cut short or altered**: a sample has fewer or more lines than its `sample` line says,
-  its segments are out of order or overlap, or a contig is not in the reference.
+  its duplicated segments do not add up to the bases that line gives, its segments are out of order
+  or overlap, a contig is not in the reference, or a position is past the contig's end. So is a value
+  the detection never writes: a probability or a share outside 0 to 1, an inbreeding coefficient
+  outside 0 to below 1, a negative number of copies, `NaN`, or a contig whose first `inbreeding`
+  line does not begin at position 1.
+- **It has a sample the psps do not.** The digest already refuses a file made from more or fewer
+  psps, so a subset of a cohort is never called with the whole cohort's file: run `detect-segments`
+  on the subset. A file with this run's digest and one more sample was altered.
 - **The parameters were fitted with another segments file, or this run was given none.** Such
   parameters describe the samples without their duplicated segments. `[autozygosity]` in the
   parameters file holds the digest of the segments file (`segments_file`), and so does the copy of

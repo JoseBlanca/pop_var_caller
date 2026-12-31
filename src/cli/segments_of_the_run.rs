@@ -8,6 +8,7 @@ use crate::calling::local_inbreeding::segments::{DECLARED, SampleSegments};
 use crate::cli::inbreeding_segments::{
     AutozygosityStepError, psp_set_digest_of, read_parameters_file,
 };
+use crate::fasta::ContigList;
 use crate::segment_detection::file::{
     self, DuplicatedSegments, SampleInFile, SegmentsFileError, TOO_FEW_SAMPLES,
 };
@@ -55,14 +56,16 @@ impl SegmentsOfTheRun {
         path: &Path,
         psps: &[PathBuf],
         sample_names: &[String],
-        contig_names: &[String],
+        contigs: &ContigList,
     ) -> Result<Self, SegmentsOfTheRunError> {
-        let text = std::fs::read(path).map_err(|source| SegmentsOfTheRunError::Unreadable {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        let digest = format!("{:016x}", xxhash_rust::xxh3::xxh3_64(&text));
-        let samples = file::read(path, psp_set_digest_of(psps)?, sample_names, contig_names)?;
+        // Read once: the digest is of the text whose lines are used.
+        let text =
+            std::fs::read_to_string(path).map_err(|source| SegmentsOfTheRunError::Unreadable {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        let digest = format!("{:016x}", xxhash_rust::xxh3::xxh3_64(text.as_bytes()));
+        let samples = file::read(path, &text, psp_set_digest_of(psps)?, sample_names, contigs)?;
         let with_duplicated = samples
             .iter()
             .filter(|it| !it.duplicated.is_empty())

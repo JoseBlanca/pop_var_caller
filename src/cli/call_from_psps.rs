@@ -759,7 +759,7 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
             path,
             &paths,
             &sample_names,
-            &contig_names,
+            &contigs,
         )?),
     };
     if let Some(parameters) = args.parameters.as_deref() {
