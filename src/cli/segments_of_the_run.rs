@@ -8,7 +8,9 @@ use crate::calling::local_inbreeding::segments::{DECLARED, SampleSegments};
 use crate::cli::inbreeding_segments::{
     AutozygosityStepError, psp_set_digest_of, read_parameters_file,
 };
-use crate::segment_detection::file::{self, DuplicatedSegments, SampleInFile, SegmentsFileError};
+use crate::segment_detection::file::{
+    self, DuplicatedSegments, SampleInFile, SegmentsFileError, TOO_FEW_SAMPLES,
+};
 use crate::types::{ContigId, GenomeRegion, Position};
 
 /// Why `--segments` could not be used.
@@ -82,6 +84,14 @@ impl SegmentsOfTheRun {
     /// The digest of the file, as the parameters fitted with it record it.
     pub(crate) fn digest(&self) -> &str {
         &self.digest
+    }
+
+    /// **Whether segments were looked for in the cohort**, found or not. `detect-segments` looks for
+    /// none in a cohort of fewer than five samples, and its file says so of every sample.
+    pub(crate) fn were_looked_for(&self) -> bool {
+        self.samples
+            .iter()
+            .all(|it| it.inbreeding.outcome != TOO_FEW_SAMPLES)
     }
 
     /// Where each sample is left out, for the census.

@@ -1165,16 +1165,29 @@ fn with_the_first_sample_duplicated(
     duplicated: crate::segment_detection::file::DuplicatedSegments,
     output: &str,
 ) -> CallFromPspsArgs {
+    with_segments_written(args, output, |samples| samples[0].duplicated = duplicated)
+}
+
+/// `args` given a segments file and an output named `output`: a file in which segments were looked
+/// for and none was found in any sample, but for what `change` does to its samples.
+fn with_segments_written(
+    args: &CallFromPspsArgs,
+    output: &str,
+    change: impl FnOnce(&mut [crate::segment_detection::file::SampleInFile]),
+) -> CallFromPspsArgs {
+    use crate::calling::local_inbreeding::segments::NOT_INBRED;
     use crate::segment_detection::file::{SampleInFile, text_of};
     let paths = psps_named(&args.psps).expect("the psps are named");
     let mut samples: Vec<SampleInFile> = paths
         .iter()
         .map(|path| {
             let psp = crate::psp::PspReader::open(path).expect("a finished psp opens");
-            SampleInFile::not_looked_at(&psp.header().sample)
+            let mut sample = SampleInFile::not_looked_at(&psp.header().sample);
+            sample.inbreeding.outcome = NOT_INBRED.to_owned();
+            sample
         })
         .collect();
-    samples[0].duplicated = duplicated;
+    change(&mut samples);
     let digest = inbreeding_segments::psp_set_digest_of(&paths).expect("the psps open");
     let contigs = [crate::cli::test_fixtures::VARYING_CONTIG.0.to_owned()];
     let file = args.output.with_file_name(format!("{output}.segments"));
@@ -1367,6 +1380,49 @@ fn a_resumed_run_leaves_the_carriers_duplicated_segment_uncalled() {
         assert!(carrier.starts_with("./."), "{line}");
     }
     assert_eq!(records(&resumed), expected);
+}
+
+/// **The final filter's model for a run with segments is the one of a run whose cohort was looked
+/// at**, even where nobody carries a duplicated segment. A cohort of fewer than five samples gets a
+/// file that says nobody looked, and its filter is the one of a run without a file. A resumed run
+/// takes the same one, from the manifest read here.
+#[test]
+fn the_filter_takes_its_model_for_segments_only_where_they_were_looked_for() {
+    use crate::segment_detection::file::TOO_FEW_SAMPLES;
+
+    let cohort = crate::cli::test_fixtures::a_varying_cohort_on_disk();
+    let mut args = psps_of_a_cohort_that_varies(&cohort);
+    args.advanced.refine_genotypes = true;
+    args.advanced.hidden_dup_fdr = 1e-12;
+    // Refinement cannot fit a one-byte window, so the run stops with its scratch kept.
+    args.advanced.refine_window_bytes = 1;
+    let the_model_for_segments = |run: &CallFromPspsArgs, name: &str| {
+        let scratch = args.output.with_file_name(name);
+        std::fs::create_dir_all(&scratch).expect("the scratch directory");
+        let mut run = run.clone();
+        run.output = args.output.with_file_name(format!("{name}.vcf"));
+        run.calling.tmp_dir = Some(scratch.clone());
+        run_call_from_psps(&run).expect_err("stopped in refinement");
+        let kept = std::fs::read_dir(&scratch)
+            .expect("the directory lists")
+            .next()
+            .expect("the scratch is kept")
+            .expect("an entry")
+            .path();
+        crate::run::paralog_filter::resume::load(&kept)
+            .expect("a resume point")
+            .asked_for
+            .carriers_are_left_out
+    };
+    let looked_at = with_segments_written(&args, "looked_at", |_| ());
+    let not_looked_at = with_segments_written(&args, "not_looked_at", |samples| {
+        for one in samples {
+            one.inbreeding.outcome = TOO_FEW_SAMPLES.to_owned();
+        }
+    });
+    assert!(the_model_for_segments(&looked_at, "looked"));
+    assert!(!the_model_for_segments(&not_looked_at, "not_looked"));
+    assert!(!the_model_for_segments(&args, "none"));
 }
 
 /// **A segments file made for other psps is refused**, before anything is called.

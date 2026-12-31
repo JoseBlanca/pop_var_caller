@@ -509,11 +509,7 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         args.advanced.hidden_dup_tag,
     )
     .map_err(|source| CallFromPspsCliError::ParalogTargetIsNotAFraction { source })?
-    .map(|asked| {
-        asked
-            .with_window(args.advanced.hidden_dup_window)
-            .with_the_carriers_left_out(args.segments.is_some())
-    });
+    .map(|asked| asked.with_window(args.advanced.hidden_dup_window));
 
     let asked_ploidy = calling_run::ploidy_asked_for(args.calling.ploidy)?;
     let candidate_selection =
@@ -769,6 +765,13 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
     if let Some(parameters) = args.parameters.as_deref() {
         refuse_parameters_fitted_with_other_segments(parameters, segments.as_ref())?;
     }
+    let asked_for = asked_for.map(|asked| {
+        asked.with_the_carriers_left_out(
+            segments
+                .as_ref()
+                .is_some_and(SegmentsOfTheRun::were_looked_for),
+        )
+    });
     let caller = match &segments {
         Some(segments) => caller.with_duplicated_segments(segments.duplicated()),
         None => caller,
