@@ -7,7 +7,7 @@
 
 use super::chain::{
     DENSE, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, DUPLICATED_LIKE_RANDOM, FIXED,
-    GENOMES, INBRED, Leans, PATCHES, RANDOM, patch,
+    INBRED, Leans, PATCHES, RANDOM, patch,
 };
 use super::evidence::SeenShare;
 use super::read_split::{
@@ -285,9 +285,14 @@ fn teaching(states: &RoundedStates) -> u32 {
 /// itself for whatever else a patch would show and this one does not: none would ever be the first.
 fn half_in_patches(states: &RoundedStates) -> RoundedStates {
     let mut states = *states;
-    for around in 0..GENOMES {
-        let each = states[around] / (2 * PATCH_SHARES as u8);
-        states[around] -= each * PATCH_SHARES as u8;
+    for (genome, around) in [
+        (INBRED, INBRED),
+        (RANDOM, RANDOM),
+        (DIVERGED, RANDOM),
+        (FIXED, INBRED),
+    ] {
+        let each = states[genome] / (2 * PATCH_SHARES as u8);
+        states[genome] -= each * PATCH_SHARES as u8;
         for share in 0..PATCH_SHARES {
             states[patch(share, around)] += each;
         }
@@ -488,8 +493,7 @@ pub(super) fn site_part(
                 }
             }
             for (at, by_extra) in likelihood.patch_at.iter().enumerate() {
-                let genomes = [[INBRED, FIXED], [RANDOM, DIVERGED]][around];
-                let states: f64 = genomes.map(|genome| share(patch(at, genome))).iter().sum();
+                let states = share(patch(at, around));
                 if states > 0.0 {
                     let here = arrangement_likelihoods(by_extra, &genotypes[around]);
                     for (sum, value) in mixed.iter_mut().zip(here) {

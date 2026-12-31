@@ -716,7 +716,7 @@ fn add_segments(
         let patches = f64::from(cohort::patches(states)) / 255.0;
         // A patch of another copy is written as what it is, a duplication seen in part.
         let duplicated = f64::from(cohort::duplicated(states)) / 255.0 + patches;
-        let inbred_one_copy = [INBRED, FIXED, DENSE.start + INBRED, DENSE.start + FIXED]
+        let inbred_one_copy = [INBRED, FIXED, DENSE.start + INBRED]
             .map(share)
             .iter()
             .sum::<f64>();

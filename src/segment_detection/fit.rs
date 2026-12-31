@@ -639,18 +639,8 @@ impl PieceState {
             let distant = log[DIVERGED];
             log[DENSE].fill(distant);
             log[DENSE.start + RANDOM] = distant_in_random + any_dense;
-            for (at, [inbred, random]) in patches[0]
-                .iter()
-                .zip(&patches[1])
-                .map(|(a, b)| [a, b])
-                .enumerate()
-            {
-                for (around, value) in [
-                    (INBRED, inbred),
-                    (RANDOM, random),
-                    (DIVERGED, random),
-                    (FIXED, inbred),
-                ] {
+            for (around, by_share) in [INBRED, RANDOM].into_iter().zip(&patches) {
+                for (at, value) in by_share.iter().enumerate() {
                     log[patch(at, around)] += value;
                 }
             }
