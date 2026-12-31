@@ -802,7 +802,7 @@ mod tests {
     /// (`filter_stutter_2026-12-31.md`). What moves is `PARALOG_LR` at the STR record chrV:201,
     /// −4.4650 to −4.5953 and the `##paralogFilter` line's `lr_cut`, 31.85 to 32.05: with no
     /// stutter handed to the filter, the old checksum returns exactly. It was
-    /// `56e2c313c12e96ab44c7b09992081ae1`. Recorded on macOS (arm64) only.
+    /// `56e2c313c12e96ab44c7b09992081ae1`. Recorded on macOS (arm64), and holds on Linux x86_64.
     const CALLS_MD5: &str = "06f7a91ca0ff839e35fa681c4cd06c5e";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
@@ -1447,7 +1447,7 @@ mod tests {
     /// (`filter_stutter_2026-12-31.md`). What moves is `PARALOG_LR` at the STR record chrV:201,
     /// −4.7447 to −4.8513: with no
     /// stutter handed to the filter, the old checksum returns exactly. It was
-    /// `418e9da1cb68b91c76b21b0b1605a630`. Recorded on macOS (arm64) only.
+    /// `418e9da1cb68b91c76b21b0b1605a630`. Recorded on macOS (arm64), and holds on Linux x86_64.
     const WITH_ERRORS_CALLS_MD5: &str = "a5966b0cbfd294442e7348ba92708615";
 
     /// **The same cohort grown to 21 samples**
@@ -2137,7 +2137,7 @@ mod tests {
     /// (`filter_stutter_2026-12-31.md`). What moves is `PARALOG_LR` at the STR record chrV:201,
     /// −5.5041 to −5.6224: with no
     /// stutter handed to the filter, the old checksum returns exactly. It was
-    /// `f46f87bc72ddd6ef041fdd0bcf902403`. Recorded on macOS (arm64) only.
+    /// `f46f87bc72ddd6ef041fdd0bcf902403`. Recorded on macOS (arm64), and holds on Linux x86_64.
     const OF_21_SAMPLES_CALLS_MD5: &str = "1034713d61e62c7fb41f29925174db1d";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort

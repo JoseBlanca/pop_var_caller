@@ -53,6 +53,24 @@ Code: `src/run/stutter_moves.rs` (the shares), `src/stutter_shares.rs` (the pair
 
 ## Measurements
 
+### The 400-sample cohort, run on rick
+
+`natural_F0`: 400 simulated outbred samples, 100 each at about 2, 5, 10 and 30 reads. Both versions
+(9adeaed3 and 82bf512c) called the same psps with the same fitted parameters and the segments of the older
+detection (1deb25cb), without refinement. Genotypes at the STR variants of the truth, in samples with reads there:
+
+| | with segments, before | with segments, after | without segments, before and after |
+|---|---:|---:|---:|
+| records that pass the filter | 6,434 | 6,477 | 6,484 |
+| right STR genotypes | 1,246,722 | 1,248,118 | 1,247,825 |
+| wrong STR genotypes | 111,626 | 110,191 | 113,389 |
+| of them, in the samples at 30 reads | 1,718 | 1,133 | 1,146 |
+| `./.` | 5,575 | 5,614 | 2,712 |
+
+**All 43 dropped records are back**, and the excess of wrong genotypes that the segments caused at 30 reads is gone.
+Counts of SNPs, indels and complex variants are the same before and after, and without segments every count is.
+Not run again with refinement. The three recorded checksums hold on Linux (x86_64, rick).
+
 ### The records of the defect, scored by this build
 
 The inputs that pvc's filter read at 30 records of chr1 of that cohort were scored again with this
@@ -174,21 +192,21 @@ survived took every molecule's stutter at one repeat count; a test for it was ad
 
 The whole suite passes on macOS (6,283 passed, 16 ignored). Three recorded checksums of small VCFs were
 recorded again: only the score of their one repeat record moved (−4.47 to −4.60, for example), and in one the
-header's cut with it. With no shares handed to the filter the old checksums return exactly. **They are
-recorded on macOS only and have to be confirmed on Linux.**
+header's cut with it. With no shares handed to the filter the old checksums return exactly. They were
+recorded on macOS and hold on Linux too (rick).
 
 ## Limits
 
 - **The stutter is the class's, not the locus's.** A locus that stutters well above other repeats of its
   length still shows reads the filter does not expect.
-- Reads of the F2 and tomato tests are at 1 to 3 a sample. The defect shows at 30, and only the
-  recalculation above covers it.
+- Reads of the F2 and tomato tests are at 1 to 3 a sample. The defect shows at 30, which only the
+  400-sample cohort covers.
 
 ## To compare on rick
 
 Build 9adeaed3 (before) and this branch (after). Same psps, parameters and segments for both.
 
-1. **`natural_F0`, 400 samples**, with segments and refinement, and without segments: records with
+1. (Done without refinement, see above.) **`natural_F0`, 400 samples**, with segments and refinement, and without segments: records with
    `hiddenDup` (43 and 0 before); wrong STR genotypes over all samples (10,798 with segments, 8,327
    without) and in the samples at 30 reads (947 and 330). With segments they should come down to about the
    numbers without. List any record still dropped, with its reads and repeat.
@@ -201,4 +219,4 @@ Build 9adeaed3 (before) and this branch (after). Same psps, parameters and segme
    except those written out of a repeat record's flank.
 5. **Tomato, 63 accessions, whole genome**, with and without segments: as the table above. Always look at SRS3394598 apart.
 6. Time, peak memory and spill size of 1 and 5.
-7. `cargo test --lib cross_platform_digests` on Linux, for the three new checksums.
+7. (Done.) `cargo test --lib cross_platform_digests` on Linux, for the three new checksums.
