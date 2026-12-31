@@ -538,6 +538,79 @@ mod tests {
         assert!(jump >= first.alone[THREE] / first.alone[ONE_COPY_DEPTH]);
     }
 
+    /// **A stretch at one depth counts for as many windows as its scatter says**: where eight windows
+    /// count as one, each adds an eighth of the logarithm that it would alone.
+    #[test]
+    fn windows_that_drift_together_count_as_fewer() {
+        let depth = OneCopyDepth::for_tests(20.0, 0.15);
+        let stay = |windows_per_depth: f64| {
+            let scatter = DepthScatter {
+                windows_per_depth,
+                neighbours_alike: 0.0,
+                variance_factor: 1.0,
+            };
+            let fit = |before| depth.fit_of(1.5, f64::from(WINDOW_BP), &scatter, before);
+            let first = fit(None);
+            let second = fit(Some(&first.from_each));
+            crate::float::ln(f64::from(second.by_move[THREE][THREE]))
+        };
+        let (alone, together) = (stay(1.0), stay(8.0));
+        assert!(alone > 0.5, "{alone}");
+        assert!((together - alone / 8.0).abs() < 0.05, "{together} {alone}");
+    }
+
+    /// **What one copy gives is right where reads are few too**, though a window's depth is measured over
+    /// the bases that have any: reads placed at random over 3 Mb, at 1, 3 and 30 a base.
+    #[test]
+    fn one_copy_is_one_copy_at_any_depth() {
+        for reads in [1.0, 3.0, 30.0] {
+            let (windows, histogram) = windows_of_random_reads(reads);
+            let fitted = OneCopyDepth::fit(&histogram).expect("one peak");
+            let mean = windows
+                .iter()
+                .map(|&depth| fitted.relative(0.4, depth))
+                .sum::<f64>()
+                / windows.len() as f64;
+            assert!((0.8..1.1).contains(&mean), "{mean} at {reads}");
+        }
+    }
+
+    /// The depth of each window, over its bases with reads, and their histogram.
+    fn windows_of_random_reads(reads_a_base: f64) -> (Vec<f64>, SampleHistogram) {
+        use crate::types::{ContigId, Position};
+        use crate::window_coverage::{WindowCoverageAccumulator, WindowCoverageConfig};
+        const BASES: usize = 3_000_000;
+        const SPAN: usize = 150;
+        let mut seed = 0u64;
+        let mut starts = vec![0i32; BASES + SPAN];
+        for _ in 0..(BASES as f64 * reads_a_base / SPAN as f64) as usize {
+            seed += 1;
+            let at = (crate::splitmix::splitmix64(seed) % BASES as u64) as usize;
+            starts[at] += 1;
+            starts[at + SPAN - 1] -= 1;
+        }
+        let mut accumulator = WindowCoverageAccumulator::new(WindowCoverageConfig::SHIPPED);
+        let mut depth = 0i32;
+        let mut windows = vec![(0u32, 0u32); BASES / WINDOW_BP as usize];
+        for (base, change) in starts[..BASES].iter().enumerate() {
+            depth += change;
+            let letter = if base % 5 < 2 { b'G' } else { b'A' };
+            accumulator.observe(ContigId(0), Position(base as u64 + 1), letter, depth as u32);
+            while accumulator.pop_ready().is_some() {}
+            if depth > 0 {
+                let window = &mut windows[base / WINDOW_BP as usize];
+                window.0 += 1;
+                window.1 += depth as u32;
+            }
+        }
+        let windows = windows
+            .into_iter()
+            .filter(|&(covered, _)| covered >= crate::window_coverage::MIN_WINDOW_POSITIONS)
+            .map(|(covered, summed)| f64::from(summed) / f64::from(covered))
+            .collect();
+        (windows, accumulator.finish().1)
+    }
+
     /// **Low depth is no sign of a patch**, whose depth is one copy's or more.
     #[test]
     fn a_window_of_low_depth_is_not_likelier_a_patch() {

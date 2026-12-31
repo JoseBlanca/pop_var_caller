@@ -559,10 +559,12 @@ impl PieceState {
             }
             let exposed = |unseen: i64| bases * private(unseen) / cohort.copy_divergence;
             let by_distant = exposed(unseen_by_distant);
-            // **How often copies differ here**, as the other carriers show it, as far as their reads reach.
-            let seen = 1.0 - exp(-real(rest.unseen).max(0.0));
-            let differ_here = (1.0 + seen * others_differ)
-                / (1.0 / cohort.copy_divergence + seen * f64::from(reads.covered[window]));
+            let differ_here = differences_shown_here(
+                others_differ,
+                1.0 - exp(-real(rest.unseen).max(0.0)),
+                f64::from(reads.covered[window]),
+                cohort.copy_divergence,
+            );
             let mean = cohort.copy_divergence;
             let any_dense = any_density(new[0], by_distant, mean, mean);
             log[DIVERGED] += any_dense;
@@ -572,14 +574,11 @@ impl PieceState {
             // would have patches wherever they show no difference.
             let by_copies = exposed(rest.unseen);
             let in_patches = any_density(new[1], by_copies, mean, mean);
-            // **The carriers share the price of a place without differences.** The first of them pays it whole,
-            // at the cohort's mean, and each of the rest given those before it: on average over who comes
-            // first, one part in as many as they are. If each took the others' as already paid, two samples
-            // could hold each other up in a duplication that neither has, and a sample alone could be held up
-            // by the small doubts about many.
-            let first = 1.0 / (1.0 + real(rest.carriers).max(0.0));
-            let in_duplicated = first * in_patches
-                + (1.0 - first) * any_density(new[1], by_copies, mean, differ_here);
+            let in_duplicated = shared_by_the_carriers(
+                in_patches,
+                any_density(new[1], by_copies, mean, differ_here),
+                real(rest.carriers).max(0.0),
+            );
             for value in &mut log[PATCHES] {
                 *value += in_patches;
             }
@@ -776,6 +775,23 @@ fn any_density(differences: f64, bases: f64, mean: f64, here: f64) -> f64 {
     let at_any =
         lgamma(differences + 1.0) - ln(here) - (differences + 1.0) * ln(1.0 / here + bases);
     at_any - at_the_mean
+}
+
+/// **How often copies differ here**, as the other carriers show it, as far as their reads reach:
+/// `differ` differences, in `bases` bases of which the share `seen` would have shown one. The cohort's
+/// `mean` counts as one difference more.
+fn differences_shown_here(differ: f64, seen: f64, bases: f64, mean: f64) -> f64 {
+    (1.0 + seen * differ) / (1.0 / mean + seen * bases)
+}
+
+/// **The carriers share the price of a place without differences.** The first of them pays it whole,
+/// at the cohort's mean, and each of the rest given those before it: on average over who comes
+/// first, one part in as many as they are. If each took the others' as already paid, two samples
+/// could hold each other up in a duplication that neither has, and a sample alone could be held up
+/// by the small doubts about many.
+fn shared_by_the_carriers(for_the_first: f64, for_the_rest: f64, other_carriers: f64) -> f64 {
+    let first = 1.0 / (1.0 + other_carriers);
+    first * for_the_first + (1.0 - first) * for_the_rest
 }
 
 /// 1 + 1/2 + … + 1/`n`, to within 2 in 100 from `n` = 1 on.
@@ -1030,6 +1046,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// **A place without differences costs the first carrier all that it does at the cohort's mean, and the
+    /// rest what it does at the place's own**, whoever is first. Without the first's part, 6.8 Mb of the
+    /// one outbred tomato accession were called duplicated for 2.2 Mb.
+    #[test]
+    fn a_carrier_alone_pays_whole_for_a_place_without_differences() {
+        assert_eq!(shared_by_the_carriers(-2.0, -0.2, 0.0), -2.0);
+        assert!((shared_by_the_carriers(-2.0, -0.2, 9.0) - -0.38).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_differences_expected_are_those_the_others_show() {
+        // Nobody to show any: the cohort's mean.
+        assert!((differences_shown_here(0.0, 0.0, 500.0, 0.08) - 0.08).abs() < 1e-12);
+        // Four in 500 bases, in a cohort where 1 in 100 differ.
+        assert!((differences_shown_here(4.0, 1.0, 500.0, 0.01) - 5.0 / 600.0).abs() < 1e-12);
     }
 
     /// **A carrier pays little for having no differences of its own where the others show few**, in a

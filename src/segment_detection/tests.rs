@@ -5,12 +5,15 @@ use std::ops::Range;
 
 use super::chain::STATES;
 use super::cohort::WindowSums;
+use super::covered_depth::reads_a_base;
 use super::evidence::{CandidateSite, SampleEvidence};
 use super::read_split::{capped_reads, chance_unseen};
 use super::*;
 use crate::float::exp_m1;
 use crate::splitmix::splitmix64;
 use crate::window_coverage::MIN_WINDOW_POSITIONS;
+
+mod from_disk;
 
 const WINDOWS: usize = 1_600;
 /// Windows of the segment the tests plant.
@@ -102,6 +105,22 @@ impl MadeUpCohort {
     }
 
     fn evidence(&self) -> PieceEvidence {
+        self.evidence_with(&OneCopyDepth::for_tests(self.depth, self.bias))
+    }
+
+    /// The depth of one copy taken as `self.depth` reads a base, those without any counted: what
+    /// the fit gives of shallow samples.
+    fn detect_as_reads(&self) -> CohortSegments {
+        let model = OneCopyDepth::for_tests(reads_a_base(self.depth), self.bias);
+        let depths = vec![Some(model.clone()); self.planted.len()];
+        detect_in(
+            vec![self.evidence_with(&model)],
+            &depths,
+            &DetectionSettings::default(),
+        )
+    }
+
+    fn evidence_with(&self, depth_model: &OneCopyDepth) -> PieceEvidence {
         let mut draws = Draws(self.seed << 32);
         // One variant a kilobase, and in the planted segment one base in 100 that differs between
         // the copies, or from the distant chromosome.
@@ -121,7 +140,6 @@ impl MadeUpCohort {
             sites.push((position, Some(0.05 + 0.9 * draws.uniform())));
         }
         sites.sort_by_key(|&(position, _)| position);
-        let depth_model = OneCopyDepth::for_tests(self.depth, self.bias);
         let mut evidence = PieceEvidence {
             windows: WINDOWS,
             core: 0..WINDOWS,
@@ -871,4 +889,69 @@ fn a_long_duplication_that_varies_is_found_at_three_reads() {
             / 25.0;
         assert!(found > 0.85, "{found} in cohort {seed}");
     }
+}
+
+/// **In a shallow outbred cohort with nothing planted, almost nothing is called**: a hundred samples
+/// at 1 read, whose depth drifts. The samples already called at a place and the evidence of them all
+/// come from the same reads; where the two were added, the share called doubled in every round, and
+/// four times as many windows were called here.
+#[test]
+fn shallow_outbred_samples_do_not_talk_one_another_into_a_duplication() {
+    let cohort = MadeUpCohort {
+        outbred: 100,
+        depth: 1.0,
+        variants_a_window: 1,
+        bias: 0.2,
+        bias_windows: 20,
+        ..MadeUpCohort::new(planted_in(0, 100, Planted::Nothing))
+    };
+    let windows: u64 = cohort
+        .detect_as_reads()
+        .samples
+        .iter()
+        .flat_map(|sample| &sample.duplicated)
+        .map(|segment| (segment.last + 1 - segment.first) / u64::from(WINDOW_BP))
+        .sum();
+    // 1 in 500; it is 1 in 1,000.
+    assert!(windows * 500 <= (100 * WINDOWS) as u64, "{windows}");
+}
+
+/// **The extra copy can have an allele that its own chromosome does not**: at a common variant, half
+/// of a carrier's reads of each allele say nothing against a duplication in inbred genome, where one
+/// copy cannot give them.
+#[test]
+fn a_carriers_extra_copy_can_have_the_other_allele_of_a_common_variant() {
+    let table = ReadLikelihoodTable::new();
+    let rates = cohort::SiteRates {
+        diversity: 1e-3,
+        copy_divergence: 0.01,
+        false_heterozygote: 1e-5,
+        own_copy_share: 0.05,
+    };
+    let mut sums = cohort::SiteSums::default();
+    let mut inbred = [0; STATES];
+    inbred[INBRED] = 255;
+    for reads in [[20, 0], [0, 20]] {
+        for _ in 0..10 {
+            sums.add(&cohort::site_part(&inbred, reads, table.of(reads), 0.5));
+        }
+    }
+    // Five others that carry the duplication show the reference on all their copies.
+    let mut carrier = [0; STATES];
+    carrier[DUPLICATED_IN_INBRED + 1] = 255;
+    for _ in 0..5 {
+        sums.add(&cohort::site_part(
+            &carrier,
+            [40, 0],
+            table.of([40, 0]),
+            0.5,
+        ));
+    }
+    let expectation =
+        cohort::SiteExpectation::from_the_others(&sums, &cohort::SiteSums::default(), &rates);
+    let judged = expectation.judge(table.of([20, 20]), &rates);
+    let four_copies = judged.duplicated[0][1];
+    // Half of the times the extra copy is not its own chromosome's, and half of those the two differ.
+    assert!(four_copies > 0.1, "{four_copies}");
+    assert!(judged.one_copy[0] < 0.02, "{:?}", judged.one_copy);
 }
