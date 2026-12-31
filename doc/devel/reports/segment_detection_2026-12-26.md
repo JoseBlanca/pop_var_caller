@@ -1149,3 +1149,55 @@ Carriers found of 162 and false bases of 120 Mb in the simulated cohorts of 30 s
 In `outlow`, 256 fewer right genotypes (1 in 800), 349 more variants missed and 140 fewer false heterozygotes. 44 sites are no longer in the calls and 5 are new, of 19,386; 24 of the changed ones are in the two places that lost carriers: most likely because, with no carrier known there, the final filter drops the site for all samples (not traced). In `new` nothing changes but a handful of genotypes.
 
 **Still open** (`doc/devel/todo.md`, topic 20): two errors that partly cancel and must be corrected together, one against duplications at every variant and one in favour of them where many positions are seen in one sample only; and a detection that has not settled after its 30 rounds in the tomato. Genomes in contigs shorter than about 10 kb: see the limits in `ng/spec/segments_file.md`.
+
+## 22. After the review: the corrections together (2026-12-31)
+
+Branch `segments-review`: the corrections of how segments are used
+([review](reviews/segments_use_2026-12-31.md)), of how they are found
+([review](reviews/segments_detection_2026-12-31.md)), and of the final filter, which took stutter for an extra copy
+([report](filter_stutter_2026-12-31.md)). STR genotypes at the variants of the truth, in samples with reads there.
+
+**400 outbred samples** (`natural_F0`, 100 each at about 2, 5, 10 and 30 reads). Segments and parameters of e9bad67c,
+whose detection is that of `principled` before the review; its fit converged after 25 h on 14 threads.
+
+| | without segments | with, e9bad67c | with, all corrections |
+|---|---:|---:|---:|
+| records that pass the filter | 6,484 | 6,432 | 6,478 |
+| STR right | 1,247,825 | 1,249,119 | 1,250,628 |
+| STR wrong | 113,389 | 112,094 | 110,562 |
+| SNP right | 1,005,202 | 1,005,682 | 1,005,682 |
+| SNP wrong | 18,903 | 18,319 | 18,319 |
+| STR wrong, with refinement | 8,159 | 10,836 | 8,403 |
+| SNP wrong, with refinement | 1,498 | 1,484 | 1,534 |
+
+**400 inbred samples** (`natural_F0.9`). Segments and parameters of the older detection (1deb25cb); one of the two fits,
+at least, did not converge. The corrected detection has not been run on this cohort yet.
+
+| | without segments | with, 1deb25cb | with, all corrections |
+|---|---:|---:|---:|
+| records that pass the filter | 6,215 | 5,920 | 6,264 |
+| STR right | 1,310,875 | 1,279,091 | 1,310,995 |
+| STR wrong | 24,056 | 54,922 | 22,820 |
+| STR `./.` | 2,600 | 3,907 | 4,105 |
+| STR right, with refinement | 1,332,464 | 1,296,427 | 1,332,071 |
+| STR wrong, with refinement | 4,232 | 39,024 | 3,513 |
+
+**Before the correction, segments made 302 records of the inbred cohort disappear; now 4 do.** The 20 that were looked
+at are repeats. The defect was seven times larger here than in the outbred cohort.
+
+**Detection, fit and calling, each with its own version**, `principled` (56fc292c) against `segments-review`:
+
+| variant genotypes | right, before → after | wrong, before → after |
+|---|---:|---:|
+| F2, 102 samples at about 1 read, SNP | 46,732 → 46,720 | 16,937 → 16,976 |
+| the same, indel and STR | 63,936 → 63,975 | 33,032 → 33,116 |
+| `outlow`, 30 outbred samples at 3 reads, SNP | 149,875 → 149,753 | 38,499 → 38,565 |
+| the same, indel and STR | 54,810 → 54,676 | 16,339 → 16,426 |
+
+(Wrong includes variants called reference.) In the tomato (63 accessions, 4 Mb, 3 reads) 22,138 genotypes of
+3.61 million become `./.` and 7,810 stop being so. Half of the new ones, 11,129, are in windows that are duplicated with
+all the reads too; the other 11,009 are the price of the extra windows that are not confirmed. The filter drops 2,598
+records for 3,516.
+
+**So**: the corrections of the filter and of the segments' edges are what matters. Those of the detection
+make it right by its own formulas, and change the genotypes little in either direction.
