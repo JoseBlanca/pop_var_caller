@@ -6,11 +6,13 @@ use std::ops::Range;
 
 use rayon::prelude::*;
 
+use super::cohort::{real, whole};
+use super::covered_depth::true_reads_a_base;
 use super::depth::OneCopyDepth;
 use super::pieces::{Piece, WINDOWS_IN_BLOCK};
 use super::read_split::{ReadLikelihoodTable, capped_reads, chance_unseen, odds_against_reference};
 use super::{SegmentDetectionError, WINDOW_BP};
-use crate::float::{ln, ln_1p};
+use crate::float::{exp_m1, ln, ln_1p};
 use crate::segment_summary::{
     AlleleReads, BlockPlace, DEPTH_WINDOW_BP, EvidenceAtPosition, SegmentSummaryReader,
     ShownAllele, SummaryBlock,
@@ -74,7 +76,17 @@ pub(super) struct PieceEvidence {
     pub sites: Vec<CandidateSite>,
     /// Where each window's sites start in `sites`; one more entry than windows.
     pub first_site: Vec<usize>,
+    /// By window: how many of its bases can have reads ([`PieceEvidence::measure_reachable`]).
+    pub reachable: Vec<f32>,
     pub samples: Vec<SampleEvidence>,
+}
+
+/// The share of a window's bases that can have reads where one sample has some, and where its reads
+/// would have shown a heterozygote.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SeenShare {
+    pub covered: f64,
+    pub revealed: f64,
 }
 
 impl SampleEvidence {
@@ -101,10 +113,51 @@ impl PieceEvidence {
         }
     }
 
+    /// **Set how many bases of each window can have reads**, from all the samples: those that have some
+    /// over the share that would if the reads fell at random. Reads leave bases out by chance where they
+    /// are few, and at any depth where they cannot be placed; only the first kind can be seen by
+    /// another sample.
+    ///
+    /// Reads at random leave out e^-r of the bases, for `r` reads a base, and `r` is known from the depth
+    /// of the bases that have some ([`true_reads_a_base`]).
+    pub(super) fn measure_reachable(&mut self) {
+        let samples = &self.samples;
+        self.reachable = (0..self.windows)
+            .into_par_iter()
+            .map(|window| {
+                let (mut covered, mut at_random, mut most) = (0u64, 0i64, 0u16);
+                for sample in samples {
+                    let here = sample.covered[window];
+                    if here > 0 {
+                        covered += u64::from(here);
+                        most = most.max(here);
+                        let reads = true_reads_a_base(f64::from(sample.mean_reads[window]));
+                        at_random += whole(-exp_m1(-reads));
+                    }
+                }
+                if at_random <= 0 {
+                    // No two reads overlap in any sample, which says nothing.
+                    return WINDOW_BP as f32;
+                }
+                (covered as f64 / real(at_random)).clamp(f64::from(most), f64::from(WINDOW_BP))
+                    as f32
+            })
+            .collect();
+    }
+
+    /// What `sample` has seen of a window.
+    pub(super) fn seen_share(&self, sample: &SampleEvidence, window: usize) -> SeenShare {
+        let reachable = f64::from(self.reachable[window]).max(1.0);
+        SeenShare {
+            covered: (f64::from(sample.covered[window]) / reachable).min(1.0),
+            revealed: (f64::from(sample.revealing_bases[window]) / reachable).min(1.0),
+        }
+    }
+
     /// Bytes held, for reporting.
     pub(super) fn bytes(&self) -> usize {
         self.sites.len() * (size_of::<CandidateSite>() + 2 * self.samples.len())
-            + self.windows * (8 + 22 * self.samples.len())
+            + self.windows * (12 + 22 * self.samples.len())
     }
 }
 
@@ -365,6 +418,7 @@ pub(super) fn read_piece(
             });
     }
     evidence.index_sites();
+    evidence.measure_reachable();
     Ok(evidence)
 }
 

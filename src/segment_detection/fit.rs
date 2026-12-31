@@ -126,23 +126,24 @@ fn window_part_of(
     taught: bool,
     states: &RoundedStates,
     before: Option<&RoundedStates>,
+    evidence: &PieceEvidence,
     sample: &SampleEvidence,
     window: usize,
     one_copy_from_the_others: Option<f64>,
     leans: Leans,
 ) -> WindowSums {
-    let mean_reads = f64::from(sample.mean_reads[window]);
+    let seen = evidence.seen_share(sample, window);
     let part = window_part(
         states,
         before,
-        mean_reads,
+        seen,
         f64::from(sample.relative_depth[window]),
         sample.is_empty(window),
         one_copy_from_the_others,
         leans,
     );
     if taught {
-        part.taught_by_all(states, mean_reads)
+        part.taught_by_all(states, seen)
     } else {
         part
     }
@@ -290,6 +291,7 @@ impl PieceState {
                             taught,
                             states,
                             before.as_ref(),
+                            evidence,
                             sample,
                             window,
                             at_window(one_copy_from_the_others, at, window),
@@ -439,6 +441,7 @@ impl PieceState {
                 taught,
                 states,
                 before.as_ref(),
+                evidence,
                 reads,
                 window,
                 at_window(&self.one_copy_from_the_others, sample, window),
@@ -561,8 +564,7 @@ impl PieceState {
             let by_distant = exposed(unseen_by_distant);
             let differ_here = differences_shown_here(
                 others_differ,
-                1.0 - exp(-real(rest.unseen).max(0.0)),
-                f64::from(reads.covered[window]),
+                rest.chance_shown() * f64::from(evidence.reachable[window]),
                 cohort.copy_divergence,
             );
             let mean = cohort.copy_divergence;
@@ -777,11 +779,11 @@ fn any_density(differences: f64, bases: f64, mean: f64, here: f64) -> f64 {
     at_any - at_the_mean
 }
 
-/// **How often copies differ here**, as the other carriers show it, as far as their reads reach:
-/// `differ` differences, in `bases` bases of which the share `seen` would have shown one. The cohort's
-/// `mean` counts as one difference more.
-fn differences_shown_here(differ: f64, seen: f64, bases: f64, mean: f64) -> f64 {
-    (1.0 + seen * differ) / (1.0 / mean + seen * bases)
+/// **How often copies differ here**, as the other carriers show it: `differ` differences, in as many
+/// bases as the reads of at least one of them would have shown one at. The cohort's `mean` counts as one
+/// difference more.
+fn differences_shown_here(differ: f64, revealed_bases: f64, mean: f64) -> f64 {
+    (1.0 + differ) / (1.0 / mean + revealed_bases)
 }
 
 /// **The carriers share the price of a place without differences.** The first of them pays it whole,
@@ -1060,9 +1062,9 @@ mod tests {
     #[test]
     fn the_differences_expected_are_those_the_others_show() {
         // Nobody to show any: the cohort's mean.
-        assert!((differences_shown_here(0.0, 0.0, 500.0, 0.08) - 0.08).abs() < 1e-12);
+        assert!((differences_shown_here(0.0, 0.0, 0.08) - 0.08).abs() < 1e-12);
         // Four in 500 bases, in a cohort where 1 in 100 differ.
-        assert!((differences_shown_here(4.0, 1.0, 500.0, 0.01) - 5.0 / 600.0).abs() < 1e-12);
+        assert!((differences_shown_here(4.0, 500.0, 0.01) - 5.0 / 600.0).abs() < 1e-12);
     }
 
     /// **A carrier pays little for having no differences of its own where the others show few**, in a

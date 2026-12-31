@@ -6,7 +6,7 @@ use std::ops::Range;
 use super::chain::STATES;
 use super::cohort::WindowSums;
 use super::covered_depth::reads_a_base;
-use super::evidence::{CandidateSite, SampleEvidence};
+use super::evidence::{CandidateSite, SampleEvidence, SeenShare};
 use super::read_split::{capped_reads, chance_unseen};
 use super::*;
 use crate::float::exp_m1;
@@ -253,10 +253,13 @@ impl MadeUpCohort {
 }
 
 fn detect_in(
-    contigs: Vec<PieceEvidence>,
+    mut contigs: Vec<PieceEvidence>,
     depths: &[Option<OneCopyDepth>],
     settings: &DetectionSettings,
 ) -> CohortSegments {
+    for contig in &mut contigs {
+        contig.measure_reachable();
+    }
     let samples: Vec<(String, Option<String>)> = (0..depths.len())
         .map(|at| (format!("S{at}"), None))
         .collect();
@@ -661,6 +664,7 @@ fn part_of(whole: &PieceEvidence, from: usize, to: usize, core: Range<usize>) ->
             unlisted_for_varying: sample.unlisted_for_varying[from..to].to_vec(),
         });
     }
+    part.measure_reachable();
     part
 }
 
@@ -669,7 +673,8 @@ fn part_of(whole: &PieceEvidence, from: usize, to: usize, core: Range<usize>) ->
 #[test]
 fn a_duplication_across_two_pieces_is_one_segment() {
     let cohort = MadeUpCohort::new(planted_in(3, 7, Planted::Duplication));
-    let evidence = cohort.evidence();
+    let mut evidence = cohort.evidence();
+    evidence.measure_reachable();
     let depths = vec![Some(OneCopyDepth::for_tests(cohort.depth, cohort.bias)); 10];
     let whole = detect_in(
         vec![evidence.clone()],
@@ -800,7 +805,16 @@ fn some_samples_without_reads_do_not_make_a_window_low() {
             let mut inbred = [0; STATES];
             inbred[INBRED] = 255;
             all.add(&cohort::window_part(
-                &inbred, None, 20.0, depth, false, None, [1.0; 3],
+                &inbred,
+                None,
+                SeenShare {
+                    covered: 1.0,
+                    revealed: 1.0,
+                },
+                depth,
+                false,
+                None,
+                [1.0; 3],
             ));
         }
         all.shared_depth(1.0)
@@ -954,4 +968,65 @@ fn a_carriers_extra_copy_can_have_the_other_allele_of_a_common_variant() {
     // Half of the times the extra copy is not its own chromosome's, and half of those the two differ.
     assert!(four_copies > 0.1, "{four_copies}");
     assert!(judged.one_copy[0] < 0.02, "{:?}", judged.one_copy);
+}
+
+/// **How much of a window the samples have seen**: a window whose bases all can have reads, of which
+/// 1 read a base covers 63 in 100; and one where only 60 can.
+#[test]
+fn what_can_have_reads_is_told_from_what_has_none_by_chance() {
+    let sample = |covered: u16, reads: f64| SampleEvidence {
+        covered: vec![covered],
+        mean_reads: vec![reads_a_base(reads) as f32],
+        revealing_bases: vec![
+            (f64::from(covered) * (1.0 - chance_unseen(reads_a_base(reads)))) as f32,
+        ],
+        ..SampleEvidence::default()
+    };
+    let of = |samples: Vec<SampleEvidence>| {
+        let mut evidence = PieceEvidence {
+            windows: 1,
+            samples,
+            ..PieceEvidence::default()
+        };
+        evidence.measure_reachable();
+        evidence
+    };
+    let shallow = of(vec![sample(316, 1.0), sample(290, 1.0), sample(340, 1.0)]);
+    assert!(
+        (shallow.reachable[0] - 500.0).abs() < 5.0,
+        "{:?}",
+        shallow.reachable
+    );
+    let narrow = of(vec![sample(60, 30.0), sample(38, 1.0)]);
+    assert!(
+        (narrow.reachable[0] - 60.0).abs() < 1.0,
+        "{:?}",
+        narrow.reachable
+    );
+
+    // A base of a carrier at 1 read hides a difference 6 times in 10 or more: it has no read 37 times
+    // in 100, and one read shows the difference half of the times.
+    let mut carrier = [0; STATES];
+    carrier[DUPLICATED_IN_INBRED + 1] = 255;
+    let mut sums = WindowSums::default();
+    let part = cohort::window_part(
+        &carrier,
+        None,
+        shallow.seen_share(&shallow.samples[0], 0),
+        1.5,
+        false,
+        None,
+        [1.0; 3],
+    );
+    sums.add(&part);
+    assert!(
+        (0.3..0.45).contains(&sums.chance_shown()),
+        "{}",
+        sums.chance_shown()
+    );
+    // Ten of them, nearly all.
+    for _ in 0..9 {
+        sums.add(&part);
+    }
+    assert!(sums.chance_shown() > 0.97, "{}", sums.chance_shown());
 }

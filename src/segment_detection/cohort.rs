@@ -9,6 +9,7 @@ use super::chain::{
     DENSE, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, DUPLICATED_LIKE_RANDOM, FIXED,
     GENOMES, INBRED, Leans, PATCHES, RANDOM, patch,
 };
+use super::evidence::SeenShare;
 use super::read_split::{
     COPIES_BY_KIND, DUPLICATED_KINDS, NONE_HERE, PATCH_SHARES, ReadLikelihood,
 };
@@ -121,9 +122,9 @@ pub(super) struct WindowSums {
     pub cluster_ends: i64,
     /// Chromosomes of the samples with one copy that have reads here.
     pub chromosomes: i64,
-    /// How strongly the reads of the carriers, and of the samples with a distant chromosome, at a
-    /// base with nothing but reference say that nothing differs there: the sum of their
-    /// log-odds.
+    /// **The chance that no carrier, nor any sample with a distant chromosome, would have shown a
+    /// difference at a base of the window that can have reads**, as minus its logarithm: a sum over the
+    /// samples, each by its chance to carry and by the share of those bases that its reads reveal.
     pub unseen: i64,
     /// Of the samples with one copy: how much their depth is above one copy's, that squared, and
     /// how many they are.
@@ -201,6 +202,12 @@ impl WindowSums {
             carried
         });
         carried.map(|carried| carried / total)
+    }
+
+    /// **The chance that some of these samples would have shown a difference** at a base that can have
+    /// reads, if the copies differed there ([`WindowSums::unseen`]).
+    pub(super) fn chance_shown(&self) -> f64 {
+        1.0 - exp(-real(self.unseen).max(0.0))
     }
 
     /// **The chance that a sample with a copy has no depth here**, from the others: 1 in 2 with none
@@ -302,22 +309,24 @@ impl SiteSums {
 
 impl WindowSums {
     /// As [`SiteSums::taught_by_all`].
-    pub(super) fn taught_by_all(mut self, states: &RoundedStates, mean_reads: f64) -> Self {
-        self.unseen = unseen(&half_in_patches(states), mean_reads);
+    pub(super) fn taught_by_all(mut self, states: &RoundedStates, seen: SeenShare) -> Self {
+        self.unseen = unseen(&half_in_patches(states), seen);
         self
     }
 }
 
 /// [`WindowSums::unseen`] of one sample.
-fn unseen(states: &RoundedStates, mean_reads: f64) -> i64 {
-    whole(f64::from(teaching(states)) / 255.0 * mean_reads * std::f64::consts::LN_2)
+fn unseen(states: &RoundedStates, seen: SeenShare) -> i64 {
+    let shown = (f64::from(teaching(states)) / 255.0).min(1.0) * seen.revealed;
+    // One in a thousand million is as good as none, and has a logarithm.
+    whole(-ln((1.0 - shown).max(1e-9)))
 }
 
 /// One sample's part of a window's sums. `before` is its state in the window before.
 pub(super) fn window_part(
     states: &RoundedStates,
     before: Option<&RoundedStates>,
-    mean_reads: f64,
+    seen: SeenShare,
     relative_depth: f64,
     empty: bool,
     one_copy_from_the_others: Option<f64>,
@@ -328,7 +337,7 @@ pub(super) fn window_part(
     let then = before.map_or(now, duplicated);
     let clustered_now = clustered(states);
     let clustered_then = before.map_or(clustered_now, clustered);
-    let has_reads = f64::from(u8::from(mean_reads > 0.0));
+    let has_reads = f64::from(u8::from(seen.covered > 0.0));
     // No further than one copy's worth either way, so that one sample's collapsed repeat does not
     // decide for the others.
     let excess = (relative_depth - 1.0).clamp(-1.0, 1.0);
@@ -354,7 +363,7 @@ pub(super) fn window_part(
                         + 2 * (u32::from(states[RANDOM]) + u32::from(states[DIVERGED])),
                 ),
         ),
-        unseen: unseen(states, mean_reads),
+        unseen: unseen(states, seen),
         depth_excess: whole(one_copy * excess),
         depth_excess_squared: whole(one_copy * excess * excess),
         depth_samples: whole(one_copy),
