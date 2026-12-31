@@ -1,6 +1,10 @@
 //! Which sites break a sample's inbred stretches up? Refits the shipped model on a cohort's stored
 //! genotype likelihoods, with the sites changed four ways. Measurement only.
 //! usage: inbred_stretch_probe <pl.bin> <names> <out prefix>
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a measurement, outside the caller's promise of the same bits on every platform"
+)]
 use pop_var_caller::calling::local_inbreeding::model::{
     ChromosomeSites, Clusters, GenotypeFrequencySource, SampleAutozygosity, fit_sample,
     frequency_without_sample,

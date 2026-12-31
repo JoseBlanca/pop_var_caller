@@ -7,8 +7,9 @@
 
 use super::chain::{
     DENSE, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM, DUPLICATED_LIKE_RANDOM, FIXED,
-    GENOMES, INBRED, Leans, PATCHES, RANDOM, patch,
+    INBRED, Leans, PATCHES, RANDOM, patch,
 };
+use super::evidence::SeenShare;
 use super::read_split::{
     COPIES_BY_KIND, DUPLICATED_KINDS, NONE_HERE, PATCH_SHARES, ReadLikelihood,
 };
@@ -119,18 +120,21 @@ pub(super) struct WindowSums {
     pub patches: i64,
     pub cluster_starts: i64,
     pub cluster_ends: i64,
-    /// Chromosomes of the samples with one copy that have reads here.
+    /// Chromosomes of the samples with one copy seen at a base of the window, on average over those that
+    /// can have reads: of an inbred sample one wherever it has a read, and of the others twice the chance
+    /// that their reads would show a heterozygote, which at one read is one and at many two.
     pub chromosomes: i64,
-    /// How strongly the reads of the carriers, and of the samples with a distant chromosome, at a
-    /// base with nothing but reference say that nothing differs there: the sum of their
-    /// log-odds.
+    /// **The chance that no carrier, nor any sample with a distant chromosome, would have shown a
+    /// difference at a base of the window that can have reads**, as minus its logarithm: a sum over the
+    /// samples, each by its chance to carry and by the share of those bases that its reads reveal.
     pub unseen: i64,
     /// Of the samples with one copy: how much their depth is above one copy's, that squared, and
     /// how many they are.
     pub depth_excess: i64,
     pub depth_excess_squared: i64,
     pub depth_samples: i64,
-    /// Samples with no depth here though they are not known to lack the place.
+    /// Samples with no depth here though they are not known to lack the place, each by the chance that a
+    /// window with a copy gives it some: one without reads says nothing of the place.
     pub empty: i64,
     /// **Whether there is anything here at all, all the samples together**: the logarithm of the
     /// likelihood of everybody's evidence if this share of them carries [`DENSE`] heterozygotes,
@@ -201,6 +205,12 @@ impl WindowSums {
             carried
         });
         carried.map(|carried| carried / total)
+    }
+
+    /// **The chance that some of these samples would have shown a difference** at a base that can have
+    /// reads, if the copies differed there ([`WindowSums::unseen`]).
+    pub(super) fn chance_shown(&self) -> f64 {
+        1.0 - exp(-real(self.unseen).max(0.0))
     }
 
     /// **The chance that a sample with a copy has no depth here**, from the others: 1 in 2 with none
@@ -275,9 +285,14 @@ fn teaching(states: &RoundedStates) -> u32 {
 /// itself for whatever else a patch would show and this one does not: none would ever be the first.
 fn half_in_patches(states: &RoundedStates) -> RoundedStates {
     let mut states = *states;
-    for around in 0..GENOMES {
-        let each = states[around] / (2 * PATCH_SHARES as u8);
-        states[around] -= each * PATCH_SHARES as u8;
+    for (genome, around) in [
+        (INBRED, INBRED),
+        (RANDOM, RANDOM),
+        (DIVERGED, RANDOM),
+        (FIXED, INBRED),
+    ] {
+        let each = states[genome] / (2 * PATCH_SHARES as u8);
+        states[genome] -= each * PATCH_SHARES as u8;
         for share in 0..PATCH_SHARES {
             states[patch(share, around)] += each;
         }
@@ -302,24 +317,28 @@ impl SiteSums {
 
 impl WindowSums {
     /// As [`SiteSums::taught_by_all`].
-    pub(super) fn taught_by_all(mut self, states: &RoundedStates, mean_reads: f64) -> Self {
-        self.unseen = unseen(&half_in_patches(states), mean_reads);
+    pub(super) fn taught_by_all(mut self, states: &RoundedStates, seen: SeenShare) -> Self {
+        self.unseen = unseen(&half_in_patches(states), seen);
         self
     }
 }
 
 /// [`WindowSums::unseen`] of one sample.
-fn unseen(states: &RoundedStates, mean_reads: f64) -> i64 {
-    whole(f64::from(teaching(states)) / 255.0 * mean_reads * std::f64::consts::LN_2)
+fn unseen(states: &RoundedStates, seen: SeenShare) -> i64 {
+    let shown = (f64::from(teaching(states)) / 255.0).min(1.0) * seen.revealed;
+    // One in a thousand million is as good as none, and has a logarithm.
+    whole(-ln((1.0 - shown).max(1e-9)))
 }
 
-/// One sample's part of a window's sums. `before` is its state in the window before.
+/// One sample's part of a window's sums. `before` is its state in the window before, and
+/// `unexpectedly_empty` the chance that a window with a copy gives it a depth, if this one gives none,
+/// and otherwise 0.
 pub(super) fn window_part(
     states: &RoundedStates,
     before: Option<&RoundedStates>,
-    mean_reads: f64,
+    seen: SeenShare,
     relative_depth: f64,
-    empty: bool,
+    unexpectedly_empty: f64,
     one_copy_from_the_others: Option<f64>,
     leans: Leans,
 ) -> WindowSums {
@@ -328,7 +347,6 @@ pub(super) fn window_part(
     let then = before.map_or(now, duplicated);
     let clustered_now = clustered(states);
     let clustered_then = before.map_or(clustered_now, clustered);
-    let has_reads = f64::from(u8::from(mean_reads > 0.0));
     // No further than one copy's worth either way, so that one sample's collapsed repeat does not
     // decide for the others.
     let excess = (relative_depth - 1.0).clamp(-1.0, 1.0);
@@ -347,18 +365,16 @@ pub(super) fn window_part(
         cluster_starts: whole(share(clustered_now.saturating_sub(clustered_then))),
         cluster_ends: whole(share(clustered_then.saturating_sub(clustered_now))),
         chromosomes: whole(
-            has_reads
-                * share(
-                    u32::from(states[INBRED])
-                        + u32::from(states[FIXED])
-                        + 2 * (u32::from(states[RANDOM]) + u32::from(states[DIVERGED])),
-                ),
+            seen.covered * share(u32::from(states[INBRED]) + u32::from(states[FIXED]))
+                + 2.0
+                    * seen.revealed
+                    * share(u32::from(states[RANDOM]) + u32::from(states[DIVERGED])),
         ),
-        unseen: unseen(states, mean_reads),
+        unseen: unseen(states, seen),
         depth_excess: whole(one_copy * excess),
         depth_excess_squared: whole(one_copy * excess * excess),
         depth_samples: whole(one_copy),
-        empty: whole(f64::from(u8::from(empty)) * (1.0 - share(lacking(states)))),
+        empty: whole(unexpectedly_empty * (1.0 - share(lacking(states)))),
         joint: leans.map(|lean| {
             CARRIER_SHARES.map(|share| whole(ln(1.0 - share + share * f64::from(lean))))
         }),
@@ -477,8 +493,7 @@ pub(super) fn site_part(
                 }
             }
             for (at, by_extra) in likelihood.patch_at.iter().enumerate() {
-                let genomes = [[INBRED, FIXED], [RANDOM, DIVERGED]][around];
-                let states: f64 = genomes.map(|genome| share(patch(at, genome))).iter().sum();
+                let states = share(patch(at, around));
                 if states > 0.0 {
                     let here = arrangement_likelihoods(by_extra, &genotypes[around]);
                     for (sum, value) in mixed.iter_mut().zip(here) {
@@ -709,10 +724,19 @@ impl SiteExpectation {
             let [reference, _, alternative] = likelihood.one_copy;
             share_alike * sum_over(&self.genotypes[around], &[reference, either, alternative])
         };
-        // **And where they do, its own copy is judged as anyone's**, even if the other carriers all
-        // have the same allele there: at three reads a homozygous alternative passes for an
-        // alternative copy beside another with the reference, and a block that ten samples share
-        // homozygous would look like one that they share duplicated.
+        // **And where they do, only the chance that its own copy has the other allele is counted**, even if
+        // the other carriers all have it. The chance that both have the same allele is left out, and not
+        // given to any other state, so the chances do not add up to 1: with reads that say nothing a
+        // duplication gets 0.88 of its likelihood in inbred genome and 0.82 in the rest, and 0.55 and
+        // 0.33 with 5 known carriers. That is a loss of up to 1.1 in the logarithm at each common variant,
+        // whatever the reads.
+        //
+        // It is kept because it stands for something the model lacks, a haplotype that several samples
+        // share homozygous: at three reads a homozygous alternative passes for an alternative copy beside
+        // another with the reference. Counted, the chance left out finds 27 more of the 162 planted
+        // carriers in an outbred cohort at 3 reads (148 for 121), and calls 1.0 of the 5.9 Mb of
+        // homozygous introgressed blocks of an inbred one duplicated, for none. The way out would be to
+        // make that haplotype a state of the place (`doc/devel/todo.md`, topic 20).
         let differing = |by_extra: &[[f32; 3]; 2], around: usize| {
             let genotypes = &self.genotypes[around];
             let mut values = arrangement_likelihoods(by_extra, genotypes);

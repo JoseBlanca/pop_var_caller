@@ -1761,8 +1761,8 @@ mod tests {
                 let mut weight = parameters.long_run_share()[path[0]] * emissions[0][path[0]];
                 for i in 1..n {
                     let gap = (sites.positions[i] - sites.positions[i - 1]) as f64;
-                    weight *= parameters.transitions(gap)[path[i - 1]][path[i]]
-                        * emissions[i][path[i]];
+                    weight *=
+                        parameters.transitions(gap)[path[i - 1]][path[i]] * emissions[i][path[i]];
                 }
                 out.total += weight;
                 for i in 0..n {
@@ -1805,19 +1805,43 @@ mod tests {
             }
             let share = p.long_run_share();
             close(share.iter().sum(), 1.0, "the long-run shares");
-            close(share[AUTOZYGOUS], 4.0 / 13.0 * 20.0 / 21.0, "inbred outside clusters");
+            close(
+                share[AUTOZYGOUS],
+                4.0 / 13.0 * 20.0 / 21.0,
+                "inbred outside clusters",
+            );
             close(share[NON_AUTOZYGOUS], 9.0 / 13.0, "not inbred");
             close(share[CLUSTER], 4.0 / 13.0 / 21.0, "clusters");
             let t = p.transitions(40_000.0);
-            let stay = (-1.0_f64).exp();
-            let start = 1.0 - (-2.0_f64 / 3.0).exp();
-            close(t[AUTOZYGOUS][AUTOZYGOUS], stay * (1.0 - start), "inbred to inbred");
-            close(t[AUTOZYGOUS][NON_AUTOZYGOUS], 1.0 - stay, "inbred to not inbred");
+            let stay = crate::float::exp(-1.0);
+            let start = 1.0 - crate::float::exp(-2.0 / 3.0);
+            close(
+                t[AUTOZYGOUS][AUTOZYGOUS],
+                stay * (1.0 - start),
+                "inbred to inbred",
+            );
+            close(
+                t[AUTOZYGOUS][NON_AUTOZYGOUS],
+                1.0 - stay,
+                "inbred to not inbred",
+            );
             close(t[AUTOZYGOUS][CLUSTER], stay * start, "inbred to cluster");
-            close(t[NON_AUTOZYGOUS][AUTOZYGOUS], 1.0 - (-4.0_f64 / 9.0).exp(), "not inbred to inbred");
-            close(t[NON_AUTOZYGOUS][NON_AUTOZYGOUS], (-4.0_f64 / 9.0).exp(), "not inbred stays");
+            close(
+                t[NON_AUTOZYGOUS][AUTOZYGOUS],
+                1.0 - crate::float::exp(-4.0 / 9.0),
+                "not inbred to inbred",
+            );
+            close(
+                t[NON_AUTOZYGOUS][NON_AUTOZYGOUS],
+                crate::float::exp(-4.0 / 9.0),
+                "not inbred stays",
+            );
             close(t[NON_AUTOZYGOUS][CLUSTER], 0.0, "not inbred to cluster");
-            close(t[CLUSTER][AUTOZYGOUS], 1.0 - (-40.0_f64 / 3.0).exp(), "cluster to inbred");
+            close(
+                t[CLUSTER][AUTOZYGOUS],
+                1.0 - crate::float::exp(-40.0 / 3.0),
+                "cluster to inbred",
+            );
             close(t[CLUSTER][NON_AUTOZYGOUS], 0.0, "cluster to not inbred");
         }
 
@@ -1840,27 +1864,67 @@ mod tests {
                 close(state, 1.0, "reads that say nothing");
             }
             let e = emit(&cohort, [0.0, 0.0, 1.0]);
-            close(e[AUTOZYGOUS], (1.0 - rate) * ((1.0 - C) * p * p + C * p), "hom-alt, inbred");
-            close(e[NON_AUTOZYGOUS], (1.0 - rate) * p * p, "hom-alt, not inbred");
+            close(
+                e[AUTOZYGOUS],
+                (1.0 - rate) * ((1.0 - C) * p * p + C * p),
+                "hom-alt, inbred",
+            );
+            close(
+                e[NON_AUTOZYGOUS],
+                (1.0 - rate) * p * p,
+                "hom-alt, not inbred",
+            );
             close(e[CLUSTER], (1.0 - rate) * p * p, "hom-alt, cluster");
             let e = emit(&cohort, [0.0, 1.0, 0.0]);
-            close(e[AUTOZYGOUS], (1.0 - rate) * (1.0 - C) * 2.0 * p * q + rate, "het, inbred");
-            close(e[NON_AUTOZYGOUS], (1.0 - rate) * 2.0 * p * q + rate, "het, not inbred");
+            close(
+                e[AUTOZYGOUS],
+                (1.0 - rate) * (1.0 - C) * 2.0 * p * q + rate,
+                "het, inbred",
+            );
+            close(
+                e[NON_AUTOZYGOUS],
+                (1.0 - rate) * 2.0 * p * q + rate,
+                "het, not inbred",
+            );
             let e = emit(&cohort, [1.0, 0.0, 0.0]);
-            close(e[AUTOZYGOUS], (1.0 - rate) * ((1.0 - C) * q * q + C * q), "hom-ref, inbred");
+            close(
+                e[AUTOZYGOUS],
+                (1.0 - rate) * ((1.0 - C) * q * q + C * q),
+                "hom-ref, inbred",
+            );
 
             let own = parameters(GenotypeFrequencySource::OwnGenotypeFrequencies);
             for state in emit(&own, [1.0; 3]) {
                 close(state, 1.0, "reads that say nothing, own frequencies");
             }
             let e = emit(&own, [0.0, 0.0, 1.0]);
-            close(e[AUTOZYGOUS], (1.0 - rate) * (C * 0.25 + (1.0 - C) * 0.1), "own, hom-alt, inbred");
-            close(e[NON_AUTOZYGOUS], (1.0 - rate) * 0.1, "own, hom-alt, not inbred");
+            close(
+                e[AUTOZYGOUS],
+                (1.0 - rate) * (C * 0.25 + (1.0 - C) * 0.1),
+                "own, hom-alt, inbred",
+            );
+            close(
+                e[NON_AUTOZYGOUS],
+                (1.0 - rate) * 0.1,
+                "own, hom-alt, not inbred",
+            );
             let e = emit(&own, [0.0, 1.0, 0.0]);
-            close(e[AUTOZYGOUS], (1.0 - rate) * (1.0 - C) * 0.3 + rate, "own, het, inbred");
-            close(e[NON_AUTOZYGOUS], (1.0 - rate) * 0.3 + rate, "own, het, not inbred");
+            close(
+                e[AUTOZYGOUS],
+                (1.0 - rate) * (1.0 - C) * 0.3 + rate,
+                "own, het, inbred",
+            );
+            close(
+                e[NON_AUTOZYGOUS],
+                (1.0 - rate) * 0.3 + rate,
+                "own, het, not inbred",
+            );
             let e = emit(&own, [1.0, 0.0, 0.0]);
-            close(e[AUTOZYGOUS], (1.0 - rate) * (C * 0.75 + (1.0 - C) * 0.6), "own, hom-ref, inbred");
+            close(
+                e[AUTOZYGOUS],
+                (1.0 - rate) * (C * 0.75 + (1.0 - C) * 0.6),
+                "own, hom-ref, inbred",
+            );
         }
 
         /// **The forward–backward pass gives what listing all 2,187 paths gives**: the reads'
@@ -1877,7 +1941,11 @@ mod tests {
                 let terms = terms_of(&sites, source);
                 let mut scratch = ForwardBackward::default();
                 let log_likelihood = forward_backward(&p, &sites, &terms, &mut scratch);
-                close(log_likelihood, crate::float::ln(listed.total), "log-likelihood");
+                close(
+                    log_likelihood,
+                    crate::float::ln(listed.total),
+                    "log-likelihood",
+                );
                 for i in 0..sites.len() {
                     let posterior = posterior_at(&scratch, i);
                     for state in 0..STATES {
@@ -1907,18 +1975,52 @@ mod tests {
 
             let gap = |i: usize| (sites.positions[i] - sites.positions[i - 1]) as f64;
             let over_gaps = |weight: &dyn Fn(&[[f64; STATES]; STATES]) -> f64| -> f64 {
-                (1..sites.len()).map(|i| gap(i) * weight(&listed.pair[i])).sum()
+                (1..sites.len())
+                    .map(|i| gap(i) * weight(&listed.pair[i]))
+                    .sum()
             };
             let left = |exit: &ExitCounts| -> f64 { exit.leaves.iter().map(|(d, w)| d * w).sum() };
             let (a, n, c) = (AUTOZYGOUS, NON_AUTOZYGOUS, CLUSTER);
-            close(counts.autozygous_ends.stay_distance, over_gaps(&|x| x[a][a] + x[a][c]), "inbred stayed");
-            close(left(&counts.autozygous_ends), over_gaps(&|x| x[a][n]), "inbred ended");
-            close(counts.cluster_starts.stay_distance, over_gaps(&|x| x[a][a]), "no cluster started");
-            close(left(&counts.cluster_starts), over_gaps(&|x| x[a][c]), "cluster started");
-            close(counts.non_autozygous_ends.stay_distance, over_gaps(&|x| x[n][n]), "not inbred stayed");
-            close(left(&counts.non_autozygous_ends), over_gaps(&|x| x[n][a]), "not inbred ended");
-            close(counts.cluster_ends.stay_distance, over_gaps(&|x| x[c][c]), "cluster stayed");
-            close(left(&counts.cluster_ends), over_gaps(&|x| x[c][a]), "cluster ended");
+            close(
+                counts.autozygous_ends.stay_distance,
+                over_gaps(&|x| x[a][a] + x[a][c]),
+                "inbred stayed",
+            );
+            close(
+                left(&counts.autozygous_ends),
+                over_gaps(&|x| x[a][n]),
+                "inbred ended",
+            );
+            close(
+                counts.cluster_starts.stay_distance,
+                over_gaps(&|x| x[a][a]),
+                "no cluster started",
+            );
+            close(
+                left(&counts.cluster_starts),
+                over_gaps(&|x| x[a][c]),
+                "cluster started",
+            );
+            close(
+                counts.non_autozygous_ends.stay_distance,
+                over_gaps(&|x| x[n][n]),
+                "not inbred stayed",
+            );
+            close(
+                left(&counts.non_autozygous_ends),
+                over_gaps(&|x| x[n][a]),
+                "not inbred ended",
+            );
+            close(
+                counts.cluster_ends.stay_distance,
+                over_gaps(&|x| x[c][c]),
+                "cluster stayed",
+            );
+            close(
+                left(&counts.cluster_ends),
+                over_gaps(&|x| x[c][a]),
+                "cluster ended",
+            );
 
             assert_eq!(counts.false_heterozygote_sites.len(), STATES * sites.len());
             let mut genotypes = [0.0; 3];
@@ -1939,7 +2041,11 @@ mod tests {
                 }
             }
             for g in 0..3 {
-                close(counts.non_autozygous_genotypes[g], genotypes[g], "a genotype's count");
+                close(
+                    counts.non_autozygous_genotypes[g],
+                    genotypes[g],
+                    "a genotype's count",
+                );
             }
         }
 
@@ -1985,7 +2091,11 @@ mod tests {
             let (mut inbred, mut cluster, mut weights) = (0.0, 0.0, 0.0);
             for i in 0..n {
                 let before = if i > 0 { gap(i).min(10_000.0) } else { 0.0 };
-                let after = if i + 1 < n { gap(i + 1).min(10_000.0) } else { 0.0 };
+                let after = if i + 1 < n {
+                    gap(i + 1).min(10_000.0)
+                } else {
+                    0.0
+                };
                 let weight = 0.5 * (before + after);
                 inbred += weight * (listed.state[i][AUTOZYGOUS] + listed.state[i][CLUSTER]);
                 cluster += weight * listed.state[i][CLUSTER];
@@ -1993,8 +2103,16 @@ mod tests {
             }
             // 2,000 + 1,500 + 10,000 + 1,000 + 10,000 + 1,500 bases of weight.
             close(weights, 26_000.0, "the weights' total");
-            close(result.realised_autozygous_share, inbred / weights, "realised inbred share");
-            close(result.realised_cluster_share, cluster / weights, "realised cluster share");
+            close(
+                result.realised_autozygous_share,
+                inbred / weights,
+                "realised inbred share",
+            );
+            close(
+                result.realised_cluster_share,
+                cluster / weights,
+                "realised cluster share",
+            );
             close(result.sites_per_mb, 7.0 / 0.026, "sites a megabase");
             let (mut switches, mut span) = (0.0, 0.0);
             for i in 1..n {
@@ -2008,7 +2126,11 @@ mod tests {
                 }
             }
             close(span, 31_500.0, "the gaps switches are counted across");
-            close(result.expected_switches_per_mb, switches / (span / 1e6), "switches a megabase");
+            close(
+                result.expected_switches_per_mb,
+                switches / (span / 1e6),
+                "switches a megabase",
+            );
             let decided = result.leave_one_out_autozygous_probability[0]
                 .iter()
                 .filter(|&&p| p <= 0.1 || p >= 0.9)
@@ -2030,8 +2152,15 @@ mod tests {
             let probabilities = &result.leave_one_out_autozygous_probability[0];
             let high = probabilities.iter().filter(|&&p| p >= 0.9).count();
             let low = probabilities.iter().filter(|&&p| p <= 0.1).count();
-            assert!(high > 600 && low > 100, "{high} decided inbred, {low} decided not");
-            close(result.decided_share, (high + low) as f64 / 1_500.0, "decided share");
+            assert!(
+                high > 600 && low > 100,
+                "{high} decided inbred, {low} decided not"
+            );
+            close(
+                result.decided_share,
+                (high + low) as f64 / 1_500.0,
+                "decided share",
+            );
         }
 
         /// **The length that best explains stays and ends, in closed form.** With every end seen
@@ -2047,9 +2176,15 @@ mod tests {
             let got = best_length(&exit, 1_000.0, 1e7);
             assert!((got - want).abs() < 1e-6 * want, "{got} against {want}");
             // No end seen: as long as allowed. Nothing stayed: as short as allowed.
-            let never_left = ExitCounts { stay_distance: 50_000.0, leaves: Vec::new() };
+            let never_left = ExitCounts {
+                stay_distance: 50_000.0,
+                leaves: Vec::new(),
+            };
             assert!((best_length(&never_left, 1_000.0, 1e7) - 1e7).abs() < 1.0);
-            let never_stayed = ExitCounts { stay_distance: 0.0, leaves: vec![(2_000.0, 1.0)] };
+            let never_stayed = ExitCounts {
+                stay_distance: 0.0,
+                leaves: vec![(2_000.0, 1.0)],
+            };
             assert!((best_length(&never_stayed, 1_000.0, 1e7) - 1_000.0).abs() < 1e-3);
         }
 
@@ -2104,16 +2239,34 @@ mod tests {
             );
             let at = |share: f64, rate: f64| single_value_log_likelihood(&chromosome, share, rate);
             let here = at(fit.autozygous_share, fit.false_heterozygote_rate);
-            assert!((fit.log_likelihood - here).abs() < 1e-6, "{} against {here}", fit.log_likelihood);
+            assert!(
+                (fit.log_likelihood - here).abs() < 1e-6,
+                "{} against {here}",
+                fit.log_likelihood
+            );
             for share in [fit.autozygous_share - 0.02, fit.autozygous_share + 0.02] {
-                assert!(at(share, fit.false_heterozygote_rate) < here, "share {share} is better");
+                assert!(
+                    at(share, fit.false_heterozygote_rate) < here,
+                    "share {share} is better"
+                );
             }
             for rate in [0.0, 0.01] {
-                assert!(at(fit.autozygous_share, rate) <= here + 0.02, "rate {rate} is better");
+                assert!(
+                    at(fit.autozygous_share, rate) <= here + 0.02,
+                    "rate {rate} is better"
+                );
             }
             let inbred = truth.iter().filter(|t| **t).count() as f64 / truth.len() as f64;
-            assert!((fit.autozygous_share - inbred).abs() < 0.05, "{} against {inbred}", fit.autozygous_share);
-            close(fit.coefficient(), fit.autozygous_share * C, "the coefficient");
+            assert!(
+                (fit.autozygous_share - inbred).abs() < 0.05,
+                "{} against {inbred}",
+                fit.autozygous_share
+            );
+            close(
+                fit.coefficient(),
+                fit.autozygous_share * C,
+                "the coefficient",
+            );
         }
 
         /// **The not-inbred fit is at its likelihood's maximum too**, with the cohort's
@@ -2129,10 +2282,17 @@ mod tests {
                 GenotypeFrequencySource::CohortFrequency,
             );
             let with_cohort = |rate: f64| single_value_log_likelihood(&chromosome, 0.0, rate);
-            close(cohort.log_likelihood, with_cohort(cohort.false_heterozygote_rate), "cohort");
+            close(
+                cohort.log_likelihood,
+                with_cohort(cohort.false_heterozygote_rate),
+                "cohort",
+            );
             for step in 0..=20 {
                 let rate = 0.01 * f64::from(step) / 20.0;
-                assert!(with_cohort(rate) <= cohort.log_likelihood + 0.02, "rate {rate} is better");
+                assert!(
+                    with_cohort(rate) <= cohort.log_likelihood + 0.02,
+                    "rate {rate} is better"
+                );
             }
 
             let own = fit_not_inbred(
@@ -2152,7 +2312,11 @@ mod tests {
             let mut best = f64::NEG_INFINITY;
             for i in 1..50 {
                 for j in 1..(50 - i) {
-                    let pi = [f64::from(i) / 50.0, f64::from(j) / 50.0, f64::from(50 - i - j) / 50.0];
+                    let pi = [
+                        f64::from(i) / 50.0,
+                        f64::from(j) / 50.0,
+                        f64::from(50 - i - j) / 50.0,
+                    ];
                     for rate in [0.0, 0.0025, 0.005, 0.01] {
                         best = best.max(with_own(pi, rate));
                     }
@@ -2164,7 +2328,11 @@ mod tests {
                 own.log_likelihood
             );
             // And no better than a finer search can find: the grid's best is within 1 of the top.
-            assert!(own.log_likelihood <= best + 1.0, "{} against {best}", own.log_likelihood);
+            assert!(
+                own.log_likelihood <= best + 1.0,
+                "{} against {best}",
+                own.log_likelihood
+            );
         }
 
         /// **The evidence of inbreeding by hand**: twice the gain in log-likelihood, less
@@ -2173,16 +2341,37 @@ mod tests {
         /// lengths and the rate) against the not-inbred fit's 1.
         #[test]
         fn the_evidence_of_inbreeding_is_the_one_worked_by_hand() {
-            assert_eq!(segment_model_parameters(Clusters::Modelled, GenotypeFrequencySource::CohortFrequency), 5);
-            assert_eq!(segment_model_parameters(Clusters::Absent, GenotypeFrequencySource::CohortFrequency), 3);
-            assert_eq!(segment_model_parameters(Clusters::Modelled, GenotypeFrequencySource::OwnGenotypeFrequencies), 7);
+            assert_eq!(
+                segment_model_parameters(
+                    Clusters::Modelled,
+                    GenotypeFrequencySource::CohortFrequency
+                ),
+                5
+            );
+            assert_eq!(
+                segment_model_parameters(
+                    Clusters::Absent,
+                    GenotypeFrequencySource::CohortFrequency
+                ),
+                3
+            );
+            assert_eq!(
+                segment_model_parameters(
+                    Clusters::Modelled,
+                    GenotypeFrequencySource::OwnGenotypeFrequencies
+                ),
+                7
+            );
             let not_inbred = NotInbredFit {
                 log_likelihood: -130.0,
                 false_heterozygote_rate: 0.001,
                 parameters: 1,
             };
             let got = evidence_of_inbreeding(-100.0, 5, &not_inbred, 1_000);
-            assert!((got - (60.0 - 4.0 * 6.907_755_278_982_137)).abs() < 1e-9, "{got}");
+            assert!(
+                (got - (60.0 - 4.0 * 6.907_755_278_982_137)).abs() < 1e-9,
+                "{got}"
+            );
         }
     }
 }

@@ -879,7 +879,8 @@ mod tests {
         // A broad peak at a depth of 3, 220 windows in its fullest bin.
         for bin in 10..60 {
             let depth = (f64::from(bin) + 0.5) * 0.1;
-            let count = 220.0 * (-0.5 * ((depth - 3.05) / 1.0).powi(2)).exp();
+            let count =
+                220.0 * crate::float::exp(-0.5 * crate::float::powi((depth - 3.05) / 1.0, 2));
             tiles.push((0.25, depth, count as u32));
         }
         let h = hist(1, 100, 0.1, 500, &tiles);
@@ -902,7 +903,8 @@ mod tests {
         ];
         for bin in 28..110 {
             let depth = (f64::from(bin) + 0.5) * width;
-            let count = 600.0 * (-0.5 * ((depth - 1.6) / 0.45).powi(2)).exp();
+            let count =
+                600.0 * crate::float::exp(-0.5 * crate::float::powi((depth - 1.6) / 0.45, 2));
             tiles.push((0.25, depth, count as u32));
         }
         let h = hist(1, 400, width, 500, &tiles);

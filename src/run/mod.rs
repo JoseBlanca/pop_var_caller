@@ -97,6 +97,7 @@ pub use census_freshness::{
 pub use gatherer::{
     CensusPlan, CensusSelection, SampleObservationGatherer, SampleWalkInputs, WrittenPsp,
 };
+pub(crate) use psp_caller::refuse_a_file_against_another_reference;
 pub use psp_caller::{
     OpenPspCohort, PspVariantCaller, SampleMisplacementShape, StoredCohortInputs,
     StoredCohortTallies, StoredSample,

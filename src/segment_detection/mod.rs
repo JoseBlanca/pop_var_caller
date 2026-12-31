@@ -2,7 +2,9 @@
 //! samples' segment summaries alone** (`doc/devel/ng/impl_plan/duplicated_and_inbred_segments.md`
 //! §4.1; results in `doc/devel/reports/segment_detection_2026-12-26.md`).
 //!
-//! *Not used by any command.* It is run by `examples/segment_detection.rs`.
+//! `pvc detect-segments` runs it and writes what it finds to a [`file`], which
+//! `estimate-parameters` and `call-from-psps` read. `examples/segment_detection.rs` runs it with other
+//! settings and writes tables.
 //!
 //! **A duplicated segment** is one the sample has in more copies than the reference does. Its reads
 //! pile up on the one copy, so depth is higher and the differences between the copies look like
@@ -29,7 +31,7 @@
 //! frees the rest.
 //!
 //! **What it depends on**: `segment_summary` for the data, `paralog` for one copy's depth,
-//! `float` and `genetics` for the arithmetic. Nothing depends on it.
+//! `float` and `genetics` for the arithmetic. The commands depend on it, and nothing else.
 
 mod chain;
 mod cohort;
@@ -42,7 +44,7 @@ mod pieces;
 mod read_split;
 mod track;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use fit::CohortRates;
 
@@ -52,6 +54,7 @@ use crate::calling::local_inbreeding::model::{
 use crate::calling::local_inbreeding::segments::changes_the_prior;
 use crate::fasta::ChromRefFetchError;
 use crate::raw_chrom_reader::RawChromReader;
+use crate::reference_info::sibling_fai_path;
 use crate::segment_summary::{SegmentSummaryError, SegmentSummaryReader};
 use crate::types::ContigId;
 use chain::{DENSE, DUPLICATED_IN_INBRED, FIXED, INBRED};
@@ -85,6 +88,14 @@ pub enum SegmentDetectionError {
     /// The reference cannot be read.
     #[error(transparent)]
     Reference(#[from] ChromRefFetchError),
+    /// The reference has no index beside it.
+    #[error("the reference has no index: {} is not there; `samtools faidx` makes one", path.display())]
+    NoReferenceIndex { path: PathBuf },
+    /// A contig has more bases than a position here can count.
+    #[error(
+        "the contig {contig} has {length} bases; the segments of one longer than 4,294,967,295 cannot be looked for"
+    )]
+    LongContig { contig: String, length: u64 },
     /// Two psps were made against different references.
     #[error("{sample} and {other} have different contigs; write their psps against one reference")]
     DifferentContigs { sample: String, other: String },
@@ -178,7 +189,9 @@ pub struct SampleSegments {
     /// **The coefficient to call each place with**: each entry holds from its first position to the
     /// next entry, or to the contig's end. A window's is judged from the other windows.
     pub coefficients: Vec<CoefficientFrom>,
-    /// The share of the one-copy genome that is inbred, times 0.99, the most a coefficient may be.
+    /// The share of the one-copy genome that is inbred, times 0.99, the most a coefficient may be. 0 in a
+    /// sample without reads, of which nothing is known and whose segments are not trusted
+    /// ([`SampleSegments::inbred_segments_are_trusted`]).
     pub inbreeding_coefficient: f64,
     /// How often inbred and non-inbred genome alternate, a megabase.
     pub switches_per_mb: f64,
@@ -235,7 +248,8 @@ pub enum DetectionProgress<'a> {
 ///
 /// # Errors
 ///
-/// A summary or the reference cannot be read, or the psps are of different references.
+/// A summary or the reference cannot be read, or the psps are of different references. **That the
+/// psps are of this reference is the caller's to check**: here contigs are looked up by name.
 pub fn detect_segments(
     readers: &mut [SegmentSummaryReader],
     reference: &Path,
@@ -254,6 +268,10 @@ pub fn detect_segments(
             other: other.sample().to_owned(),
         });
     }
+    let index = sibling_fai_path(reference);
+    if !index.exists() {
+        return Err(SegmentDetectionError::NoReferenceIndex { path: index });
+    }
     let mut walked: Vec<ContigId> = readers
         .iter()
         .flat_map(|reader| reader.block_places().map(|place| place.contig))
@@ -264,9 +282,14 @@ pub fn detect_segments(
         .iter()
         .map(|&contig| {
             let identity = &first.contigs()[contig.get() as usize];
-            (contig, identity.name.clone(), identity.length as u32)
+            let length =
+                u32::try_from(identity.length).map_err(|_| SegmentDetectionError::LongContig {
+                    contig: identity.name.clone(),
+                    length: identity.length,
+                })?;
+            Ok((contig, identity.name.clone(), length))
         })
-        .collect();
+        .collect::<Result<_, SegmentDetectionError>>()?;
     let lengths: Vec<(ContigId, u32)> =
         names.iter().map(|(id, _, length)| (*id, *length)).collect();
     let fitted: Vec<Result<OneCopyDepth, String>> = readers
@@ -291,10 +314,10 @@ pub fn detect_segments(
         .collect();
     let table = ReadLikelihoodTable::new();
     let mut read = |piece: &Piece| {
-        let (_, name, length) = names
-            .iter()
-            .find(|(id, _, _)| *id == piece.contig)
+        let at = names
+            .binary_search_by_key(&piece.contig, |&(contig, _, _)| contig)
             .expect("pieces are cut from these contigs");
+        let (_, name, length) = &names[at];
         let (first, bases) = piece.bases(*length);
         let mut fasta = RawChromReader::for_contig(reference, name)?;
         let bases = fasta.fetch(first, bases)?;
@@ -319,7 +342,15 @@ pub fn detect_segments(
         settings,
         rate_pieces: pieces::spread(
             with_a_read(RATE_PIECE_MB, 0),
-            settings.rates_mb.div_ceil(RATE_PIECE_MB) as usize,
+            u64::from(settings.rates_mb) * 1_000_000,
+            |piece| {
+                let at = lengths.binary_search_by_key(&piece.contig, |&(contig, _)| contig);
+                u64::from(
+                    piece
+                        .bases(lengths[at.expect("it was cut from one of these")].1)
+                        .1,
+                )
+            },
         ),
         pieces: with_a_read(settings.piece_mb, settings.overlap_mb),
     }
@@ -411,8 +442,9 @@ impl Fit<'_> {
             fitted
                 .by_round
                 .push((fitted.cohort, fitted.samples.clone()));
-            let mut counts: Vec<Vec<SampleCounts>> = Vec::with_capacity(count);
-            let mut parts = Vec::with_capacity(count);
+            // Added up as they come: a genome of short contigs has thousands of pieces.
+            let mut counts = vec![SampleCounts::default(); self.samples.len()];
+            let mut parts = fit::RateParts::default();
             for (at, piece) in self.rate_pieces.iter().enumerate() {
                 let kept = held[at].take();
                 let was_kept = kept.is_some();
@@ -422,10 +454,10 @@ impl Fit<'_> {
                 };
                 let state = states[at].get_or_insert_with(|| {
                     let mut state = PieceState::unknown(&evidence);
-                    state.fit_frequencies_alone(&evidence, self.table, &fitted.cohort);
+                    state.fit_frequencies_alone(&evidence, self.table, self.depths, &fitted.cohort);
                     state
                 });
-                counts.push(state.round(
+                let of_piece = state.round(
                     &evidence,
                     self.table,
                     self.depths,
@@ -433,8 +465,13 @@ impl Fit<'_> {
                     &fitted.samples,
                     settings,
                     kind_of(fitted.rounds),
-                ));
-                parts.push(fit::parts_of(state));
+                );
+                for (sum, more) in counts.iter_mut().zip(of_piece) {
+                    sum.add(more);
+                }
+                for (sum, more) in parts.iter_mut().zip(state.rate_parts(&evidence)) {
+                    *sum += more;
+                }
                 let bytes = evidence.bytes();
                 let states: usize = states.iter().flatten().map(PieceState::bytes).sum();
                 let others = bytes_in_evidence - if was_kept { bytes } else { 0 };
@@ -447,7 +484,7 @@ impl Fit<'_> {
             fitted.rounds += 1;
             fitted.last_change = fit::update_from_parts(
                 &parts,
-                &counts,
+                counts,
                 &mut fitted.cohort,
                 &mut fitted.samples,
                 settings,
@@ -515,7 +552,7 @@ impl Fit<'_> {
             }
             let evidence = read(piece)?;
             let mut state = PieceState::unknown(&evidence);
-            state.fit_frequencies_alone(&evidence, self.table, &rates.by_round[0].0);
+            state.fit_frequencies_alone(&evidence, self.table, self.depths, &rates.by_round[0].0);
             let mut rounds = 0;
             let mut settled = false;
             let mut counts = Vec::new();
@@ -679,7 +716,7 @@ fn add_segments(
         let patches = f64::from(cohort::patches(states)) / 255.0;
         // A patch of another copy is written as what it is, a duplication seen in part.
         let duplicated = f64::from(cohort::duplicated(states)) / 255.0 + patches;
-        let inbred_one_copy = [INBRED, FIXED, DENSE.start + INBRED, DENSE.start + FIXED]
+        let inbred_one_copy = [INBRED, FIXED, DENSE.start + INBRED]
             .map(share)
             .iter()
             .sum::<f64>();

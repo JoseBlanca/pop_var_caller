@@ -114,3 +114,23 @@ copy may carry either allele ([`hidden_paralog_filter.md`](hidden_paralog_filter
 
 Parameters fitted **without** a segments file can be used with one. The run warns that their numbers
 include the reads of the duplicated segments.
+
+## 6. Limits
+
+**Genomes in short contigs.** Each contig is judged from its start, and a short one holds too little
+to tell inbred genome from the rest. Measured on 12 wholly inbred made-up samples of 0.8 Mb cut in
+contigs, five of them with a duplication of 30 kb (`reviews/segments_detection_2026-12-31.md`):
+
+| contigs of | coefficient, 30 reads | windows decided | duplicated windows found | coefficient, 3 reads | windows decided | duplicated windows found |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100 kb | 0.99 | 1.00 | 300 | 0.99 | 1.00 | 300 |
+| 20 kb | 0.99 | 1.00 | 300 | 0.95–0.97 | 0.90 | 295 |
+| 10 kb | 0.96–0.97 | 0.99 | 300 | 0.87–0.89 | 0.60 | 290 |
+| 4 kb | 0.82–0.84 | 0.32 | 300 | 0.70–0.72 | 0.09 | 282 |
+| 1 kb | 0.59–0.60 | 0.01 | 293 | 0.53–0.56 | 0.01 | 76 |
+
+The true coefficient is close to 1, and the duplicated windows are 300. Where fewer than 75 of every
+100 windows are decided the outcome is `untrustworthy` (§4), so the wrong coefficients are not used:
+**inbreeding along the genome needs contigs of about 10 kb at 30 reads and 20 kb at 3 reads**.
+Duplications are still found in shorter ones, but for contigs of 1 kb at 3 reads. There is no
+minimum length of contig, and none falsely duplicated was seen.

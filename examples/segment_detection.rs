@@ -1,5 +1,6 @@
 //! Finds each sample's duplicated and inbred segments from a cohort's segment summaries, and
-//! writes them as tables. A test program (`src/segment_detection/mod.rs`): no command uses it.
+//! writes them as tables. A test program, for trying other settings: the command is
+//! `pvc detect-segments`.
 //!
 //! usage: segment_detection --reference <fasta> --output <prefix> [--threads n]
 //!        [--divergence x] [--starts x] [--length windows] [--prior-samples x] [--depth-factor x]

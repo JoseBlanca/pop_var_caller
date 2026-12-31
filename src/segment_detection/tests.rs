@@ -5,12 +5,15 @@ use std::ops::Range;
 
 use super::chain::STATES;
 use super::cohort::WindowSums;
-use super::evidence::{CandidateSite, SampleEvidence};
+use super::covered_depth::reads_a_base;
+use super::evidence::{CandidateSite, SampleEvidence, SeenShare};
 use super::read_split::{capped_reads, chance_unseen};
 use super::*;
-use crate::float::exp_m1;
+use crate::float::{cos, exp_m1, ln, powi};
 use crate::splitmix::splitmix64;
 use crate::window_coverage::MIN_WINDOW_POSITIONS;
+
+mod from_disk;
 
 const WINDOWS: usize = 1_600;
 /// Windows of the segment the tests plant.
@@ -26,12 +29,12 @@ impl Draws {
         (splitmix64(self.0) >> 11) as f64 / (1u64 << 53) as f64
     }
     fn normal(&mut self) -> f64 {
-        (-2.0 * (1.0 - self.uniform()).ln()).sqrt() * (std::f64::consts::TAU * self.uniform()).cos()
+        (-2.0 * ln(1.0 - self.uniform())).sqrt() * cos(std::f64::consts::TAU * self.uniform())
     }
     fn count(&mut self, mean: f64) -> f64 {
         let (mut left, mut count) = (mean, 0.0);
         loop {
-            left += (1.0 - self.uniform()).ln();
+            left += ln(1.0 - self.uniform());
             if left < 0.0 {
                 return count;
             }
@@ -75,6 +78,7 @@ struct MadeUpCohort {
     /// Variants in every window, at frequencies of 0.05 to 0.95; 0 for one a kilobase outside the
     /// planted segment, most of them rare.
     variants_a_window: u32,
+    /// Reads a base, those without any counted.
     depth: f64,
     /// The share of the samples with one copy that are homozygous for the alternative allele where
     /// the copies differ.
@@ -102,6 +106,22 @@ impl MadeUpCohort {
     }
 
     fn evidence(&self) -> PieceEvidence {
+        self.evidence_with(&OneCopyDepth::for_tests(self.depth, self.bias))
+    }
+
+    /// The depth of one copy taken as `self.depth` reads a base, those without any counted: what
+    /// the fit gives of shallow samples.
+    fn detect_as_reads(&self) -> CohortSegments {
+        let model = OneCopyDepth::for_tests(reads_a_base(self.depth), self.bias);
+        let depths = vec![Some(model.clone()); self.planted.len()];
+        detect_in(
+            vec![self.evidence_with(&model)],
+            &depths,
+            &DetectionSettings::default(),
+        )
+    }
+
+    fn evidence_with(&self, depth_model: &OneCopyDepth) -> PieceEvidence {
         let mut draws = Draws(self.seed << 32);
         // One variant a kilobase, and in the planted segment one base in 100 that differs between
         // the copies, or from the distant chromosome.
@@ -112,7 +132,7 @@ impl MadeUpCohort {
             if self.at.contains(&window) {
                 sites.extend((0..self.sites_a_window).map(|n| (first + n * spacing, None)));
             } else if self.variants_a_window == 0 && window % 2 == 0 {
-                sites.push((first + 250, Some(draws.uniform().powi(2))));
+                sites.push((first + 250, Some(powi(draws.uniform(), 2))));
             }
         }
         for variant in 0..WINDOWS as u32 * self.variants_a_window {
@@ -121,7 +141,6 @@ impl MadeUpCohort {
             sites.push((position, Some(0.05 + 0.9 * draws.uniform())));
         }
         sites.sort_by_key(|&(position, _)| position);
-        let depth_model = OneCopyDepth::for_tests(self.depth, self.bias);
         let mut evidence = PieceEvidence {
             windows: WINDOWS,
             core: 0..WINDOWS,
@@ -178,8 +197,7 @@ impl MadeUpCohort {
                 sample
                     .revealing_bases
                     .push((covered * (1.0 - chance_unseen(mean))) as f32);
-                sample.unlisted_for_diverged.push(0.0);
-                sample.unlisted_for_varying.push(0.0);
+                sample.faint_odds.push(0.0);
             }
             for &(position, frequency) in &sites {
                 let window = ((position - 1) / WINDOW_BP) as usize;
@@ -235,10 +253,13 @@ impl MadeUpCohort {
 }
 
 fn detect_in(
-    contigs: Vec<PieceEvidence>,
+    mut contigs: Vec<PieceEvidence>,
     depths: &[Option<OneCopyDepth>],
     settings: &DetectionSettings,
 ) -> CohortSegments {
+    for contig in &mut contigs {
+        contig.measure_reachable();
+    }
     let samples: Vec<(String, Option<String>)> = (0..depths.len())
         .map(|at| (format!("S{at}"), None))
         .collect();
@@ -639,10 +660,11 @@ fn part_of(whole: &PieceEvidence, from: usize, to: usize, core: Range<usize>) ->
             covered: sample.covered[from..to].to_vec(),
             mean_reads: sample.mean_reads[from..to].to_vec(),
             revealing_bases: sample.revealing_bases[from..to].to_vec(),
-            unlisted_for_diverged: sample.unlisted_for_diverged[from..to].to_vec(),
-            unlisted_for_varying: sample.unlisted_for_varying[from..to].to_vec(),
+            unlisted: Vec::new(),
+            faint_odds: sample.faint_odds[from..to].to_vec(),
         });
     }
+    part.measure_reachable();
     part
 }
 
@@ -651,7 +673,8 @@ fn part_of(whole: &PieceEvidence, from: usize, to: usize, core: Range<usize>) ->
 #[test]
 fn a_duplication_across_two_pieces_is_one_segment() {
     let cohort = MadeUpCohort::new(planted_in(3, 7, Planted::Duplication));
-    let evidence = cohort.evidence();
+    let mut evidence = cohort.evidence();
+    evidence.measure_reachable();
     let depths = vec![Some(OneCopyDepth::for_tests(cohort.depth, cohort.bias)); 10];
     let whole = detect_in(
         vec![evidence.clone()],
@@ -782,7 +805,16 @@ fn some_samples_without_reads_do_not_make_a_window_low() {
             let mut inbred = [0; STATES];
             inbred[INBRED] = 255;
             all.add(&cohort::window_part(
-                &inbred, None, 20.0, depth, false, None, [1.0; 3],
+                &inbred,
+                None,
+                SeenShare {
+                    covered: 1.0,
+                    revealed: 1.0,
+                },
+                depth,
+                0.0,
+                None,
+                [1.0; 3],
             ));
         }
         all.shared_depth(1.0)
@@ -871,4 +903,190 @@ fn a_long_duplication_that_varies_is_found_at_three_reads() {
             / 25.0;
         assert!(found > 0.85, "{found} in cohort {seed}");
     }
+}
+
+/// **In a shallow outbred cohort with nothing planted, almost nothing is called**: a hundred samples
+/// at 1 read, whose depth drifts. The samples already called at a place and the evidence of them all
+/// come from the same reads; where the two were added, the share called doubled in every round, and
+/// four times as many windows were called here.
+#[test]
+fn shallow_outbred_samples_do_not_talk_one_another_into_a_duplication() {
+    let cohort = MadeUpCohort {
+        outbred: 100,
+        depth: 1.0,
+        variants_a_window: 1,
+        bias: 0.2,
+        bias_windows: 20,
+        ..MadeUpCohort::new(planted_in(0, 100, Planted::Nothing))
+    };
+    let windows: u64 = cohort
+        .detect_as_reads()
+        .samples
+        .iter()
+        .flat_map(|sample| &sample.duplicated)
+        .map(|segment| (segment.last + 1 - segment.first) / u64::from(WINDOW_BP))
+        .sum();
+    // 1 in 500; it is 1 in 1,000.
+    assert!(windows * 500 <= (100 * WINDOWS) as u64, "{windows}");
+}
+
+/// **The extra copy can have an allele that its own chromosome does not**: at a common variant, half
+/// of a carrier's reads of each allele say nothing against a duplication in inbred genome, where one
+/// copy cannot give them.
+#[test]
+fn a_carriers_extra_copy_can_have_the_other_allele_of_a_common_variant() {
+    let table = ReadLikelihoodTable::new();
+    let rates = cohort::SiteRates {
+        diversity: 1e-3,
+        copy_divergence: 0.01,
+        false_heterozygote: 1e-5,
+        own_copy_share: 0.05,
+    };
+    let mut sums = cohort::SiteSums::default();
+    let mut inbred = [0; STATES];
+    inbred[INBRED] = 255;
+    for reads in [[20, 0], [0, 20]] {
+        for _ in 0..10 {
+            sums.add(&cohort::site_part(&inbred, reads, table.of(reads), 0.5));
+        }
+    }
+    // Five others that carry the duplication show the reference on all their copies.
+    let mut carrier = [0; STATES];
+    carrier[DUPLICATED_IN_INBRED + 1] = 255;
+    for _ in 0..5 {
+        sums.add(&cohort::site_part(
+            &carrier,
+            [40, 0],
+            table.of([40, 0]),
+            0.5,
+        ));
+    }
+    let expectation =
+        cohort::SiteExpectation::from_the_others(&sums, &cohort::SiteSums::default(), &rates);
+    let judged = expectation.judge(table.of([20, 20]), &rates);
+    let four_copies = judged.duplicated[0][1];
+    // Half of the times the extra copy is not its own chromosome's, and half of those the two differ.
+    assert!(four_copies > 0.1, "{four_copies}");
+    assert!(judged.one_copy[0] < 0.02, "{:?}", judged.one_copy);
+}
+
+/// **How much of a window the samples have seen**: a window whose bases all can have reads, of which
+/// 1 read a base covers 63 in 100; and one where only 60 can.
+#[test]
+fn what_can_have_reads_is_told_from_what_has_none_by_chance() {
+    let sample = |covered: u16, reads: f64| SampleEvidence {
+        covered: vec![covered],
+        mean_reads: vec![reads_a_base(reads) as f32],
+        revealing_bases: vec![
+            (f64::from(covered) * (1.0 - chance_unseen(reads_a_base(reads)))) as f32,
+        ],
+        ..SampleEvidence::default()
+    };
+    let of = |samples: Vec<SampleEvidence>| {
+        let mut evidence = PieceEvidence {
+            windows: 1,
+            samples,
+            ..PieceEvidence::default()
+        };
+        evidence.measure_reachable();
+        evidence
+    };
+    let shallow = of(vec![sample(316, 1.0), sample(290, 1.0), sample(340, 1.0)]);
+    assert!(
+        (shallow.reachable[0] - 500.0).abs() < 5.0,
+        "{:?}",
+        shallow.reachable
+    );
+    let narrow = of(vec![sample(60, 30.0), sample(38, 1.0)]);
+    assert!(
+        (narrow.reachable[0] - 60.0).abs() < 1.0,
+        "{:?}",
+        narrow.reachable
+    );
+
+    // A base of a carrier at 1 read hides a difference 6 times in 10 or more: it has no read 37 times
+    // in 100, and one read shows the difference half of the times.
+    let mut carrier = [0; STATES];
+    carrier[DUPLICATED_IN_INBRED + 1] = 255;
+    let mut sums = WindowSums::default();
+    let part = cohort::window_part(
+        &carrier,
+        None,
+        shallow.seen_share(&shallow.samples[0], 0),
+        1.5,
+        0.0,
+        None,
+        [1.0; 3],
+    );
+    sums.add(&part);
+    assert!(
+        (0.3..0.45).contains(&sums.chance_shown()),
+        "{}",
+        sums.chance_shown()
+    );
+    // Ten of them, nearly all.
+    for _ in 0..9 {
+        sums.add(&part);
+    }
+    assert!(sums.chance_shown() > 0.97, "{}", sums.chance_shown());
+}
+
+/// **Samples without reads do not hide the places that others lack**: three of 15 lack one but for a
+/// piece where reads of copies elsewhere are placed. As many samples again without a read, each empty
+/// everywhere, made every empty window look usual, and none of the three was found.
+#[test]
+fn samples_without_reads_do_not_hide_what_others_lack() {
+    let cohort = MadeUpCohort {
+        at: PLANTED.start + 28..PLANTED.start + 33,
+        depth: 20.0,
+        ..MadeUpCohort::new(planted_in(3, 12, Planted::DistantChromosome))
+    };
+    let mut evidence = cohort.evidence();
+    let first_site = evidence.first_site.clone();
+    let leave_without_reads = |sample: &mut SampleEvidence, window: usize| {
+        sample.relative_depth[window] = f32::NAN;
+        sample.covered[window] = 0;
+        sample.mean_reads[window] = 0.0;
+        sample.revealing_bases[window] = 0.0;
+        sample.reads[first_site[window]..first_site[window + 1]].fill([0, 0]);
+    };
+    for sample in &mut evidence.samples[..3] {
+        for window in PLANTED.filter(|window| !cohort.at.contains(window)) {
+            leave_without_reads(sample, window);
+        }
+    }
+    let mut without_reads = evidence.samples[3].clone();
+    for window in 0..WINDOWS {
+        leave_without_reads(&mut without_reads, window);
+    }
+    evidence.samples.resize(30, without_reads);
+    let mut depths = vec![Some(OneCopyDepth::for_tests(cohort.depth, cohort.bias)); 15];
+    depths.resize(30, None);
+    let found = detect_in(vec![evidence], &depths, &DetectionSettings::default());
+    for (at, sample) in found.samples.iter().enumerate() {
+        let (inside, _) = cover(&sample.duplicated);
+        if at < 3 {
+            assert!(inside > 0.9, "{at}: {inside}");
+        } else {
+            assert_eq!(inside, 0.0, "{at}");
+        }
+    }
+}
+
+/// The chromosomes that a window's reads see of one sample: one where it is inbred, wherever it has a read;
+/// otherwise twice the chance that both are among them, one at one read.
+#[test]
+fn chromosomes_are_counted_where_they_are_seen() {
+    let mut inbred = [0; STATES];
+    inbred[INBRED] = 255;
+    let mut random = [0; STATES];
+    random[INBRED + 1] = 255;
+    let of = |states, covered, revealed| {
+        let seen = SeenShare { covered, revealed };
+        let part = cohort::window_part(states, None, seen, 1.0, 0.0, None, [1.0; 3]);
+        cohort::real(part.chromosomes)
+    };
+    assert!((of(&inbred, 0.63, 0.3) - 0.63).abs() < 1e-5);
+    assert!((of(&random, 1.0, 0.5) - 1.0).abs() < 1e-5);
+    assert!((of(&random, 1.0, 0.999) - 1.998).abs() < 1e-5);
 }

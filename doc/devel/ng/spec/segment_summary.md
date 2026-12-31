@@ -2,7 +2,8 @@
 
 *Spec, 2026-12-26, of code that exists: [`src/segment_summary/`](../../../../src/segment_summary/mod.rs).
 Plan: [`impl_plan/duplicated_and_inbred_segments.md`](../impl_plan/duplicated_and_inbred_segments.md),
-step 2. The step that will read the summaries does not exist yet; §6 says what that leaves open.*
+step 2. `pvc detect-segments` reads the summaries
+([`segments_file.md`](segments_file.md)).*
 
 *Words used. A **psp** is one sample's stored evidence, written by `generate-psps`. Its **trailer**
 is the last section, written when the file is closed, and already held the **census**, what the
@@ -286,9 +287,10 @@ about 67 MB for a human genome, beside a peak of 1.2 GiB. A whole genome was not
 
 ## 6. Not resolved
 
-- **Whether the step that reads the summaries needs more**, such as the mean base quality of each
-  allele. That step does not exist. §4.7 tests the inbred segments alone; duplications were not
-  tested.
+- **Whether `detect-segments` would do better with more**, such as the mean base quality of each
+  allele: it takes 1 read in 100 for wrong at every position. Not measured. §4.7 tests the inbred
+  segments alone; the report of the detection,
+  [`segment_detection_2026-12-26.md`](../../reports/segment_detection_2026-12-26.md), tests both kinds.
 - **Repeats, satellites and indels.** A repeat gives depth and no allele counts. Satellites are not
   walked, and give nothing.
 - **Depth above the calling cap.** A calling run leaves out of its windows the records above

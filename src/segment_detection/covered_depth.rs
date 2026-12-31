@@ -8,7 +8,7 @@
 use crate::float::{exp, exp_m1, powf};
 
 /// The fewest reads a base that anything here is computed for.
-const FEWEST_READS: f64 = 0.02;
+pub(super) const FEWEST_READS: f64 = 0.02;
 
 /// The mean depth of the bases with reads where there are `reads` a base, each placed at random.
 pub(super) fn reads_a_base(reads: f64) -> f64 {

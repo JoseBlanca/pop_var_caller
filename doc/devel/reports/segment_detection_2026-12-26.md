@@ -1112,3 +1112,40 @@ already fitted for the repeat, passed to the filter with the record.
 
 Scripts: `scripts/segment_detection/tomato_arms.py`,
 `scripts/segment_detection/tomato_hets_against_full_depth.py`.
+
+## 21. Corrections after the code review (2026-12-31)
+
+The review of the detection (`reviews/segments_detection_2026-12-31.md`) found formulas that were wrong. They are corrected because they were wrong; the results of the detection change little, except in very shallow cohorts.
+
+- **How often copies differ at a place** was the differences the other carriers show in a whole window, divided by the bases this sample covers there. It is now divided by the bases where they could have shown one, uncovered bases left out.
+- **Positions with alternative reads in one sample only** were scaled as if their evidence grew in proportion to how often copies differ; a strong position could count six times too much. They are now computed at the rate of each round.
+- **Samples without reads** made a place that other samples lack look normal, since they are empty everywhere.
+- **Smaller ones**: probabilities that never went down to 0 between rounds; a diversity that counted uncovered bases; rates fitted on 20 pieces however short the contigs; a wrong reference accepted without a word; ten states nothing could reach.
+
+Carriers found of 162 and false bases of 120 Mb in the simulated cohorts of 30 samples. The tomato block at 3 reads is compared with the 71,885 windows called with all the reads.
+
+| | before (56fc292c) | now |
+|---|---:|---:|
+| outbred `outlow`, 3 reads | 121; 102,504 | **113**; 104,844 |
+| outbred `outhigh`, 3 reads | 99; 24,972 | 102; **36,145** |
+| `outlow`, 10 reads | 136; 132,162 | 137; 128,291 |
+| `outhigh`, 10 reads | 143; 372,462 | 143; 376,000 |
+| inbred `new`, 3 reads | 162; 11,002 | 162; 10,002 |
+| F2 at 1 read, 102 samples: Mb falsely duplicated | 0.75 | **0.43** |
+| tomato: windows confirmed by all the reads; others | 60,682; 3,943 | 61,396; **5,594** |
+| the outbred accession SRS3394598: same | 1,325; 88 | 1,432; 217 |
+
+**Worse than before**: 8 carriers fewer in `outlow` at 3 reads, all in two places (one of 5 kb goes from 6 of 20 carriers to none), and 1,651 more tomato windows that all the reads do not confirm, for 714 more that they do. Most of those are single windows called patches of another copy's reads.
+
+**Effect on the genotypes.** The 30 samples of `outlow` and `new` at 3 reads, with the segments of each version; fitted and called with one binary (56fc292c), without refinement, SNPs and indels against the simulated truth:
+
+| | | variant genotypes right | wrong | of these, false heterozygotes | `./.` |
+|---|---|---:|---:|---:|---:|
+| `outlow` | segments of 56fc292c | 204,685 | 54,838 | 4,195 | 56,906 |
+| | segments now | 204,429 | 54,991 | 4,055 | 56,523 |
+| `new` | segments of 56fc292c | 92,463 | 6,416 | 53 | 40,580 |
+| | segments now | 92,467 | 6,418 | 55 | 40,577 |
+
+In `outlow`, 256 fewer right genotypes (1 in 800), 349 more variants missed and 140 fewer false heterozygotes. 44 sites are no longer in the calls and 5 are new, of 19,386; 24 of the changed ones are in the two places that lost carriers: most likely because, with no carrier known there, the final filter drops the site for all samples (not traced). In `new` nothing changes but a handful of genotypes.
+
+**Still open** (`doc/devel/todo.md`, topic 20): two errors that partly cancel and must be corrected together, one against duplications at every variant and one in favour of them where many positions are seen in one sample only; and a detection that has not settled after its 30 rounds in the tomato. Genomes in contigs shorter than about 10 kb: see the limits in `ng/spec/segments_file.md`.
