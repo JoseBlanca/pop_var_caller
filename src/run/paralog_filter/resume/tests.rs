@@ -208,6 +208,75 @@ fn a_resume_point_from_another_spill_layout_is_refused() {
     ));
 }
 
+/// **A manifest that does not say how the run treated its samples' duplicated segments is
+/// refused**, and so is one of the layout that could leave it unsaid: read as a run without
+/// segments, the resumed run would re-call each sample inside its own.
+#[test]
+fn a_manifest_silent_about_the_duplicated_segments_is_refused() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let spill = a_finished_spill(directory.path());
+    let inbreeding = vec![InbreedingF::try_new(0.5).expect("a fraction"); 2];
+    save(
+        &spill,
+        &[
+            SampleHistogram::NoWindowFinalised,
+            SampleHistogram::NoWindowFinalised,
+        ],
+        &inbreeding,
+        WhatTheOperatorAskedFor {
+            target_fdr: TargetFdr::try_new(0.01).expect("a target"),
+            tag_instead_of_dropping: false,
+            window_bases: 0,
+            carriers_are_left_out: true,
+        },
+        &the_metadata(&inbreeding),
+        Ploidy::try_new(2).expect("two copies"),
+        None,
+    )
+    .expect("saved");
+    let path = directory.path().join(RESUME_FILE_NAME);
+    let whole: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("the manifest")).expect("JSON");
+    let loaded = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut manifest = whole.clone();
+        change(&mut manifest);
+        std::fs::write(&path, manifest.to_string()).expect("rewritten");
+        load(directory.path())
+    };
+    assert!(loaded(&|_| ()).is_ok());
+    for (section, field) in [
+        ("hidden_dup", "carriers_are_left_out"),
+        ("refinement", "duplicated"),
+    ] {
+        let without = loaded(&|manifest| {
+            let removed = manifest[section]
+                .as_object_mut()
+                .expect("a section")
+                .remove(field);
+            assert!(removed.is_some(), "{section}.{field}");
+        });
+        assert!(
+            matches!(without, Err(ResumeError::Manifest { .. })),
+            "{section}.{field}"
+        );
+    }
+    let older = loaded(&|manifest| {
+        manifest["resume_format"] = 1.into();
+        manifest["hidden_dup"]
+            .as_object_mut()
+            .expect("a section")
+            .remove("carriers_are_left_out");
+    });
+    assert!(matches!(
+        older,
+        Err(ResumeError::OtherFormat {
+            what: "resume manifest",
+            found: 1,
+            ..
+        })
+    ));
+}
+
 /// **A directory where calling never ended holds no resume point**, and reading one says so.
 #[test]
 fn a_directory_without_a_manifest_is_not_resumable() {

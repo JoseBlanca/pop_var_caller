@@ -49,7 +49,10 @@ pub const RESUME_FILE_NAME: &str = "resume.json";
 pub const HISTOGRAMS_FILE_NAME: &str = "coverage-histograms.tsv";
 
 /// **The manifest's own layout**, raised whenever a field is added, removed or read differently.
-const RESUME_FORMAT: u32 = 1;
+///
+/// 2: the samples' duplicated segments and the filter's model for them are always written, so that a
+/// manifest without them is refused and not read as a run without segments.
+const RESUME_FORMAT: u32 = 2;
 
 /// **Everything a resumed run needs besides the spill**, read back from a scratch directory.
 pub struct ResumePoint {
@@ -141,23 +144,27 @@ pub fn save(
 /// check, or if there is no spill.
 pub fn load(directory: &Path) -> Result<ResumePoint, ResumeError> {
     let manifest_path = directory.join(RESUME_FILE_NAME);
-    let manifest: Manifest = {
-        let file = File::open(&manifest_path).map_err(|source| ResumeError::Read {
-            path: manifest_path.clone(),
-            source,
-        })?;
-        serde_json::from_reader(BufReader::new(file)).map_err(|source| ResumeError::Manifest {
-            path: manifest_path.clone(),
-            source,
-        })?
+    let malformed = |source| ResumeError::Manifest {
+        path: manifest_path.clone(),
+        source,
     };
-    if manifest.resume_format != RESUME_FORMAT {
+    let file = File::open(&manifest_path).map_err(|source| ResumeError::Read {
+        path: manifest_path.clone(),
+        source,
+    })?;
+    // **The layout is read before the rest**, which another layout may lack or spell otherwise.
+    let fields: serde_json::Value =
+        serde_json::from_reader(BufReader::new(file)).map_err(malformed)?;
+    if let Some(found) = fields["resume_format"].as_u64()
+        && found != u64::from(RESUME_FORMAT)
+    {
         return Err(ResumeError::OtherFormat {
             what: "resume manifest",
-            found: manifest.resume_format,
+            found: u32::try_from(found).unwrap_or(u32::MAX),
             expected: RESUME_FORMAT,
         });
     }
+    let manifest: Manifest = serde_json::from_value(fields).map_err(malformed)?;
     if manifest.spill_format != SPILL_FORMAT {
         return Err(ResumeError::OtherFormat {
             what: "spill",
@@ -321,8 +328,6 @@ struct HiddenDupAsked {
     target_fdr_bits: u64,
     tag_instead_of_dropping: bool,
     window_bases: u64,
-    /// Absent in a manifest written before calling took segments.
-    #[serde(default)]
     carriers_are_left_out: bool,
 }
 
@@ -428,10 +433,9 @@ struct RefinementParts {
     path_agreement_bits: u64,
     reads_in_draw: bool,
     /// Each sample's duplicated segments (`--segments`), in the run's sample order, so that the
-    /// resumed run too leaves each sample as calling wrote it inside its own. Absent for a run
-    /// given none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    duplicated: Option<Vec<Vec<DuplicatedParts>>>,
+    /// resumed run too leaves each sample as calling wrote it inside its own. Empty for a run given
+    /// none.
+    duplicated: Vec<Vec<DuplicatedParts>>,
 }
 
 /// One duplicated segment of one sample; positions 1-based, both ends inside.
@@ -485,18 +489,16 @@ impl RefinementParts {
                 .map(|thinning| thinning.thousandths_per_kb.get()),
             path_agreement_bits: decision.path_agreement.get().to_bits(),
             reads_in_draw: decision.reads_in_draw,
-            duplicated: (!decision.duplicated.is_empty()).then(|| {
-                decision
-                    .duplicated
-                    .iter()
-                    .map(|sample| {
-                        sample
-                            .iter()
-                            .map(|(contig, segment)| DuplicatedParts::of(contig, segment))
-                            .collect()
-                    })
-                    .collect()
-            }),
+            duplicated: decision
+                .duplicated
+                .iter()
+                .map(|sample| {
+                    sample
+                        .iter()
+                        .map(|(contig, segment)| DuplicatedParts::of(contig, segment))
+                        .collect()
+                })
+                .collect(),
         }
     }
 
@@ -512,7 +514,6 @@ impl RefinementParts {
             })?;
         let duplicated: Vec<DuplicatedSegments> = self
             .duplicated
-            .unwrap_or_default()
             .into_iter()
             .map(|sample| {
                 DuplicatedSegments::from_segments(
