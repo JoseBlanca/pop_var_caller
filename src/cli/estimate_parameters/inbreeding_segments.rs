@@ -1034,4 +1034,52 @@ mod tests {
             &estimated.segments_text[..estimated.segments_text.len().min(200)]
         );
     }
+
+    /// **The first pass leaves a sample out where it carries a duplicated segment**: the site rows
+    /// it writes, and the shallow samples' tables fitted in the same walk, take none of its reads
+    /// there. (The fixture is too small for the tables themselves to show it.)
+    #[test]
+    fn the_first_pass_leaves_a_sample_out_in_its_duplicated_segments() {
+        use crate::calling::local_inbreeding::emission_file::read_samples;
+        use crate::cli::estimate_parameters::{OpenedCensuses, open_the_censuses};
+        use crate::segment_detection::file::DuplicatedSegments;
+        let (cohort, args, fitted, file, _sources) = a_deep_and_a_shallow_sample_fitted();
+        // The sites at which each sample's reads tell its genotypes apart.
+        let informative_sites = |duplicated: Vec<DuplicatedSegments>, name: &str| {
+            let emission = cohort.directory.path().join(name);
+            let OpenedCensuses {
+                cohort: opened,
+                segmentation,
+                with_checksums,
+                ..
+            } = open_the_censuses(&args).expect("the censuses open");
+            first_pass_over_the_psps(
+                &file.to_toml(),
+                &fitted,
+                &emission,
+                WhatTheStepWalks {
+                    psps: opened.paths(),
+                    reference: with_checksums,
+                    segmentation,
+                    duplicated,
+                },
+            )
+            .expect("the first pass runs");
+            let sites = read_samples(&emission, 2, &[0, 1]).expect("the emission file reads");
+            [0, 1].map(|sample| {
+                sites.likelihoods[sample]
+                    .iter()
+                    .filter(|[one, two, three]| one != two || two != three)
+                    .count()
+            })
+        };
+        let [deep, shallow] = informative_sites(Vec::new(), "all.bin");
+        assert!(deep > 0 && shallow > 0, "{deep} {shallow}");
+        let whole_contig =
+            DuplicatedSegments::of_one(0, 1, crate::cli::test_fixtures::VARYING_CONTIG.1 as u64);
+        let left_out = vec![DuplicatedSegments::default(), whole_contig];
+        let [deep, shallow] = informative_sites(left_out, "left_out.bin");
+        assert!(deep > 0);
+        assert_eq!(shallow, 0);
+    }
 }

@@ -1495,3 +1495,81 @@ fn a_duplicated_segment_is_not_filled_in() {
         "{inside} {changed_without}"
     );
 }
+
+/// **A record that a duplicated segment touches only past its first base** is not re-called
+/// either: here a deletion of 4 bases, and a segment that begins at its third.
+#[test]
+fn a_record_is_left_alone_where_a_segment_touches_any_of_its_reference() {
+    let cohort = test_cohort(CohortShape {
+        samples: 20,
+        founders: 4,
+        records: 400,
+        spacing: 500,
+        segment_bases: 300_000.0,
+        inbred: false,
+        depth: 1.0,
+        read_error: 0.01,
+        seed: 21,
+        silent_from: None,
+    });
+    let carrier = 3;
+    let lines: Vec<String> = cohort
+        .lines
+        .iter()
+        .map(|line| {
+            let mut fields: Vec<String> = line.split('\t').map(str::to_owned).collect();
+            let alternative = fields[3].clone();
+            fields[3] = format!("{alternative}CGTA");
+            fields[4] = alternative;
+            fields.join("\t")
+        })
+        .collect();
+    let run = |segments_from: Option<u64>| {
+        let mut duplicated = vec![DuplicatedSegments::default(); 20];
+        if let Some(from) = segments_from {
+            duplicated[carrier] = DuplicatedSegments::from_segments((0..400).map(|index| {
+                let first = 1 + index * 500 + from;
+                let segment = crate::segment_detection::file::DuplicatedSegment {
+                    first,
+                    last: first + 100,
+                    copies: 4.0,
+                    probability: 1.0,
+                };
+                (0, segment)
+            }));
+        }
+        let decision = decide(NeighbourEvidenceSwitch::On, &[0.05; 20], diploid())
+            .with_duplicated_segments(duplicated);
+        let mut stage = NeighbourEvidenceStage::new(&decision, vec![2_000_000]);
+        let mut output = Vec::new();
+        for (index, line) in lines.iter().enumerate() {
+            stage
+                .push(
+                    place(0, 1 + index as u64 * 500),
+                    line.clone().into_bytes(),
+                    RecordFragments::default(),
+                    &mut output,
+                )
+                .expect("within the window budget");
+        }
+        stage.finish(&mut output).expect("within the window budget");
+        // Records at which the carrier's genotype is another than calling wrote.
+        let genotype = |line: &str| {
+            let column = line.split('\t').nth(9 + carrier).expect("a column");
+            column.split(':').next().unwrap_or("").replace('|', "/")
+        };
+        output
+            .iter()
+            .filter(|(place, line)| {
+                let index = ((place.at.position.0 - 1) / 500) as usize;
+                genotype(&String::from_utf8_lossy(line)) != genotype(&lines[index])
+            })
+            .count()
+    };
+    assert!(
+        run(None) > 0,
+        "the pass re-calls the sample without segments"
+    );
+    assert!(run(Some(5)) > 0, "and where they begin past the deletion");
+    assert_eq!(run(Some(2)), 0, "from the deletion's third base on");
+}

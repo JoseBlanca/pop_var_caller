@@ -1425,6 +1425,60 @@ fn the_filter_takes_its_model_for_segments_only_where_they_were_looked_for() {
     assert!(!the_model_for_segments(&args, "none"));
 }
 
+/// **A sample is called with the inbreeding the segments file gives it**, and the user's own
+/// coefficient, `supplied` in the parameters file, is used before the file's.
+#[test]
+fn the_segments_files_inbreeding_is_used_unless_the_user_supplied_one() {
+    use crate::calling::local_inbreeding::segments::SEGMENTS;
+    use crate::calling::parameters_file::{ParametersFile, Warrant};
+
+    let cohort = crate::cli::test_fixtures::a_varying_cohort_on_disk();
+    let args = psps_of_a_cohort_that_varies(&cohort);
+    run_call_from_psps(&args).expect("the cohort calls");
+    let logged = crate::cli::calling_run::parameters_the_run_logged(&args.output, None);
+    // The segments file's inbreeding, against the parameters file's of `warrant`.
+    let calls = |inbred: bool, warrant: Warrant| {
+        let mut file =
+            ParametersFile::from_toml(&std::fs::read_to_string(&logged).expect("it reads"))
+                .expect("it parses");
+        for row in &mut file.inbreeding.by_sample {
+            row.inbreeding_coefficient.warrant = warrant;
+        }
+        let name = format!("{warrant:?}.{inbred}");
+        let parameters = args.output.with_file_name(format!("{name}.toml"));
+        std::fs::write(&parameters, file.to_toml()).expect("written");
+        let run = with_segments_written(&args, &format!("{name}.vcf"), |samples| {
+            if inbred {
+                for one in samples {
+                    one.inbreeding.outcome = SEGMENTS.to_owned();
+                    one.inbreeding.by_contig = [(0, vec![(1, 0.98)])].into();
+                }
+            }
+        });
+        run_call_from_psps(&CallFromPspsArgs {
+            parameters: Some(parameters),
+            defaults: false,
+            ..run.clone()
+        })
+        .expect("the cohort calls");
+        let records: Vec<String> = comparable_lines_of(&run.output)
+            .0
+            .into_iter()
+            .filter(|line| !line.starts_with('#'))
+            .collect();
+        assert!(!records.is_empty());
+        records
+    };
+    assert_ne!(
+        calls(true, Warrant::Defaulted),
+        calls(false, Warrant::Defaulted)
+    );
+    assert_eq!(
+        calls(true, Warrant::Supplied),
+        calls(false, Warrant::Supplied)
+    );
+}
+
 /// **A segments file made for other psps is refused**, before anything is called.
 #[test]
 fn a_segments_file_of_other_psps_is_refused() {

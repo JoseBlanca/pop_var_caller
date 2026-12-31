@@ -330,4 +330,65 @@ mod tests {
         assert_eq!(tracts.guard().len(), 2);
         assert_eq!(tracts.covering_not_crossing(), 7);
     }
+
+    /// **Each sample of a cohort is answered for without its own loci, and only those**, whether its
+    /// census is in memory or in a file.
+    #[test]
+    fn each_sample_of_a_cohort_is_left_out_at_its_own_loci() {
+        use crate::parameter_estimation::joint::census_file::{
+            open_census, tests_support::terms, write_census,
+        };
+        let directory = tempfile::tempdir().expect("a directory");
+        let sample = |name: &str| {
+            SampleCensusEvidence::resident(
+                name.to_owned(),
+                terms(),
+                NamedReadGroup::drawn_for(name, [ReadGroupId(0)]),
+                BTreeMap::new(),
+                sections(),
+            )
+        };
+        let in_a_file = |name: &str| {
+            let path = directory.path().join(name);
+            let mut bytes = Vec::new();
+            write_census(&sample(name), &mut bytes).expect("written");
+            std::fs::write(&path, bytes).expect("written");
+            open_census(&path).expect("a census")
+        };
+        let generic = positions();
+        let places = places(&generic);
+        for samples in [[sample("a"), sample("b")], [in_a_file("a"), in_a_file("b")]] {
+            let mut cohort = CohortCensusEvidence::new(samples.into()).expect("one cohort");
+            cohort.leave_out(vec![
+                places.within([region(0, 15, 35)]),
+                places.within([region(0, 205, 205)]),
+            ]);
+            let positions_walked = cohort
+                .with_generic(&[ReadGroupId(0), ReadGroupId(1)], |lent| {
+                    lent.iter()
+                        .map(|sample| {
+                            let depth = sample[0].1.depth();
+                            depth
+                                .iter()
+                                .filter(|&code| code != DepthCode::NeverWalked)
+                                .count()
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .expect("the sections read");
+            assert_eq!(positions_walked, [3, 5]);
+            let tracts_walked = cohort
+                .with_strata(&[STRATUM], |lent| {
+                    lent.iter()
+                        .map(|sample| {
+                            (0..3)
+                                .filter(|&tract| sample[0].2.state(tract) == SsrLocusState::Crossed)
+                                .count()
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .expect("the sections read");
+            assert_eq!(tracts_walked, [3, 2]);
+        }
+    }
 }
