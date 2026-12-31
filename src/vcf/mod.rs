@@ -62,6 +62,7 @@ pub use writer::{FinishedVcf, RecordPlace, VcfWriteError, VcfWriter, writer_read
 use crate::calling::allele_candidates::SampleFlankReads;
 use crate::calling::quality::artifact_correction::ArtifactPenalties;
 use crate::read_phase::record_reads::RecordReadAlleles;
+use crate::stutter_shares::StutterShares;
 use crate::types::{GenomeRegion, Genotype, GenotypeRows, Motif, Phred, Position};
 
 /// The first base of a contig, in the 1-based inclusive coordinates
@@ -174,6 +175,11 @@ pub struct VcfRecord {
     /// once every record exists. Empty on a repeat-tract record and wherever no sample is such a
     /// call.
     het_shared_differences: HetSharedDifferences,
+    /// **What stutter moves between each sample's reference and alternative reads**
+    /// ([`StutterShares`]), in the run's sample order, or empty where it moves none in any sample:
+    /// every record outside the STR segments, and many inside. **Never written to the file**: the
+    /// hidden-duplication filter's spill reads it.
+    stutter_shares: Vec<StutterShares>,
 }
 
 /// **What the shared-difference rule needs from one record**: how many samples it can judge
@@ -362,6 +368,7 @@ impl VcfRecord {
             repeat_tract,
             read_alleles: RecordReadAlleles::default(),
             het_shared_differences: HetSharedDifferences::default(),
+            stutter_shares: Vec::new(),
         }
     }
 
@@ -456,6 +463,28 @@ impl VcfRecord {
         het: HetSharedDifferences,
     ) -> HetSharedDifferences {
         std::mem::replace(&mut self.het_shared_differences, het)
+    }
+
+    /// What stutter moves between each sample's reference and alternative reads: one entry a
+    /// sample, or none at all where it moves nothing.
+    #[must_use]
+    pub fn stutter_shares(&self) -> &[StutterShares] {
+        &self.stutter_shares
+    }
+
+    /// Put on the record what stutter moves between each sample's counts.
+    ///
+    /// # Panics
+    ///
+    /// If `stutter_shares` is neither empty nor one entry a sample.
+    pub fn set_stutter_shares(&mut self, stutter_shares: Vec<StutterShares>) {
+        assert!(
+            stutter_shares.is_empty() || stutter_shares.len() == self.sample_columns.len(),
+            "a record of {} samples was given the stutter shares of {}",
+            self.sample_columns.len(),
+            stutter_shares.len()
+        );
+        self.stutter_shares = stutter_shares;
     }
 
     /// **What marks this a repeat-tract record** — `None` at a SNP or indel.

@@ -25,6 +25,7 @@ use crate::read_phase::fragments::RecordFragments;
 use crate::run::paralog_filter::{
     LrHistogramShape, ParalogVerdicts, SpillEntry, SpillFile, SpilledSample, WindowCoverage,
 };
+use crate::stutter_shares::StutterShares;
 use crate::types::{ContigId, Ploidy, Position};
 use crate::vcf::{HeaderContig, PARALOG_RATIO_DECIMALS, VcfHeaderMetadata, VcfWriter};
 
@@ -39,6 +40,7 @@ fn a_row() -> SpilledSample {
         },
         ref_reads: 5,
         alt_reads: 5,
+        stutter: StutterShares::NONE,
     }
 }
 

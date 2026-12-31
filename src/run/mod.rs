@@ -60,6 +60,7 @@ pub mod records;
 pub mod report;
 pub mod segments;
 mod side_pool;
+pub mod stutter_moves;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
 #[cfg(test)]

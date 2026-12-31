@@ -993,7 +993,7 @@ fn build_merged_record(
         .expect("a widened record is an STR record")
         .rebuilt_over(&origins, rebuilt);
 
-    Some(VcfRecord::new(
+    let mut merged = VcfRecord::new(
         GenomeRegion {
             contig: str_region.contig,
             start: Position(start),
@@ -1008,7 +1008,11 @@ fn build_merged_record(
         best.artifact_penalties,
         filter,
         Some(annotation),
-    ))
+    );
+    // **The STR record's own shares**: each merged allele is one STR allele with its flank
+    // spelled, so stutter moves its reads as it moved the STR allele's.
+    merged.set_stutter_shares(str_record.stutter_shares().to_vec());
+    Some(merged)
 }
 
 /// **A haplotype's sequence over the union** `start..=end`: its STR allele, with the reference

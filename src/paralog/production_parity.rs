@@ -382,6 +382,7 @@ fn score_with_ng(handed: &HandedToTheScorer) -> ng::ParalogScore {
                 alt_reads: s.alt_reads,
                 total_reads: s.total_reads,
                 inbreeding_coefficient: s.inbreeding_coefficient,
+                stutter: crate::stutter_shares::StutterShares::NONE,
             })
         })
         .collect();

@@ -32,6 +32,7 @@ use crate::psp::varint::encode_u64_leb128;
 use crate::read_phase::capture::LARGEST_ERROR_PHRED;
 use crate::read_phase::fragments::{FragmentAllele, RecordFragments};
 use crate::run::paralog_filter::WindowCoverage;
+use crate::stutter_shares::StutterShares;
 use crate::types::{ContigId, Position};
 
 /// A window pair.
@@ -58,6 +59,7 @@ fn a_sample_with_a_window(
         window: a_window(gc_fraction, mean_depth),
         ref_reads,
         alt_reads,
+        stutter: StutterShares::NONE,
     }
 }
 
@@ -67,6 +69,7 @@ fn a_sample_without_a_window(ref_reads: u32, alt_reads: u32) -> SpilledSample {
         window: no_window(),
         ref_reads,
         alt_reads,
+        stutter: StutterShares::NONE,
     }
 }
 
@@ -237,22 +240,25 @@ fn samples_hold_the_same_bits(left: &[SpilledSample], right: &[SpilledSample]) -
             .all(|(one, other)| one_position_sample_holds_the_same_bits(one, other))
 }
 
-/// One one-position sample's four numbers, by bit pattern. Destructured for the same reason.
+/// One one-position sample's numbers, by bit pattern. Destructured for the same reason.
 fn one_position_sample_holds_the_same_bits(one: &SpilledSample, other: &SpilledSample) -> bool {
     let SpilledSample {
         window,
         ref_reads,
         alt_reads,
+        stutter,
     } = one;
     let SpilledSample {
         window: other_window,
         ref_reads: other_ref_reads,
         alt_reads: other_alt_reads,
+        stutter: other_stutter,
     } = other;
 
     window_holds_the_same_bits(window, other_window)
         && ref_reads == other_ref_reads
         && alt_reads == other_alt_reads
+        && stutter == other_stutter
 }
 
 /// The window pair, by bit pattern — the comparison the `NaN` absence needs.
@@ -443,6 +449,19 @@ fn holds_the_same_bits_separates_entries_that_differ_in_any_one_field() {
                 ..base.clone()
             },
         ),
+        (
+            "stutter",
+            SpillEntry {
+                samples: vec![
+                    a_sample_with_a_window(0.41, 6.25, 5, 5),
+                    SpilledSample {
+                        stutter: StutterShares::from_units([0, 1]),
+                        ..a_sample_without_a_window(8, 0)
+                    },
+                ],
+                ..base.clone()
+            },
+        ),
     ];
 
     for (what_differs, other) in differing {
@@ -513,6 +532,7 @@ fn a_nan_comes_back_as_the_same_nan_and_not_merely_as_a_nan() {
             },
             ref_reads: 0,
             alt_reads: 0,
+            stutter: StutterShares::NONE,
         }],
         ..a_snp_two_samples_covered()
     };
@@ -589,6 +609,59 @@ fn a_repeat_tract_round_trips_with_its_tract_flag_and_its_read_counts() {
         ),
         (4, 4)
     );
+}
+
+/// [`a_tract_two_samples_covered`] where stutter moves reads in its second sample alone.
+fn a_tract_that_stutters() -> SpillEntry {
+    let mut entry = a_tract_two_samples_covered();
+    entry.samples[1].stutter = StutterShares::from_units([0x1234, 0xFFFF]);
+    entry
+}
+
+/// **What stutter moves comes back to the bit**, each sample's own and in its own order, and a
+/// record whose reads it does not move pays one byte.
+#[test]
+fn the_stutter_shares_round_trip_and_cost_four_bytes_a_sample_where_there_are_any() {
+    let entry = a_tract_that_stutters();
+    let came_back = assert_round_trips(&entry);
+    assert_eq!(came_back.samples[0].stutter, StutterShares::NONE);
+    assert_eq!(came_back.samples[1].stutter.to_units(), [0x1234, 0xFFFF]);
+
+    let (with, without) = (raw_body(&entry), raw_body(&a_tract_two_samples_covered()));
+    assert_eq!(with.len(), without.len() + 2 * 4);
+    // After the rows and before the shared-difference rule's three empty counts: the flag, then
+    // two bytes a share, little-endian, the reference's first.
+    assert_eq!(
+        with[with.len() - 12..],
+        [1, 0, 0, 0, 0, 0x34, 0x12, 0xFF, 0xFF, 0, 0, 0]
+    );
+    assert_eq!(without[without.len() - 4..], [0, 0, 0, 0]);
+}
+
+/// **Shares cut short are refused, naming the sample they ran out in**, and so is a flag byte
+/// that is neither 0 nor 1.
+#[test]
+fn stutter_shares_cut_short_or_misflagged_are_refused() {
+    let whole = raw_body(&a_tract_that_stutters());
+    // Two bytes into the second sample's four.
+    let cut = &whole[..whole.len() - 5];
+    match SpillReader::new(Cursor::new(framed(cut, None)), 1).next_entry() {
+        Some(Err(SpillError::InSample { index, source })) => {
+            assert_eq!(index, 1);
+            assert_eq!(truncated_field(&source), "stutter_shares");
+        }
+        other => panic!("expected a truncation naming its sample, got {other:?}"),
+    }
+
+    let mut misflagged = whole.clone();
+    let flag_at = whole.len() - 12;
+    misflagged[flag_at] = 2;
+    match SpillReader::new(Cursor::new(framed(&misflagged, None)), 1).next_entry() {
+        Some(Err(SpillError::NotABoolean { field, byte })) => {
+            assert_eq!((field, byte), ("stutters", 2));
+        }
+        other => panic!("expected a refused flag byte, got {other:?}"),
+    }
 }
 
 #[test]
@@ -754,9 +827,10 @@ fn the_encoding_matches_the_layout_the_spec_fixes() {
             0x00, 0x00, 0x00, 0x40, // mean_depth 2.0
             0x03, // ref_reads 3
             0x82, 0x01, // alt_reads 130, two varint bytes
-            0x00, // no sample the shared-difference rule can judge     — offset 20
-            0x00, // none listed                                        — offset 21
-            0x00, // no pair-mask lists                                 — offset 22
+            0x00, // no sample's reads stutter                          — offset 20
+            0x00, // no sample the shared-difference rule can judge     — offset 21
+            0x00, // none listed                                        — offset 22
+            0x00, // no pair-mask lists                                 — offset 23
         ]
     );
     assert_eq!(
@@ -889,15 +963,16 @@ fn a_body_cut_anywhere_inside_names_the_field_the_bytes_ran_out_in() {
         (17, "ref_reads"),
         (18, "alt_reads"),
         (19, "alt_reads"),
-        (20, "shared_differences"),
+        (20, "stutters"),
         (21, "shared_differences"),
         (22, "shared_differences"),
+        (23, "shared_differences"),
     ];
 
     let whole = raw_body(&a_tiny_record());
     assert_eq!(
         whole.len(),
-        23,
+        24,
         "the byte list moved and the offsets below move with it"
     );
 
@@ -953,8 +1028,9 @@ fn a_failure_inside_the_samples_names_which_sample() {
     })
     .len();
     let bytes_per_sample = (whole.len() - head) / 3;
-    // The head ends with the shared-difference rule's two empty counts, after the samples.
-    let two_bytes_into_the_second_sample = head - 2 + bytes_per_sample + 2;
+    // The head ends with the stutter flag and the shared-difference rule's empty counts, after
+    // the samples.
+    let two_bytes_into_the_second_sample = head - 3 + bytes_per_sample + 2;
 
     let mut reader = SpillReader::new(
         Cursor::new(framed(&whole[..two_bytes_into_the_second_sample], None)),

@@ -133,6 +133,7 @@ pub mod segment_detection;
 pub mod segment_summary;
 pub mod segmentation_inputs;
 pub mod splitmix;
+pub mod stutter_shares;
 pub mod tandem_repeat;
 pub mod types;
 pub mod vcf;

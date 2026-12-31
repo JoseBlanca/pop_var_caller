@@ -75,6 +75,11 @@
 //! nats on loci built to reach that fallback, and the differential's widest gap went from
 //! 3.6e-12 to 7.3e-12 nats. The VCF of that run is unchanged.
 //!
+//! **The fifth departure (2026-12-31): the alternative share every story expects of a sample allows
+//! for the reads stutter moves between its reference and alternative counts**
+//! ([`StutterShares`], spec §3.2). A sample none of whose reads stutter moves is scored with the
+//! factors precomputed for the pass, so its terms are the same bits as before.
+//!
 //! **What proves the copy computes what it was copied from is not this file's tests.**
 //! They are production's, transcribed, so they pass on both trees whatever either does.
 //! `production_parity.rs` feeds ng's copy the randomised inputs production was run on, and
@@ -92,6 +97,7 @@ use crate::float;
 use crate::genetics::{
     PROBABILITY_FLOOR, lgamma, linear_grid_point, sfs_grid_point, wright_genotype_log_priors,
 };
+use crate::stutter_shares::StutterShares;
 
 /// One sample's evidence at a locus — built for *every* locus scored, not
 /// only known paralogs.
@@ -109,6 +115,8 @@ pub struct SampleObservation {
     pub total_reads: u32,
     /// The sample's inbreeding coefficient `F` (selfer ↔ outbred), `[0, 0.99]`.
     pub inbreeding_coefficient: f64,
+    /// What stutter moves between `alt_reads` and the reference's reads here.
+    pub stutter: StutterShares,
 }
 
 /// All samples' evidence at one locus. `samples[i] == None` means sample `i`
@@ -174,6 +182,8 @@ struct UsableSample {
 struct CarrierConfig {
     coverage_mean: f64,
     coverage_sigma_factor: f64,
+    /// `m/T`: the share of the carrier's copies that are the alternative.
+    alternative_copies_share: f64,
     allele: AlleleFactor,
 }
 
@@ -294,8 +304,11 @@ pub struct ParalogScorePrecompute {
     /// The same as probabilities, `exp` of [`carrier_probs`](Self::carrier_probs), for the
     /// products [`h2_log_likelihood`] takes over a group of samples.
     carrier_probabilities: Vec<(f64, f64)>,
-    /// H2 non-carrier allele factor (VAF `ε`).
-    allele_noncarrier: AlleleFactor,
+    /// `ε`, the share of a homozygote's reads expected to show the other allele through a wrong
+    /// base or a wrong placement.
+    pseudocount_vaf: f64,
+    /// The beta-binomial's dispersion, for the factors a stuttering sample needs of its own.
+    allele_dispersion: f64,
     /// The one-copy samples' genotype priors when they may carry either allele, row-major
     /// `[allele_frequency_point * cohort_size + cohort_sample]`, at
     /// [`ONE_COPY_FREQUENCY_POINTS`] frequencies; empty under production's model.
@@ -398,9 +411,56 @@ impl ParalogScorePrecompute {
                 .map(|&(noncarrier, carrier)| (float::exp(noncarrier), float::exp(carrier)))
                 .collect(),
             carrier_probs,
-            allele_noncarrier: AlleleFactor::new(eps, ln_eps, ln_1m_eps, dispersion),
+            pseudocount_vaf: eps,
+            allele_dispersion: dispersion,
             one_copy_genotype_priors,
         }
+    }
+
+    /// **The allele factors of a one-copy sample's three genotypes**, homozygous reference first.
+    ///
+    /// Where stutter moves reads in this sample, the expected alternative share is `ε` and `1 − ε`
+    /// with the moved reads added (spec §3.2): a read of a reference molecule is counted to an
+    /// alternative with probability `s`, and `ε` then acts on what the read shows, which gives
+    /// `ε + s(1 − 2ε)`.
+    fn one_copy_alleles(&self, sample: &SampleObservation) -> [AlleleFactor; 3] {
+        if sample.stutter == StutterShares::NONE {
+            return self.allele_h1;
+        }
+        let eps = self.pseudocount_vaf;
+        let from_reference = sample.stutter.reference_as_alternative();
+        let from_alternative = sample.stutter.alternative_as_reference();
+        [
+            eps + from_reference * (1.0 - 2.0 * eps),
+            0.5 * (1.0 - from_alternative) + 0.5 * from_reference,
+            1.0 - eps - from_alternative * (1.0 - 2.0 * eps),
+        ]
+        .map(|share| self.allele_at(share))
+    }
+
+    /// **The allele factor of a carrier of `config`**: its copies' reads, each moved as stutter
+    /// moves the reads of its allele.
+    fn carrier_allele(&self, config: &CarrierConfig, sample: &SampleObservation) -> AlleleFactor {
+        if sample.stutter == StutterShares::NONE {
+            return config.allele;
+        }
+        let alternative = config.alternative_copies_share;
+        self.allele_at(
+            alternative * (1.0 - sample.stutter.alternative_as_reference())
+                + (1.0 - alternative) * sample.stutter.reference_as_alternative(),
+        )
+    }
+
+    /// The factor at one expected alternative share, held within `[ε, 1 − ε]`: a wrong base or a
+    /// wrong placement is always possible.
+    fn allele_at(&self, share: f64) -> AlleleFactor {
+        let share = share.clamp(self.pseudocount_vaf, 1.0 - self.pseudocount_vaf);
+        AlleleFactor::new(
+            share,
+            float::ln(share),
+            float::ln(1.0 - share),
+            self.allele_dispersion,
+        )
     }
 }
 
@@ -497,8 +557,6 @@ pub fn score_locus_for_paralogy(
 /// over `p` under the folded-SFS prior. The Wright genotype log-priors and the
 /// SFS log-weights are read from `precompute` (locus-invariant), not recomputed.
 fn h1_log_likelihood(usable: &[UsableSample], precompute: &ParalogScorePrecompute) -> f64 {
-    let allele_h1 = &precompute.allele_h1;
-
     // Per-sample allele factor per genotype, and the genotype-independent
     // coverage term summed once. Each sample's factors are also kept as
     // probabilities scaled so the largest is one, its logarithm `top` set aside.
@@ -511,6 +569,7 @@ fn h1_log_likelihood(usable: &[UsableSample], precompute: &ParalogScorePrecomput
             coverage_term += ln_normal(obs.relative_copy_number, 1.0, sample.single_copy_depth_sd);
             let k = f64::from(obs.alt_reads);
             let nk = f64::from(obs.total_reads - obs.alt_reads);
+            let allele_h1 = precompute.one_copy_alleles(obs);
             let logs = [
                 allele_h1[0].log_likelihood(k, nk),
                 allele_h1[1].log_likelihood(k, nk),
@@ -592,15 +651,15 @@ fn h2_log_likelihood(usable: &[UsableSample], precompute: &ParalogScorePrecomput
         let c = obs.relative_copy_number;
         let k = f64::from(obs.alt_reads);
         let nk = f64::from(obs.total_reads - obs.alt_reads);
-        noncarrier_base
-            .push(ln_normal(c, 1.0, sigma0) + precompute.allele_noncarrier.log_likelihood(k, nk));
+        let [shows_the_reference, _, _] = precompute.one_copy_alleles(obs);
+        noncarrier_base.push(ln_normal(c, 1.0, sigma0) + shows_the_reference.log_likelihood(k, nk));
         for (j, config) in configs.iter().enumerate() {
             let cov = ln_normal(
                 c,
                 config.coverage_mean,
                 sigma0 * config.coverage_sigma_factor,
             );
-            let allele = config.allele.log_likelihood(k, nk);
+            let allele = precompute.carrier_allele(config, obs).log_likelihood(k, nk);
             carrier_branch[s * n_configs + j] = cov + allele;
         }
     }
@@ -690,7 +749,7 @@ fn polymorphic_duplication_log_likelihood(
         let reference = f64::from(obs.total_reads - obs.alt_reads);
         let depth = ln_normal(obs.relative_copy_number, 1.0, sigma0);
         let genotypes = precompute
-            .allele_h1
+            .one_copy_alleles(obs)
             .map(|allele| depth + allele.log_likelihood(alt, reference));
         let copies: Vec<f64> = configs
             .iter()
@@ -699,7 +758,9 @@ fn polymorphic_duplication_log_likelihood(
                     obs.relative_copy_number,
                     config.coverage_mean,
                     sigma0 * config.coverage_sigma_factor,
-                ) + config.allele.log_likelihood(alt, reference)
+                ) + precompute
+                    .carrier_allele(config, obs)
+                    .log_likelihood(alt, reference)
             })
             .collect();
         let top = genotypes
@@ -783,6 +844,7 @@ fn enumerate_carrier_configs(params: &ParalogModelParams) -> Vec<CarrierConfig> 
             out.push(CarrierConfig {
                 coverage_mean,
                 coverage_sigma_factor,
+                alternative_copies_share: vaf,
                 allele: AlleleFactor::new(
                     vaf,
                     float::ln(vaf),
@@ -908,6 +970,7 @@ mod tests {
             alt_reads: alt,
             total_reads: total,
             inbreeding_coefficient: f,
+            stutter: StutterShares::NONE,
         })
     }
 
@@ -976,8 +1039,8 @@ mod tests {
                     );
                     let (log_noncarrier, log_carrier) =
                         precompute.carrier_probs[iq * precompute.cohort_size + sample.cohort_index];
-                    let noncarrier = ln_normal(c, 1.0, sigma0)
-                        + precompute.allele_noncarrier.log_likelihood(k, nk);
+                    let noncarrier =
+                        ln_normal(c, 1.0, sigma0) + precompute.allele_h1[0].log_likelihood(k, nk);
                     let carrier = ln_normal(
                         c,
                         config.coverage_mean,
@@ -1576,5 +1639,165 @@ mod tests {
         let moved =
             (forward.paralog_log_likelihood_ratio - backward.paralog_log_likelihood_ratio).abs();
         assert!(moved < 1e-9, "the ratio moved by {moved}");
+    }
+
+    // -----------------------------------------------------------------
+    // What stutter moves between the two counts (spec §3.2)
+    // -----------------------------------------------------------------
+
+    /// The same samples, `stutter` moving reads in each of them.
+    fn stuttering(
+        samples: &[Option<SampleObservation>],
+        reference_as_alternative: f64,
+        alternative_as_reference: f64,
+    ) -> Vec<Option<SampleObservation>> {
+        samples
+            .iter()
+            .map(|sample| {
+                sample.map(|sample| SampleObservation {
+                    stutter: StutterShares::new(reference_as_alternative, alternative_as_reference),
+                    ..sample
+                })
+            })
+            .collect()
+    }
+
+    /// The ratio under `params`, for samples of one inbreeding coefficient each their own.
+    fn ratio_under(params: &ParalogModelParams, samples: &[Option<SampleObservation>]) -> f64 {
+        let inbreeding: Vec<f64> = samples
+            .iter()
+            .map(|o| o.map_or(0.0, |s| s.inbreeding_coefficient))
+            .collect();
+        score_locus_for_paralogy(
+            &LocusObservations { samples },
+            &vec![SIGMA0; samples.len()],
+            &ParalogScorePrecompute::new(params, &inbreeding, samples.len()),
+        )
+        .paralog_log_likelihood_ratio
+    }
+
+    /// **Homozygotes at a repeat that stutters are not carriers of an extra copy.** Fifty
+    /// homozygous-reference samples each show 6 of 30 reads of the alternative, one repeat
+    /// shorter; five heterozygotes and five homozygotes for the alternative make the variant. At
+    /// one copy's depth throughout, there is no duplication here. Told nothing about the repeat,
+    /// the score takes the 6 reads for a copy of a duplicated region (the first assertion is the
+    /// defect of 2026-12-31); told that stutter moves a fifth of a reference molecule's reads, it
+    /// does not. Under both models of the one-copy samples.
+    #[test]
+    fn homozygotes_at_a_stuttering_repeat_are_not_a_duplication() {
+        let mut samples = vec![obs(1.0, 6, 30, 0.0); 50];
+        samples.extend(vec![obs(1.0, 14, 30, 0.0); 5]);
+        samples.extend(vec![obs(1.0, 28, 30, 0.0); 5]);
+        for params in [ParalogModelParams::default(), either_allele()] {
+            let untold = ratio_under(&params, &samples);
+            let told = ratio_under(&params, &stuttering(&samples, 0.2, 0.05));
+            assert!(untold > 20.0, "untold: {untold}");
+            assert!(told < -2.0, "told: {told}");
+        }
+    }
+
+    /// **The two shares are not each other's.** The same homozygous-reference samples, showing 6 of
+    /// 30 reads of the alternative: explained where the reference's reads are the ones that move,
+    /// and not where the alternative's are.
+    #[test]
+    fn each_share_belongs_to_its_own_allele() {
+        let mut samples = vec![obs(1.0, 6, 30, 0.0); 50];
+        samples.extend(vec![obs(1.0, 28, 30, 0.0); 5]);
+        let right = ratio_under(&either_allele(), &stuttering(&samples, 0.2, 0.02));
+        let swapped = ratio_under(&either_allele(), &stuttering(&samples, 0.02, 0.2));
+        assert!(right < -2.0, "right: {right}");
+        assert!(swapped > 20.0, "swapped: {swapped}");
+    }
+
+    /// **A duplication at a stuttering repeat is still found**, by its depth: a third of the
+    /// samples at twice the depth with one copy in four carrying the shorter allele, whose reads
+    /// stutter adds to; the others show stutter alone.
+    #[test]
+    fn a_duplication_at_a_stuttering_repeat_is_still_found() {
+        // Carriers: (1/4)(1 − 0.05) + (3/4)(0.2) = 0.39 of 60 reads. The others: 0.2 of 30.
+        let mut samples = vec![obs(2.0, 23, 60, 0.0); 20];
+        samples.extend(vec![obs(1.0, 6, 30, 0.0); 40]);
+        for params in [ParalogModelParams::default(), either_allele()] {
+            let told = ratio_under(&params, &stuttering(&samples, 0.2, 0.05));
+            assert!(told > 20.0, "told: {told}");
+        }
+    }
+
+    /// **Where stutter leaves the two alleles' reads alike, the reads say nothing**: with half of
+    /// each allele's reads counted to the other, every story expects the same split, and the score
+    /// is the depth's alone, whatever the split was.
+    #[test]
+    fn at_the_highest_stutter_only_the_depth_is_scored() {
+        let cohort = |alt: u32| {
+            let mut samples = vec![obs(1.0, alt, 30, 0.0); 20];
+            samples.extend(vec![obs(1.5, 30 - alt, 30, 0.0); 5]);
+            samples
+        };
+        let depth_only = ratio_under(&either_allele(), &stuttering(&cohort(0), 0.5, 0.5));
+        for alt in [3, 10, 15, 30] {
+            let ratio = ratio_under(&either_allele(), &stuttering(&cohort(alt), 0.5, 0.5));
+            // A stored half is 32,768 units of 65,535, eight parts in a million over a half.
+            assert!(
+                (ratio - depth_only).abs() < 0.02,
+                "{alt}: {ratio} against {depth_only}"
+            );
+        }
+    }
+
+    /// **Samples whose reads stutter does not move are scored with the bits they always were**,
+    /// also beside samples whose reads it does: a share of zero is the precomputed factor, and the
+    /// formula at zero is the same number.
+    #[test]
+    fn a_share_of_zero_is_the_factor_without_stutter() {
+        let samples = [obs(1.0, 3, 20, 0.0)];
+        let precompute = precompute_from(&samples);
+        let sample = samples[0].expect("a sample");
+        // One unit of the stored share on either side: next to nothing, through the formula.
+        let next_to_nothing = SampleObservation {
+            stutter: StutterShares::from_units([1, 1]),
+            ..sample
+        };
+        let (without, with) = (
+            precompute.one_copy_alleles(&sample),
+            precompute.one_copy_alleles(&next_to_nothing),
+        );
+        for (genotype, (without, with)) in without.iter().zip(&with).enumerate() {
+            assert_eq!(
+                without.log_likelihood(3.0, 17.0).to_bits(),
+                precompute.allele_h1[genotype]
+                    .log_likelihood(3.0, 17.0)
+                    .to_bits()
+            );
+            let moved = with.log_likelihood(3.0, 17.0) - without.log_likelihood(3.0, 17.0);
+            assert!(moved.abs() < 0.02, "{genotype}: {moved}");
+        }
+    }
+
+    /// **Finite over the caller's range with stutter from slight to total**: one sample to
+    /// thousands, one read to 300, shares up to one.
+    #[test]
+    fn the_score_is_finite_with_any_stutter() {
+        for cohort in [1usize, 17, 3_000] {
+            for reads in [1u32, 300] {
+                for (from_reference, from_alternative) in [
+                    (1e-4, 0.0),
+                    (0.2, 0.05),
+                    (0.5, 0.5),
+                    (0.95, 0.9),
+                    (1.0, 1.0),
+                ] {
+                    let samples: Vec<_> = (0..cohort)
+                        .map(|i| obs(1.0, if i % 3 == 0 { reads / 2 } else { 0 }, reads, 0.0))
+                        .collect();
+                    let samples = stuttering(&samples, from_reference, from_alternative);
+                    let ratio = ratio_under(&either_allele(), &samples);
+                    assert!(
+                        ratio.is_finite(),
+                        "{cohort} samples, {reads} reads, {from_reference} and \
+                         {from_alternative}: {ratio}"
+                    );
+                }
+            }
+        }
     }
 }

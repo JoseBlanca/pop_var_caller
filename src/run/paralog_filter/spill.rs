@@ -38,6 +38,10 @@
 //!       mean_depth     4 bytes   -- an f32's bits, little-endian
 //!       ref_reads      varint    -- AD[0]
 //!       alt_reads      varint    -- every alternative's reads, summed
+//!     stutters         u8        -- 1 where stutter moves reads in some sample; 0 = no rows follow
+//!     per sample, only where `stutters` is 1:
+//!       reference_as_alternative  2 bytes  -- StutterShares' units, little-endian
+//!       alternative_as_reference  2 bytes
 //!   fragments_bytes  varint    -- the compressed length of the frame below; 0 = no fragments,
 //!                                 and no frame follows
 //!   fragments        one zstd frame, holding:
@@ -128,6 +132,7 @@ use crate::locus_generation::MAX_SHARED_DIFFERENCES;
 use crate::psp::varint::{MAX_VARINT_BYTES, VarintError, decode_u64_leb128, encode_u64_leb128};
 use crate::read_phase::capture::LARGEST_ERROR_PHRED;
 use crate::read_phase::fragments::{FragmentAllele, RecordFragments};
+use crate::stutter_shares::StutterShares;
 use crate::types::{ContigId, Position};
 use crate::vcf::HetSharedDifferences;
 
@@ -151,6 +156,8 @@ mod field {
     pub const MEAN_DEPTH: &str = "mean_depth";
     pub const REF_READS: &str = "ref_reads";
     pub const ALT_READS: &str = "alt_reads";
+    pub const STUTTERS: &str = "stutters";
+    pub const STUTTER_SHARES: &str = "stutter_shares";
     pub const FRAGMENTS_BYTES: &str = "fragments_bytes";
     pub const FRAGMENT_COUNT: &str = "fragment_count";
     pub const FRAGMENT_SAMPLE: &str = "fragment_sample";
@@ -162,10 +169,10 @@ mod field {
 
 /// The most per-sample entries reserved up front from a decoded count, so that a corrupt count
 /// cannot make the decoder allocate a run's worth of memory before the bytes that would fail it
-/// have even been read: a count of 4,026,531,840 would otherwise reserve 4,026,531,840 × 16
-/// bytes, about 64 GB.
+/// have even been read: a count of 4,026,531,840 would otherwise reserve 4,026,531,840 × 20
+/// bytes, about 80 GB.
 ///
-/// **8,192 samples, so 128 KiB reserved at the cap** (a [`SpilledSample`] is 16 bytes). The
+/// **8,192 samples, so 160 KiB reserved at the cap** (a [`SpilledSample`] is 20 bytes). The
 /// largest cohort spec §4 contemplates is three thousand samples, which reserves its exact
 /// count in one allocation and never grows. A run between 8,192 and [`MAX_SAMPLES`] decodes
 /// correctly and pays `Vec` growth — this is a reservation policy, not a limit.
@@ -179,7 +186,7 @@ const MAX_SAMPLES_RESERVED_UP_FRONT: usize = 8192;
 /// [`MAX_LINE_BYTES`] closes on the other variable-length field, and against spec §5's one
 /// entry in hand at a time.
 ///
-/// **A million samples, so 16 MB of `SpilledSample` at the ceiling.** Spec §4's largest cohort
+/// **A million samples, so 20 MB of `SpilledSample` at the ceiling.** Spec §4's largest cohort
 /// is three thousand, so this leaves room for three hundred times it — a count past here is
 /// corruption, not a cohort.
 const MAX_SAMPLES: usize = 1_000_000;
@@ -200,18 +207,22 @@ const MAX_SAMPLES: usize = 1_000_000;
 /// out-of-memory kill of a run that has already finished calling.
 const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
 
-/// The most bytes one sample's row inflates to: two floats and two `u32` varints of at most five
-/// bytes each.
-const MAX_SAMPLE_BYTES: usize = 4 + 4 + 5 + 5;
+/// The most bytes one sample's row inflates to: two floats, two `u32` varints of at most five
+/// bytes each, and the two stutter shares.
+const MAX_SAMPLE_BYTES: usize = 4 + 4 + 5 + 5 + STUTTER_SHARES_BYTES;
+
+/// The bytes one sample's two stutter shares take, where a record carries them.
+const STUTTER_SHARES_BYTES: usize = 2 * size_of::<u16>();
 
 /// The largest body the decoder will inflate: the head's four fields at their widest, the longest
-/// line, and the most samples at their widest row. **About 255 MB** (67 the line, 18 the rows, 170
+/// line, and the most samples at their widest row. **About 259 MB** (67 the line, 22 the rows, 170
 /// the shared differences of a million samples), so a frame that claims more is
 /// damage — and a frame records its own size, so this is checked before anything is allocated
 /// for it.
 const MAX_BODY_BYTES: usize = 3 * MAX_VARINT_BYTES
     + 2
     + MAX_LINE_BYTES
+    + 1
     + MAX_SAMPLES * MAX_SAMPLE_BYTES
     + 2 * MAX_VARINT_BYTES
     + MAX_SAMPLES * (2 + MAX_SHARED_DIFFERENCES) * 5;
@@ -232,7 +243,7 @@ const fn max_frame_bytes(inflated: usize) -> usize {
 /// reads it in one process, but a run resumed from a kept spill may be a different build. **Raise
 /// it whenever an entry is written or read differently**, so such a build refuses the spill rather
 /// than misreading it.
-pub const SPILL_FORMAT: u32 = 4;
+pub const SPILL_FORMAT: u32 = 5;
 
 /// The level each frame is compressed at.
 ///
@@ -287,6 +298,9 @@ pub struct SpilledSample {
     /// whole number of copies over the total, and two copies of three carrying two *different*
     /// non-reference bases give the same two-thirds as two copies carrying one (spec §3.2).
     pub alt_reads: u32,
+    /// What stutter moves between the two counts above. Written only at a record where it moves
+    /// something in some sample.
+    pub stutter: StutterShares,
 }
 
 /// What can go wrong reading or writing the spill.
@@ -1011,11 +1025,22 @@ fn encode_body(entry: &SpillEntry, out: &mut Vec<u8>) {
             window,
             ref_reads,
             alt_reads,
+            // Below, after every sample's row, and only where some sample has any.
+            stutter: _,
         } = sample;
 
         encode_window(window, out);
         encode_u64_leb128(u64::from(*ref_reads), out);
         encode_u64_leb128(u64::from(*alt_reads), out);
+    }
+    let stutters = samples
+        .iter()
+        .any(|sample| sample.stutter != StutterShares::NONE);
+    out.push(u8::from(stutters));
+    if stutters {
+        for units in samples.iter().flat_map(|sample| sample.stutter.to_units()) {
+            out.extend_from_slice(&units.to_le_bytes());
+        }
     }
 
     // The shared-difference rule's input: how many samples it can judge, then each listed
@@ -1301,6 +1326,15 @@ fn decode_body<R: BufRead>(source: &mut R) -> Result<SpillEntry, SpillError> {
         })?;
         samples.push(sample);
     }
+    if read_bool(source, field::STUTTERS)? {
+        for (index, sample) in samples.iter_mut().enumerate() {
+            sample.stutter =
+                decode_stutter_shares(source).map_err(|source| SpillError::InSample {
+                    index,
+                    source: Box::new(source),
+                })?;
+        }
+    }
 
     let testable_samples = read_u32(source, field::SHARED_DIFFERENCES)?;
     let listed_count = read_usize(source, field::SHARED_DIFFERENCES)?;
@@ -1515,7 +1549,18 @@ fn decode_sample<R: BufRead>(source: &mut R) -> Result<SpilledSample, SpillError
         window,
         ref_reads,
         alt_reads,
+        // Read after every sample's row, where the record carries any.
+        stutter: StutterShares::NONE,
     })
+}
+
+/// Read one sample's two stutter shares.
+fn decode_stutter_shares<R: BufRead>(source: &mut R) -> Result<StutterShares, SpillError> {
+    let [r0, r1, a0, a1] = read_four_bytes(source, field::STUTTER_SHARES)?;
+    Ok(StutterShares::from_units([
+        u16::from_le_bytes([r0, r1]),
+        u16::from_le_bytes([a0, a1]),
+    ]))
 }
 
 /// Read the window pair back from its bit patterns.
@@ -1579,9 +1624,14 @@ fn read_bool<R: BufRead>(source: &mut R, field: &'static str) -> Result<bool, Sp
 /// Read an `f32`'s four little-endian bytes as the bit pattern they are, so that a `NaN`
 /// arrives as the same `NaN` rather than as whatever an arithmetic round trip would leave.
 fn read_f32_bits<R: BufRead>(source: &mut R, field: &'static str) -> Result<u32, SpillError> {
+    read_four_bytes(source, field).map(u32::from_le_bytes)
+}
+
+/// The next four bytes.
+fn read_four_bytes<R: BufRead>(source: &mut R, field: &'static str) -> Result<[u8; 4], SpillError> {
     let mut bytes = [0u8; 4];
     match source.read_exact(&mut bytes) {
-        Ok(()) => Ok(u32::from_le_bytes(bytes)),
+        Ok(()) => Ok(bytes),
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
             Err(SpillError::Truncated { field })
         }

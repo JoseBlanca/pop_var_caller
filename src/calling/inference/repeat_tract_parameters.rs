@@ -358,12 +358,10 @@ impl TractScoringFits {
             );
             for candidate in candidates {
                 let repeats = candidate.repeat_count.get();
-                let slippage =
-                    parameters
-                        .ssr_slippage_fits()
-                        .at(read_group, period.get(), u64::from(repeats));
-                let (stutter, slippage_warrant) = match &slippage {
-                    Ok(fitted) => (stutter_model_for(&fitted.slippage), warrant_of(fitted)),
+                let (stutter, slippage) =
+                    stutter_a_read_is_scored_under(parameters, read_group, motif, repeats);
+                let slippage_warrant = match &slippage {
+                    Ok(warrant) => *warrant,
                     Err(absence) => {
                         self.slippage_defaulted += 1;
                         if matches!(
@@ -372,7 +370,7 @@ impl TractScoringFits {
                         ) {
                             self.slippage_defaulted_by_an_unknown_read_group += 1;
                         }
-                        (StutterModel::hipstr_shipped(), Provenance::Defaulted)
+                        Provenance::Defaulted
                     }
                 };
                 let rate =
@@ -512,16 +510,14 @@ impl TractScoringFits {
                         self.run_substitution_rate.push(default_substitution_rate());
                         continue;
                     }
-                    let slippage = parameters.ssr_slippage_fits().at(
+                    let (model, slippage) = stutter_a_read_is_scored_under(
+                        parameters,
                         read_group,
-                        period.get(),
-                        u64::from(copies),
+                        &reference_run.motif(),
+                        copies,
                     );
-                    let model = match &slippage {
-                        Ok(fitted) => {
-                            warrant = warrant.weaker_of(warrant_of(fitted));
-                            stutter_model_for(&fitted.slippage)
-                        }
+                    match &slippage {
+                        Ok(fitted) => warrant = warrant.weaker_of(*fitted),
                         Err(absence) => {
                             slippage_fell_back = true;
                             read_group_unknown |= matches!(
@@ -529,9 +525,8 @@ impl TractScoringFits {
                                 NoSlippage::UnknownReadGroup | NoSlippage::GroupNotInTheFit { .. }
                             );
                             warrant = warrant.weaker_of(Provenance::Defaulted);
-                            StutterModel::hipstr_shipped()
                         }
-                    };
+                    }
                     self.run_stutter.push(model);
                     let rate = match parameters.ssr_substitution_rate_at(
                         read_group,
@@ -1049,6 +1044,29 @@ fn warrant_of(fitted: &FittedSlippage) -> Provenance {
         Provenance::FittedHere
     } else {
         Provenance::Borrowed
+    }
+}
+
+/// **The stutter one read group's reads of a repeat of `repeats` copies are scored under**: the
+/// fit's, times the group's own multiplier, or [`StutterModel::hipstr_shipped`] where the fit has
+/// none — and beside it the fit's warrant, or which absence it was.
+///
+/// **The one place that fallback is decided**, so that what the hidden-duplication filter is told
+/// about a repeat's stutter ([`crate::run::stutter_moves`]) is what its genotypes were called
+/// under.
+pub(crate) fn stutter_a_read_is_scored_under(
+    parameters: &FrozenParameters<'_>,
+    read_group: ReadGroupId,
+    motif: &Motif,
+    repeats: u32,
+) -> (StutterModel, Result<Provenance, NoSlippage>) {
+    match parameters.ssr_slippage_fits().at(
+        read_group,
+        motif.ssr_period().get(),
+        u64::from(repeats),
+    ) {
+        Ok(fitted) => (stutter_model_for(&fitted.slippage), Ok(warrant_of(&fitted))),
+        Err(absence) => (StutterModel::hipstr_shipped(), Err(absence)),
     }
 }
 

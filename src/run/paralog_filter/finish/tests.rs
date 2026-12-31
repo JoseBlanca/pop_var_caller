@@ -14,6 +14,7 @@ use super::{WhatTheOperatorAskedFor, fit_score_and_write_the_calls, what_to_tell
 use crate::paralog::CoverageFitConfig;
 use crate::read_phase::fragments::RecordFragments;
 use crate::run::paralog_filter::{SpillEntry, SpillFile, SpilledSample, TargetFdr, WindowCoverage};
+use crate::stutter_shares::StutterShares;
 use crate::types::{ContigId, InbreedingF, Ploidy, Position};
 use crate::vcf::{HeaderContig, VcfHeaderMetadata};
 use crate::window_coverage::{CoverageByGcHistogram, SampleHistogram};
@@ -58,6 +59,7 @@ fn a_record(position: u64, samples: usize, depth: f32) -> SpillEntry {
                 },
                 ref_reads: 20,
                 alt_reads: 10,
+                stutter: StutterShares::NONE,
             })
             .collect(),
     }
@@ -75,6 +77,7 @@ fn a_record_no_sample_covered(position: u64, samples: usize) -> SpillEntry {
             },
             ref_reads: 20,
             alt_reads: 10,
+            stutter: StutterShares::NONE,
         })
         .collect();
     entry

@@ -494,6 +494,38 @@ mod tests {
         drop(cohort);
     }
 
+    /// **The parked repeat record tells the filter what stutter moves in each sample, and the
+    /// others tell it nothing.** The run is on the stated constants, under which 5 reads in 100
+    /// lose a repeat and 5 gain one: about 5 in 100 of the reads showing either listed length come
+    /// from the other.
+    fn the_parked_repeat_carries_what_stutter_moves(spill: &Path) {
+        use crate::run::paralog_filter::SpillReader;
+        use crate::stutter_shares::StutterShares;
+
+        let spill = std::fs::File::open(spill).expect("the kept spill opens");
+        // The count is the manifest's, so the read stops at the end of the bytes instead.
+        let entries: Vec<_> = SpillReader::new(std::io::BufReader::new(spill), u64::MAX)
+            .map_while(Result::ok)
+            .collect();
+        let mut repeats = 0;
+        for entry in &entries {
+            for sample in &entry.samples {
+                if !entry.is_repeat_tract || sample.ref_reads + sample.alt_reads == 0 {
+                    assert_eq!(sample.stutter, StutterShares::NONE, "{entry:?}");
+                    continue;
+                }
+                repeats += 1;
+                for share in [
+                    sample.stutter.reference_as_alternative(),
+                    sample.stutter.alternative_as_reference(),
+                ] {
+                    assert!((0.04..0.07).contains(&share), "{share}: {entry:?}");
+                }
+            }
+        }
+        assert!(repeats > 0, "no repeat was parked with reads: {entries:?}");
+    }
+
     /// **`pvc resume-calling` finishes a run that failed in the writing pass from the scratch
     /// directory it kept, and writes the records a run that never failed writes** — the tomato25
     /// failure of 2026-11-22, resumed with a budget refinement fits, against the same run made at
@@ -507,6 +539,7 @@ mod tests {
         let held = what_the_tmp_dir_holds(&tmp_dir);
         assert_eq!(held.len(), 1, "one scratch directory is kept: {held:?}");
         let scratch = tmp_dir.join(&held[0].0);
+        the_parked_repeat_carries_what_stutter_moves(&scratch.join("hidden-dup-spill.tmp"));
 
         let resumed_output = cohort.directory.path().join("resumed.vcf");
         crate::cli::resume_calling::run_resume_calling(

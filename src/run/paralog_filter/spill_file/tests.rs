@@ -19,6 +19,7 @@ use crate::run::RunError;
 use crate::run::paralog_filter::{
     SpillEntry, SpillError, SpillWriter, SpilledSample, WindowCoverage,
 };
+use crate::stutter_shares::StutterShares;
 use crate::types::{ContigId, GenomeRegion, Position};
 
 /// A scratch directory inside the project, per `CLAUDE.md` — never the system temp.
@@ -60,6 +61,7 @@ fn a_record_at(position: u64) -> SpillEntry {
                 },
                 ref_reads: 5,
                 alt_reads: 5,
+                stutter: StutterShares::NONE,
             },
             SpilledSample {
                 window: WindowCoverage {
@@ -68,6 +70,7 @@ fn a_record_at(position: u64) -> SpillEntry {
                 },
                 ref_reads: 0,
                 alt_reads: 0,
+                stutter: StutterShares::NONE,
             },
         ],
     }

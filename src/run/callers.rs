@@ -36,7 +36,9 @@ use crate::calling::evidence_shaping::{
 };
 use crate::calling::inference::{LocusGenotyper, RunnableCallingLoopConfig};
 use crate::calling::run_parameters::RunParameters;
-use crate::calling::{CallingScratch, FrozenParameters, LocusInference, ReferenceBesideLocus};
+use crate::calling::{
+    CallingScratch, FrozenParameters, LocusInference, ReferenceBesideLocus, SsrLocusShape,
+};
 use crate::cohort_observation::CohortObservation;
 use crate::cohort_observation::MinAltReads;
 use crate::fasta::ContigList;
@@ -88,6 +90,7 @@ use super::records::{
     reference_beside_locus, reread_spellings_cut_short,
 };
 use super::segments::Segmentation;
+use super::stutter_moves::stutter_shares_of_the_record;
 use super::walker::{AlignmentFilesWalker, RunSegments, WalkReference, run_generators};
 
 /// The alignment files a run reads, and how it reads them.
@@ -725,7 +728,7 @@ impl AlignedFilesVariantCaller {
                     &mut scratch,
                     // This entry point wants the call and nothing beside it, so the observation's
                     // remapping and leftover are dropped where they were built.
-                    |inference, _remap, _unmatched, _verdict| inference,
+                    |inference, _remap, _unmatched, _verdict, _repeats| inference,
                 )
                 .0
                 {
@@ -1130,7 +1133,7 @@ where
         tract_shaping,
         tracts,
         scratch,
-        |inference, remap, unmatched, verdict| {
+        |inference, remap, unmatched, verdict, repeats| {
             // **Asked before the reference is read**, so a locus that establishes no variant
             // costs no fetch and no evidence gathering.
             if !a_written_genotype_carries_an_alternative(&inference) {
@@ -1186,11 +1189,19 @@ where
             // **Taken before the evidence is consumed**, into the worker's buffer.
             window_coverage.clear();
             window_coverage.extend(evidence.samples.iter().map(|sample| sample.window_coverage));
-            Ok(CalledLocus::Written(assemble_record(
-                &inference,
-                evidence,
-                read_alleles,
-            )))
+            let mut record = assemble_record(&inference, evidence, read_alleles);
+            if let Some(repeats) = repeats {
+                let shares = stutter_shares_of_the_record(
+                    &record,
+                    &inference,
+                    repeats,
+                    &observation,
+                    remap,
+                    frozen,
+                );
+                record.set_stutter_shares(shares);
+            }
+            Ok(CalledLocus::Written(record))
         },
     );
     let explanation = explanation.map(|mut rows| {
@@ -1519,7 +1530,13 @@ fn call_one_cohort_locus<S, G, R>(
     tract_shaping: &mut SsrEvidenceScratch,
     tracts: &mut TractOutcomes,
     scratch: &mut CallingScratch<S>,
-    finish: impl FnOnce(LocusInference, &AlleleRemap, &[UnmatchedSupport], SelectionVerdict) -> R,
+    finish: impl FnOnce(
+        LocusInference,
+        &AlleleRemap,
+        &[UnmatchedSupport],
+        SelectionVerdict,
+        Option<SsrLocusShape<'_>>,
+    ) -> R,
 ) -> (LocusOutcome<R>, Option<Vec<ExplainRow>>)
 where
     G: LocusGenotyper<S>,
@@ -1683,7 +1700,13 @@ fn call_one_ssr_locus<S, G, R>(
     tracts: &mut TractOutcomes,
     scratch: &mut CallingScratch<S>,
     mut explanation: Option<&mut Vec<ExplainRow>>,
-    finish: impl FnOnce(LocusInference, &AlleleRemap, &[UnmatchedSupport], SelectionVerdict) -> R,
+    finish: impl FnOnce(
+        LocusInference,
+        &AlleleRemap,
+        &[UnmatchedSupport],
+        SelectionVerdict,
+        Option<SsrLocusShape<'_>>,
+    ) -> R,
 ) -> LocusOutcome<R>
 where
     G: LocusGenotyper<S>,
@@ -1739,7 +1762,16 @@ where
         ssr_evidence_rows(rows, observation.region, &per_sample);
         calling_rows(rows, &inference, scratch, parameters.ploidy());
     }
-    LocusOutcome::Called(finish(inference, &remap, &unmatched, verdict))
+    LocusOutcome::Called(finish(
+        inference,
+        &remap,
+        &unmatched,
+        verdict,
+        Some(SsrLocusShape::Segment {
+            detail,
+            candidate_repeat_counts: &repeat_counts,
+        }),
+    ))
 }
 
 /// One STR bundle from evidence to genotypes — [`call_one_ssr_locus`] over a bundle
@@ -1765,7 +1797,13 @@ fn call_one_ssr_bundle_locus<S, G, R>(
     tracts: &mut TractOutcomes,
     scratch: &mut CallingScratch<S>,
     explanation: Option<&mut Vec<ExplainRow>>,
-    finish: impl FnOnce(LocusInference, &AlleleRemap, &[UnmatchedSupport], SelectionVerdict) -> R,
+    finish: impl FnOnce(
+        LocusInference,
+        &AlleleRemap,
+        &[UnmatchedSupport],
+        SelectionVerdict,
+        Option<SsrLocusShape<'_>>,
+    ) -> R,
 ) -> LocusOutcome<R>
 where
     G: LocusGenotyper<S>,
@@ -1805,7 +1843,16 @@ where
         ssr_evidence_rows(rows, observation.region, &per_sample);
         calling_rows(rows, &inference, scratch, parameters.ploidy());
     }
-    LocusOutcome::Called(finish(inference, &remap, &unmatched, verdict))
+    LocusOutcome::Called(finish(
+        inference,
+        &remap,
+        &unmatched,
+        verdict,
+        Some(SsrLocusShape::Bundle {
+            detail,
+            candidate_parses: &parses,
+        }),
+    ))
 }
 
 /// One cohort locus from evidence to genotypes: **which alleles it is called over, whose reads
@@ -1852,7 +1899,13 @@ fn call_one_generic_locus<S, G, R>(
     shaping: &mut GenericEvidenceScratch,
     scratch: &mut CallingScratch<S>,
     mut explanation: Option<&mut Vec<ExplainRow>>,
-    finish: impl FnOnce(LocusInference, &AlleleRemap, &[UnmatchedSupport], SelectionVerdict) -> R,
+    finish: impl FnOnce(
+        LocusInference,
+        &AlleleRemap,
+        &[UnmatchedSupport],
+        SelectionVerdict,
+        Option<SsrLocusShape<'_>>,
+    ) -> R,
 ) -> Option<R>
 where
     G: LocusGenotyper<S>,
@@ -1902,7 +1955,7 @@ where
     if let Some(rows) = explanation {
         calling_rows(rows, &inference, scratch, parameters.ploidy());
     }
-    Some(finish(inference, &remap, &unmatched, verdict))
+    Some(finish(inference, &remap, &unmatched, verdict, None))
 }
 
 /// **A run whose walkers are built and which has not yet read a byte** — one walker per
@@ -5298,7 +5351,7 @@ mod calling_joined_to_the_merge {
                     &mut shaping,
                     &mut scratch,
                     None,
-                    |inference, _remap, _unmatched, _verdict| inference,
+                    |inference, _remap, _unmatched, _verdict, _repeats| inference,
                 )
                 // **This fixture's cohort leaves every locus with somebody to call**, so a
                 // `None` here would mean the fixture changed under the test rather than that

@@ -933,7 +933,7 @@ pub fn read_alleles_for_record(
 /// for such spellings (the reference's letters in the window's unknown bases) is one of them.
 /// `None` for a spelling with no unknown base, and where two candidates agree or none does —
 /// such reads are evidence for no allele over another, and `AD` leaves them out.
-fn the_one_written_allele_it_agrees_with(
+pub(super) fn the_one_written_allele_it_agrees_with(
     locus: &LocusInference,
     observation: &CohortObservation,
     table_index: usize,
