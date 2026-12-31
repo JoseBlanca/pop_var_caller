@@ -247,3 +247,161 @@ with debug assertions and overflow checks on.
 - Samples at 15 reads or more: the F2 has two, and the tomato none.
 - `cargo clippy` and `cargo doc` were not run. The whole test suite was run only with M3's eight changes
   in, where it passes.
+
+## What was done about each finding (2026-12-31)
+
+All nine were accepted and fixed on the branch `review-seg-use`. The measurements are on the F2 and the
+tomato described above, with the same parameters and segments files as before.
+
+| finding | commit | effect measured |
+|---|---|---|
+| B1 | 13e8a0d6 | F2: 1,356 genotypes of carriers at a segment's end, called before, are `./.` now; tomato: 144 |
+| M1 | 515e4c3f | refused, with the two ways out |
+| M2 | 66be48d0 | three tomatoes and a file without segments: the records are those of the run without a file |
+| M3 | 66251447, 66be48d0, 13e8a0d6 | each of the eight wrong changes now fails a test |
+| Mi1 | 515e4c3f | the parameters in a run's log keep the segments file's digest |
+| Mi2 | 3ddb17b3 | the values listed are refused, with their line |
+| Mi3 | 6dc9284e | a manifest of format 1, or without one of the two fields, is refused |
+| Mi4 | a4ef35ee | three specs and the help of `--segments` |
+| Mi5 | 3ddb17b3 | one read of the file |
+
+### B1: how it was fixed
+
+The rule has one home, the walk that closes the cohort's loci (`LocusCloser`,
+`src/run/cohort_merge/close.rs`); [`cohort_merge.md`](../../ng/spec/cohort_merge.md) §4.7 is its spec. Once the records
+of every sample have closed a locus, each sample with a duplicated segment touching it is left out
+whole, and the records of the others are closed again. What the coordinator asked to check:
+
+- **An allele only a left-out sample showed** is not a candidate: the records of the others are collated
+  as in a cohort without it. A test compares 150 random layouts with a merge from which the sample's
+  records of the locus were deleted by hand, at several region widths and numbers of regions in flight,
+  coverage windows included.
+- **Nobody left:** the locus is too quiet, and no record is written.
+- **AN, AC, DP, candidates, phase, the final filter and the coverage windows** see a sample without
+  records, because its records leave before any of them is made.
+- **Repeats** have one record each, so they had no half evidence; the same rule leaves the carrier out.
+- **The first pass of `estimate-parameters`** uses the same merge and is fixed with it.
+- **The census has no such problem** (by reading). Its reads are counted during the walk, position by
+  position, before any segment is known; what is left out is whole positions and whole repeats.
+- **Without `--segments`** the added work is one look at an empty list for each locus.
+
+One thing had to be added. A locus closed again can begin further on than the whole cohort's, past the
+region it belongs to, so with segments the merge reads half a coverage window past the last locus that
+begins in the region. Without that, a sample's coverage there depended on the region width (the test
+above fails).
+
+### B1: before and after
+
+The program before the fix is 56fc292c. Both are without refinement unless it is said.
+
+| | F2, segments ending inside records | tomato |
+|---|---:|---:|
+| records, before and after | 2,651 and 2,651 | 59,654 and 59,654 |
+| genotypes of carriers at a segment's end, called before → after | 1,356 → 0 | 144 → 0 |
+| records that differ and touch a segment's end | 117 | 12 |
+| records that differ and do not | 53 | 391 |
+
+**The records that differ and touch no end differ only in `PARALOG_POST`**, which is computed from the
+records around: by 0.0015 at most, and no record passes or fails the filter for it. No genotype changes
+outside the records at a segment's end.
+
+Against the F2's truth, for the carriers at the ends:
+
+| the carrier's call without segments → with them | before the fix | after |
+|---|---:|---:|
+| right → wrong | 45 | 0 |
+| wrong → right | 8 | 0 |
+| right → right | 254 | 0 |
+| wrong → wrong | 120 | 0 |
+| right → `./.` | 2,795 | 3,094 |
+
+So the fix also gives up 254 right calls and one that a run without segments missed. Before it, of the
+428 carriers' calls at the ends that the truth holds, 165 were wrong.
+
+**The other samples change at those same records**, because the cohort's allele frequency no longer has
+the carriers' false reference reads: 382 genotypes, of which, in the records that the truth holds, 68 go
+from wrong to right and 66 from right to wrong; 5 more become `./.`. No net gain at 1 read a sample. In
+the tomato no other sample's genotype changes.
+
+With refinement the F2 changes further, because each sample is re-called from the others: 1,404
+genotypes go from right to `./.` and 1,360 from `./.` to right; 350 from wrong to right and 371 from
+right to wrong. All are within 20 kb of a record at a segment's end. This file has 45,591 segments in 4
+Mb, put there to cross records. With the 5,911 planted without that aim, 15 genotypes were at an end, all
+already `./.`, and the output has the same bytes before and after the fix.
+
+At 1 and 3 threads the output is the same bytes, header lines aside, in the F2 with and without
+refinement and in the tomato.
+
+### Without `--segments`
+
+**Before and after the fixes: the same bytes**, `##commandline` and `##pvcLog` aside, in the F2 with and
+without refinement and in the tomato.
+
+**Against 28032e73, built and run on the same psps: no genotype, QUAL, GQ or read count changes; the
+hidden-duplication filter's scores do.**
+
+| | F2 | tomato, `--hidden-dup-tag` |
+|---|---:|---:|
+| records in the old and the new run | 2,679 and 2,680 | 125,651 and 125,652 |
+| records whose `PASS`/`hiddenDup` changes | 0 | 430 |
+| records with another phase (`PS`, or `\|` for `/`) | 0 | 266 |
+| samples with a coverage model | 102 and 102 of 102 | 62 and 63 of 63 |
+
+One change explains all of it: the fit of each sample's coverage no longer takes the windows where no two
+reads overlap, whose depth is exactly 1, for the one-copy peak (`without_windows_of_single_reads`,
+`src/paralog/coverage_model.rs`). It came with efbbe61c and was changed by 74269fd4 and 3c70e1c8. **With that
+one call undone in today's code, the output is 28032e73's, byte for byte**, in both data sets. The extra
+record of the F2, chr4:374419, was removed by the old filter. That of the tomato, SL4.0ch01:11,677,467, is
+a SNP beside a repeat, written apart when the repeat's own record is marked, as it is now. The phase
+changes are at records near those that changed filter status, by the look of it; this was not
+traced. Both data sets are shallow, 1 and 3 reads; deeper samples were not compared.
+
+### M2
+
+SRS3394549, 550 and 551 with the file `detect-segments` wrote for them (no segment): every record is now
+the same as without the file. Before, 2,186 passed the filter against 2,631. `resume-calling` reads the decision from the
+manifest; a test checks what the manifest holds for a cohort looked at, one not looked at, and no file.
+
+### M3
+
+Each wrong change was made again, in two groups that touch different tests, and undone afterwards. Every one
+fails its test:
+
+| wrong change | the test that fails |
+|---|---|
+| the filter never uses the model for segments | `the_filter_takes_its_model_for_segments_only_where_they_were_looked_for` |
+| the file's inbreeding is not used; it replaces the user's | `the_segments_files_inbreeding_is_used_unless_the_user_supplied_one` |
+| a psp record judged by one of its ends | `the_records_inside_a_duplicated_segment_are_dropped_and_those_across_its_ends_are_not` |
+| refinement judges a record by its first base | `a_record_is_left_alone_where_a_segment_touches_any_of_its_reference` |
+| the first pass reads the carriers | `the_first_pass_leaves_a_sample_out_in_its_duplicated_segments` |
+| the census of another sample; repeats not left out | `each_sample_of_a_cohort_is_left_out_at_its_own_loci` |
+
+So do four wrong changes to the new code: carriers not left out of the whole locus, no reading past the
+region's loci, the digest lost from the logged parameters, `call-from-alignments` not refusing. The test
+of the first pass looks at the likelihoods it writes, and not at the shallow samples' tables: the
+fixture is too small to fit any.
+
+### Mi2: a sample that is not in the run
+
+It is refused. `segments_file.md` §5 already said that a file made from more or fewer psps is refused,
+and the digest does it, so a subset of the cohort never gets as far as this check. With the run's own
+digest, one more sample means that the file was altered.
+
+**`detect-segments` could write positions past a contig's end**, because its last window of 500 bases
+reaches past it: an older file of the F2 has segments to 1,003,500 on a contig of 1,003,117. It now
+writes the contig's end. A file already written with such a segment is refused and has to be made again.
+
+### Seen on the way, not changed
+
+- **Refinement can fill a left-out carrier** where the records of the others, closed again, lie outside its
+  segment: it is then a sample without reads at that record, filled from the records around it by the
+  usual rules. `neighbour_evidence_pass.md` §4.4 says so.
+- The resume manifest keeps its older `default` fields (`core_floor_bases`, `core_floor_given`,
+  `margin_density_thousandths`, `walked`). No manifest that lacks them can be read since format 2.
+
+### Tests and lints
+
+`cargo test --lib --tests` at a4ef35ee: 6,159 library tests and 98 integration tests pass, none fails, 16
+are ignored. `cargo clippy --lib --tests` says nothing of the lines changed here. It does stop, with 13
+errors in test code that these fixes did not touch: `f64::exp`, `ln` and the like used directly in the tests
+of `local_inbreeding/model.rs`, `paralog/coverage_model.rs` and `segment_detection/tests.rs`.
