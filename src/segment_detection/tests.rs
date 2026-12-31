@@ -78,6 +78,7 @@ struct MadeUpCohort {
     /// Variants in every window, at frequencies of 0.05 to 0.95; 0 for one a kilobase outside the
     /// planted segment, most of them rare.
     variants_a_window: u32,
+    /// Reads a base, those without any counted.
     depth: f64,
     /// The share of the samples with one copy that are homozygous for the alternative allele where
     /// the copies differ.

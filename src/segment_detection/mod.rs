@@ -2,7 +2,9 @@
 //! samples' segment summaries alone** (`doc/devel/ng/impl_plan/duplicated_and_inbred_segments.md`
 //! §4.1; results in `doc/devel/reports/segment_detection_2026-12-26.md`).
 //!
-//! *Not used by any command.* It is run by `examples/segment_detection.rs`.
+//! `pvc detect-segments` runs it and writes what it finds to a [`file`], which
+//! `estimate-parameters` and `call-from-psps` read. `examples/segment_detection.rs` runs it with other
+//! settings and writes tables.
 //!
 //! **A duplicated segment** is one the sample has in more copies than the reference does. Its reads
 //! pile up on the one copy, so depth is higher and the differences between the copies look like
@@ -29,7 +31,7 @@
 //! frees the rest.
 //!
 //! **What it depends on**: `segment_summary` for the data, `paralog` for one copy's depth,
-//! `float` and `genetics` for the arithmetic. Nothing depends on it.
+//! `float` and `genetics` for the arithmetic. The commands depend on it, and nothing else.
 
 mod chain;
 mod cohort;
@@ -89,6 +91,11 @@ pub enum SegmentDetectionError {
     /// The reference has no index beside it.
     #[error("the reference has no index: {} is not there; `samtools faidx` makes one", path.display())]
     NoReferenceIndex { path: PathBuf },
+    /// A contig has more bases than a position here can count.
+    #[error(
+        "the contig {contig} has {length} bases; the segments of one longer than 4,294,967,295 cannot be looked for"
+    )]
+    LongContig { contig: String, length: u64 },
     /// Two psps were made against different references.
     #[error("{sample} and {other} have different contigs; write their psps against one reference")]
     DifferentContigs { sample: String, other: String },
@@ -182,7 +189,9 @@ pub struct SampleSegments {
     /// **The coefficient to call each place with**: each entry holds from its first position to the
     /// next entry, or to the contig's end. A window's is judged from the other windows.
     pub coefficients: Vec<CoefficientFrom>,
-    /// The share of the one-copy genome that is inbred, times 0.99, the most a coefficient may be.
+    /// The share of the one-copy genome that is inbred, times 0.99, the most a coefficient may be. 0 in a
+    /// sample without reads, of which nothing is known and whose segments are not trusted
+    /// ([`SampleSegments::inbred_segments_are_trusted`]).
     pub inbreeding_coefficient: f64,
     /// How often inbred and non-inbred genome alternate, a megabase.
     pub switches_per_mb: f64,
@@ -273,9 +282,14 @@ pub fn detect_segments(
         .iter()
         .map(|&contig| {
             let identity = &first.contigs()[contig.get() as usize];
-            (contig, identity.name.clone(), identity.length as u32)
+            let length =
+                u32::try_from(identity.length).map_err(|_| SegmentDetectionError::LongContig {
+                    contig: identity.name.clone(),
+                    length: identity.length,
+                })?;
+            Ok((contig, identity.name.clone(), length))
         })
-        .collect();
+        .collect::<Result<_, SegmentDetectionError>>()?;
     let lengths: Vec<(ContigId, u32)> =
         names.iter().map(|(id, _, length)| (*id, *length)).collect();
     let fitted: Vec<Result<OneCopyDepth, String>> = readers

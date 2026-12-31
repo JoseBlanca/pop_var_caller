@@ -1,7 +1,7 @@
 //! **How well a window's depth agrees with one copy, and with each duplicated copy number.**
 
 use super::covered_depth::{
-    gamma_score, growth, reads_a_base, scatter_of_covered_depth, true_reads_a_base,
+    FEWEST_READS, gamma_score, growth, reads_a_base, scatter_of_covered_depth, true_reads_a_base,
 };
 use std::ops::Range;
 
@@ -22,6 +22,9 @@ use super::read_split::{COPIES_BY_KIND, PATCH_READ_SHARES, PATCH_SHARES};
 /// **The share of windows whose depth says nothing of the copy number**: collapsed repeats,
 /// deletions, unmappable sequence. 1 in 100. It bounds what one window's depth can say.
 const UNINFORMATIVE_SHARE: f64 = 0.01;
+/// The spread of those windows' depths, in copies: flat from none to twice the largest number
+/// modelled.
+const UNINFORMATIVE_RANGE: f64 = 2.0 * DEFAULT_MAX_RELATIVE_COPY_NUMBER;
 /// The most a patch's depth can be, against one copy's: with half the reads another's.
 const DEEPEST_PATCH: f64 = 2.0;
 /// How much of a place that the sample has no copy of is without reads: as likely as not.
@@ -29,9 +32,6 @@ const EMPTY_WITHOUT_A_COPY: f64 = 0.5;
 /// The most depth a place gets from copies elsewhere when the sample has none here, against one
 /// copy's: anything up to it is as likely.
 const DEEPEST_OTHERS: f64 = 3.0;
-/// The spread of those windows' depths, in copies: flat from none to twice the largest number
-/// modelled.
-const UNINFORMATIVE_RANGE: f64 = 2.0 * DEFAULT_MAX_RELATIVE_COPY_NUMBER;
 const WINDOW: f64 = WINDOW_BP as f64;
 /// **How far one copy's depth is taken to vary with GC content**, as a share of it: a fifth. The level of
 /// a GC content that few windows have is drawn to the sample's as far as their scatter leaves
@@ -39,8 +39,6 @@ const WINDOW: f64 = WINDOW_BP as f64;
 const GC_EFFECT: f64 = 0.2;
 /// Steps of GC content between none and all.
 const GC_STEPS: usize = 100;
-/// The fewest reads a base a window is taken to have.
-const FEWEST_READS: f64 = 0.02;
 
 /// **What one copy's depth looks like in one sample**: its level by GC content, and how it scatters
 /// from window to window, split in two. The reads that happen to fall in a window scatter it like
