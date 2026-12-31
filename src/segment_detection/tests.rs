@@ -811,7 +811,7 @@ fn some_samples_without_reads_do_not_make_a_window_low() {
                     revealed: 1.0,
                 },
                 depth,
-                false,
+                0.0,
                 None,
                 [1.0; 3],
             ));
@@ -1013,7 +1013,7 @@ fn what_can_have_reads_is_told_from_what_has_none_by_chance() {
         None,
         shallow.seen_share(&shallow.samples[0], 0),
         1.5,
-        false,
+        0.0,
         None,
         [1.0; 3],
     );
@@ -1028,4 +1028,46 @@ fn what_can_have_reads_is_told_from_what_has_none_by_chance() {
         sums.add(&part);
     }
     assert!(sums.chance_shown() > 0.97, "{}", sums.chance_shown());
+}
+
+/// **Samples without reads do not hide the places that others lack**: three of 15 lack one but for a
+/// piece where reads of copies elsewhere are placed. As many samples again without a read, each empty
+/// everywhere, made every empty window look usual, and none of the three was found.
+#[test]
+fn samples_without_reads_do_not_hide_what_others_lack() {
+    let cohort = MadeUpCohort {
+        at: PLANTED.start + 28..PLANTED.start + 33,
+        depth: 20.0,
+        ..MadeUpCohort::new(planted_in(3, 12, Planted::DistantChromosome))
+    };
+    let mut evidence = cohort.evidence();
+    let first_site = evidence.first_site.clone();
+    let leave_without_reads = |sample: &mut SampleEvidence, window: usize| {
+        sample.relative_depth[window] = f32::NAN;
+        sample.covered[window] = 0;
+        sample.mean_reads[window] = 0.0;
+        sample.revealing_bases[window] = 0.0;
+        sample.reads[first_site[window]..first_site[window + 1]].fill([0, 0]);
+    };
+    for sample in &mut evidence.samples[..3] {
+        for window in PLANTED.filter(|window| !cohort.at.contains(window)) {
+            leave_without_reads(sample, window);
+        }
+    }
+    let mut without_reads = evidence.samples[3].clone();
+    for window in 0..WINDOWS {
+        leave_without_reads(&mut without_reads, window);
+    }
+    evidence.samples.resize(30, without_reads);
+    let mut depths = vec![Some(OneCopyDepth::for_tests(cohort.depth, cohort.bias)); 15];
+    depths.resize(30, None);
+    let found = detect_in(vec![evidence], &depths, &DetectionSettings::default());
+    for (at, sample) in found.samples.iter().enumerate() {
+        let (inside, _) = cover(&sample.duplicated);
+        if at < 3 {
+            assert!(inside > 0.9, "{at}: {inside}");
+        } else {
+            assert_eq!(inside, 0.0, "{at}");
+        }
+    }
 }

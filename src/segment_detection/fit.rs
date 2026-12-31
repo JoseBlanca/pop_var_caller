@@ -126,17 +126,22 @@ fn window_part_of(
     before: Option<&RoundedStates>,
     evidence: &PieceEvidence,
     sample: &SampleEvidence,
+    depth: Option<&OneCopyDepth>,
     window: usize,
     one_copy_from_the_others: Option<f64>,
     leans: Leans,
 ) -> WindowSums {
     let seen = evidence.seen_share(sample, window);
+    let unexpectedly_empty = match depth {
+        Some(depth) if sample.is_empty(window) => 1.0 - depth.chance_of_no_reads(),
+        _ => 0.0,
+    };
     let part = window_part(
         states,
         before,
         seen,
         f64::from(sample.relative_depth[window]),
-        sample.is_empty(window),
+        unexpectedly_empty,
         one_copy_from_the_others,
         leans,
     );
@@ -260,7 +265,12 @@ impl PieceState {
     }
 
     /// **Sum the samples' parts**, every stretch of 512 windows on whichever thread is free.
-    fn sum_the_samples(&mut self, evidence: &PieceEvidence, table: &ReadLikelihoodTable) {
+    fn sum_the_samples(
+        &mut self,
+        evidence: &PieceEvidence,
+        table: &ReadLikelihoodTable,
+        depths: &[Option<OneCopyDepth>],
+    ) {
         const STRETCH: usize = 512;
         let tracks = &self.tracks;
         let frequencies = &self.frequencies;
@@ -291,6 +301,7 @@ impl PieceState {
                             before.as_ref(),
                             evidence,
                             sample,
+                            depths[at].as_ref(),
                             window,
                             at_window(one_copy_from_the_others, at, window),
                             lean_of(leans, at, window),
@@ -333,10 +344,11 @@ impl PieceState {
         &mut self,
         evidence: &PieceEvidence,
         table: &ReadLikelihoodTable,
+        depths: &[Option<OneCopyDepth>],
         rates: &CohortRates,
     ) {
         for _ in 0..FREQUENCY_ROUNDS {
-            self.sum_the_samples(evidence, table);
+            self.sum_the_samples(evidence, table, depths);
             self.update_frequencies(rates.diversity);
         }
     }
@@ -354,7 +366,7 @@ impl PieceState {
         kind: Round,
     ) -> Vec<SampleCounts> {
         self.taught = kind == Round::AllTeach;
-        self.sum_the_samples(evidence, table);
+        self.sum_the_samples(evidence, table, depths);
         let this = &*self;
         let results: Vec<(StateTrack, SampleCounts)> = (0..samples.len())
             .into_par_iter()
@@ -442,6 +454,7 @@ impl PieceState {
                 before.as_ref(),
                 evidence,
                 reads,
+                depth,
                 window,
                 at_window(&self.one_copy_from_the_others, sample, window),
                 lean_of(&self.leans, sample, window),

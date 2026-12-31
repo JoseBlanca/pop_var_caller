@@ -328,12 +328,17 @@ impl OneCopyDepth {
         reads_a_base(reads) / reads_a_base(self.one_copy_reads)
     }
 
-    /// **What a window without depth says**: `chance_empty` is how often the others have none there. The
-    /// sample's own reads may also be so few that a window has none by chance.
-    pub(super) fn of_an_empty_window(&self, chance_empty: f64) -> (DepthByMove, [f64; DEPTHS]) {
-        let by_chance =
-            exp(-1.0 / read_sampling_variance(self.read_span, WINDOW, self.one_copy_reads));
-        let with_a_copy = chance_empty.max(by_chance).min(1.0);
+    /// **The chance that a window with one copy has no depth**, so few are the reads: that none falls in it.
+    pub(super) fn chance_of_no_reads(&self) -> f64 {
+        exp(-1.0 / read_sampling_variance(self.read_span, WINDOW, self.one_copy_reads))
+    }
+
+    /// **What a window without depth says**: `place_is_empty` is how often the place gives no depth to the
+    /// others, whose reads are enough to tell. Either it gives none to this sample too, or the sample's own
+    /// reads left it out by chance.
+    pub(super) fn of_an_empty_window(&self, place_is_empty: f64) -> (DepthByMove, [f64; DEPTHS]) {
+        let by_chance = self.chance_of_no_reads();
+        let with_a_copy = by_chance + (1.0 - by_chance) * place_is_empty;
         let mut to = [1.0; DEPTHS];
         to[NONE_HERE_DEPTH] = (EMPTY_WITHOUT_A_COPY / with_a_copy).max(1.0);
         ([to; DEPTHS], to)

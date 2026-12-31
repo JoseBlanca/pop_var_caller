@@ -131,7 +131,8 @@ pub(super) struct WindowSums {
     pub depth_excess: i64,
     pub depth_excess_squared: i64,
     pub depth_samples: i64,
-    /// Samples with no depth here though they are not known to lack the place.
+    /// Samples with no depth here though they are not known to lack the place, each by the chance that a
+    /// window with a copy gives it some: one without reads says nothing of the place.
     pub empty: i64,
     /// **Whether there is anything here at all, all the samples together**: the logarithm of the
     /// likelihood of everybody's evidence if this share of them carries [`DENSE`] heterozygotes,
@@ -322,13 +323,15 @@ fn unseen(states: &RoundedStates, seen: SeenShare) -> i64 {
     whole(-ln((1.0 - shown).max(1e-9)))
 }
 
-/// One sample's part of a window's sums. `before` is its state in the window before.
+/// One sample's part of a window's sums. `before` is its state in the window before, and
+/// `unexpectedly_empty` the chance that a window with a copy gives it a depth, if this one gives none,
+/// and otherwise 0.
 pub(super) fn window_part(
     states: &RoundedStates,
     before: Option<&RoundedStates>,
     seen: SeenShare,
     relative_depth: f64,
-    empty: bool,
+    unexpectedly_empty: f64,
     one_copy_from_the_others: Option<f64>,
     leans: Leans,
 ) -> WindowSums {
@@ -367,7 +370,7 @@ pub(super) fn window_part(
         depth_excess: whole(one_copy * excess),
         depth_excess_squared: whole(one_copy * excess * excess),
         depth_samples: whole(one_copy),
-        empty: whole(f64::from(u8::from(empty)) * (1.0 - share(lacking(states)))),
+        empty: whole(unexpectedly_empty * (1.0 - share(lacking(states)))),
         joint: leans.map(|lean| {
             CARRIER_SHARES.map(|share| whole(ln(1.0 - share + share * f64::from(lean))))
         }),

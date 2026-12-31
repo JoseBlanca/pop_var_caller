@@ -431,7 +431,7 @@ impl Fit<'_> {
                 };
                 let state = states[at].get_or_insert_with(|| {
                     let mut state = PieceState::unknown(&evidence);
-                    state.fit_frequencies_alone(&evidence, self.table, &fitted.cohort);
+                    state.fit_frequencies_alone(&evidence, self.table, self.depths, &fitted.cohort);
                     state
                 });
                 counts.push(state.round(
@@ -524,7 +524,7 @@ impl Fit<'_> {
             }
             let evidence = read(piece)?;
             let mut state = PieceState::unknown(&evidence);
-            state.fit_frequencies_alone(&evidence, self.table, &rates.by_round[0].0);
+            state.fit_frequencies_alone(&evidence, self.table, self.depths, &rates.by_round[0].0);
             let mut rounds = 0;
             let mut settled = false;
             let mut counts = Vec::new();
