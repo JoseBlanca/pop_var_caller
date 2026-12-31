@@ -902,9 +902,13 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   calls are about as good as before. Worse than before: 220 carriers found for 240, of 324, in
   outbred cohorts at 3 reads, and 709 of the 27,376 heterozygotes of the outbred tomato accession
   that all reads confirm, lost at 3 reads.
-- **open, in `principled`: with segments, the final filter takes stutter for an extra copy** and drops
-  real one-base repeats: 43 records in a simulated cohort of 400 outbred samples, none without
-  segments (report §20). Correction proposed: give the filter each repeat's fitted stutter rate.
+- **built on branch `filter-stutter`, not merged (2026-12-31): the final filter allows for stutter**
+  ([report](reports/filter_stutter_2026-12-31.md)). With segments it took stutter for an extra copy and
+  dropped real one-base repeats: 43 records in a simulated cohort of 400 outbred samples, none
+  without segments (report §20). It now expects of each sample the reads its repeat's fitted stutter
+  moves between the listed alleles. The 11 records of chr1 it dropped score −6.6 to −2.2, for 7.8 to
+  37.1 before (cut 5.95). Tomato, 4 Mb: 4 of 64 dropped repeats kept, none newly dropped. Open: the large
+  benchmarks on rick (list in the report); loci that stutter more than their class.
 - **open:** a place shared by 52 accessions at 0.92–0.94 Mb; time and memory at thousands of
   samples; positions of the misplaced-read table's sites (needs a new census version);
   the SNP and indel fit is slow on outbred cohorts (over an hour

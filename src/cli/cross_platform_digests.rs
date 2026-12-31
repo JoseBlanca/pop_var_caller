@@ -797,7 +797,13 @@ mod tests {
     /// chrV:201 moved, from 99 to the record's `GQ` before it is trimmed (76 and 47): with 99 put
     /// back there, the old checksum returns exactly. It was `8c9e7242a31a62b65db1d7380076ce83`.
     /// Recorded in the Linux container on x86_64 (rick), where the checksum before it also held.
-    const CALLS_MD5: &str = "56e2c313c12e96ab44c7b09992081ae1";
+    ///
+    /// **Re-recorded 2026-12-31: the hidden-duplication filter allows for stutter**
+    /// (`filter_stutter_2026-12-31.md`). What moves is `PARALOG_LR` at the STR record chrV:201,
+    /// −4.4650 to −4.5953 and the `##paralogFilter` line's `lr_cut`, 31.85 to 32.05: with no
+    /// stutter handed to the filter, the old checksum returns exactly. It was
+    /// `56e2c313c12e96ab44c7b09992081ae1`. Recorded on macOS (arm64) only.
+    const CALLS_MD5: &str = "06f7a91ca0ff839e35fa681c4cd06c5e";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -1436,7 +1442,13 @@ mod tests {
     /// chrV:201 moved, from 99 to the record's `GQ` before it is trimmed (65 and 44): with 99 put
     /// back there, the old checksum returns exactly. It was `c63f0c48e766cf9cc8194d709ff80623`.
     /// Recorded in the Linux container on x86_64 (rick), where the checksum before it also held.
-    const WITH_ERRORS_CALLS_MD5: &str = "418e9da1cb68b91c76b21b0b1605a630";
+    ///
+    /// **Re-recorded 2026-12-31: the hidden-duplication filter allows for stutter**
+    /// (`filter_stutter_2026-12-31.md`). What moves is `PARALOG_LR` at the STR record chrV:201,
+    /// −4.7447 to −4.8513: with no
+    /// stutter handed to the filter, the old checksum returns exactly. It was
+    /// `418e9da1cb68b91c76b21b0b1605a630`. Recorded on macOS (arm64) only.
+    const WITH_ERRORS_CALLS_MD5: &str = "a5966b0cbfd294442e7348ba92708615";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -2120,7 +2132,13 @@ mod tests {
     /// chrV:201 moved, from 99 to the record's `GQ` before it is trimmed (51 to 75 over the 21 samples): with 99 put
     /// back there, the old checksum returns exactly. It was `89e97ed88e5a88815a398b6df31a8021`.
     /// Recorded in the Linux container on x86_64 (rick), where the checksum before it also held.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "f46f87bc72ddd6ef041fdd0bcf902403";
+    ///
+    /// **Re-recorded 2026-12-31: the hidden-duplication filter allows for stutter**
+    /// (`filter_stutter_2026-12-31.md`). What moves is `PARALOG_LR` at the STR record chrV:201,
+    /// −5.5041 to −5.6224: with no
+    /// stutter handed to the filter, the old checksum returns exactly. It was
+    /// `f46f87bc72ddd6ef041fdd0bcf902403`. Recorded on macOS (arm64) only.
+    const OF_21_SAMPLES_CALLS_MD5: &str = "1034713d61e62c7fb41f29925174db1d";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).
