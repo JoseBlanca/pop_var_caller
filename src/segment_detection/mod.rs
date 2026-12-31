@@ -300,10 +300,10 @@ pub fn detect_segments(
         .collect();
     let table = ReadLikelihoodTable::new();
     let mut read = |piece: &Piece| {
-        let (_, name, length) = names
-            .iter()
-            .find(|(id, _, _)| *id == piece.contig)
+        let at = names
+            .binary_search_by_key(&piece.contig, |&(contig, _, _)| contig)
             .expect("pieces are cut from these contigs");
+        let (_, name, length) = &names[at];
         let (first, bases) = piece.bases(*length);
         let mut fasta = RawChromReader::for_contig(reference, name)?;
         let bases = fasta.fetch(first, bases)?;
@@ -328,7 +328,15 @@ pub fn detect_segments(
         settings,
         rate_pieces: pieces::spread(
             with_a_read(RATE_PIECE_MB, 0),
-            settings.rates_mb.div_ceil(RATE_PIECE_MB) as usize,
+            u64::from(settings.rates_mb) * 1_000_000,
+            |piece| {
+                let at = lengths.binary_search_by_key(&piece.contig, |&(contig, _)| contig);
+                u64::from(
+                    piece
+                        .bases(lengths[at.expect("it was cut from one of these")].1)
+                        .1,
+                )
+            },
         ),
         pieces: with_a_read(settings.piece_mb, settings.overlap_mb),
     }
@@ -420,8 +428,9 @@ impl Fit<'_> {
             fitted
                 .by_round
                 .push((fitted.cohort, fitted.samples.clone()));
-            let mut counts: Vec<Vec<SampleCounts>> = Vec::with_capacity(count);
-            let mut parts = Vec::with_capacity(count);
+            // Added up as they come: a genome of short contigs has thousands of pieces.
+            let mut counts = vec![SampleCounts::default(); self.samples.len()];
+            let mut parts = fit::RateParts::default();
             for (at, piece) in self.rate_pieces.iter().enumerate() {
                 let kept = held[at].take();
                 let was_kept = kept.is_some();
@@ -434,7 +443,7 @@ impl Fit<'_> {
                     state.fit_frequencies_alone(&evidence, self.table, self.depths, &fitted.cohort);
                     state
                 });
-                counts.push(state.round(
+                let of_piece = state.round(
                     &evidence,
                     self.table,
                     self.depths,
@@ -442,8 +451,13 @@ impl Fit<'_> {
                     &fitted.samples,
                     settings,
                     kind_of(fitted.rounds),
-                ));
-                parts.push(fit::parts_of(state));
+                );
+                for (sum, more) in counts.iter_mut().zip(of_piece) {
+                    sum.add(more);
+                }
+                for (sum, more) in parts.iter_mut().zip(state.rate_parts()) {
+                    *sum += more;
+                }
                 let bytes = evidence.bytes();
                 let states: usize = states.iter().flatten().map(PieceState::bytes).sum();
                 let others = bytes_in_evidence - if was_kept { bytes } else { 0 };
@@ -456,7 +470,7 @@ impl Fit<'_> {
             fitted.rounds += 1;
             fitted.last_change = fit::update_from_parts(
                 &parts,
-                &counts,
+                counts,
                 &mut fitted.cohort,
                 &mut fitted.samples,
                 settings,

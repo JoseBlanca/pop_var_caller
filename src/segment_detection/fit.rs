@@ -212,6 +212,28 @@ pub(super) struct SampleCounts {
 /// mean product of each with the next.
 type StretchDeviations = Vec<[f32; 3]>;
 
+impl SampleCounts {
+    /// Add another piece's.
+    pub(super) fn add(&mut self, piece: Self) {
+        let (sum, more) = (&mut self.moves, &piece.moves);
+        for (sum, more) in sum.in_state.iter_mut().zip(more.in_state) {
+            *sum += more;
+        }
+        sum.inbred_ends += more.inbred_ends;
+        sum.random_ends += more.random_ends;
+        sum.diverged_starts += more.diverged_starts;
+        sum.diverged_ends += more.diverged_ends;
+        sum.cluster_starts += more.cluster_starts;
+        self.false_heterozygotes += piece.false_heterozygotes;
+        self.inbred_bases += piece.inbred_bases;
+        self.differences += piece.differences;
+        self.differing_bases += piece.differing_bases;
+        self.deviations.extend(piece.deviations);
+        self.changed_windows += piece.changed_windows;
+        self.windows += piece.windows;
+    }
+}
+
 /// Working space of one thread.
 #[derive(Debug, Default)]
 struct SampleScratch {
@@ -742,7 +764,7 @@ impl PieceState {
     }
 
     /// The piece's part of the sums the cohort's rates are fitted from.
-    fn rate_parts(&self) -> RateParts {
+    pub(super) fn rate_parts(&self) -> RateParts {
         let varying = self.sites.iter().filter(|site| site.varies()).count() as f64;
         let mut parts = [varying, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         for sums in &self.windows {
@@ -944,16 +966,11 @@ const MOST_ALIKE: f64 = 0.9;
 /// The standard deviation of a normal variable over the median distance from its centre.
 const NORMAL_SPREAD_PER_MEDIAN: f64 = 1.4826;
 
-/// What a piece says of the cohort's rates, for [`update_from_parts`].
-pub(super) fn parts_of(state: &PieceState) -> RateParts {
-    state.rate_parts()
-}
-
-/// **The rates after a round**, from each piece's part (`counts` is by piece, then by sample);
+/// **The rates after a round**, from the sums over the pieces (`counts` by sample);
 /// returns how much the sample that changed most changed.
 pub(super) fn update_from_parts(
-    parts: &[RateParts],
-    counts: &[Vec<SampleCounts>],
+    parts: &RateParts,
+    counts: Vec<SampleCounts>,
     cohort: &mut CohortRates,
     samples: &mut [SampleRates],
     settings: &DetectionSettings,
@@ -963,27 +980,9 @@ pub(super) fn update_from_parts(
     let mut windows = 0.0f64;
     // Bases that vary in the cohort, as many as at the last round's diversity.
     let most_false_heterozygotes =
-        LARGEST_FALSE_HETEROZYGOTE_RATE * cohort.diversity * harmonic(samples.len() as f64);
-    for (sample, rates) in samples.iter_mut().enumerate() {
-        let mut total = SampleCounts::default();
-        for piece in counts {
-            let one = &piece[sample];
-            for (sum, more) in total.moves.in_state.iter_mut().zip(one.moves.in_state) {
-                *sum += more;
-            }
-            total.moves.inbred_ends += one.moves.inbred_ends;
-            total.moves.random_ends += one.moves.random_ends;
-            total.moves.diverged_starts += one.moves.diverged_starts;
-            total.moves.diverged_ends += one.moves.diverged_ends;
-            total.moves.cluster_starts += one.moves.cluster_starts;
-            total.false_heterozygotes += one.false_heterozygotes;
-            total.inbred_bases += one.inbred_bases;
-            total.differences += one.differences;
-            total.differing_bases += one.differing_bases;
-            total.deviations.extend_from_slice(&one.deviations);
-            total.changed_windows += one.changed_windows;
-            total.windows += one.windows;
-        }
+        LARGEST_FALSE_HETEROZYGOTE_RATE * cohort.diversity * harmonic(counts.len() as f64);
+    let samples_harmonic = harmonic(samples.len() as f64);
+    for (mut total, rates) in counts.into_iter().zip(samples) {
         windows = windows.max(total.windows);
         most_changed = most_changed.max(total.changed_windows / total.windows.max(1.0));
         differences += whole(total.differences);
@@ -1024,8 +1023,7 @@ pub(super) fn update_from_parts(
             rates.scatter.windows_per_depth *= settings.depth_correlation_factor;
         }
     }
-    let total = |part: usize| parts.iter().map(|piece| piece[part]).sum::<f64>();
-    let samples_harmonic = harmonic(samples.len() as f64);
+    let total = |part: usize| parts[part];
     cohort.diversity = ((total(0) + 1.0) / (total(1) + 1.0 / STARTING_DIVERSITY)).clamp(1e-5, 0.02);
     // The beforehand divergence weighs as much as a duplicated segment of 10 kb.
     cohort.copy_divergence = (real(differences) + 10_000.0 * settings.copy_divergence_beforehand)

@@ -57,14 +57,28 @@ pub(super) fn cut(contigs: &[(ContigId, u32)], core: u32, overlap: u32) -> Vec<P
     pieces
 }
 
-/// **Of `all` the pieces, `wanted` spread evenly**, or all where there are fewer.
-pub(super) fn spread(all: Vec<Piece>, wanted: usize) -> Vec<Piece> {
-    let wanted = wanted.max(1);
-    if all.len() <= wanted {
+/// **Of `all` the pieces, as many as have `wanted` bases, spread evenly**, or all where they have fewer.
+/// `bases_of` gives a piece's. A piece counts by its bases: in a genome of short contigs most pieces are
+/// far shorter than the longest that they are cut in.
+pub(super) fn spread(all: Vec<Piece>, wanted: u64, bases_of: impl Fn(&Piece) -> u64) -> Vec<Piece> {
+    let bases: Vec<u64> = all.iter().map(&bases_of).collect();
+    let genome: u64 = bases.iter().sum();
+    if genome <= wanted {
         return all;
     }
-    (0..wanted)
-        .map(|at| all[(2 * at + 1) * all.len() / (2 * wanted)].clone())
+    // Along the genome the share taken so far keeps to the share wanted: a piece is taken where, with it,
+    // that is nearer than without.
+    let (mut passed, mut taken) = (0u64, 0u64);
+    all.into_iter()
+        .zip(bases)
+        .filter(|&(_, bases)| {
+            passed += bases;
+            let take = 2 * u128::from(passed) * u128::from(wanted)
+                > u128::from(2 * taken + bases) * u128::from(genome);
+            taken += if take { bases } else { 0 };
+            take
+        })
+        .map(|(piece, _)| piece)
         .collect()
 }
 
@@ -98,14 +112,35 @@ mod tests {
         assert_eq!(pieces[3].bases(900), (1, 900));
     }
 
+    /// The bases of the pieces of contigs of `length`.
+    fn of_contigs_of(length: u32) -> impl Fn(&Piece) -> u64 {
+        move |piece| u64::from(piece.bases(length).1)
+    }
+
     #[test]
     fn a_small_genome_is_used_whole_and_a_large_one_evenly() {
-        assert_eq!(spread(cut(&CONTIGS, 2, 0), 20), cut(&CONTIGS, 2, 0));
+        let small = [(ContigId(0), 12_300_000)];
+        assert_eq!(
+            spread(cut(&small, 2, 0), 40_000_000, of_contigs_of(12_300_000)),
+            cut(&small, 2, 0)
+        );
         let large = [(ContigId(0), 400_000_000)];
-        let firsts: Vec<u32> = spread(cut(&large, 2, 0), 4)
+        let firsts: Vec<u32> = spread(cut(&large, 2, 0), 8_000_000, of_contigs_of(400_000_000))
             .iter()
             .map(|piece| piece.core.start)
             .collect();
         assert_eq!(firsts, [50, 150, 250, 350]);
+    }
+
+    /// **A genome in short contigs gives the bases asked for**, from all along it. By the number of
+    /// pieces, 200 kb of these 200 Mb were used for the 40 Mb asked for.
+    #[test]
+    fn short_contigs_add_up_to_the_bases_wanted() {
+        let contigs: Vec<(ContigId, u32)> = (0..20_000).map(|at| (ContigId(at), 10_000)).collect();
+        let taken = spread(cut(&contigs, 2, 0), 40_000_000, of_contigs_of(10_000));
+        assert_eq!(taken.len(), 4_000);
+        for (at, piece) in taken.iter().enumerate() {
+            assert_eq!(piece.contig.get() as usize / 5, at);
+        }
     }
 }
