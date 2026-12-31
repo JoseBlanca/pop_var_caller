@@ -1429,3 +1429,37 @@ fn generic_path_only_refuses_a_catalog_and_the_repeat_settings() {
         .get_help_heading();
     assert_eq!(heading, Some("Advanced"));
 }
+
+/// **Parameters fitted with a segments file are refused**: they describe each sample without the
+/// segments it carries duplicated, and this command would call it there from all its reads.
+#[test]
+fn parameters_fitted_with_a_segments_file_are_refused() {
+    let (_reference_dir, _zeta_dir, _alpha_dir, args) = a_cohort_on_disk();
+    run_call_from_alignments(&args).expect("the defaults run");
+    let parameters = crate::cli::calling_run::parameters_the_run_logged(&args.output, None);
+    let again = CallFromAlignmentsArgs {
+        parameters: Some(parameters.clone()),
+        defaults: false,
+        calling: crate::cli::calling_run::CallingFlags {
+            force: true,
+            ..args.calling.clone()
+        },
+        ..args.clone()
+    };
+    run_call_from_alignments(&again).expect("parameters fitted without one");
+
+    let text = std::fs::read_to_string(&parameters).expect("the parameters file");
+    let file = crate::cli::inbreeding_segments::fitted_with_the_segments_file(
+        ParametersFile::from_toml(&text).expect("a parameters file"),
+        "0123456789abcdef",
+    );
+    std::fs::write(&parameters, file.to_toml()).expect("rewritten");
+    let refused = run_call_from_alignments(&again).expect_err("fitted with a segments file");
+    assert!(
+        matches!(
+            refused,
+            CallFromAlignmentsCliError::FittedWithASegmentsFile { .. }
+        ),
+        "{refused:?}"
+    );
+}

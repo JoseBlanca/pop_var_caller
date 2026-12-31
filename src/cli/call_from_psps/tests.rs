@@ -1439,6 +1439,7 @@ fn parameters_fitted_with_segments_are_called_with_the_same_segments() {
     };
     let section = read(&fitted).autozygosity.expect("the section");
     assert!(section.segments_file.is_some() && section.by_sample.is_empty());
+    let segments_file = section.segments_file;
     // The sample left out everywhere changes what the others are fitted with.
     let without = fit(&None, "without.parameters.toml");
     assert_ne!(
@@ -1461,6 +1462,11 @@ fn parameters_fitted_with_segments_are_called_with_the_same_segments() {
         );
     }
     calls(&with, &fitted).expect("the file it was fitted with");
+    // The numbers in that run's log still say which file they were fitted with.
+    let logged = crate::cli::calling_run::parameters_the_run_logged(&with.output, None);
+    let section = read(&logged).autozygosity.expect("the section");
+    assert_eq!(section.segments_file, segments_file);
+    calls(&args, &logged).expect_err("no segments file, and the numbers were fitted with one");
     calls(&with, &without).expect("parameters fitted without segments");
     calls(&args, &without).expect("a run without segments");
 }

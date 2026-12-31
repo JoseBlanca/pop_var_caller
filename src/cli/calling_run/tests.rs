@@ -104,6 +104,7 @@ fn a_calling_run_writes_back_the_fit_starts_it_read() {
         repeat_tracts_left_out: None,
         snp_indel_fit: None,
         population_structure: None,
+        segments_file: None,
     };
     let written = numbers.parameters_file(
         &read_groups,
@@ -114,6 +115,7 @@ fn a_calling_run_writes_back_the_fit_starts_it_read() {
 
     let with_none = TheRunsNumbers {
         snp_indel_fit_starts: None,
+        segments_file: Some("0123456789abcdef".to_owned()),
         ..numbers
     };
     let written = with_none.parameters_file(
@@ -122,6 +124,10 @@ fn a_calling_run_writes_back_the_fit_starts_it_read() {
         Some(&StrRepeatCriteria::default()),
     );
     assert_eq!(written.fitted_from.snp_indel_fit_starts, None);
+    let section = written
+        .autozygosity
+        .expect("the section that names the file");
+    assert_eq!(section.segments_file.as_deref(), Some("0123456789abcdef"));
 }
 
 /// **A calling run writes back both informational tables it read** (format 4,
@@ -177,6 +183,7 @@ fn a_calling_run_writes_back_the_informational_tables_it_read() {
         repeat_tracts_left_out: None,
         snp_indel_fit: None,
         population_structure: None,
+        segments_file: None,
     };
     let written = numbers.parameters_file(
         &read_groups,

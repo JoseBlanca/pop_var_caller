@@ -1589,6 +1589,11 @@ pub struct TheRunsNumbers {
     /// **What the group fit behind the file said besides the shares** — why one group, the
     /// markers, the eigenvalues; carried, like the four above, so a calling run does not drop it.
     pub population_structure: Option<PopulationStructure>,
+    /// **The digest of the segments file these numbers were fitted with**
+    /// (`doc/devel/ng/spec/segments_file.md` §5), as `[autozygosity]` records it; `None` on the
+    /// defaults path, or where the fit had none. Calling with such numbers and without that file is
+    /// refused, so a run that dropped it would write out numbers that look fitted to every read.
+    pub segments_file: Option<String>,
 }
 
 impl TheRunsNumbers {
@@ -1608,7 +1613,7 @@ impl TheRunsNumbers {
         reference: &ReferenceDigest,
         repeat_routing: Option<&StrRepeatCriteria>,
     ) -> ParametersFile {
-        ParametersFile::of_run_under(
+        let file = ParametersFile::of_run_under(
             &self.parameters,
             read_groups,
             &self.reads_behind_each_calibration,
@@ -1624,7 +1629,13 @@ impl TheRunsNumbers {
         )
         .with_repeat_tracts_left_out(self.repeat_tracts_left_out.clone())
         .with_snp_indel_fit(self.snp_indel_fit.clone())
-        .with_population_structure_report(self.population_structure.clone())
+        .with_population_structure_report(self.population_structure.clone());
+        match &self.segments_file {
+            Some(digest) => {
+                crate::cli::inbreeding_segments::fitted_with_the_segments_file(file, digest)
+            }
+            None => file,
+        }
     }
 }
 
@@ -1670,6 +1681,7 @@ pub fn run_parameters(
             population_structure: None,
             misplacement: None,
             parameters_format: None,
+            segments_file: None,
         });
     };
     let text =
@@ -1763,6 +1775,10 @@ pub fn run_parameters_from_text(
         population_structure: file.population_structure.clone(),
         misplacement: file.misplacement.clone(),
         parameters_format: Some(file.format_version),
+        segments_file: file
+            .autozygosity
+            .as_ref()
+            .and_then(|section| section.segments_file.clone()),
     })
 }
 

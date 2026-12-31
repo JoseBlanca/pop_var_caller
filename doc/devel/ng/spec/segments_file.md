@@ -94,7 +94,11 @@ The genome-wide coefficient is the one in the parameters file. A coefficient the
   its segments are out of order or overlap, or a contig is not in the reference.
 - **The parameters were fitted with another segments file, or this run was given none.** Such
   parameters describe the samples without their duplicated segments. `[autozygosity]` in the
-  parameters file holds the digest of the segments file (`segments_file`).
+  parameters file holds the digest of the segments file (`segments_file`), and so does the copy of
+  the numbers a calling run writes in its log.
+- **`call-from-alignments` is given parameters fitted with a segments file.** It has no `--segments`
+  and cannot leave a sample out. Write the psps with `generate-psps` and call them with
+  `call-from-psps --segments`, or fit the parameters again without `--segments`.
 
 Parameters fitted **without** a segments file can be used with one. The run warns that their numbers
 include the reads of the duplicated segments.

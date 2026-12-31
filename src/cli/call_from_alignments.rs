@@ -339,6 +339,20 @@ pub enum CallFromAlignmentsCliError {
         source: crate::calling::read_stray::ReadStrayParametersError,
     },
 
+    /// The parameters were fitted with each sample left out in its duplicated segments, which this
+    /// command cannot do (`doc/devel/ng/spec/segments_file.md` §5).
+    #[error(
+        "the parameters file {} was fitted with a segments file, each sample left out in the \
+         segments it carries duplicated, and call-from-alignments cannot leave samples out. Walk \
+         the alignments with `pvc generate-psps` and call with `pvc call-from-psps --segments`, or \
+         fit the parameters again without --segments",
+        parameters.display()
+    )]
+    FittedWithASegmentsFile {
+        /// The parameters file.
+        parameters: PathBuf,
+    },
+
     /// The hidden-duplication filter could not finish the run.
     #[error("the hidden-duplication filter could not finish this run")]
     ParalogFilter {
@@ -602,6 +616,11 @@ pub fn run_call_from_alignments(
         asked_ploidy,
         segmentation.inputs().repeat_tract_criteria(),
     )?;
+    if let (Some(parameters), Some(_)) = (&args.parameters, &numbers.segments_file) {
+        return Err(CallFromAlignmentsCliError::FittedWithASegmentsFile {
+            parameters: parameters.clone(),
+        });
+    }
     // **Under the read-stray model, the tables the parameters file holds**, as `call-from-psps`'s
     // calling pass reads them (`read_stray.md` §3.1, §3.3, §6): the deep samples' rows
     // `estimate-parameters` fitted, and any rows a first pass wrote. This command has no first
