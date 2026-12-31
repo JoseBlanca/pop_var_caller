@@ -3,11 +3,13 @@
 **Date:** 2026-12-31
 **Reviewer:** Claude (one agent; how the segments are *used* is reviewed apart)
 **Scope:** `git diff 28032e73..56fc292c`: `src/segment_detection/` (all but `file.rs`), `src/segment_summary/`, `src/cli/detect_segments.rs`, the two examples, and the changes in `src/window_coverage/`, `src/paralog/coverage_model.rs`, `src/genetic_groups/inbreeding.rs`, `src/calling/local_inbreeding/`, `src/psp/`, `src/run/{gatherer,psp_writer_line}.rs`, `src/cli/generate_psps.rs`
-**Status:** Request-changes. Production code is unchanged by this review.
+**Status:** Request-changes; corrected on 2026-12-31, but for M3 and what [Corrections](#corrections-2026-12-31) lists as open.
 
 ## Verdict
 
 The program holds up over most of the range: nothing crashes on valid input, at least 0.967 of each planted duplication is found in made-up cohorts of 1 to 40 samples at 1 to 300 reads, and neither the order of the samples nor the number of threads changes a result. But **four formulas are wrong**, and together they are a large part of why duplications are missed in outbred cohorts: of 162 planted carriers at 3 reads, 121 are found now, and between 129 and 148 with any one of three of them corrected. Genomes in many short contigs are fitted on almost no data, a wrong reference is accepted without a word, and no test runs the code that reads the summaries.
+
+**Corrected later:** the formulas are wrong, but they are not a large part of the missed duplications: see [where the lost carriers are](#a-mistake-of-this-review-where-the-lost-carriers-of-outlow-are).
 
 ## Words used
 
@@ -224,3 +226,82 @@ REV=o cargo test --lib segment -- --skip review_probe                           
 ```
 
 A test for M3, which fails today: give `SiteExpectation::judge` read likelihoods that are all 1 and assert that every value in `duplicated` and `patch` is 1 within 1e-5. For M4: `spread(cut(20,000 contigs of 10 kb, 2, 0), …)` must hold 40 Mb. For M7: the cohort of the example, with 15 samples without reads added, must still find the three.
+
+## Corrections (2026-12-31)
+
+Applied on branch `review-seg-detect`, one commit per finding or pair of findings. M3 stays out of this round.
+
+| finding | status | commit | effect |
+|---|---|---|---|
+| M8 | done | 6cde78da | tests from psps on disk and of the newest corrections: 14 of the 16 wrong changes nobody noticed now fail a test. Not caught: `r` (share of patches halved); `m` (no halfway steps) was not tried again after Mi2's test |
+| M5 | done | f6aa2f3f | a reference with another checksum is refused before any work, and a missing `.fai` is named |
+| M1, M6 | done | bdfe0f06 | table below |
+| M2 | done; its other half is open | d54f9301 | table below |
+| M7 | done | 1d430516 | false windows of the F2 at 1 read, 158 → 57; with 15 of 30 samples without reads, the missing place is found again |
+| M4 | done; short contigs remain a limit | 301f3bc9 | none on genomes of long contigs |
+| Mi2 | done | 5541c798 | table below; it is not why the tomato does not settle |
+| Mi6 | done | 2b650487 | table below |
+| M3 | comment and `doc/devel/todo.md` topic 20 only | c6ec6157 | none |
+| Mi8, nits | done, but for one nit | 386a4057 | none. Open: a site with two alternative alleles counts its reference reads twice |
+| Mi9 | documented only | 386a4057 | making the coefficient absent changes a type that `file.rs` reads |
+| Mi7 | done | ea2d6e1d | 41 states for 51; 21 tables of 7 cohorts identical byte for byte |
+| Mi5 | on branch `review-seg-use` | 3ddb17b3 | |
+| Mi1, Mi3, Mi4 | recorded, not touched | | |
+
+Each row has the corrections of the rows above it. Columns as in [Execution status](#execution-status); `outhigh` is the other outbred cohort. No sample without a duplication is called at a planted place in any row.
+
+| version | `outlow` 3 reads | `outhigh` 3 reads | `outlow` 10 reads | `outhigh` 10 reads | `new` 3 reads | F2: false windows | tomato: found; others | SRS3394598: windows; others |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 56fc292c | 121; 102,504 | 99; 24,972 | 136; 132,162 | 143; 372,462 | 162; 11,002 | 184 | 60,682; 3,943 | 1,325; 88 |
+| M1 and M6 | 123; 99,344 | 98; 24,145 | 137; 130,791 | 143; 370,000 | 162; 9,502 | 155 | 61,063; 5,227 | 1,427; 202 |
+| M2 | 123; 102,844 | 101; 30,145 | 137; 131,791 | 143; 375,000 | 162; 10,002 | 158 | 61,557; 5,629 | 1,452; 229 |
+| M7 (and M4) | 123; 103,344 | 101; 30,145 | 137; 131,791 | 143; 375,000 | 162; 10,002 | 57 | 61,555; 5,629 | 1,451; 228 |
+| Mi2 | 112; 96,844 | 101; 30,145 | 137; 126,291 | 143; 374,500 | 162; 10,002 | 57 | 61,457; 5,616 | 1,434; 222 |
+| Mi6 (final) | 113; 104,844 | 102; 36,145 | 137; 128,291 | 143; 376,000 | 162; 10,002 | 56 | 61,396; 5,594 | 1,432; 217 |
+
+M4 was checked on `outlow` at 3 reads only, where the tables are identical.
+
+**Final version on other data.** The inbred cohort `old`: 360 of 360 carriers at 3 and at 10 reads, as before, with 2,863 false bases for 3,865 and 3,010 for 5,013. The whole F2, 102 samples: 0.43 Mb falsely duplicated for 0.75, in 47 s for 37 and 141 MB for 175. `outlow` at 3 reads gives the same tables with 1 and 3 threads and with the samples shuffled. The tomato takes 165 s for 159.
+
+**Effect on the genotypes.** The 30 samples of `outlow` and `new` at 3 reads, with the segments of each version; fitted and called with one binary (56fc292c), without refinement, SNPs and indels against the simulated truth:
+
+| | | variant genotypes right | wrong | of these, false heterozygotes | `./.` |
+|---|---|---:|---:|---:|---:|
+| `outlow` | segments of 56fc292c | 204,685 | 54,838 | 4,195 | 56,906 |
+| | segments now | 204,429 | 54,991 | 4,055 | 56,523 |
+| `new` | segments of 56fc292c | 92,463 | 6,416 | 53 | 40,580 |
+| | segments now | 92,467 | 6,418 | 55 | 40,577 |
+
+In `outlow`, 256 fewer right genotypes (1 in 800), 349 more variants missed and 140 fewer false heterozygotes. 44 sites are no longer in the calls and 5 are new, of 19,386; 24 of the changed ones are in the two places that lost carriers: most likely because, with no carrier known there, the final filter drops the site for all samples (not traced). In `new` nothing changes but a handful of genotypes.
+
+### A mistake of this review: where the lost carriers of `outlow` are
+
+The review said that the wrong formulas are a large part of why duplications are missed in outbred cohorts. **They are not.** The carriers that change from one correction to another in `outlow` at 3 reads are all in two places: 5 kb with 20 carriers, copies that differ at 1 position in 100 (6 found before, 8 after M1 and M6, none after Mi2), and 20 kb (14 → 11). Every other place gives the same number in every version. In the 5 kb place, 40% of the differences are homozygous for the other allele in the samples with one copy, so little sets carriers apart; its result had not settled after 30 rounds in any version. The rows B (+10) and F (+8) of the first table were this one place. Row C (M3) is not: of the 28 carriers it changes, 12 are there and the rest in five others.
+
+### Decisions
+
+- **Unlisted positions are not given less weight when they share reads.** Listed sites are, because each is compared over all samples and counts for and against. Unlisted positions only add. Weighting them down while the bases that show nothing keep their full price makes a place with many differences speak against a second copy. Tried: tomato windows confirmed by all the reads fall from 61,557 to 58,187.
+- **M1 and M6 go together**, since both ask over which bases a difference could have been seen. They add 1,284 tomato windows that all the reads do not confirm, mostly single windows called patches of another copy's reads. Kept because the formulas are right. The cause is an older error that they expose, the next point.
+- **The other half of M2 is not applied.** A window is judged at any density of differences, but its unlisted positions keep the worth they have at the cohort's mean density. The exact form takes the tomato's unconfirmed windows from 5,629 to 3,046, but confirmed ones from 61,557 to 55,902, and a 200 kb duplication of 29 accessions at 6.0 Mb from 4,491 windows to 1,341. **This error pays for part of what M3 loses**: with M3's missing chance counted too, that duplication is back at 4,140. The two have to be corrected together (`doc/devel/todo.md`, topic 20).
+
+### Why the tomato does not settle
+
+Not because of Mi2. With 80 rounds, about 45 of its 504,000 sample windows still change each round, back and forth between inbred genome and patches of another copy's reads at the same few places; the totals barely move (61,359 found and 5,598 others, for 61,396 and 5,594). Halving the steps of two more quantities the samples pass each other did not help and was undone. `outlow` at 3 reads does settle, after 32 rounds and 44 more in the second pass: the ends of its segments move a few windows a round. It then has 111 carriers for 113. Left open.
+
+### Short contigs
+
+Contigs of any length are now used until their bases add up to the 40 Mb. What is left was measured on 12 inbred made-up samples of 0.8 Mb, cut in contigs, five of them with a 30 kb duplication (300 sample windows in all):
+
+| contigs of | coefficient, 30 reads | windows decided | duplicated windows found | coefficient, 3 reads | windows decided | duplicated windows found |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100 kb | 0.99 | 1.00 | 300 | 0.99 | 1.00 | 300 |
+| 20 kb | 0.99 | 1.00 | 300 | 0.95–0.97 | 0.90 | 295 |
+| 10 kb | 0.96–0.97 | 0.99 | 300 | 0.87–0.89 | 0.60 | 290 |
+| 4 kb | 0.82–0.84 | 0.32 | 300 | 0.70–0.72 | 0.09 | 282 |
+| 1 kb | 0.59–0.60 | 0.01 | 293 | 0.53–0.56 | 0.01 | 76 |
+
+Under 75 of 100 windows decided, the file marks the sample `untrustworthy` and calling uses its genome-wide coefficient, so the low values are not used. No false duplication was found at any length. Written as a limit in `spec/segments_file.md` §6.
+
+### Checks
+
+`cargo test --lib --tests`: 6,261 passed, 0 failed, 16 ignored. `cargo clippy`: nothing in the lines changed here; what it reports (standard-library float functions in test code, and warnings) is older. `rustfmt` clean on every file touched.

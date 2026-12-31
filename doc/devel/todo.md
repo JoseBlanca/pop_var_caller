@@ -909,7 +909,9 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   (review `segments_detection_2026-12-31.md`, M3). At each site where the copies differ, the chance
   that the sample's own copy has the same allele as the extra ones is left out, up to 1.1 log units
   against a duplication at each common variant. Of the 162 planted carriers of an outbred simulated
-  cohort at 3 reads, 27 are missed because of it (121 found, 148 with that chance counted).
+  cohort at 3 reads, 27 are missed because of it (121 found, 148 with that chance counted); about
+  12 of those are in one 5 kb place whose count changes with almost any correction, the rest in
+  five other places.
   Counting it calls 1.0 of the 5.9 Mb of homozygous introgressed blocks of an inbred cohort
   duplicated, for none today. The likely way out is a haplotype shared by several samples as a state of
   the place, like the duplication itself, in place of a loss at every site.
@@ -921,6 +923,13 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   2026-12-31, tomato at 3 reads: 3,046 windows not confirmed by all the reads for 5,629, but 55,902
   confirmed for 61,557, and a 200 kb duplication of 29 accessions at 6.0 Mb falls from 4,491 windows
   to 1,341. With the chance that M3 leaves out counted too, it is back at 4,140.
+- **open: the detection does not settle within its 30 rounds** in the tomato block (63 accessions, 3
+  reads) and in the outbred simulated cohort. In the cohort the edges of segments still move a few
+  windows a round: it settles after 32 rounds and 44 more in the second pass, with 111 carriers for
+  113. In the tomato about 45 of 504,000 sample windows still change per round after 80 rounds,
+  between inbred genome and patches of another copy's reads, at the same few places; the totals barely
+  move (61,359 windows confirmed for 61,396). It costs little today, but the second pass has nearly no rounds
+  left when the first used all 30. See the corrections in `segments_detection_2026-12-31.md`, Mi2.
 - **open:** a place shared by 52 accessions at 0.92–0.94 Mb; time and memory at thousands of
   samples; positions of the misplaced-read table's sites (needs a new census version);
   the SNP and indel fit is slow on outbred cohorts (over an hour
