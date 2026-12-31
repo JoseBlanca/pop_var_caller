@@ -1440,7 +1440,7 @@ fn the_settings_every_file_agrees_on(headers: &[&Header]) -> Result<Segmentation
 /// is not the run's has every observation on the wrong chromosome. The per-contig checksums are
 /// compared only where both sides carry one: a psp written from a `.fai`-only reference has
 /// none, and an absent digest is a check that could not be made rather than one that passed.
-fn refuse_a_file_against_another_reference(
+pub(crate) fn refuse_a_file_against_another_reference(
     header: &Header,
     reference: &ReferenceInfo,
 ) -> Result<(), RunError> {

@@ -7,7 +7,7 @@ use super::encoding::{
     decode_tail,
 };
 use super::{BlockPlace, SummaryBlock};
-use crate::psp::{ContigIdentity, PspReadError, PspReader};
+use crate::psp::{ContigIdentity, Header, PspReadError, PspReader};
 use crate::window_coverage::SampleHistogram;
 
 /// Why a psp gave no segment summary.
@@ -112,6 +112,12 @@ impl SegmentSummaryReader {
     #[must_use]
     pub fn sample(&self) -> &str {
         &self.psp.header().sample
+    }
+
+    /// The psp's header, which says what reference the sample was walked against.
+    #[must_use]
+    pub fn header(&self) -> &Header {
+        self.psp.header()
     }
 
     /// The contigs the blocks' identifiers index.

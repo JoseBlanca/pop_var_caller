@@ -100,6 +100,7 @@ pub use psp_caller::{
     OpenPspCohort, PspVariantCaller, SampleMisplacementShape, StoredCohortInputs,
     StoredCohortTallies, StoredSample,
 };
+pub(crate) use psp_caller::refuse_a_file_against_another_reference;
 #[cfg(test)]
 pub use psp_source::PspObservationSource;
 pub use psp_source::{PspSourceError, StoredSampleTallies};

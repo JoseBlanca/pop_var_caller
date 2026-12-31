@@ -42,7 +42,7 @@ mod pieces;
 mod read_split;
 mod track;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use fit::CohortRates;
 
@@ -52,6 +52,7 @@ use crate::calling::local_inbreeding::model::{
 use crate::calling::local_inbreeding::segments::changes_the_prior;
 use crate::fasta::ChromRefFetchError;
 use crate::raw_chrom_reader::RawChromReader;
+use crate::reference_info::sibling_fai_path;
 use crate::segment_summary::{SegmentSummaryError, SegmentSummaryReader};
 use crate::types::ContigId;
 use chain::{DENSE, DUPLICATED_IN_INBRED, FIXED, INBRED};
@@ -85,6 +86,9 @@ pub enum SegmentDetectionError {
     /// The reference cannot be read.
     #[error(transparent)]
     Reference(#[from] ChromRefFetchError),
+    /// The reference has no index beside it.
+    #[error("the reference has no index: {} is not there; `samtools faidx` makes one", path.display())]
+    NoReferenceIndex { path: PathBuf },
     /// Two psps were made against different references.
     #[error("{sample} and {other} have different contigs; write their psps against one reference")]
     DifferentContigs { sample: String, other: String },
@@ -235,7 +239,8 @@ pub enum DetectionProgress<'a> {
 ///
 /// # Errors
 ///
-/// A summary or the reference cannot be read, or the psps are of different references.
+/// A summary or the reference cannot be read, or the psps are of different references. **That the
+/// psps are of this reference is the caller's to check**: here contigs are looked up by name.
 pub fn detect_segments(
     readers: &mut [SegmentSummaryReader],
     reference: &Path,
@@ -253,6 +258,10 @@ pub fn detect_segments(
             sample: first.sample().to_owned(),
             other: other.sample().to_owned(),
         });
+    }
+    let index = sibling_fai_path(reference);
+    if !index.exists() {
+        return Err(SegmentDetectionError::NoReferenceIndex { path: index });
     }
     let mut walked: Vec<ContigId> = readers
         .iter()

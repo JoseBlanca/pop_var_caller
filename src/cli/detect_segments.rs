@@ -8,7 +8,8 @@
 //! the other samples are what tells a duplication from an uneven stretch of depth, and one human
 //! sample alone lost more true variants to its segments than false ones (112 against 74).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use clap::Args;
 use thiserror::Error;
@@ -17,6 +18,11 @@ use crate::calling::local_inbreeding::model::FEWEST_SAMPLES_FOR_COHORT_FREQUENCI
 use crate::cli::generate_psps::PSP_FILE_EXTENSION;
 use crate::cli::inbreeding_segments::{AutozygosityStepError, psp_set_digest_of, write_replacing};
 use crate::cli::psp_inputs::{PspArgumentRefusal, psps_named};
+use crate::reference_info::{
+    ReferenceCheck, ReferenceInfoCache, ReferenceInfoError,
+    read_reference_verifying_or_creating_fai,
+};
+use crate::run::{RunError, refuse_a_file_against_another_reference};
 use crate::segment_detection::file::{SampleInFile, text_of};
 use crate::segment_detection::{
     DetectionProgress, DetectionSettings, SegmentDetectionError, detect_segments,
@@ -92,6 +98,17 @@ pub enum DetectSegmentsCliError {
     #[error(transparent)]
     Summary(#[from] SegmentSummaryError),
 
+    #[error("reading the reference {}", path.display())]
+    Reference {
+        path: PathBuf,
+        #[source]
+        source: ReferenceInfoError,
+    },
+
+    /// A psp was not walked against the reference given.
+    #[error(transparent)]
+    AnotherReference(#[from] RunError),
+
     #[error("looking for the segments")]
     Detection(#[from] SegmentDetectionError),
 
@@ -158,6 +175,7 @@ pub fn run_detect_segments(args: &DetectSegmentsArgs) -> Result<(), DetectSegmen
             sample: twice.sample().to_owned(),
         });
     }
+    refuse_another_reference(&args.reference, &readers)?;
     let contig_names: Vec<String> = readers[0]
         .contigs()
         .iter()
@@ -184,6 +202,32 @@ pub fn run_detect_segments(args: &DetectSegmentsArgs) -> Result<(), DetectSegmen
         args.output.display(),
         crate::cli::run_output::elapsed_text(started.elapsed()),
     );
+    Ok(())
+}
+
+/// **The psps must be of this reference**, by its checksums, as calling requires: with another of the
+/// same contig names and lengths the GC content of every window would be wrong, and nothing would
+/// say so. The FASTA is read to its end, and its index is written if it has none.
+fn refuse_another_reference(
+    fasta: &Path,
+    readers: &[SegmentSummaryReader],
+) -> Result<(), DetectSegmentsCliError> {
+    let unreadable = |source| DetectSegmentsCliError::Reference {
+        path: fasta.to_path_buf(),
+        source,
+    };
+    let (mut reference, checked) = read_reference_verifying_or_creating_fai(
+        &Arc::new(ReferenceInfoCache::new()),
+        fasta.to_path_buf(),
+        ReferenceCheck::VerifyAgainstIndex,
+    )
+    .map_err(unreadable)?;
+    if let Some(checked) = checked {
+        reference = checked.join().map_err(unreadable)?;
+    }
+    for reader in readers {
+        refuse_a_file_against_another_reference(reader.header(), &reference)?;
+    }
     Ok(())
 }
 

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use rayon::prelude::*;
 
 use super::*;
+use crate::cli::{DetectSegmentsArgs, run_detect_segments};
 use crate::fasta::ContigEntry;
 use crate::locus_generation::{
     LocusKind, ReadWitness, SampleLocusObservations, SequenceObservation, SsrDetail,
@@ -360,4 +361,68 @@ fn a_pieces_evidence_is_what_the_files_hold() {
         assert_eq!(sample.reads[site][1] > 5, at < CARRIERS, "{at}");
     }
     assert!(!evidence.sites.iter().any(|it| it.position == WEAK + 1));
+}
+
+/// The command's arguments over the cohort's psps, with `reference`.
+fn command(cohort: &OnDisk, reference: PathBuf, output: &str) -> DetectSegmentsArgs {
+    DetectSegmentsArgs {
+        reference,
+        psps: cohort.psps.clone(),
+        output: cohort.directory.path().join(output),
+        force: false,
+        log: Some(cohort.directory.path().join(format!("{output}.log"))),
+        threads: 0,
+    }
+}
+
+/// **A reference with the same contigs and other bases is refused**, and its error says of which
+/// sample; the right one gives the segments file, and is indexed if it was not.
+#[test]
+fn the_command_refuses_another_reference_and_indexes_its_own() {
+    let cohort = the_cohort();
+    let other = cohort.directory.path().join("other.fa");
+    let mut contigs = [bases_of(0), bases_of(1)];
+    contigs[1].swap(4_700_000, 4_700_001);
+    contigs[1][4_700_002] = if contigs[1][4_700_002] == b'A' {
+        b'C'
+    } else {
+        b'A'
+    };
+    let _ = write_reference(&other, &contigs);
+    let refused = run_detect_segments(&command(&cohort, other, "other.txt"))
+        .expect_err("it is another reference");
+    let message = refused.to_string();
+    assert!(
+        message.contains("S0") && message.contains("different reference"),
+        "{message}"
+    );
+    assert!(!cohort.directory.path().join("other.txt").exists());
+
+    let index = sibling_fai_path(&cohort.reference);
+    std::fs::remove_file(&index).expect("the index was there");
+    let without_index = detect_segments(
+        &mut cohort.readers(),
+        &cohort.reference,
+        &DetectionSettings::default(),
+        |_| {},
+    )
+    .expect_err("the library makes no index");
+    assert!(
+        without_index.to_string().contains("reference.fa.fai"),
+        "{without_index}"
+    );
+    run_detect_segments(&command(&cohort, cohort.reference.clone(), "segments.txt"))
+        .expect("it runs");
+    assert!(index.exists());
+    let text = std::fs::read_to_string(cohort.directory.path().join("segments.txt"))
+        .expect("the segments file");
+    let duplicated: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("duplicated"))
+        .collect();
+    assert_eq!(duplicated.len(), CARRIERS);
+    assert!(
+        duplicated[0].starts_with("duplicated\tS0\tb\t5100001\t5140000\t4.00"),
+        "{duplicated:?}"
+    );
 }
