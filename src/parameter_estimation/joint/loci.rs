@@ -325,7 +325,7 @@ pub fn select_generic_positions(
     let mut kept = Vec::new();
     let mut current: Option<(ContigId, ContigHasher)> = None;
     for span in regions.spans() {
-        let hasher = match &current {
+        let hasher = match &mut current {
             Some((contig, hasher)) if *contig == span.contig => hasher,
             _ => {
                 let name = contig_names.get(span.contig.get() as usize).ok_or(
@@ -333,8 +333,9 @@ pub fn select_generic_positions(
                         contig: span.contig,
                     },
                 )?;
-                current = Some((span.contig, ContigHasher::new(name, seed)));
-                &current.as_ref().expect("just set").1
+                &mut current
+                    .insert((span.contig, ContigHasher::new(name, seed)))
+                    .1
             }
         };
         for position in span.start.get()..=span.end.get() {
@@ -930,15 +931,23 @@ mod tests {
         }
     }
 
+    /// The value is a hasher's that absorbs the name and then the position, whatever the name's
+    /// length: XXH3 takes short, middling and long inputs by different routes.
     #[test]
-    fn hoisting_the_contig_name_changes_no_hash() {
-        let hasher = ContigHasher::new("chr1", 42);
-        for position in [1_u64, 2, 1_000, u32::MAX as u64, u64::MAX] {
-            assert_eq!(
-                hasher.hash_position(position),
-                hash_position("chr1", position, 42),
-                "the hoisted hasher must agree with the one-off form at {position}"
-            );
+    fn a_position_is_hashed_as_the_contigs_name_and_then_the_position() {
+        for length in [1, 4, 7, 8, 30, 130, 231, 232, 500] {
+            let name = "chr1_KI270706v1_random/".repeat(22)[..length].to_string();
+            let mut hasher = ContigHasher::new(&name, 42);
+            for position in [1_u64, 2, 1_000, u32::MAX as u64, u64::MAX] {
+                let mut whole = Xxh3::with_seed(42);
+                name.hash(&mut whole);
+                position.hash(&mut whole);
+                assert_eq!(
+                    hasher.hash_position(position),
+                    whole.finish(),
+                    "{length}, {position}"
+                );
+            }
         }
     }
 

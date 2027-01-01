@@ -7,9 +7,8 @@
 //! enumerated first (`parameter_prepass_joint_loci.md` §3.2). That enumeration is this file.
 
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 
-use xxhash_rust::xxh3::Xxh3;
+use xxhash_rust::xxh3::xxh3_64_with_seed;
 
 use crate::region_typing::segment_criteria::SsrSegment;
 
@@ -166,7 +165,7 @@ impl StratumSampler {
 /// draws; and a fixed hash rather than a random number generator, so the same reference,
 /// seed and cap keep the identical loci on every machine and in every run.
 fn hash_locus(chrom: &str, start: u64, seed: u64) -> u64 {
-    ContigHasher::new(chrom, seed).into_hash_of(start)
+    ContigHasher::new(chrom, seed).hash_position(start)
 }
 
 /// **The hash both halves of the census's selection draw from**: a seeded XXH3 over a contig's
@@ -174,33 +173,32 @@ fn hash_locus(chrom: &str, start: u64, seed: u64) -> u64 {
 /// (`parameter_estimation::joint::loci`) keys a position. One type, so the two rest on one
 /// construction by structure rather than by two copies agreeing.
 ///
-/// The name is absorbed once; [`Self::hash_position`] then costs a clone of the hasher and one
-/// `u64`, which is what a walk along one contig wants. **The value does not depend on which
-/// method produced it** — the same bytes reach the same hasher in the same order — which the
-/// `hoisting_the_contig_name_changes_no_hash` test in `loci` pins.
+/// It holds the bytes the hash is over — the name, the `0xff` that ends a string's `Hash`, the
+/// position — and a position only changes the last eight. **They are hashed in one call, and not by a
+/// hasher cloned with the name absorbed**: the value is the same, but the clone copied over 500 bytes
+/// at each of a genome's positions, a minute and a half of every command that reads a human genome.
 #[derive(Clone)]
 pub struct ContigHasher {
-    base: Xxh3,
+    bytes: Vec<u8>,
+    seed: u64,
 }
 
 impl ContigHasher {
     pub fn new(contig_name: &str, seed: u64) -> Self {
-        let mut base = Xxh3::with_seed(seed);
-        contig_name.hash(&mut base);
-        Self { base }
+        let mut bytes = contig_name.as_bytes().to_vec();
+        bytes.push(0xff);
+        bytes.extend([0; size_of::<u64>()]);
+        Self { bytes, seed }
     }
 
-    /// The hash of `position` on this contig, keeping the hasher for the next position.
+    /// The hash of `position` on this contig.
     #[inline]
-    pub fn hash_position(&self, position: u64) -> u64 {
-        self.clone().into_hash_of(position)
-    }
-
-    /// The hash of `position` on this contig, for a one-off lookup that has no next position.
-    #[inline]
-    pub fn into_hash_of(mut self, position: u64) -> u64 {
-        position.hash(&mut self.base);
-        self.base.finish()
+    pub fn hash_position(&mut self, position: u64) -> u64 {
+        *self
+            .bytes
+            .last_chunk_mut()
+            .expect("made with room for a position") = position.to_ne_bytes();
+        xxh3_64_with_seed(&self.bytes, self.seed)
     }
 }
 
