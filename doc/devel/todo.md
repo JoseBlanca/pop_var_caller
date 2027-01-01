@@ -940,6 +940,14 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   alleles are common and the loss is large. Counting it everywhere is no fix: 4.9 Mb wrongly called
   duplicated for 0.6, nearly all where some samples have an introgressed block. The limit of 16 rounds
   hides most of it (`reviews/perf_segment_detection_2027-01-01.md`, section 6).
+- **closed 2027-01-01, not adopted: corrections for a haplotype that several samples share**, meant to
+  recover that duplication. The corrected model keeps it, and an outbred cohort of 12 variants a
+  kilobase ends with 2 kb wrongly called at 3 reads, for 36. But 150 outbred samples end with 2,067 kb
+  for 653, and the tomato keeps 49,900 of the 62,473 windows that all the reads confirm. No
+  combination tried beat today's model in every cohort
+  (`reports/shared_haplotype_first_tests_2027-01-01.md`).
+  Found on the way: in the 12-variant cohort at 3 reads today's model has 44 Mb wrong after 4 rounds and
+  0.2 after 8, so the limit of rounds should not go much below 16.
 - **open: the detection does not settle** (measured when the limit was 30 rounds) in the tomato block (63 accessions, 3
   reads) and in the outbred simulated cohort. In the cohort the edges of segments still move a few
   windows a round: it settles after 32 rounds and 44 more in the second pass, with 111 carriers for

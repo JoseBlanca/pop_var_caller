@@ -69,8 +69,37 @@ Carriers found; kilobases wrongly called duplicated, at most 16 rounds:
 
 `r` was not run on the tomato, the F2 or the cohorts of 150.
 
+## Stopping the swap
+
+Tried the same day, on top of `dhr` (`tmp/probe_back_2027-01-01.diff`). In a window where more samples have left the allele frequency than stayed, those who left come back:
+
+- **weight**: until they weigh as much as those who stayed. Coming back in full was worse in `outlow`: 981 kb false at 3 reads and 71 at 10, for 562 and 10.
+- **depth**: samples judged duplicated come back only as far as their depth, averaged over them all, is no more than that of those who stayed. Without this, a 5 kb duplication that 18 of 30 samples carry keeps 5 of them in `outlow` at 10 reads.
+- **teaching**: a sample that is back no longer teaches the others where the copies differ. Without this, `outhigh` at 3 reads has 8.7 Mb false, in places where all 30 samples are called.
+
+That last failure shows something of today's model. In `outhigh` at 3 reads it has 44 Mb false after 4 rounds and 0.2 Mb after 8. It recovers because the samples called leave the frequency, which falls to almost nothing, and the duplications then stop fitting.
+
+Carriers found; kilobases wrongly called duplicated, at most 16 rounds:
+
+| Cohort | Now | dhr | dhr and the rule |
+|---|---|---|---|
+| `new`, 3 reads, of 200 | 200; 8 | 200; 10 | 200; 10 |
+| `outlow`, 3 reads, of 162 | 117; 108 | 135; 355 | 133; 562 |
+| `outlow`, 10 reads, of 162 | 151; 138 | 151; 9 | 143; 10 |
+| `outhigh`, 3 reads, of 162 | 107; 36 | 100; 2,402 | 100; **2** |
+| `outhigh`, 10 reads, of 162 | 144; 384 | 140; 1,538 | 140; **9** |
+| 150 outbred, 3 reads, of 810 | 567; 653 | | 584; **2,067** |
+| 150 inbred, 3 reads, of 810 | 791; 22 | | 810; 60 |
+| F2, 1 read, nothing planted | 430 | | 430 |
+| tomato, 3 reads: windows all the reads confirm; others | 62,473; 6,237 | | **49,900**; 3,927 |
+
+1. **The swap was the cause in `outhigh`**: with the rule, its false calls are gone at both depths.
+2. **The rule is not enough elsewhere.** In `outlow` at 3 reads and in the 150 outbred samples the false calls are still inside the block that 30% of the samples carry, nearly all in samples without it (checked in `outlow`).
+3. **The tomato loses 20% of its confirmed windows**, 10% with `dh` alone. Most of the loss is in windows that 16 to 31 of the 63 samples carry now: more than half of those are lost. "Confirmed" means called by today's model with all the reads, so the comparison favours today's model; part of the loss could be false calls that both depths share.
+
+**Conclusion: not adopted.** No combination tried is better than today's model in all the cohorts.
+
 ## Not known
 
-- Whether stopping the swap would remove the remaining false calls. Nothing was tried. A rule has to keep the ordinary samples in the frequency while still letting out the carriers of a duplication that most samples have, such as D12 (60% of the cohort).
-- Why `d` loses 10 to 12% of the confirmed tomato windows.
+- How much of what the tomato loses is real duplications.
 - The effect on the genotypes: nothing was called.
