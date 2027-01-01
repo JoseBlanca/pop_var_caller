@@ -27,7 +27,7 @@ mod gatherer;
 mod reader;
 
 pub use gatherer::SegmentSummaryGatherer;
-pub use reader::{SegmentSummaryError, SegmentSummaryReader, census_extent_in};
+pub use reader::{BlockBuffers, SegmentSummaryError, SegmentSummaryReader, census_extent_in};
 
 use crate::types::{ContigId, Position};
 

@@ -47,7 +47,7 @@ pub enum SegmentSummaryError {
 ///
 /// Opening reads the psp's header, block index and footer, as any reader of a psp does, and the
 /// summary's own head. [`read_block`](Self::read_block) then takes one seek and one read. No record
-/// is ever read, so what a cohort holds is one block a sample.
+/// is ever read, and a reader keeps nothing of a block: what a cohort holds is the blocks its caller does.
 #[derive(Debug)]
 pub struct SegmentSummaryReader {
     psp: PspReader,
@@ -56,6 +56,12 @@ pub struct SegmentSummaryReader {
     starts_at: u64,
     histogram: SampleHistogram,
     blocks: Vec<BlockExtent>,
+}
+
+/// **Working space of [`SegmentSummaryReader::read_block`]**, for any reader: kept by the caller, so that a
+/// cohort needs as many as the blocks it decodes at once and not one a sample.
+#[derive(Debug, Default)]
+pub struct BlockBuffers {
     compressed: Vec<u8>,
     columns: Columns,
 }
@@ -103,8 +109,6 @@ impl SegmentSummaryReader {
             starts_at,
             histogram,
             blocks,
-            compressed: Vec::new(),
-            columns: Columns::default(),
         })
     }
 
@@ -148,6 +152,7 @@ impl SegmentSummaryReader {
         &mut self,
         place: BlockPlace,
         block: &mut SummaryBlock,
+        buffers: &mut BlockBuffers,
     ) -> Result<(), SegmentSummaryError> {
         let Ok(at) = self.blocks.binary_search_by_key(&place, |held| held.place) else {
             block.clear_for(place);
@@ -156,11 +161,14 @@ impl SegmentSummaryReader {
         let extent = self.blocks[at];
         // The head's checksum and the sum of the lengths were checked at the opening, so this is
         // no longer than the trailer.
-        self.compressed
-            .resize(usize::try_from(extent.bytes).unwrap_or(usize::MAX), 0);
+        let BlockBuffers {
+            compressed,
+            columns,
+        } = buffers;
+        compressed.resize(usize::try_from(extent.bytes).unwrap_or(usize::MAX), 0);
         self.psp
-            .read_trailer_part(self.starts_at + extent.offset, &mut self.compressed)?;
-        decode_block(&self.compressed, place, &mut self.columns, block).map_err(|Damage(reason)| {
+            .read_trailer_part(self.starts_at + extent.offset, compressed)?;
+        decode_block(compressed, place, columns, block).map_err(|Damage(reason)| {
             SegmentSummaryError::Damaged {
                 path: self.path.clone(),
                 reason,

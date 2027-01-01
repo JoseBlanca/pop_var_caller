@@ -59,6 +59,8 @@ pub(super) struct OneCopyDepth {
     at: [AtLevel; LEVELS.len()],
     /// Bases of reference one read covers.
     pub read_span: f64,
+    /// How many of a window's bases have reads, where chance alone leaves the rest without.
+    covered_by_chance: f64,
 }
 
 /// **How a sample's depth scatters along its one-copy genome**, measured on it in every round.
@@ -87,6 +89,8 @@ struct AtLevel {
     sampling: f64,
     /// Its variance from the sample's local bias, over the mean squared.
     bias: f64,
+    /// `shown` to the power of -1/3, which the density of every window at this level is scaled by.
+    narrowed: f64,
 }
 
 /// The parts of the depth a patch adds at which it is tried.
@@ -137,8 +141,10 @@ pub(super) struct DepthFit {
 fn at_levels(one_copy_reads: f64, read_span: f64, bias_variance: f64) -> [AtLevel; LEVELS.len()] {
     LEVELS.map(|level| {
         let reads = level * one_copy_reads;
+        let shown = reads_a_base(reads) / reads_a_base(one_copy_reads);
         AtLevel {
-            shown: reads_a_base(reads) / reads_a_base(one_copy_reads),
+            shown,
+            narrowed: powf(shown, -1.0 / 3.0),
             sampling: scatter_of_covered_depth(reads, read_span, WINDOW),
             bias: growth(reads) * growth(reads) * bias_variance,
         }
@@ -300,6 +306,7 @@ impl OneCopyDepth {
             least_shown: 1.0 / reads_a_base(one_copy_reads),
             at,
             read_span,
+            covered_by_chance: WINDOW * -exp_m1(-one_copy_reads),
         })
     }
 
@@ -316,8 +323,7 @@ impl OneCopyDepth {
     /// The variance of the depth a window shows at one of [`LEVELS`], over its mean squared.
     fn variance(&self, level: usize, covered: f64) -> f64 {
         // Where fewer bases have reads than chance leaves with them, the rest cannot have any.
-        let expected = WINDOW * -exp_m1(-self.one_copy_reads);
-        self.at[level].sampling * (expected / covered).max(1.0) + self.at[level].bias
+        self.at[level].sampling * (self.covered_by_chance / covered).max(1.0) + self.at[level].bias
     }
 
     /// What a window whose depth is `relative` copies' worth shows, over what one copy does.
@@ -387,22 +393,28 @@ impl OneCopyDepth {
         let stretch = powf(shown, -2.0 / 3.0);
         let of = |level: usize| {
             let variance = self.variance(level, covered) * scatter.variance_factor;
-            let over = self.at[level].shown;
+            let AtLevel {
+                shown: over,
+                narrowed,
+                ..
+            } = self.at[level];
             let away = gamma_score(shown / over, variance);
-            let scale = (one_copy_variance / variance).sqrt() * powf(over, -1.0 / 3.0);
+            let scale = (one_copy_variance / variance).sqrt() * narrowed;
             (away, scale * stretch)
         };
+        let spread_left = left.sqrt();
         let likelihood = |(away, scale): (f64, f64), expected: Option<f64>| {
             let density = match expected {
                 None => exp(-0.5 * away * away),
                 Some(expected) => {
-                    exp(-0.5 * (away - expected) * (away - expected) / left) / left.sqrt()
+                    exp(-0.5 * (away - expected) * (away - expected) / left) / spread_left
                 }
             };
             (1.0 - UNINFORMATIVE_SHARE) * scale * density + says_nothing
         };
+        let one_copy = of(0);
         let mut levels = [None; DEPTHS];
-        levels[ONE_COPY_DEPTH] = Some(of(0));
+        levels[ONE_COPY_DEPTH] = Some(one_copy);
         for (at, level) in levels[PATCH_DEPTH + 1..][..COPY_NUMBERS]
             .iter_mut()
             .enumerate()
@@ -416,13 +428,13 @@ impl OneCopyDepth {
         let patch_levels: [[_; PARTS]; PATCH_SHARES] = std::array::from_fn(|share| {
             std::array::from_fn(|part| of(PATCH_LEVELS + share * PARTS + part))
         });
-        let patch_at = |expected: Option<f64>| {
-            let swapped = likelihood(of(0), expected);
+        // `swapped` is how likely one copy's depth is.
+        let patch_at = |swapped: f64, expected: Option<f64>| {
             patch_levels.map(|parts| {
                 0.5 * (swapped + mean(&parts.map(|level| likelihood(level, expected))))
             })
         };
-        let patch = patch_at(None);
+        let patch = patch_at(likelihood(one_copy, None), None);
         let patches = mean(&patch);
         // Without a copy here, as much as copies elsewhere happen to give: any depth is as likely, so a
         // stretch that keeps to one copy's depth speaks against it. Low depth is no sign of it: a copy
@@ -438,23 +450,34 @@ impl OneCopyDepth {
                     any_depth
                 }
         };
-        let mut alone = levels.map(|level| level.map_or(patches, |level| likelihood(level, None)));
-        alone[NONE_HERE_DEPTH] = none_here(alone[ONE_COPY_DEPTH]);
+        // By the depth this window has, where the patches' is `patches`.
+        let to_each = |expected: Option<f64>, patches: f64| {
+            let mut to =
+                levels.map(|level| level.map_or(patches, |level| likelihood(level, expected)));
+            to[NONE_HERE_DEPTH] = none_here(to[ONE_COPY_DEPTH]);
+            to
+        };
+        let alone = to_each(None, patches);
         // Slow drift makes a stretch agree with itself further than neighbours tell. What is left of it
         // weighs on the windows of a stretch, and not on a jump.
         let neighbours_count_as = (1.0 + alike) / (1.0 - alike);
         let along = (neighbours_count_as / scatter.windows_per_depth).min(1.0);
-        let likelihoods: DepthByMove = std::array::from_fn(|from| {
-            let expected = before
-                .filter(|_| from != NONE_HERE_DEPTH)
-                .map(|before| alike * before[from]);
-            let mut to = levels.map(|level| match level {
-                Some(level) => likelihood(level, expected),
-                None => mean(&patch_at(expected)),
-            });
-            to[NONE_HERE_DEPTH] = none_here(to[ONE_COPY_DEPTH]);
-            to
-        });
+        // A window without depth, or with no copy here, leads nowhere: the one after is judged alone.
+        let mut likelihoods: DepthByMove = [alone; DEPTHS];
+        if let Some(before) = before {
+            for from in 0..NONE_HERE_DEPTH {
+                // Two depths as far from the window before expect the same of this one: often a patch's and
+                // one copy's, and those cut at three deviations.
+                likelihoods[from] = match (0..from).find(|&other| before[other] == before[from]) {
+                    Some(other) => likelihoods[other],
+                    None => {
+                        let expected = Some(alike * before[from]);
+                        let patches = mean(&patch_at(likelihood(one_copy, expected), expected));
+                        to_each(expected, patches)
+                    }
+                };
+            }
+        }
         let stays = likelihoods[ONE_COPY_DEPTH][ONE_COPY_DEPTH];
         let by_move = std::array::from_fn(|from| {
             std::array::from_fn(|to| {
@@ -612,6 +635,38 @@ mod tests {
             .map(|(covered, summed)| f64::from(summed) / f64::from(covered))
             .collect();
         (windows, accumulator.finish().1)
+    }
+
+    /// **What a window says after each depth does not depend on how far the others are from the one
+    /// before**, though those as far share their results.
+    #[test]
+    fn depths_as_far_from_the_window_before_share_only_their_own_result() {
+        let depth = OneCopyDepth::for_tests(20.0, 0.15);
+        let at = |before: &FromEachDepth| {
+            depth
+                .fit_of(1.4, f64::from(WINDOW_BP), &SCATTER, Some(before))
+                .by_move
+        };
+        let mut before: FromEachDepth = [-3.0; DEPTHS];
+        before[ONE_COPY_DEPTH] = 1.5;
+        before[PATCH_DEPTH] = 1.5;
+        before[THREE] = -0.7;
+        let mixed = at(&before);
+        for from in 0..NONE_HERE_DEPTH {
+            let same = at(&[before[from]; DEPTHS]);
+            // Over another depth of the same row, as each call has its own one-copy likelihood.
+            let [one, other]: [usize; 2] = std::array::from_fn(|skipped| {
+                (0..NONE_HERE_DEPTH)
+                    .filter(|&to| to != from)
+                    .nth(skipped)
+                    .expect("there are more than two")
+            });
+            let (here, alone) = (
+                mixed[from][one] / mixed[from][other],
+                same[from][one] / same[from][other],
+            );
+            assert!((here / alone - 1.0).abs() < 1e-12, "{from}: {here} {alone}");
+        }
     }
 
     /// **Low depth is no sign of a patch**, whose depth is one copy's or more.

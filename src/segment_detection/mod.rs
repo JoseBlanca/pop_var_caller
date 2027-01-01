@@ -60,7 +60,7 @@ use crate::types::ContigId;
 use chain::{DENSE, DUPLICATED_IN_INBRED, FIXED, INBRED};
 use depth::OneCopyDepth;
 use evidence::{PieceEvidence, STARTING_COPY_DIVERGENCE, STARTING_DIVERSITY, read_piece};
-use fit::{PieceState, Round, SampleCounts, SampleRates};
+use fit::{PieceState, Round, SampleCounts, SampleRates, ScratchPool};
 use pieces::Piece;
 use read_split::{COPIES_BY_KIND, ReadLikelihoodTable};
 
@@ -126,6 +126,10 @@ pub struct DetectionSettings {
     /// Multiplies that number, to see what it does: 1.
     pub depth_correlation_factor: f64,
     /// Rounds at most, in the first pass and in each piece of the second.
+    ///
+    /// 16. Many cohorts never settle, and more rounds do not find more: in seven simulated cohorts of 30 to
+    /// 150 samples, 30 found no carrier more in any, and up to 47 fewer of 810, in nearly twice the time.
+    /// Twelve are too few: a quarter more sequence was wrongly called duplicated in two of them.
     pub most_rounds: usize,
     /// How much of the genome the first pass uses, in megabases; all of it where it has less.
     pub rates_mb: u32,
@@ -148,11 +152,11 @@ impl Default for DetectionSettings {
             own_copy_share: 0.05,
             depth_stretch_windows: 20,
             depth_correlation_factor: 1.0,
-            most_rounds: 30,
+            most_rounds: 16,
             rates_mb: 40,
-            piece_mb: 5,
+            piece_mb: 10,
             overlap_mb: 1,
-            most_bytes_held: 4_000_000_000,
+            most_bytes_held: 1_000_000_000,
         }
     }
 }
@@ -353,6 +357,7 @@ pub fn detect_segments(
             },
         ),
         pieces: with_a_read(settings.piece_mb, settings.overlap_mb),
+        scratch: ScratchPool::default(),
     }
     .run(&mut read, &mut progress)
 }
@@ -371,6 +376,7 @@ struct Fit<'a> {
     rate_pieces: Vec<Piece>,
     /// The second pass's, in genome order.
     pieces: Vec<Piece>,
+    scratch: ScratchPool,
 }
 
 type ReadPiece<'r> = dyn FnMut(&Piece) -> Result<PieceEvidence, SegmentDetectionError> + 'r;
@@ -465,6 +471,7 @@ impl Fit<'_> {
                     &fitted.samples,
                     settings,
                     kind_of(fitted.rounds),
+                    &self.scratch,
                 );
                 for (sum, more) in counts.iter_mut().zip(of_piece) {
                     sum.add(more);
@@ -571,6 +578,7 @@ impl Fit<'_> {
                     samples,
                     self.settings,
                     kind_of(rounds),
+                    &self.scratch,
                 );
                 rounds += 1;
                 settled =

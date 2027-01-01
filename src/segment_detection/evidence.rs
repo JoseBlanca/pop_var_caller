@@ -14,8 +14,8 @@ use super::read_split::{ReadLikelihoodTable, capped_reads, chance_unseen, odds_a
 use super::{SegmentDetectionError, WINDOW_BP};
 use crate::float::{exp_m1, ln, ln_1p};
 use crate::segment_summary::{
-    AlleleReads, BlockPlace, DEPTH_WINDOW_BP, EvidenceAtPosition, SegmentSummaryReader,
-    ShownAllele, SummaryBlock,
+    AlleleReads, BlockBuffers, BlockPlace, DEPTH_WINDOW_BP, EvidenceAtPosition,
+    SegmentSummaryReader, ShownAllele, SummaryBlock,
 };
 use crate::types::Position;
 use crate::window_coverage::MIN_WINDOW_POSITIONS;
@@ -219,12 +219,18 @@ struct Shown {
     reads: [u8; 2],
 }
 
-/// One sample's reading of a block, reused from block to block.
+/// One sample's reading of a block, reused from block to block and from sample to sample.
 #[derive(Debug, Default)]
 struct BlockReading {
     block: SummaryBlock,
     shown: Vec<Shown>,
+    buffers: BlockBuffers,
 }
+
+/// **How many samples' blocks are decoded at once.** At 3 reads a position one takes a megabyte and a half,
+/// 4 GB in 2,500 samples. A cohort of more decodes each block twice: to choose the sites, which takes what
+/// all the samples show, and to read each sample at them.
+const SAMPLES_AT_A_TIME: usize = 128;
 
 /// The share of G and C among each window's bases; `bases` starts where a window does.
 #[must_use]
@@ -258,20 +264,17 @@ fn trial_shares(samples: usize) -> Vec<f64> {
 }
 
 /// **Choose the block's sites**: the alleles more likely to vary in this cohort than not, at a prior
-/// of [`STARTING_DIVERSITY`].
+/// of [`STARTING_DIVERSITY`]. `shown` is what all the `samples` show, in any order.
 fn choose_sites(
-    readings: &[BlockReading],
+    shown: &mut [Shown],
+    samples: usize,
     likelihoods: &ReadLikelihoodTable,
     shares: &[f64],
     first_position: u32,
     into: &mut Vec<CandidateSite>,
 ) {
-    let mut shown: Vec<Shown> = readings
-        .iter()
-        .flat_map(|reading| reading.shown.iter().copied())
-        .collect();
     shown.par_sort_unstable_by_key(|it| (it.key, it.reads));
-    let samples = readings.len() as f64;
+    let samples = samples as f64;
     let chosen: Vec<CandidateSite> = shown
         .chunk_by(|a, b| a.key == b.key)
         .filter(|group| {
@@ -296,6 +299,22 @@ fn choose_sites(
         })
         .collect();
     into.extend(chosen);
+}
+
+/// Read a block of some samples, each into a reading of its own.
+fn read_blocks(
+    readers: &mut [SegmentSummaryReader],
+    readings: &mut [BlockReading],
+    place: BlockPlace,
+) -> Result<(), SegmentDetectionError> {
+    readers
+        .par_iter_mut()
+        .zip(readings)
+        .try_for_each(|(reader, reading)| {
+            reader.read_block(place, &mut reading.block, &mut reading.buffers)?;
+            read_shown_alleles(reading);
+            Ok(())
+        })
 }
 
 /// One sample's block: its alleles that are not the reference's.
@@ -403,9 +422,28 @@ fn add_block(
     }
 }
 
-/// **Read one piece of a contig from every summary**, a megabase at a time: no more than one block
-/// a sample is ever decoded. `bases` are the piece's.
+/// **Read one piece of a contig from every summary**, a megabase and [`SAMPLES_AT_A_TIME`] at a time.
+/// `bases` are the piece's.
 pub(super) fn read_piece(
+    readers: &mut [SegmentSummaryReader],
+    piece: &Piece,
+    bases: &[u8],
+    depths: &[Option<OneCopyDepth>],
+    likelihoods: &ReadLikelihoodTable,
+) -> Result<PieceEvidence, SegmentDetectionError> {
+    read_piece_by(
+        SAMPLES_AT_A_TIME,
+        readers,
+        piece,
+        bases,
+        depths,
+        likelihoods,
+    )
+}
+
+/// [`read_piece`], with the blocks of no more than `at_a_time` samples decoded at once.
+pub(super) fn read_piece_by(
+    at_a_time: usize,
     readers: &mut [SegmentSummaryReader],
     piece: &Piece,
     bases: &[u8],
@@ -423,23 +461,24 @@ pub(super) fn read_piece(
         ..PieceEvidence::default()
     };
     let mut readings: Vec<BlockReading> = Vec::new();
-    readings.resize_with(readers.len(), BlockReading::default);
+    readings.resize_with(readers.len().min(at_a_time), BlockReading::default);
+    let in_one_go = readers.len() <= at_a_time;
+    let mut shown: Vec<Shown> = Vec::new();
     for (at, number) in piece.blocks.clone().enumerate() {
         let place = BlockPlace {
             contig: piece.contig,
             number,
         };
-        readers
-            .par_iter_mut()
-            .zip(&mut readings)
-            .try_for_each(|(reader, reading)| {
-                reader.read_block(place, &mut reading.block)?;
-                read_shown_alleles(reading);
-                Ok::<(), SegmentDetectionError>(())
-            })?;
+        shown.clear();
+        for some in readers.chunks_mut(at_a_time) {
+            let readings = &mut readings[..some.len()];
+            read_blocks(some, readings, place)?;
+            shown.extend(readings.iter().flat_map(|reading| &reading.shown));
+        }
         let before = evidence.sites.len();
         choose_sites(
-            &readings,
+            &mut shown,
+            readers.len(),
             likelihoods,
             &shares,
             place.first_position().get() as u32,
@@ -448,23 +487,30 @@ pub(super) fn read_piece(
         let sites = &evidence.sites[before..];
         let first = at * WINDOWS_IN_BLOCK;
         let windows = first..(first + WINDOWS_IN_BLOCK).min(gc.len());
-        evidence
-            .samples
-            .par_iter_mut()
-            .zip(&readings)
-            .zip(depths)
-            .for_each(|((sample, reading), depth)| {
-                add_block(
-                    sample,
-                    reading,
-                    sites,
-                    windows.clone(),
-                    starts_at,
-                    &gc,
-                    depth.as_ref(),
-                    likelihoods,
-                );
-            });
+        for ((some, samples), depths) in readers
+            .chunks_mut(at_a_time)
+            .zip(evidence.samples.chunks_mut(at_a_time))
+            .zip(depths.chunks(at_a_time))
+        {
+            let readings = &mut readings[..some.len()];
+            if !in_one_go {
+                read_blocks(some, readings, place)?;
+            }
+            samples.par_iter_mut().zip(&*readings).zip(depths).for_each(
+                |((sample, reading), depth)| {
+                    add_block(
+                        sample,
+                        reading,
+                        sites,
+                        windows.clone(),
+                        starts_at,
+                        &gc,
+                        depth.as_ref(),
+                        likelihoods,
+                    );
+                },
+            );
+        }
     }
     evidence.index_sites();
     evidence.measure_reachable();
@@ -501,15 +547,13 @@ mod tests {
             AlleleReads::for_tests(Position(1_000_001), [5, 0, 0, 0, 0, 6]),
             AlleleReads::for_tests(Position(1_000_750), [4, 0, 0, 5, 0, 5]),
         ];
-        let readings: Vec<BlockReading> = (0..4)
-            .map(|_| BlockReading {
-                shown: stored.iter().flat_map(|it| shown_at(it, first)).collect(),
-                ..BlockReading::default()
-            })
+        let mut shown: Vec<Shown> = (0..4)
+            .flat_map(|_| stored.iter().flat_map(|it| shown_at(it, first)))
             .collect();
         let mut sites = Vec::new();
         choose_sites(
-            &readings,
+            &mut shown,
+            4,
             &ReadLikelihoodTable::new(),
             &trial_shares(4),
             1_000_001,

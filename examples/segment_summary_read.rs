@@ -17,8 +17,8 @@
 use pop_var_caller::locus_generation::{LocusKind, ReadWitness};
 use pop_var_caller::psp::PspReader;
 use pop_var_caller::segment_summary::{
-    BlockPlace, EvidenceAtPosition, SegmentSummaryGatherer, SegmentSummaryReader, ShownAllele,
-    SummaryBlock, census_extent_in,
+    BlockBuffers, BlockPlace, EvidenceAtPosition, SegmentSummaryGatherer, SegmentSummaryReader,
+    ShownAllele, SummaryBlock, census_extent_in,
 };
 use pop_var_caller::types::{ContigId, Position};
 use pop_var_caller::window_coverage::histogram_line::write_the_histogram;
@@ -76,9 +76,10 @@ fn check(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut reader = SegmentSummaryReader::open(path)?;
     let places: Vec<BlockPlace> = reader.block_places().collect();
     let mut block = SummaryBlock::default();
+    let mut buffers = BlockBuffers::default();
     let (mut covered, mut depth, mut stored) = (0u64, 0u64, 0u64);
     for place in &places {
-        reader.read_block(*place, &mut block)?;
+        reader.read_block(*place, &mut block, &mut buffers)?;
         for window in 0..block.window_count() {
             covered += u64::from(block.covered_positions(window));
             depth += u64::from(block.depth_sum(window));
@@ -156,6 +157,7 @@ fn sites(path: &Path, contig: &str, sites: &str) -> Result<(), Box<dyn std::erro
         .ok_or("no such contig")?;
     let contig = ContigId(u32::try_from(contig)?);
     let mut block = SummaryBlock::default();
+    let mut buffers = BlockBuffers::default();
     let mut held: Option<BlockPlace> = None;
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     for line in std::fs::read_to_string(sites)?.lines() {
@@ -163,7 +165,7 @@ fn sites(path: &Path, contig: &str, sites: &str) -> Result<(), Box<dyn std::erro
         let position = Position(position.parse()?);
         let place = BlockPlace::holding(contig, position);
         if held != Some(place) {
-            reader.read_block(place, &mut block)?;
+            reader.read_block(place, &mut block, &mut buffers)?;
             held = Some(place);
         }
         let shown = match base {
