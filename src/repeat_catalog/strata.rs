@@ -94,11 +94,27 @@ pub struct StratumSampler {
     cap: usize,
     seed: u64,
     counts: StratumCounts,
-    /// Per stratum, the kept loci with their hashes. Kept as a plain vector rather than a
-    /// `BinaryHeap` because `cap` is small and the max is scanned only when the vector is
-    /// full — the cost is `cap` comparisons on the rare replacement, against a heap's
-    /// allocation per stratum.
-    kept: HashMap<(u8, u64), Vec<(u64, SsrSegment)>>,
+    /// Per stratum, the kept loci with their hashes.
+    kept: HashMap<(u8, u64), Bucket>,
+}
+
+/// One stratum's kept loci, each with its hash, in no order.
+///
+/// **A plain vector and not a `BinaryHeap`**: the highest hash is looked for only after a
+/// replacement, and replacements are rare — about `cap · ln(loci / cap)` of them in a stratum.
+#[derive(Default)]
+struct Bucket {
+    loci: Vec<(u64, SsrSegment)>,
+    /// Where the highest hash is, once the bucket is full.
+    highest: usize,
+}
+
+impl Bucket {
+    fn find_the_highest(&mut self) {
+        self.highest = (0..self.loci.len())
+            .max_by_key(|&i| self.loci[i].0)
+            .expect("a full bucket is not empty");
+    }
 }
 
 impl StratumSampler {
@@ -124,22 +140,20 @@ impl StratumSampler {
 
         let value = hash_locus(locus.chrom(), locus.start(), self.seed);
         let bucket = self.kept.entry((period, repeat_count)).or_default();
-        if bucket.len() < self.cap {
-            bucket.push((value, locus));
+        if bucket.loci.len() < self.cap {
+            bucket.loci.push((value, locus));
+            if bucket.loci.len() == self.cap {
+                bucket.find_the_highest();
+            }
             return;
         }
 
         // Full: replace the highest hash, but only if this one is lower. Ties keep the
         // incumbent, which is what makes the result order-independent — two loci with the
         // same hash are the same locus, since the hash is over its coordinates.
-        let (worst_index, worst_value) = bucket
-            .iter()
-            .enumerate()
-            .map(|(i, (v, _))| (i, *v))
-            .max_by_key(|(_, v)| *v)
-            .expect("a full bucket is not empty");
-        if value < worst_value {
-            bucket[worst_index] = (value, locus);
+        if value < bucket.loci[bucket.highest].0 {
+            bucket.loci[bucket.highest] = (value, locus);
+            bucket.find_the_highest();
         }
     }
 
@@ -149,7 +163,7 @@ impl StratumSampler {
         let kept = self
             .kept
             .into_iter()
-            .map(|(stratum, mut loci)| {
+            .map(|(stratum, Bucket { mut loci, .. })| {
                 // Coordinate order, so a caller reads loci the way it reads everything else.
                 loci.sort_by_key(|(_, locus)| locus.start());
                 (stratum, loci.into_iter().map(|(_, locus)| locus).collect())
