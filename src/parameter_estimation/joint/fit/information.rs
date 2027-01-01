@@ -82,8 +82,8 @@ use super::BetaQuadrature;
 use super::expectation::{
     BranchShares, MAX_CANDIDATES, PassModel, Scratch, candidate_read_probability,
     candidate_read_probability_slope, class_rate, expected_reference_reads,
-    genotype_frequencies_slope_in_excess, genotype_frequencies_slope_in_frequency,
-    reference_read_probability, reference_read_probability_slope,
+    genotype_frequencies_slope_in_excess, reference_read_probability,
+    reference_read_probability_slope,
 };
 
 /// How far each shape is moved, relative to itself, when [`RuleSlopes`] differences the rule.
@@ -270,6 +270,10 @@ pub(super) struct PositionScores {
     /// `[node]` — how the genotype prior moves with the homozygote excess at each node's
     /// frequency; scratch for the segregating branch alone, refilled on every call to it.
     node_along_excess: Vec<[f64; 3]>,
+    /// `[node]` — one sample's probability of its reads at each node, and one of its slopes there;
+    /// scratch, refilled for every sample.
+    node_total: Vec<f64>,
+    node_term: Vec<f64>,
 }
 
 impl PositionScores {
@@ -287,6 +291,8 @@ impl PositionScores {
             node_weight: Vec::new(),
             node_along_frequency: Vec::new(),
             node_along_excess: Vec::new(),
+            node_total: Vec::new(),
+            node_term: Vec::new(),
         }
     }
 
@@ -576,6 +582,8 @@ fn score_the_segregating_branch(
         node_weight,
         node_along_frequency,
         node_along_excess,
+        node_total,
+        node_term,
     } = into;
     let libraries = *libraries;
     // The sample loop below walks the rows and indexes the priors by `samples`; both come from
@@ -591,6 +599,8 @@ fn score_the_segregating_branch(
             .iter()
             .map(|&f| genotype_frequencies_slope_in_excess(f)),
     );
+    node_total.resize(nodes, 0.0);
+    node_term.resize(nodes, 0.0);
     for candidate in 0..scratch.candidates.len() {
         let multiplicity = scratch.ln_multiplicity[candidate];
         node_weight.clear();
@@ -607,47 +617,58 @@ fn score_the_segregating_branch(
         // term's slope in `f` over the term, summed in the samples' order.
         node_along_frequency.clear();
         node_along_frequency.resize(nodes, 0.0);
-        // **Sample by sample, and node by node within a sample**: a sample's likelihoods and its
+        // **Sample by sample, and every node within a sample**: a sample's likelihoods and its
         // libraries' read slopes are the same at every node, so they are read once a sample. Each
         // slot of a sample's row still takes its nodes' terms in the nodes' order, and each node's
         // slope in the frequency its samples' terms in the samples' order — the same sums.
         for (s, row) in rows.iter_mut().enumerate() {
-            let lik = &scratch.lik[scratch.ell_at(class, candidate, s)..][..3];
-            let excess = model.parameters.hom_excess[s];
-            let own = &model.group_index[s];
+            let base = scratch.ell_at(class, candidate, s);
+            let lik: [f64; 3] = scratch.lik[base..base + 3].try_into().expect("three");
+            let prior = quadrature.priors_of(s).map(|prior| &prior[..nodes]);
+            let prior_slope = quadrature.prior_slopes_of(s).map(|slope| &slope[..nodes]);
+            let node_along_excess = &node_along_excess[..nodes];
+            // **Every node at once, several an instruction**, and then each of the row's slots
+            // takes them in order. A node without weight, or whose terms are all zero, adds zero.
+            let total = &mut node_total[..nodes];
+            let term = &mut node_term[..nodes];
+            let at_node = &node_weight[..nodes];
+            let along_frequency = &mut node_along_frequency[..nodes];
             for node in 0..nodes {
-                let at_node = node_weight[node];
-                if at_node == 0.0 {
-                    continue;
+                let sum =
+                    prior[0][node] * lik[0] + prior[1][node] * lik[1] + prior[2][node] * lik[2];
+                let along_f = prior_slope[0][node] * lik[0]
+                    + prior_slope[1][node] * lik[1]
+                    + prior_slope[2][node] * lik[2];
+                let scored = (at_node[node] != 0.0) & (sum > 0.0);
+                along_frequency[node] += if scored { along_f / sum } else { 0.0 };
+                // Dividing by infinity makes every term below zero where the node is not scored.
+                total[node] = if scored { sum } else { f64::INFINITY };
+            }
+            for node in 0..nodes {
+                let along_excess = &node_along_excess[node];
+                term[node] = at_node[node]
+                    * ((along_excess[0] * lik[0]
+                        + along_excess[1] * lik[1]
+                        + along_excess[2] * lik[2])
+                        / total[node]);
+            }
+            for &term in term.iter() {
+                row[sample::HOMOZYGOTE_EXCESS] += term;
+            }
+            // Each library's reads move with its own rate, weighted by the genotype posterior
+            // its sample's libraries share.
+            for (section, &library) in model.group_index[s].iter().enumerate() {
+                let at = read_slope_index(libraries, class, candidate, library, 0);
+                let slopes: [f64; 3] = read_slopes[at..at + 3].try_into().expect("three");
+                for node in 0..nodes {
+                    let reads = prior[0][node] * lik[0] * slopes[0]
+                        + prior[1][node] * lik[1] * slopes[1]
+                        + prior[2][node] * lik[2] * slopes[2];
+                    term[node] = at_node[node] * reads / total[node];
                 }
-                let f = quadrature.nodes[node];
-                let prior = &quadrature.priors[(node * samples + s) * 3..][..3];
-                let joint = [prior[0] * lik[0], prior[1] * lik[1], prior[2] * lik[2]];
-                let total = joint[0] + joint[1] + joint[2];
-                if total <= 0.0 {
-                    continue;
-                }
-                let prior_along_excess = &node_along_excess[node];
-                let excess_slope = (prior_along_excess[0] * lik[0]
-                    + prior_along_excess[1] * lik[1]
-                    + prior_along_excess[2] * lik[2])
-                    / total;
-                row[sample::HOMOZYGOTE_EXCESS] += at_node * excess_slope;
-                let prior_along_f = genotype_frequencies_slope_in_frequency(f, excess);
-                node_along_frequency[node] += (prior_along_f[0] * lik[0]
-                    + prior_along_f[1] * lik[1]
-                    + prior_along_f[2] * lik[2])
-                    / total;
-                // Each library's reads move with its own rate, weighted by the genotype posterior
-                // its sample's libraries share.
-                for (section, &library) in own.iter().enumerate() {
-                    let slopes = &read_slopes
-                        [read_slope_index(libraries, class, candidate, library, 0)..][..3];
-                    let mut reads = 0.0;
-                    for (weight, slope) in joint.iter().zip(slopes) {
-                        reads += weight * slope;
-                    }
-                    row[sample::rate(section, class)] += at_node * reads / total;
+                let slot = &mut row[sample::rate(section, class)];
+                for &term in term.iter() {
+                    *slot += term;
                 }
             }
         }
@@ -694,9 +715,13 @@ fn score_the_duplicated_branch(
         libraries,
         node_weight,
         node_along_frequency,
+        node_total,
+        node_term,
         ..
     } = into;
     let libraries = *libraries;
+    node_total.resize(nodes, 0.0);
+    node_term.resize(nodes, 0.0);
     for candidate in 0..scratch.candidates.len() {
         let multiplicity = scratch.ln_multiplicity[candidate];
         node_weight.clear();
@@ -712,29 +737,40 @@ fn score_the_duplicated_branch(
         node_along_frequency.resize(nodes, 0.0);
         // Sample by sample, node by node within a sample, as on the segregating branch.
         for (s, own) in group_index.iter().enumerate() {
-            let lik = &scratch.lik[scratch.ell_at(class, candidate, s)..][..3];
+            let base = scratch.ell_at(class, candidate, s);
+            let lik: [f64; 2] = scratch.lik[base..base + 2].try_into().expect("two");
             let odds = coverage_odds.get(s).copied().unwrap_or(1.0);
             // The numerator of this sample's term's slope in the carrier frequency, the same at
             // every node; divided by each node's `total` below.
             let frequency_slope_numerator = odds * lik[1] - lik[0];
             let row = &mut rows[s];
+            let frequency = &carrier.nodes[..nodes];
+            let total = &mut node_total[..nodes];
+            let term = &mut node_term[..nodes];
+            let at_node = &node_weight[..nodes];
+            let along_frequency = &mut node_along_frequency[..nodes];
             for node in 0..nodes {
-                let at_node = node_weight[node];
-                if at_node == 0.0 {
-                    continue;
+                let q = frequency[node];
+                let sum = (1.0 - q) * lik[0] + q * odds * lik[1];
+                let scored = (at_node[node] != 0.0) & (sum > 0.0);
+                along_frequency[node] += if scored {
+                    frequency_slope_numerator / sum
+                } else {
+                    0.0
+                };
+                total[node] = if scored { sum } else { f64::INFINITY };
+            }
+            for (section, &library) in own.iter().enumerate() {
+                let at = read_slope_index(libraries, class, candidate, library, 0);
+                let slopes: [f64; 2] = read_slopes[at..at + 2].try_into().expect("two");
+                for node in 0..nodes {
+                    let q = frequency[node];
+                    let reads = (1.0 - q) * lik[0] * slopes[0] + q * odds * lik[1] * slopes[1];
+                    term[node] = at_node[node] * reads / total[node];
                 }
-                let q = carrier.nodes[node];
-                let joint = [(1.0 - q) * lik[0], q * odds * lik[1]];
-                let total = joint[0] + joint[1];
-                if total <= 0.0 {
-                    continue;
-                }
-                node_along_frequency[node] += frequency_slope_numerator / total;
-                for (section, &library) in own.iter().enumerate() {
-                    let slopes = &read_slopes
-                        [read_slope_index(libraries, class, candidate, library, 0)..][..2];
-                    let reads = joint[0] * slopes[0] + joint[1] * slopes[1];
-                    row[sample::rate(section, class)] += at_node * reads / total;
+                let slot = &mut row[sample::rate(section, class)];
+                for &term in term.iter() {
+                    *slot += term;
                 }
             }
         }
@@ -5540,7 +5576,8 @@ mod tests {
         let step = 1e-6;
         for f in [0.01, 0.2, 0.5, 0.83] {
             for excess in [0.0, 0.3, 0.9] {
-                let along_f = genotype_frequencies_slope_in_frequency(f, excess);
+                let along_f =
+                    super::super::expectation::genotype_frequencies_slope_in_frequency(f, excess);
                 let along_excess = genotype_frequencies_slope_in_excess(f);
                 let up_f = genotype_frequencies(f + step, excess);
                 let down_f = genotype_frequencies(f - step, excess);
