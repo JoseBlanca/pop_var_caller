@@ -553,14 +553,7 @@ fn finish_from_row(
         debug_assert!(false, "a stored motif is not a valid motif: {e}");
         RejectionReason::NoCleanTrim
     })?;
-    SsrSegment::new(
-        chrom.to_string().into_boxed_str(),
-        tract_start,
-        tract_end,
-        motif,
-        purity,
-    )
-    .map_err(|e| {
+    SsrSegment::new(chrom.into(), tract_start, tract_end, motif, purity).map_err(|e| {
         debug_assert!(
             false,
             "the catalog built an invalid locus, so the arithmetic is wrong: {e} \

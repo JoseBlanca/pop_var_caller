@@ -53,6 +53,7 @@ use crate::read::input::{IngestError, SampleReads};
 use crate::reference_info::{ContigInfo, ReferenceInfo};
 use crate::region_typing::GenomeRegions;
 use crate::region_typing::RegionKind;
+use crate::region_typing::packed::SpanList;
 use crate::repeat_catalog::{GenomeSegments, ReadScope, RepeatCatalog, StrRepeatCriteria};
 use crate::run::psp_writer_line::{PspTrailer, PspWriterLine};
 use crate::types::{Bp, ContigId, GenomeRegion, Position, ReadGroupId};
@@ -177,7 +178,7 @@ pub struct CensusPlan {
     /// fit's mismapped class; this list is the difference between the two, and the gatherer's walk
     /// walks it as ordinary ground for the census only, beside the repeat ground it walks for the
     /// psp. Sorted, not overlapping; empty for a run that read no catalog.
-    pub str_flanks: Arc<Vec<GenomeRegion>>,
+    pub str_flanks: Arc<SpanList>,
 }
 
 /// **What a run chooses about its census**, as a person or a command supplies it.
@@ -310,7 +311,7 @@ impl CensusPlan {
             (Some(catalog), Some(criteria)) => {
                 str_window_flanks(catalog, criteria, &analysed).map_err(planned)?
             }
-            _ => Vec::new(),
+            _ => SpanList::default(),
         };
         Ok(Self {
             loci: Arc::new(loci),
@@ -371,15 +372,13 @@ impl CensusPlan {
             self.read_cap,
             self.depth_cap,
         );
-        for region in segmentation.segments() {
-            if region.kind == RegionKind::Generic {
-                writer.mark_walked(region.region);
-            }
+        for region in segmentation.segments().generic_regions() {
+            writer.mark_walked(region);
         }
         // The flanks the walk covers for the census alone ([`str_flanks`](Self::str_flanks)) are
         // walked too.
         for region in self.str_flanks.iter() {
-            writer.mark_walked(*region);
+            writer.mark_walked(region);
         }
         // **Satellites handed to the generic path are walked and called, and not counted**
         // (`--call-satellites` changes nothing in the fit, `command_line.md` §4.4.1).
@@ -954,16 +953,16 @@ fn str_window_flanks(
     catalog: &RepeatCatalog,
     criteria: &StrRepeatCriteria,
     analysed: &SelectableRegions,
-) -> Result<Vec<GenomeRegion>, SelectionError> {
-    let generic = |segments: GenomeSegments<'_>| -> Result<Vec<GenomeRegion>, SelectionError> {
-        let mut spans = Vec::new();
+) -> Result<SpanList, SelectionError> {
+    let generic = |segments: GenomeSegments<'_>| -> Result<SpanList, SelectionError> {
+        let mut spans = SpanList::default();
         for segment in segments {
             let segment = segment.map_err(SelectionError::Catalog)?;
             if segment.kind == RegionKind::Generic {
                 spans.push(segment.region);
             }
         }
-        spans.sort_by_key(|span| (span.contig, span.start));
+        spans.sort();
         Ok(spans)
     };
     let scope = ReadScope::Regions(analysed.spans());
@@ -981,18 +980,19 @@ fn str_window_flanks(
 }
 
 /// The parts of `from` that no span of `taken` covers; both sorted and each free of overlaps.
-fn subtract_spans(from: &[GenomeRegion], taken: &[GenomeRegion]) -> Vec<GenomeRegion> {
-    let mut out = Vec::new();
+fn subtract_spans(from: &SpanList, taken: &SpanList) -> SpanList {
+    let mut out = SpanList::default();
     let mut first = 0;
-    for span in from {
-        while first < taken.len()
-            && (taken[first].contig, taken[first].end) < (span.contig, span.start)
+    for span in from.iter() {
+        while taken
+            .get(first)
+            .is_some_and(|cut| (cut.contig, cut.end) < (span.contig, span.start))
         {
             first += 1;
         }
         let mut start = span.start.get();
-        for cut in taken[first..]
-            .iter()
+        for cut in taken
+            .iter_from(first)
             .take_while(|cut| (cut.contig, cut.start) <= (span.contig, span.end))
         {
             if cut.contig != span.contig {
@@ -1015,6 +1015,7 @@ fn subtract_spans(from: &[GenomeRegion], taken: &[GenomeRegion]) -> Vec<GenomeRe
             });
         }
     }
+    out.give_back_spare_memory();
     out
 }
 
@@ -1047,19 +1048,20 @@ mod tests {
         };
         // Before: ground 1..=100 and 121..=200 around a repeat at 101..=120, and 1..=50 on
         // contig 1. After: the repeat widened to 95..=126 on contig 0, and not at all on contig 1.
+        let list = |spans: &[GenomeRegion]| spans.iter().copied().collect::<SpanList>();
         let before = [span(0, 1, 100), span(0, 121, 200), span(1, 1, 50)];
         let after = [span(0, 1, 94), span(0, 127, 200), span(1, 1, 50)];
         assert_eq!(
-            subtract_spans(&before, &after),
-            vec![span(0, 95, 100), span(0, 121, 126)]
+            subtract_spans(&list(&before), &list(&after)),
+            list(&[span(0, 95, 100), span(0, 121, 126)])
         );
         // Widened on one side only, and a stretch the widening split in two.
         let after = [span(0, 1, 100), span(0, 127, 150), span(0, 160, 200)];
         assert_eq!(
-            subtract_spans(&before[..2], &after),
-            vec![span(0, 121, 126), span(0, 151, 159)]
+            subtract_spans(&list(&before[..2]), &list(&after)),
+            list(&[span(0, 121, 126), span(0, 151, 159)])
         );
-        assert!(subtract_spans(&before, &before).is_empty());
+        assert!(subtract_spans(&list(&before), &list(&before)).is_empty());
     }
 
     /// The two fixture contigs, as the fixture reference declares them.

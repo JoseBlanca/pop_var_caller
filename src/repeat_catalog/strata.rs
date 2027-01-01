@@ -228,7 +228,7 @@ mod tests {
             _ => b"CAG".to_vec(),
         };
         SsrSegment::new(
-            chrom.to_string().into_boxed_str(),
+            chrom.into(),
             start,
             start + copies * u64::from(period) - 1,
             Motif::new(&motif).expect("valid"),

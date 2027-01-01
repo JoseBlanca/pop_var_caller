@@ -30,6 +30,7 @@ use crate::read::input::cursor::CursorCounts;
 use crate::read::input::sample_cursor::SampleCursor;
 use crate::read::input::{IngestError, SampleIdentity, SampleReads};
 use crate::ref_seq::{RawRefSeq, RefSeqError};
+use crate::region_typing::packed::SpanList;
 use crate::region_typing::reference_runs::ReferenceRun;
 use crate::region_typing::segment_criteria::{Motif, SsrSegment};
 use crate::region_typing::{BundleMember, RegionKind, TypedRegion};
@@ -1776,7 +1777,7 @@ pub struct SampleLocusObservationsIterator<T> {
 /// generator ([`SampleLocusObservationsIterator::with_census_only_regions`]).
 struct CensusOnlyRegions {
     /// Sorted by contig and start, not overlapping.
-    regions: Arc<Vec<GenomeRegion>>,
+    regions: Arc<SpanList>,
     /// The first of `regions` not walked yet.
     next: usize,
     /// Loci walked and not yet taken. A census-only region is a few bases beside a repeat, so
@@ -1817,7 +1818,7 @@ impl<T> SampleLocusObservationsIterator<T> {
     ///
     /// `regions` must be sorted by contig and start and not overlap.
     #[must_use]
-    pub fn with_census_only_regions(mut self, regions: Arc<Vec<GenomeRegion>>) -> Self {
+    pub fn with_census_only_regions(mut self, regions: Arc<SpanList>) -> Self {
         self.census_only = Some(CensusOnlyRegions {
             regions,
             next: 0,
@@ -1853,7 +1854,7 @@ impl<T> SampleLocusObservationsIterator<T> {
         let Some(census_only) = self.census_only.as_mut() else {
             return Ok(());
         };
-        while let Some(region) = census_only.regions.get(census_only.next).copied() {
+        while let Some(region) = census_only.regions.get(census_only.next) {
             if through.is_some_and(|at| (region.contig, region.start) > at) {
                 break;
             }
