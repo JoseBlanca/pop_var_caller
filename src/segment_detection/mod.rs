@@ -126,6 +126,10 @@ pub struct DetectionSettings {
     /// Multiplies that number, to see what it does: 1.
     pub depth_correlation_factor: f64,
     /// Rounds at most, in the first pass and in each piece of the second.
+    ///
+    /// 16. Many cohorts never settle, and more rounds do not find more: in seven simulated cohorts of 30 to
+    /// 150 samples, 30 found no carrier more in any, and up to 47 fewer of 810, in nearly twice the time.
+    /// Twelve are too few: a quarter more sequence was wrongly called duplicated in two of them.
     pub most_rounds: usize,
     /// How much of the genome the first pass uses, in megabases; all of it where it has less.
     pub rates_mb: u32,
@@ -148,7 +152,7 @@ impl Default for DetectionSettings {
             own_copy_share: 0.05,
             depth_stretch_windows: 20,
             depth_correlation_factor: 1.0,
-            most_rounds: 30,
+            most_rounds: 16,
             rates_mb: 40,
             piece_mb: 10,
             overlap_mb: 1,

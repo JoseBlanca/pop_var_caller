@@ -300,6 +300,24 @@ Measured with the example program on 504 samples, the tomato block eight times, 
 
 **Not byte-identical everywhere.** The psps of the tomato block have reads only at 5 to 7 and 10 to 12 Mb, and the larger pieces take in the megabases without reads around them. There 3 of 67,906 duplicated windows change, 2 of 494,926 inbred ones, and the last decimals of some probabilities; and inbred segments are drawn out over the sequence without reads. On 30 Mb with reads throughout, nothing changed.
 
+### At most 16 rounds, adopted
+
+**Cohorts of 150 samples.** The owner asked for this check before adopting the limit. Two cohorts were simulated at 3 reads a position with the settings of `outlow` (outbred) and `new` (inbred), other seeds and 150 samples. 19 duplications have 810 carriers in all; "false" is sequence wrongly called duplicated, of 600 Mb.
+
+| Limit | Outbred: carriers found | Outbred: false | Inbred: carriers found | Inbred: false |
+|---|---|---|---|---|
+| 16 rounds | 567 | 653 kb | 791 | 22 kb |
+| 30 rounds | 520 | 628 kb | 790 | 23 kb |
+| 60 rounds | 494 | 636 kb | 791 (settled at 35) | 23 kb |
+
+So 16 rounds are not too few for a duplication to reach its carriers at this size. With 16, false sequence rises by 4% in the outbred cohort and carriers by 9%.
+
+**A common duplication is lost as the rounds go on.** Nearly all the difference is one of 20 kb that 90 of the 150 samples carry, with copies that differ at 1 base in 200: 75, 32 and 8 carriers found at 16, 30 and 60 rounds. The same happens in `outlow` at 10 reads to one of 5 kb that 18 of 30 samples carry, with 1 difference in 100: 15 carriers at 16 rounds and 2 at 30. In both the samples without the duplication often have the other copy's bases. This is an error of the model, which an early stop only hides; the cause was not traced (`doc/devel/todo.md`, topic 20).
+
+**Time and memory with everything**, `pvc` at 6 threads: the tomato block takes 34.5 s, for 66.4 at the start, and 846 MB, for 749; the F2, which settles sooner, 11.1 s for 19.9, and 196 MB for 386. The tomato's memory rises because pieces are longer: each thread's working space grows with them. At 3 threads it is 584 MB, and the segments file is the same.
+
+**Not tested:** cohorts of more than 150 samples.
+
 ## 7. Measurement plan
 
 1. H2, H4 and L2, one at a time: byte-identical segments, then instructions and system time.

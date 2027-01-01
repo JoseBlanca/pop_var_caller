@@ -933,15 +933,20 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   2026-12-31, tomato at 3 reads: 3,046 windows not confirmed by all the reads for 5,629, but 55,902
   confirmed for 61,557, and a 200 kb duplication of 29 accessions at 6.0 Mb falls from 4,491 windows
   to 1,341. With the chance that M3 leaves out counted too, it is back at 4,140.
-- **open: the detection does not settle within its 30 rounds** in the tomato block (63 accessions, 3
+- **open: a common duplication is lost as the rounds go on.** In a simulated outbred cohort of 150 samples
+  at 3 reads, one of 20 kb that 90 samples carry keeps 75, 32 and 8 of its carriers after 16, 30 and 60
+  rounds; its copies differ at 1 base in 200, and samples without it often have the other copy's bases.
+  The cause was not traced. The limit has been 16 rounds since 2027-01-01, which hides most of it
+  (`reviews/perf_segment_detection_2027-01-01.md`, section 6).
+- **open: the detection does not settle** (measured when the limit was 30 rounds) in the tomato block (63 accessions, 3
   reads) and in the outbred simulated cohort. In the cohort the edges of segments still move a few
   windows a round: it settles after 32 rounds and 44 more in the second pass, with 111 carriers for
   113. In the tomato about 45 of 504,000 sample windows still change per round after 80 rounds,
   between inbred genome and patches of another copy's reads, at the same few places; the totals barely
   move (61,359 windows confirmed for 61,396). It costs little today, but the second pass has nearly no rounds
-  left when the first used all 30. See the corrections in `segments_detection_2026-12-31.md`, Mi2.
+  left when the first used them all. See the corrections in `segments_detection_2026-12-31.md`, Mi2.
 - **open:** a place shared by 52 accessions at 0.92–0.94 Mb; time and memory at thousands of
-  samples; positions of the misplaced-read table's sites (needs a new census version);
+  samples (estimated in `perf_segment_detection_2027-01-01.md`, not run); positions of the misplaced-read table's sites (needs a new census version);
   the SNP and indel fit is slow on outbred cohorts (over an hour
   for 4 Mb at 10 reads, 2 threads).
 
