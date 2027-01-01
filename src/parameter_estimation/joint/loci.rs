@@ -26,7 +26,7 @@ use std::hash::{Hash, Hasher};
 use md5::{Digest, Md5};
 use xxhash_rust::xxh3::Xxh3;
 
-use crate::reference_info::{ContigInfo, ReferenceBasesObserver, ReferenceInfo};
+use crate::reference_info::{ContigInfo, ReferenceBasesObserver, ReferenceInfo, leading_bytes};
 use crate::region_typing::RegionKind;
 use crate::repeat_catalog::strata::ContigHasher;
 use crate::repeat_catalog::{
@@ -233,21 +233,23 @@ impl ReferenceBasesObserver for UnambiguousRuns {
         self.open_run = None;
     }
 
-    fn bases(&mut self, upper: &[u8]) {
-        for base in upper {
-            let position = self.next_position;
-            self.next_position += 1;
-            if matches!(base, b'A' | b'C' | b'G' | b'T') {
-                match &mut self.open_run {
-                    Some(run) if run.1 + 1 == position => run.1 = position,
-                    _ => {
-                        self.close_run();
-                        self.open_run = Some((position, position));
-                    }
-                }
-            } else {
+    fn bases(&mut self, mut upper: &[u8]) {
+        while !upper.is_empty() {
+            let unambiguous = leading_bytes(upper, |base| {
+                (base == b'A') | (base == b'C') | (base == b'G') | (base == b'T')
+            });
+            if unambiguous > 0 {
+                let start = self.next_position;
+                self.next_position += unambiguous as u64;
+                let run = self.open_run.get_or_insert((start, start));
+                run.1 = self.next_position - 1;
+            }
+            upper = &upper[unambiguous..];
+            if let [_, rest @ ..] = upper {
                 self.ambiguous_bases += 1;
+                self.next_position += 1;
                 self.close_run();
+                upper = rest;
             }
         }
     }
@@ -1092,6 +1094,35 @@ mod tests {
         );
         // The threshold's denominator is the mask's length, not the contig's.
         assert_eq!(regions.total_length(), Bp(12));
+    }
+
+    #[test]
+    fn the_unambiguous_mask_does_not_depend_on_how_the_bases_are_batched() {
+        // Runs of 1 to 200 bases, so that they start and end at every place of a batch.
+        let mut sequence = Vec::new();
+        for run in 1..=200_usize {
+            sequence.extend(b"ACGT".iter().cycle().take(run * 37 % 201));
+            sequence.extend(std::iter::repeat_n(b"NRY"[run % 3], run % 5));
+        }
+        let mut expected: Vec<GenomeRegion> = Vec::new();
+        for (position, base) in (1..).zip(&sequence) {
+            match expected.last_mut() {
+                _ if !b"ACGT".contains(base) => {}
+                Some(run) if run.end.0 + 1 == position => run.end.0 = position,
+                _ => expected.push(region(0, position, position)),
+            }
+        }
+        for batch in [1, 15, 16, 17, 333, sequence.len()] {
+            let mut mask = UnambiguousRuns::default();
+            mask.contig_started("chr1", 0);
+            for bases in sequence.chunks(batch) {
+                mask.bases(bases);
+            }
+            mask.close_run();
+            let ambiguous = sequence.iter().filter(|base| !b"ACGT".contains(base));
+            assert_eq!(mask.ambiguous_bases(), ambiguous.count() as u64);
+            assert_eq!(mask.into_selectable().unwrap().spans(), expected);
+        }
     }
 
     #[test]

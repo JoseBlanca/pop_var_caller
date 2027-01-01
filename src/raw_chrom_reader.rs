@@ -65,6 +65,7 @@ use std::path::{Path, PathBuf};
 use noodles_fasta::fai;
 
 use crate::fasta::ChromRefFetchError;
+use crate::reference_info::leading_bytes;
 
 /// Raw FASTA read chunk. Production's `STREAMING_REF_FILE_READ_CHUNK` is
 /// `pub(crate)`-invisible here; the value is the same 64 KiB and is not tuned.
@@ -243,15 +244,17 @@ fn read_raw_bases(
             ));
         }
         let mut consumed = 0usize;
-        for &b in available {
-            consumed += 1;
-            if b == b'\n' || b == b'\r' {
-                continue;
-            }
-            // Verbatim — NOT `canonicalise(b)`. See the fn docs.
-            dst.push(b);
-            if dst.len() >= want_total {
-                break;
+        while consumed < available.len() && dst.len() < want_total {
+            let rest = &available[consumed..];
+            // The rest of the line, or as much of it as is wanted.
+            let bases = leading_bytes(rest, |b| (b != b'\n') & (b != b'\r'));
+            let bases = bases.min(want_total - dst.len());
+            // Verbatim — NOT canonicalised. See the fn docs.
+            dst.extend_from_slice(&rest[..bases]);
+            consumed += bases;
+            // A line's end is passed over, unless the last base wanted came just before it.
+            if bases < rest.len() && dst.len() < want_total {
+                consumed += 1;
             }
         }
         reader.consume(consumed);
