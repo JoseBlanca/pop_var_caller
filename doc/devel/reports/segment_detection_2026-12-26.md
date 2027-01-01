@@ -1171,7 +1171,7 @@ whose detection is that of `principled` before the review; its fit converged aft
 | SNP wrong, with refinement | 1,498 | 1,484 | 1,534 |
 
 **400 inbred samples** (`natural_F0.9`). Segments and parameters of the older detection (1deb25cb); one of the two fits,
-at least, did not converge. The corrected detection has not been run on this cohort yet.
+at least, did not converge. The same cohort with the corrected detection is further down.
 
 | | without segments | with, 1deb25cb | with, all corrections |
 |---|---:|---:|---:|
@@ -1184,6 +1184,23 @@ at least, did not converge. The corrected detection has not been run on this coh
 
 **Before the correction, segments made 302 records of the inbred cohort disappear; now 4 do.** The 20 that were looked
 at are repeats. The defect was seven times larger here than in the outbred cohort.
+
+**The inbred cohort whole with all the corrections (2027-01-01)**: detection, fit (9 h 42 min on 14 threads) and calling.
+No duplications are simulated in it. The older detection marked 2.04 Mb as duplicated over the 400 samples; the corrected
+one marks 1,497 bases.
+
+| | without segments | with segments | without, refinement | with, refinement |
+|---|---:|---:|---:|---:|
+| records that pass the filter | 6,215 | 6,264 | 6,215 | 6,264 |
+| STR right | 1,310,875 | 1,312,504 | 1,332,464 | 1,333,566 |
+| STR wrong | 24,056 | 22,805 | 4,232 | 3,520 |
+| STR `./.` | 2,600 | 2,611 | 835 | 832 |
+| SNP right | 939,873 | 940,039 | 941,478 | 941,488 |
+| SNP wrong | 2,140 | 1,974 | 631 | 620 |
+| SNP `./.` | 96 | 96 | 0 | 1 |
+
+Calls without segments are those of 1deb25cb, whose filter does not know of stutter; part of the difference at STRs may be
+the filter's.
 
 **Detection, fit and calling, each with its own version**, `principled` (56fc292c) against `segments-review`:
 
