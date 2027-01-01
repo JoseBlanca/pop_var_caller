@@ -145,6 +145,9 @@ impl ContainerPrefetcher {
                         offset,
                         &*reference,
                     );
+                    // The thread may now wait for long, and there is one for each open file.
+                    #[cfg(feature = "alloc-mimalloc")]
+                    mimalloc_settings::return_what_this_thread_freed();
                 }
             })
             .expect("a thread for prefetching CRAM containers");
