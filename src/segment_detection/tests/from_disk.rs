@@ -498,3 +498,34 @@ fn psps_without_a_summary_are_refused_first() {
     named(refused.to_string());
     assert!(!output.exists());
 }
+
+/// **The summaries are read in the order of the samples' names, whatever the order the psps are named
+/// in**, so that the segments file does not depend on it; and two psps of one sample are refused
+/// even with others named between them.
+#[test]
+fn summaries_are_read_in_name_order_and_one_sample_twice_is_refused() {
+    use crate::cli::detect_segments::open_the_summaries;
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let contigs = [b"ACGT".repeat(50), b"ACGT".repeat(50)];
+    let info = write_reference(&directory.path().join("reference.fa"), &contigs);
+    let psp_of = |sample: usize, file: &str| {
+        let path = directory.path().join(file);
+        let mut writer = PspWriter::create(&path, header_of(sample, &info)).expect("a header");
+        writer.push(&a_record(0, 1, 1)).expect("a record");
+        let _ = writer
+            .finish_with_trailer_in_parts(&[b"", &SegmentSummaryGatherer::new().finish()])
+            .expect("it seals");
+        path
+    };
+    let mut psps = vec![psp_of(2, "a.psp"), psp_of(0, "b.psp"), psp_of(1, "c.psp")];
+    let names: Vec<String> = open_the_summaries(&psps)
+        .expect("they open")
+        .iter()
+        .map(|reader| reader.sample().to_owned())
+        .collect();
+    assert_eq!(names, ["S0", "S1", "S2"]);
+
+    psps.push(psp_of(2, "d.psp"));
+    let refused = open_the_summaries(&psps).expect_err("S2 is there twice");
+    assert!(refused.to_string().contains("S2"), "{refused}");
+}
