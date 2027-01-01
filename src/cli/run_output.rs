@@ -472,6 +472,44 @@ pub fn size_of_ground(bases: u64) -> String {
     }
 }
 
+/// **`path` with `.<process id>.<ending>` added**: the name of a scratch file of this process
+/// beside `path`. Two `estimate-parameters` runs given one `--output` (a job submitted twice)
+/// then never write each other's scratch. With one shared name, 28 of 30 such pairs of runs on
+/// six samples ended with one run stopped by `No such file or directory` on a scratch file the
+/// other had renamed or removed (review of 2026-12-25).
+pub(crate) fn scratch_beside(path: &Path, ending: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".{}.{ending}", std::process::id()));
+    PathBuf::from(name)
+}
+
+/// Write `bytes` to `path` through a temporary file beside it, so a reader never sees half a file.
+/// The temporary file is this process's own ([`scratch_beside`]).
+pub(crate) fn write_replacing(path: &Path, bytes: &[u8]) -> Result<(), FileNotWritten> {
+    let temporary = scratch_beside(path, "partial");
+    std::fs::write(&temporary, bytes).map_err(|source| FileNotWritten {
+        action: "writing",
+        path: temporary.clone(),
+        source,
+    })?;
+    std::fs::rename(&temporary, path).map_err(|source| FileNotWritten {
+        action: "renaming into place",
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// A result file could not be written.
+#[derive(Debug, thiserror::Error)]
+#[error("{action} {}", path.display())]
+pub struct FileNotWritten {
+    /// `writing` or `renaming into place`.
+    action: &'static str,
+    path: PathBuf,
+    #[source]
+    source: io::Error,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

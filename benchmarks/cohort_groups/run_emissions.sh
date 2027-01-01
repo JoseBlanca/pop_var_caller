@@ -5,13 +5,10 @@
 # order).
 #   run_emissions.sh <pvc binary> <reference.fa> <catalog.parquet> <psp dir> <out dir>
 #
-# **`estimate-parameters` makes the file since 2026-12-24**, when the inbreeding-segment estimate
-# moved into it: `PVC_AUTOZYGOSITY_KEEP_EMISSIONS=1` keeps the first pass's likelihoods beside
-# `--output`. Until then this script set `PVC_AUTOZYGOSITY=estimate` on `call-from-psps`, a word
-# the variable no longer takes, and took a parameters file as its fourth argument. There is no
-# such argument now: the likelihoods are computed under the parameters this same command fits
-# from the psps, which it leaves in <out>/params.toml with the segments file beside it. They are
-# the likelihoods the old script gave where the file handed to it was these psps' own fit.
+# `estimate-parameters --no-duplicated-segments` computes the likelihoods, under the parameters it
+# fits from the psps, which it leaves in <out>/params.toml with the segments file beside it;
+# `PVC_AUTOZYGOSITY_KEEP_EMISSIONS=1` keeps them beside `--output`. Without the flag, a cohort of
+# five samples or more finds its inbred segments before the fits and computes none.
 #
 # **The samples are in sample-name order, by bytes**, whatever order the psps are named in:
 # `estimate-parameters` sorts the cohort so. A psp is named for its sample by `generate-psps`,
@@ -31,5 +28,5 @@ if [[ -x /usr/bin/time ]]; then
 fi
 PVC_AUTOZYGOSITY_KEEP_EMISSIONS=1 ${timed[@]+"${timed[@]}"} "$PVC" estimate-parameters \
   --reference "$REF" --catalog "$CAT" "${args[@]}" --output "$OUT/params.toml" --threads 3 \
-  --log "$OUT/pvc.log" --force --quiet 2> "$OUT/time.txt"
+  --no-duplicated-segments --log "$OUT/pvc.log" --force --quiet 2> "$OUT/time.txt"
 ls -la "$OUT/params.toml.autozygosity_emissions.bin"

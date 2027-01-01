@@ -104,7 +104,7 @@ fn a_calling_run_writes_back_the_fit_starts_it_read() {
         repeat_tracts_left_out: None,
         snp_indel_fit: None,
         population_structure: None,
-        segments_file: None,
+        autozygosity: None,
     };
     let written = numbers.parameters_file(
         &read_groups,
@@ -115,7 +115,10 @@ fn a_calling_run_writes_back_the_fit_starts_it_read() {
 
     let with_none = TheRunsNumbers {
         snp_indel_fit_starts: None,
-        segments_file: Some("0123456789abcdef".to_owned()),
+        autozygosity: Some(crate::calling::parameters_file::Autozygosity {
+            segments_file: Some("0123456789abcdef".to_owned()),
+            by_sample: Vec::new(),
+        }),
         ..numbers
     };
     let written = with_none.parameters_file(
@@ -183,7 +186,7 @@ fn a_calling_run_writes_back_the_informational_tables_it_read() {
         repeat_tracts_left_out: None,
         snp_indel_fit: None,
         population_structure: None,
-        segments_file: None,
+        autozygosity: None,
     };
     let written = numbers.parameters_file(
         &read_groups,

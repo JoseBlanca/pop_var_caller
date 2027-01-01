@@ -432,7 +432,7 @@ struct RefinementParts {
     margin_density_thousandths: Option<u32>,
     path_agreement_bits: u64,
     reads_in_draw: bool,
-    /// Each sample's duplicated segments (`--segments`), in the run's sample order, so that the
+    /// Each sample's duplicated segments, in the run's sample order, so that the
     /// resumed run too leaves each sample as calling wrote it inside its own. Empty for a run given
     /// none.
     duplicated: Vec<Vec<DuplicatedParts>>,

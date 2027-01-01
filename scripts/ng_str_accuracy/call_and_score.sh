@@ -7,8 +7,7 @@
 # `psps`; give each build that changes how reads are measured its own, e.g. PSP_DIR=psps_<label>),
 # calls `call-from-psps` with the simulator's TRUE stutter (`true_stutter.parameters.toml`, one
 # stutter group per library — not a fit) and `--no-inbreeding-segments` (that file was written by
-# no `estimate-parameters`, so it does not say whether inbreeding segments were estimated, and
-# `call-from-psps` refuses it without the flag), with `--explain-loci` over the segments, writes
+# no `estimate-parameters`, so it names no segments file, and `call-from-psps` refuses it without the flag), with `--explain-loci` over the segments, writes
 # `<label>.vcf`, then scores GATK, main-as-of-4b528afe and every `x_*` label in the run with
 # `score_callers.py`. **Label your builds `x_<something>`**: only those are scored.
 #

@@ -1,9 +1,11 @@
 # ng — the segments file
 
-*Reference, 2026-12-27. Written by `pvc detect-segments`, read by `estimate-parameters --segments`
-and `call-from-psps --segments`. How the segments are found is in
+*Reference, 2026-12-27, revised 2027-01-01. Written by `pvc estimate-parameters` beside its parameters
+file, as `<output>.segments.tsv`, and read by `pvc call-from-psps`. `pvc dev detect-segments` writes it
+alone. How the segments are found is in
 [`../impl_plan/duplicated_and_inbred_segments.md`](../impl_plan/duplicated_and_inbred_segments.md)
-§4.1 and §7; the code is `src/segment_detection/file.rs`.*
+§4.1 and §7; the code is `src/segment_detection/file.rs` (the format) and
+`src/cli/segments_of_the_run.rs` (the file beside a parameters file).*
 
 ## 1. What it is for
 
@@ -23,16 +25,21 @@ The file also says how inbred each sample is **along its genome**: a selfed line
 almost everywhere, except where a segment came in from a recent cross. Calling uses the coefficient
 of the place it is calling.
 
-Both are optional. A run without the file treats each chromosome as one segment that is not
-duplicated, with the sample's genome-wide inbreeding coefficient.
+**Duplicated segments are looked for in cohorts of five samples or more.** In a smaller one the other
+samples are too few to tell a duplication from uneven depth, and the file has no duplicated segment. It
+says so in its third line, and calling then leaves duplications to its final filter.
+
+A run with `--defaults`, or of `call-from-alignments`, has no segments file. It treats each chromosome
+as one segment that is not duplicated, with the sample's genome-wide inbreeding coefficient.
 
 ## 2. An example
 
 Fields are separated by tabs; they are aligned here for reading.
 
 ```text
-##pvc-segments=1
+##pvc-segments=2
 ##psp-set-digest=d0f5f8638bf7f451
+##duplicated-segments=looked_for
 sample      C01  segments  0.787369  0.5143  0.9979  9500  2  2
 duplicated  C01  chr01     177001    182000  4.00    1.000
 duplicated  C01  chr01     415001    419500  3.00    0.999
@@ -49,8 +56,14 @@ C01 carries two duplicated segments, of 5,000 and 4,500 bases. It is inbred from
 **Positions are 1-based and both ends are inside.** Contigs are named as in the reference. Segments
 are whole windows of 500 bases, but for one that reaches the end of its contig, which ends there.
 
-The first two lines are the format, `1`, and the digest of the psps the segments were found in. The
-digest covers each psp's sample name and its closing record, in any order of the files.
+The first three lines are the format, `2`; the digest of the psps the segments were found in; and
+whether duplicated segments were looked for, `looked_for` or `not_looked_for`. The digest covers each
+psp's sample name and its closing record, in any order of the files.
+
+**The file is the same wherever the segments come from.** Where duplications were looked for, they and
+the inbred segments were found together, from the psps' summaries and before the fits. Where they were
+not, each sample's inbreeding along its genome was estimated after the fits, from the reads at the
+cohort's SNPs ([`local_autozygosity.md`](local_autozygosity.md)), and no `duplicated` line is written.
 
 Each sample has one `sample` line, followed by its own lines:
 
@@ -80,18 +93,52 @@ itself: calling multiplies it by the reads of that same place, which would other
 | `segments` | inbred segments were found and can be trusted | with its `inbreeding` lines |
 | `not_inbred` | no inbred segment was found | at its genome-wide coefficient |
 | `untrustworthy` | inbred and not inbred genome alternate more than 5 times a megabase, or fewer than 75 of every 100 windows are told apart | at its genome-wide coefficient |
-| `too_few_samples` | the cohort has fewer than 5 samples, and no segments were looked for; every sample has this outcome | at its genome-wide coefficient |
+| `declared` | the user gave the coefficient with `--inbreeding`, and duplications were not looked for, so nothing was estimated | at the coefficient given |
 
 The genome-wide coefficient is the one in the parameters file. A coefficient the user gave with
 `--inbreeding` is used everywhere, whatever the outcome.
 
 **Duplicated segments count whatever the outcome.**
 
-**The final filter uses another model where segments were looked for**, found or not: samples with one
-copy may carry either allele ([`hidden_paralog_filter.md`](hidden_paralog_filter.md) §3.2). With
-`too_few_samples` it is the filter of a run without the file.
+**The final filter uses another model where duplicated segments were looked for**, found or not:
+samples with one copy may carry either allele ([`hidden_paralog_filter.md`](hidden_paralog_filter.md)
+§3.2). With `not_looked_for` it is the filter of a run with `--defaults`.
 
-## 5. When a file is refused
+## 5. The file and its parameters go together
+
+**The parameters file names its segments file by digest**: `segments_file` in its `[autozygosity]`
+section. A run of `call-from-psps` looks for `<parameters>.segments.tsv` and refuses a file with another
+digest, so parameters are never used with the segments of another run. The section also tells the two
+kinds of run apart:
+
+| `[autozygosity]` in the parameters file | written by `estimate-parameters` | what `call-from-psps` does at ploidy 2 |
+|---|---|---|
+| `segments_file`, and no row | having looked for duplicated segments, and fitted each sample without its own | needs the segments file. `--no-inbreeding-segments` leaves only the inbreeding along the genome out |
+| `segments_file`, and a row a sample | not having looked for them: fewer than five samples, or `--no-duplicated-segments` | needs the segments file, unless `--no-inbreeding-segments` is given: it holds nothing else |
+| no `segments_file`, or no section | no: by a pvc older than 2027, or in the log of a run with `--defaults` | refuses, and says to run `estimate-parameters` again. With `--no-inbreeding-segments` it calls without segments |
+
+At another ploidy a file of the first kind is refused, and the others are used without segments.
+
+**The segments found before the fits are written before them.** The fits of a large cohort take hours.
+If they fail or are stopped, the next run is given the file left, with `--segments`, and does not look
+again:
+
+```text
+pvc estimate-parameters --reference g.fa --psp psps/ --output cohort.parameters.toml \
+    --segments cohort.parameters.toml.segments.tsv --force
+```
+
+`--segments` takes the file of `pvc dev detect-segments` too, and copies it beside the parameters file.
+
+**An existing segments file is not replaced without `--force`**, as the parameters file is not, and the
+run is refused before anything is read. The file named by `--segments` is the one exception.
+
+**A parameters file edited by hand is used with its segments.** The edit does not change the digest it
+names. Where the inbreeding was estimated after the fits, it was estimated under the values from before
+the edit.
+
+`call-from-psps` refuses a segments file that is not there or is not the one its parameters name. Both
+commands refuse one for these reasons:
 
 - **The psps are not the ones it was made from.** Each sample is judged beside the others, so its
   segments can change when a sample is added, removed or written again.
@@ -102,18 +149,14 @@ copy may carry either allele ([`hidden_paralog_filter.md`](hidden_paralog_filter
   outside 0 to below 1, a negative number of copies, `NaN`, or a contig whose first `inbreeding`
   line does not begin at position 1.
 - **It has a sample the psps do not.** The digest already refuses a file made from more or fewer
-  psps, so a subset of a cohort is never called with the whole cohort's file: run `detect-segments`
-  on the subset. A file with this run's digest and one more sample was altered.
-- **The parameters were fitted with another segments file, or this run was given none.** Such
-  parameters describe the samples without their duplicated segments. `[autozygosity]` in the
-  parameters file holds the digest of the segments file (`segments_file`), and so does the copy of
-  the numbers a calling run writes in its log.
-- **`call-from-alignments` is given parameters fitted with a segments file.** It has no `--segments`
-  and cannot leave a sample out. Write the psps with `generate-psps` and call them with
-  `call-from-psps --segments`, or fit the parameters again without `--segments`.
+  psps, so a subset of a cohort is never called with the whole cohort's file: run
+  `estimate-parameters` on the subset. A file with this run's digest and one more sample was altered.
+- **It is of format 1**, from before 2027. Run `estimate-parameters` again.
 
-Parameters fitted **without** a segments file can be used with one. The run warns that their numbers
-include the reads of the duplicated segments.
+`estimate-parameters --segments` also refuses a file whose third line says `not_looked_for`.
+`call-from-alignments` refuses parameters fitted without duplicated segments, because it cannot leave a
+sample out of them. Write the psps with `generate-psps` and call them with `call-from-psps`, or fit the
+parameters again with `--no-duplicated-segments`.
 
 ## 6. Limits
 

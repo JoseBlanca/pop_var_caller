@@ -189,6 +189,15 @@ supplied file cannot be paired with a run at a different ploidy without saying s
 > `estimate-parameters` left the step out, and no section in a file written before that date,
 > which `call-from-psps` refuses at ploidy 2 unless it is told `--no-inbreeding-segments`
 > ([`local_autozygosity.md`](local_autozygosity.md) §4.3). The format number did not change.
+>
+> **Amended 2027-01-01.** The section always names the segments file written with the parameters file,
+> by digest (`segments_file = "<16 hex digits>"`), and `call-from-psps` reads that file from beside it.
+> No row (`by_sample = []`) now says that the samples were fitted without their duplicated segments,
+> which were found before the fits. A row a sample says that duplicated segments were not looked for, and
+> that each sample's inbreeding along its genome was estimated after the fits. A file without
+> `segments_file` is refused at ploidy 2, unless the run is told `--no-inbreeding-segments`
+> ([`segments_file.md`](segments_file.md) §5). The format number did not change. The fingerprint of this
+> file that the segments file used to carry, mentioned below, is gone.
 
 **One multiplier on each read's own reported error probability**, per read group, with its warrant
 and the number of observations behind it.

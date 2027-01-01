@@ -246,6 +246,12 @@ The owner approved building the command, with three conditions:
 
 ### 7.1 The command
 
+**Since 2027-01-01 it is a step of `estimate-parameters`** (owner), which looks for the segments before its
+fits and writes them beside the parameters file. The command below is now `pvc dev detect-segments`, for
+looking at the segments without fitting, and `call-from-psps` has no `--segments`
+([`../spec/segments_file.md`](../spec/segments_file.md) §5,
+[`../spec/command_line.md`](../spec/command_line.md) §4.3.2).
+
 `pvc detect-segments --reference … --psp … --output segments.tsv`, between `generate-psps` and
 `estimate-parameters`. One text file for the cohort, with a line for each segment and one for each
 sample, tied to its psps by the digest that the inbred-segments file already uses. Below five samples

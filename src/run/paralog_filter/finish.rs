@@ -59,9 +59,9 @@ pub struct WhatTheOperatorAskedFor {
     /// `--hidden-dup-window`. `0` is the one genome-wide rate
     /// ([`crate::paralog::windowed_prior`]).
     pub window_bases: u64,
-    /// Whether the samples are left out in the segments they carry duplicated: the run was given a
-    /// segments file (`--segments`) of a cohort in which segments were looked for, whether any was
-    /// found or not. The filter then judges what is left with the model in which, under a duplication, the samples
+    /// Whether the samples are left out in the segments they carry duplicated: such segments were
+    /// looked for in the cohort, whether any was found or not. The filter then judges what is left
+    /// with the model in which, under a duplication, the samples
     /// with one copy may carry either allele. On 63 tomato lines at full depth, that model
     /// removes 27,785 heterozygotes the other keeps: 6.4 a site, a third of them with fewer than
     /// 3 variant reads in 10.

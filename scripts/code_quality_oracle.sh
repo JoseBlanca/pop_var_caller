@@ -394,18 +394,17 @@ one_pass() {
   local psps
   psps=$(psps_in_order tomato16/psps $(cd "$in/tomato" && ls *.bench.cram | head -n 16))
   [ "$(echo $psps | wc -w | tr -d ' ')" = 32 ] || die "expected 16 tomato16 psps, found: $psps"
-  # **The two routes are compared under a parameters file without inbreeding segments**:
-  # call-from-alignments calls without them, so with them the routes differ by design.
-  # PVC_AUTOZYGOSITY=off makes estimate-parameters leave the segments out, and the file then says
-  # none were estimated (`local_autozygosity.md` §6). The ordinary estimate, segments included,
-  # is tomato16-estimate-with-segments below, and the two calls after it use its file.
-  PVC_AUTOZYGOSITY=off \
+  # **The two routes are compared without segments**: call-from-alignments has none, so with them
+  # the routes differ by design. The fit does not look for duplicated ones, and the calls from psps
+  # do not use the inbred ones. A user's own run, with both, is tomato16-estimate-with-segments
+  # below, and the two calls after it use its files.
   step tomato16-estimate-parameters pvc estimate-parameters $tomato_ref $psps \
-    --output tomato16/parameters.toml --threads $threads --force --quiet \
+    --no-duplicated-segments --output tomato16/parameters.toml --threads $threads --force --quiet \
     --log logs/tomato16-estimate-parameters.pvc.log
   NG_WINDOW_COVERAGE_FILE=tomato16/from_psps.windows \
   step tomato16-call-from-psps pvc call-from-psps $tomato_ref $psps \
-    --parameters tomato16/parameters.toml --threads $threads --output tomato16/from_psps.vcf \
+    --parameters tomato16/parameters.toml --no-inbreeding-segments --threads $threads \
+    --output tomato16/from_psps.vcf \
     --force --quiet --log logs/tomato16-call-from-psps.pvc.log
   NG_WINDOW_COVERAGE_FILE=tomato16/from_alignments.windows \
   step tomato16-call-from-alignments pvc call-from-alignments $tomato_ref $tomato16_alignments \
@@ -564,10 +563,10 @@ artefacts() {
   # The windowed inbreeding's default run (2026-12-13), last so the lines above keep their places.
   echo "vcf tomato16/with_segments.vcf"
   echo "file tomato16/with_segments.parameters.toml"
-  echo "file tomato16/with_segments.parameters.toml.autozygosity_segments.tsv"
-  # The segments of the one-sample fits, which estimate-parameters writes since 2026-12-24.
-  echo "file hg002/parameters.toml.autozygosity_segments.tsv"
-  echo "file tomato3x/parameters.toml.autozygosity_segments.tsv"
+  echo "file tomato16/with_segments.parameters.toml.segments.tsv"
+  # The segments of the one-sample fits.
+  echo "file hg002/parameters.toml.segments.tsv"
+  echo "file tomato3x/parameters.toml.segments.tsv"
 }
 
 # digests OUT [KEEP_DIR] — one `digest NAME MD5` line per output, and the slice the run walked; with

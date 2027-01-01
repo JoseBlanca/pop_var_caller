@@ -126,6 +126,7 @@ fn args_over(cohort: &AVaryingCohort, psps: &Path, output: PathBuf) -> EstimateP
         sequencing_batches: None,
         start_from: None,
         segments: None,
+        no_duplicated_segments: false,
         threads: 0,
     }
 }

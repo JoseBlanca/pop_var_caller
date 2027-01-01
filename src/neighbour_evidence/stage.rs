@@ -89,7 +89,7 @@ pub struct NeighbourEvidenceDecision {
     /// the scratch directory a killed run could be resumed from. [`decide`] checks nothing; a
     /// command sets it before calling starts. It only warns, and changes no output.
     pub memory_watch: MemoryWatch,
-    /// Each sample's duplicated segments, in the run's sample order (`--segments`); empty for a run
+    /// Each sample's duplicated segments, in the run's sample order; empty for a run
     /// given none. A sample is left out of the records that touch one of its own.
     pub duplicated: Arc<[DuplicatedSegments]>,
 }

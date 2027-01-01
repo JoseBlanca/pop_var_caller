@@ -96,8 +96,8 @@ removing a worktree loses no commit.
   into principled, 30508df1 to 695823dd) `estimate-parameters` estimates the segments and
   `call-from-psps` only reads them**; `call-from-psps --no-inbreeding-segments` calls without
   them. The option `--inbreeding-segments estimate|use|estimate-and-call|off` of that morning
-  (branch `cohort-recipe`) and the estimating lock are gone; `PVC_AUTOZYGOSITY` takes only
-  `off`, read by `estimate-parameters`. For the owner, from the move: the first pass now runs
+  (branch `cohort-recipe`) and the estimating lock are gone; `PVC_AUTOZYGOSITY` took only
+  `off`, read by `estimate-parameters`, and is gone too since 2027-01-01 (topic 20). For the owner, from the move: the first pass now runs
   at the built-in calling options whatever a calling run is given (`local_autozygosity.md` §7);
   below five samples the step still runs in full; `scripts/code_quality_oracle.baseline` has to
   be recorded again (one more step, `tomato16-estimate-with-segments`); the scripts under
@@ -902,6 +902,12 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   calls are about as good as before. Worse than before: 220 carriers found for 240, of 324, in
   outbred cohorts at 3 reads, and 709 of the 27,376 heterozygotes of the outbred tomato accession
   that all reads confirm, lost at 3 reads.
+- **built on branch `fit-with-segments`, not merged (2027-01-01): one step for the user** (owner).
+  `estimate-parameters` looks for the segments before it fits, and writes them beside the parameters file;
+  `call-from-psps` reads them from there. `detect-segments` is under `pvc dev`. Cohorts of fewer than five
+  samples are fitted and called as before. Report
+  [`one_step_segments_2027-01-01.md`](reports/one_step_segments_2027-01-01.md), which also has the changes
+  the user guide needs.
 - **built on branch `filter-stutter`, not merged (2026-12-31): the final filter allows for stutter**
   ([report](reports/filter_stutter_2026-12-31.md)). With segments it took stutter for an extra copy and
   dropped real one-base repeats: 43 records in a simulated cohort of 400 outbred samples, none

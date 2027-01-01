@@ -1,9 +1,11 @@
-//! **The inbreeding segments, estimated at the end of `estimate-parameters`**
-//! (`doc/devel/ng/spec/local_autozygosity.md` §2, §6).
+//! **Each sample's inbreeding along its genome, estimated after the fits of a run that looked for no
+//! duplicated segment** (`doc/devel/ng/spec/local_autozygosity.md` §2, §6): one of fewer than five
+//! samples, or with `--no-duplicated-segments`. Every other run finds the inbred segments with the
+//! duplicated ones, before its fits ([`crate::cli::detect_segments`]).
 //!
-//! The segments need the fitted error model and each sample's genome-wide coefficient, so they
-//! come after the fits. Three things happen here, on the parameters file the fits have just
-//! built and before it is written:
+//! It needs the fitted error model and each sample's genome-wide coefficient, so it comes after the
+//! fits. Three things happen here, on the parameters file the fits have just built and before it is
+//! written:
 //!
 //! 1. **The first pass**: one walk over the psps' records, through calling's merge and candidate
 //!    selection, that stops at every two-allele SNP and writes each sample's genotype
@@ -14,10 +16,8 @@
 //!    (`read_stray.md` §3.3; [`first_pass_misplacement`](super::first_pass_misplacement)).
 //! 3. **The fit**: each sample's hidden Markov model, its segments, and its `[autozygosity]` row.
 //!
-//! **Until 2026-12-24 `call-from-psps` did this before it called**, and so wrote into its own
-//! input, held a lock against a second job doing the same, and needed an option to say which of
-//! several jobs sharing a parameters file estimated. `estimate-parameters` already runs once a
-//! cohort over the whole genome, which is what the segments need.
+//! A run that did look for duplicated segments comes here for the second step alone
+//! ([`fit_the_shallow_samples_tables`]), and only where it has a shallow sample.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,8 +28,8 @@ use rayon::prelude::*;
 use super::first_pass_misplacement::{self, MisplacementPlan};
 use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
 use crate::calling::local_inbreeding::emission_file::{
-    EmissionFileStats, EmissionFileWriter, LARGEST_PHRED, SiteHeader, SiteRow, likelihoods_of,
-    read_samples,
+    EmissionFileError, EmissionFileStats, EmissionFileWriter, LARGEST_PHRED, SiteHeader, SiteRow,
+    likelihoods_of, read_samples,
 };
 use crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods;
 use crate::calling::local_inbreeding::model::{
@@ -37,22 +37,76 @@ use crate::calling::local_inbreeding::model::{
     GenotypeFrequencySource, SampleInbreeding, evidence_of_inbreeding, fit_not_inbred, fit_sample,
     frequency_without_sample, judge_sample, segment_model_parameters,
 };
-use crate::calling::local_inbreeding::segments::{
-    DECLARED, SampleSegments, segments_file_text, segments_path_beside,
-};
+use crate::calling::local_inbreeding::segments::{DECLARED, SampleSegments};
 use crate::calling::parameters_file::{
     AutozygosityRow, FORMAT_THAT_ADDED_THE_MISPLACEMENT, ParametersFile, Warrant,
 };
 use crate::cli::calling_run;
-use crate::cli::inbreeding_segments::{
-    AutozygosityStepError, fingerprint_of, parsed, samples_by_outcome, scratch_beside,
-    untrustworthy_samples_listing, with_autozygosity,
-};
+use crate::cli::run_output::scratch_beside;
+use crate::cli::segments_of_the_run::{samples_by_outcome, untrustworthy_samples_listing};
 use crate::read::input::reference::OpenReference;
 use crate::reference_info::ReferenceInfo;
 use crate::run::{OpenPspCohort, PspVariantCaller, Segmentation, StoredCohortInputs};
-use crate::segment_detection::file::DuplicatedSegments;
+use crate::segment_detection::file::{DuplicatedSegments, SampleInFile};
 use crate::types::{GenomeRegion, InbreedingF};
+
+/// Why the walk over the psps after the fits, or the inbreeding estimated from it, stopped.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum AutozygosityStepError {
+    /// A measurement variable holds a word it does not take.
+    #[error("{variable}={value} is not a value it takes: use {takes}, or unset it")]
+    UnknownValue {
+        /// The variable.
+        variable: &'static str,
+        /// What it holds.
+        value: String,
+        /// What it takes.
+        takes: &'static str,
+    },
+    /// The scratch file of the pass over the psps could not be written or read.
+    #[error(transparent)]
+    Emission(#[from] EmissionFileError),
+    /// The parameters just fitted do not read back.
+    #[error("reading the parameters file {path}: {message}")]
+    ParametersFile {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong in it.
+        message: String,
+    },
+    /// The scratch file of the pass over the psps does not hold the sites the pass wrote.
+    #[error(
+        "{path} holds {read} sites, and the pass over the psps wrote {written} to it: the file \
+         changed while this run was using it, so no segments were estimated from it. Check that \
+         no other process writes there, and run `pvc estimate-parameters` again"
+    )]
+    EmissionsChanged {
+        /// The scratch file.
+        path: PathBuf,
+        /// Sites written to it.
+        written: u64,
+        /// Sites read back.
+        read: u64,
+    },
+    /// The walk over the psps could not be set up.
+    #[error("setting up the walk over the psps that comes after the fits")]
+    Calling(#[source] Box<calling_run::CallingRunError>),
+    /// That walk was refused, or stopped.
+    #[error("the walk over the psps that comes after the fits stopped")]
+    Run(#[source] Box<crate::run::RunError>),
+    /// The `[misplacement]` rows `estimate-parameters` just fitted do not fit the psps.
+    #[error("the [misplacement] rows fitted from the census do not fit these psps")]
+    ReadStray(#[source] crate::calling::read_stray::ReadStrayParametersError),
+}
+
+/// A parameters file's text as calling reads it.
+fn parsed(text: &str, path: &Path) -> Result<ParametersFile, AutozygosityStepError> {
+    ParametersFile::from_toml(text).map_err(|error| AutozygosityStepError::ParametersFile {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    })
+}
 
 /// **How much memory the fit's batch of samples' likelihoods may take**, in bytes, which sets how
 /// many samples one read of the emission file serves (spec §4.1): at 3 bytes a site a sample,
@@ -96,6 +150,23 @@ fn clusters_from_environment() -> Result<Clusters, AutozygosityStepError> {
 /// (`examples/autozygosity_probe.rs` reads the file). Unset, the file is removed after the fit.
 const KEEP_EMISSIONS_VARIABLE: &str = "PVC_AUTOZYGOSITY_KEEP_EMISSIONS";
 
+/// **The variables of this step that are set and do nothing in a run that looks for duplicated
+/// segments**, which estimates the inbreeding without this step.
+pub(super) fn warn_of_variables_without_effect() {
+    for variable in [
+        FORCED_PRIOR_VARIABLE,
+        CLUSTERS_VARIABLE,
+        KEEP_EMISSIONS_VARIABLE,
+    ] {
+        if std::env::var_os(variable).is_some_and(|value| !value.is_empty()) {
+            tracing::warn!(
+                "{variable} is set and does nothing in this run: it acts on the inbreeding \
+                 estimated after the fits, which a run with --no-duplicated-segments does"
+            );
+        }
+    }
+}
+
 /// Where the first pass's emissions are left when [`KEEP_EMISSIONS_VARIABLE`] asks to keep them:
 /// beside the parameters file. While the run uses them they are in a scratch file of its own
 /// ([`scratch_beside`]).
@@ -119,17 +190,18 @@ pub(super) struct WhatTheStepWalks<'a> {
     /// The ground the psps were walked over, cut by their repeat criteria.
     pub segmentation: Segmentation,
     /// Each sample's duplicated segments, in sample-name order, where it is taken as without reads;
-    /// empty for a run without a segments file.
+    /// empty for a run that looked for none.
     pub duplicated: Vec<DuplicatedSegments>,
 }
 
 /// What the step hands back for `estimate-parameters` to write.
 pub(super) struct EstimatedSegments {
-    /// The parameters file, with the first pass's `[misplacement]` rows and the
-    /// `[autozygosity]` section.
+    /// The parameters file, with the first pass's `[misplacement]` rows.
     pub file: ParametersFile,
-    /// The segments file's text, which goes beside the parameters file.
-    pub segments_text: String,
+    /// Its `[autozygosity]` rows, in sample-name order.
+    pub rows: Vec<AutozygosityRow>,
+    /// Each sample's lines of the segments file, in the same order.
+    pub samples: Vec<SampleInFile>,
 }
 
 /// **Estimate every sample's inbreeding segments under the parameters file `fitted_text`**, the
@@ -160,7 +232,7 @@ pub(super) fn estimate_the_segments(
     estimated
 }
 
-/// **The first pass for its misplacement tables alone**, on a run whose segments come from a file:
+/// **The first pass for its misplacement tables alone**, on a run that looked for duplicated segments:
 /// `fitted` with the rows of the samples too shallow to be fitted from their census.
 pub(super) fn fit_the_shallow_samples_tables(
     fitted: ParametersFile,
@@ -199,23 +271,27 @@ fn estimate_with_emissions_at(
 ) -> Result<EstimatedSegments, AutozygosityStepError> {
     let first = first_pass_over_the_psps(fitted_text, output, emission_path, walked)?;
 
-    // **The first pass's misplacement rows go into the file before the fingerprint is taken**
-    // (`read_stray.md` §3.3). The fingerprint leaves them out and keeps the rows the census fit
-    // wrote, which shaped the segments. The file is carried as text between the steps, as it
-    // was when each step read it back from the disk, so the bytes written do not depend on
-    // which command runs the step.
+    // The file is carried as text between the steps, as calling reads it, so that the fit sees the
+    // numbers calling will read.
     let file = parsed(fitted_text, output)?;
     let file = with_the_first_passs_tables(file, first.misplacement, output)?;
-    let fingerprint = fingerprint_of(file.clone(), &first.psps)?;
     let fit = fit_every_sample(emission_path, first.emission, &first.sample_names, &file)?;
+    let samples: Vec<SampleInFile> = fit
+        .segments
+        .into_iter()
+        .zip(&fit.rows)
+        .map(|(inbreeding, row)| SampleInFile {
+            duplicated: DuplicatedSegments::default(),
+            inbreeding,
+            switches_per_mb: row.expected_switches_per_mb,
+            decided_share: row.decided_share,
+        })
+        .collect();
 
-    let segments_path = segments_path_beside(output);
-    let segments_text = segments_file_text(fingerprint, &fit.segments, &first.contig_names);
     let total_segments: u64 = fit.rows.iter().map(|row| row.segments).sum();
     tracing::info!(
         "inbreeding segments: first pass {:.1} s over {} loci, {} two-allele SNP loci scored, {} \
-         sites kept, emission file {} bytes; fit {:.1} s in {} batch(es); {} segments, segments \
-         file {} ({} bytes)",
+         sites kept, emission file {} bytes; fit {:.1} s in {} batch(es); {} segments",
         first.seconds,
         first.loci,
         first.scored,
@@ -224,19 +300,18 @@ fn estimate_with_emissions_at(
         fit.seconds,
         fit.batches,
         total_segments,
-        segments_path.display(),
-        segments_text.len(),
     );
     tracing::info!(
         "inbreeding segments: samples by outcome: {}",
-        samples_by_outcome(&fit.segments)
+        samples_by_outcome(&samples)
     );
-    if let Some(listing) = untrustworthy_samples_listing(&fit.rows, &fit.segments) {
+    if let Some(listing) = untrustworthy_samples_listing(&samples) {
         tracing::warn!("{listing}");
     }
     Ok(EstimatedSegments {
-        file: with_autozygosity(file, fit.rows),
-        segments_text,
+        file,
+        rows: fit.rows,
+        samples,
     })
 }
 
@@ -245,8 +320,6 @@ struct FirstPassOutcome {
     emission: EmissionFileStats,
     /// The samples, in the walk's order: by name.
     sample_names: Vec<String>,
-    contig_names: Vec<String>,
-    psps: Vec<PathBuf>,
     seconds: f64,
     /// Loci the merge built, and of them the two-allele SNP loci scored.
     loci: u64,
@@ -291,7 +364,6 @@ fn first_pass_over_the_psps(
     let cohort = OpenPspCohort::open(walked.psps)
         .map_err(run)?
         .in_sample_name_order();
-    let contigs = walked.reference.contig_list();
     let reference = OpenReference::new(Arc::clone(&walked.reference));
 
     let mut numbers = calling_run::run_parameters_from_text(
@@ -382,12 +454,6 @@ fn first_pass_over_the_psps(
         caller.with_duplicated_segments(walked.duplicated)
     };
     let sample_names: Vec<String> = caller.sample_names().map(str::to_owned).collect();
-    let contig_names: Vec<String> = contigs
-        .entries
-        .iter()
-        .map(|entry| entry.name.clone())
-        .collect();
-
     let mut writer = EmissionFileWriter::create(emission, sample_names.len())?;
     // **The writer's refusal is kept here and the walk told only that it stopped**: the walk's
     // error type is the run's, and the emission file's is the step's.
@@ -419,8 +485,6 @@ fn first_pass_over_the_psps(
         misplacement,
         emission: stats,
         sample_names,
-        contig_names,
-        psps: walked.psps.to_vec(),
         seconds: started.elapsed().as_secs_f64(),
         loci: counts.loci,
         scored: counts.scored,
@@ -904,6 +968,7 @@ mod tests {
             sequencing_batches: None,
             start_from: None,
             segments: None,
+            no_duplicated_segments: true,
             threads: 0,
         };
         let (file, _) = fit_and_assemble(&args).expect("the cohort fits");
@@ -981,13 +1046,10 @@ mod tests {
     }
 
     /// **The step hands back the parameters file with the rows the first pass fitted for the
-    /// shallow sample, and a segments file whose fingerprint is that of the file handed back**
-    /// (`read_stray.md` §3.3; spec §4.3). Calling reads the shallow sample's tables from those
-    /// rows, and refuses a segments file whose fingerprint is not its parameters file's.
-    /// (Added by the review of the tests of 2026-12-25: with the rows left out of the file,
-    /// every test passed.)
+    /// shallow sample** (`read_stray.md` §3.3), which calling reads its tables from, and each
+    /// sample's row and lines of the segments file, in name order.
     #[test]
-    fn the_step_hands_back_the_first_passs_rows_and_fingerprints_the_file_it_hands_back() {
+    fn the_step_hands_back_the_first_passs_rows_and_every_samples_lines() {
         use crate::calling::parameters_file::FITTED_BY_FIRST_PASS;
         use crate::cli::estimate_parameters::{OpenedCensuses, open_the_censuses};
         let (_cohort, args, fitted, file, _sources) = a_deep_and_a_shallow_sample_fitted();
@@ -1023,16 +1085,46 @@ mod tests {
             "{:#?}",
             section.read_groups
         );
-        assert!(estimated.file.autozygosity.is_some());
+        let rows: Vec<&str> = estimated.rows.iter().map(|it| &*it.sample).collect();
+        let samples: Vec<&str> = (estimated.samples.iter())
+            .map(|it| &*it.inbreeding.sample)
+            .collect();
+        assert_eq!(rows, ["one", "two"]);
+        assert_eq!(samples, rows);
+    }
 
-        let as_calling_reads_it = parsed(&estimated.file.to_toml(), &fitted).expect("it parses");
-        let fingerprint = fingerprint_of(as_calling_reads_it, &psps).expect("the psps open");
-        let line = format!("##parameters-digest={:016x}\n", fingerprint.parameters);
-        assert!(
-            estimated.segments_text.contains(&line),
-            "{line} is not in the header of:\n{}",
-            &estimated.segments_text[..estimated.segments_text.len().min(200)]
-        );
+    /// **A sample without a site is written and read back**: a tiny genome, or one without a
+    /// two-allele SNP, gives its model nothing, and its line of the file must still hold numbers.
+    #[test]
+    fn a_sample_without_a_site_has_lines_that_read_back() {
+        use crate::calling::parameters_file::tests::a_file_using_every_shape;
+        use crate::fasta::{ContigEntry, ContigList};
+        use crate::segment_detection::file::{self, CohortInFile, text_of};
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let (path, stats) = emissions_of(directory.path(), "none.bin", 1, &[]);
+        let names = ["plant".to_owned()];
+        let fit = fit_every_sample(&path, stats, &names, &a_file_using_every_shape())
+            .expect("the file is fitted");
+        let cohort = CohortInFile {
+            duplications_looked_for: false,
+            samples: vec![SampleInFile {
+                duplicated: DuplicatedSegments::default(),
+                inbreeding: fit.segments[0].clone(),
+                switches_per_mb: fit.rows[0].expected_switches_per_mb,
+                decided_share: fit.rows[0].decided_share,
+            }],
+        };
+        let contigs = ContigList {
+            entries: vec![ContigEntry {
+                name: "chr1".to_owned(),
+                length: 1_000,
+                md5: None,
+            }],
+        };
+        let text = text_of(7, &cohort, &contigs);
+        let read = file::read(Path::new("it.tsv"), &text, 7, &names, &contigs)
+            .unwrap_or_else(|error| panic!("{error}\n{text}"));
+        assert_eq!(read, cohort);
     }
 
     /// **The first pass leaves a sample out where it carries a duplicated segment**: the site rows

@@ -2,7 +2,7 @@
 
 *Spec, 2026-12-26, of code that exists: [`src/segment_summary/`](../../../../src/segment_summary/mod.rs).
 Plan: [`impl_plan/duplicated_and_inbred_segments.md`](../impl_plan/duplicated_and_inbred_segments.md),
-step 2. `pvc detect-segments` reads the summaries
+step 2. `pvc estimate-parameters` reads the summaries
 ([`segments_file.md`](segments_file.md)).*
 
 *Words used. A **psp** is one sample's stored evidence, written by `generate-psps`. Its **trailer**
@@ -287,7 +287,7 @@ about 67 MB for a human genome, beside a peak of 1.2 GiB. A whole genome was not
 
 ## 6. Not resolved
 
-- **Whether `detect-segments` would do better with more**, such as the mean base quality of each
+- **Whether the search for segments would do better with more**, such as the mean base quality of each
   allele: it takes 1 read in 100 for wrong at every position. Not measured. §4.7 tests the inbred
   segments alone; the report of the detection,
   [`segment_detection_2026-12-26.md`](../../reports/segment_detection_2026-12-26.md), tests both kinds.

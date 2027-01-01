@@ -68,6 +68,9 @@ pub enum PopVarCallerCommand {
     /// Direct mode: every sample's alignments are read once and called together, with nothing
     /// stored in between. Without a fitted parameters file it calls with the numbers built into
     /// pvc (`--defaults`); fitted numbers come from psp mode, through `estimate-parameters`.
+    /// It does not look for the duplicated segments that some samples may carry, which psp mode
+    /// finds and leaves out: it leaves those duplications to the final filter of hidden
+    /// duplications.
     CallFromAlignments(CallFromAlignmentsArgs),
 
     /// Store each sample's evidence as a psp file.
@@ -77,24 +80,19 @@ pub enum PopVarCallerCommand {
     /// machines, run one command per sample, all with the same `--regions`.
     GeneratePsps(GeneratePspsArgs),
 
-    /// Find each sample's duplicated and inbred segments from psp files.
-    ///
-    /// A duplicated segment is one a sample carries in more copies than the reference has, whose
-    /// copies' differences look like heterozygotes; an inbred one is where its two chromosomes are
-    /// the same. Needs a cohort of five samples or more.
-    DetectSegments(DetectSegmentsArgs),
-
     /// Fit the model's parameters from psp files.
     ///
     /// Writes the parameters file `call-from-psps` scores with: base-quality calibration,
     /// contamination, inbreeding, population diversity and repeat stutter, fitted from the
-    /// cohort itself.
+    /// cohort itself. Before the fits it finds the segments that each sample carries duplicated or
+    /// inbred, leaves the sample out of the fits in the duplicated ones, and writes them beside the
+    /// parameters, as `<output>.segments.tsv`, for `call-from-psps`.
     EstimateParameters(EstimateParametersArgs),
 
     /// Call samples from their psp files and write a VCF.
     ///
-    /// psp mode's calling: the same calls as `call-from-alignments` on the same cohort and
-    /// parameters, read from the psps instead of the alignments. The ground called and what
+    /// psp mode's calling: what `call-from-alignments` does, read from the psps instead of the
+    /// alignments, with the parameters and the segments `estimate-parameters` wrote. The ground called and what
     /// counts as a repeat are the ones the psps were written with.
     CallFromPsps(CallFromPspsArgs),
 
@@ -122,6 +120,12 @@ pub enum DevCommand {
 
     /// How the reference is divided into repeat and non-repeat ground, as a table.
     TypeRegions(TypedRegionsArgs),
+
+    /// Each sample's duplicated and inbred segments, without fitting.
+    ///
+    /// `pvc estimate-parameters` finds them itself; this writes the same file alone, to look at it
+    /// or to give it to `pvc estimate-parameters --segments`. Needs five samples or more.
+    DetectSegments(DetectSegmentsArgs),
 
     /// Contamination estimated on its own, for comparing methods.
     ///
@@ -245,5 +249,49 @@ mod tests {
                 .any(|setting| setting.name == "psp" && setting.value.as_deref() == Some("a.psp")),
             "the tool's own option is recorded, and got: {settings:?}",
         );
+    }
+
+    /// **The segments are one step of `estimate-parameters`, and calling is not told where they
+    /// are**: the command that finds them alone is under `pvc dev`, `call-from-psps` has no
+    /// `--segments`, and the two options about them in `estimate-parameters` are under "Advanced"
+    /// and exclude each other.
+    #[test]
+    fn the_segments_have_no_step_of_their_own() {
+        let parses = |words: &[&str]| {
+            let inputs = ["--reference", "r.fa", "--psp", "psps/", "--output", "o"];
+            Cli::command()
+                .try_get_matches_from(
+                    ["pvc"]
+                        .into_iter()
+                        .chain(words.iter().copied())
+                        .chain(inputs),
+                )
+                .is_ok()
+        };
+        assert!(parses(&["dev", "detect-segments"]));
+        assert!(!parses(&["detect-segments"]));
+        assert!(parses(&["call-from-psps", "--parameters", "p.toml"]));
+        assert!(!parses(&["call-from-psps", "--segments", "s.tsv"]));
+        let (given, without) = (["--segments", "s.tsv"], "--no-duplicated-segments");
+        assert!(parses(&["estimate-parameters", given[0], given[1]]));
+        assert!(parses(&["estimate-parameters", without]));
+        assert!(!parses(&[
+            "estimate-parameters",
+            given[0],
+            given[1],
+            without
+        ]));
+        let command = Cli::command();
+        let fit = command
+            .find_subcommand("estimate-parameters")
+            .expect("the subcommand exists");
+        for option in ["segments", "no_duplicated_segments"] {
+            let heading = fit
+                .get_arguments()
+                .find(|argument| argument.get_id() == option)
+                .expect("the option exists")
+                .get_help_heading();
+            assert_eq!(heading, Some("Advanced"), "{option}");
+        }
     }
 }

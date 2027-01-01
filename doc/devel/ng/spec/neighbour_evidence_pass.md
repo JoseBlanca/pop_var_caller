@@ -515,7 +515,7 @@ log says so.
 
 ### 4.4 A sample inside a segment it carries duplicated
 
-In a run with segments (`call-from-psps --segments`, [`segments_file.md`](segments_file.md)) calling
+In a run with duplicated segments ([`segments_file.md`](segments_file.md)) calling
 writes a sample `./.` where it carries a duplicated segment, because its reads there come from several
 copies. **The pass leaves it so**: at a record whose `REF` has any base in one of the sample's
 duplicated segments, the sample's reads say nothing about its haplotypes and no genotype is written

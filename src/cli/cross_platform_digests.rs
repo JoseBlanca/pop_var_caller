@@ -433,7 +433,13 @@ mod tests {
     /// `read-stray`'s comment put back, `read-stray`'s checksum returns exactly. Against
     /// `principled`'s file it adds `read-stray`'s changes: `format_version` 13 to 15 and the
     /// `[misplacement]` section. Recorded in the Linux container (arm64).
-    const FITTED_PARAMETERS_MD5: &str = "0b679a7bc0831f20508d7bbe5c311c75";
+    ///
+    /// **Re-recorded 2027-01-01: `estimate-parameters` finds the segments** (`segments_file.md`).
+    /// Two samples are too few to look for duplicated segments in, and the `[autozygosity]` rows stay.
+    /// The section gains four lines on its segments file: three of comment and the digest, which this
+    /// test leaves out. Without them the old checksum returns exactly. It was
+    /// `0b679a7bc0831f20508d7bbe5c311c75`. Recorded on macOS (arm64).
+    const FITTED_PARAMETERS_MD5: &str = "5d8cf7a0a44470fcd2ad50c8358c3661";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -803,7 +809,11 @@ mod tests {
     /// −4.4650 to −4.5953 and the `##paralogFilter` line's `lr_cut`, 31.85 to 32.05: with no
     /// stutter handed to the filter, the old checksum returns exactly. It was
     /// `56e2c313c12e96ab44c7b09992081ae1`. Recorded on macOS (arm64), and holds on Linux x86_64.
-    const CALLS_MD5: &str = "06f7a91ca0ff839e35fa681c4cd06c5e";
+    ///
+    /// **Re-recorded 2027-01-01: `estimate-parameters` finds the segments** (`segments_file.md`).
+    /// Only the `##pvcParameters` line's md5 moves: with the old one put back, the old checksum returns
+    /// exactly. It was `06f7a91ca0ff839e35fa681c4cd06c5e`. Recorded on macOS (arm64).
+    const CALLS_MD5: &str = "3b05bf23b9f9b7611d036d1b1c9c4042";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -1089,7 +1099,13 @@ mod tests {
     /// `read-stray`'s comment put back, `read-stray`'s checksum returns exactly. Against
     /// `principled`'s file it adds `read-stray`'s changes: `format_version` 13 to 15 and the
     /// `[misplacement]` section. Recorded in the Linux container (arm64).
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "6de89f80ba9a011a0bd062f866954c29";
+    ///
+    /// **Re-recorded 2027-01-01: `estimate-parameters` finds the segments** (`segments_file.md`).
+    /// Two samples are too few to look for duplicated segments in, and the `[autozygosity]` rows stay.
+    /// The section gains four lines on its segments file: three of comment and the digest, which this
+    /// test leaves out. Without them the old checksum returns exactly. It was
+    /// `6de89f80ba9a011a0bd062f866954c29`. Recorded on macOS (arm64).
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "07568571346422e418fafe350ae104e9";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1448,7 +1464,11 @@ mod tests {
     /// −4.7447 to −4.8513: with no
     /// stutter handed to the filter, the old checksum returns exactly. It was
     /// `418e9da1cb68b91c76b21b0b1605a630`. Recorded on macOS (arm64), and holds on Linux x86_64.
-    const WITH_ERRORS_CALLS_MD5: &str = "a5966b0cbfd294442e7348ba92708615";
+    ///
+    /// **Re-recorded 2027-01-01: `estimate-parameters` finds the segments** (`segments_file.md`).
+    /// Only the `##pvcParameters` line's md5 moves: with the old one put back, the old checksum returns
+    /// exactly. It was `a5966b0cbfd294442e7348ba92708615`. Recorded on macOS (arm64).
+    const WITH_ERRORS_CALLS_MD5: &str = "27973723a88fdedced75e89cef6da079";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1749,7 +1769,13 @@ mod tests {
     /// `read-stray`'s comment put back, `read-stray`'s checksum returns exactly. Against
     /// `principled`'s file it adds `read-stray`'s changes: `format_version` 13 to 15 and the
     /// `[misplacement]` section, and the `[autozygosity]` rows' segment lengths, which move because the first pass now scores the deep samples with their `estimate-parameters` rows. Recorded in the Linux container (arm64).
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "06d113387645e0cc440d721df08aa607";
+    ///
+    /// **Re-recorded 2027-01-01: `estimate-parameters` finds the segments** (`segments_file.md`).
+    /// The cohort is now searched for duplicated segments, and every fitted number stays. Only the
+    /// `[autozygosity]` section moves, whose rows are now in the segments file. With
+    /// `--no-duplicated-segments` and without the section's four new lines, the old checksum returns
+    /// exactly. It was `06d113387645e0cc440d721df08aa607`. Recorded on macOS (arm64).
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "b810d63af8c86c8ae1a851e3b53a1c0a";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -2138,7 +2164,13 @@ mod tests {
     /// −5.5041 to −5.6224: with no
     /// stutter handed to the filter, the old checksum returns exactly. It was
     /// `f46f87bc72ddd6ef041fdd0bcf902403`. Recorded on macOS (arm64), and holds on Linux x86_64.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "1034713d61e62c7fb41f29925174db1d";
+    ///
+    /// **Re-recorded 2027-01-01: `estimate-parameters` finds the segments** (`segments_file.md`).
+    /// Every genotype, GQ, DP, AD and QUAL stays. `PARALOG_LR` moves in all 22 records, at chrV:32
+    /// from −6.2318 to −6.8453, because the filter uses its model for a cohort already searched for
+    /// duplicated segments. With `--no-duplicated-segments`, only the `##pvcParameters` line's md5
+    /// moves. It was `1034713d61e62c7fb41f29925174db1d`. Recorded on macOS (arm64).
+    const OF_21_SAMPLES_CALLS_MD5: &str = "83316d02e29c5cc256b54591f07cb4e6";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).
@@ -2168,6 +2200,22 @@ mod tests {
             .collect()
     }
 
+    /// The parameters file without the digest of its segments file. That digest names the psps by
+    /// where their parts start, and a psp's header holds its command line, which here is the test
+    /// binary's own, and its date: the same reads written again get another digest.
+    fn comparable_parameters(fitted: &str) -> String {
+        assert_eq!(
+            fitted.matches("\nsegments_file = ").count(),
+            1,
+            "the parameters file must name its segments file:\n{fitted}"
+        );
+        fitted
+            .lines()
+            .filter(|line| !line.starts_with("segments_file = "))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    }
+
     /// Walk the cohort, fit it and call it with the fit. Hands back the parameters file's path
     /// and the VCF's.
     fn walked_fitted_and_called(cohort: &AVaryingCohort) -> (PathBuf, PathBuf) {
@@ -2183,7 +2231,6 @@ mod tests {
                 .collect(),
             output: calls.clone(),
             no_inbreeding_segments: false,
-            segments: None,
             regions: None,
             parameters: Some(parameters.clone()),
             defaults: false,
@@ -2247,6 +2294,7 @@ mod tests {
             sequencing_batches: None,
             start_from: None,
             segments: None,
+            no_duplicated_segments: false,
             threads: 0,
         })
         .expect("the cohort fits");
@@ -2268,7 +2316,10 @@ mod tests {
             .expect("a pool of the asked-for width");
         let (parameters, calls) = pool.install(|| walked_fitted_and_called(&cohort));
         let fitted = std::fs::read_to_string(&parameters).expect("the fit wrote its file");
-        (fitted, comparable_vcf(&calls))
+        let comparable = comparable_parameters(&fitted);
+        let called = comparable_vcf(&calls)
+            .replace(&md5_hex(fitted.as_bytes()), &md5_hex(comparable.as_bytes()));
+        (comparable, called)
     }
 
     /// **The fit and the calls made with it have the checksums recorded on the platforms this

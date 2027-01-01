@@ -9,6 +9,15 @@ coefficient per sample, as [`calling_priors.md`](calling_priors.md) §7 describe
 shape on 2026-12-06: a hidden Markov model over sites rather than fixed windows, marginalised over
 the state path, run on the psps after the parameter fits and before calling.*
 
+*Revised 2027-01-01 (owner's decision): **this estimate is made only where duplicated segments are not
+looked for**: in cohorts of fewer than five samples, or with `estimate-parameters
+--no-duplicated-segments`. In any other run the inbred segments are found with the duplicated ones, from
+the psps' summaries and before the fits
+([`../impl_plan/duplicated_and_inbred_segments.md`](../impl_plan/duplicated_and_inbred_segments.md)), and
+the first pass runs only for the misplacement tables of shallow samples. Both kinds of run write one
+format of segments file ([`segments_file.md`](segments_file.md)). The model of §3 and its numbers did not
+change.*
+
 *Revised 2026-12-24 (owner's decision): **`estimate-parameters` estimates the segments, at the
 end of its run, and `call-from-psps` only reads them** (§2, §6). Until then `call-from-psps` ran
 the first pass and the fit before it called. A calling command then wrote into its own input,
@@ -100,8 +109,7 @@ site the genotype prior is `Σ_s P(s | other sites) · P(genotype | s)`, the aut
 its own capped coefficient and the non-autozygous state at 0. The coefficient `estimate-parameters`
 fits per sample is not read for a sample with segments. It stays the prior for a sample the step
 finds not inbred (§3.6, revised 2026-12-13) and when calling does not use the segments
-(`call-from-psps --no-inbreeding-segments`, no parameters file, a parameters file that says none
-were estimated, or ploidy other than 2), and is still used by the hidden-duplication filter and the refinement decision (§5). A
+(`call-from-psps --no-inbreeding-segments`, no parameters file, or ploidy other than 2), and is still used by the hidden-duplication filter and the refinement decision (§5). A
 sample whose coefficient the user declared (`estimate-parameters --inbreeding`) keeps the declared
 value: no decision is taken for it and no segment is written (§3.6).
 
@@ -171,9 +179,9 @@ calls without segments**, also when it is given a parameters file that has them.
 > `[misplacement]` section, beside the rows the census fit wrote. At any other ploidy every table is absent.
 >
 > *Corrected 2026-12-20 to what the code does (review `windowed_inbreeding_2026-12-20.md`), and
-> again 2026-12-24 for the move into `estimate-parameters`.* The pass runs only where the step
-> runs: with `PVC_AUTOZYGOSITY=off` (§6) `estimate-parameters` makes no first pass, so the
-> shallow samples' tables are not fitted. `call-from-psps --no-inbreeding-segments` reads the
+> again 2026-12-24 for the move into `estimate-parameters`, and 2027-01-01.* A run that looked for
+> duplicated segments makes the pass only if a sample is too shallow for its census to give its
+> table, and leaves each sample out of its duplicated segments in it. `call-from-psps --no-inbreeding-segments` reads the
 > file as it is, with every table in it. **The pass's own likelihoods score the deep samples with
 > the tables the census fit wrote, and the shallow samples with none** (commit be986714), so the
 > segments are fitted under the same tables the deep samples are called with.
@@ -492,83 +500,36 @@ Calling looks a locus up by binary search in the sample's segments for that chro
 why it never needs regenerating; the segments depend on the cohort's allele frequencies and on the
 fitted error model.
 
-**The segments file** sits beside the parameters file, named after it with
-`.autozygosity_segments.tsv` appended. It is text, one block a sample, so per-sample fits can write
-their blocks independently and be concatenated:
+**The segments file** sits beside the parameters file, as `<parameters>.segments.tsv`. Its format, when
+it is refused and how the two files are tied are in [`segments_file.md`](segments_file.md) §2 to §5. This
+estimate fills it so:
 
-```text
-##pvc-autozygosity-segments=3
-##parameters-digest=<16 hex digits>
-##psp-set-digest=<16 hex digits>
-sample<TAB><name><TAB><genome-wide mixture><TAB><segment count><TAB><outcome>
-<contig name><TAB><first position><TAB><coefficient>        one line a segment
-```
+- its third line says `not_looked_for`, and no sample has a `duplicated` line;
+- a `segments` sample has one `inbreeding` line for each of its segments; a `not_inbred`, `untrustworthy`
+  or `declared` one has none (§3.6);
+- the coefficient over the genome is the one at the sample's realised autozygous share, used on a contig
+  where the sample has no segment; 0 for a sample with no segments.
 
-- **`parameters-digest`** is a 64-bit xxh3 of the parameters file as this build writes it, without
-  its `[autozygosity]` section, without the `[misplacement]` rows the first pass fitted (those
-  the census fit wrote, marked `fitted_by = "estimate_parameters"`, stay in), and at this build's
-  format version. **It leaves out everything the step itself writes**, so the parameters file
-  `estimate-parameters` ends with matches the segments estimated under the file as its fits left
-  it; and raising a format-12 file to 13 does not change the digest.
-- **`psp-set-digest`** is a 64-bit xxh3 of each psp's sample name and footer (block-index and trailer
-  offsets and lengths, block count, block-index checksum), the psps sorted by those bytes — by
-  sample name first — so that the same psps named in another order are the same set. (Until
-  2026-12-24 they were hashed in the run's order; a segments file of two or more samples written
-  before then matches only if its psps were named in sample-name order.)
-- **The genome-wide mixture** is the coefficient at the sample's realised autozygous share, used on a
-  contig where the sample has no segment; 0 for a sample with no segments.
-- **`outcome`** is §3.6's: only a `segments` sample has segment lines. A `not_inbred` or `declared`
-  sample is called at its `[inbreeding]` value everywhere.
-
-**Calling refuses**, naming the file and the cause, a segments file that is missing, carries either
-digest other than the run's, lacks a block for one of the run's samples, names a contig the
-reference does not have, or holds a coefficient outside `[0, 1)` (design principle 3). It does not
-fall back to the genome-wide coefficients. An `untrustworthy` sample in the file is not a refusal:
-it is called at its genome-wide coefficient and named in the log (§3.6).
-
-**A parameters file edited by hand is one of these refusals** (review of 2026-12-25). The user
-guide tells the user to change a value by editing the file (`doc/user/parameters.md`, "Changing
-a value"); any change of a value outside `[autozygosity]` and the first pass's `[misplacement]` rows changes
-the `parameters-digest`, and the segments were estimated under the numbers the file held before
-it. The digest is taken of the file as `pvc` writes it again after reading it, so an edit that
-reads back to the same values (spacing, a comment) does not change it. The refusal says so and names `--no-inbreeding-segments`, which calls with the edited
-numbers and each sample's genome-wide coefficient. Running `estimate-parameters` again is not a
-way to keep the edit: it fits every number anew. Until 2026-12-24 an edited file was called
-with segments, because the calling run estimated them itself under whatever file it was given;
-whether that is wanted back is open (§7).
+**Until 2027-01-01 it had a format and a name of its own** (`.autozygosity_segments.tsv`), which carried
+a digest of the parameters file. The tie now goes the other way: the parameters file holds the digest of
+the segments file. So a parameters file whose values were edited by hand, refused until then, is called
+with its segments, which were estimated under the values from before the edit.
 
 **The fitted values** go into the parameters file, as the `[autozygosity]` section with one
 row a sample: `autozygous_segment_bp`, `non_autozygous_segment_bp`, `autozygous_share`,
 `false_heterozygote_rate`, `cluster_share`, `genotype_frequencies` (`cohort_frequency` or
 `own_genotype_frequencies`), `sites`, `segments`, and §3.6's `outcome` and measures. No genotype prior is
-read from it: `call-from-psps` reads whether the section has rows (the table below), and each
-untrustworthy sample's `expected_switches_per_mb` and `decided_share` for the warning that names
-it (§3.6). **The
+read from it: `call-from-psps` reads whether the section has rows, which tells it that no duplicated
+segment was looked for ([`segments_file.md`](segments_file.md) §5). **The
 section is format 13** (2026-12-12, when the step was merged onto `principled`, whose files were
 format 12): a file stamped 12 that carries it is refused, naming the section, and a format-12 build
 refuses any format-13 file.
 
-**The section is also how the parameters file says whether the step ran** (2026-12-24), which
-is what lets calling tell a missing segments file from a cohort that has none:
-
-| `[autozygosity]` in the parameters file | written by | what `call-from-psps` does at ploidy 2 |
-|---|---|---|
-| one row a sample | `estimate-parameters`, the step run | calls with the segments file beside the parameters file; refuses a missing or mismatched one, saying to run `estimate-parameters` again |
-| the section with `by_sample = []` | `estimate-parameters`, the step left out (`PVC_AUTOZYGOSITY=off`, §6) | calls with each sample's genome-wide coefficient, and says so in the log |
-| no section | a pvc older than 2026-12-24, or a calling run's own record of its numbers | refuses, naming `estimate-parameters` and `--no-inbreeding-segments` |
-
-A cohort has one sample or more, so a step that ran wrote one row or more, and a section with no
-row cannot be mistaken for it. The empty section needs no new key, so the format number did not
-change and the bytes of a file whose step ran are the ones `call-from-psps` used to leave.
-*Considered: an explicit key (`estimated = true`).* It reads more plainly in the file, and costs a
-format number, which changes the `parameters-digest` of every segments file and the recorded
-checksums of the test suite; the section's own comment says in words what an empty one means.
-
 **The order the two files are written in.** The segments file first, then the parameters file,
-each through a temporary file renamed into place. A parameters file that says its segments were
-estimated is therefore never on disk without them. A run stopped between the two leaves a new
-segments file beside the earlier parameters file, or beside none, and a calling run with the
-earlier parameters file refuses the pair by the digest.
+each through a temporary file renamed into place. A parameters file is therefore never on disk without
+the segments it names. A run stopped between the two leaves a new segments file beside the earlier
+parameters file, or beside none, and a calling run with the earlier parameters file refuses the pair by
+the digest.
 
 ### 4.4 The fit's cost at genome scale
 
@@ -600,11 +561,12 @@ pvc call-from-psps --reference genome.fa --psp psps/ --parameters cohort.paramet
     --output calls.vcf.gz
 ```
 
-| command | what it does about the segments |
+| command | what it does about this estimate |
 |---|---|
-| `estimate-parameters` | after its fits: the first pass, the fit, the segments file beside `--output`, and the `[autozygosity]` section and the first pass's `[misplacement]` rows in `--output`. It fits ploidy 2 only, so the step always applies |
-| `call-from-psps --parameters` at ploidy 2 | calls with the segments file beside `--parameters`, as the parameters file says (§4.3). It estimates nothing and writes nothing beside the parameters file |
-| `call-from-psps --no-inbreeding-segments` | calls with each sample's genome-wide coefficient, whatever the parameters file says |
+| `estimate-parameters`, fewer than five samples or `--no-duplicated-segments` | after its fits: the first pass, the fit, the segments file beside `--output`, and the `[autozygosity]` rows and the first pass's `[misplacement]` rows in `--output` |
+| `estimate-parameters`, any other run | does not make it: the inbred segments were found before the fits |
+| `call-from-psps --parameters` at ploidy 2 | calls with the segments file beside `--parameters`, whichever way it was made. It estimates nothing and writes nothing beside the parameters file |
+| `call-from-psps --no-inbreeding-segments` | calls with each sample's genome-wide coefficient; duplicated segments are used all the same |
 | `call-from-psps --defaults`, or at another ploidy | calls with each sample's genome-wide coefficient: there are no segments |
 
 **Estimating and calling are two tasks with two commands** (owner, 2026-12-24). Until then
@@ -622,22 +584,11 @@ flag and not `--inbreeding-segments off`, because the choice left is yes or no, 
 whose only word is `off` asks what the other words are. It is for comparing the calls with and
 without the segments under one parameters file.
 
-**`estimate-parameters` has no option to leave the step out.** A user who knows the samples'
-breeding states it with `--inbreeding`, and no decision is taken and no segment written for those samples (§3.6). For
-measurement only, `PVC_AUTOZYGOSITY=off` makes `estimate-parameters` skip the first pass and the
-fit; the parameters file then says that no segments were estimated (§4.3), holds no first-pass
-`[misplacement]` row, and is called with each sample's genome-wide coefficient. The comparison
-scripts use it for runs that must match `call-from-alignments`, which has no segments
-(`scripts/run_invariance_oracle.sh`, `scripts/code_quality_oracle.sh`). The words the variable
-took while it chose what `call-from-psps` did (`estimate`, `use`, `estimate-and-call`) are
-refused when a command starts.
-
-**`PVC_AUTOZYGOSITY=off` on a calling run is refused where the run would call with segments**:
-`call-from-psps` without `--no-inbreeding-segments`, given a parameters file whose
-`[autozygosity]` section has rows. Until 2026-12-24 the variable made such a run call without
-them, and calling with them without a word would hand back other genotypes under the old
-setting. The refusal names the flag. Where the run calls without segments anyway (the flag, or a
-file that says none were estimated) the variable changes nothing and is not refused.
+**A user who knows the samples' breeding states it with `--inbreeding`**, and no decision is taken and no
+segment written for those samples (§3.6). The environment variable `PVC_AUTOZYGOSITY`, whose value `off`
+left the step out until 2027-01-01, is gone. A run to compare with `call-from-alignments`, which has no
+segments, is fitted with `--no-duplicated-segments` and called with `--no-inbreeding-segments`
+(`scripts/run_invariance_oracle.sh`, `scripts/code_quality_oracle.sh`).
 
 **The same bytes as before the move, for a cohort called in one run.** The first pass is the
 same walk with the same settings, the fit is the same code, and the parameters file is carried
@@ -667,9 +618,10 @@ cannot read each other's. The `[autozygosity]` rows are in sample-name order, so
 the md5 the VCF header records of it, does not depend on the order the psps were named in.
 `PVC_AUTOZYGOSITY_KEEP_EMISSIONS`, set to any value, keeps the first pass's emission file for
 diagnosis (`examples/autozygosity_probe.rs` reads it). The value is not read: `0` keeps the file,
-and so does the variable set to nothing, where `PVC_AUTOZYGOSITY`, `PVC_AUTOZYGOSITY_PRIOR` and
+and so does the variable set to nothing, where `PVC_AUTOZYGOSITY_PRIOR` and
 `PVC_AUTOZYGOSITY_CLUSTERS` set to nothing count as unset. `PVC_AUTOZYGOSITY_PRIOR` and
-`PVC_AUTOZYGOSITY_CLUSTERS` are read by `estimate-parameters`, which now runs the fit.
+`PVC_AUTOZYGOSITY_CLUSTERS` are read by `estimate-parameters`, which now runs the fit. A run that looks
+for duplicated segments warns that the three do nothing there.
 
 **The logs.** The step's lines go into `estimate-parameters`' log (`--log`, or
 `pvc_call_parameters.log` beside the output): the first pass's counts and times, the fit's, the
@@ -719,7 +671,6 @@ to 271 MB on the 63, about what the calling run over the same psps takes (§4.1,
   - ~~**`--inbreeding-segments off` fits no first-pass misplacement table** (§2): should it still
     run the pass for them?~~ Settled by the move (2026-12-24): the tables are fitted by
     `estimate-parameters` and are in the file whatever a calling run does about the segments.
-    Only `PVC_AUTOZYGOSITY=off`, a measurement switch, leaves them out.
   - **The fit's memory grows with threads × sites**: about 73 bytes a site for each sample being
     fitted, one per thread (110 before 2026-12-20), outside the 2 GB batch budget; 7 million sites
     on 48 threads is about 25 GB. Bounding it means fitting fewer samples at once.
@@ -730,11 +681,8 @@ to 271 MB on the 63, about what the calling run over the same psps takes (§4.1,
     Until 2026-12-24 the estimate ran inside the calling command and took that command's values.
     If that matters, `estimate-parameters` needs the same options, or the segments file has to
     record the values and calling refuse others.
-  - **Segments for a parameters file the user edited** (review of 2026-12-25, §4.3). There is
-    no way to estimate them: `estimate-parameters` refits every number, and `call-from-psps` no
-    longer estimates. The choices are to leave it so (an edited file is called without
-    segments), or to give `estimate-parameters` a way to run only the step under a file it is
-    handed. For the owner.
+  - ~~**Segments for a parameters file the user edited** (review of 2026-12-25).~~ Since 2027-01-01 such a
+    file is called with its segments (§4.3).
   - **The fingerprint leaves the regions out.** Harmless since 2026-12-24 where
     `estimate-parameters` walks everything the psps cover (§6).
   - **Thousands of samples**: the first pass and the fit now add their time and memory to
