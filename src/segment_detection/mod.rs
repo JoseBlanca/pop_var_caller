@@ -150,9 +150,9 @@ impl Default for DetectionSettings {
             depth_correlation_factor: 1.0,
             most_rounds: 30,
             rates_mb: 40,
-            piece_mb: 5,
+            piece_mb: 10,
             overlap_mb: 1,
-            most_bytes_held: 4_000_000_000,
+            most_bytes_held: 1_000_000_000,
         }
     }
 }

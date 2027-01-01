@@ -85,7 +85,7 @@ fn block(reader: &mut SegmentSummaryReader, contig: u32, number: u32) -> Summary
         number,
     };
     reader
-        .read_block(place, &mut block)
+        .read_block(place, &mut block, &mut BlockBuffers::default())
         .expect("the block reads");
     block
 }
@@ -450,7 +450,9 @@ fn a_changed_byte_never_changes_what_is_read() {
                 .into_iter()
                 .map(|place| {
                     let mut block = SummaryBlock::default();
-                    reader.read_block(place, &mut block).map(|()| block)
+                    reader
+                        .read_block(place, &mut block, &mut BlockBuffers::default())
+                        .map(|()| block)
                 })
                 .collect::<Result<Vec<_>, _>>()
         });

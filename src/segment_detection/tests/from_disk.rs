@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use rayon::prelude::*;
 
+use super::super::evidence::read_piece_by;
 use super::*;
 use crate::cli::{DetectSegmentsArgs, run_detect_segments};
 use crate::fasta::ContigEntry;
@@ -248,7 +249,10 @@ fn segments_are_found_where_they_are_from_psps_on_disk() {
     let found = detect_segments(
         &mut cohort.readers(),
         &cohort.reference,
-        &DetectionSettings::default(),
+        &DetectionSettings {
+            piece_mb: 5,
+            ..DetectionSettings::default()
+        },
         |_| {},
     )
     .expect("it runs");
@@ -296,6 +300,34 @@ fn segments_are_found_where_they_are_from_psps_on_disk() {
             assert!(coefficient_at(5_320_000) > 0.95, "{at}");
             assert!(inbred[1].2 >= 5_500_000, "{at}: {inbred:?}");
         }
+    }
+}
+
+/// **A cohort read a few samples at a time has the same evidence as one read at once**, in groups of which
+/// the last is not full.
+#[test]
+fn the_evidence_does_not_depend_on_how_many_samples_are_read_at_once() {
+    let cohort = the_cohort();
+    let mut readers = cohort.readers();
+    let depths: Vec<Option<OneCopyDepth>> = readers
+        .iter()
+        .map(|reader| OneCopyDepth::fit(reader.coverage_histogram()).ok())
+        .collect();
+    let piece = Piece {
+        contig: ContigId(1),
+        blocks: 4..6,
+        core: 4..6,
+    };
+    let bases = &bases_of(1)[4_000_000..];
+    let table = ReadLikelihoodTable::new();
+    let mut read = |at_a_time: usize| {
+        let evidence = read_piece_by(at_a_time, &mut readers, &piece, bases, &depths, &table);
+        // As text, in which a window without depth is equal to itself.
+        format!("{:?}", evidence.expect("it reads"))
+    };
+    let at_once = read(SAMPLES);
+    for at_a_time in [1, 3] {
+        assert!(read(at_a_time) == at_once, "{at_a_time} at a time");
     }
 }
 

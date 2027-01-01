@@ -261,6 +261,45 @@ The owner chose H2 and H4, and asked for H3 to be checked. **The segments file d
 
 **H3, checked and not adopted yet.** 63 accessions, 0 to 30 Mb, 30 rounds: the tables of duplicated and inbred segments and of samples are byte-identical with pieces of 5 and 10 Mb, with all reads and at 3 reads a position. The run has five boundaries with the smaller pieces and two with the larger. The second pass took 12% less time with all reads (157 to 139 s) and at 3 reads (145 to 127 s). Memory, with the example program, rose from 808 to 934 MB and from 978 to 1,118 MB. Nothing guarantees that the output stays identical in a cohort whose pieces settle before the last round: here none did.
 
+### What 10 Mb pieces and 16 rounds do to accuracy
+
+**Pieces.** `outhigh` at 3 reads settles before the limit of rounds, which the tomato never did. Cut into pieces of 1 and 2 Mb, it gives the same segments as whole (4 Mb), although the small pieces stop at different rounds.
+
+**Rounds.** The simulated cohorts of section 4 were fitted and called with the segments of 30 and of 16 rounds, without refinement. Both fits of a cohort started from the same earlier fit, and all ten converged. SNPs and indels that the final filter keeps, against the simulated truth. "Wrong" adds variants missed, wrong genotypes of a variant, and false heterozygotes and homozygotes; `./.` is counted apart, at true variants.
+
+| | Right, 30 and 16 | Wrong, 30 and 16 | Of these, false heterozygotes | `./.` |
+|---|---|---|---|---|
+| `new`, 3 reads (inbred) | 107,320; 107,315 | 8,189; 8,198 | 55; 57 | 8,202; 8,203 |
+| `outlow`, 3 reads | 204,615; 204,848 | 55,119; 54,706 | 4,399; 4,329 | 21,189; 21,297 |
+| `outhigh`, 3 reads | 744,377; 746,881 | 215,087; 209,543 | 17,023; 16,596 | 73,779; 76,369 |
+| `outlow`, 10 reads | 262,161; 262,333 | 7,707; 7,483 | 1,249; **1,337** | 7,706; 7,846 |
+| `outhigh`, 10 reads | 956,556; 956,578 | 29,448; 29,237 | 2,500; 2,391 | 32,473; 32,553 |
+
+With 16 rounds, four cohorts have fewer wrong genotypes, by 0.7 to 2.9%, and the fifth 9 more of 8,189. The one number clearly worse is the false heterozygotes of `outlow` at 10 reads, 88 more (7%).
+
+**Not covered:** these cohorts have 30 to 33 samples and one simulation each. A duplication spreads from carrier to carrier over the rounds, so 16 may be too few for a cohort of hundreds.
+
+### Memory at 2,500 samples
+
+**Extrapolated: 16 to 19 GB, reached in the first pass, with pieces of 5 or of 10 Mb.** The split between states and evidence was measured on 63 tomatoes, 0 to 30 Mb, by running once with the evidence kept and once without. Evidence takes 105 kB a sample and megabase with all reads and 155 at 3 reads; states take about 75 in both. The evidence grows by some 40 kB with the sites that more samples bring.
+
+| | First pass, 40 Mb | Second pass, pieces of 5 Mb | Second pass, pieces of 10 Mb |
+|---|---|---|---|
+| Evidence | 4.7 – 4.9 GB (4 kept, and the piece in use) | 2.5 – 3.2 GB | 4.4 – 5.6 GB |
+| States | 7.7 GB | 1.3 GB | 2.3 GB |
+| Decoded blocks, while reading | up to 3.8 GB | up to 3.8 GB | up to 3.8 GB |
+| Together, without the allocator's own | about 16 – 17 GB | at most 7 GB | at most 10 GB |
+
+The second pass reads before it has states, so its blocks and states do not add up. Working space adds about 46 MB a thread with pieces of 10 Mb: 2.2 GB at 48 threads. The fit that follows the search is not included.
+
+**Two changes lower that peak to an estimated 10 GB**, and the owner chose both. The blocks of 128 samples at most are decoded at once, where there was one a sample, and each twice in a larger cohort; and the first pass keeps 1 GB of evidence and not 4, reading the rest again in every round.
+
+Measured with the example program on 504 samples, the tomato block eight times, in two rounds and the same piece size: the largest memory fell from 2,321 to 1,664 MB, the processor time was the same (313 and 315 s), and the three tables are byte-identical. That cohort's evidence fits in 1 GB, so the run does not measure the second change; its effect at 2,500 samples is an estimate. A test checks that the evidence is the same however many samples are read at once.
+
+### Pieces of 10 Mb, adopted
+
+**Not byte-identical everywhere.** The psps of the tomato block have reads only at 5 to 7 and 10 to 12 Mb, and the larger pieces take in the megabases without reads around them. There 3 of 67,906 duplicated windows change, 2 of 494,926 inbred ones, and the last decimals of some probabilities; and inbred segments are drawn out over the sequence without reads. On 30 Mb with reads throughout, nothing changed.
+
 ## 7. Measurement plan
 
 1. H2, H4 and L2, one at a time: byte-identical segments, then instructions and system time.
