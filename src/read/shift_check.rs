@@ -96,6 +96,9 @@ const LOCAL_REACH: usize = 8;
 /// the full pass.
 const LOCAL_MISFITS: usize = 2;
 
+/// The highest quality a base is capped at, the highest a SAM file can write.
+const HIGHEST_CAP: u8 = 93;
+
 /// `10 log10 3`: a mismatch that becomes a match no longer needs one particular misread of three.
 const SPREAD_PHRED: f64 = 4.771_212_547_196_624;
 
@@ -238,19 +241,33 @@ fn whole_number_switch(
 /// `doc/devel/reports/implementations/shiftcheck_ends_2026-12-05.md` has the tables.
 pub const MIN_SHIFTED_SPAN: usize = 8;
 
+/// One base of the read that is aligned to the reference.
+#[derive(Debug, Clone, Copy)]
+struct AlignedBase {
+    /// Index into the read's bases.
+    read_index: usize,
+    /// Index into the reference window.
+    window_index: usize,
+    base: u8,
+    /// Whether it differs from the reference where the aligner put it.
+    mismatch: bool,
+    /// What a mismatch here costs, in Phred; 0 for a base that is not counted: an `N`, or one
+    /// whose quality is below [`MIN_COUNTED_QUALITY`].
+    weight: f64,
+}
+
 /// Reused buffers, one set per worker.
 #[derive(Debug, Default)]
 pub struct ShiftScratch {
-    /// `(query index, reference index into the window)` of each aligned base.
-    pairs: Vec<(usize, usize)>,
-    /// Per aligned base, the Phred change if the base is read against the shifted reference.
-    delta_weight: Vec<f64>,
-    /// Indices into `pairs` of the counted mismatches.
+    aligned: Vec<AlignedBase>,
+    /// Indices into `aligned` of the counted mismatches.
     mismatches: Vec<usize>,
-    /// One entry a shift tried, lowest first: whether it passes the cheap test.
-    passes_cheap_test: Vec<bool>,
-    /// The counted bases around one mismatch: `(base, reference index into the window)`.
-    near: Vec<(u8, usize)>,
+    fitting_places: FittingPlaces,
+    /// The shifts tried, lowest first, one bit each: whether it passes the cheap test.
+    passes_cheap_test: Vec<u64>,
+    /// As `passes_cheap_test`, for one mismatch: whether the bases around it have more than 0, 1 …
+    /// misfits.
+    more_misfits_than: Vec<[u64; LOCAL_MISFITS + 1]>,
     /// What the last check lowered: `(query index, the quality before)`, in read order.
     lowered: Vec<(usize, u8)>,
 }
@@ -330,178 +347,369 @@ pub fn cap_bases_explained_within(
     scratch: &mut ShiftScratch,
 ) -> Option<BestShift> {
     scratch.lowered.clear();
-    let pairs = &mut scratch.pairs;
-    pairs.clear();
-    let mut q = 0usize;
-    let mut r = read_pos;
-    for op in cigar {
-        match *op {
-            CigarOp::Match(l) | CigarOp::SeqMatch(l) | CigarOp::SeqMismatch(l) => {
-                for i in 0..l as usize {
-                    let rp = r + i as u64;
-                    if rp >= window_start {
-                        pairs.push((q + i, (rp - window_start) as usize));
-                    }
-                }
-                q += l as usize;
-                r += u64::from(l);
-            }
-            CigarOp::Insertion(l) | CigarOp::SoftClip(l) => q += l as usize,
-            CigarOp::Deletion(l) | CigarOp::Skip(l) => r += u64::from(l),
-            CigarOp::HardClip(_) | CigarOp::Padding(_) => {}
-        }
-    }
-    if pairs.is_empty() {
+    if !has_a_counted_mismatch(cigar, read_pos, seq, qual, window, window_start) {
         return None;
     }
-    let counted = |qi: usize| qual.get(qi).is_some_and(|&b| b >= MIN_COUNTED_QUALITY);
-    let mismatch = |qi: usize, ri: usize| -> bool {
-        let b = seq[qi];
-        let rb = window[ri];
-        b != rb && b != b'N' && rb != b'N'
-    };
-    if !pairs
-        .iter()
-        .any(|&(qi, ri)| counted(qi) && ri < window.len() && mismatch(qi, ri))
-    {
-        return None;
-    }
-    let n = pairs.len();
+    let aligned = &mut scratch.aligned;
     let mismatches = &mut scratch.mismatches;
+    aligned.clear();
     mismatches.clear();
-    mismatches.extend((0..n).filter(|&j| {
-        counted(pairs[j].0) && pairs[j].1 < window.len() && mismatch(pairs[j].0, pairs[j].1)
-    }));
-    // Every shift tried moves the whole read's footprint inside the window.
-    let first = pairs[0].1 as i64;
-    let last = pairs[n - 1].1 as i64;
-    if last >= window.len() as i64 {
-        return None;
+    // What the shifts can gain at most, and the highest quality one of them can lower.
+    let mut all_mismatches = 0.0;
+    let mut highest_quality = 0;
+    for (read_index, position) in aligned_bases(cigar, read_pos) {
+        let Some(window_index) = position.checked_sub(window_start) else {
+            continue;
+        };
+        let window_index = window_index as usize;
+        // Every shift tried keeps the whole read inside the window.
+        let &reference_base = window.get(window_index)?;
+        let base = seq[read_index];
+        let quality = qual.get(read_index).copied().unwrap_or(0);
+        let counted = quality >= MIN_COUNTED_QUALITY && base != b'N';
+        let weight = if counted {
+            f64::from(quality) + SPREAD_PHRED
+        } else {
+            0.0
+        };
+        let mismatch = differs(base, reference_base);
+        if counted && mismatch {
+            mismatches.push(aligned.len());
+            all_mismatches += weight;
+            highest_quality = highest_quality.max(quality);
+        }
+        aligned.push(AlignedBase {
+            read_index,
+            window_index,
+            base,
+            mismatch,
+            weight,
+        });
     }
-    let lowest = (-reach).max(-first);
-    let highest = reach.min(window.len() as i64 - 1 - last);
+    let (first, last) = (aligned.first()?, aligned.last()?);
+    let lowest = (-reach).max(-(first.window_index as i64));
+    let highest = reach.min((window.len() - 1 - last.window_index) as i64);
     if lowest > highest {
         return None;
     }
-    // **A cheap test first**: a shift can only pay where it turns some mismatch into a match
-    // and the read around that mismatch still fits the shifted reference — at most
-    // [`LOCAL_MISFITS`] other misfits within [`LOCAL_REACH`] aligned bases. Most shifts fail
-    // it at once, and the full pass below runs only for the rest.
-    //
-    // It runs mismatch by mismatch, each against every shift in turn: the mismatch's base and
-    // its counted neighbours are gathered once, and the shifts are then a walk along the
-    // window. Shift by shift with the mismatches inside, the same test took four times as
-    // long at a reach of 500 (1,000 shifts a read).
-    let passes = &mut scratch.passes_cheap_test;
-    passes.clear();
-    passes.resize((highest - lowest + 1) as usize, false);
-    let near = &mut scratch.near;
-    for &j in mismatches.iter() {
-        let (qi, ri) = pairs[j];
-        let base = seq[qi];
-        near.clear();
-        let lo = j.saturating_sub(LOCAL_REACH);
-        let hi = (j + LOCAL_REACH + 1).min(n);
-        for &(qk, rk) in &pairs[lo..hi] {
-            // The mismatch itself fits wherever the test gets past its first line, and an `N`
-            // in the read is a misfit nowhere.
-            if rk != ri && counted(qk) && seq[qk] != b'N' {
-                near.push((seq[qk], rk));
-            }
-        }
-        let own = &window[(ri as i64 + lowest) as usize..=(ri as i64 + highest) as usize];
-        for (slot, (&shifted, pass)) in own.iter().zip(passes.iter_mut()).enumerate() {
-            if *pass || (shifted != base && shifted != b'N') {
-                continue;
-            }
-            let d = lowest + slot as i64;
-            // At most `LOCAL_MISFITS` misfits: counting stops at the first one past that many,
-            // which in sequence that does not fit comes within a few bases.
-            let mut misfits = 0;
-            for &(b, rk) in near.iter() {
-                let rb = window[(rk as i64 + d) as usize];
-                if b != rb && rb != b'N' {
-                    misfits += 1;
-                    if misfits > LOCAL_MISFITS {
-                        break;
-                    }
-                }
-            }
-            *pass = misfits <= LOCAL_MISFITS;
-        }
+    let gain_that_lowers_nothing = gain_that_lowers_nothing(prior_phred, highest_quality);
+    if all_mismatches + ROUNDING < gain_that_lowers_nothing {
+        return None;
     }
+    find_shifts_that_fit_around_a_mismatch(
+        aligned,
+        mismatches,
+        window,
+        lowest,
+        (highest - lowest + 1) as usize,
+        &mut scratch.fitting_places,
+        &mut scratch.more_misfits_than,
+        &mut scratch.passes_cheap_test,
+    );
+    let n = aligned.len();
     let mut best: Option<BestShift> = None;
-    let dw = &mut scratch.delta_weight;
-    for (slot, _) in passes.iter().enumerate().filter(|(_, pass)| **pass) {
-        let d = lowest + slot as i64;
-        if d == 0 {
+    let mut to_beat = gain_that_lowers_nothing;
+    for slot in set_bits(&scratch.passes_cheap_test) {
+        let shift = lowest + slot as i64;
+        if shift == 0 {
             continue;
         }
-        dw.clear();
-        let mut any_saved = false;
-        for &(qi, ri) in pairs.iter() {
-            if !counted(qi) {
-                dw.push(0.0);
-                continue;
-            }
-            let now = mismatch(qi, ri);
-            let then = mismatch(qi, (ri as i64 + d) as usize);
-            let w = f64::from(qual[qi]) + SPREAD_PHRED;
-            dw.push(match (now, then) {
-                (true, false) => {
-                    any_saved = true;
-                    w
-                }
-                (false, true) => -w,
-                _ => 0.0,
+        let saved: f64 = mismatches
+            .iter()
+            .map(|&at| &aligned[at])
+            .filter(|base| !differs(base.base, base.shifted(window, shift)))
+            .map(|base| base.weight)
+            .sum();
+        // The read's first bases moved, then its last ones.
+        if let Some((gain_phred, bases)) =
+            best_part(aligned.iter(), window, shift, saved, min_span, to_beat)
+        {
+            to_beat = gain_phred;
+            best = Some(BestShift {
+                gain_phred,
+                shift,
+                from: 0,
+                to: bases,
             });
         }
-        if !any_saved {
-            continue;
-        }
-        // Prefix shifted: bases 0..=k, at least `min_span` of them.
-        let mut cum = 0.0;
-        for (k, w) in dw.iter().enumerate() {
-            cum += w;
-            if k + 1 >= min_span && best.is_none_or(|b| cum > b.gain_phred) {
-                best = Some(BestShift {
-                    gain_phred: cum,
-                    shift: d,
-                    from: 0,
-                    to: k + 1,
-                });
-            }
-        }
-        // Suffix shifted: bases k..n, at least `min_span` of them.
-        let mut cum = 0.0;
-        for k in (0..n).rev() {
-            cum += dw[k];
-            if n - k >= min_span && best.is_none_or(|b| cum > b.gain_phred) {
-                best = Some(BestShift {
-                    gain_phred: cum,
-                    shift: d,
-                    from: k,
-                    to: n,
-                });
-            }
+        if let Some((gain_phred, bases)) = best_part(
+            aligned.iter().rev(),
+            window,
+            shift,
+            saved,
+            min_span,
+            to_beat,
+        ) {
+            to_beat = gain_phred;
+            best = Some(BestShift {
+                gain_phred,
+                shift,
+                from: n - bases,
+                to: n,
+            });
         }
     }
-    let best = best.filter(|b| b.gain_phred > 0.0)?;
+    let best = best?;
     // p = LR·π / (1 + LR·π); the cap is −10 log10 p.
     let x = (best.gain_phred - prior_phred) / 10.0; // log10(LR·π)
     let cap_phred = 10.0 * crate::float::log10(1.0 + crate::float::powf(10.0, -x));
-    let cap = cap_phred.round().clamp(0.0, 93.0) as u8;
+    let cap = cap_phred.round().clamp(0.0, f64::from(HIGHEST_CAP)) as u8;
     let mut changed = false;
-    for &(qi, ri) in &pairs[best.from..best.to] {
-        let shifted = (ri as i64 + best.shift) as usize;
-        let is_counted = qual.get(qi).is_some_and(|&b| b >= MIN_COUNTED_QUALITY);
-        if is_counted && mismatch(qi, ri) && !mismatch(qi, shifted) && qual[qi] > cap {
-            scratch.lowered.push((qi, qual[qi]));
-            qual[qi] = cap;
+    for base in &aligned[best.from..best.to] {
+        let quality = &mut qual[base.read_index];
+        if base.mismatch
+            && base.weight > 0.0
+            && !differs(base.base, base.shifted(window, best.shift))
+            && *quality > cap
+        {
+            scratch.lowered.push((base.read_index, *quality));
+            *quality = cap;
             changed = true;
         }
     }
     changed.then_some(best)
+}
+
+impl AlignedBase {
+    /// The reference base `shift` bases along from where the aligner put this one.
+    fn shifted(&self, window: &[u8], shift: i64) -> u8 {
+        window[(self.window_index as i64 + shift) as usize]
+    }
+}
+
+/// Whether a read's base and a reference base are two different ones; an `N` differs from nothing.
+fn differs(base: u8, reference_base: u8) -> bool {
+    (base != reference_base) & (base != b'N') & (reference_base != b'N')
+}
+
+/// Each base of the read that is aligned to the reference: its index and its position.
+fn aligned_bases(cigar: &[CigarOp], read_pos: u64) -> impl Iterator<Item = (usize, u64)> {
+    aligned_stretches(cigar, read_pos)
+        .flat_map(|(read_index, position, length)| (read_index..).zip(position..).take(length))
+}
+
+/// Each stretch of the read that is aligned without a gap: the index of its first base, that base's
+/// position, and its length.
+fn aligned_stretches(
+    cigar: &[CigarOp],
+    read_pos: u64,
+) -> impl Iterator<Item = (usize, u64, usize)> {
+    let mut read_index = 0usize;
+    let mut position = read_pos;
+    cigar.iter().filter_map(move |op| match *op {
+        CigarOp::Match(length) | CigarOp::SeqMatch(length) | CigarOp::SeqMismatch(length) => {
+            let stretch = (read_index, position, length as usize);
+            read_index += length as usize;
+            position += u64::from(length);
+            Some(stretch)
+        }
+        CigarOp::Insertion(length) | CigarOp::SoftClip(length) => {
+            read_index += length as usize;
+            None
+        }
+        CigarOp::Deletion(length) | CigarOp::Skip(length) => {
+            position += u64::from(length);
+            None
+        }
+        CigarOp::HardClip(_) | CigarOp::Padding(_) => None,
+    })
+}
+
+/// Whether the read has any mismatch to explain. Most reads have none and go no further, so this
+/// looks at a stretch of the read whole, several bases to an instruction.
+fn has_a_counted_mismatch(
+    cigar: &[CigarOp],
+    read_pos: u64,
+    seq: &[u8],
+    qual: &[u8],
+    window: &[u8],
+    window_start: u64,
+) -> bool {
+    aligned_stretches(cigar, read_pos).any(|(read_index, position, length)| {
+        let before_window = window_start.saturating_sub(position) as usize;
+        let read = read_index + before_window.min(length)..read_index + length;
+        let in_window = (position + before_window as u64 - window_start) as usize;
+        let reference = window.get(in_window..).unwrap_or_default();
+        let quality = qual.get(read.start..).unwrap_or_default();
+        seq[read].iter().zip(quality).zip(reference).fold(
+            false,
+            |any, ((&base, &quality), &reference_base)| {
+                any | (differs(base, reference_base) & (quality >= MIN_COUNTED_QUALITY))
+            },
+        )
+    })
+}
+
+/// More than the rounding of a sum of Phred values over one read.
+const ROUNDING: f64 = 1e-6;
+
+/// **A gain so small that the check changes no base**: a shift has to gain more than this. The cap
+/// is at least `prior − gain`, rounded, so up to this gain it is no lower than the read's highest
+/// quality at a mismatch. It is what lets most shifts be dropped after a few bases.
+fn gain_that_lowers_nothing(prior_phred: f64, highest_quality: u8) -> f64 {
+    if highest_quality > HIGHEST_CAP {
+        return 0.0;
+    }
+    (prior_phred + 0.5 - f64::from(highest_quality) - ROUNDING).max(0.0)
+}
+
+/// **The best part of a read to move by `shift`, among those that start where `bases` does**: its
+/// gain and how many bases it has, if it has `min_span` at least and gains more than `to_beat`.
+/// `saved` is the weight of all the mismatches the shift turns into matches.
+///
+/// No part gains more than `saved` less the mismatches the shift has made so far, so the search
+/// ends where that no longer beats the best part.
+fn best_part<'a>(
+    bases: impl Iterator<Item = &'a AlignedBase>,
+    window: &[u8],
+    shift: i64,
+    saved: f64,
+    min_span: usize,
+    mut to_beat: f64,
+) -> Option<(f64, usize)> {
+    if saved + ROUNDING < to_beat {
+        return None;
+    }
+    let mut best = None;
+    let (mut gain, mut made) = (0.0, 0.0);
+    for (before, base) in bases.enumerate() {
+        let differs = differs(base.base, base.shifted(window, shift));
+        if differs != base.mismatch {
+            if differs {
+                gain -= base.weight;
+                made += base.weight;
+                if saved - made + ROUNDING < to_beat {
+                    break;
+                }
+            } else {
+                gain += base.weight;
+            }
+        }
+        if gain > to_beat && before + 1 >= min_span {
+            to_beat = gain;
+            best = Some((gain, before + 1));
+        }
+    }
+    best
+}
+
+/// **The cheap test, for every shift at once**: a shift can only pay where it turns some mismatch
+/// into a match and the read around that mismatch still fits the shifted reference, with at most
+/// [`LOCAL_MISFITS`] other misfits within [`LOCAL_REACH`] aligned bases. Most shifts fail it, and the
+/// full search runs only for the rest.
+///
+/// The shifts are bits, 64 to a word, from `lowest` up, and a base's answer to all of them is a
+/// stretch of the places of the window it fits. At a reach of 500 that is 16 words a base, against
+/// a walk along 1,001 places.
+#[allow(clippy::too_many_arguments)] // the read, the window, the shifts, three buffers
+fn find_shifts_that_fit_around_a_mismatch(
+    aligned: &[AlignedBase],
+    mismatches: &[usize],
+    window: &[u8],
+    lowest: i64,
+    shifts: usize,
+    places: &mut FittingPlaces,
+    more_than: &mut Vec<[u64; LOCAL_MISFITS + 1]>,
+    passes: &mut Vec<u64>,
+) {
+    let words = shifts.div_ceil(64);
+    passes.clear();
+    passes.resize(words, 0);
+    places.bases_met = 0;
+    for &at in mismatches {
+        // The shifts with more than 0, 1 … `LOCAL_MISFITS` misfits so far.
+        more_than.clear();
+        more_than.resize(words, [0; LOCAL_MISFITS + 1]);
+        let first_place = |base: &AlignedBase| (base.window_index as i64 + lowest) as usize;
+        let around = at.saturating_sub(LOCAL_REACH)..(at + LOCAL_REACH + 1).min(aligned.len());
+        for other in around.filter(|&other| other != at) {
+            let other = &aligned[other];
+            if other.weight == 0.0 {
+                continue;
+            }
+            let fits = bits_from(places.a_base_fits(other.base, window), first_place(other));
+            for (fits, more_than) in fits.zip(more_than.iter_mut()) {
+                let mut misfits = !fits;
+                for more_than in more_than {
+                    let had = *more_than;
+                    *more_than |= misfits;
+                    misfits &= had;
+                }
+            }
+        }
+        let mismatch = &aligned[at];
+        let fits = bits_from(
+            places.a_base_fits(mismatch.base, window),
+            first_place(mismatch),
+        );
+        for ((pass, fits), more_than) in passes.iter_mut().zip(fits).zip(more_than.iter()) {
+            *pass |= fits & !more_than[LOCAL_MISFITS];
+        }
+    }
+    // The last word goes past the last shift.
+    if !shifts.is_multiple_of(64)
+        && let Some(last) = passes.last_mut()
+    {
+        *last &= (1 << (shifts % 64)) - 1;
+    }
+}
+
+/// The places of one window that each base met in the read fits, a bit each.
+#[derive(Debug, Default)]
+struct FittingPlaces {
+    /// How many entries of `by_base` are of this window; the rest are kept for their buffers.
+    bases_met: usize,
+    by_base: Vec<(u8, Vec<u64>)>,
+}
+
+impl FittingPlaces {
+    /// The places of `window` that `base` does not [differ](differs) from.
+    fn a_base_fits(&mut self, base: u8, window: &[u8]) -> &[u64] {
+        let met = &self.by_base[..self.bases_met];
+        let at = met
+            .iter()
+            .position(|(met, _)| *met == base)
+            .unwrap_or_else(|| {
+                if self.bases_met == self.by_base.len() {
+                    self.by_base.push((base, Vec::new()));
+                }
+                let (met, places) = &mut self.by_base[self.bases_met];
+                *met = base;
+                places.clear();
+                places.extend(window.chunks(64).map(|chunk| {
+                    chunk
+                        .iter()
+                        .enumerate()
+                        .fold(0, |bits, (place, &reference_base)| {
+                            bits | u64::from(!differs(base, reference_base)) << place
+                        })
+                }));
+                self.bases_met += 1;
+                self.bases_met - 1
+            });
+        &self.by_base[at].1
+    }
+}
+
+/// The bits from `from` on, 64 to a word, with zeros past the end.
+fn bits_from(bits: &[u64], from: usize) -> impl Iterator<Item = u64> + '_ {
+    let (word, bit) = (from / 64, from % 64);
+    (word..).map(move |word| {
+        let at = |word: usize| bits.get(word).copied().unwrap_or(0);
+        // Two shifts, because one of 64 bits is not allowed where `bit` is 0.
+        at(word) >> bit | at(word + 1) << 1 << (63 - bit)
+    })
+}
+
+/// The indices of the set bits, lowest first.
+fn set_bits(bits: &[u64]) -> impl Iterator<Item = usize> + '_ {
+    bits.iter().enumerate().flat_map(|(word, &bits)| {
+        std::iter::successors((bits != 0).then_some(bits), |&bits| {
+            let rest = bits & (bits - 1);
+            (rest != 0).then_some(rest)
+        })
+        .map(move |bits| word * 64 + bits.trailing_zeros() as usize)
+    })
 }
 
 #[cfg(test)]
@@ -983,10 +1191,8 @@ mod tests {
         prior_phred: f64,
         min_span: usize,
         reach: i64,
-        scratch: &mut ShiftScratch,
     ) -> Option<BestShift> {
-        let pairs = &mut scratch.pairs;
-        pairs.clear();
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
         let mut q = 0usize;
         let mut r = read_pos;
         for op in cigar {
@@ -1022,13 +1228,13 @@ mod tests {
             return None;
         }
         let n = pairs.len();
-        let mismatches = &mut scratch.mismatches;
-        mismatches.clear();
-        mismatches.extend((0..n).filter(|&j| {
-            counted(pairs[j].0) && pairs[j].1 < window.len() && mismatch(pairs[j].0, pairs[j].1)
-        }));
+        let mismatches: Vec<usize> = (0..n)
+            .filter(|&j| {
+                counted(pairs[j].0) && pairs[j].1 < window.len() && mismatch(pairs[j].0, pairs[j].1)
+            })
+            .collect();
         let mut best: Option<BestShift> = None;
-        let dw = &mut scratch.delta_weight;
+        let mut dw: Vec<f64> = Vec::new();
         for d in (-reach..=reach).filter(|d| *d != 0) {
             let first = pairs[0].1 as i64 + d;
             let last = pairs[n - 1].1 as i64 + d;
@@ -1173,9 +1379,12 @@ mod tests {
                 .map(|_| match rng.next() % 10 {
                     0 => 5,
                     1 => 12,
+                    2 => 2 + (rng.next() % 98) as u8,
                     _ => 35,
                 })
                 .collect();
+            let prior =
+                [SHIFT_PRIOR_PHRED, SHIFT_PRIOR_PHRED, 0.0, 30.0, 110.0][rng.next() as usize % 5];
             let aligned = len as u32;
             let cigar = match rng.next() % 4 {
                 0 => vec![Match(aligned)],
@@ -1198,7 +1407,7 @@ mod tests {
                     &mut now,
                     window,
                     (window_start + 1) as u64,
-                    SHIFT_PRIOR_PHRED,
+                    prior,
                     min_span,
                     reach,
                     &mut scratch,
@@ -1211,10 +1420,9 @@ mod tests {
                     &mut before,
                     window,
                     (window_start + 1) as u64,
-                    SHIFT_PRIOR_PHRED,
+                    prior,
                     min_span,
                     reach,
-                    &mut scratch,
                 );
                 assert_eq!(
                     best_now, best_before,
