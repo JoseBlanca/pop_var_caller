@@ -194,7 +194,7 @@ pub fn run_detect_segments(args: &DetectSegmentsArgs) -> Result<(), DetectSegmen
         .unwrap_or_else(|| crate::cli::run_output::beside(&args.output, "pvc_detect_segments.log"));
     crate::cli::run_output::open_log(&log, args.force)?;
     tracing::info!(
-        "pvc detect-segments: looking for duplicated and inbred segments in {} psp files, {} \
+        "pvc dev detect-segments: looking for duplicated and inbred segments in {} psp files, {} \
          threads",
         paths.len(),
         rayon::current_num_threads(),
