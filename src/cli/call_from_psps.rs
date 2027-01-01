@@ -51,13 +51,10 @@ use crate::calling::inference::summarise_condition::SummariseConditionLoop;
 use crate::calling::likelihood::ssr_emission::StutterSubstitutionEmission;
 use crate::cli::calling_run::{self, AdvancedCallingFlags, CallingFlags, CallingRunError};
 use crate::cli::generate_psps::PSP_FILE_EXTENSION;
-use crate::cli::inbreeding_segments::{self, AutozygosityStepError};
 use crate::cli::psp_inputs::{PspArgumentRefusal, psps_named};
 use crate::cli::run_ground::{self, GroundError};
 use crate::cli::run_output::{self, LogFileError};
-use crate::cli::segments_of_the_run::{
-    SegmentsOfTheRun, refuse_parameters_fitted_with_other_segments,
-};
+use crate::cli::segments_of_the_run::{SegmentsOfTheRun, WITHOUT_INBREEDING_FLAG};
 use crate::fasta::ContigList;
 use crate::parameter_estimation::joint::loci::ReferenceDigest;
 use crate::read::input::read_groups::ReadGroups;
@@ -136,6 +133,13 @@ pub struct CallFromPspsArgs {
     ///
     /// It is refused if it was fitted against another reference, or for other samples or read
     /// groups.
+    ///
+    /// The segments of each sample are read from the file that `estimate-parameters` wrote with it,
+    /// `<parameters>.segments.tsv`, so keep the two together: a run is refused if that file is not
+    /// there, or is not the one written with the parameters. A sample gets `./.` in every record
+    /// that touches a segment it carries duplicated, where its reads come from several copies, and
+    /// adds nothing to those sites; the other samples are called there as anywhere.
+    /// `--refine-genotypes` leaves those `./.` as they are.
     #[arg(long)]
     pub parameters: Option<PathBuf>,
 
@@ -151,31 +155,12 @@ pub struct CallFromPspsArgs {
     /// at every position.
     ///
     /// An inbreeding segment is a stretch of a sample's genome where its two chromosome copies
-    /// are identical because both come from one recent ancestor. `pvc estimate-parameters`
-    /// finds each sample's segments and stores them beside the parameters file, as
-    /// `<parameters>.autozygosity_segments.tsv`. A run with `--parameters`, at ploidy 2, calls
-    /// with them: a heterozygote inside a segment is called as less likely than outside it. A
-    /// run with `--defaults`, or at another ploidy, has none.
-    ///
-    /// A run is refused if the segments file is not beside the parameters file, or was
-    /// estimated with another parameters file or for other psps.
+    /// are identical because both come from one recent ancestor. A run with `--parameters`, at
+    /// ploidy 2, calls a heterozygote inside one as less likely than outside it. The duplicated
+    /// segments are used all the same. A run with `--defaults`, or at another ploidy, has no
+    /// segments.
     #[arg(long)]
     pub no_inbreeding_segments: bool,
-
-    /// The segments file `pvc detect-segments` wrote for these psps.
-    ///
-    /// A sample gets `./.` in every record that touches a segment it carries duplicated, where its
-    /// reads come from several copies, and adds nothing to those sites; the other samples are called
-    /// there as anywhere. `--refine-genotypes` leaves those `./.` as they are.
-    ///
-    /// The hidden-duplication filter then also considers duplications at sites where the samples
-    /// with one copy carry both alleles, unless the cohort was too small to look for segments.
-    ///
-    /// Each sample's inbreeding along the genome is taken from this file too, in place of the
-    /// segments beside the parameters file, unless `--no-inbreeding-segments` is given. Only at
-    /// ploidy 2.
-    #[arg(long, value_name = "FILE")]
-    pub segments: Option<PathBuf>,
 
     // The flags both calling commands share, in the order `--help` lists them.
     #[command(flatten)]
@@ -387,21 +372,10 @@ pub enum CallFromPspsCliError {
     #[error(transparent)]
     Log(#[from] LogFileError),
 
-    /// The inbreeding segments `estimate-parameters` stored could not be read, or do not fit
-    /// this run.
-    #[error(transparent)]
-    Autozygosity(#[from] AutozygosityStepError),
-
-    /// The `--segments` file could not be used.
+    /// The segments file beside the parameters file could not be used.
     #[error(transparent)]
     Segments(#[from] crate::cli::segments_of_the_run::SegmentsOfTheRunError),
 
-    /// Segments are looked for in diploid samples.
-    #[error("--segments is for diploid samples, and this run is at ploidy {ploidy}; leave it out")]
-    SegmentsAtAnotherPloidy {
-        /// The run's.
-        ploidy: u8,
-    },
     /// The parameters file's `[misplacement]` section does not fit this run.
     #[error("the parameters file's [misplacement] section does not fit this run")]
     ReadStray {
@@ -696,6 +670,22 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         numbers.parameters.set_read_stray(tables);
     }
     let ploidy = numbers.parameters.ploidy();
+    // **With the segments written beside the parameters file** (`doc/devel/ng/spec/segments_file.md`
+    // §5). A parameters file that names none, and a segments file that is missing or is another, are
+    // refused here, before the caller is built.
+    let sample_names: Vec<String> = cohort.sample_names().map(str::to_owned).collect();
+    let segments = match args.parameters.as_deref() {
+        None => None,
+        Some(parameters) => SegmentsOfTheRun::beside(
+            parameters,
+            numbers.autozygosity.as_ref(),
+            args.no_inbreeding_segments,
+            ploidy,
+            &paths,
+            &sample_names,
+            &contigs,
+        )?,
+    };
     // **Captured before the parameters move into the caller.** The filter reads one coefficient
     // a sample, in the run's sample order, and the caller consumes the parameters it lives on.
     let inbreeding_by_sample: Vec<InbreedingF> = numbers
@@ -742,93 +732,31 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         args.calling.min_site_quality,
         args.calling.low_base_quality_weight,
     ));
-    let sample_names: Vec<String> = caller.sample_names().map(str::to_owned).collect();
-    let contig_names: Vec<String> = contigs
-        .entries
-        .iter()
-        .map(|entry| entry.name.clone())
-        .collect();
-    // **With the inbreeding segments `estimate-parameters` stored beside the parameters file**
-    // (`doc/devel/ng/spec/local_autozygosity.md` §6), at ploidy 2. This run estimates none and
-    // writes nothing there. A parameters file that does not say whether its segments were
-    // estimated, and a segments file that is missing or does not match, are refused.
-    let segments = match args.segments.as_deref() {
-        None => None,
-        Some(_) if ploidy.get() != 2 => {
-            return Err(CallFromPspsCliError::SegmentsAtAnotherPloidy {
-                ploidy: ploidy.get(),
-            });
+    let looked_for_duplications = segments
+        .as_ref()
+        .filter(|segments| segments.duplications_looked_for());
+    let asked_for =
+        asked_for.map(|asked| asked.with_the_carriers_left_out(looked_for_duplications.is_some()));
+    let caller = match looked_for_duplications {
+        Some(segments) => {
+            segments.say_what_is_duplicated();
+            caller.with_duplicated_segments(segments.duplicated())
         }
-        Some(path) => Some(SegmentsOfTheRun::read(
-            path,
-            &paths,
-            &sample_names,
-            &contigs,
-        )?),
-    };
-    if let Some(parameters) = args.parameters.as_deref() {
-        refuse_parameters_fitted_with_other_segments(parameters, segments.as_ref())?;
-    }
-    let asked_for = asked_for.map(|asked| {
-        asked.with_the_carriers_left_out(
-            segments
-                .as_ref()
-                .is_some_and(SegmentsOfTheRun::were_looked_for),
-        )
-    });
-    let caller = match &segments {
-        Some(segments) => caller.with_duplicated_segments(segments.duplicated()),
         None => caller,
     };
-    let caller = match (args.parameters.as_deref(), &segments) {
-        (_, Some(segments)) if !args.no_inbreeding_segments => {
+    let caller = match &segments {
+        Some(segments) if !args.no_inbreeding_segments => {
             caller.with_local_inbreeding(segments.inbreeding(&inbreeding_is_supplied))
         }
-        (Some(parameters), _) if ploidy.get() == 2 => {
-            if args.no_inbreeding_segments {
+        _ => {
+            if args.no_inbreeding_segments && args.parameters.is_some() {
                 tracing::info!(
-                    "inbreeding segments: not used ({}); every sample is called at its \
-                     genome-wide coefficient",
-                    inbreeding_segments::WITHOUT_SEGMENTS_FLAG
+                    "inbreeding segments: not used ({WITHOUT_INBREEDING_FLAG}); every sample is \
+                     called at its genome-wide coefficient"
                 );
-                caller
-            } else {
-                match inbreeding_segments::segments_for_calling(
-                    parameters,
-                    &paths,
-                    &sample_names,
-                    &contig_names,
-                )? {
-                    Some(stored) => {
-                        tracing::info!(
-                            "inbreeding segments: {} of {} samples are called with their \
-                             segments ({} segments), the others at their genome-wide \
-                             coefficient; samples by outcome: {}",
-                            stored.samples_with_segments.len(),
-                            sample_names.len(),
-                            stored.segment_count,
-                            stored.outcomes,
-                        );
-                        if !stored.samples_with_segments.is_empty() {
-                            tracing::debug!(
-                                "inbreeding segments: called with segments: {}",
-                                stored.samples_with_segments.join(", ")
-                            );
-                        }
-                        caller.with_local_inbreeding(stored.segments)
-                    }
-                    None => {
-                        tracing::info!(
-                            "inbreeding segments: none were estimated for {}; every sample is \
-                             called at its genome-wide coefficient",
-                            parameters.display()
-                        );
-                        caller
-                    }
-                }
             }
+            caller
         }
-        _ => caller,
     };
 
     let read_groups = caller.read_groups().clone();
@@ -859,7 +787,7 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
             core_max: args.advanced.refine_core_max,
         },
     );
-    let decision = match &segments {
+    let decision = match looked_for_duplications {
         Some(segments) => decision.with_duplicated_segments(segments.duplicated()),
         None => decision,
     };

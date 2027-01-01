@@ -92,9 +92,6 @@ fn main() {
         PopVarCallerCommand::GeneratePsps(args) => {
             run_generate_psps(&args).map_err(|e| format_error_chain(&e))
         }
-        PopVarCallerCommand::DetectSegments(args) => {
-            run_detect_segments(&args).map_err(|e| format_error_chain(&e))
-        }
         PopVarCallerCommand::EstimateParameters(args) => {
             run_estimate_parameters(&args).map_err(|e| format_error_chain(&e))
         }
@@ -103,6 +100,9 @@ fn main() {
         }
         PopVarCallerCommand::Dev(DevCommand::TypeRegions(args)) => {
             run_typed_regions(&args).map_err(|e| format_error_chain(&e))
+        }
+        PopVarCallerCommand::Dev(DevCommand::DetectSegments(args)) => {
+            run_detect_segments(&args).map_err(|e| format_error_chain(&e))
         }
         PopVarCallerCommand::Dev(DevCommand::EstimateContamination(args)) => {
             run_estimate_contamination(&args).map_err(|e| format_error_chain(&e))

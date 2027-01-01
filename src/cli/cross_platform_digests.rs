@@ -2183,7 +2183,6 @@ mod tests {
                 .collect(),
             output: calls.clone(),
             no_inbreeding_segments: false,
-            segments: None,
             regions: None,
             parameters: Some(parameters.clone()),
             defaults: false,
@@ -2247,6 +2246,7 @@ mod tests {
             sequencing_batches: None,
             start_from: None,
             segments: None,
+            no_duplicated_segments: false,
             threads: 0,
         })
         .expect("the cohort fits");

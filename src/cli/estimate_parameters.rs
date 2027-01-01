@@ -9,15 +9,18 @@
 //!
 //! # What it reads, and what it only checks
 //!
-//! **The fits read each psp's census** — the small object in the file's tail — and none of its
-//! records. From each header they take the ground the walk covered and the repeat-tract criteria
-//! it cut that ground with (`psp_census_pair.md` §5, §6); the census itself is read from the
-//! trailer the same header's footer points at, so nothing has to be paired with anything.
+//! **First each psp's segment summary**, to find each sample's duplicated and inbred segments
+//! ([`detect_segments`](crate::cli::detect_segments)); they go to a file beside the output at once,
+//! before the fits, which can take hours. Then **the fits read each psp's census**, without the
+//! places each sample carries duplicated. Both are small objects in the file's tail. From each
+//! header come the ground the walk covered and the repeat-tract criteria it cut that ground with
+//! (`psp_census_pair.md` §5, §6).
 //!
-//! **Then the psps' records are read once**, to estimate each sample's inbreeding segments under
-//! the numbers just fitted ([`inbreeding_segments`]; `local_autozygosity.md` §2). The segments
-//! go to a file beside the output, and the output says they were estimated, so that when this
-//! command ends the parameters file is complete: `call-from-psps` reads both and writes neither.
+//! **The psps' records are read, once, only** to fit the misplacement tables of shallow samples, and
+//! where no duplicated segment was looked for: fewer than five samples, or
+//! `--no-duplicated-segments`. Each sample's inbreeding along its genome is then estimated from the
+//! records under the numbers just fitted ([`inbreeding_segments`]; `local_autozygosity.md` §2), and
+//! goes to the same file.
 //!
 //! # Why the reference and the catalog
 //!
@@ -57,11 +60,19 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use thiserror::Error;
 
-use crate::calling::parameters_file::{DeclaredInbreeding, ParametersFile, ParametersFileError};
+use crate::calling::parameters_file::{
+    Autozygosity, DeclaredInbreeding, ParametersFile, ParametersFileError,
+};
+use crate::cli::detect_segments::{
+    DetectSegmentsCliError, FEWEST_SAMPLES, open_the_summaries, segments_file_from,
+};
 use crate::cli::generate_psps::PSP_FILE_EXTENSION;
 use crate::cli::psp_inputs::{PspArgumentRefusal, psps_named};
 use crate::cli::run_ground::{self, GroundError};
-use crate::cli::segments_of_the_run::SegmentsOfTheRun;
+use crate::cli::run_output::{FileNotWritten, write_replacing};
+use crate::cli::segments_of_the_run::{
+    SegmentsOfTheRun, SegmentsOfTheRunError, digest_of, path_beside, psp_set_digest_of,
+};
 use crate::parameter_estimation::joint::census::{
     CohortCensusEvidence, KeptLociPlaces, LeftOutLoci, SampleCensusEvidence,
 };
@@ -85,6 +96,7 @@ use crate::run::{
     the_censuses_as_one_cohort, what_the_heads_say_about_every_census_in_a_cohort,
     what_the_run_says_about_every_census_in_a_cohort,
 };
+use crate::segment_detection::file::{CohortInFile, text_of};
 use crate::types::{ContigId, InbreedingF, Ploidy, ReadGroupId};
 
 mod first_pass_misplacement;
@@ -94,6 +106,7 @@ mod sequencing_batches_file;
 #[cfg(test)]
 mod tests;
 
+pub use inbreeding_segments::AutozygosityStepError;
 use sequencing_batches_file::DeclaredSampleBatches;
 
 #[cfg(test)]
@@ -114,22 +127,27 @@ pub struct EstimateParametersArgs {
 
     /// A psp file, or a directory whose `.psp` files are all read. Repeat the option.
     ///
-    /// The fits read only the fitting data stored at the end of each psp. The records are then
-    /// read once, to find each sample's inbreeding segments.
+    /// Give the whole cohort: each sample is judged beside the others, in the fits and in the
+    /// search for its duplicated segments.
     #[arg(long = "psp", required = true, num_args = 1..)]
     pub psps: Vec<PathBuf>,
 
     /// Where to write the parameters file, which `call-from-psps --parameters` reads.
     ///
-    /// Each sample's inbreeding segments, the stretches of its genome where its two chromosome
-    /// copies are identical because both come from one recent ancestor, are written beside it,
-    /// as `<output>.autozygosity_segments.tsv`. Keep the two files together: `call-from-psps`
-    /// reads both.
+    /// Each sample's segments are written beside it, as `<output>.segments.tsv`, and
+    /// `call-from-psps` reads both, so keep the two files together. A duplicated segment is one
+    /// that a sample carries in more copies than the reference has, whose copies' differences look
+    /// like heterozygotes. An inbred one is where its two chromosome copies are identical because
+    /// both come from one recent ancestor.
+    ///
+    /// With five samples or more, the segments are found first, and each sample is left out of the
+    /// fits in those it carries duplicated. With fewer, a duplication cannot be told from uneven
+    /// depth, so only the inbreeding along each genome is estimated, after the fits.
     #[arg(long)]
     pub output: PathBuf,
 
-    /// Replace the parameters file, the inbreeding-segments file beside it and the log if they
-    /// are already there.
+    /// Replace the parameters file, the segments file beside it and the log if they are already
+    /// there.
     #[arg(long)]
     pub force: bool,
 
@@ -149,7 +167,8 @@ pub struct EstimateParametersArgs {
     /// Without it, each sample's coefficient is fitted from how much less heterozygous it is
     /// than the cohort's allele frequencies predict. Give it when you know how the material was
     /// bred: `--inbreeding 0` states that no sample is inbred, which is a claim, where leaving it
-    /// out asks for the measured value. The file marks which it holds.
+    /// out asks for the measured value. The file marks which it holds. The coefficient is used
+    /// along the whole genome; duplicated segments are still looked for.
     #[arg(long)]
     pub inbreeding: Option<f64>,
 
@@ -190,13 +209,27 @@ pub struct EstimateParametersArgs {
     #[arg(long, value_name = "FILE", help_heading = "Advanced")]
     pub start_from: Option<PathBuf>,
 
-    /// The segments file `pvc detect-segments` wrote for these psps.
+    /// A segments file already made for these same psps, to use instead of looking for the
+    /// segments again.
     ///
-    /// Each sample is left out of the fits inside the segments it carries duplicated, where its
-    /// reads come from several copies. Its inbred segments are the file's, so none are estimated
-    /// here; `call-from-psps` must be given the same file.
-    #[arg(long, value_name = "FILE")]
+    /// The `<output>.segments.tsv` that a run left when its fit failed or was stopped, or the file
+    /// of `pvc dev detect-segments`. It is copied beside the parameters file, unless it is there
+    /// already.
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with = "no_duplicated_segments",
+        help_heading = "Advanced"
+    )]
     pub segments: Option<PathBuf>,
+
+    /// Fit without looking for duplicated segments, to compare with a run that does.
+    ///
+    /// The fits then read every sample everywhere, and `call-from-psps` calls it everywhere and
+    /// leaves duplications to its final filter. Each sample's inbreeding along its genome is
+    /// estimated after the fits. This is what is always done with fewer than five samples.
+    #[arg(long, help_heading = "Advanced")]
+    pub no_duplicated_segments: bool,
 
     /// **Removed; a run that gives it is refused** with
     /// [`EstimateParametersCliError::RemovedOption`]. It chose how many repeat-tract strata the
@@ -437,13 +470,34 @@ pub enum EstimateParametersCliError {
         source: Box<ParametersFileError>,
     },
 
-    /// The inbreeding segments could not be estimated, or the parameters file or the segments
-    /// file could not be written.
+    /// The segments file is already there, and neither `--force` nor `--segments` with it was given.
+    #[error(
+        "{} is already there, the segments of an earlier run. If that run stopped before it wrote \
+         its parameters, and the psps are the same, give --segments {} --force to use them instead \
+         of looking again; or --force alone to look again and replace the file",
+        path.display(),
+        path.display()
+    )]
+    SegmentsAlreadyThere {
+        /// The file that would be replaced.
+        path: PathBuf,
+    },
+
+    /// Each sample's inbreeding along its genome could not be estimated.
     #[error(transparent)]
-    InbreedingSegments(#[from] crate::cli::inbreeding_segments::AutozygosityStepError),
-    /// The `--segments` file could not be used.
+    InbreedingSegments(#[from] AutozygosityStepError),
+
+    /// The segments could not be looked for.
     #[error(transparent)]
-    Segments(#[from] crate::cli::segments_of_the_run::SegmentsOfTheRunError),
+    Detection(#[from] DetectSegmentsCliError),
+
+    /// The segments file could not be used.
+    #[error(transparent)]
+    Segments(#[from] SegmentsOfTheRunError),
+
+    /// The parameters file or the segments file could not be written.
+    #[error(transparent)]
+    NotWritten(#[from] FileNotWritten),
 }
 
 /// Fit `--psp`'s cohort and write `--output`.
@@ -464,17 +518,7 @@ pub fn run_estimate_parameters(
     }
     // **Refused before the log opens**, so a run that would not write its answer leaves no log
     // claiming it ran; `fit_the_cohort` makes the same check for its other callers.
-    if !args.force && args.output.exists() {
-        return Err(EstimateParametersCliError::OutputAlreadyThere {
-            path: args.output.clone(),
-        });
-    }
-    use crate::cli::inbreeding_segments::{
-        STEP_VARIABLE, fitted_with_the_segments_file, the_step_is_left_out,
-        without_segments_estimated, write_replacing,
-    };
-    // Judged before the fit, so a word the variable does not take costs nothing.
-    let segments_left_out = the_step_is_left_out()?;
+    refuse_results_already_there(args)?;
     let started = std::time::Instant::now();
     let log = args
         .log
@@ -493,74 +537,87 @@ pub fn run_estimate_parameters(
         tables_left_to_the_first_pass,
     } = fit_the_cohort(args)?;
 
-    // **The inbreeding segments, estimated under the numbers just fitted**
-    // (`local_autozygosity.md` §2, §6). The file says which of the two happened, so a calling
-    // run never has to guess from whether a segments file is there.
-    let segments_path =
-        crate::calling::local_inbreeding::segments::segments_path_beside(&args.output);
-    let (file, segments_text) = if let Some(segments) = &segments {
-        // **The segments are the file's.** The walk over the psps still fits the misplacement
-        // tables of the samples too shallow for their own reads, where there are any.
-        let file = if tables_left_to_the_first_pass {
-            inbreeding_segments::fit_the_shallow_samples_tables(
-                file,
-                &args.output,
-                inbreeding_segments::WhatTheStepWalks {
-                    psps: &psps,
-                    reference,
-                    segmentation,
-                    duplicated: segments.duplicated(),
-                },
-            )?
+    let segments_path = path_beside(&args.output);
+    let walked = inbreeding_segments::WhatTheStepWalks {
+        psps: &psps,
+        reference: std::sync::Arc::clone(&reference),
+        segmentation,
+        duplicated: segments
+            .as_ref()
+            .map(SegmentsOfTheRun::duplicated)
+            .unwrap_or_default(),
+    };
+    let file = if let Some(segments) = &segments {
+        // **The segments are already beside the output.** The walk over the psps still fits the
+        // misplacement tables of the samples too shallow for their own reads, where there are any.
+        let mut file = if tables_left_to_the_first_pass {
+            inbreeding_segments::fit_the_shallow_samples_tables(file, &args.output, walked)?
         } else {
             file
         };
-        (fitted_with_the_segments_file(file, segments.digest()), None)
-    } else if segments_left_out {
-        tracing::info!(
-            "inbreeding segments: not estimated ({STEP_VARIABLE}=off); the parameters file says \
-             so, and calling uses each sample's genome-wide coefficient"
-        );
-        (without_segments_estimated(file), None)
+        file.autozygosity = Some(Autozygosity {
+            segments_file: Some(segments.digest().to_owned()),
+            by_sample: Vec::new(),
+        });
+        a_file_the_next_run_can_read(file)?
     } else {
-        let estimated = inbreeding_segments::estimate_the_segments(
-            &file.to_toml(),
-            &args.output,
-            inbreeding_segments::WhatTheStepWalks {
-                psps: &psps,
-                reference,
-                segmentation,
-                duplicated: Vec::new(),
-            },
-        )?;
-        (estimated.file, Some(estimated.segments_text))
+        // **Each sample's inbreeding along its genome, under the numbers just fitted**
+        // (`local_autozygosity.md` §2, §6).
+        let inbreeding_segments::EstimatedSegments {
+            mut file,
+            rows,
+            samples,
+        } = inbreeding_segments::estimate_the_segments(&file.to_toml(), &args.output, walked)?;
+        let cohort = CohortInFile {
+            duplications_looked_for: false,
+            samples,
+        };
+        let text = text_of(psp_set_digest_of(&psps)?, &cohort, &reference.contig_list());
+        file.autozygosity = Some(Autozygosity {
+            segments_file: Some(digest_of(&text)),
+            by_sample: rows,
+        });
+        let file = a_file_the_next_run_can_read(file)?;
+        // **Before the parameters file**, which is never there without the segments it names.
+        write_replacing(&segments_path, text.as_bytes())?;
+        file
     };
-    let file = a_file_the_next_run_can_read(file)?;
-    // **The segments file first, then the parameters file, each whole or not at all**: a
-    // parameters file that says its segments were estimated is never there without them.
-    match &segments_text {
-        Some(text) => write_replacing(&segments_path, text.as_bytes())?,
-        // Segments an earlier run left beside this output belong to the file being replaced.
-        None => {
-            let _ = std::fs::remove_file(&segments_path);
-        }
-    }
     write_replacing(&args.output, file.to_toml().as_bytes())?;
     tracing::info!(
-        "done: parameters of {samples} sample{} written to {}{} in {}",
+        "done: parameters of {samples} sample{} written to {}, and their segments to {}, in {}",
         if samples == 1 { "" } else { "s" },
         args.output.display(),
-        if segments_text.is_some() {
-            format!(
-                ", and their inbreeding segments to {}",
-                segments_path.display()
-            )
-        } else {
-            String::new()
-        },
+        segments_path.display(),
         crate::cli::run_output::elapsed_text(started.elapsed()),
     );
     tracing::info!("log: {}", log.display());
+    Ok(())
+}
+
+/// **Refuse to replace the results of an earlier run** unless `--force` was given: the parameters
+/// file, and the segments file beside it. One that a failed run left there may be the one `--segments`
+/// names.
+fn refuse_results_already_there(
+    args: &EstimateParametersArgs,
+) -> Result<(), EstimateParametersCliError> {
+    if args.force {
+        return Ok(());
+    }
+    if args.output.exists() {
+        return Err(EstimateParametersCliError::OutputAlreadyThere {
+            path: args.output.clone(),
+        });
+    }
+    let path = path_beside(&args.output);
+    let is_the_one_given = args.segments.as_deref().is_some_and(|given| {
+        matches!(
+            (given.canonicalize(), path.canonicalize()),
+            (Ok(given), Ok(there)) if given == there
+        )
+    });
+    if path.exists() && !is_the_one_given {
+        return Err(EstimateParametersCliError::SegmentsAlreadyThere { path });
+    }
     Ok(())
 }
 
@@ -644,6 +701,16 @@ fn refuse_removed_options(args: &EstimateParametersArgs) -> Result<(), EstimateP
     Ok(())
 }
 
+/// Where a run takes its duplicated and inbred segments from, before its fits.
+enum SegmentsFrom<'a> {
+    /// They are looked for in the psps' summaries.
+    ThePsps,
+    /// The `--segments` file.
+    AFile(&'a Path),
+    /// Nobody looks for duplicated ones.
+    Nowhere,
+}
+
 /// What the fits hand on: the parameters file as they leave it, and what the step that estimates
 /// the inbreeding segments walks the psps with.
 struct FittedCohort {
@@ -657,7 +724,8 @@ struct FittedCohort {
     reference: std::sync::Arc<ReferenceInfo>,
     /// The ground the psps were walked over, cut by their repeat criteria.
     segmentation: Segmentation,
-    /// The `--segments` file, for the samples in name order.
+    /// The segments found before the fits, for the samples in name order; `None` where duplicated
+    /// ones were not looked for.
     segments: Option<SegmentsOfTheRun>,
     /// Whether a sample's misplacement table is fitted by the walk over the psps and not from its
     /// census.
@@ -673,7 +741,9 @@ fn fit_and_assemble(
     fit_the_cohort(args).map(|fitted| (fitted.file, fitted.samples))
 }
 
-/// The fits, with the writing and the inbreeding segments left to the caller.
+/// **The segments and the fits**, with the writing of the parameters, and the inbreeding along the
+/// genome of a run that looked for no duplicated segment, left to the caller. The segments found are
+/// written to their file before the fits begin.
 fn fit_the_cohort(
     args: &EstimateParametersArgs,
 ) -> Result<FittedCohort, EstimateParametersCliError> {
@@ -701,37 +771,41 @@ fn fit_the_cohort(
     };
     // **Before a census is opened**, so a run that cannot write its answer does not spend a fit
     // finding out.
-    if !args.force && args.output.exists() {
-        return Err(EstimateParametersCliError::OutputAlreadyThere {
-            path: args.output.clone(),
-        });
-    }
+    refuse_results_already_there(args)?;
     let batches_file = the_batches_files_text(args)?;
+    let psps = psps_named_by(args)?;
+    let segments_from = if let Some(path) = &args.segments {
+        SegmentsFrom::AFile(path)
+    } else if args.no_duplicated_segments {
+        tracing::info!(
+            "duplicated segments: not looked for (--no-duplicated-segments); each sample's \
+             inbreeding along its genome is estimated after the fits"
+        );
+        SegmentsFrom::Nowhere
+    } else if psps.len() < FEWEST_SAMPLES {
+        tracing::info!(
+            "duplicated segments: not looked for: with fewer than {FEWEST_SAMPLES} samples a \
+             duplication cannot be told from uneven depth, and calling leaves duplications to its \
+             final filter; each sample's inbreeding along its genome is estimated after the fits"
+        );
+        SegmentsFrom::Nowhere
+    } else {
+        // Psps too old to be looked in are refused now, not once the reference has been read.
+        open_the_summaries(&psps)?;
+        SegmentsFrom::ThePsps
+    };
 
+    if !matches!(segments_from, SegmentsFrom::Nowhere) {
+        inbreeding_segments::warn_of_variables_without_effect();
+    }
     let OpenedCensuses {
-        cohort,
+        mut cohort,
         mut evidence,
         plan,
         segmentation,
         with_checksums,
     } = open_the_censuses(args)?;
     let contig_of = contig_id_of(&plan);
-    let segments = args
-        .segments
-        .as_deref()
-        .map(|path| {
-            let sample_names: Vec<String> = cohort.sample_names().map(str::to_owned).collect();
-            SegmentsOfTheRun::read(
-                path,
-                cohort.paths(),
-                &sample_names,
-                &with_checksums.contig_list(),
-            )
-        })
-        .transpose()?;
-    if let Some(segments) = &segments {
-        leave_the_duplicated_segments_out(&mut evidence, &plan, &contig_of, segments);
-    }
     let pooled = every_read_group_pooled(&evidence);
     let read_groups = read_groups_of(&evidence, cohort.paths());
     let reference = ReferenceDigest::of(&with_checksums).map_err(|source| {
@@ -771,6 +845,58 @@ fn fit_the_cohort(
         .as_deref()
         .map(|path| the_earlier_fit(path, &read_groups, &reference))
         .transpose()?;
+    // **The segments, once nothing typed can stop the run any more**, and before the fits.
+    let sample_names: Vec<String> = cohort.sample_names().map(str::to_owned).collect();
+    let psps = cohort.paths().to_vec();
+    let found = match segments_from {
+        SegmentsFrom::Nowhere => None,
+        SegmentsFrom::AFile(path) => {
+            let text = std::fs::read_to_string(path).map_err(|source| {
+                SegmentsOfTheRunError::Unreadable {
+                    path: path.to_owned(),
+                    source,
+                }
+            })?;
+            Some((path.to_owned(), text))
+        }
+        SegmentsFrom::ThePsps => {
+            // **The cohort is closed meanwhile**: the run was checked to be allowed one open file a
+            // psp, and the search opens each psp again.
+            drop(cohort);
+            let text = segments_file_from(&mut open_the_summaries(&psps)?, &psps, &args.reference)?;
+            cohort = OpenPspCohort::open(&psps)
+                .map_err(|source| EstimateParametersCliError::PspCohort {
+                    source: Box::new(source),
+                })?
+                .in_sample_name_order();
+            Some((path_beside(&args.output), text))
+        }
+    };
+    let segments = match found {
+        None => None,
+        Some((path, text)) => {
+            let segments = SegmentsOfTheRun::of_text(
+                &path,
+                &text,
+                &psps,
+                &sample_names,
+                &with_checksums.contig_list(),
+            )?;
+            if !segments.duplications_looked_for() {
+                return Err(SegmentsOfTheRunError::NotLookedFor { path }.into());
+            }
+            let beside = path_beside(&args.output);
+            write_replacing(&beside, text.as_bytes())?;
+            tracing::info!(
+                "segments: written to {0}. If this run stops before it ends, give --segments {0} \
+                 --force to the next one, which then does not look for them again",
+                beside.display()
+            );
+            segments.say_what_is_duplicated();
+            leave_the_duplicated_segments_out(&mut evidence, &plan, &contig_of, &segments);
+            Some(segments)
+        }
+    };
     let fit = fit_a_cohort(
         &mut evidence,
         &plan.loci,
@@ -861,7 +987,7 @@ fn fit_the_cohort(
     Ok(FittedCohort {
         file: a_file_the_next_run_can_read(file)?,
         samples,
-        psps: cohort.paths().to_vec(),
+        psps,
         reference: with_checksums,
         segmentation,
         segments,

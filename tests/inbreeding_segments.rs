@@ -1,13 +1,17 @@
-//! **The inbreeding segments, as a person runs pvc**: the `pvc` binary itself, on a small cohort
-//! it stores and fits, following the large-cohort recipe of the user guide
-//! (`doc/user/recipes.md`, "A large cohort on a cluster"): one psp per sample, one
-//! `estimate-parameters` run, then one calling run per chromosome.
+//! **Each sample's segments, as a person runs pvc**: the `pvc` binary itself, on a small cohort it
+//! stores and fits, following the large-cohort recipe of the user guide (`doc/user/recipes.md`, "A
+//! large cohort on a cluster"): one psp per sample, one `estimate-parameters` run, then one calling
+//! run per chromosome.
 //!
-//! What only the process can show: `estimate-parameters` leaves the parameters file and the
-//! segments file complete; `call-from-psps` reads both and changes neither; calling jobs that
-//! share them and run at the same time call what one run over everything calls; and a
-//! parameters file whose segments are missing, or that does not say whether they were
-//! estimated, is refused.
+//! What only the process can show: `estimate-parameters` leaves the parameters file and the segments
+//! file beside it, and a run that fails in its fits leaves the segments it had found; `call-from-psps`
+//! reads both and changes neither; calling jobs that share them and run at the same time call what
+//! one run over everything calls; and parameters whose segments are missing, or that name none, are
+//! refused.
+//!
+//! The six samples are looked in for duplicated segments before the fits. The tests of the inbreeding
+//! estimated after the fits, which cohorts of fewer than five samples get, fit the same six with
+//! `--no-duplicated-segments`.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -45,9 +49,9 @@ const SAMPLES: [(&str, usize); 6] = [
 /// The variables of the step that a test may set; each is unset unless the test sets it, whatever
 /// the test suite was started under.
 const STEP_VARIABLES: [&str; 3] = [
-    "PVC_AUTOZYGOSITY",
     "PVC_AUTOZYGOSITY_PRIOR",
     "PVC_AUTOZYGOSITY_CLUSTERS",
+    "PVC_AUTOZYGOSITY_KEEP_EMISSIONS",
 ];
 
 /// `pvc`, about to run from `directory` with `environment` added to its environment.
@@ -235,11 +239,17 @@ fn an_alignment_file_carrying(
     path
 }
 
-/// **Steps 1 to 3 of the recipe, in `here`**: the reference `genome.fa` with its repeat
-/// catalogue, one psp per sample in `psps/`, the parameters file `cohort.parameters.toml` with the
-/// inbreeding segments beside it, and one BED per chromosome in `beds/`. `estimate-parameters`
-/// runs with `environment` added to its environment.
+/// **Steps 1 to 3 of the recipe, in `here`**: [`a_cohort_stored`], and the parameters file
+/// `cohort.parameters.toml` with the segments beside it, no duplicated segment looked for.
+/// `estimate-parameters` runs with `environment` added to its environment.
 fn a_cohort_stored_and_fitted(here: &Path, environment: &[(&str, &str)]) {
+    a_cohort_stored(here);
+    estimating(here, environment, &[]);
+}
+
+/// In `here`, the reference `genome.fa` with its repeat catalogue, one psp per sample in `psps/`, and
+/// one BED per chromosome in `beds/`.
+fn a_cohort_stored(here: &Path) {
     let bases = the_bases();
     let text = std::str::from_utf8(&bases).expect("ACGT is text");
     std::fs::write(
@@ -264,21 +274,6 @@ fn a_cohort_stored_and_fitted(here: &Path, environment: &[(&str, &str)]) {
             ],
         );
     }
-    pvc(
-        here,
-        environment,
-        &[
-            "estimate-parameters",
-            "--reference",
-            "genome.fa",
-            "--psp",
-            "psps/",
-            "--output",
-            "cohort.parameters.toml",
-            "--threads",
-            "2",
-        ],
-    );
     std::fs::create_dir(here.join("beds")).expect("the BED directory");
     for contig in CONTIGS {
         std::fs::write(
@@ -290,7 +285,7 @@ fn a_cohort_stored_and_fitted(here: &Path, environment: &[(&str, &str)]) {
 }
 
 const PARAMETERS: &str = "cohort.parameters.toml";
-const SEGMENTS: &str = "cohort.parameters.toml.autozygosity_segments.tsv";
+const SEGMENTS: &str = "cohort.parameters.toml.segments.tsv";
 
 /// A VCF's lines without the one that records the command line, which is the only line two runs
 /// typed differently may differ in.
@@ -481,16 +476,16 @@ fn per_chromosome_runs_started_together_call_what_one_run_calls() {
     // one or more on every chromosome its reads speak on.
     let segments = std::fs::read_to_string(here.join(SEGMENTS)).expect("the segments file");
     let mut segment_lines = 0;
-    let mut sample = "";
     let mut chromosomes_of: std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>> =
         std::collections::BTreeMap::new();
-    for line in segments.lines().filter(|line| !line.starts_with('#')) {
+    for line in segments.lines() {
         let fields: Vec<&str> = line.split('\t').collect();
-        if fields.len() == 5 {
-            sample = fields[1];
-        } else {
+        if fields[0] == "inbreeding" {
             segment_lines += 1;
-            chromosomes_of.entry(sample).or_default().insert(fields[0]);
+            chromosomes_of
+                .entry(fields[1])
+                .or_default()
+                .insert(fields[2]);
         }
     }
     for (sample, _) in SAMPLES {
@@ -559,10 +554,9 @@ fn per_chromosome_runs_started_together_call_what_one_run_calls() {
 }
 
 /// **A calling run never falls back to the genome-wide coefficients on its own**: it is refused
-/// where the segments file is missing and where the parameters file does not say whether its
-/// segments were estimated, each time naming `estimate-parameters` and the flag that calls
-/// without segments; and it calls without them where the flag is given, or where the parameters
-/// file says none were estimated.
+/// where the segments file is missing and where the parameters file names none, each time naming
+/// `estimate-parameters` and the flag that calls without segments; and it calls without them where the
+/// flag is given.
 #[test]
 fn a_run_whose_segments_are_missing_is_refused_and_told_what_to_do() {
     let kept = tempfile::tempdir().expect("a temporary directory");
@@ -593,8 +587,7 @@ fn a_run_whose_segments_are_missing_is_refused_and_told_what_to_do() {
     assert!(log.contains("inbreeding segments: not used"), "{log}");
     std::fs::rename(here.join("moved_away.tsv"), here.join(SEGMENTS)).expect("moved back");
 
-    // The parameters file does not say whether its segments were estimated: the file as a pvc
-    // older than 2026-12-24 wrote it, without the section.
+    // The parameters file as an older pvc wrote it, without the section.
     let complete = std::fs::read_to_string(here.join(PARAMETERS)).expect("the parameters file");
     let section = complete.find("[autozygosity]").expect("the section");
     let next = complete[section + 1..]
@@ -604,8 +597,8 @@ fn a_run_whose_segments_are_missing_is_refused_and_told_what_to_do() {
     std::fs::write(here.join(PARAMETERS), &silent).expect("rewritten");
     let refused = pvc_refused(&calls, &[], &as_strs(&calling("silent", &[])));
     for part in [
-        "does not say whether the inbreeding segments were estimated",
-        "pvc estimate-parameters",
+        "names no segments file",
+        "pvc estimate-parameters` again",
         "--no-inbreeding-segments",
     ] {
         assert!(
@@ -613,45 +606,6 @@ fn a_run_whose_segments_are_missing_is_refused_and_told_what_to_do() {
             "{part:?} is missing from: {refused}"
         );
     }
-
-    // `estimate-parameters` told to leave the segments out says so in the file, writes no
-    // segments file and removes the one an earlier run left; calling then needs no flag.
-    pvc(
-        here,
-        &[("PVC_AUTOZYGOSITY", "off")],
-        &[
-            "estimate-parameters",
-            "--reference",
-            "genome.fa",
-            "--psp",
-            "psps/",
-            "--output",
-            PARAMETERS,
-            "--threads",
-            "2",
-            "--force",
-        ],
-    );
-    assert!(!here.join(SEGMENTS).exists(), "no segments were estimated");
-    let left_out = std::fs::read_to_string(here.join(PARAMETERS)).expect("the parameters file");
-    assert!(
-        left_out.contains("[autozygosity]") && left_out.contains("by_sample = []"),
-        "the file says its segments were not estimated"
-    );
-    pvc(&calls, &[], &as_strs(&calling("left_out", &[])));
-    let log = std::fs::read_to_string(calls.join("left_out.log")).expect("the log");
-    assert!(
-        log.contains("inbreeding segments: none were estimated"),
-        "{log}"
-    );
-
-    // The words that chose what a calling run did until 2026-12-24 are refused, not ignored.
-    let refused = pvc_refused(
-        &calls,
-        &[("PVC_AUTOZYGOSITY", "use")],
-        &as_strs(&calling("old_word", &[])),
-    );
-    assert!(refused.contains("PVC_AUTOZYGOSITY"), "{refused}");
 }
 
 /// **`call-from-psps` has one flag about the segments, and `--output` is required again**: the
@@ -663,7 +617,7 @@ fn the_help_names_the_flag_and_the_output_is_required() {
     let help = pvc(kept.path(), &[], &["call-from-psps", "--help"]);
     let help = String::from_utf8_lossy(&help.stdout);
     assert!(help.contains("--no-inbreeding-segments"), "{help}");
-    assert!(!help.contains("--inbreeding-segments <"), "{help}");
+    assert!(!help.contains("--segments <"), "{help}");
     let refused = pvc_refused(
         kept.path(),
         &[],
@@ -679,27 +633,23 @@ fn the_help_names_the_flag_and_the_output_is_required() {
     assert!(refused.contains("--output"), "{refused}");
     let help = pvc(kept.path(), &[], &["estimate-parameters", "--help"]);
     let help = String::from_utf8_lossy(&help.stdout);
-    assert!(help.contains("autozygosity_segments.tsv"), "{help}");
+    assert!(help.contains("<output>.segments.tsv"), "{help}");
     // `--force` replaces the segments file too, and says so.
     let force = help
         .find("--force")
         .map(|at| &help[at..(at + 200).min(help.len())])
         .expect("--force is listed");
-    assert!(force.contains("inbreeding-segments file"), "{force}");
+    assert!(force.contains("segments file"), "{force}");
 }
 
-/// **A parameters file edited after `estimate-parameters` wrote it is refused with its segments,
-/// and the refusal says how to call with the edit**: `--no-inbreeding-segments`.
-///
-/// The user guide tells the user to change a value by editing the file
-/// (`doc/user/parameters.md`, "Changing a value"). The segments were estimated under the numbers
-/// the file held, so calling refuses the pair. Until the review of 2026-12-25 the refusal said
-/// only to run `estimate-parameters` again, which writes the file anew without the edit.
+/// **A parameters file edited by hand is called with its segments**: the user guide tells the user to
+/// change a value by editing the file (`doc/user/parameters.md`, "Changing a value"), and it still
+/// names the segments file it was written with.
 #[test]
-fn an_edited_parameters_file_is_refused_and_told_how_to_call_with_the_edit() {
+fn an_edited_parameters_file_is_called_with_its_segments() {
     let kept = tempfile::tempdir().expect("a temporary directory");
     let here = kept.path();
-    a_cohort_stored_and_fitted(here, &[]);
+    a_cohort_stored_and_fitted(here, &[("PVC_AUTOZYGOSITY_PRIOR", "segments")]);
     let calls = a_directory_for_calls(here, "calls");
 
     // One sample's inbreeding coefficient, stated by hand.
@@ -713,83 +663,12 @@ fn an_edited_parameters_file_is_refused_and_told_how_to_call_with_the_edit() {
     assert_ne!(edited, fitted);
     std::fs::write(here.join(PARAMETERS), edited).expect("rewritten");
 
-    let refused = pvc_refused(&calls, &[], &as_strs(&calling("edited", &[])));
-    for part in [
-        SEGMENTS,
-        "edited",
-        "--no-inbreeding-segments",
-        "keeps no edit",
-    ] {
-        assert!(
-            refused.contains(part),
-            "{part:?} is missing from: {refused}"
-        );
-    }
-    assert!(!calls.join("edited.vcf").exists(), "no VCF is written");
-    pvc(
-        &calls,
-        &[],
-        &as_strs(&calling("with_the_edit", &["--no-inbreeding-segments"])),
+    pvc(&calls, &[], &as_strs(&calling("edited", &[])));
+    let log = std::fs::read_to_string(calls.join("edited.log")).expect("the log");
+    assert!(
+        log.contains("inbreeding segments: 6 of 6 samples are called with their segments"),
+        "{log}"
     );
-}
-
-/// **`PVC_AUTOZYGOSITY=off` on a calling run does not pass for "call without segments"**: the run
-/// is refused where it would call with them, and told the flag.
-///
-/// Until 2026-12-24 `PVC_AUTOZYGOSITY=off pvc call-from-psps ...` called with each sample's
-/// genome-wide coefficient. After the estimate moved into `estimate-parameters` the variable was
-/// read by that command only, and the same line called with the segments and said nothing (found
-/// by the review of 2026-12-25: `inbreeding segments: 6 of 6 samples are called with their
-/// segments` in the log of such a run). Where the parameters file says no segments were
-/// estimated, or the flag is given, the variable changes nothing and the run goes on.
-#[test]
-fn the_variable_set_to_off_on_a_calling_run_is_refused_where_segments_would_be_used() {
-    let kept = tempfile::tempdir().expect("a temporary directory");
-    let here = kept.path();
-    a_cohort_stored_and_fitted(here, &[]);
-    let calls = a_directory_for_calls(here, "calls");
-    let off = [("PVC_AUTOZYGOSITY", "off")];
-
-    let refused = pvc_refused(&calls, &off, &as_strs(&calling("refused", &[])));
-    for part in [
-        "PVC_AUTOZYGOSITY=off",
-        "--no-inbreeding-segments",
-        PARAMETERS,
-    ] {
-        assert!(
-            refused.contains(part),
-            "{part:?} is missing from: {refused}"
-        );
-    }
-    assert!(!calls.join("refused.vcf").exists(), "no VCF is written");
-
-    // With the flag the run does what the variable used to ask for.
-    pvc(
-        &calls,
-        &off,
-        &as_strs(&calling("without", &["--no-inbreeding-segments"])),
-    );
-    let log = std::fs::read_to_string(calls.join("without.log")).expect("the log");
-    assert!(log.contains("inbreeding segments: not used"), "{log}");
-
-    // A file whose segments were not estimated is called without them either way.
-    pvc(
-        here,
-        &off,
-        &[
-            "estimate-parameters",
-            "--reference",
-            "genome.fa",
-            "--psp",
-            "psps/",
-            "--output",
-            PARAMETERS,
-            "--threads",
-            "2",
-            "--force",
-        ],
-    );
-    pvc(&calls, &off, &as_strs(&calling("left_out", &[])));
 }
 
 /// **`call-from-alignments`, given a parameters file whose segments were estimated, says in its
@@ -802,7 +681,7 @@ fn the_variable_set_to_off_on_a_calling_run_is_refused_where_segments_would_be_u
 fn call_from_alignments_says_that_it_does_not_use_the_segments() {
     let kept = tempfile::tempdir().expect("a temporary directory");
     let here = kept.path();
-    a_cohort_stored_and_fitted(here, &[]);
+    a_cohort_stored_and_fitted(here, &[("PVC_AUTOZYGOSITY_PRIOR", "segments")]);
     let mut arguments = vec![
         "call-from-alignments",
         "--reference",
@@ -848,28 +727,17 @@ fn two_estimates_of_one_output_started_together_both_end_well() {
         let jobs: Vec<std::process::Child> = ["one.log", "other.log"]
             .iter()
             .map(|log| {
-                pvc_command(
-                    here,
-                    &[],
-                    &[
-                        "estimate-parameters",
-                        "--reference",
-                        "genome.fa",
-                        "--psp",
-                        "psps/",
-                        "--output",
-                        PARAMETERS,
-                        "--threads",
-                        "2",
-                        "--force",
-                        "--quiet",
-                        "--log",
-                        log,
-                    ],
-                )
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .expect("pvc starts")
+                let more = [
+                    "--force",
+                    "--quiet",
+                    "--log",
+                    log,
+                    "--no-duplicated-segments",
+                ];
+                pvc_command(here, &[], &a_fit(&more))
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .expect("pvc starts")
             })
             .collect();
         for job in jobs {
@@ -916,6 +784,7 @@ fn estimated_again(
         arguments.extend(["--psp", psp]);
     }
     arguments.extend(["--output", &output, "--threads", "2"]);
+    arguments.push("--no-duplicated-segments");
     pvc(here, environment, &arguments);
     let read = |name: &str| {
         std::fs::read_to_string(here.join(directory).join(name))
@@ -1177,9 +1046,9 @@ fn a_cohort_with_a_sample_inbred_on_one_chromosome(here: &Path) {
     }
 }
 
-/// `estimate-parameters` over that cohort's psps, writing [`PARAMETERS`], with `environment`
-/// added to its environment and `more` after its arguments.
-fn estimating(here: &Path, environment: &[(&str, &str)], more: &[&str]) -> Output {
+/// The arguments of `estimate-parameters` over the stored psps, writing [`PARAMETERS`], with `more`
+/// after them.
+fn a_fit<'a>(more: &[&'a str]) -> Vec<&'a str> {
     let mut arguments = vec![
         "estimate-parameters",
         "--reference",
@@ -1192,6 +1061,14 @@ fn estimating(here: &Path, environment: &[(&str, &str)], more: &[&str]) -> Outpu
         "2",
     ];
     arguments.extend(more);
+    arguments
+}
+
+/// [`a_fit`] without looking for duplicated segments, with `environment` added to its environment and
+/// `more` after its arguments: what it printed.
+fn estimating(here: &Path, environment: &[(&str, &str)], more: &[&str]) -> Output {
+    let mut arguments = a_fit(more);
+    arguments.push("--no-duplicated-segments");
     pvc(here, environment, &arguments)
 }
 
@@ -1203,10 +1080,7 @@ fn outcomes_in(segments_file: &Path) -> Vec<(String, String)> {
         .filter(|line| line.starts_with("sample\t"))
         .map(|line| {
             let fields: Vec<&str> = line.split('\t').collect();
-            (
-                fields[1].to_owned(),
-                fields.last().expect("a last field").to_string(),
-            )
+            (fields[1].to_owned(), fields[2].to_owned())
         })
         .collect()
 }
@@ -1307,21 +1181,7 @@ fn a_parameters_file_is_not_written_when_its_segments_file_cannot_be() {
     a_cohort_with_a_sample_inbred_on_one_chromosome(here);
     std::fs::create_dir(here.join(SEGMENTS)).expect("a directory in the segments file's place");
 
-    let printed = pvc_refused(
-        here,
-        &[],
-        &[
-            "estimate-parameters",
-            "--reference",
-            "genome.fa",
-            "--psp",
-            "psps/",
-            "--output",
-            PARAMETERS,
-            "--threads",
-            "2",
-        ],
-    );
+    let printed = pvc_refused(here, &[], &a_fit(&["--no-duplicated-segments", "--force"]));
 
     assert!(
         printed.contains(SEGMENTS),
@@ -1425,4 +1285,340 @@ fn a_declared_coefficient_leaves_every_sample_declared_and_without_segments() {
             && log.contains("samples by outcome: declared 6"),
         "{log}"
     );
+}
+
+/// The value of `name` in the header of a segments file.
+fn in_the_header(segments: &str, name: &str) -> String {
+    let marker = format!("##{name}=");
+    segments
+        .lines()
+        .find_map(|line| line.strip_prefix(&marker))
+        .unwrap_or_else(|| panic!("no {marker} in:\n{segments}"))
+        .to_owned()
+}
+
+fn text_of(path: PathBuf) -> String {
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// **One `estimate-parameters` run finds the segments, then fits, and one `call-from-psps` run uses
+/// both files**, neither told where the segments are.
+///
+/// - The segments are on disk before the fits begin, by the log's order.
+/// - They are those `pvc dev detect-segments` finds, and a fit given that tool's file writes the same
+///   two files.
+/// - The parameters file names the segments file and holds no row of an estimate made after the fits.
+/// - The psps named in another order give the same two files.
+/// - The same two files come from two runs given one `--output` at the same time.
+#[test]
+fn one_run_finds_the_segments_and_fits_without_them() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_stored(here);
+    pvc(here, &[], &a_fit(&[]));
+    let parameters = text_of(here.join(PARAMETERS));
+    let segments = text_of(here.join(SEGMENTS));
+    assert_eq!(
+        in_the_header(&segments, "duplicated-segments"),
+        "looked_for"
+    );
+    assert_eq!(outcomes_in(&here.join(SEGMENTS)).len(), SAMPLES.len());
+    assert!(
+        parameters.contains("[autozygosity]") && parameters.contains("segments_file = \""),
+        "{parameters}"
+    );
+    assert_eq!(
+        autozygosity_values(&parameters, "segments"),
+        Vec::<f64>::new()
+    );
+    let log = text_of(here.join("pvc_call_parameters.log"));
+    let at = |line: &str| {
+        log.find(line)
+            .unwrap_or_else(|| panic!("{line:?} is not in:\n{log}"))
+    };
+    assert!(
+        at("segments: written to cohort.parameters.toml.segments.tsv") < at("SNP/indel fit"),
+        "{log}"
+    );
+    assert!(log.contains("give --segments cohort.parameters.toml.segments.tsv"));
+
+    let detect = [
+        "dev",
+        "detect-segments",
+        "--reference",
+        "genome.fa",
+        "--psp",
+        "psps/",
+        "--output",
+        "apart.tsv",
+    ];
+    pvc(here, &[], &detect);
+    assert_eq!(text_of(here.join("apart.tsv")), segments);
+    std::fs::create_dir(here.join("given")).expect("the directory");
+    let given = "given/cohort.parameters.toml";
+    let mut arguments = a_fit(&["--segments", "apart.tsv"]);
+    arguments[6] = given;
+    pvc(here, &[], &arguments);
+    assert_eq!(text_of(here.join(given)), parameters);
+    assert_eq!(text_of(here.join("given").join(SEGMENTS)), segments);
+
+    let mut reordered = vec!["estimate-parameters", "--reference", "genome.fa"];
+    for psp in OUT_OF_NAME_ORDER {
+        reordered.extend(["--psp", psp]);
+    }
+    std::fs::create_dir(here.join("reordered")).expect("the directory");
+    let output = format!("reordered/{PARAMETERS}");
+    reordered.extend(["--output", &output, "--threads", "2"]);
+    pvc(here, &[], &reordered);
+    assert_eq!(text_of(here.join(&output)), parameters);
+    assert_eq!(text_of(here.join("reordered").join(SEGMENTS)), segments);
+
+    let jobs: Vec<std::process::Child> = ["one.log", "other.log"]
+        .iter()
+        .map(|log| {
+            pvc_command(here, &[], &a_fit(&["--force", "--quiet", "--log", log]))
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("pvc starts")
+        })
+        .collect();
+    for job in jobs {
+        let finished = job.wait_with_output().expect("the job ends");
+        assert!(
+            finished.status.success(),
+            "{}",
+            String::from_utf8_lossy(&finished.stderr)
+        );
+    }
+    assert_eq!(text_of(here.join(PARAMETERS)), parameters);
+    assert_eq!(text_of(here.join(SEGMENTS)), segments);
+
+    let calls = a_directory_for_calls(here, "calls");
+    pvc(&calls, &[], &as_strs(&calling("calls", &[])));
+    let log = text_of(calls.join("calls.log"));
+    for part in [
+        "segments: 0 of 6 samples have duplicated segments",
+        "inbreeding segments: ",
+    ] {
+        assert!(log.contains(part), "{part:?} is not in:\n{log}");
+    }
+    assert!(!records_of(&without_the_command_line(&calls.join("calls.vcf"))).is_empty());
+}
+
+/// **A run whose fit fails leaves the segments it had found, and the next can use them**, with the
+/// result of a run that never failed. The fit fails on a byte changed in one psp's census, which it
+/// reads only once the segments have been found.
+///
+/// A run without options is refused over that file, and told of `--segments`.
+#[test]
+fn the_segments_are_kept_when_the_fit_fails() {
+    use pop_var_caller::psp::PspReader;
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_stored(here);
+    let psp = here.join("psps/s3.psp");
+    let whole = std::fs::read(&psp).expect("the psp reads");
+    let footer = *PspReader::open(&psp).expect("the psp opens").footer();
+    let mut damaged = whole.clone();
+    damaged[(footer.trailer_offset + footer.trailer_bytes / 2) as usize] ^= 0xFF;
+    std::fs::write(&psp, damaged).expect("the psp is written");
+
+    let printed = pvc_refused(here, &[], &a_fit(&[]));
+    assert!(
+        printed.contains("error: fitting the cohort"),
+        "the run stops in the fit:\n{printed}"
+    );
+    assert!(!here.join(PARAMETERS).exists());
+    let segments = text_of(here.join(SEGMENTS));
+    assert_eq!(
+        in_the_header(&segments, "duplicated-segments"),
+        "looked_for"
+    );
+
+    std::fs::write(&psp, whole).expect("the psp is written");
+    let printed = pvc_refused(here, &[], &a_fit(&[]));
+    assert!(
+        printed.contains(&format!("give --segments {SEGMENTS} --force")),
+        "{printed}"
+    );
+    pvc(here, &[], &a_fit(&["--segments", SEGMENTS, "--force"]));
+    let log = text_of(here.join("pvc_call_parameters.log"));
+    assert!(
+        !log.contains("looking for the duplicated"),
+        "the segments were looked for again:\n{log}"
+    );
+    assert_eq!(text_of(here.join(SEGMENTS)), segments);
+    let parameters = text_of(here.join(PARAMETERS));
+
+    // The same without `--force`, with a log of another name; and over finished parameters.
+    std::fs::remove_file(here.join(PARAMETERS)).expect("removed");
+    let more = ["--segments", SEGMENTS, "--log", "again.log"];
+    pvc(here, &[], &a_fit(&more));
+    assert_eq!(text_of(here.join(PARAMETERS)), parameters);
+    let printed = pvc_refused(here, &[], &a_fit(&more));
+    assert!(
+        printed.contains("cohort.parameters.toml is already there; pass --force"),
+        "{printed}"
+    );
+
+    // What a run that never failed writes.
+    pvc(here, &[], &a_fit(&["--force"]));
+    assert_eq!(text_of(here.join(PARAMETERS)), parameters);
+    assert_eq!(text_of(here.join(SEGMENTS)), segments);
+}
+
+/// **What `--segments` refuses**: a file in which duplicated segments were not looked for, one of
+/// other psps, one of the older format, and the flag that asks for none.
+#[test]
+fn a_segments_file_that_cannot_be_used_is_refused() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_stored(here);
+    estimating(here, &[], &[]);
+    let not_looked_for = text_of(here.join(SEGMENTS));
+    assert_eq!(
+        in_the_header(&not_looked_for, "duplicated-segments"),
+        "not_looked_for"
+    );
+    for (name, text, says) in [
+        (
+            "not_looked_for.tsv",
+            not_looked_for.clone(),
+            "were not looked for when this file was made",
+        ),
+        (
+            "older.tsv",
+            not_looked_for.replace("##pvc-segments=2", "##pvc-segments=1"),
+            "pvc estimate-parameters",
+        ),
+        (
+            "others.tsv",
+            not_looked_for
+                .replace(
+                    &in_the_header(&not_looked_for, "psp-set-digest"),
+                    "0000000000000000",
+                )
+                .replace("=not_looked_for", "=looked_for"),
+            "psps",
+        ),
+    ] {
+        std::fs::write(here.join(name), text).expect("written");
+        let mut arguments = a_fit(&["--segments", name, "--force"]);
+        arguments[6] = "refused.toml";
+        let printed = pvc_refused(here, &[], &arguments);
+        assert!(printed.contains(says), "{says:?} is not in:\n{printed}");
+        assert!(!here.join("refused.toml").exists());
+        assert!(!here.join("refused.toml.segments.tsv").exists());
+    }
+    let more = ["--segments", "x.tsv", "--no-duplicated-segments"];
+    let printed = pvc_refused(here, &[], &a_fit(&more));
+    assert!(printed.contains("cannot be used with"), "{printed}");
+}
+
+/// **Fewer than five samples are fitted without looking for duplicated segments, as
+/// `--no-duplicated-segments` asks of any cohort**, and the log says why. `pvc dev detect-segments`
+/// refuses them.
+#[test]
+fn fewer_than_five_samples_are_fitted_without_looking_for_duplicated_segments() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_stored(here);
+    for sample in ["s5", "s6"] {
+        std::fs::remove_file(here.join(format!("psps/{sample}.psp"))).expect("removed");
+    }
+    pvc(here, &[], &a_fit(&[]));
+    let log = text_of(here.join("pvc_call_parameters.log"));
+    assert!(
+        log.contains("duplicated segments: not looked for: with fewer than 5 samples"),
+        "{log}"
+    );
+    let parameters = text_of(here.join(PARAMETERS));
+    let segments = text_of(here.join(SEGMENTS));
+    assert_eq!(
+        in_the_header(&segments, "duplicated-segments"),
+        "not_looked_for"
+    );
+    assert_eq!(autozygosity_values(&parameters, "segments").len(), 4);
+    estimating(here, &[], &["--force"]);
+    assert_eq!(text_of(here.join(PARAMETERS)), parameters);
+    assert_eq!(text_of(here.join(SEGMENTS)), segments);
+
+    let calls = a_directory_for_calls(here, "calls");
+    pvc(&calls, &[], &as_strs(&calling("calls", &[])));
+    let log = text_of(calls.join("calls.log"));
+    assert!(log.contains("inbreeding segments: "), "{log}");
+    assert!(!log.contains("have duplicated segments"), "{log}");
+
+    let detect = [
+        "dev",
+        "detect-segments",
+        "--reference",
+        "genome.fa",
+        "--psp",
+        "psps/",
+        "--output",
+        "apart.tsv",
+    ];
+    let printed = pvc_refused(here, &[], &detect);
+    assert!(
+        printed.contains("4 samples are too few to look for duplicated segments in"),
+        "{printed}"
+    );
+    assert!(!here.join("apart.tsv").exists());
+}
+
+/// **`--inbreeding` states every sample's coefficient, and duplicated segments are still looked
+/// for.** Calling uses the stated one along the whole genome.
+#[test]
+fn a_declared_coefficient_does_not_stop_the_search_for_duplicated_segments() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_stored(here);
+    pvc(here, &[], &a_fit(&["--inbreeding", "0.9"]));
+    let segments = text_of(here.join(SEGMENTS));
+    assert_eq!(
+        in_the_header(&segments, "duplicated-segments"),
+        "looked_for"
+    );
+    let parameters = text_of(here.join(PARAMETERS));
+    assert!(parameters.contains("value = 0.9, warrant = \"supplied\""));
+    let calls = a_directory_for_calls(here, "calls");
+    pvc(&calls, &[], &as_strs(&calling("calls", &[])));
+    let log = text_of(calls.join("calls.log"));
+    assert!(log.contains("samples by outcome: declared 6"), "{log}");
+}
+
+/// **A cohort's own ground, `--regions` at `generate-psps`, is looked in alone**: psps of one
+/// chromosome are fitted and called as those of the whole genome are.
+#[test]
+fn psps_written_over_regions_are_looked_in_and_called() {
+    let kept = tempfile::tempdir().expect("a temporary directory");
+    let here = kept.path();
+    a_cohort_stored(here);
+    for (sample, _) in SAMPLES {
+        let alignment = format!("{sample}.bam");
+        let walk = [
+            "generate-psps",
+            "--reference",
+            "genome.fa",
+            "--alignment",
+            &alignment,
+            "--output-dir",
+            "psps/",
+            "--regions",
+            "beds/chr02.bed",
+            "--force",
+        ];
+        pvc(here, &[], &walk);
+    }
+    pvc(here, &[], &a_fit(&[]));
+    let segments = text_of(here.join(SEGMENTS));
+    assert_eq!(
+        in_the_header(&segments, "duplicated-segments"),
+        "looked_for"
+    );
+    let calls = a_directory_for_calls(here, "calls");
+    pvc(&calls, &[], &as_strs(&calling("calls", &[])));
+    let records = records_of(&without_the_command_line(&calls.join("calls.vcf")));
+    assert!(!records.is_empty() && records.iter().all(|it| it.starts_with("chr02\t")));
 }

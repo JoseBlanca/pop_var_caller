@@ -816,8 +816,7 @@ fn both_commands_say_that_the_psps_were_written_under_another_setting() {
 
 /// **Psps written under the two read-stray modes are refused together** (`run_streaming.md`
 /// §6.2, "A mixed `read-stray` is refused in the same way"), by `call-from-psps` and by
-/// `estimate-parameters`, the second also when it is told to leave the inbreeding segments out
-/// (`PVC_AUTOZYGOSITY=off`), which is the one step of it that asks the files for their mode.
+/// `estimate-parameters`, the second also with `--no-duplicated-segments`.
 ///
 /// What refuses psps that record their settings is the comparison of those settings: the mode
 /// decides `read-preparation-reference-at-homozygous-variants`, and the refusal names that
@@ -849,11 +848,14 @@ fn psps_written_under_the_two_read_stray_modes_are_refused_together() {
         &[("PVC_READ_STRAY", "off")],
         "psps",
     );
-    let no_segments: &[(&str, &str)] = &[("PVC_AUTOZYGOSITY", "off")];
-    for (command, output, switches) in [
+    for (command, output, more) in [
         ("call-from-psps", "calls.vcf", &[][..]),
         ("estimate-parameters", "fitted.toml", &[][..]),
-        ("estimate-parameters", "no_segments.toml", no_segments),
+        (
+            "estimate-parameters",
+            "no_segments.toml",
+            &["--no-duplicated-segments"][..],
+        ),
     ] {
         let log = format!("{output}.log");
         let mut arguments = vec![
@@ -870,7 +872,8 @@ fn psps_written_under_the_two_read_stray_modes_are_refused_together() {
         if command == "call-from-psps" {
             arguments.push("--defaults");
         }
-        let run = pvc(here, switches, &arguments);
+        arguments.extend(more);
+        let run = pvc(here, &[], &arguments);
         let printed = String::from_utf8_lossy(&run.stderr);
         assert_eq!(run.status.code(), Some(1), "{command}:\n{printed}");
         assert!(

@@ -121,7 +121,8 @@ pub struct CallFromAlignmentsArgs {
     /// the run calls with the numbers built into pvc (see --defaults).
     ///
     /// It is refused if it was fitted against another reference, or for other samples or read
-    /// groups.
+    /// groups, or without the duplicated segments of each sample, which this command cannot leave
+    /// out: fit with `--no-duplicated-segments` for it.
     #[arg(long)]
     pub parameters: Option<PathBuf>,
 
@@ -342,13 +343,13 @@ pub enum CallFromAlignmentsCliError {
     /// The parameters were fitted with each sample left out in its duplicated segments, which this
     /// command cannot do (`doc/devel/ng/spec/segments_file.md` §5).
     #[error(
-        "the parameters file {} was fitted with a segments file, each sample left out in the \
-         segments it carries duplicated, and call-from-alignments cannot leave samples out. Walk \
-         the alignments with `pvc generate-psps` and call with `pvc call-from-psps --segments`, or \
-         fit the parameters again without --segments",
+        "the parameters file {} was fitted without the duplicated segments of each sample, and \
+         call-from-alignments cannot leave a sample out of them. Walk the alignments with `pvc \
+         generate-psps` and call with `pvc call-from-psps`, or fit the parameters again with \
+         `pvc estimate-parameters --no-duplicated-segments`",
         parameters.display()
     )]
-    FittedWithASegmentsFile {
+    FittedWithoutDuplicatedSegments {
         /// The parameters file.
         parameters: PathBuf,
     },
@@ -616,10 +617,25 @@ pub fn run_call_from_alignments(
         asked_ploidy,
         segmentation.inputs().repeat_tract_criteria(),
     )?;
-    if let (Some(parameters), Some(_)) = (&args.parameters, &numbers.segments_file) {
-        return Err(CallFromAlignmentsCliError::FittedWithASegmentsFile {
-            parameters: parameters.clone(),
-        });
+    if let (Some(parameters), Some(section)) = (&args.parameters, &numbers.autozygosity) {
+        if section.fitted_without_duplicated_segments() {
+            return Err(
+                CallFromAlignmentsCliError::FittedWithoutDuplicatedSegments {
+                    parameters: parameters.clone(),
+                },
+            );
+        }
+        // **This command calls without the inbreeding segments, and says so where the parameters
+        // file has them** (`local_autozygosity.md` §2): `call-from-psps` given the same file calls
+        // other genotypes inside a segment, so the log records which of the two it was.
+        if section.by_sample.iter().any(|row| row.segments > 0) {
+            tracing::info!(
+                "inbreeding segments: not used. {} has them, and call-from-alignments calls every \
+                 sample at its genome-wide coefficient; `pvc call-from-psps` calls with the \
+                 segments",
+                parameters.display()
+            );
+        }
     }
     // **Under the read-stray model, the tables the parameters file holds**, as `call-from-psps`'s
     // calling pass reads them (`read_stray.md` §3.1, §3.3, §6): the deep samples' rows
@@ -650,17 +666,6 @@ pub fn run_call_from_alignments(
     // one the model scored at; `run_parameters` has already refused a flag that disagrees with
     // it, so on either path this is the number the operator meant.
     let ploidy = numbers.parameters.ploidy();
-    // **This command calls without the inbreeding segments, and says so where the parameters
-    // file has them** (`local_autozygosity.md` §2): `call-from-psps` given the same file calls
-    // other genotypes inside a segment, so the log of this run records which of the two it was.
-    if let Some(parameters) = args.parameters.as_deref()
-        && let Some(line) = crate::cli::inbreeding_segments::line_of_a_command_without_segments(
-            parameters,
-            "call-from-alignments",
-        )
-    {
-        tracing::info!("{line}");
-    }
     // **Captured before the parameters move into the caller.** The filter reads one coefficient
     // a sample, in the run's sample order, and the caller consumes the parameters it lives on.
     let inbreeding_by_sample: Vec<InbreedingF> = numbers

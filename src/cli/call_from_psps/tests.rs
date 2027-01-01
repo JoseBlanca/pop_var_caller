@@ -224,7 +224,6 @@ fn a_cohort_of_psps_walked_over(walked: Option<&str>) -> (ACohortOnDisk, CallFro
         psps: vec![psp_path_for(&psps, "zeta"), psp_path_for(&psps, "alpha")],
         output: cohort.directory.path().join("calls.vcf"),
         no_inbreeding_segments: false,
-        segments: None,
         regions: None,
         parameters: None,
         defaults: true,
@@ -276,7 +275,6 @@ fn psps_of_a_cohort_that_varies(
         psps: vec![psps],
         output: cohort.directory.path().join("calls.vcf"),
         no_inbreeding_segments: false,
-        segments: None,
         regions: None,
         parameters: None,
         defaults: true,
@@ -446,7 +444,6 @@ fn a_cohort_is_called_under_the_repeat_settings_its_psps_were_written_with() {
         psps: vec![psp_path_for(&psps, "zeta"), psp_path_for(&psps, "alpha")],
         output: cohort.directory.path().join("pure.vcf"),
         no_inbreeding_segments: false,
-        segments: None,
         calling: crate::cli::calling_run::CallingFlags {
             log: Some(cohort.directory.path().join("pure.log")),
             tmp_dir: None,
@@ -666,7 +663,6 @@ fn regions_equal_to_the_psps_ground_call_what_no_regions_calls() {
         regions: Some(asked),
         output: cohort.directory.path().join("with_regions.vcf"),
         no_inbreeding_segments: false,
-        segments: None,
         ..plain.clone()
     };
 
@@ -1028,7 +1024,6 @@ fn explaining_loci_writes_the_explanation_and_the_same_vcf() {
     let explained = CallFromPspsArgs {
         output: directory.join("explained.vcf"),
         no_inbreeding_segments: false,
-        segments: None,
         explain_loci: Some(vec![bed, tsv.clone()]),
         ..plain.clone()
     };
@@ -1109,6 +1104,7 @@ fn a_file_without_the_deep_samples_rows_is_refused_by_the_command() {
         sequencing_batches: None,
         start_from: None,
         segments: None,
+        no_duplicated_segments: false,
         threads: 0,
     })
     .expect("the cohort fits");
@@ -1138,7 +1134,6 @@ fn a_file_without_the_deep_samples_rows_is_refused_by_the_command() {
             .collect(),
         output: directory.join("calls.vcf"),
         no_inbreeding_segments: false,
-        segments: None,
         regions: None,
         parameters: Some(fitted),
         defaults: false,
@@ -1158,8 +1153,15 @@ fn a_file_without_the_deep_samples_rows_is_refused_by_the_command() {
     );
 }
 
-/// Write a segments file for the psps of `args` in which the first sample carries `duplicated` and
-/// no sample has inbred segments, and give back `args` reading it.
+/// [`comparable_lines_of`] without the one that says which parameters the run read.
+fn lines_under_any_parameters(vcf: &Path) -> Vec<String> {
+    let mut lines = comparable_lines_of(vcf).0;
+    lines.retain(|line| !line.starts_with("##pvcParameters="));
+    lines
+}
+
+/// `args` reading parameters fitted without `duplicated`, which the first sample alone carries; no
+/// sample has inbred segments.
 fn with_the_first_sample_duplicated(
     args: &CallFromPspsArgs,
     duplicated: crate::segment_detection::file::DuplicatedSegments,
@@ -1168,27 +1170,46 @@ fn with_the_first_sample_duplicated(
     with_segments_written(args, output, |samples| samples[0].duplicated = duplicated)
 }
 
-/// `args` given a segments file and an output named `output`: a file in which segments were looked
-/// for and none was found in any sample, but for what `change` does to its samples.
+/// `args` given an output named `output` and a parameters file with its segments file beside it: the
+/// numbers built into pvc, and segments looked for and found in no sample, but for what `change`
+/// does to the samples.
 fn with_segments_written(
     args: &CallFromPspsArgs,
     output: &str,
     change: impl FnOnce(&mut [crate::segment_detection::file::SampleInFile]),
 ) -> CallFromPspsArgs {
-    use crate::calling::local_inbreeding::segments::NOT_INBRED;
-    use crate::segment_detection::file::{SampleInFile, text_of};
+    use crate::calling::local_inbreeding::segments::{NOT_INBRED, SampleSegments};
+    use crate::calling::parameters_file::{Autozygosity, ParametersFile};
+    use crate::cli::segments_of_the_run::{digest_of, path_beside, psp_set_digest_of};
+    use crate::segment_detection::file::{CohortInFile, SampleInFile, text_of};
+    let numbers = args.output.with_file_name("built_in.vcf");
+    if !numbers.exists() {
+        run_call_from_psps(&CallFromPspsArgs {
+            output: numbers.clone(),
+            advanced: crate::cli::calling_run::AdvancedCallingFlags::for_tests(),
+            ..args.clone()
+        })
+        .expect("the cohort calls with the built-in numbers");
+    }
+    let numbers = crate::cli::calling_run::parameters_the_run_logged(&numbers, None);
+    let mut file = ParametersFile::from_toml(&std::fs::read_to_string(numbers).expect("it reads"))
+        .expect("it parses");
+
     let paths = psps_named(&args.psps).expect("the psps are named");
     let mut samples: Vec<SampleInFile> = paths
         .iter()
         .map(|path| {
             let psp = crate::psp::PspReader::open(path).expect("a finished psp opens");
-            let mut sample = SampleInFile::not_looked_at(&psp.header().sample);
-            sample.inbreeding.outcome = NOT_INBRED.to_owned();
-            sample
+            SampleInFile {
+                duplicated: Default::default(),
+                inbreeding: SampleSegments::without_segments(&psp.header().sample, NOT_INBRED),
+                switches_per_mb: 0.0,
+                decided_share: 1.0,
+            }
         })
         .collect();
     change(&mut samples);
-    let digest = inbreeding_segments::psp_set_digest_of(&paths).expect("the psps open");
+    let digest = psp_set_digest_of(&paths).expect("the psps open");
     let (name, length) = crate::cli::test_fixtures::VARYING_CONTIG;
     let contigs = crate::fasta::ContigList {
         entries: vec![crate::fasta::ContigEntry {
@@ -1197,12 +1218,49 @@ fn with_segments_written(
             md5: None,
         }],
     };
-    let file = args.output.with_file_name(format!("{output}.segments"));
-    std::fs::write(&file, text_of(digest, &samples, &contigs)).expect("the file is written");
+    let cohort = CohortInFile {
+        duplications_looked_for: true,
+        samples,
+    };
+    let text = text_of(digest, &cohort, &contigs);
+    file.autozygosity = Some(Autozygosity {
+        segments_file: Some(digest_of(&text)),
+        by_sample: Vec::new(),
+    });
+    let parameters = args
+        .output
+        .with_file_name(format!("{output}.parameters.toml"));
+    std::fs::write(path_beside(&parameters), text).expect("the file is written");
+    std::fs::write(&parameters, file.to_toml()).expect("the file is written");
     CallFromPspsArgs {
         output: args.output.with_file_name(output),
-        segments: Some(file),
+        parameters: Some(parameters),
+        defaults: false,
         ..args.clone()
+    }
+}
+
+/// The arguments of a fit of the psps of `args`, into `name` beside its output.
+fn a_fit_of(
+    args: &CallFromPspsArgs,
+    name: &str,
+) -> crate::cli::estimate_parameters::EstimateParametersArgs {
+    crate::cli::estimate_parameters::EstimateParametersArgs {
+        reference: args.reference.clone(),
+        catalog: args.catalog.clone(),
+        psps: args.psps.clone(),
+        output: args.output.with_file_name(name),
+        force: true,
+        log: None,
+        ploidy: 2,
+        inbreeding: None,
+        str_param_estimates_at_once: None,
+        skip_contamination: false,
+        sequencing_batches: None,
+        start_from: None,
+        segments: None,
+        no_duplicated_segments: false,
+        threads: 0,
     }
 }
 
@@ -1214,7 +1272,7 @@ fn a_duplicated_segment_leaves_only_its_carrier_uncalled() {
     let cohort = crate::cli::test_fixtures::a_varying_cohort_on_disk();
     let args = psps_of_a_cohort_that_varies(&cohort);
     run_call_from_psps(&args).expect("the cohort calls");
-    let (plain, _) = comparable_lines_of(&args.output);
+    let plain = lines_under_any_parameters(&args.output);
     let genotypes = |line: &str| -> Vec<String> {
         line.split('\t')
             .skip(9)
@@ -1232,12 +1290,12 @@ fn a_duplicated_segment_leaves_only_its_carrier_uncalled() {
 
     let none = with_the_first_sample_duplicated(&args, Default::default(), "none.vcf");
     run_call_from_psps(&none).expect("the cohort calls with a file of no segments");
-    assert_eq!(comparable_lines_of(&none.output).0, plain);
+    assert_eq!(lines_under_any_parameters(&none.output), plain);
 
     let here = crate::segment_detection::file::DuplicatedSegments::of_one(0, position, position);
     let one = with_the_first_sample_duplicated(&args, here, "one.vcf");
     run_call_from_psps(&one).expect("the cohort calls with a duplicated segment");
-    let (with_segments, _) = comparable_lines_of(&one.output);
+    let with_segments = lines_under_any_parameters(&one.output);
     assert_eq!(with_segments.len(), plain.len());
     for (before, after) in plain.iter().zip(&with_segments) {
         if before == theirs {
@@ -1260,7 +1318,7 @@ fn a_record_across_the_end_of_a_duplicated_segment_leaves_its_carrier_uncalled()
     let cohort = crate::cli::test_fixtures::a_varying_cohort_with_overlapping_deletions_on_disk();
     let args = psps_of_a_cohort_that_varies(&cohort);
     run_call_from_psps(&args).expect("the cohort calls");
-    let (plain, _) = comparable_lines_of(&args.output);
+    let plain = lines_under_any_parameters(&args.output);
     let columns = |line: &str| -> Vec<String> { line.split('\t').map(str::to_owned).collect() };
     let position = |line: &str| -> Option<u64> { columns(line).get(1)?.parse().ok() };
     // The deletions' first bases, 1-based; the record starts at the base before the wider one.
@@ -1302,7 +1360,7 @@ fn a_record_across_the_end_of_a_duplicated_segment_leaves_its_carrier_uncalled()
         let run =
             with_the_first_sample_duplicated(&args, DuplicatedSegments::of_one(0, from, to), name);
         run_call_from_psps(&run).expect("the cohort calls with a duplicated segment");
-        let (with_segments, _) = comparable_lines_of(&run.output);
+        let with_segments = lines_under_any_parameters(&run.output);
         assert_eq!(elsewhere(&with_segments), elsewhere(&plain), "{name}");
         let after = here(&with_segments);
         assert_eq!(after.len(), 1, "{name}: {after:?}");
@@ -1390,14 +1448,14 @@ fn a_resumed_run_leaves_the_carriers_duplicated_segment_uncalled() {
 }
 
 /// **The final filter's model for a run with segments is the one of a run whose cohort was looked
-/// at**, even where nobody carries a duplicated segment. A cohort of fewer than five samples gets a
-/// file that says nobody looked, and its filter is the one of a run without a file. A resumed run
-/// takes the same one, from the manifest read here.
+/// at**, even where nobody carries a duplicated segment. Two samples are too few to look in, so
+/// their filter is the one of a run with the built-in numbers. A resumed run takes the same one, from
+/// the manifest read here.
 #[test]
 fn the_filter_takes_its_model_for_segments_only_where_they_were_looked_for() {
-    use crate::segment_detection::file::TOO_FEW_SAMPLES;
+    use crate::cli::estimate_parameters::run_estimate_parameters;
 
-    let cohort = crate::cli::test_fixtures::a_varying_cohort_on_disk();
+    let cohort = crate::cli::test_fixtures::a_varying_cohort_with_sequencing_errors_on_disk();
     let mut args = psps_of_a_cohort_that_varies(&cohort);
     args.advanced.refine_genotypes = true;
     args.advanced.hidden_dup_fdr = 1e-12;
@@ -1422,11 +1480,13 @@ fn the_filter_takes_its_model_for_segments_only_where_they_were_looked_for() {
             .carriers_are_left_out
     };
     let looked_at = with_segments_written(&args, "looked_at", |_| ());
-    let not_looked_at = with_segments_written(&args, "not_looked_at", |samples| {
-        for one in samples {
-            one.inbreeding.outcome = TOO_FEW_SAMPLES.to_owned();
-        }
-    });
+    let fit = a_fit_of(&args, "two_samples.parameters.toml");
+    run_estimate_parameters(&fit).expect("two samples fit");
+    let not_looked_at = CallFromPspsArgs {
+        parameters: Some(fit.output),
+        defaults: false,
+        ..args.clone()
+    };
     assert!(the_model_for_segments(&looked_at, "looked"));
     assert!(!the_model_for_segments(&not_looked_at, "not_looked"));
     assert!(!the_model_for_segments(&args, "none"));
@@ -1441,19 +1501,9 @@ fn the_segments_files_inbreeding_is_used_unless_the_user_supplied_one() {
 
     let cohort = crate::cli::test_fixtures::a_varying_cohort_on_disk();
     let args = psps_of_a_cohort_that_varies(&cohort);
-    run_call_from_psps(&args).expect("the cohort calls");
-    let logged = crate::cli::calling_run::parameters_the_run_logged(&args.output, None);
     // The segments file's inbreeding, against the parameters file's of `warrant`.
     let calls = |inbred: bool, warrant: Warrant| {
-        let mut file =
-            ParametersFile::from_toml(&std::fs::read_to_string(&logged).expect("it reads"))
-                .expect("it parses");
-        for row in &mut file.inbreeding.by_sample {
-            row.inbreeding_coefficient.warrant = warrant;
-        }
         let name = format!("{warrant:?}.{inbred}");
-        let parameters = args.output.with_file_name(format!("{name}.toml"));
-        std::fs::write(&parameters, file.to_toml()).expect("written");
         let run = with_segments_written(&args, &format!("{name}.vcf"), |samples| {
             if inbred {
                 for one in samples {
@@ -1462,12 +1512,14 @@ fn the_segments_files_inbreeding_is_used_unless_the_user_supplied_one() {
                 }
             }
         });
-        run_call_from_psps(&CallFromPspsArgs {
-            parameters: Some(parameters),
-            defaults: false,
-            ..run.clone()
-        })
-        .expect("the cohort calls");
+        let parameters = run.parameters.clone().expect("a parameters file");
+        let text = std::fs::read_to_string(&parameters).expect("it reads");
+        let mut file = ParametersFile::from_toml(&text).expect("it parses");
+        for row in &mut file.inbreeding.by_sample {
+            row.inbreeding_coefficient.warrant = warrant;
+        }
+        std::fs::write(&parameters, file.to_toml()).expect("written");
+        run_call_from_psps(&run).expect("the cohort calls");
         let records: Vec<String> = comparable_lines_of(&run.output)
             .0
             .into_iter()
@@ -1486,104 +1538,183 @@ fn the_segments_files_inbreeding_is_used_unless_the_user_supplied_one() {
     );
 }
 
-/// **A segments file made for other psps is refused**, before anything is called.
+/// **A segments file that is missing, altered or of other psps is refused**, before anything is
+/// called, and the refusal says what to do. `--no-inbreeding-segments` does not help: the numbers
+/// were fitted without the duplicated segments.
 #[test]
-fn a_segments_file_of_other_psps_is_refused() {
+fn a_segments_file_missing_altered_or_of_other_psps_is_refused() {
+    use crate::calling::parameters_file::ParametersFile;
+    use crate::cli::segments_of_the_run::{SegmentsOfTheRunError, digest_of, path_beside};
     let cohort = crate::cli::test_fixtures::a_varying_cohort_on_disk();
     let args = psps_of_a_cohort_that_varies(&cohort);
-    let with = with_the_first_sample_duplicated(&args, Default::default(), "other.vcf");
-    let file = with.segments.clone().expect("a segments file");
-    let digest = |text: &str| text.lines().nth(1).expect("a digest line").to_owned();
-    let text = std::fs::read_to_string(&file).expect("the file reads");
-    let zeros: String = digest(&text)
-        .chars()
-        .rev()
-        .enumerate()
-        .map(|(at, it)| if at < 16 { '0' } else { it })
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    std::fs::write(&file, text.replace(&digest(&text), &zeros)).expect("the file is written");
-    let refusal = run_call_from_psps(&with).expect_err("the psps are not the file's");
+    let run = with_the_first_sample_duplicated(&args, Default::default(), "it.vcf");
+    let parameters = run.parameters.clone().expect("a parameters file");
+    let beside = path_beside(&parameters);
+    let text = std::fs::read_to_string(&beside).expect("the file reads");
+    let refusal = || {
+        let mut refusals = Vec::new();
+        for no_inbreeding_segments in [false, true] {
+            let refused = run_call_from_psps(&CallFromPspsArgs {
+                no_inbreeding_segments,
+                ..run.clone()
+            })
+            .expect_err("refused");
+            assert!(!run.output.exists());
+            let CallFromPspsCliError::Segments(refused) = refused else {
+                panic!("{refused}")
+            };
+            refusals.push(refused);
+        }
+        assert_eq!(refusals[0].to_string(), refusals[1].to_string());
+        refusals.remove(0)
+    };
+
+    std::fs::remove_file(&beside).expect("removed");
+    let missing = refusal();
     assert!(
-        matches!(refusal, CallFromPspsCliError::Segments(_)),
-        "{refusal}"
+        matches!(missing, SegmentsOfTheRunError::Missing { .. }),
+        "{missing}"
     );
-    assert!(!with.output.exists());
+    assert!(
+        missing
+            .to_string()
+            .contains("run `pvc estimate-parameters` again"),
+        "{missing}"
+    );
+
+    std::fs::write(&beside, format!("{text}\n")).expect("the file is written");
+    let altered = refusal();
+    assert!(
+        matches!(altered, SegmentsOfTheRunError::OfOtherParameters { .. }),
+        "{altered}"
+    );
+
+    // The file the parameters name, made for other psps.
+    let line = text.lines().nth(1).expect("the line of the psps");
+    let (name, digest) = line.split_once('=').expect("a name and a digest");
+    assert_eq!(name, "##psp-set-digest");
+    let of_others = text.replace(digest, "0000000000000000");
+    let mut file =
+        ParametersFile::from_toml(&std::fs::read_to_string(&parameters).expect("it reads"))
+            .expect("it parses");
+    file.autozygosity
+        .as_mut()
+        .expect("the section")
+        .segments_file = Some(digest_of(&of_others));
+    std::fs::write(&beside, of_others).expect("the file is written");
+    std::fs::write(&parameters, file.to_toml()).expect("the file is written");
+    let of_others = refusal();
+    assert!(
+        matches!(of_others, SegmentsOfTheRunError::File(_)),
+        "{of_others}"
+    );
 }
 
-/// **Parameters fitted with a segments file are used with that file and no other**: the fit leaves
-/// the sample out in its duplicated segment, records which file it was given, and a calling run
-/// given none or another is refused.
+/// **Parameters that name no segments file are refused**, an older pvc's or those a run with the
+/// built-in numbers logs, unless the run is asked to do without the inbreeding along the genome.
+#[test]
+fn parameters_that_name_no_segments_file_are_refused() {
+    use crate::cli::segments_of_the_run::SegmentsOfTheRunError;
+    let cohort = crate::cli::test_fixtures::a_varying_cohort_on_disk();
+    let args = psps_of_a_cohort_that_varies(&cohort);
+    run_call_from_psps(&args).expect("the cohort calls");
+    let plain = lines_under_any_parameters(&args.output);
+    let run = CallFromPspsArgs {
+        parameters: Some(crate::cli::calling_run::parameters_the_run_logged(
+            &args.output,
+            None,
+        )),
+        defaults: false,
+        output: args.output.with_file_name("again.vcf"),
+        ..args.clone()
+    };
+    let refused = run_call_from_psps(&run).expect_err("no segments file is named");
+    assert!(
+        matches!(
+            refused,
+            CallFromPspsCliError::Segments(SegmentsOfTheRunError::NoneNamed { .. })
+        ),
+        "{refused}"
+    );
+    let refused = refused.to_string();
+    assert!(
+        refused.contains("Run `pvc estimate-parameters` again"),
+        "{refused}"
+    );
+    run_call_from_psps(&CallFromPspsArgs {
+        no_inbreeding_segments: true,
+        ..run.clone()
+    })
+    .expect("a run without segments");
+    assert_eq!(lines_under_any_parameters(&run.output), plain);
+}
+
+/// **A fit with a segments file leaves the sample out in its duplicated segment, copies the file
+/// beside the parameters and names it in them**, and calling takes it from there.
 #[test]
 fn parameters_fitted_with_segments_are_called_with_the_same_segments() {
     use crate::calling::parameters_file::ParametersFile;
-    use crate::cli::estimate_parameters::{EstimateParametersArgs, run_estimate_parameters};
+    use crate::cli::estimate_parameters::run_estimate_parameters;
+    use crate::cli::segments_of_the_run::path_beside;
     use crate::segment_detection::file::DuplicatedSegments;
 
     let cohort = crate::cli::test_fixtures::a_varying_cohort_with_sequencing_errors_on_disk();
     let args = psps_of_a_cohort_that_varies(&cohort);
     let whole_contig =
         DuplicatedSegments::of_one(0, 1, crate::cli::test_fixtures::VARYING_CONTIG.1 as u64);
-    let with = with_the_first_sample_duplicated(&args, whole_contig, "with.vcf");
-    let other = with_the_first_sample_duplicated(&args, Default::default(), "other.vcf");
-    let fit = |segments: &Option<std::path::PathBuf>, name: &str| {
-        let output = args.output.with_file_name(name);
-        run_estimate_parameters(&EstimateParametersArgs {
-            reference: args.reference.clone(),
-            catalog: args.catalog.clone(),
-            psps: args.psps.clone(),
-            output: output.clone(),
-            force: true,
-            log: None,
-            ploidy: 2,
-            inbreeding: None,
-            str_param_estimates_at_once: None,
-            skip_contamination: false,
-            sequencing_batches: None,
-            start_from: None,
-            segments: segments.clone(),
-            threads: 0,
-        })
-        .expect("the cohort fits");
-        output
-    };
-    let fitted = fit(&with.segments, "with.parameters.toml");
+    let made = with_the_first_sample_duplicated(&args, whole_contig, "made.vcf");
+    let made = path_beside(&made.parameters.expect("a parameters file"));
+    let mut fit = a_fit_of(&args, "with.parameters.toml");
+    fit.segments = Some(made.clone());
+    run_estimate_parameters(&fit).expect("the cohort fits");
+    let without = a_fit_of(&args, "without.parameters.toml");
+    run_estimate_parameters(&without).expect("the cohort fits");
+
+    assert_eq!(
+        std::fs::read_to_string(path_beside(&fit.output)).expect("the copy"),
+        std::fs::read_to_string(&made).expect("the file")
+    );
     let read = |path: &Path| {
         ParametersFile::from_toml(&std::fs::read_to_string(path).expect("it reads"))
             .expect("it parses")
     };
-    let section = read(&fitted).autozygosity.expect("the section");
-    assert!(section.segments_file.is_some() && section.by_sample.is_empty());
+    let section = read(&fit.output).autozygosity.expect("the section");
+    assert!(section.fitted_without_duplicated_segments());
     let segments_file = section.segments_file;
     // The sample left out everywhere changes what the others are fitted with.
-    let without = fit(&None, "without.parameters.toml");
     assert_ne!(
-        read(&fitted).ordinary_site_prior,
-        read(&without).ordinary_site_prior
+        read(&fit.output).ordinary_site_prior,
+        read(&without.output).ordinary_site_prior
     );
 
-    let calls = |run: &CallFromPspsArgs, parameters: &Path| {
-        run_call_from_psps(&CallFromPspsArgs {
+    let called = |parameters: &Path, name: &str| {
+        let run = CallFromPspsArgs {
             parameters: Some(parameters.to_path_buf()),
             defaults: false,
-            ..run.clone()
-        })
+            output: args.output.with_file_name(name),
+            ..args.clone()
+        };
+        run_call_from_psps(&run).expect("the cohort calls");
+        run.output
     };
-    for run in [&args, &other] {
-        let refusal = calls(run, &fitted).expect_err("not the file it was fitted with");
-        assert!(
-            matches!(refusal, CallFromPspsCliError::Segments(_)),
-            "{refusal}"
-        );
-    }
-    calls(&with, &fitted).expect("the file it was fitted with");
-    // The numbers in that run's log still say which file they were fitted with.
-    let logged = crate::cli::calling_run::parameters_the_run_logged(&with.output, None);
+    let first_samples_calls = |vcf: &Path| -> Vec<String> {
+        comparable_lines_of(vcf)
+            .0
+            .iter()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| line.split('\t').nth(9).expect("a column")[..3].to_owned())
+            .collect()
+    };
+    let with = called(&fit.output, "with.vcf");
+    let calls = first_samples_calls(&with);
+    assert!(
+        !calls.is_empty() && calls.iter().all(|it| it == "./."),
+        "{calls:?}"
+    );
+    // The numbers in the run's log still say which file they were fitted with.
+    let logged = crate::cli::calling_run::parameters_the_run_logged(&with, None);
     let section = read(&logged).autozygosity.expect("the section");
     assert_eq!(section.segments_file, segments_file);
-    calls(&args, &logged).expect_err("no segments file, and the numbers were fitted with one");
-    calls(&with, &without).expect("parameters fitted without segments");
-    calls(&args, &without).expect("a run without segments");
+    let calls = first_samples_calls(&called(&without.output, "without.vcf"));
+    assert!(calls.iter().any(|it| it != "./."), "{calls:?}");
 }

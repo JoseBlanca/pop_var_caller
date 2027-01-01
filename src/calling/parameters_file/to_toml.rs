@@ -65,13 +65,13 @@ use crate::parameter_estimation::joint::ssr_fit::penalised_fit::{
 };
 
 use super::{
-    Autozygosity, BaseQualityCalibrationRow, CensusTerm, ContaminationMeasurement,
-    ContaminationRow, CurveReach, EvidenceCount, GroupOfNumbers, InbreedingRow,
-    InformationalNumber, LevelOrigin, LevelSmoothing, MembershipRow, MisreadAfterRunRow,
-    MisreadBase, PairedNumber, ParametersFile, PeriodAlleleLengthVariationRow, ReadGroupBatchRow,
-    ReadGroupRow, SampleBatchRow, SeedRung, ShareSmoothing, SharesOrigin, SlippageGroupRow,
-    SlippageRow, SnpIndelFitStart, StartOutcome, StratumAlleleLengthVariationRow,
-    StutterMultiplierRow, SubstitutionRateRow, Warrant, WarrantedValue,
+    BaseQualityCalibrationRow, CensusTerm, ContaminationMeasurement, ContaminationRow, CurveReach,
+    EvidenceCount, GroupOfNumbers, InbreedingRow, InformationalNumber, LevelOrigin, LevelSmoothing,
+    MembershipRow, MisreadAfterRunRow, MisreadBase, PairedNumber, ParametersFile,
+    PeriodAlleleLengthVariationRow, ReadGroupBatchRow, ReadGroupRow, SampleBatchRow, SeedRung,
+    ShareSmoothing, SharesOrigin, SlippageGroupRow, SlippageRow, SnpIndelFitStart, StartOutcome,
+    StratumAlleleLengthVariationRow, StutterMultiplierRow, SubstitutionRateRow, Warrant,
+    WarrantedValue,
 };
 
 impl ParametersFile {
@@ -639,46 +639,29 @@ impl ParametersFile {
             );
         }
 
-        // **Calling does not read this one**: it reads the segments file written beside this file.
-        // **With no rows the section says that the segments were not estimated**, which is
-        // not the same as a file without the section: `call-from-psps` refuses that one.
-        if let Some(Autozygosity {
-            by_sample,
-            segments_file: Some(segments_file),
-        }) = &self.autozygosity
-        {
+        // **Calling reads `segments_file` alone**, and the segments from the file it names.
+        if let Some(autozygosity) = &self.autozygosity {
             section(&mut out, "autozygosity");
-            note(
-                &mut out,
-                &[
-                    "The parameters were fitted with a segments file of `pvc detect-segments`, each sample left out in the segments it carries duplicated. `segments_file` is that file's digest: calling must be given the same file, and takes each sample's inbreeding along the genome from it.",
-                ],
-            );
-            scalar(&mut out, "segments_file", &format!("\"{segments_file}\""));
-            one_a_line(
-                &mut out,
-                "by_sample",
-                by_sample.iter().map(an_autozygosity_row),
-            );
-        } else if let Some(autozygosity) = &self.autozygosity
-            && autozygosity.by_sample.is_empty()
-        {
-            section(&mut out, "autozygosity");
-            note(
-                &mut out,
-                &[
-                    "The inbreeding segments were not estimated for this file (doc/devel/ng/spec/local_autozygosity.md): `by_sample` holds no row and no segments file was written beside this one. Calling uses each sample's genome-wide coefficient (`[inbreeding]`) everywhere.",
-                ],
-            );
-            one_a_line(&mut out, "by_sample", std::iter::empty());
-        } else if let Some(autozygosity) = &self.autozygosity {
-            section(&mut out, "autozygosity");
-            note(
-                &mut out,
-                &[
-                    "Each sample's model of autozygosity along its genome (doc/devel/ng/spec/local_autozygosity.md). At every site a sample is either autozygous — its two copies one ancestral copy, called with the coefficient 0.99 — or not — two independent copies, called with the coefficient 0. `autozygous_segment_bp` and `non_autozygous_segment_bp` are how long each state lasts on average; `autozygous_share` is the share of the sample's sites in the autozygous state, `cluster_share` the part of it in short heterozygous clusters (misplaced reads, collapsed paralogs) that calling treats as autozygous, and `false_heterozygote_rate` how often a site shows a heterozygote whatever the state. `outcome` is what the per-sample decision found, in two steps. First, is the sample inbred anywhere: `evidence_of_inbreeding` compares the segment model with the model in which no region is inbred (twice the log-likelihood gain, less the extra parameters' Bayesian information criterion charge), and at or below its threshold the sample is `not_inbred`, called at its genome-wide coefficient (`[inbreeding]`) everywhere. Second, for an inbred sample, can its segments be trusted: the expected switches per megabase and the share of sites whose state is decided; `segments` if so, and `untrustworthy` if not, called at its genome-wide coefficient and named in the run's log. `declared` is a sample whose coefficient the user stated, which is not evaluated. `likelihood_gain_per_site` is the gain over the model with no inbred region, per site. Calling reads the coefficients from the segments file beside this one, not from here.",
-                ],
-            );
+            if autozygosity.by_sample.is_empty() {
+                note(
+                    &mut out,
+                    &[
+                        "The segments of each sample were found before these parameters were fitted, and each sample was left out of the fits in the segments it carries duplicated. The segments file beside this one holds them, with each sample's inbreeding along its genome (doc/devel/ng/spec/segments_file.md). `segments_file` is that file's digest: calling refuses any other.",
+                    ],
+                );
+            } else {
+                note(
+                    &mut out,
+                    &[
+                        "Each sample's model of autozygosity along its genome (doc/devel/ng/spec/local_autozygosity.md). At every site a sample is either autozygous — its two copies one ancestral copy, called with the coefficient 0.99 — or not — two independent copies, called with the coefficient 0. `autozygous_segment_bp` and `non_autozygous_segment_bp` are how long each state lasts on average; `autozygous_share` is the share of the sample's sites in the autozygous state, `cluster_share` the part of it in short heterozygous clusters (misplaced reads, collapsed paralogs) that calling treats as autozygous, and `false_heterozygote_rate` how often a site shows a heterozygote whatever the state. `outcome` is what the per-sample decision found, in two steps. First, is the sample inbred anywhere: `evidence_of_inbreeding` compares the segment model with the model in which no region is inbred (twice the log-likelihood gain, less the extra parameters' Bayesian information criterion charge), and at or below its threshold the sample is `not_inbred`, called at its genome-wide coefficient (`[inbreeding]`) everywhere. Second, for an inbred sample, can its segments be trusted: the expected switches per megabase and the share of sites whose state is decided; `segments` if so, and `untrustworthy` if not, called at its genome-wide coefficient and named in the run's log. `declared` is a sample whose coefficient the user stated, which is not evaluated. `likelihood_gain_per_site` is the gain over the model with no inbred region, per site. Calling reads the coefficients from the segments file beside this one, not from here.",
+                        "",
+                        "`segments_file` is the digest of the segments file beside this one: calling refuses any other.",
+                    ],
+                );
+            }
+            if let Some(segments_file) = &autozygosity.segments_file {
+                scalar(&mut out, "segments_file", &format!("\"{segments_file}\""));
+            }
             one_a_line(
                 &mut out,
                 "by_sample",

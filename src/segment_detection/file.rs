@@ -1,11 +1,13 @@
-//! **The segments file**: what `detect-segments` writes for a cohort, and what the fits and the
-//! calling read (`doc/devel/ng/spec/segments_file.md`).
+//! **The segments file**: each sample's duplicated segments and its inbreeding along the genome, as
+//! `estimate-parameters` writes them for a cohort and as the fits and the calling read them
+//! (`doc/devel/ng/spec/segments_file.md`).
 //!
 //! Text, tab-separated:
 //!
 //! ```text
-//! ##pvc-segments=1
+//! ##pvc-segments=2
 //! ##psp-set-digest=<16 hex digits>
+//! ##duplicated-segments=<looked_for or not_looked_for>
 //! sample      <name> <outcome> <inbreeding> <switches a Mb> <share decided> <duplicated bases> <n duplicated> <n inbreeding>
 //! duplicated  <name> <contig> <first> <last> <copies> <probability>
 //! inbreeding  <name> <contig> <first> <coefficient>
@@ -25,15 +27,17 @@ use std::path::{Path, PathBuf};
 
 use super::SampleSegments;
 use crate::calling::local_inbreeding::segments::{
-    NOT_INBRED, SEGMENTS, SampleSegments as InbreedingAlongGenome, UNTRUSTWORTHY,
+    DECLARED, NOT_INBRED, SEGMENTS, SampleSegments as InbreedingAlongGenome, UNTRUSTWORTHY,
 };
 use crate::fasta::ContigList;
 
 const FORMAT_KEY: &str = "##pvc-segments=";
-const FORMAT: &str = "1";
+const FORMAT: &str = "2";
 const DIGEST_KEY: &str = "##psp-set-digest=";
-/// The outcome of every sample of a cohort too small to look for segments in.
-pub const TOO_FEW_SAMPLES: &str = "too_few_samples";
+const LOOKED_FOR_KEY: &str = "##duplicated-segments=";
+/// The two values of [`LOOKED_FOR_KEY`].
+const LOOKED_FOR: &str = "looked_for";
+const NOT_LOOKED_FOR: &str = "not_looked_for";
 
 /// A duplicated segment as the file holds it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -113,6 +117,16 @@ impl DuplicatedSegments {
     }
 }
 
+/// What a segments file says of a cohort.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CohortInFile {
+    /// **Whether duplicated segments were looked for**, found or not. Where they were not, each
+    /// sample's inbreeding was estimated under the fitted parameters, and no sample has a duplicated
+    /// segment.
+    pub duplications_looked_for: bool,
+    pub samples: Vec<SampleInFile>,
+}
+
 /// One sample's lines.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SampleInFile {
@@ -168,17 +182,6 @@ impl SampleInFile {
             decided_share: found.decided_share,
         }
     }
-
-    /// A sample of a cohort too small to look for segments in.
-    #[must_use]
-    pub fn not_looked_at(sample: &str) -> Self {
-        Self {
-            duplicated: DuplicatedSegments::default(),
-            inbreeding: InbreedingAlongGenome::without_segments(sample, TOO_FEW_SAMPLES),
-            switches_per_mb: 0.0,
-            decided_share: 0.0,
-        }
-    }
 }
 
 /// The file's text. `psp_set` is the digest of the psps the segments were found in, and `contigs`
@@ -187,12 +190,18 @@ impl SampleInFile {
 /// **A segment ends at its contig's end at the latest.** The detection works in windows of
 /// [`WINDOW_BP`](super::WINDOW_BP) bases, and a contig's last window reaches past its last base.
 #[must_use]
-pub fn text_of(psp_set: u64, samples: &[SampleInFile], contigs: &ContigList) -> String {
+pub fn text_of(psp_set: u64, cohort: &CohortInFile, contigs: &ContigList) -> String {
     let last_of = |contig: u32, segment: &DuplicatedSegment| {
         segment.last.min(contigs.entries[contig as usize].length)
     };
-    let mut text = format!("{FORMAT_KEY}{FORMAT}\n{DIGEST_KEY}{psp_set:016x}\n");
-    for one in samples {
+    let looked_for = if cohort.duplications_looked_for {
+        LOOKED_FOR
+    } else {
+        NOT_LOOKED_FOR
+    };
+    let mut text =
+        format!("{FORMAT_KEY}{FORMAT}\n{DIGEST_KEY}{psp_set:016x}\n{LOOKED_FOR_KEY}{looked_for}\n");
+    for one in &cohort.samples {
         let name = &one.inbreeding.sample;
         let duplicated_bases: u64 = one
             .duplicated
@@ -233,12 +242,14 @@ pub fn text_of(psp_set: u64, samples: &[SampleInFile], contigs: &ContigList) -> 
     text
 }
 
-/// Why a segments file cannot be used. Each message says what to do next.
+/// Why a segments file cannot be used. Each message says what to do next: both of the commands that
+/// read one can be helped by the same.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SegmentsFileError {
     #[error(
-        "{}, line {line}: {problem}; run `pvc detect-segments` again to write the file",
+        "{}, line {line}: {problem}; run `pvc estimate-parameters` again without --segments, which \
+         finds the segments anew and writes the file and the parameters together",
         path.display()
     )]
     Malformed {
@@ -248,21 +259,21 @@ pub enum SegmentsFileError {
     },
     #[error(
         "the segments in {} were found in other psps than this run's: a psp was written again, \
-         added or left out since. A sample's segments depend on the whole cohort, so run \
-         `pvc detect-segments` again on these psps, or leave --segments out",
+         added or left out since. A sample's segments depend on the whole cohort, so run `pvc \
+         estimate-parameters` again on these psps, without --segments",
         path.display()
     )]
     OtherPsps { path: PathBuf },
     #[error(
-        "{} has no line for the sample {sample}; run `pvc detect-segments` again on this run's \
-         psps",
+        "{} has no line for the sample {sample}; run `pvc estimate-parameters` again on this run's \
+         psps, without --segments",
         path.display()
     )]
     NoSuchSample { path: PathBuf, sample: String },
     #[error(
         "{} has {count} samples that this run's psps do not hold, {samples} among them, and yet \
-         names these psps as the ones it was made from: it was altered. Run `pvc detect-segments` \
-         again on these psps",
+         names these psps as the ones it was made from: it was altered. Run `pvc \
+         estimate-parameters` again on these psps, without --segments",
         path.display()
     )]
     SamplesOfNoPsp {
@@ -286,13 +297,16 @@ pub fn read(
     psp_set: u64,
     run_samples: &[String],
     contigs: &ContigList,
-) -> Result<Vec<SampleInFile>, SegmentsFileError> {
-    let (found, mut by_name) =
-        parse(text, contigs).map_err(|(line, problem)| SegmentsFileError::Malformed {
-            path: path.to_path_buf(),
-            line,
-            problem,
-        })?;
+) -> Result<CohortInFile, SegmentsFileError> {
+    let Parsed {
+        psp_set: found,
+        duplications_looked_for,
+        mut by_name,
+    } = parse(text, contigs).map_err(|(line, problem)| SegmentsFileError::Malformed {
+        path: path.to_path_buf(),
+        line,
+        problem,
+    })?;
     if found != psp_set {
         return Err(SegmentsFileError::OtherPsps {
             path: path.to_path_buf(),
@@ -318,12 +332,21 @@ pub fn read(
             samples: others[..others.len().min(3)].join(", "),
         });
     }
-    Ok(of_the_run)
+    Ok(CohortInFile {
+        duplications_looked_for,
+        samples: of_the_run,
+    })
 }
 
-type Parsed = (u64, HashMap<String, SampleInFile>);
+/// A whole file.
+#[derive(Debug)]
+struct Parsed {
+    psp_set: u64,
+    duplications_looked_for: bool,
+    by_name: HashMap<String, SampleInFile>,
+}
 
-/// The digest and the samples, or the line that is wrong and how.
+/// What the file holds, or the line that is wrong and how.
 fn parse(text: &str, contigs: &ContigList) -> Result<Parsed, (usize, String)> {
     let contigs: HashMap<&str, (u32, u64)> = contigs
         .entries
@@ -344,10 +367,15 @@ fn parse(text: &str, contigs: &ContigList) -> Result<Parsed, (usize, String)> {
     }
     let digest = u64::from_str_radix(header(DIGEST_KEY)?, 16)
         .map_err(|_| (2, "the digest is not hexadecimal".to_owned()))?;
+    let duplications_looked_for = match header(LOOKED_FOR_KEY)? {
+        LOOKED_FOR => true,
+        NOT_LOOKED_FOR => false,
+        _ => return Err((3, format!("neither {LOOKED_FOR} nor {NOT_LOOKED_FOR}"))),
+    };
     let mut samples: HashMap<String, SampleInFile> = HashMap::new();
     // The sample being read, and how many lines of each kind it still lacks.
     let mut current: Option<InProgress> = None;
-    let mut last_line = 2;
+    let mut last_line = 3;
     let mut finish = |done: Option<InProgress>, line: usize| {
         let Some(InProgress {
             sample,
@@ -390,7 +418,7 @@ fn parse(text: &str, contigs: &ContigList) -> Result<Parsed, (usize, String)> {
         ] = fields[..]
         {
             finish(current.take(), number)?;
-            if ![SEGMENTS, NOT_INBRED, UNTRUSTWORTHY, TOO_FEW_SAMPLES].contains(&outcome) {
+            if ![SEGMENTS, NOT_INBRED, UNTRUSTWORTHY, DECLARED].contains(&outcome) {
                 return Err(wrong("an outcome this pvc does not write"));
             }
             let mut along = InbreedingAlongGenome::without_segments(name, outcome);
@@ -427,6 +455,9 @@ fn parse(text: &str, contigs: &ContigList) -> Result<Parsed, (usize, String)> {
             return Err(wrong("a segment before any sample"));
         };
         let left = match fields[0] {
+            "duplicated" if !duplications_looked_for => {
+                return Err(wrong("a duplicated segment in a file that looked for none"));
+            }
             "duplicated" => duplicated_left,
             "inbreeding" => coefficients_left,
             _ => return Err(wrong("not a line of this file")),
@@ -492,7 +523,11 @@ fn parse(text: &str, contigs: &ContigList) -> Result<Parsed, (usize, String)> {
         }
     }
     finish(current.take(), last_line)?;
-    Ok((digest, samples))
+    Ok(Parsed {
+        psp_set: digest,
+        duplications_looked_for,
+        by_name: samples,
+    })
 }
 
 /// A sample whose lines are being read, and what is still due of what its first line announces.
@@ -566,22 +601,91 @@ mod tests {
         }
     }
 
+    fn looked_for(samples: Vec<SampleInFile>) -> CohortInFile {
+        CohortInFile {
+            duplications_looked_for: true,
+            samples,
+        }
+    }
+
     fn a_file() -> (Vec<SampleInFile>, String) {
-        let samples = vec![
+        let cohort = looked_for(vec![
             SampleInFile::found(&a_sample("a")),
             SampleInFile::found(&a_sample("b")),
-        ];
-        let text = text_of(0xab, &samples, &contigs());
-        (samples, text)
+        ]);
+        let text = text_of(0xab, &cohort, &contigs());
+        (cohort.samples, text)
     }
 
     #[test]
     fn a_file_is_read_back_as_it_was_written() {
         let (samples, text) = a_file();
-        let (digest, read) = parse(&text, &contigs()).expect("a whole file");
-        assert_eq!(digest, 0xab);
-        assert_eq!(read["a"], samples[0]);
-        assert_eq!(read["b"], samples[1]);
+        let read = parse(&text, &contigs()).expect("a whole file");
+        assert_eq!(read.psp_set, 0xab);
+        assert!(read.duplications_looked_for);
+        assert_eq!(read.by_name["a"], samples[0]);
+        assert_eq!(read.by_name["b"], samples[1]);
+    }
+
+    /// **The inbreeding estimated without looking for duplicated segments has the same file**: every
+    /// outcome, and a contig without coefficients, come back; the file says that nobody looked, and
+    /// one that holds a duplicated segment all the same is refused.
+    #[test]
+    fn a_file_without_a_search_for_duplications_is_read_back() {
+        let sample = |name: &str, outcome: &str| {
+            let mut inbreeding = InbreedingAlongGenome::without_segments(name, outcome);
+            if outcome == SEGMENTS {
+                inbreeding.genome_wide_mixture = 0.495;
+                inbreeding.by_contig = [(1, vec![(1, 0.99), (250, 0.1)])].into();
+            }
+            SampleInFile {
+                duplicated: DuplicatedSegments::default(),
+                inbreeding,
+                switches_per_mb: 7.25,
+                decided_share: 0.5,
+            }
+        };
+        let cohort = CohortInFile {
+            duplications_looked_for: false,
+            samples: [SEGMENTS, NOT_INBRED, UNTRUSTWORTHY, DECLARED]
+                .map(|outcome| sample(outcome, outcome))
+                .to_vec(),
+        };
+        let text = text_of(0xab, &cohort, &contigs());
+        let names: Vec<String> = cohort
+            .samples
+            .iter()
+            .map(|it| it.inbreeding.sample.clone())
+            .collect();
+        let path = Path::new("it.tsv");
+        let back = read(path, &text, 0xab, &names, &contigs()).expect("its own reader takes it");
+        assert_eq!(back, cohort);
+        assert!((back.samples[0].inbreeding.coefficient_at(0, 10) - 0.495).abs() < 1e-9);
+
+        let (_, with_duplicated) = a_file();
+        assert!(with_duplicated.contains("=looked_for\n"));
+        let altered = with_duplicated.replace("=looked_for\n", "=not_looked_for\n");
+        assert!(parse(&altered, &contigs()).is_err());
+        let altered = with_duplicated.replace("=looked_for\n", "=perhaps\n");
+        assert!(parse(&altered, &contigs()).is_err());
+    }
+
+    /// **A file of another format is refused**, format 1, which pvc wrote until 2026-12-31, and the
+    /// old file of inbred segments alone.
+    #[test]
+    fn a_file_of_another_format_is_refused() {
+        let (_, text) = a_file();
+        for first_line in [
+            "##pvc-segments=1",
+            "##pvc-segments=3",
+            "##pvc-autozygosity-segments=3",
+        ] {
+            let other = text.replacen("##pvc-segments=2", first_line, 1);
+            let refused = read(Path::new("it.tsv"), &other, 0xab, &[], &contigs())
+                .expect_err(first_line)
+                .to_string();
+            assert!(refused.contains("pvc estimate-parameters"), "{refused}");
+        }
     }
 
     /// **A file cut at any line is refused**, unless whole samples are missing, which reading it for
@@ -590,9 +694,9 @@ mod tests {
     fn a_file_cut_short_is_refused() {
         let (_, text) = a_file();
         let lines: Vec<&str> = text.lines().collect();
-        let sample_lines = lines.len() - 2;
+        let sample_lines = lines.len() - 3;
         for kept in 1..lines.len() {
-            let whole = kept >= 2 && (kept - 2) % (sample_lines / 2) == 0;
+            let whole = kept >= 3 && (kept - 3) % (sample_lines / 2) == 0;
             let cut = lines[..kept].join("\n");
             assert_eq!(parse(&cut, &contigs()).is_ok(), whole, "{kept} lines");
         }
@@ -605,7 +709,7 @@ mod tests {
             let samples: Vec<String> = samples.iter().map(|&it| it.to_owned()).collect();
             read(Path::new("it.tsv"), &text, digest, &samples, &contigs())
         };
-        let both = read(0xab, &["b", "a"]).expect("both are there");
+        let both = read(0xab, &["b", "a"]).expect("both are there").samples;
         assert_eq!(both[0].inbreeding.sample, "b");
         assert_eq!(both[1].inbreeding.sample, "a");
         assert!(matches!(
@@ -636,9 +740,14 @@ mod tests {
             copies: 4.0,
             relative_depth: 2.0,
         }];
-        let text = text_of(0xab, &[SampleInFile::found(&found)], &contigs());
-        let (_, read) = parse(&text, &contigs()).expect("a file its own reader takes");
-        let (_, segment) = read["a"].duplicated.iter().next().expect("the segment");
+        let cohort = looked_for(vec![SampleInFile::found(&found)]);
+        let text = text_of(0xab, &cohort, &contigs());
+        let read = parse(&text, &contigs()).expect("a file its own reader takes");
+        let (_, segment) = read.by_name["a"]
+            .duplicated
+            .iter()
+            .next()
+            .expect("the segment");
         assert_eq!((segment.first, segment.last), (501, 700));
         assert!(text.contains("\t200\t1\t3\n"), "its bases, too: {text}");
     }

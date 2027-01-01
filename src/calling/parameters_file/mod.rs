@@ -1621,15 +1621,26 @@ pub struct MisplacementClassRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Autozygosity {
-    /// **The digest of the `detect-segments` file the parameters were fitted with**, each sample
-    /// left out in its duplicated segments; there is then no row, and calling takes the inbred
-    /// segments from that file. `None` for a fit without one.
+    /// **The digest of the segments file `estimate-parameters` wrote beside this one**
+    /// (`segments_file.md`), which calling checks before it uses the file. `None` only in a file
+    /// written before 2027, which `call-from-psps` refuses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub segments_file: Option<String>,
-    /// One row a sample, in sample-name order. **No row says that the segments were not
-    /// estimated** (`estimate-parameters` was told to leave the step out), which
-    /// `call-from-psps` tells from a file without the section.
+    /// One row a sample, in sample-name order, where each sample's inbreeding along the genome was
+    /// estimated under the fitted parameters. **No row says that the segments were found before the
+    /// fit**, duplicated and inbred ones together, from the psps' segment summaries.
     pub by_sample: Vec<AutozygosityRow>,
+}
+
+impl Autozygosity {
+    /// **Whether the parameters describe each sample without its duplicated segments**, so that
+    /// they can be used only to call it without them too. The model of the rows looks for no
+    /// duplicated segment, and a cohort has one sample or more, so a file with rows had none left
+    /// out.
+    #[must_use]
+    pub fn fitted_without_duplicated_segments(&self) -> bool {
+        self.segments_file.is_some() && self.by_sample.is_empty()
+    }
 }
 
 /// One sample's fitted model.
@@ -3111,7 +3122,7 @@ pub(crate) mod tests {
     fn the_autozygosity_section_survives_the_text() {
         let mut file = a_file_using_every_shape();
         file.autozygosity = Some(Autozygosity {
-            segments_file: None,
+            segments_file: Some("0123456789abcdef".to_owned()),
             by_sample: vec![AutozygosityRow {
                 sample: "plant_a".to_owned(),
                 autozygous_segment_bp: 812_345.0,
@@ -3132,15 +3143,22 @@ pub(crate) mod tests {
         });
         let text = file.to_toml();
         assert!(text.contains("[autozygosity]"));
-        assert_eq!(ParametersFile::from_toml(&text).expect("reads back"), file);
+        let read = ParametersFile::from_toml(&text).expect("reads back");
+        assert_eq!(read, file);
+        let fitted_without = |file: &ParametersFile| {
+            let section = file.autozygosity.as_ref().expect("the section");
+            section.fitted_without_duplicated_segments()
+        };
+        assert!(!fitted_without(&read));
 
-        // A fit with a segments file names it and holds no row.
+        // A fit without each sample's duplicated segments names the file and holds no row.
         file.autozygosity = Some(Autozygosity {
             segments_file: Some("0123456789abcdef".to_owned()),
             by_sample: Vec::new(),
         });
         let text = file.to_toml();
         assert_eq!(ParametersFile::from_toml(&text).expect("reads back"), file);
+        assert!(fitted_without(&file));
     }
 
     /// **Every key and every spelling of the emitted file, pinned against a checked-in copy.**

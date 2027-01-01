@@ -426,3 +426,75 @@ fn the_command_refuses_another_reference_and_indexes_its_own() {
         "{duplicated:?}"
     );
 }
+
+/// **Psps without a segment summary, an older pvc's, are refused before anything else is read**, by
+/// `estimate-parameters` and by `dev detect-segments`, each of them counted and the first three
+/// named. The reference given here does not exist.
+#[test]
+fn psps_without_a_summary_are_refused_first() {
+    use crate::cli::{EstimateParametersCliError, run_estimate_parameters};
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let contigs = [b"ACGT".repeat(50), b"ACGT".repeat(50)];
+    let info = write_reference(&directory.path().join("reference.fa"), &contigs);
+    let psps: Vec<PathBuf> = (0..6)
+        .map(|sample| {
+            let path = directory.path().join(format!("S{sample}.psp"));
+            let mut writer = PspWriter::create(&path, header_of(sample, &info)).expect("a header");
+            writer.push(&a_record(0, 1, 1)).expect("a record");
+            let _ = match sample {
+                0 | 1 => writer.finish_with_trailer_in_parts(&[
+                    b"",
+                    &crate::segment_summary::SegmentSummaryGatherer::new().finish(),
+                ]),
+                _ => writer.finish_with_trailer_in_parts(&[b""]),
+            }
+            .expect("it seals");
+            path
+        })
+        .collect();
+    let cohort = OnDisk {
+        reference: directory.path().join("not_there.fa"),
+        psps,
+        directory,
+    };
+    let named = |message: String| {
+        for part in [
+            "4 of the 6 psps hold no segment summary",
+            "S2.psp",
+            "S4.psp, …",
+            "pvc generate-psps",
+            "--no-duplicated-segments",
+        ] {
+            assert!(message.contains(part), "{part:?} is not in: {message}");
+        }
+        assert!(!message.contains("S5.psp"), "{message}");
+    };
+    let refused = run_detect_segments(&command(&cohort, cohort.reference.clone(), "apart.txt"))
+        .expect_err("no summary");
+    named(refused.to_string());
+    let output = cohort.directory.path().join("fitted.toml");
+    let refused = run_estimate_parameters(&crate::cli::EstimateParametersArgs {
+        reference: cohort.reference.clone(),
+        catalog: None,
+        psps: cohort.psps.clone(),
+        output: output.clone(),
+        force: false,
+        log: None,
+        ploidy: 2,
+        inbreeding: None,
+        str_param_estimates_at_once: None,
+        skip_contamination: false,
+        sequencing_batches: None,
+        start_from: None,
+        segments: None,
+        no_duplicated_segments: false,
+        threads: 0,
+    })
+    .expect_err("no summary");
+    assert!(
+        matches!(refused, EstimateParametersCliError::Detection(_)),
+        "{refused}"
+    );
+    named(refused.to_string());
+    assert!(!output.exists());
+}
