@@ -388,6 +388,8 @@ impl CigarCursor {
                 let emit_hi = op_hi.min(hi);
                 if emit_lo < emit_hi {
                     let span = emit_hi - emit_lo;
+                    // All at once: a record widened by an indel takes dozens of a read's bases.
+                    out.reserve(span as usize);
                     for k in 0..span {
                         let ref_pos = emit_lo + k;
                         let read_off = off.read_pos + (ref_pos - op_lo);
