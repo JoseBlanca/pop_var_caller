@@ -1218,3 +1218,24 @@ records for 3,516.
 
 **So**: the corrections of the filter and of the segments' edges are what matters. Those of the detection
 make it right by its own formulas, and change the genotypes little in either direction.
+
+### Tomato, chromosome 1, 63 accessions, whole commands (2027-01-01)
+
+The code before the review (e9bad67c) and the merged code (08474623), each with its own segments, fit and
+calls. Heterozygotes at SNPs with two alleles that pass every filter. One found at 3 reads is *confirmed*
+when the same accession is heterozygous with all reads (merged code) outside its duplicated segments there.
+
+| | 0–30 Mb, before | 0–30 Mb, merged | 60 Mb to the end, before | 60 Mb to the end, merged |
+|---|---:|---:|---:|---:|
+| heterozygotes, all reads | 58,524 | 58,212 | 51,931 | 51,247 |
+| heterozygotes, 3 reads | 51,567 | 50,334 | 39,649 | 40,480 |
+| of them confirmed | 30,450 | 30,004 | 24,847 | 24,833 |
+| of them not confirmed | 21,117 | 20,330 | 14,802 | 15,647 |
+| SRS3394598, all reads | 39,939 | 39,889 | 13,575 | 13,529 |
+| SRS3394598, 3 reads | 30,728 | 30,345 | 10,272 | 10,344 |
+| genotypes that differ between 3 reads and all, in 10,000 called at both | 10.7 | 10.2 | 13.6 | 13.5 |
+| duplicated, Mb over all accessions, all reads | 153.4 | 158.6 | 71.4 | 74.4 |
+
+The two versions are nearly equal here. At 3 reads the merged code is better in the first region (787 fewer
+unconfirmed, 446 fewer confirmed) and worse in the second (845 more unconfirmed, 14 fewer confirmed), where
+most of the added ones are in segments duplicated with all reads.
