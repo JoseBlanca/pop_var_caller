@@ -1,6 +1,6 @@
 # A haplotype that several samples share, against a duplication: first tests
 
-**2027-01-01, branch `shared-haplotype`, from `segments-perf` at d237e718. Nothing is changed in the program.** The tests were switches in a throwaway copy (`tmp/probe_2027-01-01.diff`).
+**2027-01-01, branch `shared-haplotype`, from `segments-perf` at d237e718. Nothing is changed in the program.** The tests were switches in a throwaway copy (`tmp/probe_2027-01-01.diff`, and `tmp/probe_trace_2027-01-01.diff` with the trace).
 
 ## The question
 
@@ -37,9 +37,40 @@ Carriers found; kilobases wrongly called duplicated, all samples added.
 
 1. **No new state is needed for the block.** With its carriers out of the frequency, the same-base chance (`s`) adds no false calls in the inbred cohort: 10 kb with `sdf`, for 1,348 with `s` alone. In the outbred `outlow`, `sdf` still calls 2.0 of 5.9 Mb of the blocks duplicated.
 2. **Not adopted: it fails in the most diverse cohort**, which has 4.5 heterozygous sites a kilobase, and loses 10 to 12% of the confirmed tomato windows with `d`.
-3. **The new false calls of `outhigh` at 10 reads are at one copy's depth**: 1.05 to 1.07 times it on average, nearly all written as 3 copies, which is what a patch of another copy's reads is written as. Half are beside planted duplications (within 5 kb), the rest mostly where other samples have a block. So the competitor to look at next is the patch, not the duplication.
+3. **The new false calls of `outhigh` are whole duplications of 3 copies at one copy's depth**, 1.05 to 1.07 times it on average. An earlier version of this report took them for patches of another copy's reads; the trace below says they are not.
+
+## Why the false calls of the diverse cohort appear
+
+Traced at 10 reads with `dh`, round by round, in windows of 500 bases. There are two causes.
+
+**1. Two copies of a shared haplotype in a genome that is not inbred.** Beside the planted duplication D9, 8 samples without it are called: the 8 that carry the haplotype it sits on. The state for a distant chromosome on both sides (`FIXED`) fits them, but it allows no ordinary variants, and this cohort has about 6 in a window. Three copies explain those variants and gain about 4 log units a window over that state; the depth of one copy takes back only 1.5 to 1.9.
+
+Switch **r** lets `FIXED` have ordinary variants. With `dhr` at 10 reads, the false calls outside the block of cause 2 fall from 1,590 to 84 sample windows.
+
+**2. In a block that many samples share, the roles swap.** What is left is nearly all inside one planted block, I3 (500 kb, carried by 11 of the 33 samples). Mean false windows per sample inside it:
+
+| `outhigh` | block on no chromosome (22 samples) | on one (5) | on both (6) | share of all the false calls |
+|---|---|---|---|---|
+| 10 reads, `dh` | 44 | 28 | 0 | 41% |
+| 10 reads, `dhr` | 120 | 72 | 0 | 97% |
+| 3 reads, `dhr` | 185 | 135 | 0 | 99% |
+
+The samples called are the ones *without* the block. Samples judged duplicated, and with `f` or `h` distant, leave the allele frequency. Once the ordinary samples have left, the frequency is the block's, and they stay out: in windows 5460-5514 they are called from round 4 on. That the swap is what keeps them out is read from the code and from who is called; no run has tested it. `outlow` at 3 reads with `dhr` has the same pattern of place: 694 of its 698 false sample windows are in its own I3.
+
+Carriers found; kilobases wrongly called duplicated, at most 16 rounds:
+
+| Cohort | Now | dh | r | dhr |
+|---|---|---|---|---|
+| `new`, 3 reads, of 200 | 200; 8 | 200; 10 | 200; 8 | 200; 10 |
+| `outlow`, 3 reads, of 162 | 117; 108 | 141; 10 | 117; 2,227 | 135; 355 |
+| `outlow`, 10 reads, of 162 | 151; 138 | 151; 150 | 154; 93 | 151; **9** |
+| `outhigh`, 3 reads, of 162 | 107; 36 | 98; 626 | 112; 2,190 | 100; 2,402 |
+| `outhigh`, 10 reads, of 162 | 144; 384 | 138; 1,345 | 140; 366 | 140; 1,538 |
+
+`r` was not run on the tomato, the F2 or the cohorts of 150.
 
 ## Not known
 
-- Why a patch wins there. A guess, not checked: in a diverse cohort many ordinary samples look as if they had a distant chromosome, so the frequency is left to the few that do not.
+- Whether stopping the swap would remove the remaining false calls. Nothing was tried. A rule has to keep the ordinary samples in the frequency while still letting out the carriers of a duplication that most samples have, such as D12 (60% of the cohort).
+- Why `d` loses 10 to 12% of the confirmed tomato windows.
 - The effect on the genotypes: nothing was called.
