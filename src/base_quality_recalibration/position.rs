@@ -272,6 +272,9 @@ pub fn tally_position(
 /// first; at the 30 or so reads of an ordinary position the sort costs less than a lookup table
 /// would.
 fn drop_second_mates_of_overlapping_pairs(reads: &mut Vec<PositionRead>) {
+    if !two_reads_may_share_a_pair_key(reads) {
+        return;
+    }
     let mate_order = |role: MateRole| match role {
         MateRole::FirstOfPair => 0u8,
         MateRole::Solo => 1,
@@ -285,6 +288,24 @@ fn drop_second_mates_of_overlapping_pairs(reads: &mut Vec<PositionRead>) {
         previous = Some((read.pair_key, read.read_group, read.mate_role));
         !follows_its_first_mate
     });
+}
+
+/// Whether two of `reads` may have the same pair key: `false` is certain, and spares the sort at
+/// most positions of an ordinary depth.
+///
+/// Each key marks one of 4,096 bits; at 30 reads two different keys share one at about one
+/// position in ten.
+fn two_reads_may_share_a_pair_key(reads: &[PositionRead]) -> bool {
+    let mut marked = [0u64; 64];
+    for read in reads {
+        let word = &mut marked[(read.pair_key >> 6) as usize % 64];
+        let bit = 1u64 << (read.pair_key % 64);
+        if *word & bit != 0 {
+            return true;
+        }
+        *word |= bit;
+    }
+    false
 }
 
 /// Whether one non-reference base appears in two or more of `reads` and in at least
