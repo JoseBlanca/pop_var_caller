@@ -450,7 +450,7 @@ mod tests {
     fn a_row_that_sums_to_one_but_for_rounding_is_held_as_written() {
         let row = vec![0.4201, 0.2783, 0.3016];
         assert_ne!(row.iter().sum::<f64>(), 1.0, "the case this is about");
-        let membership = GroupMembership::try_new(3, &[row.clone()]).unwrap();
+        let membership = GroupMembership::try_new(3, std::slice::from_ref(&row)).unwrap();
         assert_eq!(membership.shares_of(0), row.as_slice());
     }
 
@@ -563,7 +563,7 @@ mod tests {
     #[test]
     fn a_row_a_billionth_above_one_is_divided_by_its_sum() {
         let row = vec![0.5, 0.500_000_001];
-        let membership = GroupMembership::try_new(2, &[row.clone()]).unwrap();
+        let membership = GroupMembership::try_new(2, std::slice::from_ref(&row)).unwrap();
         let held = membership.shares_of(0);
         assert_ne!(held, row.as_slice());
         assert!(

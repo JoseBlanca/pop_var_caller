@@ -3342,8 +3342,7 @@ mod tests {
             Arc::try_unwrap(a_segmentation(ground(false))).expect("one handle"),
             parameters,
         )
-        .err()
-        .expect("a cohort prepared under two settings");
+        .expect_err("a cohort prepared under two settings");
         assert!(matches!(refused, RunError::ReadPreparation(_)), "{refused}");
         let said = refused.to_string();
         assert!(

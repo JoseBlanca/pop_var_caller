@@ -578,7 +578,7 @@ mod tests {
             let fit = |before| depth.fit_of(1.5, f64::from(WINDOW_BP), &scatter, before);
             let first = fit(None);
             let second = fit(Some(&first.from_each));
-            crate::float::ln(f64::from(second.by_move[THREE][THREE]))
+            crate::float::ln(second.by_move[THREE][THREE])
         };
         let (alone, together) = (stay(1.0), stay(8.0));
         assert!(alone > 0.5, "{alone}");

@@ -310,8 +310,8 @@ mod tests {
                 values.push(f64::from_bits((exponent << 52) | (state >> 12)));
             }
         }
-        for chunk in values.chunks_exact(8) {
-            let chunk: [f64; 8] = black_box(chunk.try_into().expect("eight values"));
+        for &chunk in values.as_chunks::<8>().0 {
+            let chunk = black_box(chunk);
             for (value, log) in chunk.into_iter().zip(ln_each(chunk)) {
                 let one = ln(value);
                 assert!(
