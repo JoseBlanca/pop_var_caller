@@ -1765,6 +1765,9 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             && region.start.get() <= u64::from(u32::MAX))
         .then(|| region.start.get() as u32);
         walker.move_to_region(region, stop_after, junction_start)?;
+        if self.current_region_census_only {
+            walker.chain_ids_are_taken_back();
+        }
         // **After the move, not before**, so a region that could not be reached leaves no
         // half-open walk behind for `end_walk` to fold.
         let chain_ids_at_open = walker.chain_id_counters();

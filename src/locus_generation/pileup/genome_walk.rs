@@ -583,6 +583,13 @@ where
         }
         Ok(())
     }
+
+    /// Say that the caller takes back the chain ids the region just moved to issues
+    /// ([`restore_chain_ids_kept_across_regions`](PileupWalker::restore_chain_ids_kept_across_regions)),
+    /// so the walk may pass over more of what lies before the region. Holds until the next move.
+    pub fn chain_ids_are_taken_back(&mut self) {
+        self.state.chain_ids_taken_back = true;
+    }
 }
 
 impl<I, F> Iterator for PileupWalker<I, F>
@@ -926,6 +933,9 @@ struct WalkerState {
     /// [`CLIP_REACH_LIMIT`](super::partial_rescore::CLIP_REACH_LIMIT) bases before it, and a
     /// read ending before it is kept only for its clip ([`WalkerState::admit_read`]).
     region_start: Option<u32>,
+    /// Whether the chain ids this region issues are taken back when it ends, as a census-only
+    /// region's are ([`PileupWalker::chain_ids_are_taken_back`]).
+    chain_ids_taken_back: bool,
     /// **The admitted reads' differences, by read pair**, from which each locus handed over
     /// takes the differences its variant read pairs share ([`super::shared_differences`]).
     /// Region-scoped: a new region's walk starts with none.
@@ -1045,6 +1055,7 @@ impl WalkerState {
                 })
             }),
             region_start: None,
+            chain_ids_taken_back: false,
             shared_differences: SharedDifferenceStore::default(),
         }
     }
@@ -1146,6 +1157,7 @@ impl WalkerState {
             clip_hold,
             // Replaced outright, like the bound.
             region_start,
+            chain_ids_taken_back,
             // Region-scoped: the reads it holds are the region being left's.
             shared_differences,
         } = self;
@@ -1156,6 +1168,7 @@ impl WalkerState {
             hold.prune_counted = 0;
         }
         *region_start = first_base;
+        *chain_ids_taken_back = false;
         *region_end = bound;
         *junction_start_pending = junction_start;
         *junction = None;
@@ -1362,12 +1375,63 @@ impl WalkerState {
         Ok(())
     }
 
+    /// **Whether the walker stands before its region, on a position none of whose events can reach
+    /// it**, so that there is nothing to do there.
+    ///
+    /// A region's walk starts where its first read starts, about a read length before the region,
+    /// and the generator drops every locus that starts before the region. Folding those columns
+    /// cost a quarter of `generate-psps` on a human sample at 30×, most of it for the ten or
+    /// fifteen bases beside each repeat that are walked for the census alone.
+    ///
+    /// What the region does need from before it is an indel: a deletion reaching into it, or an
+    /// insertion at its junction with a repeat. So a position is passed over only where no read
+    /// anchors an indel and no record is open. Every other event is one matched base, whose
+    /// record starts and ends there.
+    ///
+    /// **And only where the chain ids come out the same.** A locus waiting for clipped reads keeps
+    /// the walk going for [`CLIP_REACH_LIMIT`](super::partial_rescore::CLIP_REACH_LIMIT) bases
+    /// past it, and a walk that goes on past its region numbers the reads it meets there. So a
+    /// position whose wait could outlast the region is not passed over, unless the region's ids
+    /// are taken back.
+    ///
+    /// The walk's counters leave these positions out, as the region's loci do.
+    fn nothing_here_reaches_the_region(&self) -> bool {
+        let Some(region_start) = self.region_start else {
+            return false;
+        };
+        let walker_pos = self.walker_pos;
+        let wait_ends_within_the_region = self.region_end.is_some_and(|region_end| {
+            walker_pos.saturating_add(super::partial_rescore::CLIP_REACH_LIMIT) <= region_end
+        });
+        if walker_pos >= region_start
+            || !(wait_ends_within_the_region || self.chain_ids_taken_back)
+            || self.open_records.first_open_anchor().is_some()
+            || self.active_reads.iter().any(|active| {
+                active
+                    .cursor
+                    .may_anchor_an_indel_at(walker_pos, &active.read.cigar)
+            })
+        {
+            return false;
+        }
+        // A read that ends before the region is not one that stayed silent over it.
+        for active in self.active_reads.iter() {
+            if active.read.alignment_end < region_start {
+                active.ever_contributed.set(true);
+            }
+        }
+        true
+    }
+
     fn process_position<F: RefSeq>(
         &mut self,
         reference: &F,
         out: &mut VecDeque<SampleLocusObservations>,
     ) -> Result<(), WalkerError> {
         let walker_pos = self.walker_pos;
+        if self.nothing_here_reaches_the_region() {
+            return Ok(());
+        }
         // **Resolve the region's junction on the first processed position** — not at
         // `begin_region`, which holds no reference. One base is read, once per region
         // that begins beside repeat ground, and only when the region has positions to
@@ -3359,6 +3423,103 @@ mod tests {
              the region's first base sees and the base after it does not. Equal means the \
              junction base was answered without the deletion. Loci: {loci:?}",
         );
+    }
+
+    /// **Passing over the positions before a region changes none of the region's loci**, whatever
+    /// indels the reads carry there. Both walks are of regions that end before base 300, where
+    /// only a region whose chain ids are taken back passes anything over: the other walk folds
+    /// every position.
+    #[test]
+    fn the_loci_of_a_region_are_the_same_with_the_positions_before_it_passed_over() {
+        let mut state = 7u64;
+        let mut draw = |below: u64| {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            crate::splitmix::splitmix64(state) % below
+        };
+        let bases: String = (0..400)
+            .map(|_| b"ACGT"[draw(4) as usize] as char)
+            .collect();
+        let reference = MockFasta::new(&bases);
+        let config = WalkerConfig::default();
+        let (mut passed_over, mut deletions_into_a_region) = (0, 0);
+        for case in 0..300 {
+            let region_start = 60 + draw(40);
+            let region_end = region_start + 5 + draw(40);
+            let mut starts: Vec<u32> = (0..12).map(|_| 1 + draw(region_end) as u32).collect();
+            starts.sort_unstable();
+            let reads: Vec<PreparedRead> = starts
+                .iter()
+                .enumerate()
+                .map(|(i, &start)| {
+                    let left = 5 + draw(40) as u32;
+                    let changed = 1 + draw(12) as u32;
+                    let (op, in_read, in_reference) = match draw(4) {
+                        0 => (CigarOp::Insertion(changed), changed, 0),
+                        1 | 2 => (CigarOp::Deletion(changed), 0, changed),
+                        _ => (CigarOp::Match(changed), changed, changed),
+                    };
+                    let right = 10 + draw(30) as u32;
+                    let length = (left + in_read + right) as usize;
+                    let shown: Vec<u8> = (0..length)
+                        .map(|at| match draw(25) {
+                            0 => b"ACGT"[draw(4) as usize],
+                            _ => bases.as_bytes()[(start as usize - 1 + at) % 400],
+                        })
+                        .collect();
+                    let mut read = snp_read(&format!("r{i}"), start, &shown, &vec![35; length]);
+                    read.cigar = vec![CigarOp::Match(left), op, CigarOp::Match(right)];
+                    read.alignment_end = start + left + in_reference + right - 1;
+                    let deleted = u64::from(start + left)..u64::from(start + left + in_reference);
+                    deletions_into_a_region += usize::from(
+                        deleted.start < region_start && deleted.contains(&region_start),
+                    );
+                    read
+                })
+                .collect();
+            let junction = (case % 2 == 0).then_some(region_start as u32);
+            let walk = |taken_back: bool| {
+                let mut walker = run(
+                    ScriptedRegionSource::new(reads.clone()),
+                    &reference,
+                    &config,
+                );
+                walker
+                    .move_to_region(
+                        scripted_region(region_start, region_end),
+                        region_end as u32,
+                        junction,
+                    )
+                    .expect("the scripted source cannot fail");
+                if taken_back {
+                    walker.chain_ids_are_taken_back();
+                }
+                let loci: Vec<Locus> = walker
+                    .by_ref()
+                    .map(|item| item.expect("the walk succeeds"))
+                    .collect();
+                let before = |locus: &&Locus| u64::from(locus.anchor()) < region_start;
+                let outside = loci.iter().filter(before).count();
+                let inside: Vec<String> = loci
+                    .iter()
+                    // The generator drops what starts past the region too, and a walk waiting
+                    // for clipped reads goes on further past it.
+                    .filter(|locus| {
+                        (region_start..=region_end).contains(&u64::from(locus.anchor()))
+                    })
+                    .map(|locus| format!("{locus:?}"))
+                    .collect();
+                (outside, inside)
+            };
+            let (folded, expected) = walk(false);
+            let (left, loci) = walk(true);
+            assert_eq!(loci, expected, "case {case}, region from {region_start}");
+            passed_over += folded - left;
+        }
+        assert!(
+            passed_over > 5_000,
+            "only {passed_over} positions passed over"
+        );
+        assert!(deletions_into_a_region > 50, "{deletions_into_a_region}");
     }
 
     /// **The chain-id allocator is the one thing that must *not* be restarted.**

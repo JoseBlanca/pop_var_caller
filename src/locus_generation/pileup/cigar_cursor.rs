@@ -183,6 +183,9 @@ pub(super) struct CigarCursor {
     /// is. A read with no `D` op cannot produce one, which is why the flag is worth its
     /// byte — see [`spans_only_its_anchors`](Self::spans_only_its_anchors).
     has_deletion: bool,
+    /// Whether the CIGAR contains an `I` or a `D` op, for
+    /// [`may_anchor_an_indel_at`](Self::may_anchor_an_indel_at).
+    has_indel: bool,
 }
 
 impl CigarCursor {
@@ -225,7 +228,22 @@ impl CigarCursor {
             offsets,
             mode,
             has_deletion: cigar.iter().any(|op| matches!(op, CigarOp::Deletion(_))),
+            has_indel: cigar
+                .iter()
+                .any(|op| matches!(op, CigarOp::Insertion(_) | CigarOp::Deletion(_))),
         }
+    }
+
+    /// Whether an insertion or a deletion of this read may be anchored at `position`. `false` is
+    /// certain: every event the read has there is a matched base. An indel is anchored on the
+    /// last base before its op, and one the event queries drop (at either end of the read, say)
+    /// is answered `true` all the same.
+    pub(super) fn may_anchor_an_indel_at(&self, position: u32, cigar: &[CigarOp]) -> bool {
+        self.has_indel
+            && cigar.iter().zip(&self.offsets).any(|(op, offset)| {
+                matches!(op, CigarOp::Insertion(_) | CigarOp::Deletion(_))
+                    && offset.ref_pos == position.saturating_add(1)
+            })
     }
 
     /// Whether every event this read can produce sits entirely at its own anchor
