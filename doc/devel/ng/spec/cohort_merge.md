@@ -576,8 +576,8 @@ and a run at that depth has to raise it.
 
 ### 4.7 A sample in one of its duplicated segments is left out of the whole locus — 2026-12-31
 
-`call-from-psps --segments` and `estimate-parameters --segments` give the merge each sample's
-duplicated segments ([`segments_file.md`](segments_file.md)). Whoever reads the merged loci takes
+`call-from-psps` and `estimate-parameters` give the merge each sample's duplicated segments
+([`segments_file.md`](segments_file.md)). Whoever reads the merged loci takes
 ground on which a sample has no record as ground where its reads matched the reference (§4.2). So a
 sample must keep all its records of a locus or none of them. Until 2026-12-31 it lost record by
 record the ones that touched a segment: of a deletion that crossed the segment's end it lost the

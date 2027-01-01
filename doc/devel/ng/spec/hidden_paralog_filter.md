@@ -316,8 +316,8 @@ copy number, the ALT reads, the total reads, and the sample's inbreeding coeffic
   **What it does not correct.** The stutter is the one fitted for the class (read group, motif length, repeat
   count), not this locus's own. A locus that stutters well above its class still shows some excess.
 
-- **What the samples with one copy may show, in a run with segments** (`call-from-psps --segments`,
-  [`segments_file.md`](segments_file.md); built 2026-12-27). In production's duplication story every
+- **What the samples with one copy may show, in a run with duplicated segments**
+  ([`segments_file.md`](segments_file.md); built 2026-12-27). In production's duplication story every
   sample without the extra copy shows the reference. In a run with segments the samples without it
   have a genotype like any other sample's, `0/0`, `0/1` or `1/1`, in the proportions that the
   allele's frequency and the sample's inbreeding give; the frequency is integrated over, as in the
@@ -326,9 +326,9 @@ copy number, the ALT reads, the total reads, and the sample's inbreeding coeffic
   1.8 times the usual depth: production's story cannot explain the 18 and keeps the site, and this one
   removes it.
 
-  **When it is used:** the run was given a segments file, and segments were looked for in that cohort,
-  whether any was found or not. `detect-segments` looks for none in a cohort of fewer than five
-  samples (outcome `too_few_samples`), and there the filter is the one of a run without the file.
+  **When it is used:** duplicated segments were looked for when the parameters were fitted, whether any
+  was found or not. They are not in a cohort of fewer than five samples, or with `estimate-parameters
+  --no-duplicated-segments`, and there the filter is production's.
   Until 2026-12-31 any file changed the model: for three tomato accessions, one without a single
   segment took the records that pass from 2,631 to 2,186. `resume-calling` takes the same decision
   from its scratch directory.
