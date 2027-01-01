@@ -933,11 +933,13 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   2026-12-31, tomato at 3 reads: 3,046 windows not confirmed by all the reads for 5,629, but 55,902
   confirmed for 61,557, and a 200 kb duplication of 29 accessions at 6.0 Mb falls from 4,491 windows
   to 1,341. With the chance that M3 leaves out counted too, it is back at 4,140.
-- **open: a common duplication is lost as the rounds go on.** In a simulated outbred cohort of 150 samples
-  at 3 reads, one of 20 kb that 90 samples carry keeps 75, 32 and 8 of its carriers after 16, 30 and 60
-  rounds; its copies differ at 1 base in 200, and samples without it often have the other copy's bases.
-  The cause was not traced. The limit has been 16 rounds since 2027-01-01, which hides most of it
-  (`reviews/perf_segment_detection_2027-01-01.md`, section 6).
+- **open, traced 2027-01-01: a common duplication is lost as the rounds go on**, because of the loss
+  described above (M3), which then feeds on itself. In a simulated outbred cohort of 150 samples at 3
+  reads, one of 20 kb that 90 samples carry keeps 75, 32 and 8 carriers after 16, 30 and 60 rounds;
+  with the left-out chance counted, all 90 at 40. Samples without it often have the other copy's bases, so the
+  alleles are common and the loss is large. Counting it everywhere is no fix: 4.9 Mb wrongly called
+  duplicated for 0.6, nearly all where some samples have an introgressed block. The limit of 16 rounds
+  hides most of it (`reviews/perf_segment_detection_2027-01-01.md`, section 6).
 - **open: the detection does not settle** (measured when the limit was 30 rounds) in the tomato block (63 accessions, 3
   reads) and in the outbred simulated cohort. In the cohort the edges of segments still move a few
   windows a round: it settles after 32 rounds and 44 more in the second pass, with 111 carriers for

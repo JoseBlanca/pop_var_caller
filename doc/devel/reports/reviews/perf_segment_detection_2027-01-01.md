@@ -312,7 +312,32 @@ Measured with the example program on 504 samples, the tomato block eight times, 
 
 So 16 rounds are not too few for a duplication to reach its carriers at this size. With 16, false sequence rises by 4% in the outbred cohort and carriers by 9%.
 
-**A common duplication is lost as the rounds go on.** Nearly all the difference is one of 20 kb that 90 of the 150 samples carry, with copies that differ at 1 base in 200: 75, 32 and 8 carriers found at 16, 30 and 60 rounds. The same happens in `outlow` at 10 reads to one of 5 kb that 18 of 30 samples carry, with 1 difference in 100: 15 carriers at 16 rounds and 2 at 30. In both the samples without the duplication often have the other copy's bases. This is an error of the model, which an early stop only hides; the cause was not traced (`doc/devel/todo.md`, topic 20).
+**A common duplication is lost as the rounds go on.** Nearly all the difference is one of 20 kb that 90 of the 150 samples carry, with copies that differ at 1 base in 200: 75, 32 and 8 carriers found at 16, 30 and 60 rounds. The same happens in `outlow` at 10 reads to one of 5 kb that 18 of 30 samples carry, with 1 difference in 100: 15 carriers at 16 rounds and 2 at 30. In both the samples without the duplication often have the other copy's bases. This is an error of the model, which an early stop only hides. It is traced below.
+
+**Why it is lost.** A throwaway program recorded the evidence of every round in the 41 windows of that duplication. The figures are natural logarithms of the likelihood of four copies over that of one, summed over the 41 windows, for a mean carrier of four copies.
+
+| Round | Evidence of the sites | Evidence of the depth | Depth taken as shared by all | Carriers, all samples' probabilities added |
+|---|---|---|---|---|
+| 8 | -2.4 | 51.2 | 1.018 | 70 |
+| 16 | -3.3 | 44.7 | 1.050 | 63 |
+| 30 | -13.8 | 25.0 | 1.150 | 35 |
+| 40 | -22.0 | 19.1 | 1.183 | 27 |
+| 40, with the left-out chance counted | +14.1 | 53.5 | 1.007 | 85 |
+
+1. **It starts at the sites.** Where copies differ, the chance that the sample's own copy has the same base as the extra one is left out on purpose (`cohort.rs`, `judge`; M3 of the review). It costs a duplication more the more common the base is among the other samples. Here it takes 17 from a carrier of four copies at round 8, and 22 from one of three, whose depth says less: those go first.
+2. **Each carrier lost makes the rest lose more.** It counts as a sample with one copy. Its extra depth passes for a depth that the place gives everybody, which is taken out of the others'; and its differences pass for a common variant.
+
+The shared depth alone is not the cause: without that correction the duplication is lost too, 17 carriers at round 40 for 13. With the left-out chance counted, all 90 are found.
+
+**Counting it everywhere is no fix.**
+
+| | Carriers found | Wrongly called duplicated |
+|---|---|---|
+| 150 outbred, 3 reads, 40 rounds | 500 → 783 of 810 | 0.6 → 4.9 Mb of 600 |
+| `outlow`, 10 reads, 30 rounds | 137 → 155 of 162 | 0.13 → 0.28 Mb of 120 |
+| `new`, 3 reads, 30 rounds | 200 → 200 of 200 | 0.01 → 1.6 Mb of 132 |
+
+In the 150 samples, 94% of the wrong windows are where some samples have an introgressed block, mostly in samples that do not have it. In `new`, all but 11 kb are inside the blocks of those that do.
 
 **Time and memory with everything**, `pvc` at 6 threads: the tomato block takes 34.5 s, for 66.4 at the start, and 846 MB, for 749; the F2, which settles sooner, 11.1 s for 19.9, and 196 MB for 386. The tomato's memory rises because pieces are longer: each thread's working space grows with them. At 3 threads it is 584 MB, and the segments file is the same.
 
