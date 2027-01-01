@@ -22,6 +22,7 @@
 //! testable by running it twice and comparing.
 
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use md5::{Digest, Md5};
 use xxhash_rust::xxh3::Xxh3;
@@ -593,7 +594,9 @@ impl SelectionTerms {
 /// machines. Nothing here is written to a sample's records — [`SelectionTerms`] is, and
 /// [`CensusLociDigest`] witnesses that the rule really did produce the same list on both.
 pub struct CensusLoci {
-    generic: Vec<GenomePosition>,
+    /// Shared with the writer that fills a sample's records: 2 million positions, 32 MB, which
+    /// neither of them changes.
+    generic: Arc<Vec<GenomePosition>>,
     ssr: StratumSample,
     ssr_stratum_counts: StratumCounts,
 }
@@ -611,7 +614,7 @@ impl CensusLoci {
         ssr_stratum_counts: StratumCounts,
     ) -> Self {
         Self {
-            generic,
+            generic: Arc::new(generic),
             ssr,
             ssr_stratum_counts,
         }
@@ -624,6 +627,11 @@ impl CensusLoci {
     /// coordinates of their own.
     pub fn generic(&self) -> &[GenomePosition] {
         &self.generic
+    }
+
+    /// [`generic`](Self::generic), to be held by a reader that outlives this value.
+    pub(crate) fn shared_generic(&self) -> Arc<Vec<GenomePosition>> {
+        Arc::clone(&self.generic)
     }
 
     /// The STR set, keyed by *(motif period, reference repeat count)*.
@@ -877,7 +885,7 @@ pub fn select_kept_loci(
     let generic = select_generic_positions(&generic_domain, contig_names, terms.seed, threshold)?;
 
     Ok(CensusLoci {
-        generic,
+        generic: Arc::new(generic),
         ssr,
         ssr_stratum_counts,
     })

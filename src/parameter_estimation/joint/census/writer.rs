@@ -6,6 +6,7 @@
 //! without depending on any of that.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::locus_generation::{
     LocusKind, ReadWitness, SampleLocusObservations, agrees_where_known,
@@ -32,7 +33,7 @@ use super::{
 /// rest of the run. It knows which loci are kept and ignores the rest.
 pub struct CensusWriter {
     /// The kept generic positions, in selection order — the index a record entry carries.
-    generic_loci: Vec<GenomePosition>,
+    generic_loci: Arc<Vec<GenomePosition>>,
     /// The kept STR loci as regions, in genome order.
     ssr_loci: Vec<GenomeRegion>,
     /// Which stratum each of those loci is in, in the same order. **The writer carries it
@@ -188,7 +189,7 @@ impl CensusWriter {
         }
         let ssr_loci = ssr_loci.into_iter().map(|(region, _)| region).collect();
         Self {
-            generic_loci: loci.generic().to_vec(),
+            generic_loci: loci.shared_generic(),
             ssr: declared
                 .keys()
                 .map(|group| (*group, BTreeMap::new()))
