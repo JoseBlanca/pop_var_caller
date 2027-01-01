@@ -705,8 +705,8 @@ fn refuse_removed_options(args: &EstimateParametersArgs) -> Result<(), EstimateP
 enum SegmentsFrom<'a> {
     /// They are looked for in the psps' summaries.
     ThePsps,
-    /// The `--segments` file.
-    AFile(&'a Path),
+    /// The `--segments` file, and its text.
+    AFile(&'a Path, String),
     /// Nobody looks for duplicated ones.
     Nowhere,
 }
@@ -775,7 +775,12 @@ fn fit_the_cohort(
     let batches_file = the_batches_files_text(args)?;
     let psps = psps_named_by(args)?;
     let segments_from = if let Some(path) = &args.segments {
-        SegmentsFrom::AFile(path)
+        let text =
+            std::fs::read_to_string(path).map_err(|source| SegmentsOfTheRunError::Unreadable {
+                path: path.clone(),
+                source,
+            })?;
+        SegmentsFrom::AFile(path, text)
     } else if args.no_duplicated_segments {
         tracing::info!(
             "duplicated segments: not looked for (--no-duplicated-segments); each sample's \
@@ -850,15 +855,7 @@ fn fit_the_cohort(
     let psps = cohort.paths().to_vec();
     let found = match segments_from {
         SegmentsFrom::Nowhere => None,
-        SegmentsFrom::AFile(path) => {
-            let text = std::fs::read_to_string(path).map_err(|source| {
-                SegmentsOfTheRunError::Unreadable {
-                    path: path.to_owned(),
-                    source,
-                }
-            })?;
-            Some((path.to_owned(), text))
-        }
+        SegmentsFrom::AFile(path, text) => Some((path.to_owned(), text)),
         SegmentsFrom::ThePsps => {
             // **The cohort is closed meanwhile**: the run was checked to be allowed one open file a
             // psp, and the search opens each psp again.
