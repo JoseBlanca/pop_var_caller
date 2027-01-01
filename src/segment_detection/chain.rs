@@ -166,6 +166,27 @@ pub(super) struct ChainScratch {
     pub posterior: Vec<[f64; STATES]>,
 }
 
+/// Empty `values`, with room for `windows` and no more than the longest piece has needed.
+pub(super) fn empty_with_room<T>(values: &mut Vec<T>, windows: usize) {
+    values.clear();
+    values.reserve_exact(windows);
+}
+
+impl ChainScratch {
+    /// Empty what [`forward_backward`] takes and what it adds to, with room for `windows`.
+    pub(super) fn start(&mut self, windows: usize) {
+        empty_with_room(&mut self.emissions, windows);
+        empty_with_room(&mut self.depth, windows);
+        empty_with_room(&mut self.depth_alone, windows);
+        empty_with_room(&mut self.places, windows);
+        empty_with_room(&mut self.has_reads, windows);
+        empty_with_room(&mut self.filtered, windows);
+        empty_with_room(&mut self.scale, windows);
+        empty_with_room(&mut self.predicted, windows);
+        empty_with_room(&mut self.posterior, windows);
+    }
+}
+
 type GenomeMatrix = [[f64; GENOMES]; GENOMES];
 
 impl OneCopyMoves {

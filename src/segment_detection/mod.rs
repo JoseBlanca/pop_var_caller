@@ -60,7 +60,7 @@ use crate::types::ContigId;
 use chain::{DENSE, DUPLICATED_IN_INBRED, FIXED, INBRED};
 use depth::OneCopyDepth;
 use evidence::{PieceEvidence, STARTING_COPY_DIVERGENCE, STARTING_DIVERSITY, read_piece};
-use fit::{PieceState, Round, SampleCounts, SampleRates};
+use fit::{PieceState, Round, SampleCounts, SampleRates, ScratchPool};
 use pieces::Piece;
 use read_split::{COPIES_BY_KIND, ReadLikelihoodTable};
 
@@ -353,6 +353,7 @@ pub fn detect_segments(
             },
         ),
         pieces: with_a_read(settings.piece_mb, settings.overlap_mb),
+        scratch: ScratchPool::default(),
     }
     .run(&mut read, &mut progress)
 }
@@ -371,6 +372,7 @@ struct Fit<'a> {
     rate_pieces: Vec<Piece>,
     /// The second pass's, in genome order.
     pieces: Vec<Piece>,
+    scratch: ScratchPool,
 }
 
 type ReadPiece<'r> = dyn FnMut(&Piece) -> Result<PieceEvidence, SegmentDetectionError> + 'r;
@@ -465,6 +467,7 @@ impl Fit<'_> {
                     &fitted.samples,
                     settings,
                     kind_of(fitted.rounds),
+                    &self.scratch,
                 );
                 for (sum, more) in counts.iter_mut().zip(of_piece) {
                     sum.add(more);
@@ -571,6 +574,7 @@ impl Fit<'_> {
                     samples,
                     self.settings,
                     kind_of(rounds),
+                    &self.scratch,
                 );
                 rounds += 1;
                 settled =

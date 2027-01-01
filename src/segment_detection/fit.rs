@@ -1,12 +1,15 @@
 //! **The fit**: the cohort's sums from every sample's states, then every sample's states from the
 //! others' sums, by turns until the states settle.
 
+use std::ops::{Deref, DerefMut};
+use std::sync::{Mutex, PoisonError};
+
 use rayon::prelude::*;
 
 use super::chain::{
     ChainScratch, DENSE, DEPTHS, DIVERGED, DUPLICATED_IN_INBRED, DUPLICATED_IN_RANDOM,
     DUPLICATED_LIKE_RANDOM, ExpectedMoves, FIXED, INBRED, Leans, NO_DEPTH, OneCopyMoves, PATCHES,
-    PlaceMoves, RANDOM, STATES, forward_backward, patch,
+    PlaceMoves, RANDOM, STATES, empty_with_room, forward_backward, patch,
 };
 use super::cohort::{
     SiteExpectation, SiteRates, SiteSums, WindowSums, real, site_part, whole, window_part,
@@ -247,6 +250,59 @@ struct SampleScratch {
     deviations: Vec<f64>,
 }
 
+impl SampleScratch {
+    /// Empty what is added to window by window, with room for `windows`.
+    fn start(&mut self, windows: usize) {
+        self.chain.start(windows);
+        empty_with_room(&mut self.expected_sites, windows);
+        empty_with_room(&mut self.relative_depth, windows);
+    }
+}
+
+/// **The working space of every thread, kept for the whole run**: a round over one piece takes megabytes
+/// of it a thread, and asking the system for them in every round took up to a tenth of the processor time.
+#[derive(Debug, Default)]
+pub(super) struct ScratchPool(Mutex<Vec<SampleScratch>>);
+
+impl ScratchPool {
+    /// One that nobody is using, or a new one.
+    fn borrow(&self) -> BorrowedScratch<'_> {
+        // A list that can only be pushed to and popped from is whole after a panic too.
+        let free = self.0.lock().unwrap_or_else(PoisonError::into_inner).pop();
+        BorrowedScratch {
+            scratch: free.unwrap_or_default(),
+            pool: self,
+        }
+    }
+}
+
+/// A [`SampleScratch`] that goes back to its pool when dropped.
+struct BorrowedScratch<'a> {
+    scratch: SampleScratch,
+    pool: &'a ScratchPool,
+}
+
+impl Deref for BorrowedScratch<'_> {
+    type Target = SampleScratch;
+    fn deref(&self) -> &SampleScratch {
+        &self.scratch
+    }
+}
+
+impl DerefMut for BorrowedScratch<'_> {
+    fn deref_mut(&mut self) -> &mut SampleScratch {
+        &mut self.scratch
+    }
+}
+
+impl Drop for BorrowedScratch<'_> {
+    fn drop(&mut self) {
+        let scratch = std::mem::take(&mut self.scratch);
+        let mut free = self.pool.0.lock().unwrap_or_else(PoisonError::into_inner);
+        free.push(scratch);
+    }
+}
+
 impl PieceState {
     /// Nothing known: every sample as likely inbred as not, and nothing duplicated.
     pub(super) fn unknown(evidence: &PieceEvidence) -> Self {
@@ -386,25 +442,29 @@ impl PieceState {
         samples: &[SampleRates],
         settings: &DetectionSettings,
         kind: Round,
+        scratch: &ScratchPool,
     ) -> Vec<SampleCounts> {
         self.taught = kind == Round::AllTeach;
         self.sum_the_samples(evidence, table, depths);
         let this = &*self;
         let results: Vec<(StateTrack, SampleCounts)> = (0..samples.len())
             .into_par_iter()
-            .map_init(SampleScratch::default, |scratch, sample| {
-                this.judge_sample(
-                    evidence,
-                    table,
-                    sample,
-                    depths[sample].as_ref(),
-                    cohort,
-                    &samples[sample],
-                    settings,
-                    kind,
-                    scratch,
-                )
-            })
+            .map_init(
+                || scratch.borrow(),
+                |scratch, sample| {
+                    this.judge_sample(
+                        evidence,
+                        table,
+                        sample,
+                        depths[sample].as_ref(),
+                        cohort,
+                        &samples[sample],
+                        settings,
+                        kind,
+                        scratch,
+                    )
+                },
+            )
             .collect();
         let (tracks, mut counts): (Vec<StateTrack>, Vec<SampleCounts>) =
             results.into_iter().unzip();
@@ -452,18 +512,12 @@ impl PieceState {
             depth.map_or(150.0, |depth| depth.read_span),
             &mut scratch.overlap,
         );
-        scratch.chain.emissions.clear();
-        scratch.chain.places.clear();
-        scratch.chain.depth.clear();
-        scratch.chain.depth_alone.clear();
-        scratch.chain.has_reads.clear();
+        scratch.start(evidence.windows);
         scratch
             .chain
             .has_reads
             .extend(reads.covered.iter().map(|&bases| bases > 0));
         scratch.chain.core = evidence.core.clone();
-        scratch.expected_sites.clear();
-        scratch.relative_depth.clear();
         let mut before: Option<RoundedStates> = None;
         let mut depth_before: Option<FromEachDepth> = None;
         let mut shares_before: Option<[f64; 2]> = None;

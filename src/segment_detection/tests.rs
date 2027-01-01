@@ -275,6 +275,7 @@ fn detect_in(
         settings,
         rate_pieces: (0..contigs.len()).map(whole).collect(),
         pieces: (0..contigs.len()).map(whole).collect(),
+        scratch: ScratchPool::default(),
     }
     .run(
         &mut |piece| Ok(contigs[piece.contig.get() as usize].clone()),
@@ -701,6 +702,7 @@ fn a_duplication_across_two_pieces_is_one_segment() {
         settings: &DetectionSettings::default(),
         rate_pieces: vec![piece(9)],
         pieces: vec![piece(0), piece(1)],
+        scratch: ScratchPool::default(),
     }
     .run(
         &mut |piece| {
