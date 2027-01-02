@@ -89,9 +89,6 @@ pub(crate) struct ReadPreparation {
     /// `PVC_EXP_PARTIAL`: the shortest indel whose partial reads are re-scored with their
     /// soft-clipped bases. `None` where none is.
     pub partial_read_rescore_min_indel_bp: Option<u32>,
-    /// `PVC_FINGERPRINT_OWN`: how many positions the research list of the sample's own variants
-    /// held. `None` without a list, which is every run but a research one.
-    pub own_variant_positions: Option<usize>,
 }
 
 /// The conditions under which soft-clipped bases give SNP evidence.
@@ -134,7 +131,6 @@ impl ReadPreparation {
                 five_prime_only: rule.five_prime_only,
             }),
             partial_read_rescore_min_indel_bp: generator.clipped_partials_min_indel_len,
-            own_variant_positions: crate::locus_generation::pileup::own_variant_positions_listed(),
         }
     }
 
@@ -158,7 +154,6 @@ impl ReadPreparation {
             reference_at_homozygous_variants,
             clipped_snp_evidence,
             partial_read_rescore_min_indel_bp,
-            own_variant_positions,
         } = *self;
 
         let text = |value: &str| ParameterValue::String(value.to_owned());
@@ -221,13 +216,8 @@ impl ReadPreparation {
                     None => off(),
                 },
             ),
-            (
-                "own-variant-positions",
-                match own_variant_positions {
-                    Some(positions) => count(positions as u64),
-                    None => off(),
-                },
-            ),
+            // No walk takes a list of the sample's own variants any more.
+            ("own-variant-positions", off()),
         ]
         .into_iter()
         .map(|(setting, value)| {
@@ -1052,7 +1042,6 @@ mod tests {
                 five_prime_only: true,
             }),
             partial_read_rescore_min_indel_bp: Some(21),
-            own_variant_positions: Some(1_234),
         }
     }
 
@@ -1098,10 +1087,7 @@ mod tests {
                 "read-preparation-partial-read-rescore-min-indel-bp",
                 ParameterValue::Integer(21),
             ),
-            (
-                "read-preparation-own-variant-positions",
-                ParameterValue::Integer(1_234),
-            ),
+            ("read-preparation-own-variant-positions", text("off")),
         ]
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
@@ -1120,7 +1106,6 @@ mod tests {
             clip_mismatches: "off",
             clipped_snp_evidence: None,
             partial_read_rescore_min_indel_bp: None,
-            own_variant_positions: None,
             ..unusual()
         };
         let entries = written(&all_off);

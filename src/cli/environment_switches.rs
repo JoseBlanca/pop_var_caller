@@ -72,12 +72,6 @@ const SWITCHES: &[(&str, Takes)] = &[
     ("PVC_DUMP_READ_WEIGHTS", Takes::Anything),
     ("PVC_EXP_PARTIAL", Takes::Words(&["0", "1"])),
     ("PVC_FAST_COLUMN", Takes::Words(&["0", "1"])),
-    ("PVC_FINGERPRINT_FLOOR", Takes::Words(&["plain", "pooled"])),
-    ("PVC_FINGERPRINT_OWN", Takes::Anything),
-    (
-        "PVC_FINGERPRINT_SET_ASIDE",
-        Takes::Words(&["whole", "unfingerprinted"]),
-    ),
     (
         "PVC_FOREIGN_GATE",
         Takes::Number {

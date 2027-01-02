@@ -4,7 +4,7 @@ use super::*;
 use crate::calling::likelihood::{GenericObservation, GenericSampleEvidence};
 use crate::cohort_observation::{AlleleSupport, SupportedAllele};
 use crate::locus_generation::{FlankDeletion, SequenceObservation, SsrDetail};
-use crate::parameter_estimation::misplacement_table::{FINGERPRINTED, IN_PLACE, TOP_MAPQ_PART};
+use crate::parameter_estimation::misplacement_table::{IN_PLACE, TOP_MAPQ_PART};
 use crate::read::read_class::{self, ReadClassCode, ReadClassSplit};
 use crate::splitmix::splitmix64;
 use crate::types::{AlleleId, ContigId, GenomeRegion, Motif, Position, SummedLogError};
@@ -189,7 +189,7 @@ fn the_gatherer_and_the_first_pass_form_the_same_class_reads() {
         state % below
     };
     for _ in 0..500 {
-        let classes_drawn = [TOP, LOW, 0, 40, (FINGERPRINTED + 3 * TOP_MAPQ_PART) as u8];
+        let classes_drawn = [TOP, LOW, 0, 40, (3 * TOP_MAPQ_PART + 1) as u8];
         let mut observations = Vec::new();
         for group in 0..3u32 {
             for bases in [b"A", b"C"] {

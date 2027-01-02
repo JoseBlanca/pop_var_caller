@@ -3,6 +3,10 @@
 *Plan, 2026-12-15, branch `read-stray`. Builds [`../spec/read_stray.md`](../spec/read_stray.md) §3.5,
 approved by the owner on 2026-12-15. Measurements behind it: §3.5 there.*
 
+**Part A was built, measured and rejected; part B was never built.** The prototype and its switches
+(`PVC_FINGERPRINT_OWN`, `PVC_FINGERPRINT_FLOOR`, `PVC_FINGERPRINT_SET_ASIDE`) were removed from pvc on
+2027-01-02. The code is in commit 50d5d9f3.
+
 ## 1. Shape of the build: a prototype first
 
 §3.5 needs two things that cost most of the work: deciding which positions are the sample's own

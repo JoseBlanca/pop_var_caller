@@ -802,7 +802,7 @@ merge — and not a second cut through the genome. Which axis is worth building 
   | `clipped-snp-min-matching-bases` | `PVC_SOFTCLIP_MIN_MATCH` | the fewest other clipped bases that must match the reference; `"off"` with the rule | `1` |
   | `clipped-snp-ends` | `PVC_SOFTCLIP_ENDS` | which clips are used: `both`, or `five` for the read's 5′ end only; `"off"` with the rule | `"both"` |
   | `partial-read-rescore-min-indel-bp` | `PVC_EXP_PARTIAL` | the shortest indel whose partial reads are re-scored with their soft-clipped bases; `"off"` where none is | `10` |
-  | `own-variant-positions` | `PVC_FINGERPRINT_OWN` | how many positions the research list of the sample's own variants held; `"off"` without a list | `"off"` |
+  | `own-variant-positions` | none (`PVC_FINGERPRINT_OWN` until 2027-01-02) | how many positions the research list of the sample's own variants held; always `"off"` since the list was removed (`read_stray.md` §3.5) | `"off"` |
 
   Switches that act on the walk and are not in the table: `PVC_MIN_MAPQ` is recorded already, as
   `read-filter-min-mapq`; `PVC_READ_STRAY` as the header's `read-stray`; `PVC_FAST_COLUMN` chooses

@@ -405,16 +405,6 @@ impl MateOverlapRule {
     }
 }
 
-/// **How many positions the research list of the sample's own variants holds**
-/// (`PVC_FINGERPRINT_OWN`), `None` where no list is named, which is every run but a research
-/// one. For the psp header, which records it among the read-preparation settings.
-///
-/// # Panics
-/// Where the list is named and cannot be read, as the walk itself does when it first asks.
-pub(crate) fn own_variant_positions_listed() -> Option<usize> {
-    shared_differences::fingerprint_own_positions().map(<[(u32, u32)]>::len)
-}
-
 /// The four limits the walk reads as it runs.
 ///
 /// **The truncation is per position and per read group, not per allele**, and that is the

@@ -64,8 +64,7 @@
 //!
 //! A class is an index: its MAPQ part times [`PLACEMENTS`] plus its mate placement, the MAPQ part
 //! the band number (MAPQ / 10) below the read group's top MAPQ and [`TOP_MAPQ_PART`] at it
-//! (`crate::read::read_class`); a class with the other copy's fingerprint (spec §3.5) adds
-//! [`FINGERPRINTED`].
+//! (`crate::read::read_class`).
 
 use crate::float;
 
@@ -75,12 +74,8 @@ pub const PLACEMENTS: usize = 3;
 /// The MAPQ part of the top class.
 pub const TOP_MAPQ_PART: usize = 26;
 
-/// What a fingerprinted class adds to its unfingerprinted index (spec §3.5), the same offset as
-/// `ReadClassCode::FINGERPRINT_OFFSET`.
-pub const FINGERPRINTED: usize = (TOP_MAPQ_PART + 1) * PLACEMENTS;
-
-/// How many class indices there are: unfingerprinted, then fingerprinted.
-pub const CLASSES: usize = 2 * FINGERPRINTED;
+/// How many class indices there are, the same number as `ReadClassCode::COUNT`.
+pub const CLASSES: usize = (TOP_MAPQ_PART + 1) * PLACEMENTS;
 
 /// The placement index of a read whose mate is in place.
 pub const IN_PLACE: usize = 0;
@@ -124,51 +119,22 @@ pub const FLOOR_STARTS_AGREE_WITHIN_PHRED: f64 = 1.0;
 /// Fitted rates are kept within these, as the prototype kept them.
 const RATE_BOUNDS: (f64, f64) = (1e-7, 0.9);
 
-/// **Research switches of the fingerprint prototype** (`impl_plan/read_stray_fingerprint.md`),
-/// read once a process: `PVC_FINGERPRINT_FLOOR=plain` reads the floor from the unfingerprinted top
-/// class alone (default: pooled with the fingerprinted one); `PVC_FINGERPRINT_SET_ASIDE=whole`
-/// judges and sets aside sites on all their reads, as before fingerprints (default: on the
-/// unfingerprinted reads, keeping the fingerprinted ones). For measurement, not an interface.
-fn research_switch(name: &'static str) -> Option<&'static str> {
-    use std::sync::OnceLock;
-    static FLOOR: OnceLock<Option<String>> = OnceLock::new();
-    static SET_ASIDE: OnceLock<Option<String>> = OnceLock::new();
-    let cell = match name {
-        "PVC_FINGERPRINT_FLOOR" => &FLOOR,
-        "PVC_FINGERPRINT_SET_ASIDE" => &SET_ASIDE,
-        _ => return None,
-    };
-    cell.get_or_init(|| std::env::var(name).ok()).as_deref()
-}
-
 /// The class index of MAPQ part `mapq_part` and placement `placement`.
 #[must_use]
 pub fn class_index(mapq_part: usize, placement: usize) -> usize {
     mapq_part * PLACEMENTS + placement
 }
 
-/// The class index of the fingerprinted class of MAPQ part `mapq_part` and placement `placement`.
-#[must_use]
-pub fn fingerprinted_index(mapq_part: usize, placement: usize) -> usize {
-    FINGERPRINTED + class_index(mapq_part, placement)
-}
-
-/// The MAPQ part of class index `class`, fingerprinted or not.
+/// The MAPQ part of class index `class`.
 #[must_use]
 pub fn mapq_part_of(class: usize) -> usize {
-    (class % FINGERPRINTED) / PLACEMENTS
+    class / PLACEMENTS
 }
 
-/// The mate placement of class index `class`, fingerprinted or not.
+/// The mate placement of class index `class`.
 #[must_use]
 pub fn placement_of(class: usize) -> usize {
     class % PLACEMENTS
-}
-
-/// Whether class index `class` is fingerprinted.
-#[must_use]
-pub fn is_fingerprinted(class: usize) -> bool {
-    class >= FINGERPRINTED
 }
 
 /// **One class's reads at one site**: how many showed the reference and how many the alternative,
@@ -250,7 +216,7 @@ pub struct ReadGroupFit {
 /// ([`fit_own_reads`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeasuredFloor {
-    /// The top class with its mate in place, fingerprinted and not together (spec §3.5).
+    /// The top class with its mate in place, or unpaired for a single-end read group.
     pub class: ClassFit,
     /// The rate the same fit ends at when it starts from [`HIGH_START_RATE`].
     pub rate_from_the_high_start: f64,
@@ -686,8 +652,7 @@ pub fn fit_own_reads(
     paired: bool,
     reference_in_foreign: f64,
 ) -> ReadGroupFit {
-    let placement = floor_placement(paired);
-    let floor_class = class_index(TOP_MAPQ_PART, placement);
+    let floor_class = class_index(TOP_MAPQ_PART, floor_placement(paired));
     let at_the_top: Vec<FitSite> = sites
         .iter()
         .filter(|site| {
@@ -706,7 +671,7 @@ pub fn fit_own_reads(
         let fit = fit_setting_sites_aside(&at_the_top, aside, |kept| {
             fit_within_rounds(kept, MAX_ROUNDS, start_rate, None)
         });
-        (pooled_floor(&fit, placement), fit)
+        (fit.classes[floor_class], fit)
     };
     let (floor, floor_fit) = floor_from(START_RATE);
     let (high, _) = floor_from(HIGH_START_RATE);
@@ -733,35 +698,12 @@ fn floor_placement(paired: bool) -> usize {
     if paired { IN_PLACE } else { UNPAIRED }
 }
 
-/// **The floor read off one fit's classes**: the top class at `placement`, fingerprinted and not
-/// together (spec §3.5): the fingerprint moves the other copy's reads out of the floor's class,
-/// and the floor is the rate of every read the aligner placed with full confidence. Without
-/// fingerprinted reads it is the floor's class itself.
-fn pooled_floor(fit: &ReadGroupFit, placement: usize) -> ClassFit {
-    let plain = fit.classes[class_index(TOP_MAPQ_PART, placement)];
-    let fingerprinted = fit.classes[fingerprinted_index(TOP_MAPQ_PART, placement)];
-    if fingerprinted.reads > 0.0 && research_switch("PVC_FINGERPRINT_FLOOR") != Some("plain") {
-        pooled([plain, fingerprinted].into_iter())
-    } else {
-        plain
-    }
-}
-
 /// **A fit, with the sites its own rates find improbable set aside** (spec §3.3, amended
 /// 2026-12-14). `fit_kept` fits the sites it is given. Fit on every site; set aside each site that looks homozygous for the
 /// alternative (reference reads under [`SET_ASIDE_SHARE`] of it) yet holds two or more reference
 /// reads, a count whose chance under the fitted rates is below [`SET_ASIDE_TAIL`]
 /// ([`site_improbable_under_aa`]); refit, judging every site afresh against the new fit, until the
 /// sites kept stop changing, at most [`SET_ASIDE_ROUNDS`] times.
-///
-/// **Reads carrying the other copy's fingerprint** (spec §3.5) are left out of the judgement, which
-/// asks only whether a site's unfingerprinted reads are improbable; and a site set aside that holds
-/// fingerprinted reads is kept without its unfingerprinted reference reads, so that its
-/// fingerprinted reads still teach their classes (the sites set aside are where they are) and its
-/// alternative reads still say the site is homozygous. A site without fingerprinted reads is set
-/// aside whole, as before. Leaving those reference reads out lowers the unfingerprinted classes'
-/// rates a little, in proportion to the share of the fit's sites set aside (on HG002 30x, about
-/// 256 in a 63-Mb region under the rule before fingerprints).
 ///
 /// **The test is against the fit, not a fixed share**, so it separates the two things a fixed share
 /// cannot. A copy the reference lacks puts reference reads at a site far above the read group's
@@ -782,49 +724,14 @@ fn fit_setting_sites_aside(
 ) -> ReadGroupFit {
     let mut fit = fit_kept(sites);
     let mut set_aside_before = 0;
-    let mut unfingerprinted = Vec::new();
     for _ in 0..SET_ASIDE_ROUNDS {
-        let mut set_aside = 0;
         let foreign = aside.foreign_beyond_the_floor(&fit);
-        let whole = research_switch("PVC_FINGERPRINT_SET_ASIDE") == Some("whole");
         let kept: Vec<FitSite> = sites
             .iter()
-            .filter_map(|site| {
-                if whole {
-                    if site_improbable_under_aa(&site.reads, &fit, aside.mapqs, foreign) {
-                        set_aside += 1;
-                        return None;
-                    }
-                    return Some(site.clone());
-                }
-                unfingerprinted.clear();
-                unfingerprinted.extend(site.reads.iter().filter(|r| !is_fingerprinted(r.class)));
-                if !site_improbable_under_aa(&unfingerprinted, &fit, aside.mapqs, foreign) {
-                    return Some(site.clone());
-                }
-                set_aside += 1;
-                if unfingerprinted.len() == site.reads.len() {
-                    return None;
-                }
-                let reads: Vec<ClassReads> = site
-                    .reads
-                    .iter()
-                    .map(|r| {
-                        if is_fingerprinted(r.class) {
-                            *r
-                        } else {
-                            ClassReads { reference: 0, ..*r }
-                        }
-                    })
-                    .filter(|r| r.reference + r.alternative > 0)
-                    .collect();
-                Some(FitSite {
-                    prior: site.prior,
-                    reads,
-                    weight: site.weight,
-                })
-            })
+            .filter(|site| !site_improbable_under_aa(&site.reads, &fit, aside.mapqs, foreign))
+            .cloned()
             .collect();
+        let set_aside = sites.len() - kept.len();
         if set_aside == set_aside_before {
             break;
         }
@@ -943,8 +850,6 @@ pub enum ClassWarrant {
     Fitted,
     /// Its MAPQ class over every mate placement of its read group.
     PooledOverMates,
-    /// Every fingerprinted class of its read group (a fingerprinted class only, spec §3.5).
-    PooledOverFingerprinted,
     /// Its class over the sample's read groups.
     PooledOverReadGroups,
     /// The aligner's stated value: the top class with its mate in place, or a fitted rate that
@@ -1038,68 +943,57 @@ pub fn table_of(
     mapqs: MapqSpan,
     paired: bool,
 ) -> MisplacementTable {
-    let placement = floor_placement(paired);
-    let floor_class = class_index(TOP_MAPQ_PART, placement);
+    let floor_class = class_index(TOP_MAPQ_PART, floor_placement(paired));
     let floor_fit = own
         .floor
-        .map_or_else(|| pooled_floor(own, placement), |floor| floor.class);
+        .map_or(own.classes[floor_class], |floor| floor.class);
     let floor = (floor_fit.reads_seen >= MIN_CLASS_READS).then_some(floor_fit.rate);
     let phi = floor.unwrap_or(0.0);
     let mut entries = vec![None; CLASSES];
-    // Every fingerprinted class of the read group pooled: a fingerprinted class's second fallback.
-    let all_fingerprinted = pooled(own.classes[FINGERPRINTED..].iter().copied());
-    for (offset, fingerprinted) in [(0, false), (FINGERPRINTED, true)] {
-        for mapq_part in 0..=TOP_MAPQ_PART {
-            if mapqs.leaves_out(mapq_part) {
+    for mapq_part in 0..=TOP_MAPQ_PART {
+        if mapqs.leaves_out(mapq_part) {
+            continue;
+        }
+        let stated = stated_chance(mapq_part, mapqs);
+        let over_mates = pooled((0..PLACEMENTS).map(|p| own.classes[class_index(mapq_part, p)]));
+        for placement in 0..PLACEMENTS {
+            let k = class_index(mapq_part, placement);
+            if k == floor_class {
+                entries[k] = (floor.is_some()).then_some(TableEntry {
+                    chance: stated,
+                    warrant: ClassWarrant::Stated,
+                    reads: floor_fit.reads,
+                });
                 continue;
             }
-            let stated = stated_chance(mapq_part, mapqs);
-            let over_mates =
-                pooled((0..PLACEMENTS).map(|p| own.classes[offset + class_index(mapq_part, p)]));
-            for placement in 0..PLACEMENTS {
-                let k = offset + class_index(mapq_part, placement);
-                if k == floor_class {
-                    entries[k] = (floor.is_some()).then_some(TableEntry {
+            let fit = own.classes[k];
+            let over_groups = pooled(sample.iter().map(|f| f.classes[k]));
+            let chosen = if fit.reads_seen >= MIN_CLASS_READS {
+                Some((fit, ClassWarrant::Fitted))
+            } else if fit.reads > 0.0 && over_mates.reads_seen >= MIN_CLASS_READS {
+                Some((over_mates, ClassWarrant::PooledOverMates))
+            } else if fit.reads > 0.0 && over_groups.reads_seen >= MIN_CLASS_READS {
+                Some((over_groups, ClassWarrant::PooledOverReadGroups))
+            } else {
+                None
+            };
+            // Without a floor the excess cannot be read off, so nothing is fitted.
+            entries[k] = floor.and(chosen).map(|(fit, warrant)| {
+                let excess = fit.rate - phi;
+                if excess < stated {
+                    TableEntry {
                         chance: stated,
                         warrant: ClassWarrant::Stated,
-                        reads: floor_fit.reads,
-                    });
-                    continue;
-                }
-                let fit = own.classes[k];
-                let over_groups = pooled(sample.iter().map(|f| f.classes[k]));
-                let chosen = if fit.reads_seen >= MIN_CLASS_READS {
-                    Some((fit, ClassWarrant::Fitted))
-                } else if fit.reads > 0.0 && over_mates.reads_seen >= MIN_CLASS_READS {
-                    Some((over_mates, ClassWarrant::PooledOverMates))
-                } else if fingerprinted
-                    && fit.reads > 0.0
-                    && all_fingerprinted.reads_seen >= MIN_CLASS_READS
-                {
-                    Some((all_fingerprinted, ClassWarrant::PooledOverFingerprinted))
-                } else if fit.reads > 0.0 && over_groups.reads_seen >= MIN_CLASS_READS {
-                    Some((over_groups, ClassWarrant::PooledOverReadGroups))
-                } else {
-                    None
-                };
-                // Without a floor the excess cannot be read off, so nothing is fitted.
-                entries[k] = floor.and(chosen).map(|(fit, warrant)| {
-                    let excess = fit.rate - phi;
-                    if excess < stated {
-                        TableEntry {
-                            chance: stated,
-                            warrant: ClassWarrant::Stated,
-                            reads: fit.reads,
-                        }
-                    } else {
-                        TableEntry {
-                            chance: excess,
-                            warrant,
-                            reads: fit.reads,
-                        }
+                        reads: fit.reads,
                     }
-                });
-            }
+                } else {
+                    TableEntry {
+                        chance: excess,
+                        warrant,
+                        reads: fit.reads,
+                    }
+                }
+            });
         }
     }
     MisplacementTable { entries, floor }
@@ -1642,7 +1536,7 @@ mod tests {
                         error: 1e-3 + i as f64 * 1e-9,
                     },
                     ClassReads {
-                        class: fingerprinted_index(TOP_MAPQ_PART, IN_PLACE),
+                        class: class_index(TOP_MAPQ_PART, 1),
                         reference: 0,
                         alternative: (i % 5) as u32 + 1,
                         error: 2e-4,
@@ -1876,78 +1770,32 @@ mod tests {
         assert_eq!(table.entries[class_index(3, IN_PLACE)], None);
     }
 
-    /// **Fingerprinted classes** (spec §3.5): the floor is read over the top in-place class
-    /// fingerprinted and not together; a thick fingerprinted class keeps its own rate less the
-    /// floor; a thin one with no thick fingerprinted class of its MAPQ band borrows every
-    /// fingerprinted class of the read group; the top fingerprinted class is fitted, not stated.
+    /// **A site whose reference reads the fit finds improbable teaches it nothing** (spec §3.3): 200
+    /// sites with 4 reference reads in 34 among 3,000 clean ones are left out of the fit returned,
+    /// and the top class keeps no reference read of them.
     #[test]
-    fn fingerprinted_classes_pool_among_themselves_and_share_the_floor() {
+    fn a_site_the_fit_finds_improbable_is_left_out_of_it() {
         let top = class_index(TOP_MAPQ_PART, IN_PLACE);
-        let top_f = fingerprinted_index(TOP_MAPQ_PART, IN_PLACE);
-        let low_f = fingerprinted_index(2, IN_PLACE);
-        let thin_f = fingerprinted_index(4, 1);
-        let fit = fit_with(&[
-            (top, 99_000.0, 0.001),
-            (top_f, 1_000.0, 0.301),
-            (low_f, 400.0, 0.4),
-            (thin_f, 10.0, 0.5),
-        ]);
-        let table = table_of(&fit, &[&fit], MapqSpan::up_to(60), true);
-        // (99 + 301) / 100,000 = 0.004.
-        let floor = table.floor.expect("a floor");
-        assert!((floor - 0.004).abs() < 1e-12, "{floor}");
-        let entry = table.entries[top_f].expect("fitted");
-        assert_eq!(entry.warrant, ClassWarrant::Fitted);
-        assert!((entry.chance - 0.297).abs() < 1e-12);
-        let entry = table.entries[low_f].expect("fitted");
-        assert!((entry.chance - 0.396).abs() < 1e-12);
-        let entry = table.entries[thin_f].expect("borrowed");
-        assert_eq!(entry.warrant, ClassWarrant::PooledOverFingerprinted);
-        // (301 + 160 + 5) / 1,410 reads, less the floor.
-        assert!((entry.chance - (466.0 / 1_410.0 - 0.004)).abs() < 1e-12);
-        assert!((entry.reads - 1_410.0).abs() < 1e-9);
-        // The unfingerprinted top class keeps its stated value.
-        assert_eq!(
-            table.entries[top].expect("stated").warrant,
-            ClassWarrant::Stated
-        );
-    }
-
-    /// **A site set aside keeps its fingerprinted reads** (spec §3.5): its unfingerprinted
-    /// reference reads go, its alternative reads and its fingerprinted reads stay; a site without
-    /// fingerprinted reads goes whole. Judged on the unfingerprinted reads alone.
-    #[test]
-    fn a_site_set_aside_keeps_its_fingerprinted_reads() {
-        let top = class_index(TOP_MAPQ_PART, IN_PLACE);
-        let top_f = fingerprinted_index(TOP_MAPQ_PART, IN_PLACE);
-        let reads = |class, reference, alternative| ClassReads {
-            class,
-            reference,
-            alternative,
-            error: 1e-3,
-        };
-        let aa = |extra: Vec<ClassReads>| FitSite {
+        let site = |reference| FitSite {
             prior: SitePrior::Shared,
-            reads: [vec![reads(top, 0, 30)], extra].concat(),
+            reads: vec![ClassReads {
+                class: top,
+                reference,
+                alternative: 30,
+                error: 1e-3,
+            }],
             weight: 1.0,
         };
-        // 3,000 clean AA sites; 200 sites with 4 unfingerprinted reference reads and 4
-        // fingerprinted ones; 200 with 4 unfingerprinted reference reads alone.
-        let mut sites: Vec<FitSite> = (0..3_000).map(|_| aa(vec![])).collect();
-        sites.extend((0..200).map(|_| aa(vec![reads(top, 4, 0), reads(top_f, 4, 1)])));
-        sites.extend((0..200).map(|_| aa(vec![reads(top, 4, 0)])));
+        let mut sites: Vec<FitSite> = (0..3_000).map(|_| site(0)).collect();
+        sites.extend((0..200).map(|_| site(4)));
         let fit = fit_own_reads(&sites, MapqSpan::up_to(60), true, 1.0 / 3.0);
-        // The fingerprinted class learns from the sites set aside: 4 reads in 5 misplaced.
-        let f = fit.classes[top_f];
-        assert!(f.reads > 900.0, "{f:?}");
-        assert!(f.rate > 0.5, "{f:?}");
-        // The unfingerprinted class keeps no reference read of a site set aside.
+        assert_eq!(fit.sites, 3_000);
         assert!(fit.classes[top].rate < 1e-3, "{:?}", fit.classes[top]);
     }
 
-    /// Without fingerprinted reads the floor is the top in-place class's own fitted rate, exactly.
+    /// The floor is the top in-place class's own fitted rate, exactly.
     #[test]
-    fn without_fingerprinted_reads_the_floor_is_the_top_class_rate() {
+    fn the_floor_is_the_top_class_rate() {
         let top = class_index(TOP_MAPQ_PART, IN_PLACE);
         let fit = fit_with(&[(top, 12_345.0, 0.000_7)]);
         assert_eq!(
@@ -2196,10 +2044,6 @@ mod tests {
     fn the_table_s_class_indices_are_the_read_class_codes() {
         use crate::read::read_class::{MatePlacement, ReadClassCode};
         assert_eq!(CLASSES, ReadClassCode::COUNT);
-        assert_eq!(
-            FINGERPRINTED,
-            usize::from(ReadClassCode::FINGERPRINT_OFFSET)
-        );
         assert_eq!(PLACEMENTS, MatePlacement::COUNT);
         assert_eq!(IN_PLACE, MatePlacement::InPlace.index());
         assert_eq!(UNPAIRED, MatePlacement::Unpaired.index());

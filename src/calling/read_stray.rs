@@ -196,17 +196,12 @@ impl ReadStrayParameters {
                 }
             };
             let code = usize::from(row.mapq_part) * 3 + placement;
-            if code >= ReadClassCode::UNFINGERPRINTED {
+            if code >= ReadClassCode::COUNT {
                 return Err(ReadStrayParametersError::UnknownClass {
                     mapq_part: row.mapq_part,
                     mate: row.mate.clone(),
                 });
             }
-            let code = if row.fingerprint {
-                code + usize::from(ReadClassCode::FINGERPRINT_OFFSET)
-            } else {
-                code
-            };
             if !(0.0..=1.0).contains(&row.chance) {
                 return Err(ReadStrayParametersError::ChanceOutOfRange {
                     read_group: row.read_group,
@@ -341,7 +336,6 @@ mod tests {
             read_group,
             mapq_part,
             mate: mate.to_owned(),
-            fingerprint: false,
             chance,
             warrant: "fitted".to_owned(),
             reads: 500.0,
@@ -425,30 +419,6 @@ mod tests {
         assert_eq!(read.foreign_share(ReadGroupId(0)), Some(0.01));
         assert!(!read.table_fitted(ReadGroupId(1)));
         assert_eq!(read.foreign_share(ReadGroupId(1)), None);
-    }
-
-    /// **A fingerprinted class row lands in the fingerprinted half of the codes** (spec §3.5), and
-    /// the unfingerprinted class of the same MAPQ band and placement keeps its own chance.
-    #[test]
-    fn a_fingerprinted_class_row_is_its_own_class() {
-        let mut fingerprinted = class_row("a", 0, 2, "elsewhere", 0.3);
-        fingerprinted.fingerprint = true;
-        let section = Misplacement {
-            read_groups: vec![read_group_row(0, "a", Some(1e-4))],
-            classes: vec![class_row("a", 0, 2, "elsewhere", 0.2), fingerprinted],
-        };
-        let parameters =
-            ReadStrayParameters::from_section(&section, &[("a", &[ReadGroupId(0)])]).unwrap();
-        let rg0 = ReadGroupId(0);
-        let plain = ReadClassCode(2 * 3 + 1);
-        assert_eq!(
-            parameters.ln_aligner_placed(rg0, plain, 3, 75),
-            float::ln_1p(-0.2)
-        );
-        assert_eq!(
-            parameters.ln_aligner_placed(rg0, plain.with_fingerprint(), 3, 75),
-            float::ln_1p(-0.3)
-        );
     }
 
     #[test]
