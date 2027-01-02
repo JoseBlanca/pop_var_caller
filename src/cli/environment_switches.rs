@@ -503,10 +503,7 @@ mod tests {
             ("PVC_SOFTCLIP", "capped"),
             ("PVC_SOFTCLIP_ENDS", "five"),
             ("PVC_ARTIFACT_DUMP", "/some/where.tsv"),
-            (
-                "NG_TRACT_DISCOVERY",
-                "anything: recorded, judged where it is read",
-            ),
+            ("NG_WINDOW_COVERAGE_FILE", "/some/where.tsv"),
         ]);
         assert_eq!(check(&taken), Ok(Vec::new()));
     }

@@ -2447,8 +2447,7 @@ fn assemble_genotype_likelihood_table<SsrEmissionScratch>(
 ///
 /// - **The discovery round (§4.1).** Building it showed that discovery's eligible set reads no
 ///   posterior, so discovery runs as a **pre-pass inside candidate selection** before this arm
-///   is called (`DiscoveryMode::BeforeTheLoop`;
-///   `doc/devel/ng/research/tract_genotype_accuracy_2026-09-03.md` §6.5), and the loop here
+///   is called (`doc/devel/ng/research/tract_genotype_accuracy_2026-09-03.md` §6.5), and the loop here
 ///   runs over a table already widened.
 /// - **The slippage round (§5.1)**, which re-fitted a repeat tract's slippage numbers from its
 ///   own reads and rebuilt the table under them. It was built, measured and deleted (owner,

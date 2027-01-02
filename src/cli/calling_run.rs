@@ -7,13 +7,10 @@
 //! §12.3 asks them for **the same VCF over the same cohort**. Everything between the command
 //! line and the calling loop is therefore not two decisions that happen to agree — it is one
 //! decision, and a second copy of it is a place for the two modes to drift apart while both
-//! keep running. Three of the pieces here would drift silently:
+//! keep running. Two of the pieces here would drift silently:
 //!
 //! - **the parameters** ([`run_parameters`]): which numbers a run scores with, and the
 //!   refusals that bind a supplied file to this cohort and this reference;
-//! - **the calling loop's settings** ([`calling_loop_config_for_this_run`]): the measurement
-//!   switches the tract-accuracy program reads from the environment, so a mode that did not
-//!   read one would report the frozen loop as the switched arm;
 //! - **the round width** ([`round_width_for`]): a run parameter chosen from the cohort's size,
 //!   which changes no answer but which the byte-comparison oracle would notice at once.
 //!
@@ -29,7 +26,6 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::calling::allele_candidates::{CandidateSelectionConfig, MaxCandidateAlleles};
-use crate::calling::inference::{CallingLoopConfig, DiscoveryMode, RunnableCallingLoopConfig};
 use crate::calling::likelihood::MAX_PLOIDY_COPIES;
 use crate::calling::parameters_file::{
     CensusIdentity, DeclaredInbreeding, FittedDensity, FittedDuplicatedPositions, ParametersFile,
@@ -251,14 +247,6 @@ pub enum CallingRunError {
         #[source]
         source: HeaderMetadataError,
     },
-
-    /// The run's shipped calling-loop settings would not validate.
-    ///
-    /// **Not reachable from any flag** — the settings are compiled in — so this is a defect in
-    /// this binary rather than in what was typed. It is an error and not a panic because a
-    /// message naming the setting is worth more than a backtrace.
-    #[error("this binary's calling-loop settings are not runnable: {0}")]
-    CallingLoopSettings(String),
 }
 
 /// The ploidy a run assumes when it is not told.
@@ -266,18 +254,6 @@ pub enum CallingRunError {
 /// **A property of the run and not of any fit** (`doc/devel/ng/spec/parameters_file.md` §3.2),
 /// which is why it is a flag here rather than a number read out of a parameters file.
 pub const DEFAULT_PLOIDY: u8 = 2;
-
-/// **A measurement switch for STR allele discovery** (lever L7). The discovery pre-pass runs
-/// at every STR segment by default, admitting the sequences one sample showed too often for
-/// slippage to explain — 2 reads **and** 15% of that sample's spanning reads.
-///
-/// Absent or `1` is that default, [`DiscoveryMode::BeforeTheLoop`]; `0` switches it off, for
-/// measuring. Anything else is refused before a read is decoded, because a measurement switch
-/// that fell back silently would report one arm as the other.
-///
-/// **Not a user option, by the owner's decision (2026-11-23)**: discovery is fixed behaviour,
-/// documented in `doc/user/methods.md`; this variable exists only to measure without it.
-const NG_TRACT_DISCOVERY: &str = "NG_TRACT_DISCOVERY";
 
 /// Default target false-discovery rate for the hidden-duplication filter — spec §3.6's.
 ///
@@ -564,37 +540,6 @@ pub fn calling_settings(
         low_base_quality_weight,
         ..crate::run::callers::CallingSettings::default()
     }
-}
-
-/// The calling-loop configuration this run asks for: the shipped defaults, with the discovery
-/// pre-pass switched off where [`NG_TRACT_DISCOVERY`] asks for it.
-pub fn calling_loop_config_for_this_run() -> Result<RunnableCallingLoopConfig, CallingRunError> {
-    let mut config = CallingLoopConfig::DEFAULT;
-    match std::env::var(NG_TRACT_DISCOVERY) {
-        // The pre-pass has been the shipped default since the owner adopted L7 (2026-09-03),
-        // so `1` restates the default and `0` is the measurement arm that switches it off.
-        Ok(value) if value.trim() == "1" => {
-            config.discovery.mode = DiscoveryMode::BeforeTheLoop;
-        }
-        Ok(value) if value.trim() == "0" => {
-            config.discovery.mode = DiscoveryMode::Off;
-        }
-        Ok(value) => {
-            return Err(CallingRunError::CallingLoopSettings(format!(
-                "{NG_TRACT_DISCOVERY} accepts 1 (the discovery pre-pass, the shipped \
-                 default) or 0 (off, the measurement arm), not {value:?}"
-            )));
-        }
-        Err(std::env::VarError::NotPresent) => {}
-        Err(std::env::VarError::NotUnicode(value)) => {
-            return Err(CallingRunError::CallingLoopSettings(format!(
-                "{NG_TRACT_DISCOVERY} is set but is not text: {value:?}"
-            )));
-        }
-    }
-    config
-        .validate()
-        .map_err(|source| CallingRunError::CallingLoopSettings(source.to_string()))
 }
 
 /// How many observations one round may hold across the whole cohort, before the round's width
