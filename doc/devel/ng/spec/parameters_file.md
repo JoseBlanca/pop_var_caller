@@ -169,7 +169,35 @@ supplied file cannot be paired with a run at a different ploidy without saying s
 > table was applied. That is a **fifth warrant state** beside the four of §2, which needs its own
 > spelling in the file, a place in the ranking that decides which warrant survives a merge (ranked
 > with `Fitted`: both are measured on the run's own data), and the spelling test updated. The table
-> itself lives in the psp header and the run report, not in this file.
+> itself lives in the psp header and the run report, not in this file. The file written after
+> recalibration is **format 12**, and a run refuses any earlier format, since its fitted multiplier
+> would count the table's errors twice. (On the `bq-recal` branch alone it was format 11; it became
+> 12 when `bq-recal` merged into `principled`, where format 11 had already added
+> `[population_structure]`.)
+>
+> **Amended 2026-12-12.** **Format 13** adds an optional `[autozygosity]` section, each sample's
+> fitted model of autozygosity along its genome, written only when the windowed inbreeding runs
+> ([`local_autozygosity.md`](local_autozygosity.md) §4.3). No calling run reads a genotype prior
+> from it; `call-from-psps` reads whether it has rows, and two numbers of each untrustworthy
+> sample's row for its warning. On that date a run read format 12 and 13 (today 12 to 15, as
+> the `[misplacement]` section below says); a format-12 file carrying the section is refused,
+> naming it.
+>
+> **Amended 2026-12-24.** `estimate-parameters` writes the section, since it now estimates the
+> inbreeding segments, and no calling run writes into a parameters file. The section also says
+> whether the segments were estimated: one row a sample when they were, `by_sample = []` when
+> `estimate-parameters` left the step out, and no section in a file written before that date,
+> which `call-from-psps` refuses at ploidy 2 unless it is told `--no-inbreeding-segments`
+> ([`local_autozygosity.md`](local_autozygosity.md) §4.3). The format number did not change.
+>
+> **Amended 2027-01-01.** The section always names the segments file written with the parameters file,
+> by digest (`segments_file = "<16 hex digits>"`), and `call-from-psps` reads that file from beside it.
+> No row (`by_sample = []`) now says that the samples were fitted without their duplicated segments,
+> which were found before the fits. A row a sample says that duplicated segments were not looked for, and
+> that each sample's inbreeding along its genome was estimated after the fits. A file without
+> `segments_file` is refused at ploidy 2, unless the run is told `--no-inbreeding-segments`
+> ([`segments_file.md`](segments_file.md) §5). The format number did not change. The fingerprint of this
+> file that the segments file used to carry, mentioned below, is gone.
 
 **One multiplier on each read's own reported error probability**, per read group, with its warrant
 and the number of observations behind it.
@@ -212,6 +240,96 @@ on a flowcell and not in a tube. A per-sample row would have to pick one fractio
 and both throw away the distinction the grain exists for
 (`run_report.rs`, since removed).
 
+*Amended 2026-12-17 ([`impl_plan/read_stray_floor_in_census.md`](../impl_plan/read_stray_floor_in_census.md)
+§5.3; [`read_stray.md`](read_stray.md) §5.1).* **A deep read group may carry both a measured `c` here
+and a floor's foreign share `s` in `[misplacement]`** (§3.4a), when sequencing batches were declared:
+the contamination fit runs on every sample of a batch, deep ones included. Its SNP and indel reads
+are then scored with `s` and not `c`; its repeat-tract reads with `c`, which is all the repeat-tract
+likelihood reads. The two side by side are a check of one estimate against the other.
+
+### 3.4a Per read group — the misplacement table (`[misplacement]`, formats 14 and 15)
+
+*Added 2026-12-13 ([`read_stray.md`](read_stray.md) §3, §5, §6).* For each read group:
+
+- **the table**: for each read class (MAPQ class and mate placement, `read_stray.md` §2), the chance
+  `t_k` that a read of that class was placed here from another copy, with its warrant and the reads
+  and settled sites it was measured on. A class that is not measured is **absent** and calling
+  uses the stated MAPQ for it; a class that borrowed a pooled rate (`read_stray.md` §3.2) says
+  which pool;
+- **the floor** `φ`, absent where the table is;
+- **the foreign share without batches** `s`, with which estimator filled the read group's foreign
+  slot: `contamination` (then `s` is absent and §3.4 holds the share), `floor`, or neither.
+
+*Amended 2026-12-24: the first pass named below runs in `estimate-parameters`, after its fits,
+no longer in `call-from-psps`; both kinds of row are written by `estimate-parameters`, into its
+own output, and keep their `fitted_by` mark.*
+
+The section is written by `call-from-psps`'s first pass into the run's `--parameters` file, as
+`[autozygosity]` is. **A row names its read group by its sample and its index among that sample's
+read groups**, in the psp header's order, and rows go in sample-name order, so the section does not
+depend on the order the psps were named in (the run's own read-group numbering does). The
+autozygosity fingerprint leaves the section out, as it leaves out `[autozygosity]`: both are
+written by the same pass. **A missing section means every read group's table is absent**, the
+run's state before this section existed. A run reads formats 12 to 15; a file of an earlier format
+that carries the section is refused, naming it.
+
+*Amended 2026-12-17, format 15 ([`impl_plan/read_stray_floor_in_census.md`](../impl_plan/read_stray_floor_in_census.md)
+§4.4).* **Two commands write the section.** `estimate-parameters` writes one row for each read group
+of every sample of mean depth 15 or more, fitted from the site sample its census keeps, and nothing
+for shallower samples; `call-from-psps`'s first pass writes the rest. Each row says which:
+
+| key | type | meaning |
+|---|---|---|
+| `fitted_by` | `estimate_parameters` or `first_pass` | which command wrote the row. Missing reads as `first_pass`, which every format-14 row is; a first-pass row is written without it. |
+| `expected_reference_in_foreign` | number in (0, 1] | `E[1 − p]`, what the floor was divided by for `s` (`read_stray.md` §5.2). On `estimate_parameters` rows only. |
+| `reference_in_foreign_positions` | integer | the census positions `E[1 − p]` was averaged over; 0 where it is the stated 1/3. On `estimate_parameters` rows only. |
+
+On an `estimate_parameters` row `fitted_from` is `own_reads` or `no_floor`, and `foreign_share_from`
+is `floor` wherever `s` is written, also when sequencing batches were declared; otherwise
+`contamination` where the contamination fit measured the read group, and `none`. `sites` there is
+the number of sites the census's sample stands for (each kept site times its weight), which equals
+the sites offered wherever the sample stayed under its bound. A file is refused for an
+`estimate_parameters` row in a file stamped before 15, one with another `fitted_from`, one missing
+either `E[1 − p]` key or with `E[1 − p]` outside (0, 1], a `first_pass` row carrying either key, a
+`fitted_by` that is neither word, and two rows for one read group.
+
+*Amended 2026-12-25, accepted by the owner 2026-12-26 ([`read_stray.md`](read_stray.md) §3.3).* **A third
+`fitted_from` on an `estimate_parameters` row, `floor_not_credible`**: a floor was fitted and is not
+used, because the reads do not decide it or because it would make half the reads or more another
+individual's. The row holds no floor, no `foreign_share` and no classes, and calling scores the
+read group as it scores a `no_floor` one, at the stated MAPQ. A file whose `floor_not_credible` row
+holds a floor or a foreign share is refused. The format number stays 15: a build before this one
+refuses the new word by name, and reads every other file as before.
+
+*Amended 2026-12-17 (step 3 of that plan, §5).* **The first pass scores deep read groups with the
+`estimate_parameters` rows, and writes the section back with them unchanged**: its own rows, one for
+each read group of a shallow cohort or lone sample, replace any `first_pass` rows an earlier run
+left. Calling reads every row. The rest of this subsection's rules, as they now stand:
+
+- **From format 15, a `first_pass` row is a shallow sample's**: its `fitted_from` is never
+  `own_reads` and it never holds a `foreign_share`; a file breaking either is refused, naming the
+  key. A format-14 file, whose first pass fitted every sample, keeps both.
+- **`foreign_share_from` is decided per read group.** On a `first_pass` row it is `contamination`
+  where the run's contamination section measured that read group and `none` otherwise (a shallow
+  sample takes no `s`, `read_stray.md` §10 Q4). On an `estimate_parameters` row it is as above.
+- **The autozygosity fingerprint keeps the `estimate_parameters` rows** and leaves out the
+  `first_pass` ones: the first pass scored the deep samples with the first, so they shaped the
+  segments, and a new `estimate-parameters` fit makes segments fitted under the old rows stale. The
+  `first_pass` rows are written by the pass that fits the segments, before the fingerprint is taken.
+  A section with no `estimate_parameters` row is left out whole, as before.
+- **A file that lacks the deep samples' rows is refused for psps walked under the read-stray
+  model**, with a message naming the sample and read group and saying to run `estimate-parameters`
+  with this build: a file of a format before 15; a deep read group (mean depth 15 or more) whose
+  row another command wrote and no `estimate_parameters` row, which is the section an earlier
+  build's first pass left; and a deep read group with no row where the section holds
+  `estimate_parameters` rows for others, a file fitted for other psps. **A deep read group with no
+  row in a section without `estimate_parameters` rows is not refused, nor is a file without the
+  section**: `estimate-parameters` writes a row for every deep read group, so such a file was
+  written by a calling run (the parameters file a run logs carries no `[misplacement]`), handed
+  back as `--parameters`, perhaps with the shallow rows a first pass then added. That run, like a
+  `--defaults` run, scores every deep read group with its table absent. The rule reads the file's
+  content alone, so the first pass and the calling pass judge a file alike.
+
 ### 3.5 Per sample — the inbreeding coefficient
 
 One number a sample, in the run's sample order. The fit keys them by sample *name*; the file writes
@@ -243,6 +361,61 @@ not report that as a measurement. **And the fitted rung is circular** — the ex
 against allele frequencies the same fit produced — which is stated rather than corrected, since the
 estimator that carried no such dependence was removed on 2026-09-11
 ([`impl_plan/remove_histogram_route.md`](../impl_plan/remove_histogram_route.md)).
+
+### 3.5a Per sample — the cohort's genetic groups (`[population_structure]`, format 11)
+
+**How many genetic groups the cohort splits into, and each sample's share in each**, fitted by
+`estimate-parameters` ([`impl_plan/cohort_groups_prior.md`](../impl_plan/cohort_groups_prior.md);
+the method is `src/genetic_groups/`). A sample's *share* in a group is its estimated fraction of
+ancestry from it; a sample's shares sum to one.
+
+```toml
+[population_structure]
+groups = 3
+markers = 4912
+eigenvalues_over_noise_edge = [2.072, 1.163, 0.35, ...]
+rounds = 37
+converged = true
+fst_between_groups = [0.214, 0.187, 0.096]
+break_even_fst = [0.031, 0.044, 0.047]
+by_sample = [
+    { sample = "SRS3394549", membership = [0.0201, 0.0099, 0.97] },
+    ...
+]
+```
+
+- **`groups` and `by_sample` are what calling reads**: each sample's genotype prior is built from
+  the other samples weighted by the groups it shares with them (plan §4). With two or more groups every sample of the run has one row, keyed by name as
+  `[inbreeding]` is, and a file whose rows do not name every sample once, or whose shares are not
+  fractions summing to one within 1 in 1,000, is refused.
+- **One group is written with no rows**, and `reason` says why: fewer than 15 samples, fewer
+  than 100 markers, a ploidy other than two, no axis of variation above the noise, or groups found
+  that differ too little to be worth separate priors (below). Calling then
+  judges every sample against the cohort pooled, exactly as before this section existed. A file
+  with no section at all is read the same way.
+- **The other keys are informational** and nothing reads them: `markers`, the markers the fit used
+  (one per stretch of genome); `eigenvalues_over_noise_edge`, the leading eigenvalues of the samples'
+  similarity matrix with its diagonal set to zero, each divided by the edge an axis must clear (1.5
+  times the largest eigenvalue pure noise reaches), so each above 1 is an axis of variation, up to
+  six, and K axes give K + 1 groups;
+  `rounds` and `converged`, how the share fit ended; `merged`, how many times two groups were
+  joined as too alike; `inbreeding_against_groups = true`, that each fitted coefficient in
+  `[inbreeding]` was measured against the sample's own groups' frequencies (plan §5) rather than
+  taken from the homozygote excess, which pooling the groups inflates; and `break_even_fst`, the
+  F_ST each pair had to reach. Where the groups were merged into one, it is the last pair's. A
+  calling run that reads the file writes these back unchanged.
+- **`fst_between_groups` is read by calling** where there are two or more groups (amended
+  2026-12-11): each pair of the final groups' F_ST, pairs in order (1, 2), (1, 3), …, (2, 3), ….
+  The exact posterior solves each group's F_ST from the ancestral population from it
+  (`calling_exact_posterior_groups.md` §3). A split must carry one value a pair, each a fraction in
+  [0, 1], or the file is refused. Where the groups were merged into one, it holds the last pair's
+  and nothing reads it.
+- **Groups are kept apart only where that gives their samples a better prior** (owner, 2026-12-09).
+  A group's frequency is estimated from its own samples, so a split trades the pooled frequency's
+  bias for the group's noise. The break-even is the F_ST at which the two cost the same, computed
+  from how much information the group's reads carry: about 0.05 for groups of 16 samples at 3x,
+  0.016 for groups of 50, 0.15 for groups of 5 (simulated). A pair below it is merged and the
+  shares refitted.
 
 ### 3.6 The ordinary-site prior's seed
 

@@ -690,7 +690,10 @@ mod tests {
 
     fn solo_read(qname: &str, chrom_id: u32, alignment_start: u32, span: u32) -> PreparedRead {
         PreparedRead {
+            ln_placed: 0.0,
+            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
             differences: Vec::new(),
+            shift_lowered: Vec::new(),
             chrom_id,
             alignment_start,
             alignment_end: alignment_start + span - 1,
@@ -702,6 +705,8 @@ mod tests {
             is_reverse_strand: false,
             qname: Arc::from(qname),
             mate_role: super::super::MateRole::Solo,
+            mate: crate::read::read_class::MateGeometry::Unpaired,
+            class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
             adaptor_boundary: None,
             read_group: ReadGroupId(0),
         }

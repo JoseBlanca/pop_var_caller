@@ -17,7 +17,7 @@
 
 use smallvec::SmallVec;
 
-use crate::read::prepared_read::phred_to_ln_perr;
+use crate::read::quality_errors::RecalibrationTable;
 use crate::ref_seq::{RefSeq, RefSeqError};
 use crate::types::ChainId;
 use crate::types::{ContigId, GenomeRegion, Position, ReadGroupId};
@@ -60,6 +60,8 @@ struct ClipCandidate {
     /// clip, and the error a folded read's must be at least as bad as.
     minted: AlleleSupportStats,
     read_group: ReadGroupId,
+    /// The read's class (`read_stray.md` §2).
+    class: crate::read::read_class::ReadClassCode,
 }
 
 /// Working memory for [`OpenPileupRecord::add_clip_evidence`], kept by the walk across loci.
@@ -265,6 +267,9 @@ pub(super) struct AlleleSupportStats {
     pub mapq_sum: u32,
     /// Σ mapq² over supporting reads.
     pub mapq_sum_sq: u64,
+    /// The supporting reads' chances of having been placed here from elsewhere, pooled
+    /// ([`MisplacementSums`](crate::types::MisplacementSums)).
+    pub misplacement: crate::types::MisplacementTally,
 }
 
 /// How the reads folded into one finished record witnessed it — the tally
@@ -509,12 +514,29 @@ pub(super) struct ObservationKey {
     pub read_group: ReadGroupId,
 }
 
+/// One read's class contribution, under its pair's chain id (the fingerprint prototype).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ChainClass {
+    pub chain_id: crate::types::ChainId,
+    pub class: crate::read::read_class::ReadClassCode,
+    pub reads: u32,
+    pub mapq_sum: u32,
+    pub misplacement: crate::types::MisplacementTally,
+}
+
 /// One observation of a finished record, accumulated across the reads that share its
 /// [`ObservationKey`].
 #[derive(Debug, Clone)]
 pub(super) struct KeyedObservation {
     pub key: ObservationKey,
     pub support: AlleleSupportStats,
+    /// The same reads by read class (`read_stray.md` §3.4), built beside `support` from each
+    /// read's contribution.
+    pub classes: crate::read::read_class::ReadClassTally,
+    /// **Each read's class contribution with its pair's chain id**, kept only while the
+    /// fingerprint prototype is on (`PVC_FINGERPRINT_OWN`, `read_stray.md` §3.5), so the split
+    /// can be rebuilt with fingerprinted pairs moved; empty otherwise, and then never allocated.
+    pub chain_classes: Vec<ChainClass>,
     /// **The chain ids of every read in this observation** — the reads that agreed with the
     /// reference included (the owner's ruling of 2026-08-17).
     ///
@@ -799,6 +821,10 @@ struct FoldedReadState {
     /// counterpart of `aligned_end_exclusive`, compared against
     /// [`OpenPileupRecord::evidence_start`].
     aligned_start: u32,
+    /// The read's class (`read_stray.md` §2): which entry of its observation's
+    /// [`ReadClassSplit`](crate::read::read_class::ReadClassSplit) its contribution goes to. A
+    /// fact about the read, so a widen does not change it.
+    class: crate::read::read_class::ReadClassCode,
 }
 
 impl OpenPileupRecord {
@@ -937,16 +963,20 @@ impl OpenPileupRecord {
             reads_without_observation: 0,
             reads_discarded_by_cap: 0,
         };
-        self.keyed_observations_counting(record_end_exclusive, &mut counts)
+        self.keyed_observations_counting(record_end_exclusive, &mut counts, false)
     }
 
     /// As `keyed_observations`, but tallying each read's witness **in the loop that already
     /// resolved it** — `finalise` used to walk `folded_reads` a second time and call
     /// `witness_of` again on every one of them for exactly these four numbers.
+    ///
+    /// `keep_chain_classes` keeps each read's class contribution under its chain id
+    /// ([`KeyedObservation::chain_classes`]), for the fingerprint prototype.
     fn keyed_observations_counting(
         &self,
         record_end_exclusive: u32,
         witness_counts: &mut RecordWitnessCounts,
+        keep_chain_classes: bool,
     ) -> Vec<KeyedObservation> {
         let mut observations: Vec<KeyedObservation> = Vec::new();
         // **Which allele bucket each observation was built from, so grouping reads compares
@@ -1025,6 +1055,8 @@ impl OpenPileupRecord {
                             read_group,
                         },
                         support: AlleleSupportStats::default(),
+                        classes: crate::read::read_class::ReadClassTally::default(),
+                        chain_classes: Vec::new(),
                         chain_ids: Vec::new(),
                     });
                     // Pushed in the same step as the observation it describes, so the two
@@ -1035,6 +1067,21 @@ impl OpenPileupRecord {
                 }
             };
             add_contribution(&mut observation.support, &state.contribution);
+            observation.classes.add(
+                state.class,
+                state.contribution.num_obs,
+                state.contribution.mapq_sum,
+                &state.contribution.misplacement,
+            );
+            if keep_chain_classes {
+                observation.chain_classes.push(ChainClass {
+                    chain_id: state.chain_id,
+                    class: state.class,
+                    reads: state.contribution.num_obs,
+                    mapq_sum: state.contribution.mapq_sum,
+                    misplacement: state.contribution.misplacement,
+                });
+            }
             // **Every read folded here is named, whether it departed from the reference or
             // agreed with it** — the owner's ruling of 2026-08-17, and the whole of the
             // change: what a read's id is now used for is to say that it *was here*, and a
@@ -1293,7 +1340,7 @@ impl OpenPileupRecord {
             let mapq = u32::from(read.mapq);
             let minted = AlleleSupportStats {
                 num_obs: 1,
-                q_sum: minted_ln_read_error(min_q, read.mq_log_err),
+                q_sum: minted_ln_read_error(&read.quality_errors, min_q, read.mq_log_err),
                 fwd: u32::from(!read.is_reverse_strand),
                 placed_left: u32::from(read_placed_left(
                     u64::from(read.alignment_start),
@@ -1304,6 +1351,7 @@ impl OpenPileupRecord {
                 low_quality: u32::from(crate::locus_generation::is_low_base_quality(min_q)),
                 mapq_sum: mapq,
                 mapq_sum_sq: u64::from(mapq) * u64::from(mapq),
+                misplacement: crate::types::MisplacementTally::of_read(read.ln_placed),
             };
             let bases_from = scratch.kept_bases.len();
             scratch.kept_bases.extend_from_slice(&scratch.bases);
@@ -1317,6 +1365,7 @@ impl OpenPileupRecord {
                 min_q,
                 minted,
                 read_group: read.read_group,
+                class: read.class,
             });
         }
         if scratch.candidates.is_empty() {
@@ -1403,6 +1452,7 @@ impl OpenPileupRecord {
                         witnessed,
                         aligned_end_exclusive: u32::MAX,
                         aligned_start: 1,
+                        class: candidate.class,
                     },
                 );
             }
@@ -1439,8 +1489,29 @@ impl OpenPileupRecord {
     /// most two of each alive. The reference bytes are *not* handed back: they leave with
     /// the emitted locus, which is the one part of a record that genuinely has to be new
     /// each time.
+    ///
+    /// The walk closes records through
+    /// [`finalise_recycling_fingerprinted`](Self::finalise_recycling_fingerprinted); this form,
+    /// without the fingerprint, is the tests'.
+    #[cfg(test)]
     pub fn finalise_recycling(
+        self,
+    ) -> (SampleLocusObservations, RecordWitnessCounts, RecordStorage) {
+        self.finalise_recycling_fingerprinted(None)
+    }
+
+    /// As [`finalise_recycling`](Self::finalise_recycling), and with `fingerprint` — the walk's
+    /// shared-difference store and the sample's own variant positions — the reads of every pair
+    /// carrying the other copy's fingerprint are moved to their fingerprinted classes
+    /// (`read_stray.md` §3.5, the prototype of `impl_plan/read_stray_fingerprint.md` step 3).
+    /// Reads, MAPQ sums and every other count are unchanged; an observation with no
+    /// fingerprinted pair keeps its split as it was.
+    pub(super) fn finalise_recycling_fingerprinted(
         mut self,
+        fingerprint: Option<(
+            &mut super::shared_differences::SharedDifferenceStore,
+            &[(u32, u32)],
+        )>,
     ) -> (SampleLocusObservations, RecordWitnessCounts, RecordStorage) {
         let record_pos = self.pos;
         let record_end_exclusive = self.footprint_end_exclusive();
@@ -1514,7 +1585,11 @@ impl OpenPileupRecord {
         // **The observations come from the reads, not from the bucket totals** (B1). See
         // `keyed_observations` for why, and for what makes the two agree at one read group.
         let without_observation_before = witness_counts.reads_without_observation;
-        let mut keyed = self.keyed_observations_counting(record_end_exclusive, &mut witness_counts);
+        let mut keyed = self.keyed_observations_counting(
+            record_end_exclusive,
+            &mut witness_counts,
+            fingerprint.is_some(),
+        );
         // Every folded read is resolved exactly once and lands in exactly one of three classes:
         // complete, partial, or set aside for stopping inside a slide the record could not
         // reach (`evidence_end_exclusive`), which `keyed_observations_counting` counts as reads
@@ -1553,9 +1628,13 @@ impl OpenPileupRecord {
                 .then_with(|| a.key.read_group.0.cmp(&b.key.read_group.0))
         });
 
+        let mut chain_classes: Vec<Vec<ChainClass>> = Vec::new();
         let observations = keyed
             .into_iter()
             .map(|observation| {
+                if fingerprint.is_some() {
+                    chain_classes.push(observation.chain_classes);
+                }
                 // Exhaustively destructured on the way out, in the direction that can lose
                 // information: a field added to ng's stats stops this compiling instead of
                 // being silently dropped at the boundary.
@@ -1567,9 +1646,20 @@ impl OpenPileupRecord {
                     low_quality,
                     mapq_sum,
                     mapq_sum_sq,
+                    misplacement,
                 } = observation.support;
+                let classes = observation.classes.rounded();
+                debug_assert!(
+                    classes.reads() == num_obs && classes.mapq_sum() == mapq_sum,
+                    "an observation's classes hold {} reads at MAPQ sum {}, against {num_obs} and \
+                     {mapq_sum}",
+                    classes.reads(),
+                    classes.mapq_sum(),
+                );
                 SequenceObservation {
+                    classes,
                     shared_differences: Box::default(),
+                    shared_difference_masks: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
                     bases: observation.key.bases.into_boxed_slice(),
@@ -1580,6 +1670,7 @@ impl OpenPileupRecord {
                     q_sum: crate::types::SummedLogError::from_nats(q_sum),
                     mapq_sum,
                     mapq_sum_sq,
+                    misplacement: misplacement.rounded(),
                     placed_left,
                     num_low_quality: low_quality,
                     chain_ids: observation.chain_ids,
@@ -1622,6 +1713,35 @@ impl OpenPileupRecord {
             reads_discarded_by_cap: witness_counts.reads_discarded_by_cap,
             kind: LocusKind::Generic,
         };
+        let mut locus = locus;
+        if let Some((store, own)) = fingerprint {
+            let fingerprinted = store.fingerprinted_chains(&locus, own);
+            if !fingerprinted.is_empty() {
+                for (observation, chains) in locus.observations.iter_mut().zip(&chain_classes) {
+                    if !chains
+                        .iter()
+                        .any(|c| fingerprinted.binary_search(&c.chain_id).is_ok())
+                    {
+                        continue;
+                    }
+                    let mut tally = crate::read::read_class::ReadClassTally::default();
+                    for c in chains {
+                        let class = if fingerprinted.binary_search(&c.chain_id).is_ok() {
+                            c.class.with_fingerprint()
+                        } else {
+                            c.class
+                        };
+                        tally.add(class, c.reads, c.mapq_sum, &c.misplacement);
+                    }
+                    observation.classes = tally.rounded();
+                    debug_assert!(
+                        observation.classes.reads() == observation.num_obs
+                            && observation.classes.mapq_sum() == observation.mapq_sum,
+                        "a fingerprinted split keeps its observation's reads and MAPQ sum"
+                    );
+                }
+            }
+        }
         (locus, witness_counts, storage)
     }
 }
@@ -1813,6 +1933,19 @@ pub(super) struct OpenPileupRecordTable {
     /// `WalkerConfig::max_record_span`. M11 in
     /// `ia/reviews/pileup_2026-05-11.md`.
     max_record_span: u32,
+    /// **Whether a mate-overlap loser is any pair's worse mate, and not only an indel
+    /// contest's** (`PVC_MATE_OVERLAP=fragment`, and the default rule
+    /// [`FragmentPosterior`](super::MateOverlapRule::FragmentPosterior)).
+    /// Two things in [`process_position`] then change, both because every pair at a position
+    /// now leaves a loser and the better mate is chosen position by position:
+    ///
+    /// - **a record never bars both mates of one pair.** Inside a record several positions
+    ///   wide the pair can lose a different mate at each; barring both would drop the fragment
+    ///   from the record. The first mate barred stays barred and the other stands for the pair;
+    /// - **a mate withdraws what it folded when it is barred**, not only when it next arrives
+    ///   as a contributor: it is out of this position's contributors, so if the record ends
+    ///   here it would otherwise leave its earlier fold beside its mate's.
+    one_read_per_fragment: bool,
     /// **The first base of the region being walked**, or `None` when the table was never
     /// pointed at one (unit tests). Region-scoped: set by
     /// [`begin_region`](Self::begin_region).
@@ -1858,7 +1991,16 @@ impl OpenPileupRecordTable {
             spare: Vec::new(),
             max_record_span,
             region_first_base: None,
+            one_read_per_fragment: false,
         }
+    }
+
+    /// Fold under a mate-overlap rule that leaves one read per fragment
+    /// ([`MateOverlapRule::one_read_per_fragment`](super::MateOverlapRule::one_read_per_fragment)).
+    /// See [`one_read_per_fragment`](Self::one_read_per_fragment).
+    pub fn with_one_read_per_fragment(mut self, one_read_per_fragment: bool) -> Self {
+        self.one_read_per_fragment = one_read_per_fragment;
+        self
     }
 
     /// Point the table at a region beginning at `first_base` (1-based). See
@@ -2633,7 +2775,11 @@ fn fold_read_into_record(
     );
 
     let base_quality = min_bq_for_read(window_events, bq_fallback);
-    let ln_q = minted_ln_read_error(base_quality, active.read.mq_log_err);
+    let ln_q = minted_ln_read_error(
+        &active.read.quality_errors,
+        base_quality,
+        active.read.mq_log_err,
+    );
     let mapq = u32::from(active.read.mapq);
     let new_contribution = AlleleSupportStats {
         num_obs: 1,
@@ -2654,6 +2800,7 @@ fn fold_read_into_record(
         low_quality: u32::from(crate::locus_generation::is_low_base_quality(base_quality)),
         mapq_sum: mapq,
         mapq_sum_sq: (mapq as u64) * (mapq as u64),
+        misplacement: crate::types::MisplacementTally::of_read(active.read.ln_placed),
     };
 
     // **One lookup, not two.** This read either is already folded into this record — a
@@ -2695,6 +2842,7 @@ fn fold_read_into_record(
         witnessed,
         aligned_end_exclusive: active.read.alignment_end.saturating_add(1),
         aligned_start: active.read.alignment_start,
+        class: active.read.class,
     };
     folded_reads.store_at(slot, active.read_id, state);
 }
@@ -2791,6 +2939,7 @@ fn refold_live_reads(
             witnessed: _,
             aligned_end_exclusive: _,
             aligned_start: _,
+            class: _,
         } = folded_reads
             .get(read_id)
             .expect("the id came from this record's own fold state");
@@ -2875,6 +3024,7 @@ fn refold_live_reads(
             read_group: _,
             aligned_end_exclusive: _,
             aligned_start: _,
+            class: _,
         } = state;
         *allele_index = new_index;
     }
@@ -3667,7 +3817,9 @@ pub(super) fn process_position(
         spare: _,
         max_record_span: _,
         region_first_base: _,
+        one_read_per_fragment,
     } = open;
+    let one_read_per_fragment = *one_read_per_fragment;
     for key in affected {
         // PANIC-FREE: every key in `affected` was either inserted
         // by `open_new` or returned by `find_overlapping` in the
@@ -3690,9 +3842,36 @@ pub(super) fn process_position(
         // barred for as long as the record lives, which is the whole point — the position
         // it lost at is walked past long before the record closes.
         for loser in mate_overlap_losers {
-            if !rec.mate_overlap_losers.contains(loser) {
-                rec.mate_overlap_losers.push(*loser);
+            if rec.mate_overlap_losers.contains(loser) {
+                continue;
             }
+            if one_read_per_fragment {
+                // See `OpenPileupRecordTable::one_read_per_fragment` for both steps.
+                //
+                // A barred read that has since left the active set has no chain id to
+                // compare, and needs none: its mate can no longer be contested against it.
+                let chain_of = |read_id: u32| {
+                    active_reads
+                        .get_by_read_id(read_id)
+                        .map(|active| active.chain_id)
+                };
+                let chain_id = chain_of(*loser);
+                if chain_id.is_some()
+                    && rec
+                        .mate_overlap_losers
+                        .iter()
+                        .any(|&barred| chain_of(barred) == chain_id)
+                {
+                    continue;
+                }
+                if let Some(previous) = rec.folded_reads.remove(*loser) {
+                    subtract_contribution(
+                        &mut rec.alleles[previous.allele_index].support,
+                        &previous.contribution,
+                    );
+                }
+            }
+            rec.mate_overlap_losers.push(*loser);
         }
         let OpenPileupRecord {
             alleles,
@@ -3878,6 +4057,7 @@ fn add_contribution(support: &mut AlleleSupportStats, c: &AlleleSupportStats) {
     support.low_quality += c.low_quality;
     support.mapq_sum += c.mapq_sum;
     support.mapq_sum_sq += c.mapq_sum_sq;
+    support.misplacement.add(&c.misplacement);
 }
 
 fn subtract_contribution(support: &mut AlleleSupportStats, c: &AlleleSupportStats) {
@@ -3935,6 +4115,7 @@ fn subtract_contribution(support: &mut AlleleSupportStats, c: &AlleleSupportStat
     support.low_quality = support.low_quality.saturating_sub(c.low_quality);
     support.mapq_sum = support.mapq_sum.saturating_sub(c.mapq_sum);
     support.mapq_sum_sq = support.mapq_sum_sq.saturating_sub(c.mapq_sum_sq);
+    support.misplacement.subtract(&c.misplacement);
 }
 
 /// Per-read BQ for an allele's quality contribution: min over
@@ -4014,8 +4195,12 @@ fn min_bq_for_read(window_events: &[ReadEvent], fallback_bq: u8) -> u8 {
 /// column paths agree on one read. §12's test asking for the *scaled* probabilities' mean to come
 /// back as the fitted rate belongs to the read likelihood, which is what applies the scale;
 /// nothing here does.
-pub(crate) fn minted_ln_read_error(base_quality: u8, mq_log_err: f64) -> f64 {
-    phred_to_ln_perr(base_quality).max(mq_log_err)
+pub(crate) fn minted_ln_read_error(
+    quality_errors: &RecalibrationTable,
+    base_quality: u8,
+    mq_log_err: f64,
+) -> f64 {
+    quality_errors.ln_error(base_quality).max(mq_log_err)
 }
 
 /// One read's contribution to the current walker position. The
@@ -4155,7 +4340,7 @@ mod tests {
             (0, -3.0, 0.0),
         ] {
             assert_eq!(
-                minted_ln_read_error(base_quality, mq_log_err),
+                minted_ln_read_error(&RecalibrationTable::identity(), base_quality, mq_log_err),
                 expected,
                 "Phred {base_quality} with mapping-quality log-error {mq_log_err}",
             );
@@ -4198,8 +4383,11 @@ mod tests {
         // Both paths now round to the type's step, so the comparison is between the two
         // rounded values — which is the whole point: it is exact, where comparing two `f64`
         // sums needed a tolerance.
-        let expected =
-            crate::types::SummedLogError::from_nats(minted_ln_read_error(BQ, MQ_LOG_ERR));
+        let expected = crate::types::SummedLogError::from_nats(minted_ln_read_error(
+            &RecalibrationTable::identity(),
+            BQ,
+            MQ_LOG_ERR,
+        ));
 
         // An ordinary column: one read, matching the reference, nothing to reconcile.
         let clean = drive_walker(
@@ -4234,6 +4422,57 @@ mod tests {
             general, expected,
             "the general fold charged the same read differently from the ordinary column",
         );
+    }
+
+    /// **A read's recalibration table decides its charge on both column paths.** The same two
+    /// walks as above, with the read's mapping term made negligible so its base term decides, run
+    /// once with the identity table and once with a table that doubles every error: on the
+    /// ordinary-column path and on the general fold, the doubled read is charged ln 2 more.
+    #[test]
+    fn a_doubled_table_doubles_the_charge_on_both_column_paths() {
+        use crate::locus_generation::pileup::tests::{MockFasta, drive_walker, snp_read};
+        const BQ: u8 = 33;
+        let doubled = std::sync::Arc::new(RecalibrationTable::scaled_identity(2.0));
+        let with_table = |mut read: PreparedRead, table: &std::sync::Arc<RecalibrationTable>| {
+            read.mq_log_err = -20.0;
+            read.quality_errors = std::sync::Arc::clone(table);
+            read
+        };
+        let identity = RecalibrationTable::shared_identity();
+
+        let ordinary = |table| {
+            let read = with_table(snp_read("clean", 1, b"ACGT", &[BQ; 4]), table);
+            drive_walker(vec![read], MockFasta::new("ACGT"))[1]
+                .reference_observation()
+                .q_sum
+                .nats()
+        };
+        let general = |table| {
+            let mut read = with_table(snp_read("deleting", 1, b"AT", &[BQ; 2]), table);
+            read.alignment_end = 4;
+            read.cigar = vec![CigarOp::Match(1), CigarOp::Deletion(2), CigarOp::Match(1)];
+            let loci = drive_walker(vec![read], MockFasta::new("ACGT"));
+            let record = loci
+                .iter()
+                .find(|locus| locus.reference_bases.len() > 1)
+                .expect("the deletion opens a record wider than one base");
+            record
+                .observations
+                .iter()
+                .find(|observed| observed.bases.len() < record.reference_bases.len())
+                .map(|observed| observed.q_sum.nats())
+                .expect("the deleting read shows fewer bases than the record spans")
+        };
+        let step = 1.0 / crate::types::SummedLogError::STEPS_PER_NAT as f64;
+        for (path, identity_charge, doubled_charge) in [
+            ("ordinary column", ordinary(&identity), ordinary(&doubled)),
+            ("general fold", general(&identity), general(&doubled)),
+        ] {
+            assert!(
+                (doubled_charge - identity_charge - std::f64::consts::LN_2).abs() <= step,
+                "{path}: {identity_charge} with the identity, {doubled_charge} doubled",
+            );
+        }
     }
 
     /// **How the general fold picks the quality it hands the mint: the smallest in the
@@ -4332,6 +4571,7 @@ mod tests {
                         .expect("one run of one position"),
                     aligned_end_exclusive: 2,
                     aligned_start: 1,
+                    class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
                 },
             );
         }
@@ -4346,6 +4586,74 @@ mod tests {
             next.folded_reads.capacity() >= held,
             "a record opened after one holding {held} reads has room for only {}",
             next.folded_reads.capacity(),
+        );
+    }
+
+    /// **The fingerprint prototype moves the reads of fingerprinted pairs to their fingerprinted
+    /// classes and changes nothing else** (`read_stray.md` §3.5): three reference pairs, two of
+    /// them sharing a difference 50 bases on. Without the fingerprint, or with the difference
+    /// among the sample's own variants, the split is the plain one.
+    #[test]
+    fn fingerprinted_pairs_move_to_their_fingerprinted_classes_at_close() {
+        use super::super::shared_differences::SharedDifferenceStore;
+        use crate::read::read_class::{ReadClassCode, ReadClassSplit};
+        let reference = fa(&"ACGT".repeat(40));
+        let close = |own: Option<&[(u32, u32)]>| -> ReadClassSplit {
+            let mut table = OpenPileupRecordTable::new();
+            let record = table.open_new(0, 1, 1, &reference).expect("record at 1");
+            for chain_id in 1..=3u64 {
+                record.folded_reads.insert(
+                    chain_id as u32,
+                    FoldedReadState {
+                        allele_index: 0,
+                        contribution: AlleleSupportStats {
+                            num_obs: 1,
+                            mapq_sum: 60,
+                            mapq_sum_sq: 3_600,
+                            ..AlleleSupportStats::default()
+                        },
+                        chain_id,
+                        read_group: ReadGroupId(0),
+                        witnessed: WitnessedRefPositions::from_half_open_runs([(1, 2)])
+                            .expect("one run of one position"),
+                        aligned_end_exclusive: 2,
+                        aligned_start: 1,
+                        class: ReadClassCode::TOP_IN_PLACE,
+                    },
+                );
+            }
+            let mut closed = Vec::new();
+            table.drain_aged_into(2, &mut closed);
+            let record = closed.pop().expect("the record at 1 closed");
+            let mut store = SharedDifferenceStore::default();
+            store.admit(0, 1, 1, vec![(51, 2)]);
+            store.admit(0, 1, 2, vec![(51, 2)]);
+            store.admit(0, 1, 3, vec![(60, 1)]);
+            let (locus, _, _) =
+                record.finalise_recycling_fingerprinted(own.map(|own| (&mut store, own)));
+            assert_eq!(locus.observations.len(), 1);
+            assert_eq!(locus.observations[0].num_obs, 3);
+            locus.observations[0].classes.clone()
+        };
+        let plain = close(None);
+        assert_eq!(
+            plain
+                .iter()
+                .map(|c| (c.class, c.reads, c.mapq_sum))
+                .collect::<Vec<_>>(),
+            vec![(ReadClassCode::TOP_IN_PLACE, 3, 180)]
+        );
+        assert_eq!(close(Some(&[(0, 51)])), plain);
+        let moved = close(Some(&[]));
+        assert_eq!(
+            moved
+                .iter()
+                .map(|c| (c.class, c.reads, c.mapq_sum))
+                .collect::<Vec<_>>(),
+            vec![
+                (ReadClassCode::TOP_IN_PLACE, 1, 60),
+                (ReadClassCode::TOP_IN_PLACE.with_fingerprint(), 2, 120),
+            ]
         );
     }
 
@@ -4955,7 +5263,10 @@ mod tests {
         let contig = "ACGTACGTACGTACGTACGTACGTA"; // 25 bases
         let read =
             |qname: &str, start: u32, end: u32, cigar: Vec<CigarOp>, seq: Vec<u8>| PreparedRead {
+                ln_placed: 0.0,
+                quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
                 differences: Vec::new(),
+                shift_lowered: Vec::new(),
                 chrom_id: 0,
                 alignment_start: start,
                 alignment_end: end,
@@ -4967,6 +5278,8 @@ mod tests {
                 is_reverse_strand: false,
                 qname: Arc::from(qname),
                 mate_role: MateRole::Solo,
+                mate: crate::read::read_class::MateGeometry::Unpaired,
+                class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
                 adaptor_boundary: None,
                 read_group: ReadGroupId(0),
             };
@@ -5120,7 +5433,10 @@ mod tests {
         seq: Vec<u8>,
     ) -> PreparedRead {
         PreparedRead {
+            ln_placed: 0.0,
+            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
             differences: Vec::new(),
+            shift_lowered: Vec::new(),
             chrom_id: 0,
             alignment_start: start,
             alignment_end: end,
@@ -5132,6 +5448,8 @@ mod tests {
             is_reverse_strand: false,
             qname: std::sync::Arc::from(qname),
             mate_role: MateRole::Solo,
+            mate: crate::read::read_class::MateGeometry::Unpaired,
+            class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
             adaptor_boundary: None,
             read_group: crate::types::ReadGroupId(0),
         }
@@ -6809,6 +7127,7 @@ mod tests {
     #[should_panic(expected = "subtract_contribution underflow")]
     fn subtract_contribution_panics_on_underflow_in_debug() {
         let mut s = AlleleSupportStats {
+            misplacement: crate::types::MisplacementTally::default(),
             num_obs: 1,
             q_sum: 0.0,
             fwd: 1,
@@ -6818,6 +7137,7 @@ mod tests {
             mapq_sum_sq: 0,
         };
         let c = AlleleSupportStats {
+            misplacement: crate::types::MisplacementTally::default(),
             num_obs: 5,
             q_sum: 0.0,
             fwd: 0,
@@ -6833,6 +7153,7 @@ mod tests {
     #[test]
     fn subtract_contribution_saturates_u32_fields_to_zero_in_release() {
         let mut s = AlleleSupportStats {
+            misplacement: crate::types::MisplacementTally::default(),
             num_obs: 1,
             q_sum: -1.0,
             fwd: 1,
@@ -6842,6 +7163,7 @@ mod tests {
             mapq_sum_sq: 0,
         };
         let c = AlleleSupportStats {
+            misplacement: crate::types::MisplacementTally::default(),
             num_obs: 5,
             q_sum: -1.0,
             fwd: 5,
@@ -6866,6 +7188,7 @@ mod tests {
         // the new one. When old == new, the bucket must end up
         // unchanged.
         let mut bucket = AlleleSupportStats {
+            misplacement: crate::types::MisplacementTally::default(),
             num_obs: 7,
             q_sum: -3.0,
             fwd: 4,
@@ -6875,6 +7198,7 @@ mod tests {
             mapq_sum_sq: 0,
         };
         let c = AlleleSupportStats {
+            misplacement: crate::types::MisplacementTally::default(),
             num_obs: 1,
             q_sum: -2.0,
             fwd: 1,

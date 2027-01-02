@@ -152,13 +152,20 @@ fn no_record_holds_a_star(records: &[VcfRecord]) {
 #[test]
 fn a_flank_half_written_as_a_substitution_is_absorbed_into_the_str_record() {
     let mut gathering = EdgeDeletionGathering::default();
-    let tract = a_tract_widened_right(&[(&[1, 2], 30.0)]);
+    let mut tract = a_tract_widened_right(&[(&[1, 2], 30.0)]);
+    let shares = vec![crate::stutter_shares::StutterShares::new(0.2, 0.05)];
+    tract.set_stutter_shares(shares.clone());
     let out = written(
         &mut gathering,
         vec![tract.clone(), a_snp_at_110(&[(&[0, 1], 40.0)])],
     );
     assert_eq!(out.len(), 1, "one record: {out:?}");
     assert_eq!(alleles(&out[0]), alleles(&tract));
+    assert_eq!(
+        out[0].stutter_shares(),
+        shares,
+        "what stutter moves between the STR record's alleles goes with them"
+    );
     assert_eq!(genotypes(&out[0]), vec![Some(vec![1, 2])]);
     assert_eq!(
         out[0].sample_columns()[0].call.genotype_quality(),

@@ -21,7 +21,11 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::{PspReadError, PspWriteError};
+use crate::psp::recalibration_section::{
+    RecalibrationRecord, WireRecalibration, check_recalibration,
+};
 use crate::psp::segmentation_section::{self, REPEAT_GROUND_KEY, WireSegmentation};
+use crate::read::misplacement::ReadStray;
 use crate::reference_info::format_md5_hex;
 use crate::segmentation_inputs::SegmentationInputs;
 use crate::types::{Bp, ReadGroupId};
@@ -68,6 +72,15 @@ pub struct Header {
     /// nothing refuses on it. `cohort_merge.md` §13 is the consumer; it reads this at
     /// open.
     pub observation_reach_ceiling_bp: Bp,
+    /// **Which misplacement model the walk ran under** (`read_stray.md` §6; format 1.6): under
+    /// [`ReadStray::On`] a reference read at a homozygous-alternative site is charged its
+    /// unexplained differences, so the records' misplacement sums mean something else, and a run
+    /// mixing files of the two kinds can say so. Written as `read-stray = "on"` or `"off"`.
+    pub read_stray: ReadStray,
+    /// **The sample's base-quality recalibration**: what the first pass measured for each read
+    /// group and the table its reads were charged by when the records were written
+    /// ([`crate::psp::recalibration_section`]; format 1.4).
+    pub base_quality_recalibration: RecalibrationRecord,
     /// What produced the file and what it ran with.
     pub writer: WriterProvenance,
     /// The ground the sample was analysed over, and what the segmentation that shaped
@@ -160,6 +173,15 @@ pub struct WriterProvenance {
     pub tool: String,
     /// Its version string.
     pub version: String,
+    /// **The commit the program was built from**, as the build recorded it
+    /// (`cli::provenance::BUILD_COMMIT`): the last commit that changed anything the
+    /// binary is compiled from, followed by `-dirty` where a source had an uncommitted change,
+    /// or `unknown` where the build could not ask git. Written as `commit` in `[writer]`.
+    ///
+    /// `None` for a file that has no such key: one written before 2026-12-24, when the key was
+    /// added without a new format number. Recorded and compared by nothing; a calling run names
+    /// it in its log.
+    pub commit: Option<String>,
     /// Which subcommand of it wrote the file.
     pub subcommand: String,
     /// The alignment files the records were gathered from, **basenames only** — no
@@ -508,7 +530,43 @@ pub const MAX_HEADER_BODY_BYTES: u64 = (16 * 1024 * 1024) - HEADER_FRAMING_BYTES
 /// from the reference (`hidden_paralog_filter.md` §12). A 1.2 psp carries none, and a run from it
 /// would apply the hidden-duplication filter's shared-difference rule to nothing without saying
 /// so, so it is refused.
-pub const FORMAT_VERSION: (u16, u16) = (1, 3);
+///
+/// **1.4 since 2026-12-09** (branch `bq-recal`), when the header gained
+/// `[base-quality-recalibration]`: each read group's recalibration table, which every record's
+/// errors were charged by (`base_quality_recalibration.md` §3.4). A 1.3 psp's errors were charged
+/// at the stated qualities and calling scaled them by a fitted multiplier, which a 1.4 run no
+/// longer applies, so it is refused.
+///
+/// **1.5 since 2026-12-11** (branch `read-weight`), when each record body gained
+/// `observation-misplacement`: how likely each observation's reads are to have come from another
+/// copy of the sequence, which the likelihood weighs the reads by (`read_likelihoods.md` §2.1,
+/// §2.3). A 1.4 psp folded that chance into `q_sum` as a larger error, so its reads would be
+/// charged it once there and never weighed by it; it is refused.
+///
+/// **1.6 since 2026-12-13** (branch `read-stray`), when each record body gained
+/// `observation-read-classes`: each observation's reads split by read class, MAPQ class and mate
+/// placement (`read_stray.md` §3.4), and the header's recalibration rows gained each read group's
+/// shape, what its reads were classed against, and the header a `read-stray` key saying which
+/// misplacement model the walk ran under. A 1.5 psp carries no classes, and the read-stray model
+/// reads its reads by class, so it is refused.
+///
+/// **1.7 since 2026-12-16** (branch `read-stray`), when each record body gained
+/// `observation-shared-difference-masks`: which of an observation's shared differences each of its
+/// read pairs carries. A 1.6 psp carries none, and the share-of-pairs rule would see no pair carry
+/// anything, so it is refused.
+///
+/// **1.8 since 2026-12-20** (branch `day-merge`), when two overlapping mates of one read pair
+/// became one read at the positions both cover (`locus_generation_pileup.md` §5;
+/// `MateOverlapRule::FragmentPosterior`). The layout is unchanged; what an observation's
+/// read counts and summed errors hold is not: a 1.7 psp counts such a fragment as two reads, one
+/// at the mates' summed quality and one at Phred 0, and calling it beside 1.8 psps would mix the
+/// two countings in one cohort, so it is refused.
+///
+/// **Still 1.8 after 2026-12-24**, when the header's text gained the build's commit
+/// ([`WriterProvenance::commit`]) and the read-preparation settings
+/// (`run::read_preparation_provenance`). No record changed, and a 1.8 psp without them is read
+/// and reported as not recording them, so no number was needed to refuse it.
+pub const FORMAT_VERSION: (u16, u16) = (1, 8);
 
 /// The largest integer a TOML value can carry: TOML's integer is signed 64-bit.
 ///
@@ -735,8 +793,11 @@ impl Header {
         if format_version.1 < FORMAT_VERSION.1 {
             return Err(written_by_another_pvc(format!(
                 "this pvc reads format {}.{} or a later {}.x; earlier psps lack the chain-id base \
-                 read-backed phase needs, type their repeats without their flank window, or carry no \
-                 shared differences",
+                 read-backed phase needs, type their repeats without their flank window, carry no \
+                 shared differences, charge their reads without a base-quality recalibration, \
+                 fold a read's misplacement into its error, carry no read classes, carry no \
+                 shared-difference masks, or count two overlapping mates of a read pair as two \
+                 reads",
                 FORMAT_VERSION.0, FORMAT_VERSION.1, FORMAT_VERSION.0
             )));
         }
@@ -838,6 +899,10 @@ fn check_rules(header: &Header) -> Result<(), BrokenRule> {
     }
     check_contigs(&header.contigs)?;
     check_read_groups(&header.read_groups)?;
+    check_recalibration(&header.base_quality_recalibration, header.read_groups.len())?;
+    if let Some(commit) = &header.writer.commit {
+        check_no_control_characters("writer.commit", commit)?;
+    }
     check_basename("writer.input-reference", &header.writer.input_reference)?;
     for input in &header.writer.input_alignments {
         check_basename("writer.input-alignments", input)?;
@@ -1190,17 +1255,27 @@ struct WireHeader {
     // A bare value, so it must sit with the other top-level scalars, before the first
     // table opens.
     observation_reach_ceiling_bp: u64,
+    read_stray: WireReadStray,
     reference: WireReference,
     #[serde(default)]
     contig: Vec<WireContig>,
     #[serde(default)]
     read_group: Vec<WireReadGroup>,
     writer: WireWriter,
+    base_quality_recalibration: WireRecalibration,
     // Before the manifest, deliberately: the manifest's field declarations close the
     // body, so tests (and people) can cut a body at `[[manifest.field]]` and keep every
     // other section intact.
     segmentation: WireSegmentation,
     manifest: WireManifest,
+}
+
+/// The `read-stray` key's two values; any other is refused as the TOML is read.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum WireReadStray {
+    On,
+    Off,
 }
 
 /// One `[[read-group]]` row: the `@RG ID`, the library, and the walk-local number.
@@ -1238,6 +1313,9 @@ struct WireContig {
 struct WireWriter {
     tool: String,
     version: String,
+    // Absent from a file written before the key existed, and read as "not recorded".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commit: Option<String>,
     subcommand: String,
     input_alignments: Vec<String>,
     input_reference: String,
@@ -1291,14 +1369,20 @@ impl From<&Header> for WireHeader {
             contigs,
             read_groups,
             observation_reach_ceiling_bp,
+            read_stray,
             segmentation_inputs,
             writer,
+            base_quality_recalibration,
             manifest,
         } = header;
         WireHeader {
             format_version: format!("{}.{}", format_version.0, format_version.1),
             sample: sample.clone(),
             observation_reach_ceiling_bp: observation_reach_ceiling_bp.get(),
+            read_stray: match read_stray {
+                ReadStray::On => WireReadStray::On,
+                ReadStray::Off => WireReadStray::Off,
+            },
             reference: WireReference {
                 name: reference.name.clone(),
                 md5: reference.md5.map(format_md5_hex),
@@ -1322,6 +1406,7 @@ impl From<&Header> for WireHeader {
             writer: WireWriter {
                 tool: writer.tool.clone(),
                 version: writer.version.clone(),
+                commit: writer.commit.clone(),
                 subcommand: writer.subcommand.clone(),
                 input_alignments: writer.input_alignments.clone(),
                 input_reference: writer.input_reference.clone(),
@@ -1329,6 +1414,7 @@ impl From<&Header> for WireHeader {
                 created: writer.created,
                 parameters: writer.parameters.clone(),
             },
+            base_quality_recalibration: WireRecalibration::from(base_quality_recalibration),
             manifest: WireManifest {
                 genomic_block_size_bp: manifest.genomic_block_size_bp.get(),
                 block_byte_ceiling: manifest.block_byte_ceiling,
@@ -1411,13 +1497,19 @@ impl WireHeader {
             format_version,
             sample: self.sample,
             observation_reach_ceiling_bp: Bp(self.observation_reach_ceiling_bp),
+            read_stray: match self.read_stray {
+                WireReadStray::On => ReadStray::On,
+                WireReadStray::Off => ReadStray::Off,
+            },
             reference,
             contigs,
             read_groups,
             segmentation_inputs,
+            base_quality_recalibration: RecalibrationRecord::from(self.base_quality_recalibration),
             writer: WriterProvenance {
                 tool: self.writer.tool,
                 version: self.writer.version,
+                commit: self.writer.commit,
                 subcommand: self.writer.subcommand,
                 input_alignments: self.writer.input_alignments,
                 input_reference: self.writer.input_reference,
@@ -1670,6 +1762,12 @@ pub(crate) fn read_groups_for_tests() -> Vec<ReadGroupIdentity> {
     ]
 }
 
+/// The header fixture the header's own tests use, for other modules' tests of one of its sections.
+#[cfg(test)]
+pub(crate) fn a_written_header_for_tests() -> Header {
+    tests::a_written_header()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1680,7 +1778,7 @@ mod tests {
 
     /// A header that says what a real tomato run says, minus the eleven contigs the shape of
     /// these tests does not need.
-    fn a_written_header() -> Header {
+    pub(super) fn a_written_header() -> Header {
         let contigs = vec![
             ContigIdentity {
                 name: "SL4.0ch00".to_string(),
@@ -1703,10 +1801,15 @@ mod tests {
             segmentation_inputs: segmentation_section::segmentation_inputs_for_tests(&contigs),
             contigs,
             read_groups: read_groups_for_tests(),
+            base_quality_recalibration: crate::psp::RecalibrationRecord::stated_for_tests(
+                read_groups_for_tests().len(),
+            ),
             observation_reach_ceiling_bp: Bp(4_000),
+            read_stray: ReadStray::Off,
             writer: WriterProvenance {
                 tool: "ng".to_string(),
                 version: "0.1.0".to_string(),
+                commit: Some("0123456789abcdef0123456789abcdef01234567".to_string()),
                 subcommand: "pileup".to_string(),
                 input_alignments: vec!["SRR7279481.cram".to_string()],
                 input_reference: "S_lycopersicum_chromosomes.4.00.fa".to_string(),
@@ -2072,7 +2175,13 @@ mod tests {
         assert_eq!(&bytes[..4], b"NGP\n");
         let body = body_of(&bytes);
         for expected in [
-            "format-version = \"1.3\"",
+            "format-version = \"1.8\"",
+            "read-stray = \"off\"",
+            // Each read group's shape, in its recalibration row (format 1.6).
+            "top-mapq = 60",
+            "fragment-bound = ",
+            "fragment-bound-measured = false",
+            "paired = true",
             "sample = \"SRR7279481\"",
             "genomic-block-size-bp = 100000",
             "look-back-window-log = 15",
@@ -2145,6 +2254,52 @@ mod tests {
         assert!(body.contains("realign = true"), "body was: {body}");
     }
 
+    /// The build that wrote the file is named in `[writer]`, beside the version, by its commit.
+    #[test]
+    fn the_commit_of_the_build_is_written_beside_the_version() {
+        let bytes = a_written_header().encode().expect("a valid header encodes");
+        let body = body_of(&bytes);
+        assert!(
+            body.contains(
+                "version = \"0.1.0\"\ncommit = \"0123456789abcdef0123456789abcdef01234567\"\n"
+            ),
+            "body was: {body}"
+        );
+    }
+
+    /// **A psp written before the commit was recorded still reads, and says it records none.**
+    /// The key was added on 2026-12-24 without a new format number, so every 1.8 file written
+    /// before that day has no `commit` line.
+    #[test]
+    fn a_header_without_the_commit_reads_as_not_recorded() {
+        let mut written = a_written_header();
+        let bytes = written.encode().expect("a valid header encodes");
+        let with_the_commit = body_of(&bytes);
+        let body = with_the_commit.replace(
+            "commit = \"0123456789abcdef0123456789abcdef01234567\"\n",
+            "",
+        );
+        assert_ne!(body, with_the_commit, "the fixture must carry the line");
+
+        let (read_back, _) = decoded(&framed(&body)).expect("the older header reads");
+        assert_eq!(read_back.writer.commit, None);
+        written.writer.commit = None;
+        assert_eq!(read_back, written, "nothing else of the header changes");
+        // And written again it has no such line: a file that records no commit is not given
+        // an invented one.
+        let again = read_back.encode().expect("encodes");
+        assert!(!body_of(&again).contains("commit = "));
+    }
+
+    /// A commit that could add lines to the header's text is refused, as any other string is.
+    #[test]
+    fn a_commit_holding_a_newline_is_refused() {
+        let mut header = a_written_header();
+        header.writer.commit = Some("abc\nsample = \"another\"".to_string());
+        let error = refusal(header.encode(), "a commit with a newline");
+        assert!(format!("{error}").contains("writer.commit"), "{error}");
+    }
+
     /// Goal 5 is that the same sample gathered at any worker count gives the same bytes, so
     /// nothing in the header may depend on the order a map happened to be filled in. The
     /// parameters are built here in reverse alphabetical order and inserted one at a time,
@@ -2198,6 +2353,37 @@ mod tests {
         }
     }
 
+    /// **A psp of the minor before this one is refused, and told why and what to do.** A 1.7 psp
+    /// has this format's layout, but counts two overlapping mates of a read pair as two reads
+    /// where this pvc counts one (format 1.8), so it must not be called beside 1.8 psps.
+    #[test]
+    fn a_psp_of_the_minor_before_is_refused_and_told_to_be_written_again() {
+        let written = a_written_header();
+        let bytes = written.encode().expect("a valid header encodes");
+        let current = format!(
+            "format-version = \"{}.{}\"",
+            FORMAT_VERSION.0, FORMAT_VERSION.1
+        );
+        let before = format!(
+            "format-version = \"{}.{}\"",
+            FORMAT_VERSION.0,
+            FORMAT_VERSION.1 - 1
+        );
+        let body = body_of(&bytes);
+        assert!(body.contains(&current), "{body}");
+        match decoded(&framed(&body.replace(&current, &before))) {
+            Err(refused @ PspReadError::WrittenByAnotherPvc { found, .. }) => {
+                assert_eq!(found, (FORMAT_VERSION.0, FORMAT_VERSION.1 - 1));
+                let message = refused.to_string();
+                assert!(
+                    message.contains("overlapping mates") && message.contains("generate-psps"),
+                    "{message}"
+                );
+            }
+            other => panic!("expected WrittenByAnotherPvc, got {other:?}"),
+        }
+    }
+
     /// **A psp from before 2026-10-11 also says 1.x**, and its records are laid out
     /// differently, so its version cannot tell it from this format. It lacks
     /// `segmentation.repeat-ground`, and that is checked straight after the version: such a
@@ -2212,7 +2398,7 @@ mod tests {
             .filter(|line| !line.starts_with("repeat-ground"))
             .map(|line| format!("{line}\n"))
             .collect();
-        let an_older_layout = "format-version = \"1.3\"\n\
+        let an_older_layout = "format-version = \"1.8\"\n\
                                sample = 7\n\
                                [segmentation]\n\
                                whatever-1-2-had = true\n";
@@ -2237,10 +2423,10 @@ mod tests {
         let mut written = a_written_header();
         let bytes = written.encode().expect("a valid header encodes");
         let body = body_of(&bytes)
-            .replace("format-version = \"1.3\"", "format-version = \"1.5\"")
+            .replace("format-version = \"1.8\"", "format-version = \"1.9\"")
             .replace("sample = ", "a-key-a-later-minor-added = 4000\nsample = ");
 
-        written.format_version = (1, 5);
+        written.format_version = (1, 9);
         let (read_back, _) = decoded(&framed(&body)).expect("a later minor of this major reads");
         assert_eq!(
             read_back, written,
@@ -2255,9 +2441,9 @@ mod tests {
     fn the_writer_refuses_to_stamp_a_version_it_does_not_produce() {
         let mut header = a_written_header();
         header.format_version = (2, 1);
-        let refused = header.encode().expect_err("this writer produces 1.3");
+        let refused = header.encode().expect_err("this writer produces 1.8");
         assert!(
-            refused.to_string().contains("produces 1.3"),
+            refused.to_string().contains("produces 1.8"),
             "got {refused}"
         );
     }
@@ -3070,13 +3256,13 @@ mod tests {
         }
     }
 
-    /// **The record's own fields, and which two of the thirty-five are lists.** A count and
+    /// **The record's own fields, and which two of the thirty-eight are lists.** A count and
     /// the names, so a field changing shape has to be changed here on purpose — the two halves
     /// of the chain-id column are the only counted runs a record carries.
     #[test]
     fn exactly_two_of_the_records_fields_are_lists() {
         let fields = crate::psp::record::record_fields();
-        assert_eq!(fields.len(), 35);
+        assert_eq!(fields.len(), 38);
         let lists: Vec<&str> = fields
             .iter()
             .filter(|field| field.shape() == FieldShape::List)

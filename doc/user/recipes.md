@@ -28,12 +28,19 @@ You can set F instead of estimating it: for instance, to set F to 0 in every sam
 pvc estimate-parameters --reference genome.fa --psp psps/ --output cohort.parameters.toml
 ```
 
+After estimating the parameters, this command looks for the inbreeding segments of each sample
+([Methods § 7](methods.md#inbreeding-segments)). It stores them in a file beside the parameters
+file and adds an `[autozygosity]` section to the parameters file. Keep the two files together.
+
 Call the variants.
 
 ```
 pvc call-from-psps --reference genome.fa --psp psps/ \
     --parameters cohort.parameters.toml --output calls.vcf.gz
 ```
+
+This command calls with the inbreeding segments stored beside the parameters file. To call with
+one F per sample instead, add `--no-inbreeding-segments`.
 
 If the cohort has many samples, you might need to raise the open-file limit for the calling
 step: `call-from-psps` keeps one file open per sample. pvc checks the limit before starting and
@@ -93,8 +100,8 @@ On a smaller machine, lower it.
 
 ## A large cohort on a cluster
 
-Each sample is processed on its own up to its psp file, the parameters are estimated once for
-the whole cohort, and each chromosome is then called on its own.
+Each sample is processed on its own up to its psp file, the parameters and the inbreeding segments
+are estimated once for the whole cohort, and each chromosome is then called on its own.
 
 1. One job per sample, writing that sample's psp over the whole genome:
 
@@ -102,7 +109,7 @@ the whole cohort, and each chromosome is then called on its own.
 pvc generate-psps --reference genome.fa --alignment S1.cram --output-dir psps/
 ```
 
-2. One job estimating the parameters, over every psp:
+2. One job estimating the parameters and the inbreeding segments, over every psp:
 
 ```
 pvc estimate-parameters --reference genome.fa --psp psps/ \
@@ -110,7 +117,8 @@ pvc estimate-parameters --reference genome.fa --psp psps/ \
 ```
 
 One estimate for the whole genome gives the rarer STR classes more data than one estimate per
-chromosome would.
+chromosome would. This job also writes the inbreeding segments, in a file beside the parameters
+file.
 
 3. One BED per chromosome, from the reference's index. Small contigs can go together in one
 BED.
@@ -120,7 +128,8 @@ mkdir -p beds
 awk -v OFS='\t' '{ print $1, 0, $2 > ("beds/" $1 ".bed") }' genome.fa.fai
 ```
 
-4. One calling job per chromosome, each reading the same psps:
+4. One calling job per chromosome, each reading the same psps, the same parameters file and the
+inbreeding segments beside it:
 
 ```
 pvc call-from-psps --reference genome.fa --psp psps/ --parameters cohort.parameters.toml \
@@ -129,6 +138,10 @@ pvc call-from-psps --reference genome.fa --psp psps/ --parameters cohort.paramet
 
 Give each job its own `--log`, or its own output directory, so that no two jobs write to the
 same log. A job reads only its own chromosome's part of each psp.
+
+The calling jobs can run at the same time: they only read the parameters file and the
+segments. If the psps change, repeat step 2: pvc refuses segments that were estimated for other
+psps or other parameters.
 
 5. Join the chromosomes, in the reference's order:
 

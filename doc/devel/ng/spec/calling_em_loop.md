@@ -15,6 +15,12 @@ record of what they do, not a proposal to change them — `src/ssr/` and `src/va
 production, deleted on 2026-09-13; the paths above name them at commit `d9e7b076`, the last that
 held them.*
 
+**Since 2026-12-11 the loop no longer calls ordinary two-allele sites** in the shipped
+configuration: those are called from the exact leave-one-out posterior
+([`calling_exact_posterior.md`](calling_exact_posterior.md)), which needs no iteration and has no
+echo of a sample's own reads through the cohort. The loop still calls repeat tracts, sites with
+three or more alleles, and every site of a run with genetic groups or a fitted contamination.
+
 ---
 
 ## 1. What this is

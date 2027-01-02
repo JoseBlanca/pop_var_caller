@@ -570,7 +570,10 @@ mod tests {
 
     fn make_read(qname: &str, mate_role: MateRole, alignment_start: u32) -> PreparedRead {
         PreparedRead {
+            ln_placed: 0.0,
+            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
             differences: Vec::new(),
+            shift_lowered: Vec::new(),
             chrom_id: 0,
             alignment_start,
             alignment_end: alignment_start + 99,
@@ -581,6 +584,8 @@ mod tests {
             is_reverse_strand: false,
             qname: Arc::from(qname),
             mate_role,
+            mate: crate::read::read_class::MateGeometry::Unpaired,
+            class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
             adaptor_boundary: None,
             mapq: 60,
             read_group: ReadGroupId(0),

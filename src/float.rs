@@ -41,6 +41,55 @@ pub fn ln(x: f64) -> f64 {
     libm::log(x)
 }
 
+/// **[`ln`] of every value of an array**, with the same bits, several values an instruction.
+///
+/// The steps of `libm`'s `log` for a positive normal number, which have no branch, so the compiler
+/// can take them for two or four values at once. A value they do not hold for — zero, subnormal,
+/// negative, infinite or NaN — goes through [`ln`] itself.
+#[inline]
+pub fn ln_each<const N: usize>(values: [f64; N]) -> [f64; N] {
+    // libm's own constants (`log.rs`), by their bits.
+    const LN2_HI: f64 = f64::from_bits(0x3fe6_2e42_fee0_0000);
+    const LN2_LO: f64 = f64::from_bits(0x3dea_39ef_3579_3c76);
+    const LG1: f64 = f64::from_bits(0x3fe5_5555_5555_5593);
+    const LG2: f64 = f64::from_bits(0x3fd9_9999_9997_fa04);
+    const LG3: f64 = f64::from_bits(0x3fd2_4924_9422_9359);
+    const LG4: f64 = f64::from_bits(0x3fcc_71c5_1d8e_78af);
+    const LG5: f64 = f64::from_bits(0x3fc7_4664_96cb_03de);
+    const LG6: f64 = f64::from_bits(0x3fc3_9a09_d078_c69f);
+    const LG7: f64 = f64::from_bits(0x3fc2_f112_df3e_5244);
+    /// The high word of `√2/2`: a value is scaled by a power of two into `[√2/2, √2]`.
+    const SQRT_HALF_HIGH: u64 = 0x3fe6_a09e;
+    /// `2⁵²`: a whole number below it, written in this number's low bits, is that number added.
+    const TWO_TO_52: f64 = f64::from_bits(0x4330_0000_0000_0000);
+
+    let mut logs = [0.0; N];
+    for (log, value) in logs.iter_mut().zip(values) {
+        let bits = value.to_bits();
+        let high = (bits >> 32).wrapping_add(0x3ff0_0000 - SQRT_HALF_HIGH);
+        // The exponent, as a double without an integer conversion, which SSE2 cannot do in lanes.
+        let exponent =
+            f64::from_bits(TWO_TO_52.to_bits() | ((high >> 20) & 0xfff)) - (TWO_TO_52 + 1023.0);
+        let scaled = (((high & 0x000f_ffff) + SQRT_HALF_HIGH) << 32) | (bits & 0xffff_ffff);
+        let f = f64::from_bits(scaled) - 1.0;
+        let half_square = 0.5 * f * f;
+        let s = f / (2.0 + f);
+        let z = s * s;
+        let w = z * z;
+        let even = w * (LG2 + w * (LG4 + w * LG6));
+        let odd = z * (LG1 + w * (LG3 + w * (LG5 + w * LG7)));
+        *log = s * (half_square + (odd + even)) + exponent * LN2_LO - half_square
+            + f
+            + exponent * LN2_HI;
+    }
+    for (log, value) in logs.iter_mut().zip(values) {
+        if !(value.is_normal() && value > 0.0) {
+            *log = ln(value);
+        }
+    }
+    logs
+}
+
 /// `e` raised to `x`.
 ///
 /// **Computed by table lookup, not by `libm::exp`**: the algorithm glibc and musl use, written in
@@ -155,7 +204,6 @@ pub fn log_sum_exp_2(a: f64, b: f64) -> f64 {
     larger + ln(exp(a - larger) + exp(b - larger))
 }
 
-#[cfg(test)]
 /// `eˣ − 1`, accurate when `x` is near zero.
 #[inline]
 pub fn exp_m1(x: f64) -> f64 {
@@ -235,6 +283,43 @@ mod tests {
             })
             .collect();
         assert!(moved.is_empty(), "outputs moved:\n{}", moved.join("\n"));
+    }
+
+    /// [`ln_each`] gives [`ln`]'s bits: over every exponent, around 1 and the two ends of the
+    /// range its values are scaled to, and on the values that go through [`ln`] itself.
+    #[test]
+    fn ln_each_gives_the_bits_of_ln() {
+        let mut values = vec![
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            f64::MIN_POSITIVE,
+            f64::MIN_POSITIVE / 8.0,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+        ];
+        for centre in [1.0_f64, 0.5_f64.sqrt(), 2.0_f64.sqrt(), 2.0] {
+            values.extend((0..2_000).map(|i| f64::from_bits(centre.to_bits() - 1_000 + i)));
+        }
+        let mut state = 7_u64;
+        for exponent in 1..2047_u64 {
+            for _ in 0..200 {
+                state = crate::splitmix::splitmix64(state);
+                values.push(f64::from_bits((exponent << 52) | (state >> 12)));
+            }
+        }
+        for &chunk in values.as_chunks::<8>().0 {
+            let chunk = black_box(chunk);
+            for (value, log) in chunk.into_iter().zip(ln_each(chunk)) {
+                let one = ln(value);
+                assert!(
+                    log.to_bits() == one.to_bits() || (log.is_nan() && one.is_nan()),
+                    "ln({value:e}) = {log:e} for {one:e}"
+                );
+            }
+        }
     }
 
     /// Recorded on 2026-09-14 on macOS (aarch64) and in the Linux container (aarch64, glibc); both

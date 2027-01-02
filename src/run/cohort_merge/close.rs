@@ -18,10 +18,14 @@
 //! The cohort total is still reported on each closed locus, as the locus's size in
 //! evidence rather than as a decision.
 
+use std::collections::VecDeque;
+use std::sync::Arc;
+
 use super::MaxCohortLocusSpan;
 use super::observation_cache::{LocusSummary, WindowedCohort};
 use crate::cohort_observation::MinAltReads;
 use crate::locus_generation::{LocusKind, SampleLocusObservations};
+use crate::segment_detection::file::DuplicatedSegments;
 use crate::types::{GenomePosition, GenomeRegion};
 
 /// One sample's observations inside one cohort locus — a borrowed run, never copied
@@ -72,6 +76,10 @@ impl MemberRange {
 pub struct ClosedLocusRanges {
     /// First position to furthest reach.
     pub region: GenomeRegion,
+    /// **Where the locus began as the whole cohort's records closed it**, which is what decides
+    /// the builder it belongs to. `region`'s first base, but for a locus closed again without the
+    /// samples in their duplicated segments, which may begin further on.
+    pub began_at: GenomePosition,
     /// The samples that covered it, in ascending sample order, as ranges into the window.
     pub members: Vec<MemberRange>,
     /// The cohort's non-reference reads over the locus.
@@ -699,6 +707,13 @@ pub struct LocusCloser<'a> {
     /// locus allocates exactly as it did before. Tests and probes that collect every locus
     /// keep every vector, and pay what they always paid.
     spare_members: Vec<MemberRange>,
+    /// Each sample's duplicated segments; empty for a run without segments.
+    duplicated: &'a [Arc<DuplicatedSegments>],
+    /// The samples with a duplicated segment on the ground of this walk, ascending. **Empty on
+    /// nearly all of it**, and then a closed locus is handed out without a look at the segments.
+    carriers: Vec<usize>,
+    /// The loci a closed one gave when it was closed again, still to be handed out.
+    closed_again: VecDeque<ClosedLocusRanges>,
 }
 
 impl<'a> LocusCloser<'a> {
@@ -733,6 +748,7 @@ impl<'a> LocusCloser<'a> {
         Self::over_parts(
             Some(observations_per_sample),
             None,
+            &[],
             max_cohort_locus_span,
             min_alt_reads,
         )
@@ -753,6 +769,7 @@ impl<'a> LocusCloser<'a> {
         Self::over_parts(
             window.observations,
             window.summaries.map(<[&[LocusSummary]]>::to_vec),
+            window.duplicated,
             max_cohort_locus_span,
             min_alt_reads,
         )
@@ -763,6 +780,7 @@ impl<'a> LocusCloser<'a> {
     fn over_parts(
         observations_per_sample: Option<&[&'a [SampleLocusObservations]]>,
         summaries_per_sample: Option<Vec<&'a [LocusSummary]>>,
+        duplicated: &'a [Arc<DuplicatedSegments>],
         max_cohort_locus_span: MaxCohortLocusSpan,
         min_alt_reads: MinAltReads,
     ) -> Self {
@@ -787,7 +805,7 @@ impl<'a> LocusCloser<'a> {
             };
             first.map(LocusSummary::start_position)
         }));
-        Self {
+        let mut walk = Self {
             cursors: vec![0; samples],
             cursors_at_open: vec![0; samples],
             alt_reads_per_sample: vec![0; samples],
@@ -798,7 +816,125 @@ impl<'a> LocusCloser<'a> {
             max_cohort_locus_span,
             min_alt_reads,
             spare_members: Vec::new(),
+            duplicated,
+            carriers: Vec::new(),
+            closed_again: VecDeque::new(),
+        };
+        if !duplicated.is_empty() {
+            walk.carriers = walk.carriers_on_this_ground();
         }
+        walk
+    }
+
+    /// The samples with records here and a duplicated segment that touches the ground from the
+    /// first of the cohort's records to the last.
+    fn carriers_on_this_ground(&self) -> Vec<usize> {
+        let ends_of = |sample: usize| match &self.summaries_per_sample {
+            Some(summaries) => Some((*summaries[sample].first()?, *summaries[sample].last()?)),
+            None => {
+                let records = self.observations_per_sample.get(sample)?;
+                Some((
+                    LocusSummary::of(records.first()?),
+                    LocusSummary::of(records.last()?),
+                ))
+            }
+        };
+        let samples = 0..self.cursors.len();
+        let (Some(first), Some(last)) = (
+            samples
+                .clone()
+                .filter_map(|it| ends_of(it).map(|(first, _)| first.start_position()))
+                .min(),
+            samples
+                .clone()
+                .filter_map(|it| ends_of(it).map(|(_, last)| last.reach_position()))
+                .max(),
+        ) else {
+            return Vec::new();
+        };
+        samples
+            .filter(|&sample| {
+                let segments = &self.duplicated[sample];
+                let touched = if first.contig == last.contig {
+                    segments.touch(
+                        first.contig.get(),
+                        first.position.get(),
+                        last.position.get(),
+                    )
+                } else {
+                    // Several contigs: every sample with a segment is looked at locus by locus.
+                    !segments.is_empty()
+                };
+                touched && ends_of(sample).is_some()
+            })
+            .collect()
+    }
+
+    /// **Leave out of `locus` each sample one of whose duplicated segments touches it**, whole:
+    /// none of its records of the locus stays, whichever of them the segment touches.
+    ///
+    /// The merge takes ground a sample has no record on, beside records it has, as ground where
+    /// its reads matched the reference. So a sample with part of its records of a locus would be
+    /// called from alleles it did not show: at a deletion that crosses a segment's end, as
+    /// reference.
+    ///
+    /// **The records of the other samples are then closed again**, by the same walk: the locus may
+    /// be narrower without the ones left out, fall apart in several, or be too quiet. What comes
+    /// out is what the walk gives over a cohort without those samples.
+    fn without_its_carriers(&mut self, locus: ClosedLocusRanges) -> ClosedLocusRanges {
+        let is_left_out = |sample: usize| {
+            self.carriers.binary_search(&sample).is_ok()
+                && self.duplicated[sample].touch(
+                    locus.region.contig.get(),
+                    locus.region.start.get(),
+                    locus.region.end.get(),
+                )
+        };
+        if !locus.members.iter().any(|it| is_left_out(it.sample)) {
+            return locus;
+        }
+        let samples = self.cursors.len();
+        let mut summaries: Option<Vec<&'a [LocusSummary]>> = self
+            .summaries_per_sample
+            .as_ref()
+            .map(|_| vec![&[][..]; samples]);
+        let mut records: Option<Vec<&'a [SampleLocusObservations]>> =
+            (!self.observations_per_sample.is_empty()).then(|| vec![&[][..]; samples]);
+        let mut starts = vec![0; samples];
+        for member in locus.members.iter().filter(|it| !is_left_out(it.sample)) {
+            let (sample, range) = (member.sample, member.from..member.to);
+            starts[sample] = member.from;
+            if let (Some(kept), Some(all)) = (&mut summaries, &self.summaries_per_sample) {
+                kept[sample] = &all[sample][range.clone()];
+            }
+            if let Some(kept) = &mut records {
+                kept[sample] = &self.observations_per_sample[sample][range];
+            }
+        }
+        let again = LocusCloser::over_parts(
+            records.as_deref(),
+            summaries,
+            &[],
+            self.max_cohort_locus_span,
+            self.min_alt_reads,
+        );
+        self.closed_again.extend(again.map(|mut one| {
+            for member in &mut one.members {
+                member.from += starts[member.sample];
+                member.to += starts[member.sample];
+            }
+            one.began_at = locus.began_at;
+            one
+        }));
+        // Nobody left: ground where no sample of the cohort showed anything.
+        self.closed_again
+            .pop_front()
+            .unwrap_or_else(|| ClosedLocusRanges {
+                members: Vec::new(),
+                non_reference_reads: 0,
+                verdict: Verdict::TooQuiet,
+                ..locus
+            })
     }
 
     /// Take a closed locus's member vector back, so the next locus reuses its buffer.
@@ -855,9 +991,25 @@ impl<'a> LocusCloser<'a> {
     }
 }
 
-impl<'a> Iterator for LocusCloser<'a> {
+impl Iterator for LocusCloser<'_> {
     type Item = ClosedLocusRanges;
 
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(locus) = self.closed_again.pop_front() {
+            return Some(locus);
+        }
+        let locus = self.close_next()?;
+        Some(if self.carriers.is_empty() {
+            locus
+        } else {
+            self.without_its_carriers(locus)
+        })
+    }
+}
+
+impl LocusCloser<'_> {
+    /// The next locus as the records of every sample close it.
+    ///
     /// **The walk always advances.** The first observation it looks at is the one that
     /// opened the locus, whose start *is* the reach so far and whose contig *is* the
     /// locus's, so neither break condition can hold on the first pass: every call
@@ -866,7 +1018,7 @@ impl<'a> Iterator for LocusCloser<'a> {
     /// precondition on `LocusCloser::over` carries no progress obligation — and why
     /// production's release-level `StalledCut` guard has no counterpart here (spec §10,
     /// lesson 2).
-    fn next(&mut self) -> Option<Self::Item> {
+    fn close_next(&mut self) -> Option<ClosedLocusRanges> {
         let opening_sample = self.pending.earliest()?;
         let opening_at = (opening_sample, self.cursors[opening_sample]);
         let opening = self
@@ -1044,6 +1196,7 @@ impl<'a> Iterator for LocusCloser<'a> {
         };
         Some(ClosedLocusRanges {
             region,
+            began_at: opening.start_position(),
             members,
             non_reference_reads,
             verdict: if some_member_over_the_depth_ceiling {
@@ -1103,7 +1256,10 @@ mod tests {
 
     fn sequence(bases: &[u8], num_obs: u32) -> SequenceObservation {
         SequenceObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
+            classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
+            shared_difference_masks: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: Box::from(bases),
@@ -1232,6 +1388,7 @@ mod tests {
             observations: None,
             summaries: Some(&summaries),
             finalised_windows: None,
+            duplicated: &[],
         };
         let closed: Vec<(u64, u64, Verdict)> =
             LocusCloser::over_windowed(&window, unbounded(), keep_at(2))

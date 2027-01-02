@@ -201,15 +201,28 @@ pub(crate) fn score_best_genotype(posterior_row: &[f64]) -> (GenotypeIdx, Phred)
         posterior_row.len()
     );
 
-    // One unit in the last place below one, so the logarithm below is finite even where the
-    // reads made every other genotype impossible.
-    let best_below_one = best.min(1.0 - f64::EPSILON);
-    let quality = -10.0 * float::log10(1.0 - best_below_one);
-    let capped = (quality as f32).clamp(0.0, MAX_GENOTYPE_QUALITY);
     (
         GenotypeIdx(u32::try_from(winner).expect("a genotype index fits a u32")),
-        Phred::try_new(capped).expect("a value clamped into [0, MAX_GENOTYPE_QUALITY]"),
+        quality_of_a_genotype_this_probable(best),
     )
+}
+
+/// **The quality of a genotype whose posterior probability is `probability`**:
+/// `−10 · log₁₀(1 − probability)`, held to [`MAX_GENOTYPE_QUALITY`].
+///
+/// [`score_best_genotype`] scores a call with it, and the VCF writer's last step scores the
+/// genotype of a record it cuts from an STR record with it, from the sum of the posteriors that
+/// become that genotype (`crate::vcf::str_split`), so the two cannot round differently.
+///
+/// **The probability is nudged below one before the logarithm**, by one unit in the last place,
+/// so the result is finite where the reads made every other genotype impossible; a sum of
+/// posteriors a rounding step above one is taken the same way.
+#[must_use]
+pub(crate) fn quality_of_a_genotype_this_probable(probability: f64) -> Phred {
+    let below_one = probability.min(1.0 - f64::EPSILON);
+    let quality = -10.0 * float::log10(1.0 - below_one);
+    let capped = (quality as f32).clamp(0.0, MAX_GENOTYPE_QUALITY);
+    Phred::try_new(capped).expect("a value clamped into [0, MAX_GENOTYPE_QUALITY]")
 }
 
 /// The four buffers the site quality's fold reads and writes, borrowed from one

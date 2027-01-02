@@ -165,6 +165,9 @@ struct ClippedCandidate {
     placed_left: bool,
     low_quality: bool,
     mapq: u8,
+    ln_placed: f64,
+    /// The read's class (`read_stray.md` §2).
+    class: crate::read::read_class::ReadClassCode,
 }
 
 /// Working memory for [`add_clipped_snp_evidence`], kept by the walk across loci.
@@ -379,7 +382,7 @@ pub(super) fn add_clipped_snp_evidence<'r, F: RefSeq>(
             chain_id: clip_read.chain_id,
             read_group: read.read_group,
             base,
-            ln_error: minted_ln_read_error(quality, read.mq_log_err),
+            ln_error: minted_ln_read_error(&read.quality_errors, quality, read.mq_log_err),
             fwd: !read.is_reverse_strand,
             placed_left: read_placed_left(
                 u64::from(read.alignment_start),
@@ -389,6 +392,8 @@ pub(super) fn add_clipped_snp_evidence<'r, F: RefSeq>(
             ),
             low_quality: is_low_base_quality(quality),
             mapq: read.mapq,
+            ln_placed: read.ln_placed,
+            class: read.class,
         });
     }
     if scratch.candidates.is_empty() {
@@ -462,6 +467,7 @@ fn add_to_locus(locus: &mut SampleLocusObservations, candidate: &ClippedCandidat
                 at,
                 SequenceObservation {
                     shared_differences: Box::default(),
+                    shared_difference_masks: Box::default(),
                     flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                     held_flank: None,
                     bases: Box::new(bases),
@@ -472,6 +478,8 @@ fn add_to_locus(locus: &mut SampleLocusObservations, candidate: &ClippedCandidat
                     q_sum: SummedLogError::from_nats(0.0),
                     mapq_sum: 0,
                     mapq_sum_sq: 0,
+                    misplacement: crate::types::MisplacementSums::NONE,
+                    classes: crate::read::read_class::ReadClassSplit::none(),
                     placed_left: 0,
                     num_low_quality: 0,
                     chain_ids: Vec::new(),
@@ -489,6 +497,12 @@ fn add_to_locus(locus: &mut SampleLocusObservations, candidate: &ClippedCandidat
     observation.q_sum = SummedLogError::from_nats(observation.q_sum.nats() + candidate.ln_error);
     observation.mapq_sum += mapq;
     observation.mapq_sum_sq += u64::from(mapq) * u64::from(mapq);
+    observation.misplacement = observation.misplacement.plus_read(candidate.ln_placed);
+    observation.classes = std::mem::take(&mut observation.classes).plus_read(
+        candidate.class,
+        candidate.mapq,
+        candidate.ln_placed,
+    );
     observation.placed_left += u32::from(candidate.placed_left);
     observation.num_low_quality += u32::from(candidate.low_quality);
     if let Err(slot) = observation.chain_ids.binary_search(&candidate.chain_id) {

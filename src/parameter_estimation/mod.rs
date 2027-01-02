@@ -47,6 +47,8 @@
 pub mod calibration;
 pub mod depth_bins;
 pub mod joint;
+pub mod leave_one_out;
+pub mod misplacement_table;
 pub mod misread_after_runs;
 pub(crate) mod progress;
 pub mod repeat_strata;
@@ -70,6 +72,11 @@ pub enum Provenance {
     Defaulted,
     /// The run was given this value rather than fitting it.
     Supplied,
+    /// **Set by the base-quality recalibration**, measured on the read group's own reads: the
+    /// error-rate scale is 1 because each read was already charged its read group's table when it
+    /// was walked (`doc/devel/ng/spec/base_quality_recalibration.md` §3.4). Ranked with
+    /// [`Self::FittedHere`]: both are measured on the run's own data.
+    Recalibrated,
 }
 
 impl Provenance {
@@ -102,7 +109,7 @@ impl Provenance {
     /// number is an implementation of [`Self::weaker_of`] and not a quantity to expose.
     fn strength(self) -> u8 {
         match self {
-            Self::FittedHere => 3,
+            Self::FittedHere | Self::Recalibrated => 3,
             Self::Borrowed => 2,
             Self::Supplied => 1,
             Self::Defaulted => 0,

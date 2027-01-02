@@ -55,7 +55,7 @@
 
 use thiserror::Error;
 
-use crate::window_coverage::CoverageByGcHistogram;
+use crate::window_coverage::{CoverageByGcHistogram, depth_grid_bin_around};
 
 /// Default minimum tile count for a GC bin's curve value to be trusted;
 /// thinner bins are gap-filled from neighbours (prototype `>= 50`).
@@ -163,6 +163,10 @@ pub struct CoverageFitConfig {
     /// the depth histogram's overflow bin (the sample's single-copy depth has
     /// exceeded the histogram range). See [`DEFAULT_MAX_OVERFLOW_FRACTION`].
     pub max_overflow_fraction: f64,
+    /// Take the median depth as the single-copy scale where the mode is below it. With a read or two a
+    /// position the most frequent window depth is the least there can be, one read, and says nothing
+    /// of the sample's depth.
+    pub scale_not_below_median: bool,
 }
 
 impl Default for CoverageFitConfig {
@@ -175,6 +179,7 @@ impl Default for CoverageFitConfig {
             single_copy_depth_sd_override: None,
             mode_median_ratio_bounds: ModeMedianRatioBounds::DEFAULT,
             max_overflow_fraction: DEFAULT_MAX_OVERFLOW_FRACTION,
+            scale_not_below_median: false,
         }
     }
 }
@@ -283,7 +288,10 @@ impl SingleCopyCoverageModel {
 
         // 1. Single-copy scale = mode of the marginal depth distribution
         //    (sub-bin-refined), guarded against a wrong-peak landing.
-        let single_copy_scale = mode_depth(&depth_marginal, hist.depth_bin_width)?;
+        let single_copy_scale = mode_depth(
+            &without_windows_of_single_reads(&depth_marginal, hist.depth_bin_width),
+            hist.depth_bin_width,
+        )?;
         let median =
             median_depth(&layout, hist, &depth_marginal).ok_or(CoverageModelError::NoTiles)?;
         let ratio = single_copy_scale / median;
@@ -295,6 +303,12 @@ impl SingleCopyCoverageModel {
                 hi: bounds.hi,
             });
         }
+
+        let single_copy_scale = if cfg.scale_not_below_median {
+            single_copy_scale.max(median)
+        } else {
+            single_copy_scale
+        };
 
         // 2. GC-bias curve = per-GC-bin weighted median of rel over the
         //    single-copy band, gap-filled from neighbours, then smoothed.
@@ -444,6 +458,33 @@ fn validate_config(cfg: &CoverageFitConfig) -> Result<(), CoverageModelError> {
         return bad("mode/median bounds must be finite with 0 < lo <= hi");
     }
     Ok(())
+}
+
+/// The marginal with the pile of windows at a depth of exactly 1 cut down to the mean of the bins on
+/// either side.
+///
+/// A window's depth is averaged over its covered bases, so every window where no two reads overlap
+/// has a depth of exactly 1, however few its reads are. All of them share a bin or two, while the
+/// one-copy peak spreads over dozens. In shallow samples those can hold more windows than any
+/// bin of the peak: in 3 of 63 tomato accessions at 3 reads a position one held 24 in 1,000 and the
+/// fullest bin of the peak 22 or 23, which put the mode at a third of the median.
+///
+/// **Two bins when the edge between them is near 1**: windows are counted on a finer grid first, and
+/// the count of the grid's bin that has 1 in it is shared out to every bin here that it overlaps
+/// ([`depth_grid_bin_around`]). On simulated F2 at one read a base, cutting down one of the two left
+/// 388,172 windows in the other, where the fullest bin of the peak had 87,684.
+fn without_windows_of_single_reads(depth_marginal: &[u64], depth_bin_width: f64) -> Vec<u64> {
+    let mut marginal = depth_marginal.to_vec();
+    let (low, high) = depth_grid_bin_around(1.0);
+    let first = (low / depth_bin_width) as usize;
+    let last = (high / depth_bin_width) as usize;
+    if first >= 1 && last + 1 < marginal.len() {
+        let beside = (marginal[first - 1] + marginal[last + 1]) / 2;
+        for bin in &mut marginal[first..=last] {
+            *bin = (*bin).min(beside);
+        }
+    }
+    marginal
 }
 
 /// The single-copy scale: the mode of the marginal depth distribution,
@@ -738,7 +779,7 @@ fn fit_sigma0(
 /// The two agree at `read_span = window` (both `2 / (3 · depth)`). The first is the ordinary
 /// short-read case — 0.27 / depth for 150-base reads in a 500-base window; the second is long
 /// reads, where every read covers the whole window and the mean is about one Poisson count.
-fn read_sampling_variance(read_span: f64, window: f64, depth: f64) -> f64 {
+pub(crate) fn read_sampling_variance(read_span: f64, window: f64, depth: f64) -> f64 {
     debug_assert!(read_span > 0.0 && window > 0.0 && depth > 0.0);
     if read_span <= window {
         read_span * (window - read_span / 3.0) / (window * window * depth)
@@ -828,6 +869,51 @@ mod tests {
         ));
         assert_eq!(model.single_copy_depth_sd(), 0.28);
         assert_eq!(model.window_bp(), 500);
+    }
+
+    /// At a few reads a position the windows where no two reads overlap all have a depth of exactly
+    /// 1. Their bin may be the fullest of all, and is not the one-copy peak.
+    #[test]
+    fn windows_of_single_reads_are_not_the_one_copy_peak() {
+        let mut tiles = vec![(0.25, 1.0, 240)];
+        // A broad peak at a depth of 3, 220 windows in its fullest bin.
+        for bin in 10..60 {
+            let depth = (f64::from(bin) + 0.5) * 0.1;
+            let count =
+                220.0 * crate::float::exp(-0.5 * crate::float::powi((depth - 3.05) / 1.0, 2));
+            tiles.push((0.25, depth, count as u32));
+        }
+        let h = hist(1, 100, 0.1, 500, &tiles);
+        let model = SingleCopyCoverageModel::fit(&h, &CoverageFitConfig::default()).expect("fit");
+        assert!(
+            approx(model.single_copy_scale(), 3.05, 0.06),
+            "{}",
+            model.single_copy_scale()
+        );
+    }
+
+    /// The same where the edge between two bins is near a depth of 1, and the pile is in both.
+    #[test]
+    fn windows_of_single_reads_in_two_bins_are_not_the_one_copy_peak() {
+        // One of the simulated F2 samples: the edge is at 1.0025.
+        let width = 0.037_13;
+        let mut tiles = vec![
+            (0.25, 1.0 - 0.5 * width, 900),
+            (0.25, 1.0 + 0.5 * width, 2_400),
+        ];
+        for bin in 28..110 {
+            let depth = (f64::from(bin) + 0.5) * width;
+            let count =
+                600.0 * crate::float::exp(-0.5 * crate::float::powi((depth - 1.6) / 0.45, 2));
+            tiles.push((0.25, depth, count as u32));
+        }
+        let h = hist(1, 400, width, 500, &tiles);
+        let model = SingleCopyCoverageModel::fit(&h, &CoverageFitConfig::default()).expect("fit");
+        assert!(
+            approx(model.single_copy_scale(), 1.6, 0.06),
+            "{}",
+            model.single_copy_scale()
+        );
     }
 
     /// The fit is invariant to the histogram's **count scale**. The sliding

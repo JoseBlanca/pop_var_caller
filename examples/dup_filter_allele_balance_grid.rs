@@ -26,6 +26,7 @@ use pop_var_caller::paralog::{
     DEFAULT_ALLELE_DISPERSION, LocusObservations, ParalogModelParams, ParalogScorePrecompute,
     SampleObservation, score_locus_for_paralogy,
 };
+use pop_var_caller::stutter_shares::StutterShares;
 
 struct Options {
     sigma0: f64,
@@ -83,6 +84,7 @@ fn ratio(
         alt_reads,
         total_reads,
         inbreeding_coefficient: 0.0,
+        stutter: StutterShares::NONE,
     })];
     score_locus_for_paralogy(
         &LocusObservations { samples: &samples },

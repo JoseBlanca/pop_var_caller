@@ -42,6 +42,7 @@ use crate::types::{GenomeRegion, ReadGroupId};
 use super::callers::{CohortCallingTallies, CohortWalkTallies, WrittenCohort};
 use super::edge_deletion_gathering::EdgeDeletionGatheringCounts;
 use super::psp_caller::StoredCohortTallies;
+use super::recalibration::SampleRecalibrationReport;
 
 /// **The two bounds a run's refusals were measured against**, so the report can name each beside
 /// the count it explains — and name it as the flag a person types, which is the whole of what
@@ -89,6 +90,9 @@ pub struct RunReport<'a> {
     /// **For `call-from-psps --regions` only**: the BED the run called and what the psps cover,
     /// as one phrase. `None` for every other run, which calls everything its inputs cover.
     regions_asked_for: Option<String>,
+    /// **Each sample's base-quality recalibration**: measured by its walk's first pass in direct
+    /// mode, read from its psp's header in psp mode (`base_quality_recalibration.md` §3.4).
+    recalibrations: Vec<&'a SampleRecalibrationReport>,
 }
 
 /// **How this run came by its observations, and therefore what it can say about each sample.**
@@ -128,7 +132,7 @@ impl<'a> RunReport<'a> {
         analysed: &GenomeRegions,
         bounds: BoundsTheRunCalledUnder,
     ) -> Self {
-        Self::new(
+        let mut report = Self::new(
             &written.calling,
             WhatEachSampleDid::TheirReadsWereWalked(&written.walk),
             contigs,
@@ -136,7 +140,9 @@ impl<'a> RunReport<'a> {
             parameters,
             analysed,
             bounds,
-        )
+        );
+        report.recalibrations = written.recalibration_reports.iter().collect();
+        report
     }
 
     /// Gather what a finished run over **stored files** has to say (spec §5.3).
@@ -176,6 +182,15 @@ impl<'a> RunReport<'a> {
         analysed: &GenomeRegions,
         bounds: BoundsTheRunCalledUnder,
     ) -> Self {
+        // A walked run's are set by [`Self::of`], which holds them; a stored run's are its headers'.
+        let recalibrations = match &samples {
+            WhatEachSampleDid::TheirReadsWereWalked(_) => Vec::new(),
+            WhatEachSampleDid::TheirStoredFilesWereRead(stored) => stored
+                .per_sample
+                .iter()
+                .map(|sample| &sample.recalibration)
+                .collect(),
+        };
         Self {
             calling,
             samples,
@@ -188,6 +203,7 @@ impl<'a> RunReport<'a> {
             max_candidate_alleles: bounds.max_candidate_alleles,
             satellite_bases_on_the_generic_path: 0,
             regions_asked_for: None,
+            recalibrations,
         }
     }
 
@@ -239,7 +255,25 @@ impl<'a> RunReport<'a> {
         self.what_was_not_called(&mut lines);
         self.what_the_reads_did(&mut lines);
         self.what_the_numbers_rest_on(&mut lines);
+        self.what_each_quality_was_charged(&mut lines);
         lines
+    }
+
+    /// **What each read group's base qualities were charged**, after the recalibration
+    /// (`base_quality_recalibration.md` §3.4): per sample its depth, and per read group each
+    /// stated quality beside the quality its measured error amounts to, or why the stated
+    /// qualities were kept. Nothing on a run with no sample to report.
+    fn what_each_quality_was_charged(&self, lines: &mut Vec<String>) {
+        if self.recalibrations.is_empty() {
+            return;
+        }
+        lines.push(
+            "base-quality recalibration, measured on each sample's own reads before its walk:"
+                .to_string(),
+        );
+        for sample in &self.recalibrations {
+            lines.extend(sample.lines());
+        }
     }
 
     /// What reached the file, and what was called but established nothing.
@@ -542,6 +576,26 @@ impl<'a> RunReport<'a> {
                 "  every read filtered out: {} — written ./. wherever that left nothing to score",
                 emptied_by_the_filters.join(", "),
             ));
+        }
+        // **And said on the terminal, in one line whatever the cohort's size**: the line above
+        // is the log's, and a run whose VCF comes out empty for this reason otherwise ends with
+        // exit status 0 and the cause at the log's most detailed level only (review of
+        // 2026-12-25). The log's own list is the per-sample lines below.
+        let read_filters_by_sample: Vec<(&str, ReadFilterCounts)> = walked
+            .per_sample
+            .iter()
+            .map(|walk| {
+                (
+                    walk.sample_name.as_str(),
+                    summed_over_read_groups(&walk.read_filters),
+                )
+            })
+            .collect();
+        if let Some(warning) = warning_that_the_filters_took_every_read(
+            &read_filters_by_sample,
+            "no genotype is written for",
+        ) {
+            lines.push(format!("warning: {warning}"));
         }
         if !nothing_reached_the_caller.is_empty() {
             lines.push(format!(
@@ -909,6 +963,111 @@ pub(crate) fn share_of(n: u64, whole: u64) -> String {
 /// someone else says nothing about that: counting it as a drop would make a shared file look
 /// like a low-quality one"*. On a cohort sharing one multi-sample BAM it would dominate every
 /// sample's drop count. It is reported on its own terms instead.
+/// One sample's read-filter counts, summed over its read groups.
+#[must_use]
+pub fn summed_over_read_groups(
+    by_read_group: &[(Option<ReadGroupId>, ReadFilterCounts)],
+) -> ReadFilterCounts {
+    let mut total = ReadFilterCounts::default();
+    for (_, counts) in by_read_group {
+        total.add(counts);
+    }
+    total
+}
+
+/// **How many samples a warning names with their own counts.** A cohort with more gets the
+/// number of samples, the counts summed over them and the first names; each sample's own counts
+/// are in the log.
+pub const MOST_SAMPLES_A_WARNING_LISTS: usize = 3;
+
+/// **The warning for the samples whose every read the read filters dropped**, or `None` where
+/// there is none: a sample with reads kept, or with no read at all, is not one of them.
+///
+/// `by_sample` is every sample of the run with its counts summed over its read groups
+/// ([`summed_over_read_groups`]). `what_follows` ends the sentence "…, so {what_follows}
+/// it/them", in the words of the command that prints it: a calling run writes no genotype for
+/// such a sample, and `generate-psps` stores no evidence for it.
+///
+/// **One line whatever the cohort's size.** Up to [`MOST_SAMPLES_A_WARNING_LISTS`] samples are
+/// each named with the reads dropped by each filter. Past that the line gives how many samples,
+/// the reads dropped by each filter summed over them, and the first names, so a cohort of
+/// thousands whose files all lack base qualities prints one line and not thousands.
+///
+/// **The counts are of reads as the walk met them**, and a read that lies over two kinds of
+/// ground is met by each kind's reader ([`crate::locus_generation::GeneratorSet::read_filter_counts`]),
+/// so a count can exceed the number of records in the file. The warning's subject is which
+/// filter dropped the reads, which that does not change.
+#[must_use]
+pub fn warning_that_the_filters_took_every_read(
+    by_sample: &[(&str, ReadFilterCounts)],
+    what_follows: &str,
+) -> Option<String> {
+    let mut emptied: Vec<(&str, WhatTheFiltersDid)> = Vec::new();
+    let mut summed = ReadFilterCounts::default();
+    for (name, counts) in by_sample {
+        let did = what_the_filters_did(counts);
+        if did.kept == 0 && did.dropped > 0 {
+            summed.add(counts);
+            emptied.push((*name, did));
+        }
+    }
+    let one_sample = |(name, did): &(&str, WhatTheFiltersDid)| {
+        format!("{name} ({} reads: {})", did.dropped, did.why)
+    };
+    match emptied.as_slice() {
+        [] => None,
+        [only] if by_sample.len() == 1 => Some(format!(
+            "every read of the sample {} was dropped by the read filters, so {what_follows} it",
+            one_sample(only),
+        )),
+        few if few.len() <= MOST_SAMPLES_A_WARNING_LISTS => Some(format!(
+            "every read of {} of the {} samples was dropped by the read filters, so \
+             {what_follows} {}: {}",
+            few.len(),
+            by_sample.len(),
+            if few.len() == 1 { "it" } else { "them" },
+            few.iter().map(one_sample).collect::<Vec<_>>().join("; "),
+        )),
+        many => {
+            let summed = what_the_filters_did(&summed);
+            Some(format!(
+                "every read of {} of the {} samples was dropped by the read filters, so \
+                 {what_follows} them: {} reads over those samples ({}). The first {} are {}; \
+                 the log gives each sample's counts",
+                many.len(),
+                by_sample.len(),
+                summed.dropped,
+                summed.why,
+                MOST_SAMPLES_A_WARNING_LISTS,
+                many.iter()
+                    .take(MOST_SAMPLES_A_WARNING_LISTS)
+                    .map(|(name, _)| *name)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ))
+        }
+    }
+}
+
+/// **What one sample's read filters did, as one line for a log**: reads kept, reads dropped,
+/// and the filters that dropped them. For `generate-psps`, whose report has no per-sample
+/// read-filter lines of its own.
+#[must_use]
+pub fn read_filter_line(counts: &ReadFilterCounts) -> String {
+    let did = what_the_filters_did(counts);
+    if did.why.is_empty() {
+        format!(
+            "{} reads kept, {} dropped by the read filters",
+            did.kept, did.dropped
+        )
+    } else {
+        format!(
+            "{} reads kept, {} dropped by the read filters ({})",
+            did.kept, did.dropped, did.why
+        )
+    }
+}
+
 fn what_the_filters_did(counts: &ReadFilterCounts) -> WhatTheFiltersDid {
     let ReadFilterCounts {
         kept,

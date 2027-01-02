@@ -638,6 +638,61 @@ fn every_psp_records_the_command_that_wrote_it() {
     );
 }
 
+/// **And which build wrote it**: the commit the running pvc was built from, so that a psp can
+/// be told from one a build with other defaults wrote (review `psp_route_2026-12-23.md`, §1).
+#[test]
+fn every_psp_records_the_build_that_wrote_it() {
+    let (_reference_dir, _zeta_dir, _alpha_dir, args) = a_cohort_on_disk();
+
+    run_generate_psps(&args).expect("the cohort walks");
+
+    for sample in ["zeta", "alpha"] {
+        let reader =
+            PspReader::open(&psp_path_for(&args.output_dir, sample)).expect("a finished psp opens");
+        assert_eq!(
+            reader.header().writer.commit.as_deref(),
+            Some(crate::cli::provenance::BUILD_COMMIT),
+        );
+    }
+}
+
+/// **And how its reads were prepared**: every read-preparation setting, by the value the walk
+/// ran with, whether or not a switch set it (review `psp_route_2026-12-23.md`, §1). The values
+/// are what this process's own switches answer, so the test holds under any environment.
+#[test]
+fn every_psp_records_how_its_reads_were_prepared() {
+    use crate::run::read_preparation_provenance::{
+        READ_PREPARATION_PROVENANCE_KEYS, READ_PREPARATION_PROVENANCE_PREFIX, ReadPreparation,
+    };
+    let (_reference_dir, _zeta_dir, _alpha_dir, args) = a_cohort_on_disk();
+
+    run_generate_psps(&args).expect("the cohort walks");
+
+    let in_force = ReadPreparation::in_force(
+        &crate::locus_generation::pileup::PileupGeneratorConfig::default(),
+    )
+    .parameters();
+    for sample in ["zeta", "alpha"] {
+        let reader =
+            PspReader::open(&psp_path_for(&args.output_dir, sample)).expect("a finished psp opens");
+        let recorded: Vec<(String, crate::psp::ParameterValue)> = reader
+            .header()
+            .writer
+            .parameters
+            .iter()
+            .filter(|(key, _)| key.starts_with(READ_PREPARATION_PROVENANCE_PREFIX))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        assert_eq!(recorded.len(), READ_PREPARATION_PROVENANCE_KEYS.len());
+        for entry in &in_force {
+            assert!(
+                recorded.contains(entry),
+                "{entry:?} missing from {recorded:?}"
+            );
+        }
+    }
+}
+
 /// **The output directory is created rather than demanded.** A walk is often the first thing
 /// run on a fresh machine, and refusing because a directory does not exist yet would be a
 /// refusal with nothing behind it.
@@ -979,11 +1034,12 @@ fn the_per_sample_line_prints_the_numbers_it_names() {
         sample: "zeta".to_string(),
         psp: PathBuf::from("psps/zeta.psp"),
         census_bytes: 812,
+        segment_summary_bytes: 95,
         stats: crate::psp::WriteStats {
             records: 41,
             blocks: 3,
             bytes: 6007,
-            trailer_bytes: 812,
+            trailer_bytes: 907,
         },
         counts: crate::locus_generation::LocusCounts {
             regions_in: 17,
@@ -995,6 +1051,7 @@ fn the_per_sample_line_prints_the_numbers_it_names() {
             unhandled_out_of_scope: 2,
             unhandled_out_of_scope_bp: 200,
         },
+        read_filters: ReadFilterCounts::default(),
     };
     let line = outcome.line();
 
@@ -1007,7 +1064,7 @@ fn the_per_sample_line_prints_the_numbers_it_names() {
     assert!(line.contains("6007 bytes"), "{line}");
     assert!(line.contains("psps/zeta.psp"), "{line}");
     assert!(
-        line.contains("of which 812 bytes are its census"),
+        line.contains("of which 812 bytes are its census and 95 its segment summary"),
         "the census's share of the psp is the one census fact this line carries, now that there \
          is no second file to name: {line}",
     );
@@ -1037,11 +1094,12 @@ fn a_walk_that_covered_its_whole_ground_carries_no_uncovered_clause() {
         sample: "zeta".to_string(),
         psp: PathBuf::from("psps/zeta.psp"),
         census_bytes: 812,
+        segment_summary_bytes: 95,
         stats: crate::psp::WriteStats {
             records: 41,
             blocks: 3,
             bytes: 6007,
-            trailer_bytes: 812,
+            trailer_bytes: 907,
         },
         counts: crate::locus_generation::LocusCounts {
             regions_in: 11,
@@ -1050,6 +1108,7 @@ fn a_walk_that_covered_its_whole_ground_carries_no_uncovered_clause() {
             loci_emitted: 41,
             ..Default::default()
         },
+        read_filters: ReadFilterCounts::default(),
     };
     let line = outcome.line();
 
@@ -1291,12 +1350,13 @@ fn the_report_says_how_much_of_each_psp_is_its_census() {
             sample.sample,
         );
         assert_eq!(
-            sample.census_bytes as usize,
+            (sample.census_bytes + sample.segment_summary_bytes) as usize,
             bytes.len(),
-            "{}'s reported census size is the trailer its psp actually carries",
+            "{}'s reported sizes are the trailer its psp actually carries",
             sample.sample,
         );
-        decode_census(&bytes).expect("and the bytes it counted are a census");
+        let bytes = &bytes[..sample.census_bytes as usize];
+        decode_census(bytes).expect("and the bytes it counted are a census");
         assert!(
             lines.contains(&format!("{} bytes are its census", sample.census_bytes)),
             "the report prints the size it recorded:\n{lines}",
@@ -1304,6 +1364,11 @@ fn the_report_says_how_much_of_each_psp_is_its_census() {
     }
     let psp_total: u64 = report.samples.iter().map(|it| it.stats.bytes).sum();
     let census_total: u64 = report.samples.iter().map(|it| it.census_bytes).sum();
+    let summary_total: u64 = report
+        .samples
+        .iter()
+        .map(|it| it.segment_summary_bytes)
+        .sum();
     assert_ne!(
         psp_total, census_total,
         "the fixture has to separate the two totals, or the assertion below cannot tell them \
@@ -1311,7 +1376,8 @@ fn the_report_says_how_much_of_each_psp_is_its_census() {
     );
     assert!(
         lines.contains(&format!(
-            "{psp_total} bytes of psp, of which {census_total} bytes are census"
+            "{psp_total} bytes of psp, of which {census_total} bytes are census and \
+             {summary_total} segment summaries"
         )),
         "and the summary totals the censuses rather than the psps twice:\n{lines}",
     );
@@ -1403,4 +1469,147 @@ fn generic_path_only_refuses_a_catalog_and_the_repeat_settings() {
         .expect("the option exists")
         .get_help_heading();
     assert_eq!(heading, Some("Advanced"));
+}
+
+// ---------------------------------------------------------------------
+// A sample whose every read the read filters dropped
+// ---------------------------------------------------------------------
+
+/// [`a_cohort_on_disk`], with **every read of `zeta` marked a duplicate**: the same three reads,
+/// which the read filters then drop, so `zeta`'s psp is well formed and holds no locus.
+fn a_cohort_whose_first_samples_reads_are_all_duplicates() -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    tempfile::TempDir,
+    GeneratePspsArgs,
+) {
+    use crate::read::input::test_fixtures::{
+        header, indexed_named_bam, matching_contigs, read_group_for,
+        read_named_with_length_in_read_group,
+    };
+    use noodles_sam::alignment::record::Flags;
+
+    let (reference_dir, _zeta_with_usable_reads, alpha_dir, mut args) = a_cohort_on_disk();
+    let duplicates: Vec<_> = [("z-r0", 0, 5), ("z-r1", 0, 20), ("z-r2", 1, 40)]
+        .into_iter()
+        .map(|(name, contig, start)| {
+            let mut read = read_named_with_length_in_read_group(
+                name,
+                contig,
+                start,
+                30,
+                &read_group_for("zeta"),
+            );
+            *read.flags_mut() |= Flags::DUPLICATE;
+            read
+        })
+        .collect();
+    let (zeta_dir, zeta_bam) = indexed_named_bam(
+        &header(
+            Some("coordinate"),
+            &matching_contigs(),
+            &[(&read_group_for("zeta"), Some("zeta"))],
+        ),
+        &duplicates,
+        "zeta.bam",
+    );
+    args.alignments[0] = zeta_bam;
+    (reference_dir, zeta_dir, alpha_dir, args)
+}
+
+/// **A sample whose every read the read filters dropped is warned about, by name and with the
+/// reads each filter dropped**; a sample that had no read at all is not.
+///
+/// Before this the walk ended with exit status 0 and a psp holding nothing, and no later command
+/// could say why: a psp records no count of reads (review of 2026-12-25,
+/// `behaviour_across_input_range_2026-12-25.md`).
+#[test]
+fn a_sample_whose_every_read_was_filtered_out_is_warned_about_with_the_counts() {
+    let (_reference_dir, _zeta_dir, _alpha_dir, args) =
+        a_cohort_whose_first_samples_reads_are_all_duplicates();
+
+    let report = walk_every_sample(&args).expect("the cohort walks");
+
+    let zeta = &report.samples[0];
+    assert_eq!(zeta.sample, "zeta");
+    assert_eq!(zeta.stats.records, 0, "no read of zeta's is left to store");
+    assert_eq!(zeta.read_filters.kept, 0);
+    assert!(
+        zeta.read_filters.duplicate >= 3,
+        "each of the three reads is counted as a duplicate at least once: {:?}",
+        zeta.read_filters,
+    );
+    let dropped = zeta.read_filters.duplicate;
+    assert_eq!(
+        report.warning_that_the_filters_took_every_read(),
+        Some(format!(
+            "every read of 1 of the 2 samples was dropped by the read filters, so the psp holds \
+             no evidence for it: zeta ({dropped} reads: {dropped} duplicate)"
+        )),
+        "alpha has no read at all and is not in the warning",
+    );
+    let lines = report.lines().join("\n");
+    assert!(
+        lines.contains(&format!(
+            "zeta: 0 reads kept, {dropped} dropped by the read filters ({dropped} duplicate)"
+        )),
+        "the log's report gives the sample's counts: {lines}",
+    );
+}
+
+/// **A cohort whose reads the filters kept is not warned about.**
+#[test]
+fn a_cohort_with_reads_kept_carries_no_such_warning() {
+    let (_reference_dir, _zeta_dir, _alpha_dir, args) = a_cohort_on_disk();
+
+    let report = walk_every_sample(&args).expect("the cohort walks");
+
+    assert!(
+        report.samples[0].read_filters.kept > 0,
+        "zeta's reads are kept"
+    );
+    assert_eq!(report.warning_that_the_filters_took_every_read(), None);
+}
+
+/// **A sample's segment summary does not depend on how the ground was split**: the whole reference,
+/// and the same ground given as touching intervals of a BED file in another order, give the same
+/// bytes. The intervals cut the reference inside windows, at 137 and at 301.
+#[test]
+fn the_segment_summary_does_not_depend_on_how_the_ground_is_split() {
+    let cohort = crate::cli::test_fixtures::a_varying_cohort_with_sequencing_errors_on_disk();
+    let (_dirs, _zeta, _alpha, args) = a_cohort_on_disk();
+    let mut args = GeneratePspsArgs {
+        reference: cohort.reference.clone(),
+        catalog: Some(cohort.catalog.clone()),
+        alignments: cohort.alignments.clone(),
+        ..args
+    };
+    let split = cohort.directory.path().join("split.bed");
+    std::fs::write(&split, "chrV\t301\t600\nchrV\t0\t137\nchrV\t137\t301\n")
+        .expect("a bed on disk");
+
+    let summaries = [None, Some(split)].map(|regions| {
+        args.output_dir =
+            cohort
+                .directory
+                .path()
+                .join(if regions.is_some() { "split" } else { "whole" });
+        args.regions = regions;
+        let report = walk_every_sample(&args).expect("the cohort walks");
+        report
+            .samples
+            .iter()
+            .map(|outcome| {
+                let trailer = PspReader::open(&outcome.psp)
+                    .expect("a finished psp opens")
+                    .trailer()
+                    .expect("its trailer reads");
+                let summary = trailer[outcome.census_bytes as usize..].to_vec();
+                assert_eq!(summary.len() as u64, outcome.segment_summary_bytes);
+                summary
+            })
+            .collect::<Vec<_>>()
+    });
+    assert!(!summaries[0].is_empty());
+    assert_eq!(summaries[0], summaries[1]);
 }

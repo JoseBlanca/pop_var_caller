@@ -41,7 +41,7 @@ use super::tract_exclusion::{
     self, StratumTractsLeftOut, StutterTailOutcome, StutterTailRule, TractExclusion, TractsLeftOut,
 };
 use super::*;
-use crate::parameter_estimation::joint::linear_algebra;
+use crate::linear_algebra;
 use crate::parameter_estimation::joint::slippage_curve::PenalisedPoint;
 use crate::parameter_estimation::progress;
 

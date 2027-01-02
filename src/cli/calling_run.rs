@@ -33,8 +33,8 @@ use crate::calling::inference::{CallingLoopConfig, DiscoveryMode, RunnableCallin
 use crate::calling::likelihood::MAX_PLOIDY_COPIES;
 use crate::calling::parameters_file::{
     CensusIdentity, DeclaredInbreeding, FittedDensity, FittedDuplicatedPositions, ParametersFile,
-    ParametersFileError, ReadsBehindEachCalibration, RepeatTractsLeftOut, SnpIndelFitAsReturned,
-    SnpIndelFitStart,
+    ParametersFileError, PopulationStructure, ReadsBehindEachCalibration, RepeatTractsLeftOut,
+    SnpIndelFitAsReturned, SnpIndelFitStart,
 };
 use crate::calling::run_parameters::RunParameters;
 use crate::cli::provenance::current_command_line;
@@ -1358,17 +1358,31 @@ pub fn kept_scratch_directory(
     directory: &Path,
     on_failure: ScratchOnFailure,
 ) -> Result<RunScratch, CallingRunError> {
-    if !directory.is_dir() {
-        return Err(CallingRunError::ScratchDirectoryNotFound {
-            directory: directory.to_path_buf(),
-        });
-    }
+    refuse_a_scratch_directory_that_is_not_there(directory)?;
     tracing::debug!("scratch directory, resumed: {}", directory.display());
     Ok(RunScratch {
         directory: Some(directory.to_path_buf()),
         on_failure,
         the_run_succeeded: false,
     })
+}
+
+/// **Refuse a scratch directory to resume from that is not a directory**, before anything reads
+/// it.
+///
+/// # Errors
+///
+/// [`CallingRunError::ScratchDirectoryNotFound`].
+pub fn refuse_a_scratch_directory_that_is_not_there(
+    directory: &Path,
+) -> Result<(), CallingRunError> {
+    if directory.is_dir() {
+        Ok(())
+    } else {
+        Err(CallingRunError::ScratchDirectoryNotFound {
+            directory: directory.to_path_buf(),
+        })
+    }
 }
 
 /// What becomes of a run's scratch directory when the run ends in an error —
@@ -1527,6 +1541,13 @@ pub fn where_the_calls_went(output: &Path) -> String {
 /// the numbers came from (`ParametersFile::of_run`'s own note says the same of the inbreeding
 /// warrants).
 pub struct TheRunsNumbers {
+    /// The parameters file's `[misplacement]` section, where it has one: each read group's
+    /// table, which calling scores with where the psps were walked under the read-stray model.
+    pub misplacement: Option<crate::calling::parameters_file::Misplacement>,
+    /// The parameters file's format version; `None` where the numbers are the defaults. A run
+    /// over psps walked under the read-stray model reads it to refuse a file written before
+    /// `estimate-parameters` fitted the deep samples' tables.
+    pub parameters_format: Option<u32>,
     /// What every locus is scored against.
     pub parameters: RunParameters,
     /// How many reads stood behind each read group's base-quality multiplier, in the run's dense
@@ -1565,6 +1586,14 @@ pub struct TheRunsNumbers {
     /// **The SNP/indel fit's own numbers as the fit behind the file returned them** — format 10's
     /// informational table; carried, like the three above, so a calling run does not drop it.
     pub snp_indel_fit: Option<SnpIndelFitAsReturned>,
+    /// **What the group fit behind the file said besides the shares** — why one group, the
+    /// markers, the eigenvalues; carried, like the four above, so a calling run does not drop it.
+    pub population_structure: Option<PopulationStructure>,
+    /// **The file's `[autozygosity]` section**: which segments file these numbers go with
+    /// (`doc/devel/ng/spec/segments_file.md` §5); `None` on the defaults path. Carried, like the
+    /// five above, so that the numbers a calling run writes out still say that they were fitted
+    /// without each sample's duplicated segments.
+    pub autozygosity: Option<crate::calling::parameters_file::Autozygosity>,
 }
 
 impl TheRunsNumbers {
@@ -1584,7 +1613,7 @@ impl TheRunsNumbers {
         reference: &ReferenceDigest,
         repeat_routing: Option<&StrRepeatCriteria>,
     ) -> ParametersFile {
-        ParametersFile::of_run_under(
+        let mut file = ParametersFile::of_run_under(
             &self.parameters,
             read_groups,
             &self.reads_behind_each_calibration,
@@ -1600,6 +1629,9 @@ impl TheRunsNumbers {
         )
         .with_repeat_tracts_left_out(self.repeat_tracts_left_out.clone())
         .with_snp_indel_fit(self.snp_indel_fit.clone())
+        .with_population_structure_report(self.population_structure.clone());
+        file.autozygosity.clone_from(&self.autozygosity);
+        file
     }
 }
 
@@ -1642,6 +1674,10 @@ pub fn run_parameters(
             duplicated_positions: None,
             repeat_tracts_left_out: None,
             snp_indel_fit: None,
+            population_structure: None,
+            misplacement: None,
+            parameters_format: None,
+            autozygosity: None,
         });
     };
     let text =
@@ -1649,7 +1685,34 @@ pub fn run_parameters(
             path: path.to_path_buf(),
             source,
         })?;
-    let file = ParametersFile::from_toml(&text).map_err(|source| CallingRunError::Parameters {
+    run_parameters_from_text(
+        path,
+        &text,
+        ploidy_flag,
+        read_groups,
+        with_checksums,
+        routing,
+    )
+}
+
+/// **[`run_parameters`] for a parameters file whose text is in hand**: `path` is where the file
+/// is or will be, named in refusals and never read. `estimate-parameters` binds the file it has
+/// just fitted this way, before it is written, to walk the psps with it
+/// (`doc/devel/ng/spec/local_autozygosity.md` §2). Going through the text, and not the fit's own
+/// numbers, makes that walk score with exactly the numbers a calling run reads from the file.
+///
+/// # Errors
+///
+/// As [`run_parameters`], for a supplied file.
+pub fn run_parameters_from_text(
+    path: &Path,
+    text: &str,
+    ploidy_flag: Option<u8>,
+    read_groups: &ReadGroups,
+    with_checksums: &ReferenceInfo,
+    routing: Option<&StrRepeatCriteria>,
+) -> Result<TheRunsNumbers, CallingRunError> {
+    let file = ParametersFile::from_toml(text).map_err(|source| CallingRunError::Parameters {
         path: path.to_path_buf(),
         source,
     })?;
@@ -1705,6 +1768,10 @@ pub fn run_parameters(
         duplicated_positions: file.duplicated_positions.clone(),
         repeat_tracts_left_out: file.repeat_tracts_left_out.clone(),
         snp_indel_fit: file.snp_indel_fit.clone(),
+        population_structure: file.population_structure.clone(),
+        misplacement: file.misplacement.clone(),
+        parameters_format: Some(file.format_version),
+        autozygosity: file.autozygosity.clone(),
     })
 }
 

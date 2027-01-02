@@ -339,3 +339,35 @@ fn the_held_locus_keeps_coordinate_order() {
     assert!(starts(&on).windows(2).all(|w| w[0] < w[1]), "ascending");
     assert_eq!(starts(&on), starts(&off), "the same loci");
 }
+
+/// **A clipped read's charge is looked up in its recalibration table.** The variant reads of the
+/// first test, the clipped one given a table that doubles every error and a mapping term too small
+/// to decide: the variant observation's summed charge rises by ln 2, the clipped read's share.
+#[test]
+fn a_clipped_read_takes_its_tables_error() {
+    let variant_charge = |table: Arc<crate::read::quality_errors::RecalibrationTable>| {
+        let mut reads = reference_reads();
+        reads.push(aligned("a1", 460, true));
+        let mut clipped = left_clipped("clip", 2, 3, 30);
+        clipped.mq_log_err = -20.0;
+        clipped.quality_errors = table;
+        reads.push(clipped);
+        let loci = walk(reads, &config(Some(rule())));
+        loci.iter()
+            .filter(|locus| locus.region.start.get() == u64::from(SNP))
+            .flat_map(|locus| locus.observations.iter())
+            .filter(|o| *o.bases == [alt()])
+            .map(|o| o.q_sum.nats())
+            .sum::<f64>()
+    };
+    let identity =
+        variant_charge(crate::read::quality_errors::RecalibrationTable::shared_identity());
+    let doubled = variant_charge(Arc::new(
+        crate::read::quality_errors::RecalibrationTable::scaled_identity(2.0),
+    ));
+    let step = 1.0 / crate::types::SummedLogError::STEPS_PER_NAT as f64;
+    assert!(
+        (doubled - identity - std::f64::consts::LN_2).abs() <= 2.0 * step,
+        "{identity} with the identity, {doubled} doubled"
+    );
+}

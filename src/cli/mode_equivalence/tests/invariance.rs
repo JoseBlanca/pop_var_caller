@@ -156,6 +156,8 @@ fn fitted(cohort: &AVaryingCohort, psps: &Path, samples: &[&str], output: &Path)
         skip_contamination: false,
         sequencing_batches: None,
         start_from: None,
+        segments: None,
+        no_duplicated_segments: false,
         threads: 0,
     })
     .expect("the cohort fits");
@@ -262,13 +264,22 @@ fn under_one_files_library_names(text: &str) -> String {
     text.replace("one_a", "one").replace("one_b", "one")
 }
 
+/// The parameters file without the digest of its segments file, which names the psps by their
+/// contents, and so by the library names they hold.
+fn without_the_segments_digest(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line.starts_with("segments_file = "))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
 /// **One sample's read groups in one file or in two gives the same calls, and the same fit.**
 ///
 /// Each read group keeps its `@RG ID`, so each is the same library either way; only the library's
 /// synthesized name changes, because it carries the file's name (`read_groups.md` §6). Nothing the
 /// model computes reads the file a read came from. So the parameters file must be identical but
-/// for those names, and the calls identical but for the header line that names the parameters
-/// file and its checksum — which those names change.
+/// for those names and the digest of its segments file, and the calls identical but for the header
+/// line that names the parameters file and its checksum — which those names change.
 #[test]
 fn a_sample_split_over_two_files_by_read_group_is_called_as_one_file() {
     let mut cohort = a_varying_cohort_with_sequencing_errors_on_disk();
@@ -308,7 +319,8 @@ fn a_sample_split_over_two_files_by_read_group_is_called_as_one_file() {
         "the libraries' names must differ, or this compares one run with itself"
     );
     assert!(
-        whole.0 == under_one_files_library_names(&split.0),
+        without_the_segments_digest(&whole.0)
+            == without_the_segments_digest(&under_one_files_library_names(&split.0)),
         "the fit must be the same but for the libraries' names:\n--- one file\n{}\n--- two files\n{}",
         whole.0,
         split.0,
@@ -449,6 +461,9 @@ fn a_contig_called_in_two_halves_joins_into_the_whole_contigs_records() {
             if let Some(parameters) = supplied {
                 args.parameters = Some(parameters.clone());
                 args.defaults = false;
+                // The inbreeding segments beside the file were estimated from the whole
+                // contig's psps, and a half's psps are other files: calling refuses them.
+                args.no_inbreeding_segments = true;
             }
             run_call_from_psps(&args).expect("the psps call");
             records_of(&comparable(&output))

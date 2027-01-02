@@ -37,8 +37,25 @@ fn the_metadata(inbreeding: &[InbreedingF]) -> VcfHeaderMetadata {
         decide(NeighbourEvidenceSwitch::On, &coefficients, ploidy)
             .with_window_bytes(123_456_789)
             .with_window_floor(250_000)
-            .with_path_agreement(PathAgreement::try_new(0.7).expect("a share")),
+            .with_path_agreement(PathAgreement::try_new(0.7).expect("a share"))
+            .with_duplicated_segments(vec![
+                DuplicatedSegments::default(),
+                DuplicatedSegments::from_segments([
+                    (0, a_duplicated_segment(10, 90)),
+                    (0, a_duplicated_segment(200, 250)),
+                    (1, a_duplicated_segment(1_500, 1_999)),
+                ]),
+            ]),
     )
+}
+
+fn a_duplicated_segment(first: u64, last: u64) -> DuplicatedSegment {
+    DuplicatedSegment {
+        first,
+        last,
+        copies: 4.0 / 3.0,
+        probability: 0.1 + 0.2,
+    }
 }
 
 /// **A resume point comes back as the values calling handed the filter**, bit for bit: the
@@ -70,6 +87,7 @@ fn a_resume_point_is_read_back_as_it_was_written() {
         target_fdr: TargetFdr::try_new(0.01).expect("a target"),
         tag_instead_of_dropping: true,
         window_bases: 50_000,
+        carriers_are_left_out: true,
     };
     let metadata = the_metadata(&inbreeding);
     let ploidy = Ploidy::try_new(2).expect("two copies");
@@ -131,6 +149,22 @@ fn a_resume_point_is_read_back_as_it_was_written() {
     assert_eq!(back.spill.entries_written(), spill.entries_written());
 }
 
+/// **A manifest whose duplicated segments are not one entry a sample is refused**: a sample's
+/// segments given to another would leave the wrong one out of refinement.
+#[test]
+fn duplicated_segments_of_another_number_of_samples_are_refused() {
+    let inbreeding = vec![InbreedingF::try_new(0.5).expect("a fraction"); 2];
+    let metadata = the_metadata(&inbreeding);
+    let decision = metadata.neighbour_evidence().expect("a decision");
+    let read_back = RefinementParts::of(decision).into_decision(&inbreeding);
+    assert_eq!(read_back.expect("one entry a sample"), *decision);
+    let one_sample_more = vec![inbreeding[0]; 3];
+    assert!(matches!(
+        RefinementParts::of(decision).into_decision(&one_sample_more),
+        Err(ResumeError::Invalid { .. })
+    ));
+}
+
 /// **A manifest from a build whose spill is laid out otherwise is refused**, rather than its
 /// spill misread.
 #[test]
@@ -152,6 +186,7 @@ fn a_resume_point_from_another_spill_layout_is_refused() {
             target_fdr: TargetFdr::try_new(0.01).expect("a target"),
             tag_instead_of_dropping: false,
             window_bases: 0,
+            carriers_are_left_out: false,
         },
         &the_metadata(&inbreeding),
         Ploidy::try_new(2).expect("two copies"),
@@ -170,6 +205,75 @@ fn a_resume_point_from_another_spill_layout_is_refused() {
     assert!(matches!(
         load(directory.path()),
         Err(ResumeError::OtherFormat { what: "spill", .. })
+    ));
+}
+
+/// **A manifest that does not say how the run treated its samples' duplicated segments is
+/// refused**, and so is one of the layout that could leave it unsaid: read as a run without
+/// segments, the resumed run would re-call each sample inside its own.
+#[test]
+fn a_manifest_silent_about_the_duplicated_segments_is_refused() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let spill = a_finished_spill(directory.path());
+    let inbreeding = vec![InbreedingF::try_new(0.5).expect("a fraction"); 2];
+    save(
+        &spill,
+        &[
+            SampleHistogram::NoWindowFinalised,
+            SampleHistogram::NoWindowFinalised,
+        ],
+        &inbreeding,
+        WhatTheOperatorAskedFor {
+            target_fdr: TargetFdr::try_new(0.01).expect("a target"),
+            tag_instead_of_dropping: false,
+            window_bases: 0,
+            carriers_are_left_out: true,
+        },
+        &the_metadata(&inbreeding),
+        Ploidy::try_new(2).expect("two copies"),
+        None,
+    )
+    .expect("saved");
+    let path = directory.path().join(RESUME_FILE_NAME);
+    let whole: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("the manifest")).expect("JSON");
+    let loaded = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut manifest = whole.clone();
+        change(&mut manifest);
+        std::fs::write(&path, manifest.to_string()).expect("rewritten");
+        load(directory.path())
+    };
+    assert!(loaded(&|_| ()).is_ok());
+    for (section, field) in [
+        ("hidden_dup", "carriers_are_left_out"),
+        ("refinement", "duplicated"),
+    ] {
+        let without = loaded(&|manifest| {
+            let removed = manifest[section]
+                .as_object_mut()
+                .expect("a section")
+                .remove(field);
+            assert!(removed.is_some(), "{section}.{field}");
+        });
+        assert!(
+            matches!(without, Err(ResumeError::Manifest { .. })),
+            "{section}.{field}"
+        );
+    }
+    let older = loaded(&|manifest| {
+        manifest["resume_format"] = 1.into();
+        manifest["hidden_dup"]
+            .as_object_mut()
+            .expect("a section")
+            .remove("carriers_are_left_out");
+    });
+    assert!(matches!(
+        older,
+        Err(ResumeError::OtherFormat {
+            what: "resume manifest",
+            found: 1,
+            ..
+        })
     ));
 }
 

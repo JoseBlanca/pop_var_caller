@@ -344,19 +344,16 @@ impl RunSegments {
 impl Iterator for RunSegments {
     type Item = Result<TypedRegion, Infallible>;
 
-    /// **Cloned rather than borrowed**, because a generator is *given* the region it begins and
+    /// **Given rather than lent**, because a generator is *given* the region it begins and
     /// holds it while it drains.
     ///
-    /// What a clone costs: the span and the kind copy inline — a
-    /// [`Motif`](crate::types::Motif) is a six-byte buffer and a length, not a heap
-    /// string — and two of the four kinds allocate. A repeat tract copies its contig name
-    /// (`SsrSegment`'s `chrom`, a `Box<str>`), and a bundle copies its tract list
-    /// (`RegionKind::SsrBundle`'s `Box<[BundleMember]>`, two or more members). So at most two
-    /// allocations a segment, paid once per segment rather than once per locus.
+    /// What it costs: one of the four kinds allocates, a bundle, which copies its tract list
+    /// (`RegionKind::SsrBundle`'s `Box<[BundleMember]>`, two or more members). Paid once per
+    /// segment rather than once per locus.
     fn next(&mut self) -> Option<Self::Item> {
         let segment = self.segmentation.segments().get(self.next)?;
         self.next += 1;
-        Some(Ok(segment.clone()))
+        Some(Ok(segment))
     }
 }
 
@@ -1631,10 +1628,16 @@ impl std::fmt::Debug for WalkReference {
 ///
 /// One set per sample: a locus generator carries state across segments and cannot be shared
 /// (spec §8).
+///
+/// **`quality_errors` are the sample's base-quality recalibration tables**, one per read group,
+/// which the SNP/indel generator's read preparer gives each read
+/// ([`recalibration`](super::recalibration)). An empty set charges every read its stated
+/// qualities.
 pub(crate) fn run_generators(
     reference: &WalkReference,
     config: PileupGeneratorConfig,
     segmentation_inputs: &crate::segmentation_inputs::SegmentationInputs,
+    quality_errors: Arc<crate::read::quality_errors::SampleQualityErrors>,
 ) -> Result<GeneratorSet, RunError> {
     let make_reference = {
         let reference = WalkReference {
@@ -1654,7 +1657,7 @@ pub(crate) fn run_generators(
     let generator = PileupGenerator::new(
         shared,
         make_reference,
-        LeftAlignPreparer::new(reference.accessor()),
+        LeftAlignPreparer::new(reference.accessor()).with_quality_errors(quality_errors),
         config,
     )
     .map_err(|source| RunError::LocusGeneratorSettings { source })?;

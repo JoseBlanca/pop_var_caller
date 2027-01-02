@@ -560,6 +560,7 @@ fn reads_that_saw_only_part_of_the_locus_are_in_neither_the_depth_nor_the_total(
     let view = table.view();
     let rows = [observation(0, 0, 2, 1, 1), observation(1, 0, 6, 5, 2)];
     let partials = [PartialObservation {
+        misplacement: crate::types::MisplacementSums::NONE,
         held_flank: None,
         witnessed_in_locus: WitnessedLocusPositions::from_half_open_runs([(0_u16, 1_u16)])
             .expect("one witnessed position"),
@@ -568,6 +569,7 @@ fn reads_that_saw_only_part_of_the_locus_are_in_neither_the_depth_nor_the_total(
         num_reads: 50,
         q_sum: -100.0,
         sequence_may_run_on_past: None,
+        classes: crate::read::read_class::ReadClassSplit::none(),
     }];
     let per_sample = [GenericLocusSample {
         evidence: GenericSampleEvidence::new(&rows, 0.0, &partials),
@@ -913,9 +915,7 @@ fn a_scratch_prepared_for_more_rows_than_the_locus_can_call_is_refused() {
             *slot = LogProb(value);
         }
     }
-    scratch
-        .cohort_expected_copies_mut()
-        .copy_from_slice(&[2.0, 2.0]);
+    scratch.set_cohort_expected_copies(&[2.0, 2.0]);
     for row in 0..2 {
         scratch
             .sample_expected_copies_mut(row)
@@ -979,9 +979,7 @@ fn rows_claimed_past_the_end_of_the_run_are_refused() {
             .sample_expected_copies_mut(row)
             .copy_from_slice(&[1.0, 1.0]);
     }
-    scratch
-        .cohort_expected_copies_mut()
-        .copy_from_slice(&[3.0, 3.0]);
+    scratch.set_cohort_expected_copies(&[3.0, 3.0]);
     scratch
         .seed_concentration_mut()
         .copy_from_slice(&[1.0, 0.5]);

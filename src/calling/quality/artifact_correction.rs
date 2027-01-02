@@ -11,16 +11,18 @@
 //! (`doc/devel/ng/spec/calling_quality.md` §6.1).
 //!
 //! **The fix is to judge the shape rather than the amount**, because shape is the thing that gets
-//! *clearer* with depth at an artifact. Two tests, each a Phred subtracted from the site quality,
+//! *clearer* with depth at an artifact. Three tests, each a Phred subtracted from the site quality,
 //! summed as independent evidence that the site is an artifact (§6.2):
 //!
 //! - **allele balance** — does the variant-read fraction match what the *called genotypes* imply?
 //! - **strand and read position** — are the variant reads a fair sample of the site's reads, or do
 //!   they pile on one strand or at one end?
+//! - **low base quality** — do the variant reads carry more low base qualities than the reference
+//!   reads beside them (`doc/devel/ng/spec/low_base_quality.md`)?
 //!
 //! # What is here, and what is not
 //!
-//! Everything in this module is a function of the nine pooled counts
+//! Everything in this module is a function of the pooled counts
 //! ([`ArtifactTestCounts`]) the worker gathered while the evidence and
 //! the genotypes were both in hand. **The stage that calls them is not here.** Which stage runs
 //! the correction, the in-place overwrite of the called locus's one quality field, and the
@@ -431,10 +433,12 @@ fn allele_balance_step_applies(counts: &ArtifactTestCounts) -> bool {
 /// **The expected alternative share is held strictly inside `(0, 1)`**, because the binomial
 /// tail takes a logarithm at both ends.
 ///
-/// **Neither end can bind while the two guards above stand**, and saying so is worth more than
-/// the clamp: the deficit rule reaches the tail only where `alternative_reads` is below
-/// `expected_share × total_reads` with at least one alternative read, which puts the share above
-/// `1 / total_reads` — never at the floor; and [`ALLELE_BALANCE_SKIPPED_AT_OR_ABOVE`] returns
+/// **Neither end binds below a million pooled reads while the two guards above stand**, and
+/// saying so is worth more than the clamp: the deficit rule reaches the tail only where
+/// `alternative_reads` is below `expected_share × total_reads` with at least one alternative
+/// read, which puts the share above `1 / total_reads` — above the floor until the cohort's reads
+/// at the site pass a million, and there the floor moves a share that expected about one variant
+/// read, which charges nothing either way; and [`ALLELE_BALANCE_SKIPPED_AT_OR_ABOVE`] returns
 /// before any share reaches [`EXPECTED_SHARE_CEILING`]. Both are production's and both are kept,
 /// as the net under two constants somebody may move.
 const EXPECTED_SHARE_FLOOR: f64 = 1e-6;
@@ -911,23 +915,399 @@ pub fn correct_site_quality(
     counts: &ArtifactTestCounts,
     low_base_quality_weight: f64,
 ) -> (Phred, ArtifactPenalties) {
+    if artifact_odds_switched_on() {
+        return correct_site_quality_by_odds(
+            baseline,
+            counts,
+            low_base_quality_weight > 0.0,
+            &artifact_prior_rates(),
+        );
+    }
     let penalties = ArtifactPenalties {
-        allele_balance: allele_balance_penalty(counts),
-        strand_and_read_position: strand_and_read_position_penalty(counts),
-        low_base_quality: (low_base_quality_weight > 0.0)
+        allele_balance: if allele_balance_penalty_switched_off() || every_penalty_switched_off() {
+            NO_PENALTY
+        } else {
+            allele_balance_penalty(counts)
+        },
+        strand_and_read_position: if every_penalty_switched_off() {
+            NO_PENALTY
+        } else {
+            strand_and_read_position_penalty(counts)
+        },
+        low_base_quality: (low_base_quality_weight > 0.0 && !every_penalty_switched_off())
             .then(|| low_base_quality_penalty(counts, low_base_quality_weight)),
     };
-    let charged = f64::from(penalties.allele_balance.get())
+    let charged = (f64::from(penalties.allele_balance.get())
         + f64::from(penalties.strand_and_read_position.get())
         + penalties
             .low_base_quality
-            .map_or(0.0, |penalty| f64::from(penalty.get()));
+            .map_or(0.0, |penalty| f64::from(penalty.get())))
+        * penalty_weight_for_contamination();
     let corrected = (f64::from(baseline.get()) - charged).max(0.0);
     (
         Phred::try_new(corrected as f32)
             .expect("a difference of two finite non-negative Phreds, floored at zero"),
         penalties,
     )
+}
+
+// ---------------------------------------------------------------------------------------
+// The tests as odds (`doc/devel/ng/spec/site_quality_artifact_odds.md`), behind a research
+// switch until the owner rules on adoption.
+// ---------------------------------------------------------------------------------------
+
+/// **The kinds of artifact the odds weigh**, one per question the penalties above ask. Strand and
+/// read position are two kinds here where they share one penalty above (spec §2.2).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArtifactKind {
+    /// Fewer variant reads than the called genotypes expect.
+    AlleleBalance,
+    /// The variant reads pile on one strand, more than the reference reads do.
+    Strand,
+    /// The variant reads pile at one end of the reads, more than the reference reads do.
+    ReadPosition,
+    /// The variant reads carry more low base qualities than the reference reads.
+    LowBaseQuality,
+}
+
+impl ArtifactKind {
+    /// Every kind, in the order [`ArtifactBayesFactors`] and the prior rates hold them.
+    pub const ALL: [ArtifactKind; 4] = [
+        ArtifactKind::AlleleBalance,
+        ArtifactKind::Strand,
+        ArtifactKind::ReadPosition,
+        ArtifactKind::LowBaseQuality,
+    ];
+}
+
+/// **How many times more probable each kind of artifact makes the variant reads' shape than a
+/// real variant does**, as natural logarithms, in [`ArtifactKind::ALL`]'s order. `None` where the
+/// kind has nothing to judge: no variant read, no carrier for the allele balance, the
+/// low-base-quality test not asked for.
+pub type ArtifactBayesFactors = [Option<f64>; 4];
+
+/// **The most reads' worth of evidence the reference reads, or the called genotypes, give about
+/// the share a real variant's reads should show** (spec §2.1, §5.1). Without a cap, a pooled
+/// count of tens of thousands of reads would judge a variant whose reads differ innocently from
+/// the reference reads by a few percent an artifact.
+pub const REFERENCE_READS_WEIGHT_CAP: f64 = 1000.0;
+
+/// **The prior rate of each artifact kind** where the run does not fit one: the chance, before
+/// the shape is looked at, that a site with variant evidence is an artifact of that kind
+/// (spec §3.4). Provisional until the offline fit (plan step 2).
+pub const DEFAULT_ARTIFACT_PRIOR_RATE: f64 = 0.01;
+
+/// `ln B(a, b)`, the logarithm of the beta function.
+fn ln_beta_function(a: f64, b: f64) -> f64 {
+    lgamma(a) + lgamma(b) - lgamma(a + b)
+}
+
+/// The log probability of `k` of `n` under a beta-binomial, **without the binomial
+/// coefficient**, which every Bayes factor here cancels.
+fn ln_beta_binomial_kernel(k: f64, n: f64, a: f64, b: f64) -> f64 {
+    ln_beta_function(k + a, n - k + b) - ln_beta_function(a, b)
+}
+
+/// The log probability of `k` of `n` when the share is uniform on `(low, high)`, without the
+/// binomial coefficient: `ln[B(k+1, n−k+1) × (I_high − I_low) / (high − low)]`. Minus infinity
+/// where the observed share is so far outside the range that the integral underflows.
+fn ln_uniform_share_kernel(k: f64, n: f64, low: f64, high: f64) -> f64 {
+    let (a, b) = (k + 1.0, n - k + 1.0);
+    let upper = if high >= 1.0 {
+        1.0
+    } else {
+        regularised_incomplete_beta(high, a, b)
+    };
+    let lower = if low <= 0.0 {
+        0.0
+    } else {
+        regularised_incomplete_beta(low, a, b)
+    };
+    let mass = upper - lower;
+    if mass <= 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    ln_beta_function(a, b) + float::ln(mass) - float::ln(high - low)
+}
+
+/// A beta's two parameters scaled down so they sum to at most [`REFERENCE_READS_WEIGHT_CAP`],
+/// keeping their ratio.
+fn capped_beta(a: f64, b: f64) -> (f64, f64) {
+    let total = a + b;
+    if total > REFERENCE_READS_WEIGHT_CAP {
+        let scale = REFERENCE_READS_WEIGHT_CAP / total;
+        (a * scale, b * scale)
+    } else {
+        (a, b)
+    }
+}
+
+/// **Each kind's Bayes factor at one site** (spec §2.1–2.2). The real explanation is the
+/// penalties' own expectation, capped at [`REFERENCE_READS_WEIGHT_CAP`]; the artifact
+/// explanation leaves the share free: Jeffreys' beta for strand and read position, uniform above
+/// the real share for low base quality, uniform below the expected share for allele balance.
+pub fn score_artifact_bayes_factors(
+    counts: &ArtifactTestCounts,
+    low_base_quality_on: bool,
+) -> ArtifactBayesFactors {
+    let n = counts.alternative_reads;
+    if n < 1.0 {
+        return [None; 4];
+    }
+    let allele_balance = (counts.total_reads >= 1.0
+        && counts.genotype_expected_alternative_reads > 0.0)
+        .then(|| {
+            let expected_share = (counts.genotype_expected_alternative_reads / counts.total_reads)
+                .clamp(EXPECTED_SHARE_FLOOR, EXPECTED_SHARE_CEILING);
+            let k = counts.alternative_reads.min(counts.total_reads);
+            let total = counts.total_reads;
+            let real = ln_beta_binomial_kernel(
+                k,
+                total,
+                expected_share * REFERENCE_READS_WEIGHT_CAP,
+                (1.0 - expected_share) * REFERENCE_READS_WEIGHT_CAP,
+            );
+            ln_uniform_share_kernel(k, total, 0.0, expected_share) - real
+        });
+
+    let reference_reverse = (counts.reference_reads - counts.reference_forward_reads).max(0.0);
+    let (a, b) = capped_beta(
+        counts.reference_forward_reads + EXPECTED_SHARE_PRIOR_READS * 0.5,
+        reference_reverse + EXPECTED_SHARE_PRIOR_READS * 0.5,
+    );
+    let k = counts.alternative_forward_reads.clamp(0.0, n);
+    let strand = ln_beta_binomial_kernel(k, n, 0.5, 0.5) - ln_beta_binomial_kernel(k, n, a, b);
+
+    let all_reads = counts.reference_reads + counts.alternative_reads;
+    let pooled_placed_left =
+        ((counts.reference_placed_left_reads + counts.alternative_placed_left_reads) / all_reads)
+            .clamp(POOLED_SHARE_FLOOR, 1.0 - POOLED_SHARE_FLOOR);
+    let reference_not_placed_left =
+        (counts.reference_reads - counts.reference_placed_left_reads).max(0.0);
+    let (a, b) = capped_beta(
+        counts.reference_placed_left_reads + EXPECTED_SHARE_PRIOR_READS * pooled_placed_left,
+        reference_not_placed_left + EXPECTED_SHARE_PRIOR_READS * (1.0 - pooled_placed_left),
+    );
+    let k = counts.alternative_placed_left_reads.clamp(0.0, n);
+    let read_position =
+        ln_beta_binomial_kernel(k, n, 0.5, 0.5) - ln_beta_binomial_kernel(k, n, a, b);
+
+    let low_base_quality = low_base_quality_on.then(|| {
+        let reference_good = (counts.reference_reads - counts.reference_low_quality_reads).max(0.0);
+        let (a, b) = capped_beta(
+            counts.reference_low_quality_reads + LOW_QUALITY_PRIOR_READS * LOW_QUALITY_PRIOR_SHARE,
+            reference_good + LOW_QUALITY_PRIOR_READS * (1.0 - LOW_QUALITY_PRIOR_SHARE),
+        );
+        let k = counts.alternative_low_quality_reads.clamp(0.0, n);
+        let real_share = a / (a + b);
+        ln_uniform_share_kernel(k, n, real_share, 1.0) - ln_beta_binomial_kernel(k, n, a, b)
+    });
+
+    [
+        allele_balance,
+        Some(strand),
+        Some(read_position),
+        low_base_quality,
+    ]
+}
+
+/// `ln(Σ exp(x))` over the finite terms; minus infinity when there are none.
+fn ln_sum_exp(terms: impl Iterator<Item = f64> + Clone) -> f64 {
+    let largest = terms.clone().fold(f64::NEG_INFINITY, f64::max);
+    if largest == f64::NEG_INFINITY {
+        return f64::NEG_INFINITY;
+    }
+    largest + float::ln(terms.map(|term| float::exp(term - largest)).sum::<f64>())
+}
+
+/// **The site quality with the artifact kinds weighed as odds** (spec §2): the chance that the
+/// site is wrong is the chance that no sample carries the variant plus the chance that it is
+/// carried and its reads are an artifact, and the corrected quality is that chance in Phred. It
+/// never exceeds the baseline.
+///
+/// The [`ArtifactPenalties`] it returns hold, per test, the Phred of `1 − P(kind | shape)`: the
+/// quality the kind alone would leave a site whose baseline is unbounded (the larger of strand and
+/// read position in their shared field). They are not subtracted from anything.
+pub fn correct_site_quality_by_odds(
+    baseline: Phred,
+    counts: &ArtifactTestCounts,
+    low_base_quality_on: bool,
+    prior_rates: &[f64; 4],
+) -> (Phred, ArtifactPenalties) {
+    let factors = score_artifact_bayes_factors(counts, low_base_quality_on);
+    let weighted: Vec<f64> = factors
+        .iter()
+        .zip(prior_rates)
+        .map(|(factor, rate)| factor.map_or(f64::NEG_INFINITY, |ln_b| float::ln(*rate) + ln_b))
+        .collect();
+    let applying_rates: f64 = factors
+        .iter()
+        .zip(prior_rates)
+        .filter(|(factor, _)| factor.is_some())
+        .map(|(_, rate)| rate)
+        .sum();
+    let ln_artifact = ln_sum_exp(weighted.iter().copied());
+    let ln_denominator = ln_sum_exp(
+        [
+            float::ln((1.0 - applying_rates).max(f64::MIN_POSITIVE)),
+            ln_artifact,
+        ]
+        .into_iter(),
+    );
+    let artifact_given_shape = float::exp(ln_artifact - ln_denominator);
+    let no_carrier = float::powf(10.0, -f64::from(baseline.get()) / 10.0);
+    let wrong = no_carrier + (1.0 - no_carrier) * artifact_given_shape;
+    let corrected = (-10.0 * float::log10(wrong.max(1e-300)))
+        .min(f64::from(baseline.get()))
+        .max(0.0);
+    let kind_quality = |at: usize| -> Phred {
+        let posterior = float::exp(weighted[at] - ln_denominator).min(1.0);
+        as_penalty((-10.0 * float::log10((1.0 - posterior).max(1e-300))).max(0.0))
+    };
+    let strand = kind_quality(1);
+    let read_position = kind_quality(2);
+    let penalties = ArtifactPenalties {
+        allele_balance: kind_quality(0),
+        strand_and_read_position: if strand.get() >= read_position.get() {
+            strand
+        } else {
+            read_position
+        },
+        low_base_quality: low_base_quality_on.then(|| kind_quality(3)),
+    };
+    (
+        Phred::try_new(corrected as f32).expect("a finite Phred between zero and the baseline"),
+        penalties,
+    )
+}
+
+/// **Research switch, not an interface**: `PVC_ARTIFACT_ODDS=on` weighs the artifact tests as odds
+/// (spec `site_quality_artifact_odds.md`) instead of subtracting the penalties.
+fn artifact_odds_switched_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("PVC_ARTIFACT_ODDS").is_ok_and(|v| v == "on"))
+}
+
+/// The four prior rates under [`artifact_odds_switched_on`]: [`DEFAULT_ARTIFACT_PRIOR_RATE`] each,
+/// or, for measurement, `PVC_ARTIFACT_PRIOR` as one rate for all four or four rates separated by
+/// commas in [`ArtifactKind::ALL`]'s order.
+fn artifact_prior_rates() -> [f64; 4] {
+    static RATES: std::sync::OnceLock<[f64; 4]> = std::sync::OnceLock::new();
+    *RATES.get_or_init(|| {
+        let Ok(text) = std::env::var("PVC_ARTIFACT_PRIOR") else {
+            return [DEFAULT_ARTIFACT_PRIOR_RATE; 4];
+        };
+        let values: Vec<f64> = text
+            .split(',')
+            .map(|v| v.trim().parse().expect("PVC_ARTIFACT_PRIOR: a number"))
+            .collect();
+        match values.as_slice() {
+            [one] => [*one; 4],
+            [a, b, c, d] => [*a, *b, *c, *d],
+            _ => panic!("PVC_ARTIFACT_PRIOR: one rate or four"),
+        }
+    })
+}
+
+/// **Research aid**: with `PVC_ARTIFACT_DUMP=<path>`, one line per site the correction reached:
+/// contig index, start, baseline, corrected quality, the four log Bayes factors (`NA` where a
+/// kind does not apply), the variant and total reads, today's three penalties as the run would
+/// charge them, and the variant reads the called genotypes expect, for fitting the prior rates offline (plan step 2). Written whichever
+/// way the correction ran, so one run gives the factors and both qualities can be compared.
+pub fn dump_artifact_odds(
+    contig: usize,
+    start: u64,
+    baseline: Phred,
+    counts: &ArtifactTestCounts,
+    low_base_quality_weight: f64,
+    corrected: Phred,
+) {
+    use std::io::Write as _;
+    let low_base_quality_on = low_base_quality_weight > 0.0;
+    static DUMP: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> =
+        std::sync::OnceLock::new();
+    let Some(file) = DUMP
+        .get_or_init(|| {
+            let path = std::env::var_os("PVC_ARTIFACT_DUMP")?;
+            let file = std::fs::File::create(path).expect("PVC_ARTIFACT_DUMP: a writable path");
+            Some(std::sync::Mutex::new(file))
+        })
+        .as_ref()
+    else {
+        return;
+    };
+    let factors = score_artifact_bayes_factors(counts, low_base_quality_on);
+    let field = |f: Option<f64>| f.map_or("NA".to_owned(), |v| format!("{v:.4}"));
+    let line = format!(
+        "{contig}\t{start}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        baseline.get(),
+        corrected.get(),
+        field(factors[0]),
+        field(factors[1]),
+        field(factors[2]),
+        field(factors[3]),
+        counts.alternative_reads,
+        counts.total_reads,
+        allele_balance_penalty(counts).get(),
+        strand_and_read_position_penalty(counts).get(),
+        low_base_quality_penalty(counts, low_base_quality_weight).get(),
+        counts.genotype_expected_alternative_reads,
+    );
+    let _ = file
+        .lock()
+        .expect("the dump's lock")
+        .write_all(line.as_bytes());
+}
+
+/// **The foreign share up to which the penalties are charged in full** under
+/// `PVC_PENALTY_CONTAMINATION_SCALE=on`; above it they are scaled by this over the share. Chosen on
+/// HG002 30x with HG003 mixed in (spec `site_quality_artifact_odds.md` §10): it leaves the clean
+/// runs alone, the duplication-rich 63 Mb included, whose share duplications raise to 0.0019.
+pub const PENALTY_FULL_UP_TO_FOREIGN_SHARE: f64 = 0.003;
+
+/// The run's foreign share, read-stray's fit, as `f64` bits; `NaN` until one is recorded.
+static RUN_FOREIGN_SHARE: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0x7ff8_0000_0000_0000);
+
+/// **Records the run's foreign share** for the research switch below: the mean over the read
+/// groups that have one. One number for the run, so a cohort's samples are not told apart; the
+/// switch is measured on one sample only.
+pub fn record_run_foreign_share(share: f64) {
+    RUN_FOREIGN_SHARE.store(share.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// **Research switch, not an interface**: with `PVC_PENALTY_CONTAMINATION_SCALE=on`, the three
+/// penalties are multiplied by `min(1, PENALTY_FULL_UP_TO_FOREIGN_SHARE / s)`, `s` the run's
+/// fitted foreign share. The read-stray likelihood already lowers the quality of sites that
+/// contamination could explain; full penalties on top remove true heterozygotes. One otherwise.
+fn penalty_weight_for_contamination() -> f64 {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON
+        .get_or_init(|| std::env::var("PVC_PENALTY_CONTAMINATION_SCALE").is_ok_and(|v| v == "on"))
+    {
+        return 1.0;
+    }
+    let share = f64::from_bits(RUN_FOREIGN_SHARE.load(std::sync::atomic::Ordering::Relaxed));
+    if share.is_nan() || share <= PENALTY_FULL_UP_TO_FOREIGN_SHARE {
+        1.0
+    } else {
+        PENALTY_FULL_UP_TO_FOREIGN_SHARE / share
+    }
+}
+
+/// **Research switch, not an interface**: `PVC_ARTIFACT_PENALTIES=off` charges none of the three
+/// penalties, to measure what all three cost beside the read-stray likelihood.
+fn every_penalty_switched_off() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var("PVC_ARTIFACT_PENALTIES").is_ok_and(|v| v == "off"))
+}
+
+/// **Research switch, not an interface**: `PVC_ALLELE_BALANCE_PENALTY=off` charges no
+/// allele-balance penalty, to measure what it costs beside the read-stray likelihood, which
+/// explains a short alternative share by reads from elsewhere (`read_stray.md` §3.1).
+fn allele_balance_penalty_switched_off() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var("PVC_ALLELE_BALANCE_PENALTY").is_ok_and(|v| v == "off"))
 }
 
 #[cfg(test)]
@@ -1618,6 +1998,162 @@ mod tests {
     }
 
     // -------------------------------------------------------------------------------------
+    // The tests as odds (spec site_quality_artifact_odds.md §2.3's worked sites)
+    // -------------------------------------------------------------------------------------
+
+    /// A heterozygote's counts: the expected variant reads are half the depth.
+    fn heterozygote(
+        reference: (f64, f64, f64),
+        alternative: (f64, f64, f64),
+    ) -> ArtifactTestCounts {
+        ArtifactTestCounts {
+            genotype_expected_alternative_reads: (reference.0 + alternative.0) / 2.0,
+            ..counts_with(reference, alternative)
+        }
+    }
+
+    const RATES: [f64; 4] = [0.01; 4];
+
+    /// **The lost heterozygote** of spec §1.1 (HG002 + 10 % HG003, chr1:61,775,301): ten A reads,
+    /// 5 forward and 3 placed left, beside 27 G reads, 12 forward and 20 placed left. The spec's
+    /// factors are 0.29, 4.6 and 21 for strand, read position and allele balance, and the
+    /// corrected quality 6.8 from 46.1, where the penalties took it to 0.
+    #[test]
+    fn the_lost_heterozygote_keeps_a_low_but_written_quality() {
+        let counts = heterozygote((27.0, 12.0, 20.0), (10.0, 5.0, 3.0));
+        let factors = score_artifact_bayes_factors(&counts, false);
+        let [Some(balance), Some(strand), Some(position), None] = factors else {
+            panic!("three kinds apply: {factors:?}");
+        };
+        assert!(
+            (float::exp(strand) - 0.29).abs() < 0.02,
+            "strand {}",
+            float::exp(strand)
+        );
+        assert!(
+            (float::exp(position) - 4.57).abs() < 0.1,
+            "position {}",
+            float::exp(position)
+        );
+        assert!(
+            (float::exp(balance) - 18.3).abs() < 0.5, // 1,000 reads' weight, not a pure binomial's 20.7
+            "balance {}",
+            float::exp(balance)
+        );
+        let baseline = Phred::try_new(46.1).unwrap();
+        let (corrected, _) = correct_site_quality_by_odds(baseline, &counts, false, &RATES);
+        assert!(
+            (corrected.get() - 6.8).abs() < 0.4,
+            "corrected {}",
+            corrected.get()
+        );
+    }
+
+    /// **The deep one-sided artifact** the strand weight of 4 was set for (HG004 300x,
+    /// chr3:107,848,623): all 61 variant reads forward against 33 of 132 reference reads. Its
+    /// strand factor is about 1.8 × 10²⁴ and the site goes to zero from a baseline of 440.
+    #[test]
+    fn a_deep_one_sided_site_goes_to_zero() {
+        let counts = heterozygote((132.0, 33.0, 66.0), (61.0, 61.0, 30.5));
+        let strand = score_artifact_bayes_factors(&counts, false)[1].unwrap();
+        assert!(
+            (strand - float::ln(1.78e24)).abs() < 0.5,
+            "ln strand {strand}"
+        );
+        let (corrected, _) =
+            correct_site_quality_by_odds(Phred::try_new(440.0).unwrap(), &counts, false, &RATES);
+        assert!(corrected.get() < 0.01, "corrected {}", corrected.get());
+    }
+
+    /// **A heterozygote with 2 variant reads beside 9 reference reads** is what the
+    /// allele-balance step exempts by hand. Its factor is about 6, so the odds take a few Phred
+    /// at most: from a baseline of 18 to about 11.
+    #[test]
+    fn two_variant_reads_beside_nine_cost_a_few_phred() {
+        let counts = heterozygote((9.0, 4.5, 4.5), (2.0, 1.0, 1.0));
+        let balance = score_artifact_bayes_factors(&counts, false)[0].unwrap();
+        assert!(
+            (float::exp(balance) - 6.09).abs() < 0.5,
+            "balance {}",
+            float::exp(balance)
+        );
+        let (corrected, _) =
+            correct_site_quality_by_odds(Phred::try_new(18.0).unwrap(), &counts, false, &RATES);
+        assert!(
+            (corrected.get() - 11.0).abs() < 1.0,
+            "corrected {}",
+            corrected.get()
+        );
+    }
+
+    /// **At two or three variant reads no kind can favour an artifact much**: no factor above 3,
+    /// whatever the split.
+    #[test]
+    fn at_two_or_three_variant_reads_no_factor_is_large() {
+        for (alternative, forward, left) in [(2.0, 2.0, 2.0), (2.0, 0.0, 1.0), (3.0, 3.0, 0.0)] {
+            let counts = heterozygote((4.0, 2.0, 2.0), (alternative, forward, left));
+            for factor in score_artifact_bayes_factors(&counts, true)
+                .into_iter()
+                .flatten()
+            {
+                assert!(
+                    factor < float::ln(3.0),
+                    "{factor} at {alternative}, {forward}, {left}"
+                );
+            }
+        }
+    }
+
+    /// **The cap keeps a pooled mild imbalance real**: 2,000 variant reads 53 % forward beside
+    /// 20,000 reference reads at 50 % favour the real explanation; at 70 % the artifact, by e^53.
+    #[test]
+    fn the_cap_keeps_a_pooled_mild_imbalance_real() {
+        let mild = heterozygote((20_000.0, 10_000.0, 10_000.0), (2_000.0, 1_060.0, 1_000.0));
+        assert!(score_artifact_bayes_factors(&mild, false)[1].unwrap() < 0.0);
+        let strong = heterozygote((20_000.0, 10_000.0, 10_000.0), (2_000.0, 1_400.0, 1_000.0));
+        let strand = score_artifact_bayes_factors(&strong, false)[1].unwrap();
+        assert!((strand - 53.1).abs() < 1.0, "ln strand {strand}");
+    }
+
+    /// **The corrected quality never exceeds the baseline**; a site with a normal shape keeps
+    /// nearly all of a low one, and **a high one is held near what the shape can rule out**: at 30
+    /// reads, about 20 Phred with four kinds at a rate of 1 in 100 (spec §2).
+    #[test]
+    fn the_odds_never_raise_the_quality_and_spare_a_normal_shape() {
+        let counts = heterozygote((15.0, 7.0, 8.0), (15.0, 8.0, 7.0));
+        for baseline in [0.0, 3.0, 30.0, 300.0, 3000.0] {
+            let (corrected, _) = correct_site_quality_by_odds(
+                Phred::try_new(baseline).unwrap(),
+                &counts,
+                true,
+                &RATES,
+            );
+            assert!(corrected.get() <= baseline);
+            if baseline <= 3.0 {
+                assert!(
+                    baseline - corrected.get() < 0.5,
+                    "{baseline} → {}",
+                    corrected.get()
+                );
+            } else {
+                assert!(corrected.get() > 15.0, "{baseline} → {}", corrected.get());
+            }
+        }
+    }
+
+    /// **Low base quality charges only an excess**: variant reads as clean as the reference
+    /// reads favour the real explanation, and 8 of 10 low-quality ones the artifact.
+    #[test]
+    fn low_base_quality_favours_the_artifact_only_for_an_excess() {
+        let mut counts = heterozygote((20.0, 10.0, 10.0), (10.0, 5.0, 5.0));
+        counts.reference_low_quality_reads = 1.0;
+        counts.alternative_low_quality_reads = 0.0;
+        assert!(score_artifact_bayes_factors(&counts, true)[3].unwrap() < 0.0);
+        counts.alternative_low_quality_reads = 8.0;
+        assert!(score_artifact_bayes_factors(&counts, true)[3].unwrap() > 5.0);
+    }
+
+    // -------------------------------------------------------------------------------------
     // The expectation as an estimate: the beta-binomial tail, and the cases it was built for
     // -------------------------------------------------------------------------------------
 
@@ -1715,6 +2251,18 @@ mod tests {
         let counts = counts_with((0.0, 0.0, 0.0), (247.0, 125.0, 245.0));
         let penalty = strand_and_read_position_penalty(&counts).get();
         assert!(penalty < 40.0, "{penalty}");
+    }
+
+    /// **With no reference read at all, variant reads on one strand are still weighed, against
+    /// the prior alone**: an even split worth [`EXPECTED_SHARE_PRIOR_READS`] reads. Seven of seven
+    /// forward has a chance of 29 in 1,000 under it, 58 in 1,000 for either strand, which is a
+    /// Phred of 12.4 and a penalty of four times that. What a site where every carrier is
+    /// homozygous and only seven reads deep is charged.
+    #[test]
+    fn seven_variant_reads_on_one_strand_and_no_reference_read_cost_about_fifty() {
+        let counts = counts_with((0.0, 0.0, 0.0), (7.0, 7.0, 3.5));
+        let penalty = strand_and_read_position_penalty(&counts).get();
+        assert!((penalty - 49.55).abs() < 0.1, "{penalty}");
     }
 
     /// **One reference read does not set the expectation.** It is forward, and half of 200
@@ -1847,6 +2395,179 @@ mod tests {
                 (phred - expected).abs() < 1e-9 * expected.max(1.0),
                 "{observed}/{total}: {phred} against {expected}"
             );
+        }
+    }
+
+    /// **From one read to a cohort's worth, every penalty is a finite number that is not
+    /// negative, and the corrected quality stays between zero and the uncorrected one.**
+    ///
+    /// The counts are pooled over the called samples, so a site in a cohort of thousands hands
+    /// these functions hundreds of thousands of reads, and a site in one shallow sample hands
+    /// them one. Every combination here is one a walk can produce: no reference reads (every
+    /// carrier homozygous), no variant reads, exactly the three and the seven variant reads the
+    /// strand and base-quality ramp turns on, all reads on one strand, every variant read of
+    /// low quality, and genotypes that expect none, half, all or twice the variant reads seen.
+    #[test]
+    fn every_penalty_is_finite_from_one_read_to_a_cohorts_worth() {
+        let read_counts = [0.0, 1.0, 3.0, 7.0, 30.0, 300_000.0];
+        for reference_reads in read_counts {
+            for alternative_reads in read_counts {
+                for one_sided_share in [0.0, 0.5, 1.0] {
+                    for expected_per_variant_read in [0.0, 0.5, 1.0, 2.0] {
+                        for low_quality_share in [0.0, 1.0] {
+                            let total_reads = reference_reads + alternative_reads;
+                            let counts = ArtifactTestCounts {
+                                primary_alternative: AlleleId(1),
+                                reference_reads,
+                                reference_forward_reads: reference_reads / 2.0,
+                                reference_placed_left_reads: reference_reads / 2.0,
+                                alternative_reads,
+                                alternative_forward_reads: alternative_reads * one_sided_share,
+                                alternative_placed_left_reads: alternative_reads
+                                    * (1.0 - one_sided_share),
+                                reference_low_quality_reads: 0.0,
+                                alternative_low_quality_reads: alternative_reads
+                                    * low_quality_share,
+                                alternative_fragments: alternative_reads,
+                                homozygous_carriers: 0.0,
+                                total_reads,
+                                genotype_expected_alternative_reads: (alternative_reads
+                                    * expected_per_variant_read)
+                                    .min(total_reads),
+                            };
+                            for baseline in [0.0_f32, 40.0, 30_000.0] {
+                                let baseline = Phred::try_new(baseline).unwrap();
+                                let (corrected, penalties) =
+                                    correct_site_quality(baseline, &counts, 1.0);
+                                let each = [
+                                    penalties.allele_balance.get(),
+                                    penalties.strand_and_read_position.get(),
+                                    penalties.low_base_quality.unwrap().get(),
+                                ];
+                                assert!(
+                                    each.iter().all(|p| p.is_finite() && *p >= 0.0),
+                                    "{counts:?}: penalties {each:?}"
+                                );
+                                assert!(
+                                    corrected.get() >= 0.0 && corrected.get() <= baseline.get(),
+                                    "{counts:?}: {baseline:?} corrected to {corrected:?}"
+                                );
+                                if alternative_reads <= BIAS_RAMP_NO_POWER_BELOW {
+                                    assert_eq!(
+                                        (each[1], each[2]),
+                                        (0.0, 0.0),
+                                        "{counts:?}: three variant reads or fewer are charged \
+                                         for neither their strand nor their base quality"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Tests added by the review of 2026-12-25
+    /// (`doc/devel/reports/reviews/tests_of_the_older_new_code_2026-12-25.md`).
+    mod review_2026_12_25 {
+        use super::*;
+
+        /// **A count that is not whole is weighed between the whole counts either side, in
+        /// proportion to how near each is**, and a count above the total is the total. A
+        /// quarter of the way from 3 to 4 placed-left reads of 20 takes three quarters of the
+        /// tail at 3 and one quarter of the tail at 4.
+        #[test]
+        fn a_fractional_count_is_weighed_towards_the_nearer_whole_count() {
+            let tail = |observed: f64| beta_binomial_two_sided_tail_phred(observed, 20.0, 30.0, 20.0);
+            let (at_3, at_4) = (tail(3.0), tail(4.0));
+            assert!(at_3 > at_4 + 1.0 && at_4 > 0.0, "{at_3} and {at_4}");
+            let want = 0.75 * at_3 + 0.25 * at_4;
+            assert!((tail(3.25) - want).abs() < 1e-9, "{} against {want}", tail(3.25));
+            assert_eq!(tail(23.0).to_bits(), tail(20.0).to_bits());
+        }
+
+        /// **The two-sided binomial tail by hand, and a count that is not whole rounded to the
+        /// nearest.** Three of ten at one half: every count no more likely than three is 0 to 3
+        /// and 7 to 10, `2·(1 + 10 + 45 + 120) / 1024` = 0.34375. 2.6 of ten is three of ten.
+        #[test]
+        fn the_two_sided_binomial_tail_is_the_one_worked_by_hand() {
+            assert!((two_sided_binomial_tail(3.0, 10.0, 0.5) - 0.34375).abs() < 1e-12);
+            assert!((two_sided_binomial_tail(2.6, 10.0, 0.5) - 0.34375).abs() < 1e-12);
+            assert!((two_sided_binomial_tail(7.0, 10.0, 0.5) - 0.34375).abs() < 1e-12);
+            // Half a read is no reads to test.
+            assert_eq!(two_sided_binomial_tail(0.6, 0.6, 0.5), 1.0);
+        }
+
+        /// **The upper tail of a beta-binomial by hand.** Under a flat beta every count of 0 to
+        /// 9 is as likely as another, so eight or more of nine have chance 2 in 10, 6.99 Phred,
+        /// and 7.6 reads are eight. Under Beta(5, 1) and ten reads, all ten have chance
+        /// `5/15` and nine `10·5·B(14, 2)` = 5/21: nine or more is 0.571, more than a half and
+        /// charged nothing; all ten is a third, 4.77 Phred.
+        #[test]
+        fn the_upper_beta_binomial_tail_is_the_one_worked_by_hand() {
+            let two_in_ten = -10.0 * float::log10(0.2);
+            assert!((beta_binomial_upper_tail_phred(8.0, 9.0, 1.0, 1.0) - two_in_ten).abs() < 1e-9);
+            assert!((beta_binomial_upper_tail_phred(7.6, 9.0, 1.0, 1.0) - two_in_ten).abs() < 1e-9);
+            assert_eq!(beta_binomial_upper_tail_phred(9.0, 10.0, 5.0, 1.0), 0.0);
+            let a_third = -10.0 * float::log10(1.0 / 3.0);
+            let got = beta_binomial_upper_tail_phred(10.0, 10.0, 5.0, 1.0);
+            assert!((got - a_third).abs() < 1e-9, "{got} against {a_third}");
+        }
+
+        /// **The corrected quality from the factors, by the spec's formula.** With factors
+        /// `B_i` for the kinds that apply and prior rates `r_i`, the chance the reads are an
+        /// artifact given their shape is `Σ r_i·B_i / (1 − Σ r_i + Σ r_i·B_i)`, the sums over
+        /// the kinds that apply only; the site is wrong when no sample carries the variant or
+        /// when one does and the reads are an artifact, `w = n + (1 − n)·A`. A low baseline
+        /// (Phred 3, `n` = 0.5) is where the `(1 − n)` shows, and unequal rates with the
+        /// low-base-quality kind off are where a rate that does not apply would show.
+        #[test]
+        fn the_corrected_quality_is_the_spec_s_formula_on_the_factors() {
+            let rates = [0.02, 0.05, 0.01, 0.3];
+            let counts = heterozygote((27.0, 12.0, 20.0), (10.0, 5.0, 3.0));
+            for low_base_quality_on in [false, true] {
+                let factors = score_artifact_bayes_factors(&counts, low_base_quality_on);
+                let (mut weighted, mut applying) = (0.0, 0.0);
+                let mut posterior_odds = [0.0; 4];
+                for i in 0..4 {
+                    if let Some(ln_factor) = factors[i] {
+                        posterior_odds[i] = rates[i] * float::exp(ln_factor);
+                        weighted += posterior_odds[i];
+                        applying += rates[i];
+                    }
+                }
+                assert_eq!(factors[3].is_some(), low_base_quality_on);
+                let artifact = weighted / (1.0 - applying + weighted);
+                for baseline in [3.0_f32, 46.1] {
+                    let no_carrier = float::powf(10.0, -f64::from(baseline) / 10.0);
+                    let wrong = no_carrier + (1.0 - no_carrier) * artifact;
+                    let want = -10.0 * float::log10(wrong);
+                    let (corrected, penalties) = correct_site_quality_by_odds(
+                        Phred::try_new(baseline).unwrap(),
+                        &counts,
+                        low_base_quality_on,
+                        &rates,
+                    );
+                    assert!(
+                        (f64::from(corrected.get()) - want).abs() < 1e-3,
+                        "baseline {baseline}: {} against {want}",
+                        corrected.get()
+                    );
+                    // Each kind's own quality: the Phred of one minus its share of the whole.
+                    let kind = |i: usize| {
+                        -10.0 * float::log10(1.0 - posterior_odds[i] / (1.0 - applying + weighted))
+                    };
+                    assert!((f64::from(penalties.allele_balance.get()) - kind(0)).abs() < 1e-3);
+                    let larger = kind(1).max(kind(2));
+                    assert!(kind(2) > kind(1) + 0.01, "read position is the larger here");
+                    assert!(
+                        (f64::from(penalties.strand_and_read_position.get()) - larger).abs() < 1e-3,
+                        "{} against {larger}",
+                        penalties.strand_and_read_position.get()
+                    );
+                }
+            }
         }
     }
 }

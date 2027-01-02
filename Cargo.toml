@@ -180,7 +180,8 @@ libdeflater = "1.26.1"
 libm = "=0.2.16"
 md-5 = "0.11"
 mimalloc = { version = "0.1", default-features = false, optional = true }
-# Sets mimalloc's purge delay to 0 at start-up (`src/main.rs`). Its own crate because it calls
+# Sets mimalloc's purge delay to 0 at start-up (`src/main.rs`) and returns what a waiting thread
+# freed (`src/read/input/aligned_reads_reader/prefetch.rs`). Its own crate because it calls
 # mimalloc's C option functions, which needs `unsafe`, which this one forbids.
 mimalloc_settings = { path = "tools/mimalloc_settings", optional = true }
 # noodles-bam and noodles-csi are promoted from transitive (via

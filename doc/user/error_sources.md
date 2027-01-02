@@ -225,6 +225,18 @@ where the sample's copy differs from the reference's.
 quality. Where the sample's copy has diverged, reads can be placed on the wrong copy with a good
 mapping quality, and they bring with them the differences between the two copies.
 
+A common form is a homozygous position that looks heterozygous: one allele is carried by a minority
+of the reads, and those reads have a lower mapping quality than the rest. The minority reads come
+from the other copy. Neither sign is enough on its own. An unbalanced heterozygote is often real,
+and in duplicated regions a true heterozygote's reads often all have a low mapping quality. Together
+they become telling, most of all at the extremes. In HG002 sequenced at 30x, among positions where
+the minority allele was on 15 to 25 reads in 100, 90 in 100 were true heterozygotes when the
+minority reads had a mean mapping quality of 50 or more, and 12 in 100 when it was under 30. Where
+the minority allele was on fewer than 15 reads in 100 and its mapping quality was under 40, 1 to 4
+in 100 were true heterozygotes. Between those ends, with the minority on 15 to 35 reads in 100 and a
+mapping quality of 30 to 50, 37 to 77 in 100 were true heterozygotes, so these two signs alone
+cannot decide those positions.
+
 **The genotype error it causes.** False variants and false heterozygotes, at the positions where
 the two copies differ.
 
@@ -238,7 +250,11 @@ those positions out.
 **Limits.** At calling, pvc has no model of the other copy itself. A read placed on the wrong copy
 with a good mapping quality is weighed down only if its own sample's other reads do not show its
 differences (section 6, *A read with many unexplained differences counts for less*); otherwise it
-is taken as correct. Regions where every read has a low
+is taken as correct. Mapping quality enters each read only as a chance of error, so a few reads
+at a mapping quality of 30 still count as a real allele, and pvc only partly weighs the reads of
+one allele mapping worse than the other allele's reads. In HG002 at 30x, pvc called a heterozygote
+at 1,403 positions where the minority allele was on fewer than 25 reads in 100 with a mapping
+quality under 40, and 994 of them were wrong. Regions where every read has a low
 mapping quality get no call rather than a wrong one.
 
 ## 6. Misalignments

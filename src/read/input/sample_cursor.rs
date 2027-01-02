@@ -151,6 +151,18 @@ impl<R: RawRefSeq> SampleCursor<R> {
         }
     }
 
+    /// Hold only the reads that reach past the region being served — see
+    /// [`AlignmentCursor::keep_only_reads_past_the_region`].
+    pub fn keep_only_reads_past_the_region(&mut self) {
+        match self {
+            Self::Single(cursor) => cursor.keep_only_reads_past_the_region(),
+            Self::Merged(merged) => merged
+                .cursors
+                .iter_mut()
+                .for_each(AlignmentCursor::keep_only_reads_past_the_region),
+        }
+    }
+
     /// **Serve the region just moved to from the first read, starting before `segment_start`,
     /// that `wanted` picks — and from `segment_start` when no read does.** The reads ending
     /// before that are never copied out of the cursors.

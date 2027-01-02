@@ -17,6 +17,8 @@
 //! of two or more samples.
 //! The decision, with its reason, goes into the header either way.
 
+use std::sync::Arc;
+
 use rayon::prelude::*;
 
 use super::fit::SampleFit;
@@ -29,8 +31,8 @@ use super::phase::{
 };
 use super::records::{RecordNumbers, SiteRecord};
 use super::refine::{
-    FillCheck, HIDDEN_RECORDS_PER_SAMPLE_PER_WINDOW, MAX_HIDDEN_SHARE, MISMATCH, NoReadRule,
-    BURN_IN_ROUNDS, PHASING_ROUNDS, Phasing, RefinedRecord, held_solve_bytes, record_window_bytes,
+    BURN_IN_ROUNDS, FillCheck, HIDDEN_RECORDS_PER_SAMPLE_PER_WINDOW, MAX_HIDDEN_SHARE, MISMATCH,
+    NoReadRule, PHASING_ROUNDS, Phasing, RefinedRecord, held_solve_bytes, record_window_bytes,
     refine_window_with_reads, round_store_bytes, solution_chunk_bytes, window_key,
     written_result_bytes,
 };
@@ -39,8 +41,16 @@ use super::windows::{
     MarginThinning, NEAR_MARGIN_BASES, StoreAndResults, WindowBytes, WindowSizes, plan_window,
 };
 use crate::read_phase::fragments::{FragmentAllele, PackedRecordFragments, RecordFragments};
+use crate::segment_detection::file::DuplicatedSegments;
 use crate::types::{ContigId, Ploidy};
 use crate::vcf::RecordPlace;
+
+/// How many bases a VCF line's `REF` holds.
+fn reference_length(line: &[u8]) -> u64 {
+    line.split(|&byte| byte == b'\t')
+        .nth(3)
+        .map_or(0, |reference| reference.len() as u64)
+}
 
 /// **`--refine-genotypes`**: given or not. The rule that once let the run decide (`auto`: ten
 /// samples, median inbreeding 0.5, §5) was removed by the owner on 2026-12-04.
@@ -79,9 +89,30 @@ pub struct NeighbourEvidenceDecision {
     /// the scratch directory a killed run could be resumed from. [`decide`] checks nothing; a
     /// command sets it before calling starts. It only warns, and changes no output.
     pub memory_watch: MemoryWatch,
+    /// Each sample's duplicated segments, in the run's sample order; empty for a run
+    /// given none. A sample is left out of the records that touch one of its own.
+    pub duplicated: Arc<[DuplicatedSegments]>,
 }
 
 impl NeighbourEvidenceDecision {
+    /// The same decision, each sample left out of the records in its duplicated segments.
+    ///
+    /// # Panics
+    ///
+    /// If `duplicated` does not hold one entry per sample.
+    #[must_use]
+    pub fn with_duplicated_segments(self, duplicated: Vec<DuplicatedSegments>) -> Self {
+        assert_eq!(
+            duplicated.len(),
+            self.inbreeding_by_sample.len(),
+            "the duplicated segments must be one entry per sample"
+        );
+        Self {
+            duplicated: duplicated.into(),
+            ..self
+        }
+    }
+
     /// The same decision, a phase link kept where `agreement` of the drawn paths agree.
     #[must_use]
     pub fn with_path_agreement(self, agreement: PathAgreement) -> Self {
@@ -265,6 +296,7 @@ pub fn decide(
         reads_in_draw: true,
         core_floor_given: false,
         memory_watch: MemoryWatch::default(),
+        duplicated: Arc::from([]),
     }
 }
 
@@ -563,6 +595,8 @@ pub struct NeighbourEvidenceStage {
     /// The memory limit each window is checked against, and the scratch directory its warning
     /// names.
     memory_watch: MemoryWatch,
+    /// Each sample's duplicated segments; empty for a run given none.
+    duplicated: Arc<[DuplicatedSegments]>,
     /// The highest peak expected of a window so far: the first window, and each window above
     /// every one before it, is logged.
     highest_expected_peak: u64,
@@ -622,6 +656,7 @@ impl NeighbourEvidenceStage {
             last_window: None,
             stopped: None,
             memory_watch: decision.memory_watch.clone(),
+            duplicated: decision.duplicated.clone(),
             highest_expected_peak: 0,
             #[cfg(test)]
             memory_warnings: Vec::new(),
@@ -743,11 +778,19 @@ impl NeighbourEvidenceStage {
         write: &mut impl FnMut(RecordPlace, Vec<u8>) -> Result<(), E>,
     ) -> Result<(), StageStop<E>> {
         let samples = self.samples;
+        let duplicated = &self.duplicated;
         let read: Vec<ReadLine> = std::mem::take(&mut self.arrived)
             .into_par_iter()
             .map(|arrived| {
-                let site = site_of(&arrived.line, samples)
-                    .map(|record| (record, PackedRecordFragments::from(arrived.fragments)));
+                let site = site_of(&arrived.line, samples).map(|mut record| {
+                    let last = record.position + reference_length(&arrived.line).max(1) - 1;
+                    for (sample, segments) in duplicated.iter().enumerate() {
+                        if segments.touch(arrived.place.at.contig.0, record.position, last) {
+                            record.leave_out(sample);
+                        }
+                    }
+                    (record, PackedRecordFragments::from(arrived.fragments))
+                });
                 (arrived.place, arrived.line, site)
             })
             .collect();

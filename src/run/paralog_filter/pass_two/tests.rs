@@ -43,6 +43,7 @@ use crate::read_phase::fragments::RecordFragments;
 use crate::run::paralog_filter::{
     ParalogScoringContext, SpillEntry, SpillFile, SpillFileError, SpilledSample,
 };
+use crate::stutter_shares::StutterShares;
 use crate::types::{ContigId, InbreedingF, Position};
 use crate::window_coverage::{CoverageByGcHistogram, SampleHistogram, WindowCoverage};
 
@@ -121,6 +122,7 @@ fn a_generic_locus(position: u64, samples: Vec<(WindowCoverage, u32, u32)>) -> S
                 window,
                 ref_reads,
                 alt_reads,
+                stutter: StutterShares::NONE,
             })
             .collect(),
     }
@@ -142,6 +144,7 @@ fn a_repeat_tract(position: u64, windows: Vec<WindowCoverage>) -> SpillEntry {
                 window,
                 ref_reads: 4,
                 alt_reads: 4,
+                stutter: StutterShares::NONE,
             })
             .collect(),
     }

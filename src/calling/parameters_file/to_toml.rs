@@ -67,10 +67,11 @@ use crate::parameter_estimation::joint::ssr_fit::penalised_fit::{
 use super::{
     BaseQualityCalibrationRow, CensusTerm, ContaminationMeasurement, ContaminationRow, CurveReach,
     EvidenceCount, GroupOfNumbers, InbreedingRow, InformationalNumber, LevelOrigin, LevelSmoothing,
-    MisreadAfterRunRow, MisreadBase, PairedNumber, ParametersFile, PeriodAlleleLengthVariationRow,
-    ReadGroupBatchRow, ReadGroupRow, SampleBatchRow, SeedRung, ShareSmoothing, SharesOrigin,
-    SlippageGroupRow, SlippageRow, SnpIndelFitStart, StartOutcome, StratumAlleleLengthVariationRow,
-    StutterMultiplierRow, SubstitutionRateRow, Warrant, WarrantedValue,
+    MembershipRow, MisreadAfterRunRow, MisreadBase, PairedNumber, ParametersFile,
+    PeriodAlleleLengthVariationRow, ReadGroupBatchRow, ReadGroupRow, SampleBatchRow, SeedRung,
+    ShareSmoothing, SharesOrigin, SlippageGroupRow, SlippageRow, SnpIndelFitStart, StartOutcome,
+    StratumAlleleLengthVariationRow, StutterMultiplierRow, SubstitutionRateRow, Warrant,
+    WarrantedValue,
 };
 
 impl ParametersFile {
@@ -103,13 +104,13 @@ impl ParametersFile {
             &[
                 "Every number this run scored its reads under, and what each one rests on.",
                 "",
-                "A number that could be fitted carries a `warrant`: fitted_here, borrowed, supplied or defaulted. **If you edit one, change its warrant to \"supplied\" and delete its `observations`** — otherwise this file says a number you typed was measured, and the run that reads it will report it that way. A `supplied` number that still carries `observations` came that way from another run's file, and those counts are that run's.",
+                "A number that could be fitted carries a `warrant`: fitted_here, borrowed, supplied, defaulted or, on the base-quality multiplier alone, recalibrated. **If you edit one, change its warrant to \"supplied\" and delete its `observations`** — otherwise this file says a number you typed was measured, and the run that reads it will report it that way. A `supplied` number that still carries `observations` came that way from another run's file, and those counts are that run's.",
                 "",
                 "A number the fit measured also carries a `standard_error` where it could compute one: how far the number would typically move if the same kind of data were drawn again, on the number's own scale. It comes from how sharply the fit's likelihood falls away from the number, or for a rate counted directly from the spread of the count, and near either end of the number's range it is not the spread of a bell curve. **No `standard_error` is not an error of zero**: it means nothing determined the number — no reads, a stated default — or no error is computed for it. A `supplied` number's `standard_error`, like its `observations`, is that of the fit that first produced it. If you edit a number, delete its `standard_error` with its `observations`.",
                 "",
                 "**Three keys do not take every warrant.** `repeat_tracts.fallback_between_locus_share` and `repeat_tracts.fallback_between_locus_share_with_own_shares` are `fitted_here` only where a stratum row of this file carries a `between_locus_share` for them to be the median of, and `defaulted` only at their built-in 1/11 (0.0909…) and 1/2; `stated_constants.repeat_tract_outlier_weight` is `defaulted` only at the built-in constant. All three take `supplied` freely, which is what you write when you change one. Anything else is refused, and says so.",
                 "",
-                "**What that checking reaches, and what it cannot.** It reaches those three keys and nowhere else. It cannot catch a number you changed that still says `fitted_here` or `borrowed`: nothing in this file can tell your value from a fitted one, so the run will report it as measured, with the old `observations` count still beside it. And on every other key a `defaulted` warrant is checked against nothing — including the inbreeding coefficient, whose built-in number is 0.0. The base-quality multiplier is not one of them: a `defaulted` multiplier is **not** fixed at its built-in 2.0, and the note beside `base_quality_calibration` says what it is instead. A `defaulted` substitution rate is the one to avoid writing by hand, and the reason is worth stating because a note further down looks like it contradicts this: the caller **does** default that number, at the tract and for the cells that need it, but it never writes one as a row here — so a `defaulted` warrant on a row of `substitution_rate_by_stratum` is a claim no build makes.",
+                "**What that checking reaches, and what it cannot.** It reaches those three keys and nowhere else. It cannot catch a number you changed that still says `fitted_here` or `borrowed`: nothing in this file can tell your value from a fitted one, so the run will report it as measured, with the old `observations` count still beside it. And on every other key a `defaulted` warrant is checked against nothing — including the inbreeding coefficient, whose built-in number is 0.0. The base-quality multiplier is checked: under `recalibrated` it is 1, and the note beside `base_quality_calibration` says why. A `defaulted` substitution rate is the one to avoid writing by hand, and the reason is worth stating because a note further down looks like it contradicts this: the caller **does** default that number, at the tract and for the cells that need it, but it never writes one as a row here — so a `defaulted` warrant on a row of `substitution_rate_by_stratum` is a claim no build makes.",
                 "",
                 "The slippage numbers, the prior's two concentrations and the allele length variation rows carry no warrant — they say where they came from another way, and there is nowhere in them to record that you changed one. Note such an edit elsewhere.",
                 "",
@@ -189,9 +190,9 @@ impl ParametersFile {
         note(
             &mut out,
             &[
-                "What each read's own reported error probability is multiplied by, per read group. Above one says the instrument was optimistic and the reads are worse than it claimed; below one says they are better; one leaves the qualities exactly as reported. It is not a multiplier on the Phred score, which moves the other way.",
+                "What each read's error probability is multiplied by, per read group, on top of its base-quality recalibration. **A run writes 1, `recalibrated`, for every read group**: each read was already charged the error its read group's recalibration table gives its stated quality, measured on that read group's own reads before the walk (or the stated quality itself, where the sample has fewer than 15 reads a position or the read group fewer than 100 mismatches counted). The tables, and which read groups kept their stated qualities, are in each psp's header and in the run report, not in this file, so this file does not count the multiplier as fitted from reads.",
                 "",
-                "**A `defaulted` multiplier is not one fixed number**, and the rows below say `not calibrated` where it applies. A read group no error rate could be fitted for is *charged the caller's stated rate of one error in a thousand* rather than taken at the quality it reported — so its multiplier is that stated rate divided by this library's own mean reported error, and rises above one wherever the instrument claimed better than one in a thousand. A library averaging Q36 gets 4.0: every base of it is scored four times likelier to be wrong than the file it came in said. **The exception is a run that fitted nothing at all**, which read nothing to take a mean over and writes the caller's default of 2.0: every read twice as likely to be wrong as the file it came in said.",
+                "Above one says the reads are worse than their charged errors claim; below one, better. It is not a multiplier on the Phred score, which moves the other way. **To apply one, write it as `supplied`**; a `recalibrated` multiplier other than 1 is refused.",
             ],
         );
         one_a_line_with_notes(
@@ -305,6 +306,78 @@ impl ParametersFile {
                 )
             }),
         );
+
+        // **Calling reads this one**: each sample's prior is built from its own groups.
+        if let Some(structure) = &self.population_structure {
+            section(&mut out, "population_structure");
+            note(
+                &mut out,
+                &[
+                    "How many genetic groups the cohort was split into, and each sample's share in each, in group order, summing to 1. Calling builds each sample's genotype prior from the other samples weighted by the groups it shares with them, instead of from the whole cohort pooled. `groups = 1` with no rows: the cohort was found to be one group, and every sample is judged against the cohort pooled. With two or more groups calling also reads `fst_between_groups`, each pair of groups' F_ST, pairs in order (1, 2), (1, 3), ..., (2, 3), ...: from it comes how far each group's allele frequencies drift from the ancestral ones the groups share.",
+                    "Informational, read by nothing: `reason` says why there is one group; `markers` is how many the fit used, one per stretch of genome; `eigenvalues_over_noise_edge` are the leading eigenvalues of the samples' similarity matrix with its diagonal set to zero, each divided by the edge an axis must clear (1.5 times the largest eigenvalue pure noise reaches), so each above 1 is an axis of variation, at most 6 are kept, and K axes give K + 1 groups; `rounds` and `converged` are the share fit's; `merged` is how many times two groups were joined because they differed too little to be worth separate priors; `break_even_fst` is the F_ST each pair must reach for its own frequencies to give its samples a closer prior than one merged frequency; `inbreeding_against_groups = true` says each fitted coefficient in `[inbreeding]` was measured against the sample's own groups' frequencies rather than taken from the homozygote excess, which pooling the groups inflates.",
+                ],
+            );
+            scalar(&mut out, "groups", &structure.groups.to_string());
+            if let Some(reason) = &structure.reason {
+                scalar(&mut out, "reason", &a_toml_string(reason));
+            }
+            if let Some(markers) = structure.markers {
+                scalar(&mut out, "markers", &markers.to_string());
+            }
+            if !structure.eigenvalues_over_noise_edge.is_empty() {
+                scalar(
+                    &mut out,
+                    "eigenvalues_over_noise_edge",
+                    &format!(
+                        "[{}]",
+                        structure
+                            .eigenvalues_over_noise_edge
+                            .iter()
+                            .map(|value| a_toml_float(*value))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                );
+            }
+            if let Some(rounds) = structure.rounds {
+                scalar(&mut out, "rounds", &rounds.to_string());
+            }
+            if let Some(converged) = structure.converged {
+                scalar(&mut out, "converged", &converged.to_string());
+            }
+            if let Some(merged) = structure.merged {
+                scalar(&mut out, "merged", &merged.to_string());
+            }
+            if let Some(against) = structure.inbreeding_against_groups {
+                scalar(&mut out, "inbreeding_against_groups", &against.to_string());
+            }
+            for (key, values) in [
+                ("fst_between_groups", &structure.fst_between_groups),
+                ("break_even_fst", &structure.break_even_fst),
+            ] {
+                if !values.is_empty() {
+                    scalar(
+                        &mut out,
+                        key,
+                        &format!(
+                            "[{}]",
+                            values
+                                .iter()
+                                .map(|value| a_toml_float(*value))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    );
+                }
+            }
+            if !structure.by_sample.is_empty() {
+                one_a_line(
+                    &mut out,
+                    "by_sample",
+                    structure.by_sample.iter().map(a_membership_row),
+                );
+            }
+        }
 
         section(&mut out, "ordinary_site_prior");
         note(
@@ -563,6 +636,59 @@ impl ParametersFile {
                 &mut out,
                 "entries",
                 misread.entries.iter().map(a_misread_after_run_row),
+            );
+        }
+
+        // **Calling reads `segments_file` alone**, and the segments from the file it names.
+        if let Some(autozygosity) = &self.autozygosity {
+            section(&mut out, "autozygosity");
+            if autozygosity.by_sample.is_empty() {
+                note(
+                    &mut out,
+                    &[
+                        "The segments of each sample were found before these parameters were fitted, and each sample was left out of the fits in the segments it carries duplicated. The segments file beside this one holds them, with each sample's inbreeding along its genome (doc/devel/ng/spec/segments_file.md). `segments_file` is that file's digest: calling refuses any other.",
+                    ],
+                );
+            } else {
+                note(
+                    &mut out,
+                    &[
+                        "Each sample's model of autozygosity along its genome (doc/devel/ng/spec/local_autozygosity.md). At every site a sample is either autozygous — its two copies one ancestral copy, called with the coefficient 0.99 — or not — two independent copies, called with the coefficient 0. `autozygous_segment_bp` and `non_autozygous_segment_bp` are how long each state lasts on average; `autozygous_share` is the share of the sample's sites in the autozygous state, `cluster_share` the part of it in short heterozygous clusters (misplaced reads, collapsed paralogs) that calling treats as autozygous, and `false_heterozygote_rate` how often a site shows a heterozygote whatever the state. `outcome` is what the per-sample decision found, in two steps. First, is the sample inbred anywhere: `evidence_of_inbreeding` compares the segment model with the model in which no region is inbred (twice the log-likelihood gain, less the extra parameters' Bayesian information criterion charge), and at or below its threshold the sample is `not_inbred`, called at its genome-wide coefficient (`[inbreeding]`) everywhere. Second, for an inbred sample, can its segments be trusted: the expected switches per megabase and the share of sites whose state is decided; `segments` if so, and `untrustworthy` if not, called at its genome-wide coefficient and named in the run's log. `declared` is a sample whose coefficient the user stated, which is not evaluated. `likelihood_gain_per_site` is the gain over the model with no inbred region, per site. Calling reads the coefficients from the segments file beside this one, not from here.",
+                        "",
+                        "`segments_file` is the digest of the segments file beside this one: calling refuses any other.",
+                    ],
+                );
+            }
+            if let Some(segments_file) = &autozygosity.segments_file {
+                scalar(&mut out, "segments_file", &format!("\"{segments_file}\""));
+            }
+            one_a_line(
+                &mut out,
+                "by_sample",
+                autozygosity.by_sample.iter().map(an_autozygosity_row),
+            );
+        }
+
+        if let Some(misplacement) = &self.misplacement {
+            section(&mut out, "misplacement");
+            note(
+                &mut out,
+                &[
+                    "Each read group's misplacement table (doc/devel/ng/spec/read_stray.md): for each read class — a MAPQ band (`mapq_part` is MAPQ / 10, and 26 the read group's highest MAPQ) and where the read's mate is — the chance `chance` that a read of that class was placed here from another copy the reference holds, measured on the read group's own reads. `warrant` says whether the class was `fitted` on its own reads, borrowed from its MAPQ band over every mate placement (`pooled_over_mates`) or from the sample's read groups (`pooled_over_read_groups`), or kept at the aligner's `stated` value because the fit came out below it. A class with no row uses the aligner's stated value. `floor` is the read group's rate at its top class, the same at every MAPQ: foreign reads and the sample's own differences from the genotype it was fitted against. `foreign_share` is the read group's share of reads from another individual, read off the floor: the floor divided by `expected_reference_in_foreign`, the chance the other individual lacks an alternative allele this sample carries on both copies, averaged over `reference_in_foreign_positions` positions. `fitted_by` says which command wrote the row: `estimate_parameters`, for each read group of a sample of 15 reads a position or more, fitted from the site sample its psp's census keeps; or call-from-psps's first pass, where the key is left out. Read by calling under PVC_READ_STRAY=on.",
+                ],
+            );
+            one_a_line(
+                &mut out,
+                "read_groups",
+                misplacement
+                    .read_groups
+                    .iter()
+                    .map(a_misplacement_read_group_row),
+            );
+            one_a_line(
+                &mut out,
+                "classes",
+                misplacement.classes.iter().map(a_misplacement_class_row),
             );
         }
 
@@ -1101,7 +1227,7 @@ fn how_much_was_fitted(file: &ParametersFile) -> Vec<String> {
     let mut note = if what.nothing_was_fitted() {
         vec![
             format!(
-                "**Nothing in this file was fitted from reads** — 0 of its {groups} groups of numbers. Every number here is a constant compiled into this caller or a value somebody handed it, and your reads were all scored under them."
+                "**Nothing in this file was fitted from reads** — 0 of its {groups} groups of numbers. Every number here is a constant compiled into this caller or a value somebody handed it, and your reads were all scored under them, on top of each read group's base-quality recalibration: that was measured on the reads themselves before the walk, and is in the psp headers and the run report rather than here."
             ),
             String::new(),
             format!(
@@ -1134,7 +1260,7 @@ fn how_much_was_fitted(file: &ParametersFile) -> Vec<String> {
         .partition(|group: &GroupOfNumbers| group.states_whose_reads());
     note.push(String::new());
     note.push(format!(
-        "**Whose reads is a second question, and only {} of the {groups} groups answer it.** {} carry a `warrant` on every number: `fitted_here` means it was estimated from that read group's or that sample's own reads; `borrowed` means there was too little of them, so the mean of the sample's other read groups was taken; `supplied` means the run was handed the number rather than fitting it; `defaulted` means nothing could be fitted and nothing was supplied, so a stated constant was used.",
+        "**Whose reads is a second question, and only {} of the {groups} groups answer it.** {} carry a `warrant` on every number: `fitted_here` means it was estimated from that read group's or that sample's own reads; `borrowed` means there was too little of them, so the mean of the sample's other read groups was taken; `supplied` means the run was handed the number rather than fitting it; `defaulted` means nothing could be fitted and nothing was supplied, so a stated constant was used; `recalibrated`, on the base-quality multiplier only, means the multiplier is 1 because each read was already charged its read group's base-quality recalibration table.",
         with_a_warrant.len(),
         a_capitalised_list_of_groups(&with_a_warrant),
     ));
@@ -1573,6 +1699,23 @@ fn a_sample_batch_row(row: &SampleBatchRow) -> String {
     ])
 }
 
+fn a_membership_row(row: &MembershipRow) -> String {
+    an_inline_table(&[
+        ("sample", a_toml_string(&row.sample)),
+        (
+            "membership",
+            format!(
+                "[{}]",
+                row.membership
+                    .iter()
+                    .map(|share| a_toml_float(*share))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ),
+    ])
+}
+
 fn an_inbreeding_row(row: &InbreedingRow) -> String {
     an_inline_table(&[
         ("sample", a_toml_string(&row.sample)),
@@ -1814,6 +1957,102 @@ fn the_word_for_start_outcome(ended: StartOutcome) -> &'static str {
     }
 }
 
+/// One read group of `[misplacement]`, on one line. Its floats go through [`a_toml_float`], so
+/// one that is not a number is spelled as TOML spells it and the reader can refuse it by name;
+/// written as Rust spells it (`NaN`), the file could not be parsed at all.
+fn a_misplacement_read_group_row(row: &super::MisplacementReadGroupRow) -> String {
+    let mut fields = vec![
+        ("sample", a_toml_string(&row.sample)),
+        ("read_group", row.read_group.to_string()),
+        ("top_mapq", row.top_mapq.to_string()),
+        ("fragment_bound", row.fragment_bound.to_string()),
+        ("paired", row.paired.to_string()),
+        ("fitted_from", a_toml_string(&row.fitted_from)),
+        ("sites", a_toml_integer(row.sites)),
+    ];
+    if let Some(floor) = row.floor {
+        fields.push(("floor", a_toml_float(floor)));
+    }
+    if let Some(share) = row.foreign_share {
+        fields.push(("foreign_share", a_toml_float(share)));
+    }
+    fields.push(("foreign_share_from", a_toml_string(&row.foreign_share_from)));
+    // Written only where another command than the first pass wrote the row, so a first-pass row
+    // reads as it always did.
+    if row.fitted_by != super::FITTED_BY_FIRST_PASS {
+        fields.push(("fitted_by", a_toml_string(&row.fitted_by)));
+    }
+    if let Some(expected) = row.expected_reference_in_foreign {
+        fields.push(("expected_reference_in_foreign", a_toml_float(expected)));
+    }
+    if let Some(positions) = row.reference_in_foreign_positions {
+        fields.push(("reference_in_foreign_positions", a_toml_integer(positions)));
+    }
+    an_inline_table(&fields)
+}
+
+/// One class of `[misplacement]`, on one line.
+fn a_misplacement_class_row(row: &super::MisplacementClassRow) -> String {
+    let mut fields = vec![
+        ("sample", a_toml_string(&row.sample)),
+        ("read_group", row.read_group.to_string()),
+        ("mapq_part", row.mapq_part.to_string()),
+        ("mate", a_toml_string(&row.mate)),
+    ];
+    // Written only when true, so a table without fingerprinted classes reads as it always did.
+    if row.fingerprint {
+        fields.push(("fingerprint", "true".to_owned()));
+    }
+    fields.extend([
+        ("chance", a_toml_float(row.chance)),
+        ("warrant", a_toml_string(&row.warrant)),
+        ("reads", a_toml_float(row.reads)),
+    ]);
+    an_inline_table(&fields)
+}
+
+/// One row of `[autozygosity]`, on one line.
+fn an_autozygosity_row(row: &super::AutozygosityRow) -> String {
+    an_inline_table(&[
+        ("sample", a_toml_string(&row.sample)),
+        (
+            "autozygous_segment_bp",
+            format!("{:.0}", row.autozygous_segment_bp),
+        ),
+        (
+            "non_autozygous_segment_bp",
+            format!("{:.0}", row.non_autozygous_segment_bp),
+        ),
+        ("autozygous_share", format!("{:.6}", row.autozygous_share)),
+        (
+            "false_heterozygote_rate",
+            format!("{:.6e}", row.false_heterozygote_rate),
+        ),
+        ("cluster_share", format!("{:.6}", row.cluster_share)),
+        (
+            "genotype_frequencies",
+            a_toml_string(&row.genotype_frequencies),
+        ),
+        ("sites", a_toml_integer(row.sites)),
+        ("segments", a_toml_integer(row.segments)),
+        ("outcome", a_toml_string(&row.outcome)),
+        (
+            "evidence_of_inbreeding",
+            format!("{:?}", row.evidence_of_inbreeding),
+        ),
+        ("decided_share", format!("{:?}", row.decided_share)),
+        (
+            "expected_switches_per_mb",
+            format!("{:?}", row.expected_switches_per_mb),
+        ),
+        (
+            "likelihood_gain_per_site",
+            format!("{:?}", row.likelihood_gain_per_site),
+        ),
+        ("sites_per_mb", format!("{:?}", row.sites_per_mb)),
+    ])
+}
+
 /// One row of `[misread_after_runs]`, on one line; a missing standard error or longest length
 /// is a key that is not there.
 fn a_misread_after_run_row(row: &MisreadAfterRunRow) -> String {
@@ -1852,6 +2091,7 @@ pub(super) fn the_word_for_warrant(warrant: Warrant) -> &'static str {
         Warrant::Borrowed => "borrowed",
         Warrant::Supplied => "supplied",
         Warrant::Defaulted => "defaulted",
+        Warrant::Recalibrated => "recalibrated",
     }
 }
 
@@ -1970,11 +2210,17 @@ mod tests {
     /// layout, and read the resulting diff:
     ///
     /// ```text
-    /// cargo test --lib calling::parameters_file -- --ignored regenerate_the_written
+    /// REWRITE_GOLDEN_FILES=1 cargo test --lib calling::parameters_file -- --ignored regenerate_the_written
     /// ```
+    ///
+    /// **Without the variable it writes nothing**
+    /// (`asked_to_rewrite_the_golden_files`, which says why).
     #[test]
     #[ignore = "rewrites the golden file; run deliberately after an intended layout change"]
     fn regenerate_the_written_golden_file() {
+        if !super::super::tests::asked_to_rewrite_the_golden_files() {
+            return;
+        }
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/calling/parameters_file/testdata/every_shape_as_written.toml");
         std::fs::write(&path, a_file_using_every_shape().to_toml())

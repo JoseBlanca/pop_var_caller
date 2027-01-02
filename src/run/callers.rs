@@ -36,7 +36,9 @@ use crate::calling::evidence_shaping::{
 };
 use crate::calling::inference::{LocusGenotyper, RunnableCallingLoopConfig};
 use crate::calling::run_parameters::RunParameters;
-use crate::calling::{CallingScratch, FrozenParameters, LocusInference, ReferenceBesideLocus};
+use crate::calling::{
+    CallingScratch, FrozenParameters, LocusInference, ReferenceBesideLocus, SsrLocusShape,
+};
 use crate::cohort_observation::CohortObservation;
 use crate::cohort_observation::MinAltReads;
 use crate::fasta::ContigList;
@@ -81,12 +83,14 @@ use super::explain::{
     ssr_evidence_rows, too_wide_rows,
 };
 use super::psp_caller::{RecordRelease, ReleaseBatching};
+use super::recalibration::{SampleRecalibration, SampleRecalibrationReport, recalibrate_sample};
 use super::records::{
     DEFAULT_MIN_SITE_QUALITY, ReferenceBesideScratch, a_written_genotype_carries_an_alternative,
     base_before_left_flank, evidence_for_output, padding_base_beside, read_alleles_for_record,
     reference_beside_locus, reread_spellings_cut_short,
 };
 use super::segments::Segmentation;
+use super::stutter_moves::stutter_shares_of_the_record;
 use super::walker::{AlignmentFilesWalker, RunSegments, WalkReference, run_generators};
 
 /// The alignment files a run reads, and how it reads them.
@@ -228,6 +232,15 @@ pub struct CallingSettings {
     /// record is handed over with empty fragments, so a spill parks none; the records are
     /// otherwise the same, so an output that reads no fragments is the same file. On by default.
     pub gathers_fragments: bool,
+    /// **The read-end rule the cohort's reads were collected under** (`indel_read_end.md` §5),
+    /// which sets how calling re-reads a spelling of an indel cut short
+    /// ([`reread_spellings_cut_short`]). The default is this process's own
+    /// (`PVC_INDEL_READ_END`), which is right for a run that collects its reads itself. **A run
+    /// from psp files does not take it from here**: their reads were collected by another
+    /// process, perhaps under another rule, so
+    /// [`PspVariantCaller`](super::psp_caller::PspVariantCaller) reads the rule from its files
+    /// when it is opened and keeps it whatever settings it is then given.
+    pub read_end_rule: crate::read::indel_read_end::IndelReadEndSetting,
 }
 
 impl Default for CallingSettings {
@@ -240,6 +253,7 @@ impl Default for CallingSettings {
             low_base_quality_weight:
                 crate::calling::quality::artifact_correction::DEFAULT_LOW_BASE_QUALITY_WEIGHT,
             gathers_fragments: true,
+            read_end_rule: crate::read::indel_read_end::IndelReadEndSetting::from_environment(),
         }
     }
 }
@@ -260,6 +274,11 @@ pub struct AlignedFilesVariantCaller {
     /// One per sample, in the run's sample order — the order
     /// [`ReadGroups::read_groups_per_sample`] gave.
     samples: Vec<SampleReads>,
+    /// Each sample's read groups, in the same order as `samples`: what its first pass gives a
+    /// recalibration table each (`base_quality_recalibration.md` §3.2).
+    sample_read_groups: Vec<Vec<crate::types::ReadGroupId>>,
+    /// Each of the run's read groups' `@RG ID`, indexed by its id, for the run report.
+    read_group_names: Vec<String>,
     /// The reference the walk fetches its bases from, with its index parsed once for the run.
     ///
     /// **Opened at construction, not at the first locus**, so a reference that holds no bases is
@@ -316,10 +335,11 @@ impl AlignedFilesVariantCaller {
     ) -> Result<Self, RunError> {
         let per_sample = alignments.read_groups.read_groups_per_sample();
 
-        // **Five refusals before a single alignment file is opened**, because each of them condemns the
+        // **Six refusals before a single alignment file is opened**, because each of them condemns the
         // whole run and opening a thousand files first would only make the message slower.
         refuse_an_empty_cohort(per_sample)?;
         refuse_parameters_assembled_for_another_cohort(&parameters, alignments.read_groups)?;
+        refuse_a_split_cohort_that_is_not_diploid(&parameters, &calling_loop_config)?;
         refuse_without_descriptor_headroom(alignments.read_groups)?;
         // **The locus generator's settings are checked before anything is built with them**,
         // for the reason the three above are checked before a file opens: a run whose depth
@@ -336,6 +356,7 @@ impl AlignedFilesVariantCaller {
         let walk_reference = WalkReference::of(alignments.reference)?;
 
         let mut samples = Vec::with_capacity(per_sample.len());
+        let mut sample_read_groups = Vec::with_capacity(per_sample.len());
         for sample in per_sample {
             let reads = SampleReads::open(
                 sample,
@@ -348,6 +369,7 @@ impl AlignedFilesVariantCaller {
                 source: Box::new(source),
             })?;
             samples.push(reads);
+            sample_read_groups.push(sample.read_groups.clone());
         }
 
         // **And one after**, because it reads the `@SQ M5` tags each open captured.
@@ -374,6 +396,15 @@ impl AlignedFilesVariantCaller {
         Ok(Self {
             assembly_check,
             samples,
+            sample_read_groups,
+            read_group_names: (0..alignments.read_groups.len())
+                .map(|id| {
+                    let id = crate::types::ReadGroupId(
+                        u32::try_from(id).expect("a run has fewer read groups than a u32 names"),
+                    );
+                    alignments.read_groups.get(id).id.to_string()
+                })
+                .collect(),
             walk_reference,
             segmentation: Arc::new(segmentation),
             parameters,
@@ -453,14 +484,48 @@ impl AlignedFilesVariantCaller {
     /// generator carries state across segments (spec §8). [`run_generators`] says what each set
     /// holds.
     fn walkers(self) -> Result<RunReadyToWalk, RunError> {
+        // **The first passes, before any walk**: each sample's tables have to exist before its
+        // first read is charged (`base_quality_recalibration.md` §3.1). One sample's pass is
+        // independent of every other's, so they run in parallel, on the run's thread pool.
+        let recalibrations: Vec<SampleRecalibration> = {
+            use rayon::prelude::*;
+            self.samples
+                .par_iter()
+                .zip(self.sample_read_groups.par_iter())
+                .map(|(reads, read_groups)| {
+                    let named: Vec<(crate::types::ReadGroupId, &str)> = read_groups
+                        .iter()
+                        .map(|&id| (id, self.read_group_names[id.get() as usize].as_str()))
+                        .collect();
+                    recalibrate_sample(
+                        reads.sample_name(),
+                        reads,
+                        &named,
+                        self.segmentation.analysed_regions(),
+                        &self.walk_reference,
+                    )
+                })
+                .collect::<Result<_, _>>()?
+        };
+        let recalibration_reports = self
+            .samples
+            .iter()
+            .zip(&recalibrations)
+            .map(|(reads, recalibration)| {
+                SampleRecalibrationReport::of_walk(reads.sample_name(), recalibration, |id| {
+                    self.read_group_names[id.get() as usize].clone()
+                })
+            })
+            .collect();
         let mut walkers = Vec::with_capacity(self.samples.len());
-        for reads in self.samples {
+        for (reads, recalibration) in self.samples.into_iter().zip(&recalibrations) {
             let generators = run_generators(
                 &self.walk_reference,
                 self.locus_generator_settings,
                 // The generators derive the tract generator's bundle radius from here —
                 // the criteria the ground was actually cut with, by construction.
                 self.segmentation.inputs(),
+                recalibration.quality_errors(),
             )?;
             walkers.push(
                 AlignmentFilesWalker::over(Arc::clone(&self.segmentation), reads, generators)
@@ -468,6 +533,7 @@ impl AlignedFilesVariantCaller {
             );
         }
         Ok(RunReadyToWalk {
+            recalibration_reports,
             segmentation: self.segmentation,
             merge_parameters: self.merge_parameters,
             walkers,
@@ -568,6 +634,7 @@ impl AlignedFilesVariantCaller {
         let reference_beside_the_loci = self.walk_reference.accessor();
         let pieces = self.walkers()?;
         let RunReadyToWalk {
+            recalibration_reports: _,
             segmentation,
             merge_parameters,
             walkers,
@@ -617,10 +684,12 @@ impl AlignedFilesVariantCaller {
                 }
                 let region = observation.region;
                 let mut observation = observation;
+                // This run collected the reads itself, so the rule is its own.
                 if let Err(source) = reread_spellings_cut_short(
                     &reference_beside_the_loci,
                     &mut observation,
                     &mut beside_scratch,
+                    crate::read::indel_read_end::IndelReadEndSetting::from_environment(),
                 ) {
                     stopped = Some(RunError::ReferenceBesideLocusUnreadable {
                         locus: region,
@@ -659,7 +728,7 @@ impl AlignedFilesVariantCaller {
                     &mut scratch,
                     // This entry point wants the call and nothing beside it, so the observation's
                     // remapping and leftover are dropped where they were built.
-                    |inference, _remap, _unmatched, _verdict| inference,
+                    |inference, _remap, _unmatched, _verdict, _repeats| inference,
                 )
                 .0
                 {
@@ -741,6 +810,7 @@ impl AlignedFilesVariantCaller {
         let settings = self.settings.clone();
         let pieces = self.walkers()?;
         let RunReadyToWalk {
+            recalibration_reports,
             segmentation,
             merge_parameters,
             walkers,
@@ -799,6 +869,7 @@ impl AlignedFilesVariantCaller {
             calling,
             walk: CohortWalkTallies::of(sample_names, sources, assembly_check),
             window_coverage_histograms,
+            recalibration_reports,
         })
     }
 }
@@ -878,6 +949,9 @@ struct LocusCallingContext<'a, G> {
     min_site_quality: Phred,
     low_base_quality_weight: f64,
     gathers_fragments: bool,
+    /// The read-end rule the cohort's reads were collected under
+    /// ([`CallingSettings::read_end_rule`]).
+    read_end_rule: crate::read::indel_read_end::IndelReadEndSetting,
 }
 
 /// What a driver needs of [`CohortCallingInputs`] beside the [`LocusCallingContext`]: the ground
@@ -934,6 +1008,7 @@ fn split_the_inputs<'a, G, Source>(
         min_site_quality: settings.min_site_quality,
         low_base_quality_weight: settings.low_base_quality_weight,
         gathers_fragments: settings.gathers_fragments,
+        read_end_rule: settings.read_end_rule,
     };
     let ground = CallingGround {
         segmentation,
@@ -1016,6 +1091,7 @@ where
         min_site_quality,
         low_base_quality_weight,
         gathers_fragments,
+        read_end_rule,
     } = context;
     let LocusWorker {
         shaping,
@@ -1028,12 +1104,16 @@ where
     } = worker;
     let region = observation.region;
     let mut observation = observation;
-    reread_spellings_cut_short(padding_reference, &mut observation, beside_scratch).map_err(
-        |source| RunError::ReferenceBesideLocusUnreadable {
-            locus: region,
-            source,
-        },
-    )?;
+    reread_spellings_cut_short(
+        padding_reference,
+        &mut observation,
+        beside_scratch,
+        *read_end_rule,
+    )
+    .map_err(|source| RunError::ReferenceBesideLocusUnreadable {
+        locus: region,
+        source,
+    })?;
     let reference_beside = reference_beside_locus(padding_reference, &observation, beside_scratch)
         .map_err(|source| RunError::ReferenceBesideLocusUnreadable {
             locus: region,
@@ -1053,7 +1133,7 @@ where
         tract_shaping,
         tracts,
         scratch,
-        |inference, remap, unmatched, verdict| {
+        |inference, remap, unmatched, verdict, repeats| {
             // **Asked before the reference is read**, so a locus that establishes no variant
             // costs no fetch and no evidence gathering.
             if !a_written_genotype_carries_an_alternative(&inference) {
@@ -1109,11 +1189,19 @@ where
             // **Taken before the evidence is consumed**, into the worker's buffer.
             window_coverage.clear();
             window_coverage.extend(evidence.samples.iter().map(|sample| sample.window_coverage));
-            Ok(CalledLocus::Written(assemble_record(
-                &inference,
-                evidence,
-                read_alleles,
-            )))
+            let mut record = assemble_record(&inference, evidence, read_alleles);
+            if let Some(repeats) = repeats {
+                let shares = stutter_shares_of_the_record(
+                    &record,
+                    &inference,
+                    repeats,
+                    &observation,
+                    remap,
+                    frozen,
+                );
+                record.set_stutter_shares(shares);
+            }
+            Ok(CalledLocus::Written(record))
         },
     );
     let explanation = explanation.map(|mut rows| {
@@ -1442,7 +1530,13 @@ fn call_one_cohort_locus<S, G, R>(
     tract_shaping: &mut SsrEvidenceScratch,
     tracts: &mut TractOutcomes,
     scratch: &mut CallingScratch<S>,
-    finish: impl FnOnce(LocusInference, &AlleleRemap, &[UnmatchedSupport], SelectionVerdict) -> R,
+    finish: impl FnOnce(
+        LocusInference,
+        &AlleleRemap,
+        &[UnmatchedSupport],
+        SelectionVerdict,
+        Option<SsrLocusShape<'_>>,
+    ) -> R,
 ) -> (LocusOutcome<R>, Option<Vec<ExplainRow>>)
 where
     G: LocusGenotyper<S>,
@@ -1606,7 +1700,13 @@ fn call_one_ssr_locus<S, G, R>(
     tracts: &mut TractOutcomes,
     scratch: &mut CallingScratch<S>,
     mut explanation: Option<&mut Vec<ExplainRow>>,
-    finish: impl FnOnce(LocusInference, &AlleleRemap, &[UnmatchedSupport], SelectionVerdict) -> R,
+    finish: impl FnOnce(
+        LocusInference,
+        &AlleleRemap,
+        &[UnmatchedSupport],
+        SelectionVerdict,
+        Option<SsrLocusShape<'_>>,
+    ) -> R,
 ) -> LocusOutcome<R>
 where
     G: LocusGenotyper<S>,
@@ -1662,7 +1762,16 @@ where
         ssr_evidence_rows(rows, observation.region, &per_sample);
         calling_rows(rows, &inference, scratch, parameters.ploidy());
     }
-    LocusOutcome::Called(finish(inference, &remap, &unmatched, verdict))
+    LocusOutcome::Called(finish(
+        inference,
+        &remap,
+        &unmatched,
+        verdict,
+        Some(SsrLocusShape::Segment {
+            detail,
+            candidate_repeat_counts: &repeat_counts,
+        }),
+    ))
 }
 
 /// One STR bundle from evidence to genotypes — [`call_one_ssr_locus`] over a bundle
@@ -1688,7 +1797,13 @@ fn call_one_ssr_bundle_locus<S, G, R>(
     tracts: &mut TractOutcomes,
     scratch: &mut CallingScratch<S>,
     explanation: Option<&mut Vec<ExplainRow>>,
-    finish: impl FnOnce(LocusInference, &AlleleRemap, &[UnmatchedSupport], SelectionVerdict) -> R,
+    finish: impl FnOnce(
+        LocusInference,
+        &AlleleRemap,
+        &[UnmatchedSupport],
+        SelectionVerdict,
+        Option<SsrLocusShape<'_>>,
+    ) -> R,
 ) -> LocusOutcome<R>
 where
     G: LocusGenotyper<S>,
@@ -1728,7 +1843,16 @@ where
         ssr_evidence_rows(rows, observation.region, &per_sample);
         calling_rows(rows, &inference, scratch, parameters.ploidy());
     }
-    LocusOutcome::Called(finish(inference, &remap, &unmatched, verdict))
+    LocusOutcome::Called(finish(
+        inference,
+        &remap,
+        &unmatched,
+        verdict,
+        Some(SsrLocusShape::Bundle {
+            detail,
+            candidate_parses: &parses,
+        }),
+    ))
 }
 
 /// One cohort locus from evidence to genotypes: **which alleles it is called over, whose reads
@@ -1775,7 +1899,13 @@ fn call_one_generic_locus<S, G, R>(
     shaping: &mut GenericEvidenceScratch,
     scratch: &mut CallingScratch<S>,
     mut explanation: Option<&mut Vec<ExplainRow>>,
-    finish: impl FnOnce(LocusInference, &AlleleRemap, &[UnmatchedSupport], SelectionVerdict) -> R,
+    finish: impl FnOnce(
+        LocusInference,
+        &AlleleRemap,
+        &[UnmatchedSupport],
+        SelectionVerdict,
+        Option<SsrLocusShape<'_>>,
+    ) -> R,
 ) -> Option<R>
 where
     G: LocusGenotyper<S>,
@@ -1825,7 +1955,7 @@ where
     if let Some(rows) = explanation {
         calling_rows(rows, &inference, scratch, parameters.ploidy());
     }
-    Some(finish(inference, &remap, &unmatched, verdict))
+    Some(finish(inference, &remap, &unmatched, verdict, None))
 }
 
 /// **A run whose walkers are built and which has not yet read a byte** — one walker per
@@ -1835,6 +1965,8 @@ where
 /// this run's configuration, is a signature a reader has to count their way through. The run's
 /// two entry points destructure it and take what each needs.
 struct RunReadyToWalk {
+    /// Each sample's base-quality recalibration, in the run's sample order, for the report.
+    recalibration_reports: Vec<SampleRecalibrationReport>,
     segmentation: Arc<Segmentation>,
     merge_parameters: MergeParameters,
     /// One per sample, in the run's sample order.
@@ -1937,6 +2069,9 @@ pub struct WrittenCohort {
     /// Each sample's coverage-by-GC histogram, or the reason it has none — `CalledCohort`'s
     /// own field, and carried for the same reason.
     pub window_coverage_histograms: Vec<SampleHistogram>,
+    /// Each sample's base-quality recalibration, in the run's sample order
+    /// (`base_quality_recalibration.md` §3.4), for the run report.
+    pub recalibration_reports: Vec<SampleRecalibrationReport>,
 }
 
 /// **What calling a cohort produced, whatever the observations were read from** — the part of
@@ -2256,6 +2391,33 @@ pub(super) fn refuse_parameters_assembled_for_another_cohort(
     Ok(())
 }
 
+/// **Refuse a cohort split into genetic groups at a ploidy other than two while the exact
+/// posterior calls ordinary sites**, at two alleles or at three or more, which in a split cohort
+/// it is written for diploids only ([`RunError::SplitCohortThatIsNotDiploid`]).
+///
+/// # Errors
+///
+/// [`RunError::SplitCohortThatIsNotDiploid`] where either exact-posterior switch is on, the
+/// parameters hold more than one group, and the ploidy is not two.
+pub(super) fn refuse_a_split_cohort_that_is_not_diploid(
+    parameters: &RunParameters,
+    calling_loop_config: &RunnableCallingLoopConfig,
+) -> Result<(), RunError> {
+    let membership = parameters.group_membership();
+    let ploidy = parameters.ploidy().get();
+    if (calling_loop_config.exact_posterior_at_two_allele_sites
+        || calling_loop_config.minor_alleles_together_at_multi_allele_sites)
+        && !membership.is_whole_cohort()
+        && ploidy != 2
+    {
+        return Err(RunError::SplitCohortThatIsNotDiploid {
+            groups: membership.group_count(),
+            ploidy,
+        });
+    }
+    Ok(())
+}
+
 /// Descriptors one **BAM** needs while a run holds it open: **4**.
 ///
 /// **Measured 2026-11-26** (`doc/devel/reports/implementations/
@@ -2537,6 +2699,9 @@ fn check_every_sample_against_the_reference(
         checksums_possible: alignment_files * with_checksums.contigs.len(),
     })
 }
+
+mod two_allele_sites;
+pub(crate) use two_allele_sites::{TwoAlleleWalkCounts, walk_two_allele_snp_sites};
 
 #[cfg(test)]
 mod tests {
@@ -3015,6 +3180,84 @@ mod construction_checks {
             CandidateSelectionConfig::DEFAULT,
             MergeParameters::DEFAULT,
         )
+    }
+
+    /// **A diploid cohort split into genetic groups opens with the exact posterior on**, which
+    /// calls its two-allele sites with the groups (`calling_exact_posterior_groups.md`); **one
+    /// that is not diploid is refused at the door**, naming the way out, since the grouped
+    /// computation is written for diploids. With the exact posterior off, the loop calls either.
+    #[test]
+    fn a_split_cohort_is_called_where_it_is_diploid_and_refused_where_it_is_not() {
+        use crate::calling::inference::CallingLoopConfig;
+        use crate::genetic_groups::GroupMembership;
+
+        let (_reference_dir, reference) = fixture_reference_from_its_index();
+        let (_a_dir, a) = bam_for("NA12878", "a.bam");
+        let (_b_dir, b) = bam_for("NA12891", "b.bam");
+        let paths = [a, b];
+        let two = build_read_groups(&paths).expect("read groups");
+        let membership = || {
+            GroupMembership::try_new(2, &[vec![1.0, 0.0], vec![0.3, 0.7]])
+                .expect("two groups")
+                .with_fst_between_groups(&[0.1])
+                .expect("one pair")
+        };
+        let split_at = |copies: u8| {
+            RunParameters::of_defaults(
+                &two,
+                Ploidy::try_new(copies).expect("a ploidy"),
+                &DeclaredInbreeding::nothing_said(),
+            )
+            .with_group_membership(membership())
+        };
+
+        assert!(
+            open_with(&paths, &reference, reference.info(), split_at(2)).is_ok(),
+            "a diploid split cohort is what the grouped exact posterior is written for"
+        );
+
+        let shipped = RunnableCallingLoopConfig::default();
+        let error = refuse_a_split_cohort_that_is_not_diploid(&split_at(4), &shipped)
+            .expect_err("the grouped exact posterior is written for diploids");
+        assert!(
+            matches!(
+                error,
+                RunError::SplitCohortThatIsNotDiploid {
+                    groups: 2,
+                    ploidy: 4
+                }
+            ),
+            "{error:?}"
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains("ploidy 4") && message.contains("`groups = 1`"),
+            "the message names the ploidy and the way out: {message}"
+        );
+
+        let multi_allele_only = CallingLoopConfig {
+            exact_posterior_at_two_allele_sites: false,
+            ..CallingLoopConfig::DEFAULT
+        }
+        .validate()
+        .expect("a configuration this caller runs");
+        assert!(
+            refuse_a_split_cohort_that_is_not_diploid(&split_at(4), &multi_allele_only).is_err(),
+            "the exact posterior at sites of three or more alleles is diploid-only in a split \
+             cohort too"
+        );
+
+        let loop_only = CallingLoopConfig {
+            exact_posterior_at_two_allele_sites: false,
+            minor_alleles_together_at_multi_allele_sites: false,
+            ..CallingLoopConfig::DEFAULT
+        }
+        .validate()
+        .expect("a configuration this caller runs");
+        assert!(
+            refuse_a_split_cohort_that_is_not_diploid(&split_at(4), &loop_only).is_ok(),
+            "with the exact posterior off, the loop calls a split cohort at any ploidy"
+        );
     }
 
     /// **A run given no alignment files is refused, not answered with an empty output.** The
@@ -4488,7 +4731,7 @@ mod cohort_loci_from_reads_match_cohort_loci_from_records {
         let read_groups = build_read_groups(paths).expect("the fixtures declare read groups");
         let walk_reference = WalkReference::of(reference).expect("the fixture reference has bases");
         let segmentation = segmentation_built_on([7; 16]);
-        let segments: Vec<_> = segmentation.segments().to_vec();
+        let segments: Vec<_> = segmentation.segments().iter().collect();
 
         read_groups
             .read_groups_per_sample()
@@ -4502,6 +4745,7 @@ mod cohort_loci_from_reads_match_cohort_loci_from_records {
                     &walk_reference,
                     crate::locus_generation::pileup::PileupGeneratorConfig::default(),
                     default_criteria_segmentation.inputs(),
+                    Arc::default(),
                 )
                 .expect("the shipped generator settings are accepted");
                 SampleLocusObservationsIterator::new(
@@ -4882,6 +5126,7 @@ mod what_the_fixtures_above_could_not_distinguish {
             &walk_reference,
             PileupGeneratorConfig::default(),
             default_criteria_segmentation.inputs(),
+            Arc::default(),
         )
         .expect("the shipped settings are accepted");
 
@@ -5106,7 +5351,7 @@ mod calling_joined_to_the_merge {
                     &mut shaping,
                     &mut scratch,
                     None,
-                    |inference, _remap, _unmatched, _verdict| inference,
+                    |inference, _remap, _unmatched, _verdict, _repeats| inference,
                 )
                 // **This fixture's cohort leaves every locus with somebody to call**, so a
                 // `None` here would mean the fixture changed under the test rather than that
@@ -5300,11 +5545,19 @@ mod calling_joined_to_the_merge {
         let (_mu_dir, mu) = sample_showing("mu", "mu.bam", &[]);
         let paths = [zeta, mu];
 
+        // Both under the frequency loop at every locus: the pass cap is the loop's setting, and at
+        // this two-allele site the shipped settings call by the exact posterior, which runs no
+        // passes to cap.
         let at_the_shipped_cap = open_over_calling_with(
             &paths,
             &reference,
             CandidateSelectionConfig::DEFAULT,
-            shipped_calling_loop(),
+            CallingLoopConfig {
+                exact_posterior_at_two_allele_sites: false,
+                ..CallingLoopConfig::DEFAULT
+            }
+            .validate()
+            .expect("the shipped settings with the loop everywhere"),
         )
         .call_cohort(&the_shipped_genotyper())
         .expect("calls");
@@ -5314,6 +5567,7 @@ mod calling_joined_to_the_merge {
             CandidateSelectionConfig::DEFAULT,
             CallingLoopConfig {
                 max_passes: NonZeroU32::new(1).expect("not zero"),
+                exact_posterior_at_two_allele_sites: false,
                 ..CallingLoopConfig::DEFAULT
             }
             .validate()
@@ -5648,6 +5902,44 @@ mod the_sample_order_join {
         );
     }
 
+    /// The same genotype, the same reads' likelihoods, and a quality and posterior equal up to
+    /// the rounding a different summation order leaves.
+    fn same_call_to_rounding(a: &SampleGenotypeCall, b: &SampleGenotypeCall, what: &str) {
+        match (a, b) {
+            (
+                SampleGenotypeCall::Called {
+                    genotype: genotype_a,
+                    genotype_quality: quality_a,
+                    reads_were_uninformative: uninformative_a,
+                    genotype_rows: rows_a,
+                },
+                SampleGenotypeCall::Called {
+                    genotype: genotype_b,
+                    genotype_quality: quality_b,
+                    reads_were_uninformative: uninformative_b,
+                    genotype_rows: rows_b,
+                },
+            ) => {
+                assert_eq!(genotype_a, genotype_b, "{what}");
+                assert_eq!(uninformative_a, uninformative_b, "{what}");
+                assert_eq!(rows_a.log_likelihoods, rows_b.log_likelihoods, "{what}");
+                assert!(
+                    (quality_a.get() - quality_b.get()).abs() < 1e-4,
+                    "{what}: {a:?} {b:?}"
+                );
+                assert!(
+                    rows_a
+                        .posteriors
+                        .iter()
+                        .zip(&rows_b.posteriors)
+                        .all(|(x, y)| (x - y).abs() < 1e-12),
+                    "{what}: {a:?} {b:?}"
+                );
+            }
+            _ => assert_eq!(a, b, "{what}"),
+        }
+    }
+
     /// **Swapping the two coefficients swaps the two calls** — the oracle the plan asks for.
     ///
     /// Nothing else about the run moves: the same four files, the same reads, the same order,
@@ -5679,11 +5971,17 @@ mod the_sample_order_join {
             &one_way.called_loci[0].per_sample,
             &the_other.called_loci[0].per_sample,
         );
-        assert_eq!(
-            first[0], second[3],
-            "zeta declared outbred must call exactly as mu does when mu is declared outbred",
+        // **Equal to the last bits of the probabilities, not bitwise**: the exact posterior sums
+        // the other samples' log read probabilities in row order, and swapping which sample is
+        // which moves that order — measured, one posterior entry 3.613226797919948e-6 one way and
+        // 3.6132267979199486e-6 the other. A join that put the evidence on the wrong sample moves
+        // the genotype or its quality by whole units, which this still sees.
+        same_call_to_rounding(
+            &first[0],
+            &second[3],
+            "zeta declared outbred must call as mu does when mu is declared outbred",
         );
-        assert_eq!(first[3], second[0], "and the inbred end likewise",);
+        same_call_to_rounding(&first[3], &second[0], "and the inbred end likewise");
         assert_ne!(
             first[0], first[3],
             "a fixture whose two calls were equal would satisfy the two assertions above \
@@ -5692,8 +5990,9 @@ mod the_sample_order_join {
         // The two samples between them were named by neither declaration, so the swap must
         // leave both alone — including the one the cap set aside, which has no call to move.
         assert_eq!(first[1], second[1], "nu is set aside under both");
-        assert_eq!(
-            first[2], second[2],
+        same_call_to_rounding(
+            &first[2],
+            &second[2],
             "and alpha was not named by either declaration",
         );
     }
@@ -6102,6 +6401,7 @@ mod records_handed_over_as_the_run_finishes_them {
         let reference_for_the_merge = caller.walk_reference.accessor();
         let contigs = caller.walk_reference.contigs();
         let RunReadyToWalk {
+            recalibration_reports: _,
             segmentation: _,
             mut merge_parameters,
             walkers,

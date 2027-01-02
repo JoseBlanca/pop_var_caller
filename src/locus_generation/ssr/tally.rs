@@ -137,7 +137,10 @@ pub(super) fn tally<'a>(
         .map(
             |((bases, read_witness, read_group, flank_deletion, held_flank), support)| {
                 SequenceObservation {
+                    misplacement: crate::types::MisplacementSums::NONE,
+                    classes: crate::read::read_class::ReadClassSplit::none(),
                     shared_differences: Box::default(),
+                    shared_difference_masks: Box::default(),
                     bases,
                     read_witness,
                     read_group,
@@ -196,6 +199,7 @@ mod tests {
             qual: vec![40; 6],
             mate_ref_id: None,
             mate_pos: None,
+            template_length: 0,
             adaptor_boundary: None,
             read_group: ReadGroupId(0),
         }

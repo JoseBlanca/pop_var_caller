@@ -10,7 +10,9 @@
 # means there was too little of them, so the mean of the sample's other read
 # groups was taken; `supplied` means the run was handed the number rather than
 # fitting it; `defaulted` means nothing could be fitted and nothing was
-# supplied, so a stated constant was used.
+# supplied, so a stated constant was used; `recalibrated`, on the base-quality
+# multiplier only, means the multiplier is 1 because each read was already
+# charged its read group's base-quality recalibration table.
 #
 # The other 4 — contamination, the ordinary-site prior's seed, repeat-tract
 # slippage and repeat-tract allele length variations — say how a number was
@@ -25,11 +27,12 @@
 # Every number this run scored its reads under, and what each one rests on.
 #
 # A number that could be fitted carries a `warrant`: fitted_here, borrowed,
-# supplied or defaulted. **If you edit one, change its warrant to "supplied" and
-# delete its `observations`** — otherwise this file says a number you typed was
-# measured, and the run that reads it will report it that way. A `supplied`
-# number that still carries `observations` came that way from another run's
-# file, and those counts are that run's.
+# supplied, defaulted or, on the base-quality multiplier alone, recalibrated.
+# **If you edit one, change its warrant to "supplied" and delete its
+# `observations`** — otherwise this file says a number you typed was measured,
+# and the run that reads it will report it that way. A `supplied` number that
+# still carries `observations` came that way from another run's file, and those
+# counts are that run's.
 #
 # A number the fit measured also carries a `standard_error` where it could
 # compute one: how far the number would typically move if the same kind of data
@@ -57,11 +60,10 @@
 # fitted one, so the run will report it as measured, with the old `observations`
 # count still beside it. And on every other key a `defaulted` warrant is checked
 # against nothing — including the inbreeding coefficient, whose built-in number
-# is 0.0. The base-quality multiplier is not one of them: a `defaulted`
-# multiplier is **not** fixed at its built-in 2.0, and the note beside
-# `base_quality_calibration` says what it is instead. A `defaulted` substitution
-# rate is the one to avoid writing by hand, and the reason is worth stating
-# because a note further down looks like it contradicts this: the caller
+# is 0.0. The base-quality multiplier is checked: under `recalibrated` it is 1,
+# and the note beside `base_quality_calibration` says why. A `defaulted`
+# substitution rate is the one to avoid writing by hand, and the reason is worth
+# stating because a note further down looks like it contradicts this: the caller
 # **does** default that number, at the tract and for the cells that need it, but
 # it never writes one as a row here — so a `defaulted` warrant on a row of
 # `substitution_rate_by_stratum` is a claim no build makes.
@@ -77,7 +79,7 @@
 # and found to be zero, and a zero under any other warrant is a stated number —
 # the inbreeding coefficient a run takes when nobody said is 0.0, `defaulted`.
 # The sections below say which is which where it matters.
-format_version = 10
+format_version = 15
 ploidy = 2
 
 [fitted_from]
@@ -150,23 +152,20 @@ terms = [
 ]
 
 [base_quality_calibration]
-# What each read's own reported error probability is multiplied by, per read
-# group. Above one says the instrument was optimistic and the reads are worse
-# than it claimed; below one says they are better; one leaves the qualities
-# exactly as reported. It is not a multiplier on the Phred score, which moves
-# the other way.
+# What each read's error probability is multiplied by, per read group, on top of
+# its base-quality recalibration. **A run writes 1, `recalibrated`, for every
+# read group**: each read was already charged the error its read group's
+# recalibration table gives its stated quality, measured on that read group's
+# own reads before the walk (or the stated quality itself, where the sample has
+# fewer than 15 reads a position or the read group fewer than 100 mismatches
+# counted). The tables, and which read groups kept their stated qualities, are
+# in each psp's header and in the run report, not in this file, so this file
+# does not count the multiplier as fitted from reads.
 #
-# **A `defaulted` multiplier is not one fixed number**, and the rows below say
-# `not calibrated` where it applies. A read group no error rate could be fitted
-# for is *charged the caller's stated rate of one error in a thousand* rather
-# than taken at the quality it reported — so its multiplier is that stated rate
-# divided by this library's own mean reported error, and rises above one
-# wherever the instrument claimed better than one in a thousand. A library
-# averaging Q36 gets 4.0: every base of it is scored four times likelier to be
-# wrong than the file it came in said. **The exception is a run that fitted
-# nothing at all**, which read nothing to take a mean over and writes the
-# caller's default of 2.0: every read twice as likely to be wrong as the file it
-# came in said.
+# Above one says the reads are worse than their charged errors claim; below one,
+# better. It is not a multiplier on the Phred score, which moves the other way.
+# **To apply one, write it as `supplied`**; a `recalibrated` multiplier other
+# than 1 is refused.
 by_read_group = [
     { read_group = 0, error_probability_multiplier = { value = 1.0324, standard_error = 0.0071, warrant = "fitted_here", observations = { reads = 812344 } } },
     # not calibrated: no usable error rate could be fitted for this read group,
@@ -220,6 +219,44 @@ by_sample = [
 by_sample = [
     { sample = "TS-1", inbreeding_coefficient = { value = 0.42, standard_error = 0.012, warrant = "fitted_here", observations = { covered_positions = 180600412 } } },
     { sample = "Ailsa ‘Craig’ \"×2\"", inbreeding_coefficient = { value = 0.17, warrant = "borrowed", observations = { covered_positions = 9411027 } } },
+]
+
+[population_structure]
+# How many genetic groups the cohort was split into, and each sample's share in
+# each, in group order, summing to 1. Calling builds each sample's genotype
+# prior from the other samples weighted by the groups it shares with them,
+# instead of from the whole cohort pooled. `groups = 1` with no rows: the cohort
+# was found to be one group, and every sample is judged against the cohort
+# pooled. With two or more groups calling also reads `fst_between_groups`, each
+# pair of groups' F_ST, pairs in order (1, 2), (1, 3), ..., (2, 3), ...: from it
+# comes how far each group's allele frequencies drift from the ancestral ones
+# the groups share.
+# Informational, read by nothing: `reason` says why there is one group;
+# `markers` is how many the fit used, one per stretch of genome;
+# `eigenvalues_over_noise_edge` are the leading eigenvalues of the samples'
+# similarity matrix with its diagonal set to zero, each divided by the edge an
+# axis must clear (1.5 times the largest eigenvalue pure noise reaches), so each
+# above 1 is an axis of variation, at most 6 are kept, and K axes give K + 1
+# groups; `rounds` and `converged` are the share fit's; `merged` is how many
+# times two groups were joined because they differed too little to be worth
+# separate priors; `break_even_fst` is the F_ST each pair must reach for its own
+# frequencies to give its samples a closer prior than one merged frequency;
+# `inbreeding_against_groups = true` says each fitted coefficient in
+# `[inbreeding]` was measured against the sample's own groups' frequencies
+# rather than taken from the homozygote excess, which pooling the groups
+# inflates.
+groups = 2
+markers = 4912
+eigenvalues_over_noise_edge = [2.072, 1.163, 0.35]
+rounds = 37
+converged = true
+merged = 1
+inbreeding_against_groups = true
+fst_between_groups = [0.214]
+break_even_fst = [0.031]
+by_sample = [
+    { sample = "TS-1", membership = [0.9, 0.1] },
+    { sample = "Ailsa ‘Craig’ \"×2\"", membership = [0.25, 0.75] },
 ]
 
 [ordinary_site_prior]

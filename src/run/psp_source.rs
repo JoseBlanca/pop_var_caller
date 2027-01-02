@@ -53,6 +53,8 @@ use super::depth_ceiling::DepthCeiling;
 use crate::psp::LiveSet;
 use crate::psp::RecordHead;
 use crate::psp::record::{LocatedRecord, RecordLayout, decode_the_body_of};
+use crate::read::misplacement::ReadStray;
+use crate::segment_detection::file::DuplicatedSegments;
 
 mod held_live_sets;
 use held_live_sets::HeldLiveSets;
@@ -326,6 +328,9 @@ pub struct PspSummarySource<'a> {
     /// The run's read cap, where this file was written under a looser one and so has to be
     /// thinned as its records are decoded ([`read_cap`]); `None` where it does not.
     read_cap: Option<u32>,
+    /// The misplacement model this file was walked under, from its header: thinning scales the
+    /// misplacement sums only under the read-stray model ([`read_cap`]).
+    read_stray: ReadStray,
     /// What the thinning removed, and from which records — a set, because one record can be
     /// decoded more than once (for the coverage measurement and again for its locus) and must
     /// be counted once. Behind a lock because builds run on several threads at once; it is only
@@ -347,6 +352,16 @@ pub struct PspSummarySource<'a> {
     /// ending before it is dropped unread. `None` for a run over the whole file, which keeps
     /// every record it walks.
     nothing_wanted_before: Option<GenomePosition>,
+    /// **The sample's duplicated segments**: a record wholly inside one is dropped unread. `None`
+    /// for a run without segments.
+    ///
+    /// **This only saves work; who is left out of a locus is the merge's to say**
+    /// ([`LocusCloser`](super::cohort_merge::close::LocusCloser)). A locus that would have had such
+    /// a record in it touches the segment, so the sample is left out of it with the record or
+    /// without; without it, the record does not join two loci of the other samples in one either. A
+    /// record crossing a segment's end is handed over: dropped here, the sample's records beside it
+    /// would be taken for the whole of what it showed.
+    duplicated: Option<std::sync::Arc<DuplicatedSegments>>,
 }
 
 /// One stored record as the walk leaves it: summarised with its body kept, or dropped for its
@@ -407,6 +422,16 @@ impl<'a> PspSummarySource<'a> {
         self
     }
 
+    /// Drop, as they are read, the records wholly inside one of the sample's duplicated segments.
+    #[must_use]
+    pub fn without_the_duplicated(
+        mut self,
+        duplicated: Option<std::sync::Arc<DuplicatedSegments>>,
+    ) -> Self {
+        self.duplicated = duplicated.filter(|segments| !segments.is_empty());
+        self
+    }
+
     /// Drop, as they are read, the records with a read group deeper than `ceiling`, or keep every
     /// record for `None` ([`depth_ceiling`](super::depth_ceiling)).
     ///
@@ -430,6 +455,7 @@ impl<'a> PspSummarySource<'a> {
     /// Whatever opening the walk refuses — a psp whose first block will not read.
     pub fn over(psp: &'a mut PspReader, read_groups: &[ReadGroupId]) -> Result<Self, RunError> {
         let sample = psp.header().sample.clone();
+        let psp_read_stray = psp.header().read_stray;
         let path = std::sync::Arc::from(psp.path());
         let layout = RecordLayout::from_manifest(&psp.header().manifest)
             .map_err(|source| source_failed(&sample, WalkProgress::NothingYet, source))?;
@@ -449,12 +475,14 @@ impl<'a> PspSummarySource<'a> {
             heads: Vec::new(),
             live: HeldLiveSets::default(),
             read_cap: None,
+            read_stray: psp_read_stray,
             thinned: std::sync::Arc::new(std::sync::Mutex::new(ThinnedSoFar::default())),
             sealed: std::collections::VecDeque::new(),
             depth_ceiling: None,
             last_region: None,
             read: StoredSampleTallies::default(),
             nothing_wanted_before: None,
+            duplicated: None,
         })
     }
 
@@ -481,6 +509,7 @@ impl<'a> PspSummarySource<'a> {
         reach: crate::types::Bp,
     ) -> Result<Self, RunError> {
         let sample = psp.header().sample.clone();
+        let psp_read_stray = psp.header().read_stray;
         let path = std::sync::Arc::from(psp.path());
         let layout = RecordLayout::from_manifest(&psp.header().manifest)
             .map_err(|source| source_failed(&sample, WalkProgress::NothingYet, source))?;
@@ -505,12 +534,14 @@ impl<'a> PspSummarySource<'a> {
             heads: Vec::new(),
             live: HeldLiveSets::default(),
             read_cap: None,
+            read_stray: psp_read_stray,
             thinned: std::sync::Arc::new(std::sync::Mutex::new(ThinnedSoFar::default())),
             sealed: std::collections::VecDeque::new(),
             depth_ceiling: None,
             last_region: None,
             read: StoredSampleTallies::default(),
             nothing_wanted_before: Some(first_wanted),
+            duplicated: None,
         })
     }
 
@@ -615,7 +646,8 @@ impl<'a> PspSummarySource<'a> {
     }
 
     /// The next record walked, as [`next_summary`](Self::next_summary) hands it over — or
-    /// `Ok(None)` for one that ends before [`Self::nothing_wanted_before`] and was dropped.
+    /// `Ok(None)` for one that was dropped: it ends before [`Self::nothing_wanted_before`], or
+    /// lies wholly inside one of the sample's duplicated segments.
     fn next_summary_wanted_or_not(&mut self) -> Option<Result<Option<Summarised>, RunError>> {
         let streamed = match self.walk.next_keeping(&mut self.kept)? {
             Ok(streamed) => streamed,
@@ -651,6 +683,13 @@ impl<'a> PspSummarySource<'a> {
         if self
             .nothing_wanted_before
             .is_some_and(|wanted_from| ends_at < wanted_from)
+            || self.duplicated.as_ref().is_some_and(|segments| {
+                segments.hold(
+                    region.contig.get(),
+                    region.start.get(),
+                    ends_at.position.get(),
+                )
+            })
         {
             // **Dropped the way the depth ceiling drops a record**: its bytes leave the arena and
             // its reads are not written into the held live sets, so the next kept record is
@@ -1055,6 +1094,7 @@ impl ObservationSource for PspSummarySource<'_> {
             layout: &self.layout,
             read_groups: &self.read_groups,
             read_cap: self.read_cap,
+            read_stray: self.read_stray,
             thinned: &self.thinned,
         };
         if body.start >= self.released {
@@ -1104,6 +1144,7 @@ impl ObservationSource for PspSummarySource<'_> {
             layout: std::sync::Arc::clone(&self.layout),
             read_groups: std::sync::Arc::clone(&self.read_groups),
             read_cap: self.read_cap,
+            read_stray: self.read_stray,
             thinned: std::sync::Arc::clone(&self.thinned),
         }))
     }
@@ -1170,6 +1211,7 @@ struct BuildingWith<'c> {
     layout: &'c RecordLayout,
     read_groups: &'c [ReadGroupId],
     read_cap: Option<u32>,
+    read_stray: ReadStray,
     thinned: &'c std::sync::Mutex<ThinnedSoFar>,
 }
 
@@ -1266,7 +1308,7 @@ fn build_kept(
         observation.read_group = run_wide;
     }
     if let Some(cap) = with.read_cap {
-        let thinned = read_cap::thin_to_read_cap(&mut record, cap);
+        let thinned = read_cap::thin_to_read_cap(&mut record, cap, with.read_stray);
         if thinned.reads > 0 {
             let mut so_far = with
                 .thinned
@@ -1322,6 +1364,7 @@ pub struct SealedBodies {
     layout: std::sync::Arc<RecordLayout>,
     read_groups: std::sync::Arc<[ReadGroupId]>,
     read_cap: Option<u32>,
+    read_stray: ReadStray,
     thinned: std::sync::Arc<std::sync::Mutex<ThinnedSoFar>>,
 }
 
@@ -1339,6 +1382,7 @@ impl super::cohort_merge::observation_cache::BuildsKeptEvidence<RunError> for Se
             layout: &self.layout,
             read_groups: &self.read_groups,
             read_cap: self.read_cap,
+            read_stray: self.read_stray,
             thinned: &self.thinned,
         };
         build_kept(sealed.arena(), &with, body)
@@ -1645,6 +1689,52 @@ mod tests {
             starts_drawn(&mut whole).len(),
             a_sample().len(),
             "a source over the whole file keeps every record whatever it is told"
+        );
+    }
+
+    /// **A sample's duplicated segments take out the records wholly inside one and no other**, on
+    /// their own contig, and the records after one are read as if it had not been there. A record
+    /// that crosses a segment's end stays: who is left out of a locus is the merge's to say.
+    #[test]
+    fn the_records_inside_a_duplicated_segment_are_dropped_and_those_across_its_ends_are_not() {
+        use crate::segment_detection::file::DuplicatedSegment;
+        // Each record's contig, first base and width.
+        let records = [
+            (0, 1_000, 1),
+            (0, 1_010, 5), // crosses the first segment's start
+            (0, 1_020, 1),
+            (0, 1_026, 5), // ends on its last base
+            (0, 1_040, 1),
+            (0, 1_046, 9), // crosses the second one's end
+            (0, 1_060, 1),
+            (1, 1_020, 1),
+        ];
+        let (_dir, path) =
+            a_psp_of(&records.map(|(contig, start, width)| a_record(contig, start, width)));
+        let segment = |first, last| {
+            let segment = DuplicatedSegment {
+                first,
+                last,
+                copies: 4.0,
+                probability: 1.0,
+            };
+            (0, segment)
+        };
+        let segments = std::sync::Arc::new(DuplicatedSegments::from_segments([
+            segment(1_012, 1_030),
+            segment(1_035, 1_050),
+        ]));
+        let mut psp = PspReader::open(&path).expect("a finished psp opens");
+        let mut source = PspSummarySource::over(&mut psp, &as_walked())
+            .expect("the walk starts")
+            .without_the_duplicated(Some(segments));
+        let kept: Vec<(u32, u64)> = starts_drawn(&mut source)
+            .iter()
+            .map(|it| (it.contig.get(), it.position.get()))
+            .collect();
+        assert_eq!(
+            kept,
+            [(0, 1_000), (0, 1_010), (0, 1_046), (0, 1_060), (1, 1_020)]
         );
     }
 

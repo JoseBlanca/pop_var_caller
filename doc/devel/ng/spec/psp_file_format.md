@@ -180,6 +180,12 @@ The header carries what is known *before* any record is written:
 - the writer's provenance and the parameters it ran with;
 - **the manifest** (§4.5) — the block cut rule, the look-back window, the stream layout, and each
   field's encoding with its parameters.
+
+**The header does not say whether the read-level indel rule ran when the file was written**, and
+the rule changes what the records hold: [`indel_read_end.md`](indel_read_end.md) §6 says what
+calling then does with a file written before the rule, and that recording it is approved and not
+built.
+
 **One further field is wanted by the cohort merge and is not this document's to add.**
 [`cohort_merge.md`](cohort_merge.md) asks the header to record the **observation reach ceiling** —
 the widest reference span any observation in the file can have, the generator's `max_record_span`
@@ -263,6 +269,10 @@ it. **What the set finally is depends on the statistical work, which is not fini
 container is built so that it does not have to be: because the payload is opaque here, adding to it
 or reshaping it is a writer-side change and **not a container version bump**. That is the property
 this section exists to protect, and it is worth more than any particular list would be.
+
+*Amended 2026-12-26:* `generate-psps` writes the census ([`psp_census_pair.md`](psp_census_pair.md))
+and, behind it, the sample's segment summary ([`segment_summary.md`](segment_summary.md)), which
+holds the coverage-against-GC histogram. The container's version did not change.
 
 ---
 
@@ -569,6 +579,44 @@ Measured on GIAB HG002's
 tandem-repeat regions at 30× (one psp, 50,000 regions), the file shrank from 83,413,693 bytes to
 81,818,345 (1.9%): the STR records hold more observations, and the generic path no longer writes a
 record for each flank base they took over.
+
+#### Formats 1.3 to 1.8 — recorded in the specs that made them
+
+The next bumps changed what a field means rather than how the file is framed, so each is
+described where its design is. The constant's own documentation (`FORMAT_VERSION`,
+`src/psp/header.rs`) lists all of them.
+
+- **1.3**: each record body's `observation-shared-differences`
+  ([`hidden_paralog_filter.md`](hidden_paralog_filter.md) §12).
+- **1.4**: the base-quality recalibration table in the header
+  ([`base_quality_recalibration.md`](base_quality_recalibration.md) §3.4).
+- **1.5**: each observation's per-read misplacement weights, the body field
+  `observation-misplacement` ([`read_likelihoods.md`](read_likelihoods.md) §2.3, amendment of
+  2026-12-11).
+- **1.6** (2026-12-13): each observation's reads split by read class, MAPQ class and mate
+  placement, sparsely, each class with its read count, its MAPQ sum and its misplacement weights.
+  The header gains, per read group, its top MAPQ, its fragment-length bound and whether it is
+  paired ([`read_stray.md`](read_stray.md) §3.4). A read's error is written without MAPQ. A 1.5
+  psp is refused.
+- **1.7** (2026-12-16): each observation's per-read-pair masks over its shared differences, the
+  body field `observation-shared-difference-masks` ([`read_stray.md`](read_stray.md)). A 1.6 psp
+  is refused.
+- **1.8** (2026-12-20): no change of layout. Two overlapping mates of one read pair are written
+  as one read at the positions both cover, so an observation's read counts and summed errors
+  differ from a 1.7 psp's wherever mates overlap
+  ([`locus_generation_pileup.md`](locus_generation_pileup.md), "Overlapping mates count as one
+  read"). A 1.7 psp is refused, so that the two ways of counting are not mixed in one cohort:
+  write it again with `generate-psps`.
+
+**Still 1.8 after 2026-12-24**, when the header gained two things in its text and nothing in its
+records: `commit` in `[writer]`, the build that wrote the file, and thirteen `read-preparation-…`
+entries in `[writer.parameters]`, the settings its reads were prepared with
+([`run_streaming.md`](run_streaming.md) §6.1). A 1.8 psp without them still reads, and is
+reported as not recording them, which is why the number did not move. Two things follow from the
+record, both in [`run_streaming.md`](run_streaming.md) §6.2: files that record different values
+of a setting are refused as one cohort, and calling takes the read-end rule from the files, with
+a file that records none taken as written before the read-level rule of 2026-12-22. Files with no
+record are refused beside files written under that rule.
 
 #### Why a head and not a second stream
 

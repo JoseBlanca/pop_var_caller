@@ -513,6 +513,21 @@ wrong at 0.17% of their fills, at 2–5% at 1.5%. At 1× almost no sample has a 
 the share is not given — the corner where fills are worst (2–2.5% wrong) goes unestimated, and the
 log says so.
 
+### 4.4 A sample inside a segment it carries duplicated
+
+In a run with duplicated segments ([`segments_file.md`](segments_file.md)) calling
+writes a sample `./.` where it carries a duplicated segment, because its reads there come from several
+copies. **The pass leaves it so**: at a record whose `REF` has any base in one of the sample's
+duplicated segments, the sample's reads say nothing about its haplotypes and no genotype is written
+for it. The other samples are re-called there as anywhere. A resumed run does the same, with the
+segments in its scratch directory.
+
+**One case is filled.** Calling leaves a sample out of the whole locus that its segment touches, as the
+records of every sample chain it ([`cohort_merge.md`](cohort_merge.md) §4.7). The records written for
+the others can be narrower than that locus. One of them that lies outside the segment is, for this
+pass, an ordinary record where the sample has no reads, and §4.2 decides whether it is filled from the
+records around it.
+
 ---
 
 ## 5. When it runs

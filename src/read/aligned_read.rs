@@ -97,6 +97,9 @@ pub struct AlignedRead {
     pub qual: Vec<u8>,
     pub mate_ref_id: Option<usize>,
     pub mate_pos: Option<u64>,
+    /// SAM `TLEN`: the fragment's signed length as the aligner wrote it, 0 where it wrote none.
+    /// Read into the read's mate placement (`crate::read::read_class`).
+    pub template_length: i32,
     /// Reference position of the first base on this read that lies inside the
     /// mate-pair adaptor (1-based), or `None` where the boundary cannot be
     /// computed. Semantics and the computation are production's.
@@ -157,6 +160,7 @@ pub(crate) fn decode_record(
     let qual = record.quality_scores().as_ref().to_vec();
     let mate_ref_id = record.mate_reference_sequence_id();
     let mate_pos = record.mate_alignment_start().map(|pos| pos.get() as u64);
+    let template_length = record.template_length();
     let adaptor_boundary = compute_adaptor_boundary(
         flag,
         ref_id,
@@ -164,7 +168,7 @@ pub(crate) fn decode_record(
         seq.len() as u32,
         mate_ref_id,
         mate_pos,
-        record.template_length(),
+        template_length,
     );
 
     Ok(AlignedRead {
@@ -178,6 +182,7 @@ pub(crate) fn decode_record(
         qual,
         mate_ref_id,
         mate_pos,
+        template_length,
         adaptor_boundary,
         read_group,
     })
@@ -335,6 +340,7 @@ mod tests {
             qual,
             mate_ref_id,
             mate_pos,
+            template_length: 0,
             adaptor_boundary,
             read_group,
         })

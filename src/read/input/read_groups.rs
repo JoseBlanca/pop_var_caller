@@ -527,6 +527,13 @@ impl ReadGroups {
         &self.read_groups[id.get() as usize]
     }
 
+    /// Each of `ids` with its read group's `@RG ID`: what the base-quality first pass keys its
+    /// read cap by, since the name, unlike the id, does not depend on which other files the run
+    /// reads.
+    pub fn named(&self, ids: &[ReadGroupId]) -> Vec<(ReadGroupId, &str)> {
+        ids.iter().map(|&id| (id, &*self.get(id).id)).collect()
+    }
+
     /// How many read groups the run has.
     pub fn len(&self) -> usize {
         self.read_groups.len()

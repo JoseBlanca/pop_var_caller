@@ -47,11 +47,12 @@ use crate::parameter_estimation::joint::census::{
     ByteExtent, CensusError, CohortCensusEvidence, CohortRefusal, SampleCensusEvidence,
 };
 use crate::parameter_estimation::joint::census_file::open_census_within;
-use crate::psp::PspReader;
+use crate::psp::{PspReadError, PspReader};
 use crate::read::input::read_groups::{
     NameOrigin, NameWithOrigin, ReadGroup, ReadGroups, SampleReadGroups,
 };
 use crate::run::psp_caller::OpenPspCohort;
+use crate::segment_summary::census_extent_in;
 
 /// Why a cohort's censuses could not be read as one.
 #[non_exhaustive]
@@ -70,6 +71,16 @@ pub enum CensusCohortError {
         /// What the reader said.
         #[source]
         source: Box<CensusError>,
+    },
+
+    /// The last bytes of a psp's trailer, which say where its census ends, could not be read.
+    #[error("the end of the trailer of {} could not be read", path.display())]
+    TrailerNotRead {
+        /// The psp.
+        path: PathBuf,
+        /// What the psp's reader said.
+        #[source]
+        source: Box<PspReadError>,
     },
 
     /// A psp's census names a different sample from the psp's own header.
@@ -177,16 +188,18 @@ pub fn the_census_in_a_psp(
     path: &Path,
     psp: &PspReader,
 ) -> Result<SampleCensusEvidence, CensusCohortError> {
-    // **The footer says where the census is**, and it was read when the psp was opened, so
-    // finding it costs nothing.
-    let footer = psp.footer();
-    let evidence = open_census_within(
-        path,
-        ByteExtent::new(footer.trailer_offset, footer.trailer_bytes),
-    )
-    .map_err(|source| CensusCohortError::CensusNotRead {
-        path: path.to_path_buf(),
-        source: Box::new(source),
+    // **The census is the front of the trailer**, up to the segment summary behind it where there
+    // is one, which the trailer's last bytes say.
+    let (offset, bytes) =
+        census_extent_in(psp).map_err(|source| CensusCohortError::TrailerNotRead {
+            path: path.to_path_buf(),
+            source: Box::new(source),
+        })?;
+    let evidence = open_census_within(path, ByteExtent::new(offset, bytes)).map_err(|source| {
+        CensusCohortError::CensusNotRead {
+            path: path.to_path_buf(),
+            source: Box::new(source),
+        }
     })?;
     if evidence.sample != psp.header().sample {
         return Err(CensusCohortError::SampleNamesDisagree {
@@ -368,8 +381,9 @@ mod tests {
     /// opened at all (spec §5).
     ///
     /// **Three assertions, because the two counters see different halves and neither sees the
-    /// third.** `trailer_bytes_read` counts what comes out of a psp through its own reader, so a
-    /// version of this that took each trailer whole and decoded it resident moves it off zero.
+    /// third.** `trailer_bytes_read` counts what comes out of a psp through its own reader: the
+    /// last 34 bytes of each trailer, which say where its census ends. A version of this that took
+    /// each trailer whole and decoded it resident reads more.
     /// The census's `bytes_read` counts *section* reads only — not the head read that opening
     /// does — so at this point it must still be zero. And neither of them can tell a lazy census
     /// from one already held in memory: what does is asking for a section afterwards and finding
@@ -395,8 +409,8 @@ mod tests {
         assert_eq!(evidence.len(), 2);
         assert_eq!(
             crate::psp::trailer_bytes_read(),
-            0,
-            "no trailer was taken whole, and the two carry {carried} bytes of census between them",
+            2 * 34,
+            "no trailer was taken whole, and the two carry {carried} bytes between them",
         );
         assert_eq!(
             bytes_read(),

@@ -250,10 +250,229 @@ pub const DEFAULT_MIN_SITE_QUALITY: f32 = 1.0;
 /// # Errors
 ///
 /// Whatever the reference fetch refuses, other than running past the contig's end.
+///
+/// `read_end_rule` is the read-end rule the cohort's reads were collected under
+/// (`indel_read_end.md` §5): it decides whether a spelling one base apart is re-read at all, and
+/// whether one two bases or more apart is re-read in every sample or sample by sample. A run
+/// from alignments hands in its own environment's; a run from psp files hands in what the files
+/// record ([`CallingSettings::read_end_rule`](super::callers::CallingSettings)).
 pub fn reread_spellings_cut_short<R>(
     reference: &R,
     observation: &mut CohortObservation,
     scratch: &mut ReferenceBesideScratch,
+    read_end_rule: crate::read::indel_read_end::IndelReadEndSetting,
+) -> Result<(), RefSeqError>
+where
+    R: RefSeq,
+{
+    let setting = read_end_rule;
+    reread_spellings_cut_short_under(
+        reference,
+        observation,
+        scratch,
+        one_base_reread_under(setting),
+        longer_reread_under(setting),
+    )
+}
+
+/// What [`reread_spellings_cut_short`] does with a spelling **two bases or more** apart in length
+/// from the allele it would be cut from.
+///
+/// The rule as written re-reads such a spelling in every sample once the allele it would be cut
+/// from has at least as many complete reads across the cohort. That count guard leans on the
+/// reads cut short themselves: they are counted for the spelling, so a haplotype of its own
+/// (a SNP on the other chromosome copy from the indel) usually outnumbers the indel and is left
+/// alone. **With the read-level rule on ([`crate::read::indel_read_end`]) the guard no longer
+/// holds**: the reads cut short have been moved to the indel or clipped away, the indel's count
+/// rises and the spelling's falls, and what is left of the spelling is re-read whole. At GIAB
+/// HG06807 chr14:73937068 (`CATA`, a `CA` deletion on one copy and the SNP `CACA` on the other,
+/// 16 and 20 reads) four of the SNP's reads were clipped as ambiguous, the counts tied at 16, and
+/// the 16 remaining SNP reads were re-read as the deletion cut short: `1|2` became `1/1`
+/// (`doc/devel/reports/day_2026-12-21_readend2.md`).
+///
+/// What tells the two apart is where the reads lie, as for the one-base case
+/// ([`OneBaseReread`]): a read cut short stops within the indel's length of the locus, so it
+/// lies on one side of it; a haplotype's reads lie on both sides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LongerReread {
+    /// The rule as written above: re-read in every sample. In force without the read-level rule
+    /// (`PVC_INDEL_READ_END=one-base` or `off`), which was the default until 2026-12-22.
+    EverySample,
+    /// Re-read only **in the samples** where at least [`ON_THE_CUT_SIDE_OF_FOUR`] in four of the
+    /// spelling's complete reads lie on the side a read cut short lies on. In force with the
+    /// read-level rule, so by default since 2026-12-22 (not under `PVC_INDEL_READ_END=one-base`
+    /// or `off`).
+    WhereTheReadsLieOnTheCutSide,
+}
+
+/// The re-read of spellings two bases or more apart a `PVC_INDEL_READ_END` setting gives.
+fn longer_reread_under(setting: crate::read::indel_read_end::IndelReadEndSetting) -> LongerReread {
+    if setting.rereads_ends_in_the_stream() {
+        LongerReread::WhereTheReadsLieOnTheCutSide
+    } else {
+        LongerReread::EverySample
+    }
+}
+
+/// Whether [`reread_spellings_cut_short`] also re-reads a spelling one base apart in length from
+/// the allele it was cut from: **yes, since 2026-12-20** (`read_likelihoods.md`, "A spelling one
+/// base apart"; measured in `doc/devel/reports/day_2026-12-19_indels.md` §6). Read once a process, in
+/// [`crate::read::indel_read_end::IndelReadEndSetting::from_environment`].
+///
+/// `PVC_INDEL_READ_END=off` restores the rule as it was, for a comparison run. So does
+/// `PVC_INDEL_READ_END=reads-only`, which runs the read-level rule
+/// ([`crate::read::indel_read_end`]) without this one. The default runs both, and
+/// `PVC_INDEL_READ_END=one-base` runs this one alone: the
+/// read-level rule changes a read before the walk counts it, so the spelling's rows this rule
+/// meets hold only the reads that rule left alone (no read of the sample wrote the indel with a
+/// gap), and no read is re-read twice.
+///
+/// The one-base re-read a `PVC_INDEL_READ_END` setting gives.
+fn one_base_reread_under(
+    setting: crate::read::indel_read_end::IndelReadEndSetting,
+) -> OneBaseReread {
+    if setting.rereads_one_base_at_calling() {
+        OneBaseReread::WhereTheReadsLieOnTheCutSide
+    } else {
+        OneBaseReread::Never
+    }
+}
+
+/// What [`reread_spellings_cut_short`] does with a spelling **one base** apart in length from the
+/// allele it would be cut from.
+///
+/// The sequences cannot tell a read of a one-base indel cut short from a real SNP beside a
+/// homopolymer: both spell the same bases inside the locus. What differs is where the read lies.
+/// A read cut short stops within a few bases of the indel, so nearly all of it lies on one side of
+/// the locus: left of it when it was cut at the right border, right of it when cut at the left
+/// one. Reads of a real allele lie on both sides about equally. The walk stores, per allele and
+/// read group, how many reads lie mostly left of the locus
+/// ([`AlleleSupport::placed_left`](crate::cohort_observation::AlleleSupport::placed_left)), which
+/// is half a read's length coarser than "stops within a few bases" and is the only per-read
+/// position the merge keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OneBaseReread {
+    /// The rule as it was: such a spelling is never re-read.
+    Never,
+    /// Re-read **in the samples** where at least [`ON_THE_CUT_SIDE_OF_FOUR`] in four of the
+    /// spelling's complete reads lie on the side a read cut short lies on, and only when the
+    /// spelling has fewer than half the other allele's complete reads across the cohort — the
+    /// share above which the rule already takes a spelling for a haplotype of its own.
+    WhereTheReadsLieOnTheCutSide,
+}
+
+/// Of four complete reads of a one-base spelling in a sample, how many must lie on the side a read
+/// cut short lies on for the sample's rows to be re-read. One, two and three reads must all lie
+/// there; the fourth may be a read with errors of its own (at GIAB HG002 chr1:208,493,696 three
+/// reads cut short and one read with four mismatches spell the same substitution). Set by that
+/// argument, not fitted.
+const ON_THE_CUT_SIDE_OF_FOUR: f64 = 3.0;
+
+/// Whether the low-base-quality penalty is kept off loci with an indel allele: **yes, since
+/// 2026-12-20** (`calling_quality.md` §6.6; measured in
+/// `doc/devel/reports/day_2026-12-19_indels.md` §7). `PVC_LBQ_SNPS_ONLY=off` charges every locus
+/// as before, for a comparison run. Read once a process.
+///
+/// # Panics
+/// On a value other than `on` or `off`: a mistyped restoring value must not run as the default.
+fn low_base_quality_for_snps_only_from_environment() -> bool {
+    static SWITCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SWITCH.get_or_init(|| {
+        let value = std::env::var("PVC_LBQ_SNPS_ONLY").ok();
+        low_base_quality_for_snps_only_under(value.as_deref())
+            .unwrap_or_else(|message| panic!("{message}"))
+    })
+}
+
+/// What a value of `PVC_LBQ_SNPS_ONLY` asks for, `None` for unset: the penalty for SNP loci only,
+/// unless `off`.
+///
+/// # Errors
+/// A value that is neither `on` nor `off` (review 2026-12-20, finding 11).
+fn low_base_quality_for_snps_only_under(value: Option<&str>) -> Result<bool, String> {
+    match value {
+        None | Some("" | "on") => Ok(true),
+        Some("off") => Ok(false),
+        Some(other) => Err(format!(
+            "PVC_LBQ_SNPS_ONLY={other} names no setting: on or off"
+        )),
+    }
+}
+
+/// Whether a locus with these written alleles, the reference first, is spared the low-base-quality
+/// penalty when the penalty is for SNPs only: any allele of another length than the reference is
+/// an indel allele, and the whole locus is spared with it.
+fn low_base_quality_spares_this_locus<'a>(
+    snps_only: bool,
+    mut alleles: impl Iterator<Item = &'a [u8]>,
+) -> bool {
+    if !snps_only {
+        return false;
+    }
+    let Some(reference) = alleles.next() else {
+        return false;
+    };
+    alleles.any(|allele| allele.len() != reference.len())
+}
+
+/// **The alleles the record will write**, the reference first: the reference, and every
+/// alternative some sample's called genotype names. A candidate no genotype names is dropped by the
+/// VCF writer (`vcf::assemble`'s `drop_alternatives_no_sample_calls`), and this is the same rule,
+/// including its exception: where no sample is called at all, every candidate is written.
+///
+/// The low-base-quality penalty is spared by an indel allele *written* (`calling_quality.md`
+/// §6.6). Spared by any candidate, a false SNP beside a G or C run escaped the penalty whenever a
+/// slippage indel there had reads enough to be a candidate, though no sample was called with it
+/// (review 2026-12-20, finding 6).
+fn alleles_the_record_writes<'a>(
+    candidates: impl ExactSizeIterator<Item = &'a [u8]>,
+    calls: &[SampleGenotypeCall],
+) -> Vec<&'a [u8]> {
+    let mut named = vec![false; candidates.len()];
+    let mut any_named = false;
+    for genotype in calls.iter().filter_map(|call| call.genotype()) {
+        for allele in genotype.alleles() {
+            if let Some(slot) = named.get_mut(usize::from(allele.get())) {
+                *slot = true;
+                any_named = true;
+            }
+        }
+    }
+    candidates
+        .enumerate()
+        .filter(|&(index, _)| index == 0 || !any_named || named[index])
+        .map(|(_, allele)| allele)
+        .collect()
+}
+
+/// [`reread_spellings_cut_short`] with the one-base case's setting given, not read from the
+/// environment, and the longer case re-read in every sample ([`LongerReread::EverySample`]).
+#[cfg(test)]
+pub(crate) fn reread_spellings_cut_short_with<R>(
+    reference: &R,
+    observation: &mut CohortObservation,
+    scratch: &mut ReferenceBesideScratch,
+    one_base: OneBaseReread,
+) -> Result<(), RefSeqError>
+where
+    R: RefSeq,
+{
+    reread_spellings_cut_short_under(
+        reference,
+        observation,
+        scratch,
+        one_base,
+        LongerReread::EverySample,
+    )
+}
+
+/// [`reread_spellings_cut_short`] with both settings given, not read from the environment.
+pub(crate) fn reread_spellings_cut_short_under<R>(
+    reference: &R,
+    observation: &mut CohortObservation,
+    scratch: &mut ReferenceBesideScratch,
+    one_base: OneBaseReread,
+    longer_reread: LongerReread,
 ) -> Result<(), RefSeqError>
 where
     R: RefSeq,
@@ -291,6 +510,18 @@ where
             .then_with(|| observation.alleles[left].cmp(&observation.alleles[right]))
     });
     let mut cut_short: Vec<Option<LocusBorder>> = vec![None; observation.alleles.len()];
+    // The spellings one base apart from the allele they were cut from: re-read sample by sample,
+    // by where each sample's reads lie ([`OneBaseReread`]).
+    // Such a spelling can fit at both borders (a deleted `G` between two `T`s spells `TT` either
+    // way), so both are kept, `(right, left)`, and each sample's reads choose.
+    let mut one_base_apart = vec![(false, false); observation.alleles.len()];
+    // The allele each such spelling was matched against: a sample's own reads of it decide, below,
+    // whether that sample's reads of the spelling can be its carriers' reads cut short.
+    let mut cut_from = vec![0_usize; observation.alleles.len()];
+    // The spellings two bases or more apart whose re-read each sample's reads decide the same way
+    // ([`LongerReread::WhereTheReadsLieOnTheCutSide`]): `(right, left)`, the border they fit.
+    let mut by_side = vec![(false, false); observation.alleles.len()];
+    let longer_by_side = longer_reread == LongerReread::WhereTheReadsLieOnTheCutSide;
     for (spelling, bases) in observation.alleles.iter().enumerate().skip(1) {
         // **Never a spelling shorter than the reference.** A deletion's own allele is a prefix of
         // the reference's whenever it removes the locus's last bases, and a read carrying it
@@ -310,7 +541,14 @@ where
             // one, which inside a homopolymer cannot be seen: a SNP just before a run of `A`s
             // spells exactly the start of a one-base insertion there. On 63 tomato accessions
             // that re-read a SNP GATK calls in 52 of them (SL4.0ch12:18047655).
-            if allele.len().abs_diff(bases.len()) < 2 {
+            // With [`OneBaseReread::WhereTheReadsLieOnTheCutSide`] the one-base case is tried
+            // too, under two guards of its own: fewer than half `allele`'s reads here, and, below,
+            // each sample's reads lying on the side a read cut short lies on.
+            let one_base_here = allele.len().abs_diff(bases.len()) < 2;
+            if one_base_here
+                && (one_base == OneBaseReread::Never
+                    || complete_reads[spelling].saturating_mul(2) >= complete_reads[longer])
+            {
                 continue;
             }
             // **A spelling that carries an insertion is read only as a shorter insertion than the
@@ -344,16 +582,37 @@ where
                     border,
                 ) && enough_reads
             };
-            if carrier_sequence_starts_with(allele, &scratch.after, bases)
-                && !haplotype_of_its_own(LocusBorder::Right)
-            {
+            let at_the_right = carrier_sequence_starts_with(allele, &scratch.after, bases)
+                && !haplotype_of_its_own(LocusBorder::Right);
+            if at_the_right && !one_base_here {
                 cut_short[spelling] = Some(LocusBorder::Right);
+                one_base_apart[spelling] = (false, false);
+                by_side[spelling] = (longer_by_side, false);
                 break;
             }
-            if carrier_sequence_ends_with(&scratch.before, allele, bases)
-                && !haplotype_of_its_own(LocusBorder::Left)
-            {
-                cut_short[spelling] = Some(LocusBorder::Left);
+            let at_the_left = carrier_sequence_ends_with(&scratch.before, allele, bases)
+                && !haplotype_of_its_own(LocusBorder::Left);
+            if at_the_left || at_the_right {
+                let border = if at_the_right {
+                    LocusBorder::Right
+                } else {
+                    LocusBorder::Left
+                };
+                // **A one-base match does not end the search.** The first one is kept, but an
+                // allele two bases or more apart that the spelling also fits is a re-read in
+                // every sample, as it was before the one-base case was tried, and takes its
+                // place (review 2026-12-20, finding 5).
+                if one_base_here {
+                    if cut_short[spelling].is_none() {
+                        cut_short[spelling] = Some(border);
+                        one_base_apart[spelling] = (at_the_right, at_the_left);
+                        cut_from[spelling] = longer;
+                    }
+                    continue;
+                }
+                cut_short[spelling] = Some(border);
+                one_base_apart[spelling] = (false, false);
+                by_side[spelling] = (false, longer_by_side);
                 break;
             }
         }
@@ -366,12 +625,63 @@ where
         .expect("an ordinary locus is bounded by --max-locus-span, far inside u16");
     let whole_locus = WitnessedLocusPositions::one_run_from_offset_and_length(0, positions)
         .expect("a locus covers at least its reference base, and its length fits in u16");
+    let any_one_base_apart = one_base_apart
+        .iter()
+        .chain(&by_side)
+        .any(|&(right, left)| right || left);
+    // Per allele, this sample's complete reads and how many of them lie mostly left of the locus.
+    let mut reads_and_left = vec![(0.0_f64, 0.0_f64); observation.alleles.len()];
     for sample in &mut observation.per_sample {
+        if any_one_base_apart {
+            reads_and_left.fill((0.0, 0.0));
+            for row in &sample.supported {
+                reads_and_left[row.allele].0 += f64::from(row.support.num_reads);
+                reads_and_left[row.allele].1 += row.support.placed_left;
+            }
+        }
         let mut moved = false;
         sample.supported.retain(|row| {
-            let Some(border) = cut_short[row.allele] else {
+            let Some(mut border) = cut_short[row.allele] else {
                 return true;
             };
+            // Cut at the right border, the read ends just past the locus and lies left of it;
+            // cut at the left border, it starts just before and lies right of it.
+            let enough = |on_the_cut_side: f64, reads: f64| {
+                on_the_cut_side * 4.0 >= ON_THE_CUT_SIDE_OF_FOUR * reads
+            };
+            // **Two bases or more apart, under the read-level rule**: this sample's reads of the
+            // spelling stay as they stand unless they lie on the side a read cut short lies on
+            // ([`LongerReread`]).
+            let (side_right, side_left) = by_side[row.allele];
+            if side_right || side_left {
+                let (reads, left) = reads_and_left[row.allele];
+                let on_the_cut_side = if side_right { left } else { reads - left };
+                if !enough(on_the_cut_side, reads) {
+                    return true;
+                }
+            }
+            let (fits_right, fits_left) = one_base_apart[row.allele];
+            if fits_right || fits_left {
+                let (reads, left) = reads_and_left[row.allele];
+                // **Only in a sample with reads of the allele it would be cut from.** The count
+                // guard above is cohort-wide, so a common one-base indel passes it in every
+                // sample; a sample with fewer complete reads of that allele than of the spelling
+                // has too few carriers' reads to have been cut short, and its spelling is read as
+                // it stands. At one sample the cohort guard already implies this one. Without
+                // it, a sample's lone read of a real SNP beside a common deletion was re-read 1
+                // time in 2, and every time where the spelling fits both borders (review
+                // 2026-12-20, finding 2).
+                if reads_and_left[cut_from[row.allele]].0 < reads {
+                    return true;
+                }
+                border = if fits_right && enough(left, reads) {
+                    LocusBorder::Right
+                } else if fits_left && enough(reads - left, reads) {
+                    LocusBorder::Left
+                } else {
+                    return true;
+                };
+            }
             sample.partials.push(PartialObservation {
                 held_flank: None,
                 witnessed_in_locus: whole_locus.clone(),
@@ -379,6 +689,8 @@ where
                 bases: observation.alleles[row.allele].clone(),
                 num_reads: row.support.num_reads,
                 q_sum: row.support.q_sum,
+                misplacement: row.support.misplacement,
+                classes: row.classes.clone(),
                 sequence_may_run_on_past: Some(border),
             });
             moved = true;
@@ -621,7 +933,7 @@ pub fn read_alleles_for_record(
 /// for such spellings (the reference's letters in the window's unknown bases) is one of them.
 /// `None` for a spelling with no unknown base, and where two candidates agree or none does —
 /// such reads are evidence for no allele over another, and `AD` leaves them out.
-fn the_one_written_allele_it_agrees_with(
+pub(super) fn the_one_written_allele_it_agrees_with(
     locus: &LocusInference,
     observation: &CohortObservation,
     table_index: usize,
@@ -740,9 +1052,13 @@ pub fn evidence_for_output(
         // has nowhere to go.
         for held in &support.shared_differences {
             if let Some(written) = remap.candidate_for(held.allele) {
-                sample
-                    .shared_differences
-                    .push((usize::from(written.get()), held.positions.clone()));
+                sample.shared_differences.push(
+                    crate::cohort_observation::AlleleSharedDifferences {
+                        allele: usize::from(written.get()),
+                        positions: held.positions.clone(),
+                        pair_masks: held.pair_masks.clone(),
+                    },
+                );
             }
         }
         // Reads of a dropped spelling with unknown bases that `AD` counts for the written allele
@@ -809,10 +1125,26 @@ pub fn evidence_for_output(
 
     let (corrected_site_quality, artifact_penalties) = match locus.artifact_test_counts() {
         Some(counts) => {
+            let low_base_quality_weight = if low_base_quality_spares_this_locus(
+                low_base_quality_for_snps_only_from_environment(),
+                alleles_the_record_writes(locus.alleles().iter(), &locus.per_sample).into_iter(),
+            ) {
+                0.0
+            } else {
+                low_base_quality_weight
+            };
             let (quality, penalties) = correct_site_quality(
                 locus.uncorrected_site_quality(),
                 &counts,
                 low_base_quality_weight,
+            );
+            crate::calling::quality::artifact_correction::dump_artifact_odds(
+                observation.region.contig.get() as usize,
+                observation.region.start.get(),
+                locus.uncorrected_site_quality(),
+                &counts,
+                low_base_quality_weight,
+                quality,
             );
             (quality, Some(penalties))
         }

@@ -384,6 +384,8 @@ pub struct AlignmentCursor<R: RawRefSeq> {
     /// A failure that scan met. Yielded by [`next_read`](Self::next_read) once the reads kept
     /// before it have been served, which is where a read-by-read walk would have met it.
     scan_failure: Option<ReadFilterError>,
+    /// See [`keep_only_reads_past_the_region`](Self::keep_only_reads_past_the_region).
+    keeps_only_reads_past_the_region: bool,
 }
 
 /// What a cursor did, as opposed to what it returned.
@@ -511,6 +513,7 @@ impl<R: RawRefSeq> AlignmentCursor<R> {
             counts: CursorCounts::default(),
             region_read_out: false,
             scan_failure: None,
+            keeps_only_reads_past_the_region: false,
         }
     }
 
@@ -574,9 +577,16 @@ impl<R: RawRefSeq> AlignmentCursor<R> {
         // byte cut-off from the index instead and was unsound three ways: `min_offset`
         // collapses to byte 0 past the last populated window on **both** index kinds, and a
         // byte range is not a record set (spec §6).
+        //
+        // A cursor that keeps only the reads past its region has let go of the others, so it
+        // reuses for a region beginning past the last one's end, and jumps for any other.
         let reuse = self
             .last_region_start
-            .is_some_and(|last| region.start.get() >= last);
+            .is_some_and(|last| region.start.get() >= last)
+            && (!self.keeps_only_reads_past_the_region
+                || self
+                    .region
+                    .is_some_and(|last| region.start.get() > last.end.get()));
 
         // **The reposition comes first, because it is the only thing here that can fail.**
         // Everything below it — the eviction, the counters, the region state — is committed
@@ -715,6 +725,20 @@ impl<R: RawRefSeq> AlignmentCursor<R> {
                 Some(Err(error)) => return Some(Err(self.read_failure(error))),
                 Some(Ok(read)) => {
                     self.counts.reads_decoded += 1;
+                    if self.keeps_only_reads_past_the_region {
+                        self.let_go_of_reads_within(region);
+                        if self.kept.is_empty() && read_end(&read) <= region.end.get() {
+                            // Served without being kept, so without being copied.
+                            let serial = self.kept_front_serial;
+                            self.kept_front_serial += 1;
+                            self.counts.reads_evicted += 1;
+                            if read_overlaps(&read, region) {
+                                self.last_served_serial = serial;
+                                return Some(self.emit(read));
+                            }
+                            continue;
+                        }
+                    }
                     self.kept.push_back(read.clone());
                     self.examined = self.kept.len();
                     if read_overlaps(&read, region) {
@@ -724,6 +748,34 @@ impl<R: RawRefSeq> AlignmentCursor<R> {
                     }
                 }
             }
+        }
+    }
+
+    /// **From here on, keep only the reads that reach past the end of the region being served.**
+    ///
+    /// For a walk whose regions never overlap, such as the base-quality recalibration's first
+    /// pass. By default every read of a region is kept until the cursor moves, in case the next
+    /// region overlaps this one; with regions of megabases that is all their reads at once —
+    /// 400 MB for 4 Mb at 30×, and ten times that at 300×.
+    ///
+    /// The reads served are the same: a region that begins at or before the last one's end, which
+    /// this cursor no longer holds the reads of, is read from the file again.
+    pub fn keep_only_reads_past_the_region(&mut self) {
+        self.keeps_only_reads_past_the_region = true;
+    }
+
+    /// Drop from the front of `kept` the reads already examined that end within `region`.
+    fn let_go_of_reads_within(&mut self, region: GenomeRegion) {
+        while self.examined > 0
+            && self
+                .kept
+                .front()
+                .is_some_and(|read| read_end(read) <= region.end.get())
+        {
+            self.kept.pop_front();
+            self.examined -= 1;
+            self.kept_front_serial += 1;
+            self.counts.reads_evicted += 1;
         }
     }
 
@@ -1241,6 +1293,38 @@ mod tests {
             })
             .map(|record| String::from_utf8_lossy(record.name().expect("named")).into_owned())
             .collect()
+    }
+
+    /// A cursor that keeps only the reads past its region serves what a linear scan finds: over
+    /// regions that do not overlap without jumping, and over one it let go of by jumping.
+    #[test]
+    fn keeping_only_the_reads_past_the_region_serves_the_same_reads() {
+        let script: Vec<RecordBuf> = [1, 5, 9, 15, 22, 31, 40, 41, 55, 60, 66, 70]
+            .iter()
+            .map(|&start| read_at(&format!("r{start}"), start))
+            .collect();
+        for step in [5, 20, 33, 50, 100] {
+            let mut cursor = cursor_over(script.clone());
+            cursor.keep_only_reads_past_the_region();
+            for start in (1..=100).step_by(step) {
+                let asked = region(start, (start + step as u64 - 1).min(100));
+                assert_eq!(
+                    reads_of(&mut cursor, asked),
+                    by_linear_scan(&script, asked),
+                    "{asked:?}"
+                );
+                // One region over everything: no read is held once served.
+                assert!(step < 100 || cursor.kept.is_empty());
+            }
+            let counts = cursor.counts();
+            assert_eq!(counts.regions_jumping, 1, "regions of {step}");
+            assert_eq!(counts.reads_decoded, script.len() as u64);
+            // A region behind, and then the same one again: its reads are gone both times.
+            let again = region(30, 60);
+            assert_eq!(reads_of(&mut cursor, again), by_linear_scan(&script, again));
+            assert_eq!(reads_of(&mut cursor, again), by_linear_scan(&script, again));
+            assert_eq!(cursor.counts().regions_jumping, 3);
+        }
     }
 
     /// The script every walk test below runs on: five 30-base reads starting every 15 bases

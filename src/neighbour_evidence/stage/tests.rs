@@ -1420,3 +1420,156 @@ fn a_window_over_the_memory_limit_warns_and_changes_nothing() {
         );
     }
 }
+
+/// **A sample stays as calling wrote it inside a segment it carries duplicated**, with reads there
+/// or without, and the pass goes on re-calling it outside and the other samples inside.
+#[test]
+fn a_duplicated_segment_is_not_filled_in() {
+    let cohort = test_cohort(CohortShape {
+        samples: 20,
+        founders: 4,
+        records: 400,
+        spacing: 500,
+        segment_bases: 300_000.0,
+        inbred: false,
+        depth: 1.0,
+        read_error: 0.01,
+        seed: 21,
+        silent_from: None,
+    });
+    let (carrier, first, last) = (3_usize, 50_usize, 90_usize);
+    let position = |index: usize| 1 + index as u64 * 500;
+    let run = |duplicated: Option<Vec<DuplicatedSegments>>| {
+        let decision = decide(NeighbourEvidenceSwitch::On, &[0.05; 20], diploid());
+        let decision = match duplicated {
+            Some(duplicated) => decision.with_duplicated_segments(duplicated),
+            None => decision,
+        };
+        let mut stage = NeighbourEvidenceStage::new(&decision, vec![2_000_000]);
+        let mut output = Vec::new();
+        for (index, line) in cohort.lines.iter().enumerate() {
+            stage
+                .push(
+                    place(0, position(index)),
+                    line.clone().into_bytes(),
+                    RecordFragments::default(),
+                    &mut output,
+                )
+                .expect("within the window budget");
+        }
+        stage.finish(&mut output).expect("within the window budget");
+        output
+    };
+    let mut duplicated = vec![DuplicatedSegments::default(); 20];
+    duplicated[carrier] = DuplicatedSegments::of_one(0, position(first), position(last));
+    let column = |line: &[u8], sample: usize| {
+        String::from_utf8_lossy(line)
+            .split('\t')
+            .nth(9 + sample)
+            .expect("a column")
+            .to_string()
+    };
+    let left_out = run(Some(duplicated));
+    let all = run(None);
+    let (mut inside, mut changed_without) = (0, 0);
+    for (place, line) in &left_out {
+        let index = ((place.at.position.0 - 1) / 500) as usize;
+        if (first..=last).contains(&index) {
+            inside += 1;
+            let genotype =
+                |text: String| text.split(':').next().unwrap_or_default().replace('|', "/");
+            assert_eq!(
+                genotype(column(line, carrier)),
+                genotype(column(cohort.lines[index].as_bytes(), carrier)),
+                "record {index}"
+            );
+            if let Some((_, line)) = all.iter().find(|(other, _)| other.at == place.at) {
+                changed_without += usize::from(
+                    column(line, carrier) != column(cohort.lines[index].as_bytes(), carrier),
+                );
+            }
+        }
+    }
+    assert!(
+        inside > 0 && changed_without > 0,
+        "{inside} {changed_without}"
+    );
+}
+
+/// **A record that a duplicated segment touches only past its first base** is not re-called
+/// either: here a deletion of 4 bases, and a segment that begins at its third.
+#[test]
+fn a_record_is_left_alone_where_a_segment_touches_any_of_its_reference() {
+    let cohort = test_cohort(CohortShape {
+        samples: 20,
+        founders: 4,
+        records: 400,
+        spacing: 500,
+        segment_bases: 300_000.0,
+        inbred: false,
+        depth: 1.0,
+        read_error: 0.01,
+        seed: 21,
+        silent_from: None,
+    });
+    let carrier = 3;
+    let lines: Vec<String> = cohort
+        .lines
+        .iter()
+        .map(|line| {
+            let mut fields: Vec<String> = line.split('\t').map(str::to_owned).collect();
+            let alternative = fields[3].clone();
+            fields[3] = format!("{alternative}CGTA");
+            fields[4] = alternative;
+            fields.join("\t")
+        })
+        .collect();
+    let run = |segments_from: Option<u64>| {
+        let mut duplicated = vec![DuplicatedSegments::default(); 20];
+        if let Some(from) = segments_from {
+            duplicated[carrier] = DuplicatedSegments::from_segments((0..400).map(|index| {
+                let first = 1 + index * 500 + from;
+                let segment = crate::segment_detection::file::DuplicatedSegment {
+                    first,
+                    last: first + 100,
+                    copies: 4.0,
+                    probability: 1.0,
+                };
+                (0, segment)
+            }));
+        }
+        let decision = decide(NeighbourEvidenceSwitch::On, &[0.05; 20], diploid())
+            .with_duplicated_segments(duplicated);
+        let mut stage = NeighbourEvidenceStage::new(&decision, vec![2_000_000]);
+        let mut output = Vec::new();
+        for (index, line) in lines.iter().enumerate() {
+            stage
+                .push(
+                    place(0, 1 + index as u64 * 500),
+                    line.clone().into_bytes(),
+                    RecordFragments::default(),
+                    &mut output,
+                )
+                .expect("within the window budget");
+        }
+        stage.finish(&mut output).expect("within the window budget");
+        // Records at which the carrier's genotype is another than calling wrote.
+        let genotype = |line: &str| {
+            let column = line.split('\t').nth(9 + carrier).expect("a column");
+            column.split(':').next().unwrap_or("").replace('|', "/")
+        };
+        output
+            .iter()
+            .filter(|(place, line)| {
+                let index = ((place.at.position.0 - 1) / 500) as usize;
+                genotype(&String::from_utf8_lossy(line)) != genotype(&lines[index])
+            })
+            .count()
+    };
+    assert!(
+        run(None) > 0,
+        "the pass re-calls the sample without segments"
+    );
+    assert!(run(Some(5)) > 0, "and where they begin past the deletion");
+    assert_eq!(run(Some(2)), 0, "from the deletion's third base on");
+}

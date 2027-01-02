@@ -762,10 +762,79 @@ merge — and not a second cut through the genome. Which axis is worth building 
   built from different reads — which is the whole point of naming it
   ([`Freshness`](../../../../src/parameter_estimation/joint/census_file.rs) turns the
   comparison into *use it*, *rebuild it*, or *refuse*).
+
+  *No longer so (noted 2026-12-25).* That consumer went when the census moved into the psp as
+  its trailer ([`psp_census_pair.md`](psp_census_pair.md) §3): a census that is part of the psp
+  names no psp, and the code has neither `PileupIdentity` nor `Freshness`. What a census is
+  judged by today is [`CensusVerdict`](../../../../src/run/census_freshness.rs). The two fields
+  stay in the header; the read filters are compared across a cohort's psps by the run report,
+  and the command line is compared by nothing.
+- **How the reads were prepared** (added 2026-12-24; reviews `psp_route_2026-12-23.md` §1,
+  `shift_check_and_group_posterior_abort_2026-12-23.md` finding 7,
+  `read_level_indel_rule_2026-12-23.md` finding 3). A psp holds reads after preparation: the shift
+  check has lowered the base qualities of a part of a read it judged misplaced, a read end that
+  stopped inside an indel has been re-read, two overlapping mates have become one read. Calling
+  neither undoes nor repeats any of it, so the settings those steps ran with are part of what the
+  file is. They are research switches read from the environment (`PVC_*`,
+  `src/cli/environment_switches.rs`), with defaults that move: two moved in the week of
+  2026-12-22 with no new format number.
+
+  Thirteen entries in `[writer.parameters]`, each beginning `read-preparation-` (twelve in the
+  files written on 2026-12-24 before `rewritten-ends-regain-quality` was added that day). **Each
+  holds the value the walk ran with, whether a switch set it or the default did**, so a default
+  that moves is recorded without anyone remembering to. Every walk writes all thirteen; a setting
+  that is off is the string `"off"` (`false` for the two that are yes or no,
+  `rewritten-ends-regain-quality` and `reference-at-homozygous-variants`), never an absent key.
+
+  | key (after `read-preparation-`) | switch | what it records | default on 2026-12-24 |
+  |---|---|---|---|
+  | `indel-read-end` | `PVC_INDEL_READ_END` | whether a read end that stops inside an indel is re-read as reads are collected (`reads`, `reads-only`), only at calling (`one-base`), or not at all (`off`) | `"reads"` |
+  | `rewritten-ends-regain-quality` | `PVC_SHIFT_RESTORE` | whether a read end rewritten to an indel gets back the base qualities the shift check lowered on the bases laid anew (`indel_read_end.md` §7) | `true` |
+  | `mate-overlap` | `PVC_MATE_OVERLAP` | how the two reads of a pair are counted where they overlap: `fragment-posterior`, `fragment` or `sum` | `"fragment-posterior"` |
+  | `shift-check-prior-phred` | `PVC_SHIFT_PRIOR_PHRED` | the shift check's prior, in Phred, that a part of a read belongs some bases along; `"off"` where the check did not run | `60.0` |
+  | `shift-check-reach-bp` | `PVC_SHIFT_REACH` | how many bases to either side the shift check looks | `500` (60 before 2026-12-23) |
+  | `shift-check-min-moved-bp` | `PVC_SHIFT_MIN_SPAN` | the fewest aligned bases of a part the shift check may move | `10` (8 before 2026-12-23) |
+  | `clip-mismatches` | `PVC_CLIP_MISMATCH` | whether mismatches inside a read's soft clips count among its unexplained differences: `off`, `on` or `confirmed` | `"off"` |
+  | `reference-at-homozygous-variants` | `PVC_MISPLACE_REF_AT_HOM`, else `PVC_READ_STRAY` | whether a read's reference bases at its column's homozygous variants count among its unexplained differences | `true` |
+  | `clipped-snp-evidence` | `PVC_SOFTCLIP` | whether soft-clipped bases give SNP evidence: `on`, `capped` (without the condition that an aligned read shows the reference base) or `off` | `"on"` |
+  | `clipped-snp-min-matching-bases` | `PVC_SOFTCLIP_MIN_MATCH` | the fewest other clipped bases that must match the reference; `"off"` with the rule | `1` |
+  | `clipped-snp-ends` | `PVC_SOFTCLIP_ENDS` | which clips are used: `both`, or `five` for the read's 5′ end only; `"off"` with the rule | `"both"` |
+  | `partial-read-rescore-min-indel-bp` | `PVC_EXP_PARTIAL` | the shortest indel whose partial reads are re-scored with their soft-clipped bases; `"off"` where none is | `10` |
+  | `own-variant-positions` | `PVC_FINGERPRINT_OWN` | how many positions the research list of the sample's own variants held; `"off"` without a list | `"off"` |
+
+  Switches that act on the walk and are not in the table: `PVC_MIN_MAPQ` is recorded already, as
+  `read-filter-min-mapq`; `PVC_READ_STRAY` as the header's `read-stray`; `PVC_FAST_COLUMN` chooses
+  between two routes to the same records; the rest write a side file and change no record.
+
+  **A file with none of these keys was written before 2026-12-24**, by a build whose defaults the
+  file does not name. It still reads, and a run reports its settings as not recorded. Files
+  that do record a setting must agree on it (§6.2, "How the files were written").
+- **The build that wrote the file** (added 2026-12-24; review `psp_route_2026-12-23.md` §1), as
+  `commit` in `[writer]`, beside `version`. The version alone says little: it has been `0.1.0`
+  through every change of a default. The value is the last commit that changed anything the binary
+  is compiled from (`src/`, `build.rs`, `Cargo.toml`, `Cargo.lock`, the toolchain file, `vendor/`,
+  `tools/`), so checking that commit out gives the sources of the build, and a commit of documents
+  or scripts alone does not change it. Three forms:
+
+  | written | meaning |
+  |---|---|
+  | `commit = "e416ac89a55041a0e6828de1e6922bc4e2d23e3d"` | built from that commit's sources |
+  | `commit = "e416ac89…-dirty"` | built from that commit's sources with changes that were not committed; the commit alone does not rebuild it |
+  | `commit = "unknown"` | the build could not ask git (no git, or no repository) |
+
+  A file with no `commit` line was written before the key existed, and a run reports its build
+  as not recorded. Compared by nothing and refused over by nothing: a run names the builds in its
+  log, also where a cohort's files come from several.
+
+  *How the build learns it.* `scripts/source_commit.sh` asks git. `scripts/dev.sh` runs it on the
+  host and hands the answer to the container build in `POP_VAR_CALLER_SOURCE_COMMIT`, because a
+  git worktree's repository lies outside the directory the container mounts; `build.rs` reads that
+  variable, and runs the script itself where the variable is not set (`cargo` on the host).
 - ~~How many records the file holds~~ — **dropped from the header (owner's ruling,
   2026-09-03).** The identity's second half travels *beside* the header rather than inside it:
   `PileupIdentity::of_header` already takes the count as its own argument, and the writer's
-  `WriteStats` supplies it at the one moment a census is built from a walk. A header written
+  `WriteStats` supplies it at the one moment a census is built from a walk (`PileupIdentity` has
+  since been removed, as noted above; the count is still not in the header). A header written
   before the first record cannot carry a count without being rewritten, and rewriting is what
   §6.3's invariance argument rules out.
 - **When the file was written.** Never compared — it is what makes §12's byte-identity oracle
@@ -776,6 +845,11 @@ merge — and not a second cut through the genome. Which axis is worth building 
 no psp outside the test suite predates them, so the only file a missing-field refusal can reach
 is a pre-ruling scratch file, and refusing it with a message naming the missing field is the
 accepted behaviour.
+
+*The paragraph below describes the code of 2026-09-03. `PileupIdentity` was removed with the
+census file kept beside the psp ([`psp_census_pair.md`](psp_census_pair.md) §3); the conclusion
+it draws, that the header may be laid out freely and may not leave out what §6.1 lists, still
+holds, now because §6.2's refusals read those fields (noted 2026-12-25).*
 
 **The census is the header's first consumer, and it is already built.** `PileupIdentity::of_header`
 takes the psp header's bytes and a record count and says only this: two psps with the same header
@@ -810,6 +884,69 @@ and the command line.
   ([`parameters_file.md`](parameters_file.md) §6), so the match is by name and a gap either way is
   refused naming the samples. **This is what makes the file order irrelevant**, which is the point
   of recording the name at all.
+
+**How the files were written: reported, and refused where they differ** (added 2026-12-24;
+the refusal is the owner's decision of that day). When `call-from-psps` or `estimate-parameters`
+has opened its files, and before it reads the reference, it reads back what §6.1 says each records
+of the build that wrote it and of how its reads were prepared
+(`src/run/read_preparation_provenance.rs`).
+
+*Written to the log file, and not to the terminal*, as the command's options are:
+
+- the build, by its commit, or each build with its files where there are several. Files of
+  several builds are not refused: a cohort assembled over months is what psp mode is for;
+- each read-preparation setting, with what this pvc would write where that differs:
+  `read-preparation-shift-check-reach-bp = 60 (this pvc would write 500)`;
+- each setting this pvc records and none of the recording files does, as
+  `read-preparation-rewritten-ends-regain-quality = not recorded (this pvc would write true)`
+  (added 2026-12-25): the files were written by a build with a shorter list of settings, and
+  nothing in them says which value they were prepared under;
+- the read-end rule calling will re-read indels cut short by (below).
+
+A setting this pvc would write otherwise, or that the files do not record, is also said on the
+terminal, as a note: files written under an earlier default are called as they are.
+
+**A file that records some of the settings is a file with a record.** It is called by the
+read-end rule it records, and it is not among the files the warning about "settings not
+recorded" names. The twelve-setting files of 2026-12-24 are the case: called alone, they are
+called by their recorded rule, with the note above for the thirteenth setting; beside files that
+record thirteen they are refused (second row of the table below).
+
+*Refused*, with the setting, the values and the files named, at most five files a value and the
+rest counted:
+
+| case | the refusal |
+|---|---|
+| the files that record a setting hold different values of it | `the psps were written under different read-preparation settings: read-preparation-shift-check-reach-bp is 500 (psps/today.psp) and 60 (psps/lastweek.psp); write them again under one, with pvc generate-psps` |
+| a file that records settings lacks one another file records (written by a build with another list of settings) | the same, with `not recorded` as that file's value |
+| files with no record beside files recording a read-end rule other than `one-base` | `the psps were written under different read-end rules: read-preparation-indel-read-end is reads in new.psp, while old.psp records no read-preparation settings and is taken as written before the read-level rule, as one-base; …` |
+| a recorded read-end rule this pvc does not have | names the first file and the value |
+
+The reason for refusing: the samples of one run are compared with each other at every site, and
+reads prepared two ways are not the same evidence. On 16 tomato samples over 100 kb, files written
+with the settings of the week before against the day's gave 1,780 against 1,783 records, and 2
+genotypes of the 1,779 shared sites differed (review `psp_route_2026-12-23.md` §1); a cohort of
+some of each was never measured. A mixed `read-stray` is refused in the same way.
+
+*Not refused: files that record no settings at all*, which is every psp written before
+2026-12-24. They are named once in a warning, as "settings not recorded", and left out of the
+comparison of single settings. Nothing says what their reach or their mate rule was.
+
+**The read-end rule is taken from the files.** That rule acts twice: on the reads as they are
+collected, and again at calling, which re-reads an indel cut short in a way that depends on
+whether the first half ran ([`indel_read_end.md`](indel_read_end.md) §5). Calling from psp files
+takes the rule from `read-preparation-indel-read-end`, and the calling run's own
+`PVC_INDEL_READ_END` changes nothing there: the variable matters only where reads are collected,
+in `generate-psps` and `call-from-alignments`. **A file with no record is taken as written under
+`one-base`**, the default from 2026-12-20 to 2026-12-22, before the read-level rule. A psp of the
+format this pvc reads (1.8, since 2026-12-20) with no record was written between the 20th and the
+24th, so under `one-base` or, from the 22nd, under `reads`, and the file cannot say which;
+`one-base` reads it as written before the rule. For a file written on the 22nd or later that is
+the wrong reading, and the warning says to write it again.
+
+Since calling applies one rule to the whole cohort, files with no record are called together with
+files that record `one-base`, and are refused beside files that record `reads`, `reads-only` or
+`off` (third row of the table).
 
 **The read-group tables are merged rather than compared.** Two samples that numbered their read
 groups from zero are the normal case, not an error (§6.1), so the calling stage builds one run-wide

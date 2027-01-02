@@ -9,6 +9,7 @@
 use super::{CalledRecordSink, entry_for};
 use crate::calling::quality::artifact_correction::ArtifactPenalties;
 use crate::read_phase::fragments::RecordFragments;
+use crate::stutter_shares::StutterShares;
 use crate::types::{AlleleId, ContigId, GenomeRegion, Genotype, Motif, Phred, Ploidy, Position};
 use crate::vcf::encode::record_line;
 use crate::vcf::{
@@ -571,4 +572,35 @@ fn a_repeat_tract_is_parked_with_its_read_split() {
     assert_eq!((rows[0].ref_reads, rows[0].alt_reads), (1, 5));
     assert_eq!((rows[1].ref_reads, rows[1].alt_reads), (6, 0));
     assert_eq!(rows[1].window.mean_depth, 6.0);
+}
+
+/// **What stutter moves is parked beside each sample's counts**, in the run's order, and a record
+/// that carries none parks none.
+#[test]
+fn the_stutter_shares_reach_the_entry_in_the_runs_sample_order() {
+    let mut tract = record(
+        500,
+        503,
+        vec![allele(b"ATAT"), allele(b"AT")],
+        vec![called(&[0, 1], vec![4, 3]), called(&[0, 0], vec![6, 1])],
+        None,
+        Some(TractAnnotation::new(Motif::new(b"AT").expect("a motif"))),
+    );
+    let parked = |record: &VcfRecord| -> Vec<StutterShares> {
+        entry_for(
+            record,
+            &[a_window(5.0), a_window(6.0)],
+            &contigs(),
+            diploid(),
+        )
+        .samples
+        .iter()
+        .map(|sample| sample.stutter)
+        .collect()
+    };
+    assert_eq!(parked(&tract), [StutterShares::NONE; 2]);
+
+    let shares = [StutterShares::new(0.1, 0.02), StutterShares::new(0.3, 0.04)];
+    tract.set_stutter_shares(shares.to_vec());
+    assert_eq!(parked(&tract), shares);
 }

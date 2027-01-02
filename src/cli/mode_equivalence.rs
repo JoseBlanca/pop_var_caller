@@ -240,6 +240,7 @@ mod tests {
                 .map(|sample| psp_path_for(psps, sample))
                 .collect::<Vec<PathBuf>>(),
             output: output.to_path_buf(),
+            no_inbreeding_segments: false,
             regions: None,
             parameters: None,
             defaults: true,
@@ -492,6 +493,38 @@ mod tests {
         drop(cohort);
     }
 
+    /// **The parked repeat record tells the filter what stutter moves in each sample, and the
+    /// others tell it nothing.** The run is on the stated constants, under which 5 reads in 100
+    /// lose a repeat and 5 gain one: about 5 in 100 of the reads showing either listed length come
+    /// from the other.
+    fn the_parked_repeat_carries_what_stutter_moves(spill: &Path) {
+        use crate::run::paralog_filter::SpillReader;
+        use crate::stutter_shares::StutterShares;
+
+        let spill = std::fs::File::open(spill).expect("the kept spill opens");
+        // The count is the manifest's, so the read stops at the end of the bytes instead.
+        let entries: Vec<_> = SpillReader::new(std::io::BufReader::new(spill), u64::MAX)
+            .map_while(Result::ok)
+            .collect();
+        let mut repeats = 0;
+        for entry in &entries {
+            for sample in &entry.samples {
+                if !entry.is_repeat_tract || sample.ref_reads + sample.alt_reads == 0 {
+                    assert_eq!(sample.stutter, StutterShares::NONE, "{entry:?}");
+                    continue;
+                }
+                repeats += 1;
+                for share in [
+                    sample.stutter.reference_as_alternative(),
+                    sample.stutter.alternative_as_reference(),
+                ] {
+                    assert!((0.04..0.07).contains(&share), "{share}: {entry:?}");
+                }
+            }
+        }
+        assert!(repeats > 0, "no repeat was parked with reads: {entries:?}");
+    }
+
     /// **`pvc resume-calling` finishes a run that failed in the writing pass from the scratch
     /// directory it kept, and writes the records a run that never failed writes** — the tomato25
     /// failure of 2026-11-22, resumed with a budget refinement fits, against the same run made at
@@ -505,6 +538,7 @@ mod tests {
         let held = what_the_tmp_dir_holds(&tmp_dir);
         assert_eq!(held.len(), 1, "one scratch directory is kept: {held:?}");
         let scratch = tmp_dir.join(&held[0].0);
+        the_parked_repeat_carries_what_stutter_moves(&scratch.join("hidden-dup-spill.tmp"));
 
         let resumed_output = cohort.directory.path().join("resumed.vcf");
         crate::cli::resume_calling::run_resume_calling(
@@ -1312,6 +1346,10 @@ mod tests {
     /// groups different base-quality multipliers and the identity reaches every likelihood, so a
     /// read scored against another group's calibration moves the record it is in.
     ///
+    /// **Since 2026-12-09 every run's multipliers are 1, `recalibrated`**, so no run of its own
+    /// gives read groups different ones; the edit below supplies them, which a file may legally
+    /// carry and a run applies on top of each read group's recalibration table.
+    ///
     /// It is also the only place psp mode's supplied-parameters path is compared against direct
     /// mode's: the by-name match of samples and read groups (spec §6.2, §12.5), the reference
     /// binding, and the numbers reaching the calling loop.
@@ -1334,8 +1372,11 @@ mod tests {
         .expect("the file moves");
         make_the_read_groups_score_differently(&parameters);
 
-        let from_alignments = called_from_alignments_under(&cohort, &output, &parameters);
+        // **psp mode first**: its windowed inbreeding (on by default) adds `[autozygosity]` to the
+        // parameters file, and the VCF header records the file's md5; called second, direct mode
+        // reads the same file and the two headers can be compared whole.
         let from_psps = called_from_psps_under(&cohort, &output, &["one", "two"], &parameters);
+        let from_alignments = called_from_alignments_under(&cohort, &output, &parameters);
 
         the_records_are_where_the_fixture_varies(&from_alignments);
         assert_eq!(
@@ -1344,18 +1385,94 @@ mod tests {
         );
     }
 
+    /// **The same cohort under a parameters file holding misplacement tables**, called both ways,
+    /// gives one VCF.
+    ///
+    /// `estimate-parameters` writes a `[misplacement]` row for every read group of a sample of 15
+    /// reads a position or more. Until 2026-12-20 `call-from-psps` scored with those rows and
+    /// `call-from-alignments` set every table absent, so on 16 tomato samples the two routes
+    /// differed in 3,346 VCF lines (`doc/devel/reports/reviews/principled_2026-12-20_evaluation.md`,
+    /// finding 1). The fixture is too shallow for `estimate-parameters` to write such a row, so the
+    /// row is written here: a fitted table and a foreign share for sample `one`'s first read group.
+    #[test]
+    fn one_cohort_called_both_ways_under_misplacement_tables_gives_one_vcf() {
+        let cohort = a_varying_cohort_on_disk();
+        let output = cohort.directory.path().join("calls.vcf");
+        let without_tables = called_from_alignments(&cohort, &output);
+        let parameters = cohort.directory.path().join("misplacement.parameters.toml");
+        std::fs::rename(
+            crate::cli::calling_run::parameters_the_run_logged(
+                &output,
+                Some(&output.with_extension("log")),
+            ),
+            &parameters,
+        )
+        .expect("the file moves");
+        let mut text = std::fs::read_to_string(&parameters).expect("the parameters file reads");
+        assert!(
+            !text.contains("[misplacement]"),
+            "the defaults run of this fixture writes no misplacement rows; the test adds its own"
+        );
+        // Every read group of the fixture gets a row: `call-from-psps` refuses a file that lacks
+        // one for a deep read group. Sample `one`'s first read group is the one given a table
+        // and a share that move its reads' scores.
+        let row = |sample: &str, read_group: u32, floor: f64, share: f64| {
+            format!(
+                "    {{ sample = \"{sample}\", read_group = {read_group}, top_mapq = 60, \
+                 fragment_bound = 500, paired = true, fitted_from = \"own_reads\", sites = 40, \
+                 floor = {floor:?}, foreign_share = {share:?}, foreign_share_from = \"floor\", \
+                 fitted_by = \"estimate_parameters\", expected_reference_in_foreign = 0.5, \
+                 reference_in_foreign_positions = 20 }},\n"
+            )
+        };
+        text.push_str("\n[misplacement]\nread_groups = [\n");
+        text.push_str(&row("one", 0, 0.002, 0.004));
+        text.push_str(&row("one", 1, 1e-7, 2e-7));
+        text.push_str(&row("two", 0, 1e-7, 2e-7));
+        text.push_str(
+            "]\nclasses = [\n    \
+             { sample = \"one\", read_group = 0, mapq_part = 26, mate = \"in_place\", \
+             chance = 0.002, warrant = \"fitted\", reads = 500.0 },\n]\n",
+        );
+        std::fs::write(&parameters, text).expect("the parameters file rewrites");
+
+        // psp mode first, as in the test above: its first pass adds to the file, and direct mode
+        // then reads the same file.
+        let from_psps = called_from_psps_under(&cohort, &output, &["one", "two"], &parameters);
+        let from_alignments = called_from_alignments_under(&cohort, &output, &parameters);
+
+        the_records_are_where_the_fixture_varies(&from_alignments);
+        let calls = |lines: &[String]| -> Vec<String> {
+            lines
+                .iter()
+                .filter(|line| !line.starts_with('#'))
+                .cloned()
+                .collect()
+        };
+        assert_ne!(
+            calls(&from_psps),
+            calls(&without_tables),
+            "the tables must change the calls, or this comparison claims nothing",
+        );
+        assert_eq!(
+            from_alignments, from_psps,
+            "the same cohort under the same misplacement tables must give the same VCF, whole",
+        );
+    }
+
     /// Give each read group its own base-quality multiplier, so that which group a read belongs
     /// to reaches the genotype it is scored into.
     ///
-    /// **Three different numbers and none of them the default**: a file that left any group at
-    /// [`DEFAULT_ERROR_PROBABILITY_MULTIPLIER`](crate::calling::likelihood::DEFAULT_ERROR_PROBABILITY_MULTIPLIER)
-    /// would score that group's reads exactly as the defaults run did, and a mis-attribution
-    /// into it would be invisible again.
+    /// **Three different numbers and none of them 1**, the recalibrated multiplier the defaults
+    /// run wrote: a file that left any group at 1 would score that group's reads exactly as the
+    /// defaults run did, and a mis-attribution into it would be invisible again. **Each is
+    /// warranted `supplied`**, as a person editing the file would mark it — a number the run was
+    /// handed, which a file may legally carry and a run applies.
     fn make_the_read_groups_score_differently(parameters: &Path) {
         let text = std::fs::read_to_string(parameters).expect("the parameters file reads");
-        let the_default = format!(
-            "value = {:?}",
-            crate::calling::likelihood::DEFAULT_ERROR_PROBABILITY_MULTIPLIER
+        let the_recalibrated = format!(
+            "value = {:?}, warrant = \"recalibrated\"",
+            crate::calling::likelihood::ReadGroupCalibration::recalibrated().scale
         );
         let mut rewritten = String::with_capacity(text.len());
         for line in text.lines() {
@@ -1370,17 +1487,18 @@ mod tests {
                         .then_some(*value)
                     });
             match multiplier {
-                Some(value) => {
-                    rewritten.push_str(&line.replace(&the_default, &format!("value = {value}")))
-                }
+                Some(value) => rewritten.push_str(&line.replace(
+                    &the_recalibrated,
+                    &format!("value = {value}, warrant = \"supplied\""),
+                )),
                 None => rewritten.push_str(line),
             }
             rewritten.push('\n');
         }
         assert!(
-            rewritten.contains("value = 0.25")
-                && rewritten.contains("value = 2.5")
-                && rewritten.contains("value = 4.0"),
+            rewritten.contains("value = 0.25, warrant = \"supplied\"")
+                && rewritten.contains("value = 2.5, warrant = \"supplied\"")
+                && rewritten.contains("value = 4.0, warrant = \"supplied\""),
             "all three read groups must have been given their own multiplier:\n{rewritten}",
         );
         std::fs::write(parameters, rewritten).expect("the parameters file rewrites");
@@ -1411,6 +1529,9 @@ mod tests {
         let mut args = psps_args(cohort, output, &psps, samples);
         args.parameters = Some(parameters.to_path_buf());
         args.defaults = false;
+        // The supplied file is built by the test and says nothing about inbreeding segments;
+        // the other route, `call-from-alignments`, calls without them too.
+        args.no_inbreeding_segments = true;
         run_call_from_psps(&args).expect("the stored cohort calls under the supplied numbers");
         assert!(
             output.is_file(),
@@ -1625,6 +1746,7 @@ mod tests {
             catalog: Some(catalog.to_path_buf()),
             psps: Vec::new(),
             output: output.to_path_buf(),
+            no_inbreeding_segments: false,
             regions: None,
             parameters: None,
             defaults: true,
@@ -2033,6 +2155,8 @@ mod tests {
         ));
         args.parameters = Some(supplied);
         args.defaults = false;
+        // A file a calling run logged does not say whether inbreeding segments were estimated.
+        args.no_inbreeding_segments = true;
 
         run_call_from_psps(&args).expect("the whole genome's parameters bind to a one-contig job");
         assert!(records(&comparable(&output)) >= WHAT_THE_FIXTURE_VARIES_AT);

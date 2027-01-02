@@ -64,10 +64,10 @@
 
 use super::to_toml::the_word_for_warrant;
 use super::{
-    BetweenLocusShare, ContaminationMeasurement, EvidenceCount, InformationalNumber,
-    LevelSmoothing, MisreadAfterRunRow, MisreadBase, PairedNumber, ParametersFile,
-    ParametersFileError, RepeatTracts, ShareSmoothing, StartOutcome, Warrant, WarrantedValue,
-    between_locus_share_of, concentration_error_of,
+    BetweenLocusShare, ContaminationMeasurement, EvidenceCount, FORMAT_THAT_ADDED_THE_AUTOZYGOSITY,
+    FORMAT_THAT_ADDED_THE_MISPLACEMENT, InformationalNumber, LevelSmoothing, MisreadAfterRunRow,
+    MisreadBase, PairedNumber, ParametersFile, ParametersFileError, RepeatTracts, ShareSmoothing,
+    StartOutcome, Warrant, WarrantedValue, between_locus_share_of, concentration_error_of,
 };
 use crate::calling::likelihood::ssr::DEFAULT_OUTLIER_WEIGHT;
 use crate::misread_context::RunEntry;
@@ -125,6 +125,11 @@ impl ParametersFile {
         self.the_repeat_tract_numbers_are_what_they_claim()?;
         self.every_read_group_has_a_stutter_multiplier()?;
         self.every_stated_constant_is_in_range()?;
+        self.the_population_structure_is_shares_of_each_sample()?;
+        self.the_autozygosity_section_is_not_older_than_its_format()?;
+        self.the_misplacement_section_is_not_older_than_its_format()?;
+        self.the_misplacement_rows_say_who_wrote_them()?;
+        self.the_misplacement_numbers_are_in_range()?;
         Ok(())
     }
 
@@ -548,17 +553,31 @@ impl ParametersFile {
     }
 
     fn the_version_is_one_this_build_reads(&self) -> Result<(), ParametersFileError> {
-        /// Formats 1 and 2 were written only by the repeat-tract fit deleted on 2026-10-16.
-        const OLDEST_FORMAT_THIS_BUILD_READS: u32 = 3;
+        /// **Format 12, the first written after base-quality recalibration**: a file of an earlier
+        /// format carries a multiplier fitted to cover errors each read group's table now charges
+        /// (`super::FORMAT_VERSION`'s documentation). Formats 1 and 2 were written only by the
+        /// repeat-tract fit deleted on 2026-10-16.
+        const OLDEST_FORMAT_THIS_BUILD_READS: u32 = 12;
         // **Both a past and a future version are refused**, which is the shape the project's other
         // TOML artefact already uses (`SampleSummaryError::UnsupportedVersion`). A version this
         // build knows passes. Versions 1 and 2 were written only by the repeat-tract fit deleted
         // on 2026-10-16, and the reader refuses a file saying either before it parses the shape
         // (`ParametersFile::from_toml`), so a file read from text reaches this check saying 1 or 2
         // only if it was built in memory.
-        if self.format_version < OLDEST_FORMAT_THIS_BUILD_READS
-            || self.format_version > super::FORMAT_VERSION
-        {
+        if self.format_version < OLDEST_FORMAT_THIS_BUILD_READS {
+            return Err(refuse(
+                "format_version",
+                format!(
+                    "is {}, from before base-quality recalibration: its error-probability \
+                     multipliers would be applied on top of each read group's recalibration table \
+                     and count the same errors twice. Write the parameters again with this build \
+                     (version {})",
+                    self.format_version,
+                    super::FORMAT_VERSION
+                ),
+            ));
+        }
+        if self.format_version > super::FORMAT_VERSION {
             return Err(refuse(
                 "format_version",
                 format!(
@@ -1036,6 +1055,22 @@ impl ParametersFile {
                     ),
                 ));
             }
+            // **A `recalibrated` multiplier is 1 by definition**: the reads were already charged their
+            // read group's table, and the warrant says the multiplier adds nothing to it
+            // (`base_quality_recalibration.md` §3.4). A different value under it is an edit that
+            // forgot to say `supplied`.
+            if row.error_probability_multiplier.warrant == Warrant::Recalibrated
+                && row.error_probability_multiplier.value != 1.0
+            {
+                return Err(refuse(
+                    at,
+                    format!(
+                        "is {:?} under `recalibrated`, which is always 1; mark it `supplied` to \
+                         apply another multiplier on top of the recalibration",
+                        row.error_probability_multiplier.value
+                    ),
+                ));
+            }
             // **⚑ Every warrant is free on this key, `defaulted` included — and it is the one
             // key of the file's three defaultable numbers where that is so.** A rung was once
             // added here reading *`defaulted` implies
@@ -1158,6 +1193,315 @@ impl ParametersFile {
                     ),
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// **`[population_structure]` is not in a file stamped before format 11**, and it says one of
+    /// two things: `groups = 1` with no rows, or two or more groups with one row for every sample
+    /// of the run, each holding one share a group, each share a fraction, summing to one, and
+    /// one F_ST a pair of groups, each a fraction.
+    /// **`[autozygosity]` is not in a file stamped before format 13**, which had no such section
+    /// (`local_autozygosity.md` §4.3). Calling does not read it, so nothing else is checked here.
+    fn the_autozygosity_section_is_not_older_than_its_format(
+        &self,
+    ) -> Result<(), ParametersFileError> {
+        if self.autozygosity.is_some() && self.format_version < FORMAT_THAT_ADDED_THE_AUTOZYGOSITY {
+            return Err(newer_than_the_files_format(
+                "autozygosity",
+                "section",
+                FORMAT_THAT_ADDED_THE_AUTOZYGOSITY,
+                self.format_version,
+            ));
+        }
+        Ok(())
+    }
+
+    /// **`[misplacement]` is not in a file stamped before format 14**, which had no such section
+    /// (`read_stray.md` §6).
+    fn the_misplacement_section_is_not_older_than_its_format(
+        &self,
+    ) -> Result<(), ParametersFileError> {
+        if self.misplacement.is_some() && self.format_version < FORMAT_THAT_ADDED_THE_MISPLACEMENT {
+            return Err(newer_than_the_files_format(
+                "misplacement",
+                "section",
+                FORMAT_THAT_ADDED_THE_MISPLACEMENT,
+                self.format_version,
+            ));
+        }
+        Ok(())
+    }
+
+    /// **Each `[misplacement]` row says who wrote it, and holds what that command writes**
+    /// (`read_stray_floor_in_census.md` §4.4): `fitted_by` is `estimate_parameters` or
+    /// `first_pass`; an `estimate_parameters` row is in a file of format 15 or later, was fitted
+    /// from its own reads or found no floor, and carries `E[1 − p]` (above 0, at most 1) with its
+    /// position count; a `first_pass` row carries neither; and no read group has two rows.
+    ///
+    /// **From format 15, a `first_pass` row is a shallow sample's** (plan §5.2): it never says
+    /// `own_reads` and never holds a foreign share, because the deep samples' tables and shares
+    /// are fitted by `estimate-parameters`. A format-14 file, whose first pass fitted every sample,
+    /// keeps both.
+    fn the_misplacement_rows_say_who_wrote_them(&self) -> Result<(), ParametersFileError> {
+        use super::{FITTED_BY_ESTIMATE_PARAMETERS, FITTED_BY_FIRST_PASS};
+        let Some(section) = &self.misplacement else {
+            return Ok(());
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for (at, row) in section.read_groups.iter().enumerate() {
+            let field = |key: &str| format!("misplacement.read_groups[{at}].{key}");
+            if !seen.insert((row.sample.as_str(), row.read_group)) {
+                return Err(refuse(
+                    format!("misplacement.read_groups[{at}]"),
+                    format!(
+                        "is a second row for read group {} of sample {}; a read group has one row",
+                        row.read_group, row.sample
+                    ),
+                ));
+            }
+            match row.fitted_by.as_str() {
+                FITTED_BY_ESTIMATE_PARAMETERS => {
+                    if self.format_version < super::FORMAT_THAT_ADDED_ESTIMATE_PARAMETERS_ROWS {
+                        return Err(newer_than_the_files_format(
+                            field("fitted_by"),
+                            "value `estimate_parameters`",
+                            super::FORMAT_THAT_ADDED_ESTIMATE_PARAMETERS_ROWS,
+                            self.format_version,
+                        ));
+                    }
+                    if !matches!(
+                        row.fitted_from.as_str(),
+                        "own_reads" | "no_floor" | super::FLOOR_NOT_CREDIBLE
+                    ) {
+                        return Err(refuse(
+                            field("fitted_from"),
+                            format!(
+                                "is `{}` on a row estimate-parameters wrote, which fits a read \
+                                 group from its own reads (`own_reads`), finds no floor \
+                                 (`no_floor`) or does not use the one it found (`{}`)",
+                                row.fitted_from,
+                                super::FLOOR_NOT_CREDIBLE
+                            ),
+                        ));
+                    }
+                    if row.fitted_from == super::FLOOR_NOT_CREDIBLE
+                        && (row.floor.is_some() || row.foreign_share.is_some())
+                    {
+                        return Err(refuse(
+                            field("fitted_from"),
+                            format!(
+                                "is `{}` on a row that holds a floor or a foreign share, which \
+                                 such a row leaves out",
+                                super::FLOOR_NOT_CREDIBLE
+                            ),
+                        ));
+                    }
+                    match row.expected_reference_in_foreign {
+                        Some(expected) if expected > 0.0 && expected <= 1.0 => {}
+                        Some(expected) => {
+                            return Err(refuse(
+                                field("expected_reference_in_foreign"),
+                                format!("is {expected}, and a probability above 0 is wanted"),
+                            ));
+                        }
+                        None => {
+                            return Err(refuse(
+                                field("expected_reference_in_foreign"),
+                                "is missing, and a row estimate-parameters wrote carries it",
+                            ));
+                        }
+                    }
+                    if row.reference_in_foreign_positions.is_none() {
+                        return Err(refuse(
+                            field("reference_in_foreign_positions"),
+                            "is missing, and a row estimate-parameters wrote carries it",
+                        ));
+                    }
+                }
+                FITTED_BY_FIRST_PASS => {
+                    if self.format_version >= super::FORMAT_THAT_ADDED_ESTIMATE_PARAMETERS_ROWS {
+                        if row.fitted_from == "own_reads" {
+                            return Err(refuse(
+                                field("fitted_from"),
+                                "is `own_reads` on a row the first pass wrote; from format 15 a \
+                                 sample's own reads are fitted by estimate-parameters",
+                            ));
+                        }
+                        if row.foreign_share.is_some() {
+                            return Err(refuse(
+                                field("foreign_share"),
+                                "is on a row the first pass wrote; from format 15 a foreign share \
+                                 is fitted by estimate-parameters, for deep samples only",
+                            ));
+                        }
+                    }
+                    for (key, present) in [
+                        (
+                            "expected_reference_in_foreign",
+                            row.expected_reference_in_foreign.is_some(),
+                        ),
+                        (
+                            "reference_in_foreign_positions",
+                            row.reference_in_foreign_positions.is_some(),
+                        ),
+                    ] {
+                        if present {
+                            return Err(refuse(
+                                field(key),
+                                "is on a row the first pass wrote, which only estimate-parameters \
+                                 rows carry",
+                            ));
+                        }
+                    }
+                }
+                other => {
+                    return Err(refuse(
+                        field("fitted_by"),
+                        format!("is `{other}`, and is `estimate_parameters` or `first_pass`"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// **Each number of `[misplacement]` is a number in its range**: a floor and a class's chance
+    /// are probabilities, a foreign share is at most one half (the cap
+    /// [`foreign_share`](crate::parameter_estimation::misplacement_table::foreign_share) applies
+    /// and calling's reader asks for), and a class's reads are a count.
+    ///
+    /// **Checked here, though calling's reader checks the chance and the share again**, for two
+    /// reasons. This is the check `estimate-parameters` runs on a file before it writes it, and
+    /// the section's writer spells a float as Rust does: a `NaN` comes out as `NaN`, which TOML
+    /// does not read, so a fit that produced one would leave a file no run can open, after
+    /// passing every check. And calling never reads the floor's value or a class's reads, so
+    /// nothing else would notice a wrong one.
+    fn the_misplacement_numbers_are_in_range(&self) -> Result<(), ParametersFileError> {
+        let Some(section) = &self.misplacement else {
+            return Ok(());
+        };
+        for (at, row) in section.read_groups.iter().enumerate() {
+            if let Some(floor) = row.floor {
+                a_share(&format!("misplacement.read_groups[{at}].floor"), floor)?;
+            }
+            if let Some(share) = row.foreign_share {
+                let field = format!("misplacement.read_groups[{at}].foreign_share");
+                finite(field.clone(), share)?;
+                if !(0.0..=0.5).contains(&share) {
+                    return Err(refuse(
+                        field,
+                        format!(
+                            "is {share}, and a read group's share of reads from another \
+                             individual is in [0, 0.5]"
+                        ),
+                    ));
+                }
+            }
+        }
+        for (at, class) in section.classes.iter().enumerate() {
+            a_share(&format!("misplacement.classes[{at}].chance"), class.chance)?;
+            let field = format!("misplacement.classes[{at}].reads");
+            finite(field.clone(), class.reads)?;
+            if class.reads < 0.0 {
+                return Err(refuse(
+                    field,
+                    format!("is {}, and a count of reads is not negative", class.reads),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn the_population_structure_is_shares_of_each_sample(&self) -> Result<(), ParametersFileError> {
+        use crate::genetic_groups::membership::SHARES_SUM_TOLERANCE;
+        let Some(structure) = &self.population_structure else {
+            return Ok(());
+        };
+        if self.format_version < FORMAT_THAT_ADDED_THE_POPULATION_STRUCTURE {
+            return Err(newer_than_the_files_format(
+                "population_structure",
+                "section",
+                FORMAT_THAT_ADDED_THE_POPULATION_STRUCTURE,
+                self.format_version,
+            ));
+        }
+        match structure.groups {
+            0 => {
+                return Err(refuse(
+                    "population_structure.groups",
+                    "is 0, and a cohort is at least one group",
+                ));
+            }
+            1 => {
+                if !structure.by_sample.is_empty() {
+                    return Err(refuse(
+                        "population_structure.by_sample",
+                        "holds rows, and one group has no shares to give: write `groups = 1` \
+                         with no rows",
+                    ));
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        names_the_samples(
+            "population_structure.by_sample",
+            structure.by_sample.iter().map(|row| row.sample.as_str()),
+            &self.fitted_from.samples,
+        )?;
+        let groups = structure.groups as usize;
+        for row in &structure.by_sample {
+            let at = format!("{}.membership", row.path());
+            if row.membership.len() != groups {
+                return Err(refuse(
+                    at,
+                    format!(
+                        "holds {} shares, and the cohort has {groups} groups",
+                        row.membership.len()
+                    ),
+                ));
+            }
+            if let Some(share) = row
+                .membership
+                .iter()
+                .find(|share| !(0.0..=1.0).contains(*share))
+            {
+                return Err(refuse(
+                    at,
+                    format!("holds {share}, and a share is a fraction in [0, 1]"),
+                ));
+            }
+            let sum: f64 = row.membership.iter().sum();
+            if (sum - 1.0).abs() > SHARES_SUM_TOLERANCE {
+                return Err(refuse(
+                    at,
+                    format!("sums to {sum}, and a sample's shares sum to 1"),
+                ));
+            }
+        }
+        // **The exact posterior reads each pair's F_ST** for how far each group's frequencies
+        // drift from the ancestral one (`calling_exact_posterior_groups.md` §3), so a split
+        // carries one a pair.
+        let pairs = groups * (groups - 1) / 2;
+        if structure.fst_between_groups.len() != pairs {
+            return Err(refuse(
+                "population_structure.fst_between_groups",
+                format!(
+                    "holds {} values, and {groups} groups have {pairs} pairs, each with its F_ST",
+                    structure.fst_between_groups.len()
+                ),
+            ));
+        }
+        if let Some(fst) = structure
+            .fst_between_groups
+            .iter()
+            .find(|fst| !(0.0..=1.0).contains(*fst))
+        {
+            return Err(refuse(
+                "population_structure.fst_between_groups",
+                format!("holds {fst}, and an F_ST is a fraction in [0, 1]"),
+            ));
         }
         Ok(())
     }
@@ -1623,6 +1967,9 @@ const FORMAT_THAT_ADDED_THE_INTERRUPTED_COUNT: u32 = 9;
 /// **The format that added `[snp_indel_fit]`**: 10. A file stamped earlier and holding it is refused.
 const FORMAT_THAT_ADDED_THE_SNP_INDEL_FIT: u32 = 10;
 
+/// The format that added `[population_structure]`, each sample's share in each genetic group.
+const FORMAT_THAT_ADDED_THE_POPULATION_STRUCTURE: u32 = 11;
+
 /// The format that gave the tract ladder's second rung its own stated between-locus share,
 /// `repeat_tracts.fallback_between_locus_share_with_own_shares`.
 const FORMAT_THAT_SPLIT_THE_STATED_SHARE: u32 = 5;
@@ -1828,6 +2175,15 @@ fn a_warranted_value(
     counted_in: EvidenceCount,
 ) -> Result<(), ParametersFileError> {
     finite(at, value.value)?;
+    // **`recalibrated` belongs to the base-quality multiplier alone**: it says the reads were
+    // charged their recalibration table, which is about that number and no other.
+    if value.warrant == Warrant::Recalibrated && !at.ends_with("error_probability_multiplier") {
+        return Err(refuse(
+            format!("{at}.warrant"),
+            "is `recalibrated`, which only the base-quality multiplier can be: it says each read \
+             was charged its recalibration table. Write `supplied` for a number you set",
+        ));
+    }
     if let Some(error) = value.standard_error {
         if value.warrant == Warrant::Defaulted {
             return Err(refuse(
@@ -2149,6 +2505,26 @@ mod tests {
             .expect("this edit is legitimate and must be accepted");
     }
 
+    /// **A `recalibrated` multiplier is 1**: the reads were charged their table already. Another
+    /// value under that warrant is refused, naming the key; the same value marked `supplied` is
+    /// the user's own and accepted.
+    #[test]
+    fn a_recalibrated_multiplier_other_than_one_is_refused_and_a_supplied_one_is_not() {
+        let set = |file: &mut ParametersFile, value: f64, warrant: Warrant| {
+            let multiplier =
+                &mut file.base_quality_calibration.by_read_group[0].error_probability_multiplier;
+            multiplier.value = value;
+            multiplier.warrant = warrant;
+            multiplier.observations = None;
+            multiplier.standard_error = None;
+        };
+        accepted(|file| set(file, 1.0, Warrant::Recalibrated));
+        let (field, problem) = refused(|file| set(file, 0.25, Warrant::Recalibrated));
+        assert!(field.ends_with("error_probability_multiplier"), "{field}");
+        assert!(problem.contains("always 1"), "{problem}");
+        accepted(|file| set(file, 0.25, Warrant::Supplied));
+    }
+
     /// **The file this project writes passes its own reader**, which is the check every refusal
     /// below is only meaningful against.
     #[test]
@@ -2175,6 +2551,7 @@ mod tests {
         small.sequencing_batches.by_read_group.truncate(1);
         small.sequencing_batches.by_sample.truncate(1);
         small.inbreeding.by_sample.truncate(1);
+        small.population_structure = None;
         small.repeat_tracts.slippage_group_by_read_group.clear();
         small.repeat_tracts.stutter_multiplier_by_read_group.clear();
         small.repeat_tracts.slippage_by_stratum_and_group.clear();
@@ -2461,77 +2838,261 @@ mod tests {
         }
     }
 
+    /// **This build reads versions 12 to 15.** Every version below 12 — 0, never written;
+    /// 1 and 2, written only by the fit deleted on 2026-10-16; 3 to 11 — is refused naming
+    /// `format_version` and saying the file predates base-quality recalibration (2026-12-09),
+    /// whose multipliers would count the same errors twice. A version above it is refused as a
+    /// newer build's. The fixture at 15 is accepted, and so is the same file stamped 12 to 14.
     #[test]
     fn a_version_this_build_does_not_read_is_refused() {
-        let (field, problem) = refused(|file| file.format_version = 0);
+        for version in 0..12 {
+            let (field, problem) = refused(|file| file.format_version = version);
+            assert_eq!(field, "format_version");
+            assert!(
+                problem.starts_with(&format!(
+                    "is {version}, from before base-quality recalibration"
+                )),
+                "{problem}"
+            );
+            assert!(problem.contains("count the same errors twice"), "{problem}");
+            assert!(problem.contains("(version 15)"), "{problem}");
+        }
+        let (field, problem) = refused(|file| file.format_version = 16);
         assert_eq!(field, "format_version");
         assert!(problem.contains("written by a newer build"), "{problem}");
-        // A file stamped before format 6 records the outlier weight it inherited as 0.20.
-        let as_written_before_format_6 = |file: &mut ParametersFile| {
-            file.stated_constants.repeat_tract_outlier_weight.value =
-                OUTLIER_WEIGHT_BUILT_IN_BEFORE_FORMAT_6;
+        accepted(|file| file.format_version = 15);
+        accepted(|file| file.format_version = 14);
+        accepted(|file| file.format_version = 13);
+        accepted(|file| file.format_version = 12);
+    }
+
+    /// **`[misplacement]` in a file stamped 13 is refused**, naming the section: format 13 had no
+    /// such section. Stamped 14 it is accepted.
+    #[test]
+    fn the_misplacement_section_is_refused_in_a_file_before_format_fourteen() {
+        let (field, _) = refused(|file| {
+            file.format_version = 13;
+            file.misplacement = Some(super::super::tests_support::a_misplacement_section());
+        });
+        assert_eq!(field, "misplacement");
+        accepted(|file| {
+            file.misplacement = Some(super::super::tests_support::a_misplacement_section());
+        });
+    }
+
+    /// **Each refusal of a `[misplacement]` row that does not hold what its writer writes**
+    /// (`read_stray_floor_in_census.md` §4.4), each naming the key: an `estimate_parameters` row
+    /// in a format-14 file, with a route that command never takes, with a floor it says it does not
+    /// believe, without its `E[1 − p]` or its
+    /// position count, or with an `E[1 − p]` that is no probability; a `first_pass` row carrying
+    /// the `E[1 − p]` keys; a writer the format does not know; and two rows for one read group.
+    /// The row as written is accepted, beside first-pass rows.
+    #[test]
+    fn a_misplacement_row_that_does_not_hold_what_its_writer_writes_is_refused() {
+        use crate::calling::parameters_file::MisplacementReadGroupRow;
+        use crate::calling::parameters_file::tests_support::{
+            a_misplacement_section, an_estimate_parameters_row,
         };
-        accepted(|file| {
-            file.format_version = 3;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-            file.ordinary_site_prior.fitted_density = None;
-            file.duplicated_positions = None;
-            file.repeat_tracts
-                .fallback_between_locus_share_with_own_shares = None;
-            as_written_before_format_6(file);
+        let with = |edit: fn(&mut MisplacementReadGroupRow)| {
+            move |file: &mut ParametersFile| {
+                let mut section = a_misplacement_section();
+                let mut row = an_estimate_parameters_row();
+                edit(&mut row);
+                section.read_groups.push(row);
+                file.misplacement = Some(section);
+            }
+        };
+        accepted(with(|_| {}));
+        accepted(with(|row| {
+            row.fitted_from = "no_floor".to_owned();
+            row.floor = None;
+            row.foreign_share = None;
+            row.foreign_share_from = "none".to_owned();
+        }));
+        // A deep read group whose floor is not believed: its row holds neither floor nor share.
+        accepted(with(|row| {
+            row.fitted_from = "floor_not_credible".to_owned();
+            row.floor = None;
+            row.foreign_share = None;
+            row.foreign_share_from = "none".to_owned();
+        }));
+        let at = "misplacement.read_groups[2]";
+        type Edit = fn(&mut MisplacementReadGroupRow);
+        let cases: [(Edit, &str); 7] = [
+            (
+                |row| row.fitted_from = "floor_not_credible".to_owned(),
+                "fitted_from",
+            ),
+            (
+                |row| row.fitted_from = "settled_sites".to_owned(),
+                "fitted_from",
+            ),
+            (
+                |row| row.expected_reference_in_foreign = None,
+                "expected_reference_in_foreign",
+            ),
+            (
+                |row| row.expected_reference_in_foreign = Some(0.0),
+                "expected_reference_in_foreign",
+            ),
+            (
+                |row| row.expected_reference_in_foreign = Some(f64::NAN),
+                "expected_reference_in_foreign",
+            ),
+            (
+                |row| row.reference_in_foreign_positions = None,
+                "reference_in_foreign_positions",
+            ),
+            (|row| row.fitted_by = "someone_else".to_owned(), "fitted_by"),
+        ];
+        for (edit, key) in cases {
+            let (field, _) = refused(with(edit));
+            assert_eq!(field, format!("{at}.{key}"));
+        }
+        let (field, problem) = refused(|file| {
+            with(|_| {})(file);
+            file.format_version = 14;
         });
-        accepted(|file| {
-            file.format_version = 4;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-            file.repeat_tracts
-                .fallback_between_locus_share_with_own_shares = None;
-            as_written_before_format_6(file);
+        assert_eq!(field, format!("{at}.fitted_by"));
+        assert!(problem.contains("format-15"), "{problem}");
+        let (field, _) = refused(with(|row| {
+            row.fitted_by = "first_pass".to_owned();
+            row.fitted_from = "settled_sites".to_owned();
+            row.foreign_share = None;
+        }));
+        assert_eq!(field, format!("{at}.expected_reference_in_foreign"));
+        let (field, problem) = refused(with(|row| {
+            row.sample = "plant_b".to_owned();
+            row.read_group = 0;
+        }));
+        assert_eq!(field, at);
+        assert!(problem.contains("second row"), "{problem}");
+    }
+
+    /// **Each number of `[misplacement]` is a number in its range, or the file is refused naming
+    /// the key** (review 2026-12-23): a floor and a class's chance are probabilities, a foreign
+    /// share is at most one half, a class's reads are not negative, and none is `NaN` or infinite.
+    /// Until then nothing here checked them. Calling refused a chance or a share out of range,
+    /// later and without the key's place in the file, and never looked at the floor or the reads;
+    /// and a `NaN` among them was written as `NaN`, which is not TOML, so the file
+    /// `estimate-parameters` had just checked and written could not be read back.
+    #[test]
+    fn a_misplacement_number_out_of_its_range_is_refused() {
+        use crate::calling::parameters_file::tests_support::a_misplacement_section;
+        use crate::calling::parameters_file::{MisplacementClassRow, MisplacementReadGroupRow};
+        let row = |edit: fn(&mut MisplacementReadGroupRow)| {
+            move |file: &mut ParametersFile| {
+                let mut section = a_misplacement_section();
+                edit(&mut section.read_groups[0]);
+                file.misplacement = Some(section);
+            }
+        };
+        let class = |edit: fn(&mut MisplacementClassRow)| {
+            move |file: &mut ParametersFile| {
+                let mut section = a_misplacement_section();
+                edit(&mut section.classes[0]);
+                file.misplacement = Some(section);
+            }
+        };
+        accepted(row(|row| row.floor = Some(0.0)));
+        accepted(class(|class| class.chance = 1.0));
+        accepted(class(|class| class.reads = 0.0));
+        type RowEdit = fn(&mut MisplacementReadGroupRow);
+        let rows: [(RowEdit, &str); 5] = [
+            (|row| row.floor = Some(f64::NAN), "floor"),
+            (|row| row.floor = Some(1.5), "floor"),
+            (|row| row.floor = Some(-0.1), "floor"),
+            (|row| row.foreign_share = Some(f64::NAN), "foreign_share"),
+            (|row| row.foreign_share = Some(0.6), "foreign_share"),
+        ];
+        for (edit, key) in rows {
+            let (field, _) = refused(|file| {
+                row(edit)(file);
+                // A format in which a first-pass row may hold a share, so the share's own value
+                // is what is refused.
+                file.format_version = 14;
+            });
+            assert_eq!(field, format!("misplacement.read_groups[0].{key}"));
+        }
+        type ClassEdit = fn(&mut MisplacementClassRow);
+        let classes: [(ClassEdit, &str); 5] = [
+            (|class| class.chance = f64::NAN, "chance"),
+            (|class| class.chance = 1.5, "chance"),
+            (|class| class.reads = f64::INFINITY, "reads"),
+            (|class| class.reads = f64::NAN, "reads"),
+            (|class| class.reads = -1.0, "reads"),
+        ];
+        for (edit, key) in classes {
+            let (field, _) = refused(class(edit));
+            assert_eq!(field, format!("misplacement.classes[0].{key}"));
+        }
+    }
+
+    /// **From format 15, a `first_pass` row is a shallow sample's** (`read_stray_floor_in_census.md`
+    /// §5.2): one that says `own_reads`, or holds a foreign share, is refused naming the key; in a
+    /// format-14 file, whose first pass fitted deep samples too, both are accepted.
+    #[test]
+    fn a_first_pass_row_of_format_fifteen_never_fits_own_reads_nor_holds_a_share() {
+        use crate::calling::parameters_file::MisplacementReadGroupRow;
+        use crate::calling::parameters_file::tests_support::a_misplacement_section;
+        let with = |format: u32, edit: fn(&mut MisplacementReadGroupRow)| {
+            move |file: &mut ParametersFile| {
+                let mut section = a_misplacement_section();
+                edit(&mut section.read_groups[0]);
+                file.misplacement = Some(section);
+                file.format_version = format;
+            }
+        };
+        type Edit = fn(&mut MisplacementReadGroupRow);
+        let own_reads: Edit = |row| row.fitted_from = "own_reads".to_owned();
+        let a_share: Edit = |row| {
+            row.foreign_share = Some(0.000_375);
+            row.foreign_share_from = "floor".to_owned();
+        };
+        accepted(with(15, |_| {}));
+        let at = "misplacement.read_groups[0]";
+        let (field, problem) = refused(with(15, own_reads));
+        assert_eq!(field, format!("{at}.fitted_from"));
+        assert!(problem.contains("estimate-parameters"), "{problem}");
+        let (field, _) = refused(with(15, a_share));
+        assert_eq!(field, format!("{at}.foreign_share"));
+        accepted(with(14, own_reads));
+        accepted(with(14, a_share));
+    }
+
+    /// **`[autozygosity]` in a file stamped 12 is refused**, naming the section: format 12 had no
+    /// such section. Stamped 13 it is accepted.
+    #[test]
+    fn the_autozygosity_section_is_refused_in_a_file_before_format_thirteen() {
+        use crate::calling::parameters_file::{Autozygosity, AutozygosityRow};
+        let section = || {
+            Some(Autozygosity {
+                segments_file: None,
+                by_sample: vec![AutozygosityRow {
+                    sample: "plant_a".to_owned(),
+                    autozygous_segment_bp: 812_345.0,
+                    non_autozygous_segment_bp: 54_321.0,
+                    autozygous_share: 0.875,
+                    false_heterozygote_rate: 0.000_125,
+                    cluster_share: 0.004_5,
+                    genotype_frequencies: "cohort_frequency".to_owned(),
+                    sites: 4_321,
+                    segments: 17,
+                    outcome: "segments".to_owned(),
+                    evidence_of_inbreeding: 1_234.5,
+                    decided_share: 0.9375,
+                    expected_switches_per_mb: 0.5,
+                    likelihood_gain_per_site: 0.031_25,
+                    sites_per_mb: 812.5,
+                }],
+            })
+        };
+        let (field, _) = refused(|file| {
+            file.format_version = 12;
+            file.autozygosity = section();
         });
-        accepted(|file| {
-            file.format_version = 5;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-            as_written_before_format_6(file);
-        });
-        accepted(|file| {
-            file.format_version = 6;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-        });
-        accepted(|file| {
-            file.format_version = 7;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-            without_the_interrupted_counts(file);
-        });
-        accepted(|file| {
-            file.format_version = 8;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.snp_indel_fit = None;
-            without_the_interrupted_counts(file);
-        });
-        accepted(|file| {
-            file.format_version = 9;
-            file.snp_indel_fit = None;
-        });
-        accepted(|file| file.format_version = 10);
-        // A format-10 table in a file that says 9 cannot say which format it was written in.
-        let (field, problem) = refused(|file| file.format_version = 9);
-        assert_eq!(field, "snp_indel_fit");
-        assert!(problem.contains("format-10 table"), "{problem}");
-        let (field, _) = refused(|file| file.format_version = 11);
-        assert_eq!(field, "format_version");
+        assert_eq!(field, "autozygosity");
+        accepted(|file| file.autozygosity = section());
     }
 
     /// **`[snp_indel_fit]` refuses a number a fit cannot start from, a doubled row, and a read
@@ -2586,8 +3147,12 @@ mod tests {
     }
 
     /// **A `defaulted` outlier weight is the built-in of the format the file says it was written
-    /// in**: 0.20 before format 6, [`DEFAULT_OUTLIER_WEIGHT`] from it on. Either value under the
-    /// other format is a number somebody changed and left marked `defaulted`.
+    /// in**: 0.20 before format 6, [`DEFAULT_OUTLIER_WEIGHT`] from it on. The old built-in in a
+    /// current file is a number somebody changed and left marked `defaulted`.
+    ///
+    /// **The other half — the current built-in in a file stamped before format 6 — can no longer
+    /// be reached**: since 2026-12-09 such a file is refused at its `format_version` first, which
+    /// `a_later_formats_key_in_an_older_file_is_refused_by_the_version_first` pins.
     #[test]
     fn a_defaulted_outlier_weight_is_the_built_in_of_its_own_format() {
         let (field, problem) = refused(|file| {
@@ -2596,14 +3161,6 @@ mod tests {
         });
         assert_eq!(field, "stated_constants.repeat_tract_outlier_weight");
         assert!(problem.contains("change the warrant"), "{problem}");
-        let (field, _) = refused(|file| {
-            file.format_version = 5;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-        });
-        assert_eq!(field, "stated_constants.repeat_tract_outlier_weight");
     }
 
     /// **The informational tables of format 4 hold numbers, and a marked number carries no error**
@@ -2668,56 +3225,63 @@ mod tests {
         });
     }
 
-    /// **Either table in a file stamped version 3 is refused**, naming the table — the format that
-    /// added them is 4, and a file holding one while saying 3 cannot say which it was written in —
-    /// as the reader refuses a format-3 key in a file stamped 1 or 2. Each table alone is refused;
-    /// version 3 with neither, and version 4 with both, are accepted.
+    /// **A later format's table or key in a file stamped older is refused — and since 2026-12-09
+    /// the version check is what refuses it.** Each edit below was refused naming the table or key
+    /// it added, because a file holding it while stamped older cannot say which format it was
+    /// written in: a format-4 table at 3, format 5's second-rung share at 4, the current outlier
+    /// weight marked `defaulted` at 5, the format-7 table at 6, a format-9 count or table at 8,
+    /// the format-10 table at 9. Every one of those stamps is now below 12, so each file is
+    /// refused at `format_version` as predating base-quality recalibration before any table is
+    /// looked at — and still refused, which is what matters to a person holding one.
     #[test]
-    fn a_format_four_table_in_a_version_three_file_is_refused() {
-        let (field, problem) = refused(|file| {
-            file.format_version = 3;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-            file.duplicated_positions = None;
-        });
-        assert_eq!(field, "ordinary_site_prior.fitted_density");
-        assert!(problem.contains("format-4 table"), "{problem}");
-        assert!(problem.contains("says 3"), "{problem}");
-        let (field, _) = refused(|file| {
-            file.format_version = 3;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-            file.ordinary_site_prior.fitted_density = None;
-        });
-        assert_eq!(field, "duplicated_positions");
-        accepted(|file| {
-            file.format_version = 3;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-            file.ordinary_site_prior.fitted_density = None;
-            file.duplicated_positions = None;
-            file.repeat_tracts
-                .fallback_between_locus_share_with_own_shares = None;
-            file.stated_constants.repeat_tract_outlier_weight.value =
-                OUTLIER_WEIGHT_BUILT_IN_BEFORE_FORMAT_6;
-        });
-        accepted(|file| {
-            file.format_version = 4;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-            file.repeat_tracts
-                .fallback_between_locus_share_with_own_shares = None;
-            file.stated_constants.repeat_tract_outlier_weight.value =
-                OUTLIER_WEIGHT_BUILT_IN_BEFORE_FORMAT_6;
-        });
+    fn a_later_formats_key_in_an_older_file_is_refused_by_the_version_first() {
+        type Edit = fn(&mut ParametersFile);
+        let mis_stamped: [(u32, &str, Edit); 7] = [
+            (3, "a format-4 table", |file| {
+                file.repeat_tracts_left_out = None;
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.misread_after_runs = None;
+                file.snp_indel_fit = None;
+                file.duplicated_positions = None;
+            }),
+            (4, "format 5's second-rung share", |file| {
+                file.repeat_tracts_left_out = None;
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.misread_after_runs = None;
+                file.snp_indel_fit = None;
+            }),
+            (5, "the current outlier weight marked defaulted", |file| {
+                file.repeat_tracts_left_out = None;
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.misread_after_runs = None;
+                file.snp_indel_fit = None;
+            }),
+            (6, "the format-7 table", |_| {}),
+            (8, "a format-9 interrupted count", |file| {
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+            }),
+            (8, "the format-9 stutter table", |file| {
+                file.snp_indel_fit = None;
+                without_the_interrupted_counts(file);
+            }),
+            (9, "the format-10 table", |_| {}),
+        ];
+        for (version, holding, edit) in mis_stamped {
+            let (field, problem) = refused(|file| {
+                file.format_version = version;
+                edit(file);
+            });
+            assert_eq!(
+                field, "format_version",
+                "a version-{version} file holding {holding}: {problem}"
+            );
+            assert!(
+                problem.starts_with(&format!(
+                    "is {version}, from before base-quality recalibration"
+                )),
+                "a version-{version} file holding {holding}: {problem}"
+            );
+        }
     }
 
     /// **A format-9 file's `[repeat_tracts_left_out]` with its interrupted counts at zero**, as a
@@ -2728,64 +3292,6 @@ mod tests {
                 row.interrupted = 0;
             }
         }
-    }
-
-    /// **The interrupted count is a format-9 key** (`str_interrupted_tracts.md` §4): a file
-    /// stamped 8 with a class's count above zero is refused naming that row's key; at zero, as an
-    /// older file reads it, the same file is accepted.
-    #[test]
-    fn an_interrupted_count_in_a_version_eight_file_is_refused() {
-        let (field, problem) = refused(|file| {
-            file.format_version = 8;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-        });
-        assert_eq!(
-            field,
-            "repeat_tracts_left_out.by_stratum[period = 5, reference_repeats = 9].interrupted"
-        );
-        assert!(problem.contains("format-9 count"), "{problem}");
-        assert!(problem.contains("says 8"), "{problem}");
-    }
-
-    /// **`[repeat_tracts_left_out]` is a format-7 table**: a file stamped 6 that holds it is refused
-    /// naming it; the same file without it is accepted.
-    #[test]
-    fn the_tracts_left_out_in_a_version_six_file_are_refused() {
-        let (field, problem) = refused(|file| file.format_version = 6);
-        assert_eq!(field, "repeat_tracts_left_out");
-        assert_eq!(
-            problem,
-            "is a format-7 table in a file whose `format_version` says 6, so it is not clear \
-             which format the file was written in; set `format_version` to the format the file \
-             was written in"
-        );
-        accepted(|file| {
-            file.format_version = 6;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-        });
-    }
-
-    /// **The second rung's stated share is a format-5 key**: a file stamped 4 that holds it is
-    /// refused naming it, as a format-4 table in a file stamped 3 is; the same file without it is
-    /// accepted, and its second rung is then held at `fallback_between_locus_share`.
-    #[test]
-    fn the_second_rungs_stated_share_in_a_version_four_file_is_refused() {
-        let (field, problem) = refused(|file| {
-            file.format_version = 4;
-            file.repeat_tracts_left_out = None;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.misread_after_runs = None;
-            file.snp_indel_fit = None;
-        });
-        assert_eq!(
-            field,
-            "repeat_tracts.fallback_between_locus_share_with_own_shares"
-        );
-        assert!(problem.contains("format-5 key"), "{problem}");
-        assert!(problem.contains("says 4"), "{problem}");
     }
 
     /// **What version 2 added is checked as the rest is.** A standard error is a spread — finite
@@ -2921,33 +3427,81 @@ mod tests {
         );
     }
 
-    /// **The oldest version this build reads, 3, is accepted** without the keys and tables
-    /// versions 4 to 10 added — and versions 1 and 2, which the fit deleted on 2026-10-16 wrote,
-    /// are refused.
+    /// **A file of each version from 3 to 11, shaped as that version wrote it, is refused at its
+    /// `format_version`** as predating base-quality recalibration (2026-12-09). Until then each
+    /// was accepted — without the keys and tables later versions added, and with the outlier
+    /// weight at the 0.20 a build before format 6 recorded — so this is the refusal a person
+    /// pointing an old run's file at this build meets, rather than one about a table.
     #[test]
-    fn a_version_three_file_is_accepted_and_versions_one_and_two_are_refused() {
-        for version in [1, 2] {
-            let (field, problem) = refused(|file| file.format_version = version);
-            assert_eq!(field, "format_version");
+    fn a_file_of_each_older_version_as_it_was_written_is_refused_as_predating_recalibration() {
+        type Shape = fn(&mut ParametersFile);
+        let as_written_before_format_6 = |file: &mut ParametersFile| {
+            file.stated_constants.repeat_tract_outlier_weight.value =
+                OUTLIER_WEIGHT_BUILT_IN_BEFORE_FORMAT_6;
+        };
+        let shapes: [(u32, Shape); 9] = [
+            (3, |file| {
+                file.repeat_tracts_left_out = None;
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.misread_after_runs = None;
+                file.snp_indel_fit = None;
+                file.repeat_tracts
+                    .fallback_between_locus_share_with_own_shares = None;
+                file.fitted_from.snp_indel_fit_starts = None;
+                file.ordinary_site_prior.fitted_density = None;
+                file.duplicated_positions = None;
+            }),
+            (4, |file| {
+                file.repeat_tracts_left_out = None;
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.misread_after_runs = None;
+                file.snp_indel_fit = None;
+                file.repeat_tracts
+                    .fallback_between_locus_share_with_own_shares = None;
+            }),
+            (5, |file| {
+                file.repeat_tracts_left_out = None;
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.misread_after_runs = None;
+                file.snp_indel_fit = None;
+            }),
+            (6, |file| {
+                file.repeat_tracts_left_out = None;
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.misread_after_runs = None;
+                file.snp_indel_fit = None;
+            }),
+            (7, |file| {
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.misread_after_runs = None;
+                file.snp_indel_fit = None;
+                without_the_interrupted_counts(file);
+            }),
+            (8, |file| {
+                file.repeat_tracts.stutter_multiplier_by_read_group.clear();
+                file.snp_indel_fit = None;
+                without_the_interrupted_counts(file);
+            }),
+            (9, |file| file.snp_indel_fit = None),
+            (10, |file| file.population_structure = None),
+            (11, |_| {}),
+        ];
+        for (version, shape) in shapes {
+            let (field, problem) = refused(|file| {
+                file.format_version = version;
+                shape(file);
+                if version < 6 {
+                    as_written_before_format_6(file);
+                }
+            });
+            assert_eq!(field, "format_version", "version {version}");
             assert!(
-                problem.contains("this build reads versions 3 to"),
-                "{problem}"
+                problem.starts_with(&format!(
+                    "is {version}, from before base-quality recalibration"
+                )),
+                "version {version}: {problem}"
             );
         }
-        let mut file = a_file_using_every_shape();
-        file.format_version = 3;
-        file.repeat_tracts_left_out = None;
-        file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-        file.misread_after_runs = None;
-        file.snp_indel_fit = None;
-        file.repeat_tracts
-            .fallback_between_locus_share_with_own_shares = None;
-        file.fitted_from.snp_indel_fit_starts = None;
-        file.ordinary_site_prior.fitted_density = None;
-        file.duplicated_positions = None;
-        file.stated_constants.repeat_tract_outlier_weight.value =
-            OUTLIER_WEIGHT_BUILT_IN_BEFORE_FORMAT_6;
-        file.validate().expect("a version-3 file is accepted");
     }
 
     #[test]
@@ -2989,9 +3543,8 @@ mod tests {
     /// defaulted scale of one, and the file's claim that the library was fitted is gone with no
     /// message. That is spec §5's third row arriving through the back door.
     /// **Every declared read group has a stutter multiplier at every motif length with a slip rate,
-    /// once, finite and above zero; and the table is a format-9 one** (`str_library_stutter.md`
-    /// §7). A missing row would be read as a multiplier of one, which a format-9 file does not
-    /// mean.
+    /// once, finite and above zero** (`str_library_stutter.md` §7). A missing row would be read as
+    /// a multiplier of one, which a file of format 9 or later does not mean.
     #[test]
     fn a_stutter_multiplier_missing_doubled_or_not_a_multiplier_is_refused() {
         let at = "repeat_tracts.stutter_multiplier_by_read_group";
@@ -3029,21 +3582,8 @@ mod tests {
                 .push(stray);
         });
         assert_eq!(field, format!("{at}[read_group = 0, period = 5]"));
-        // A format-9 table in a file that says 8 cannot say which format it was written in; the
-        // same file without it is a format-8 file, read with every multiplier one.
-        let (field, problem) = refused(|file| {
-            file.format_version = 8;
-            file.snp_indel_fit = None;
-            without_the_interrupted_counts(file);
-        });
-        assert_eq!(field, at);
-        assert!(problem.contains("format-9 table"), "{problem}");
-        accepted(|file| {
-            file.format_version = 8;
-            file.repeat_tracts.stutter_multiplier_by_read_group.clear();
-            file.snp_indel_fit = None;
-            without_the_interrupted_counts(file);
-        });
+        // The table in a file that says 8 is refused by the version check before the table is
+        // looked at (`a_later_formats_key_in_an_older_file_is_refused_by_the_version_first`).
     }
 
     #[test]
@@ -3791,7 +4331,7 @@ mod tests {
             refused(|file| file.ordinary_site_prior.reference_concentration = 0.0),
             refused(|file| file.repeat_tracts.fallback_between_locus_share.value = 0.0),
             refused(|file| file.stated_constants.repeat_tract_outlier_weight.value = 2.0),
-            refused(|file| file.format_version = 11),
+            refused(|file| file.format_version = 16),
             refused(|file| {
                 file.snp_indel_fit
                     .as_mut()
@@ -3944,5 +4484,91 @@ mod tests {
                     standard_error: None,
                 };
         });
+    }
+
+    /// **`[population_structure]`**: one group with no rows, or one row a sample of whole shares.
+    #[test]
+    fn a_population_structure_is_one_group_or_shares_of_every_sample() {
+        use super::super::{MembershipRow, PopulationStructure};
+        accepted(|file| {
+            file.population_structure = Some(PopulationStructure {
+                groups: 1,
+                reason: Some("no axis of variation stands above the noise".into()),
+                markers: Some(4_900),
+                eigenvalues_over_noise_edge: vec![0.75, 0.5],
+                ..PopulationStructure::default()
+            });
+        });
+        accepted(|file| file.population_structure = None);
+
+        let (field, _) = refused(|file| {
+            file.population_structure = Some(PopulationStructure {
+                groups: 1,
+                by_sample: vec![MembershipRow {
+                    sample: "TS-1".into(),
+                    membership: vec![1.0],
+                }],
+                ..PopulationStructure::default()
+            });
+        });
+        assert_eq!(field, "population_structure.by_sample");
+        let (field, _) = refused(|file| {
+            file.population_structure.as_mut().expect("fixture").groups = 0;
+        });
+        assert_eq!(field, "population_structure.groups");
+        let (field, _) = refused(|file| {
+            file.population_structure
+                .as_mut()
+                .expect("fixture")
+                .by_sample
+                .pop();
+        });
+        assert_eq!(field, "population_structure.by_sample");
+        let (field, problem) = refused(|file| {
+            file.population_structure
+                .as_mut()
+                .expect("fixture")
+                .by_sample[0]
+                .membership = vec![0.5, 0.4];
+        });
+        assert!(field.ends_with(".membership"), "{field}");
+        assert!(problem.contains("sums to"), "{problem}");
+        let (_, problem) = refused(|file| {
+            file.population_structure
+                .as_mut()
+                .expect("fixture")
+                .by_sample[0]
+                .membership = vec![0.5, 0.25, 0.25];
+        });
+        assert!(problem.contains("2 groups"), "{problem}");
+        let (_, problem) = refused(|file| {
+            file.population_structure
+                .as_mut()
+                .expect("fixture")
+                .by_sample[0]
+                .membership = vec![1.5, -0.5];
+        });
+        assert!(problem.contains("a fraction"), "{problem}");
+        // **A split carries one F_ST a pair**, which the exact posterior reads.
+        let (field, problem) = refused(|file| {
+            file.population_structure
+                .as_mut()
+                .expect("fixture")
+                .fst_between_groups
+                .clear();
+        });
+        assert_eq!(field, "population_structure.fst_between_groups");
+        assert!(problem.contains("1 pairs"), "{problem}");
+        let (_, problem) = refused(|file| {
+            file.population_structure
+                .as_mut()
+                .expect("fixture")
+                .fst_between_groups = vec![1.2];
+        });
+        assert!(problem.contains("a fraction"), "{problem}");
+        // A file stamped 10 that carries the section is refused, at its version first: every
+        // file before format 12 predates base-quality recalibration.
+        let (field, _) = refused(|file| file.format_version = 10);
+        assert_eq!(field, "format_version");
     }
 }

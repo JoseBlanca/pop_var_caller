@@ -382,6 +382,7 @@ fn score_with_ng(handed: &HandedToTheScorer) -> ng::ParalogScore {
                 alt_reads: s.alt_reads,
                 total_reads: s.total_reads,
                 inbreeding_coefficient: s.inbreeding_coefficient,
+                stutter: crate::stutter_shares::StutterShares::NONE,
             })
         })
         .collect();
@@ -392,6 +393,7 @@ fn score_with_ng(handed: &HandedToTheScorer) -> ng::ParalogScore {
     let params = ng::ParalogModelParams {
         carrier_copy_numbers: carrier_copy_numbers.clone(),
         allele_dispersion: 0.0,
+        one_copy_samples_carry_either_allele: false,
         ..ng::ParalogModelParams::default()
     };
 

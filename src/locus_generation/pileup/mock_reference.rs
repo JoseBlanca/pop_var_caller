@@ -316,7 +316,11 @@ mod tests {
                 // deletion widens the record at position 4 past the reads that
                 // opened it.
                 PreparedRead {
+                    ln_placed: 0.0,
+                    quality_errors:
+                        crate::read::quality_errors::RecalibrationTable::shared_identity(),
                     differences: Vec::new(),
+                    shift_lowered: Vec::new(),
                     chrom_id: 0,
                     alignment_start: 1,
                     alignment_end: 10,
@@ -328,6 +332,8 @@ mod tests {
                     is_reverse_strand: false,
                     qname: Arc::from("del"),
                     mate_role: MateRole::Solo,
+                    mate: crate::read::read_class::MateGeometry::Unpaired,
+                    class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
                     adaptor_boundary: None,
                     read_group: ReadGroupId(0),
                 },

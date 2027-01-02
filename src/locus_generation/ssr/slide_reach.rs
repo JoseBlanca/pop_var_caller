@@ -232,6 +232,7 @@ mod tests {
             seq,
             mate_ref_id: None,
             mate_pos: None,
+            template_length: 0,
             adaptor_boundary: None,
             read_group: ReadGroupId(0),
         }

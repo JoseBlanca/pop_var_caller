@@ -144,6 +144,16 @@ impl SiteRecord {
         }
     }
 
+    /// **Leaves `sample` out of the record**: its column is written as it came, its walk reads
+    /// nothing there and no other sample copies it there. For the segments the sample carries
+    /// duplicated, whose genotypes calling gave up on.
+    pub fn leave_out(&mut self, sample: usize) {
+        let genotypes = self.genotype_count();
+        self.rows[sample] = SampleRow::Absent;
+        self.likelihoods[sample * genotypes..(sample + 1) * genotypes].fill(0);
+        self.shares[sample * self.allele_count..(sample + 1) * self.allele_count].fill(0.0);
+    }
+
     /// How many diploid genotypes the record has.
     #[must_use]
     pub fn genotype_count(&self) -> usize {

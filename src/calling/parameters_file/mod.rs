@@ -276,7 +276,69 @@ use serde::{Deserialize, Serialize};
 /// `estimate-parameters` run starts its fit from (`parameter_prepass_joint_fit.md` §3.3.3). No
 /// calling run reads it. A version-9 build refuses a version-10 file that carries it; this build
 /// reads a version-9 file with the table absent.
-pub const FORMAT_VERSION: u32 = 10;
+///
+/// **Version 11** adds `[population_structure]`: how many genetic groups the cohort was split
+/// into and each sample's share in each (`doc/devel/ng/impl_plan/cohort_groups_prior.md`).
+/// Calling reads it. A version-10 build refuses a version-11 file that carries it.
+///
+/// **Version 12** marks a file written after base-quality recalibration (2026-12-09): each read
+/// group's `error_probability_multiplier` is 1, warranted `recalibrated`, because every read was
+/// charged its read group's measured table when it was walked
+/// (`doc/devel/ng/spec/base_quality_recalibration.md` §3.4). No key changes; what changes is what
+/// the multiplier means. **A file of version 11 or older is refused**: its multiplier, about 5 on
+/// tomato, was fitted to cover errors the table now charges, and applying both would count them
+/// twice.
+///
+/// **Version 13** adds `[autozygosity]`: each sample's fitted model of autozygosity along its
+/// genome (`doc/devel/ng/spec/local_autozygosity.md` §4.3), written by `estimate-parameters`
+/// since 2026-12-24 and by `call-from-psps` before. Calling reads from it only whether the
+/// segments were estimated (a row a sample) or not (no row), and reads the segments themselves
+/// from the file beside this one. This build
+/// reads a version-12 file, which cannot carry the section; a version-12 build refuses a
+/// version-13 file.
+///
+/// **Version 14** adds `[misplacement]`: each read group's misplacement table, its floor and its
+/// foreign share without batches (`doc/devel/ng/spec/read_stray.md` §6), written by
+/// `estimate-parameters`' first pass and read by calling. A file without it calls every read group
+/// with its table absent, as before the section existed.
+///
+/// **Version 15** lets `estimate-parameters` write `[misplacement]` too: one row for each read
+/// group of every sample of 15 reads a position or more, fitted from the site sample each psp's
+/// census keeps (`doc/devel/ng/impl_plan/read_stray_floor_in_census.md` §4). Each row says which
+/// command wrote it (`fitted_by`, missing on a row the first pass wrote) and, on
+/// `estimate_parameters` rows, the `E[1 − p]` its foreign share was divided by and the positions
+/// that mean rests on. A version-14 build refuses a version-15 file. From version 15 a row the
+/// first pass wrote is a shallow sample's: it never says `own_reads` and never holds a foreign
+/// share (plan §5.2), and `call-from-psps` refuses a file of an earlier version for psps walked
+/// under the read-stray model.
+pub const FORMAT_VERSION: u32 = 15;
+
+/// The format that added `[autozygosity]`, each sample's fitted model of autozygosity along its
+/// genome. **A run that writes the section into an older file raises the file's version to this**:
+/// format 13 differs from 12 only by the section, so the rest of the file is already valid at 13.
+pub const FORMAT_THAT_ADDED_THE_AUTOZYGOSITY: u32 = 13;
+
+/// The format that added `[misplacement]`, each read group's misplacement table. **A run that
+/// writes the section into an older file raises the file's version to this**, as for
+/// `[autozygosity]`.
+pub const FORMAT_THAT_ADDED_THE_MISPLACEMENT: u32 = 14;
+
+/// The format that added `[misplacement]` rows written by `estimate-parameters`, with their
+/// `fitted_by` and `E[1 − p]` keys. A file stamped older holds first-pass rows only.
+pub const FORMAT_THAT_ADDED_ESTIMATE_PARAMETERS_ROWS: u32 = 15;
+
+/// **The `fitted_from` of a deep read group whose fitted floor is not used**, because the reads do
+/// not decide it or it would make most of them another individual's
+/// (`misplacement_table::FloorDoubt`). The row has no floor, no foreign share and no classes.
+pub const FLOOR_NOT_CREDIBLE: &str = "floor_not_credible";
+
+/// `fitted_by` on a `[misplacement]` row `estimate-parameters` wrote: a deep read group's table,
+/// floor and foreign share, fitted from its census.
+pub const FITTED_BY_ESTIMATE_PARAMETERS: &str = "estimate_parameters";
+
+/// `fitted_by` on a `[misplacement]` row `estimate-parameters`' first pass wrote; what a row without
+/// the key reads as.
+pub const FITTED_BY_FIRST_PASS: &str = "first_pass";
 
 /// **Why a parameters file could not be used.**
 ///
@@ -377,7 +439,7 @@ pub enum ParametersFileError {
     /// [`CensusVerdict`](crate::run::CensusVerdict).)
     #[error(
         "the parameters file was fitted from other inputs: {field} is {in_the_file} in the file \
-         and {in_the_run} in this run"
+         and {in_the_run} in this run{which_differ}"
     )]
     FittedFromOtherInputs {
         /// **The key's path as the file spells it**, the same vocabulary [`Self::Meaningless`]
@@ -390,6 +452,14 @@ pub enum ParametersFileError {
         in_the_file: String,
         /// What this run has instead, rendered the same way.
         in_the_run: String,
+        /// **Which entries of two lists differ**, as the end of the sentence, with its own
+        /// opening `: `; empty where the two values are single values, which need no more.
+        ///
+        /// **A field of its own and not the tail of `in_the_run`**, because the sentence closes
+        /// with "in this run" after that value: with the clause inside it the refusal read
+        /// "…the file was fitted for 1 of its own ("HG004") this run does not have in this run"
+        /// (review of 2026-12-25).
+        which_differ: String,
     },
 }
 
@@ -443,7 +513,7 @@ impl ParametersFileError {
 /// disk. **`every_enum_variant_spells_as_the_file_says` is what makes that guarantee real** —
 /// the round-trip test cannot, because it moves both sides of a rename at once.
 ///
-/// **This word is reserved for these four states.** Where a repeat tract's numbers record how
+/// **This word is reserved for these five states.** Where a repeat tract's numbers record how
 /// much of a period's curve was mixed into the stratum's own answer, that is *smoothing*, not a
 /// warrant, and it is spelled so ([`LevelSmoothing`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -457,6 +527,10 @@ pub enum Warrant {
     Supplied,
     /// Nothing could be fitted and nothing was supplied, so a stated constant was used.
     Defaulted,
+    /// Set by the base-quality recalibration: the error-rate multiplier is 1 because each read was
+    /// charged its read group's measured table when it was walked
+    /// (`doc/devel/ng/spec/base_quality_recalibration.md` §3.4). Written `recalibrated`.
+    Recalibrated,
 }
 
 /// **A number, what entitles a score to claim it, and how much data stood behind it** — the
@@ -610,6 +684,11 @@ pub struct ParametersFile {
     pub sequencing_batches: SequencingBatches,
     /// How inbred each sample is (spec §3.5).
     pub inbreeding: Inbreeding,
+    /// **Each sample's share in each of the cohort's genetic groups** — read by calling
+    /// (`doc/devel/ng/impl_plan/cohort_groups_prior.md`). Absent in a file written before version
+    /// 11 and wherever no group fit ran; every sample is then judged against the cohort pooled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub population_structure: Option<PopulationStructure>,
     /// What the SNP/indel prior is seeded from (spec §3.6).
     pub ordinary_site_prior: OrdinarySitePrior,
     /// **The duplicated class's numbers, for a human** — informational: a calling run reads none
@@ -631,6 +710,20 @@ pub struct ParametersFile {
     /// under the built-in defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub misread_after_runs: Option<MisreadAfterRuns>,
+    /// **Each sample's model of autozygosity along its genome** (`local_autozygosity.md` §4.3),
+    /// written by `estimate-parameters`. Calling reads the coefficients from the segments file
+    /// beside this one; from this section it reads only whether they were estimated: a row a
+    /// sample says they were, no row that they were not, and a file without the section does not
+    /// say, which `call-from-psps` refuses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autozygosity: Option<Autozygosity>,
+    /// **Each read group's misplacement table** (`read_stray.md` §3, §5, §6) — read by both calling
+    /// commands whenever the read-stray model is on, as it is by default. Written by
+    /// `estimate-parameters` for the deep samples' read groups and by `estimate-parameters`' first pass,
+    /// each row saying which ([`MisplacementReadGroupRow::fitted_by`]). Absent where neither wrote
+    /// it; then every read group's table is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub misplacement: Option<Misplacement>,
     /// How often a read slips a repeat, and what lengths a tract's chromosomes are spread over
     /// (spec §3.7).
     pub repeat_tracts: RepeatTracts,
@@ -1043,6 +1136,85 @@ pub struct SampleBatchRow {
 }
 
 // ---------------------------------------------------------------------
+// Genetic groups — each sample's share in each
+// ---------------------------------------------------------------------
+
+/// **How many genetic groups the cohort was split into, and each sample's share in each**
+/// (`doc/devel/ng/impl_plan/cohort_groups_prior.md` §6).
+///
+/// **One group is written with no rows**: `groups = 1` says the fit ran and found the cohort to
+/// be one group, and calling then judges every sample against the cohort pooled. With two or
+/// more, every sample of the run has one row, keyed by name as `[inbreeding]` is.
+///
+/// **The other keys are informational**, written by the fit for a reader and read by nothing: why
+/// there is one group, how many markers the fit used, and how far above the noise each axis stood.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PopulationStructure {
+    /// How many groups: at least 1.
+    pub groups: u32,
+    /// Why the cohort is one group, where it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The markers the fit used, after keeping one per stretch of genome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markers: Option<u64>,
+    /// **How far above the noise each axis of variation stands**: the leading eigenvalues of the
+    /// samples' similarity matrix with its diagonal set to zero, largest first, each divided by the
+    /// edge an axis must clear (the Wigner rule's: 1.5 times the largest eigenvalue pure noise
+    /// reaches). Each above one is an axis, up to the fit's limit of six, and `K` axes give
+    /// `K + 1` groups.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub eigenvalues_over_noise_edge: Vec<f64>,
+    /// The membership fit's rounds, and whether it stopped because the log-likelihood stopped
+    /// rising rather than at the round limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub converged: Option<bool>,
+    /// **How many times two groups found were merged** because they differed too little to be
+    /// worth separate priors (`cohort_groups_prior.md` §9.6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<u32>,
+    /// **Each pair of the final groups' F_ST**, pairs in order `(1, 2), (1, 3), …, (2, 3), …`;
+    /// where the groups were merged into one, the last two's. Hudson's, with the part the
+    /// frequencies' estimation noise adds taken off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fst_between_groups: Vec<f64>,
+    /// **The F_ST each pair must reach to be worth separate priors**, in the same order: above
+    /// it, the groups' own frequencies give their samples a closer prior than a merged one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub break_even_fst: Vec<f64>,
+    /// **Whether `[inbreeding]`'s fitted coefficients were measured against the groups'
+    /// frequencies** at the group markers — written only where every sample had reads enough to
+    /// be measured, rather than taken from the SNP/indel fit's homozygote
+    /// excess, which the pooled frequencies inflate (`cohort_groups_prior.md` §5). A supplied
+    /// coefficient is as given either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbreeding_against_groups: Option<bool>,
+    /// One row a sample when `groups` is 2 or more; none when it is 1.
+    #[serde(default)]
+    pub by_sample: Vec<MembershipRow>,
+}
+
+/// One sample's share in each group, in group order, summing to one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MembershipRow {
+    /// The sample's name, as the run's read-group table spells it.
+    pub sample: String,
+    /// One share a group, each a fraction in `[0, 1]`, summing to one.
+    pub membership: Vec<f64>,
+}
+
+impl MembershipRow {
+    /// The row's path in the file's own spelling, for a refusal that names it.
+    pub(super) fn path(&self) -> String {
+        format!("population_structure.by_sample[sample = {:?}]", self.sample)
+    }
+}
+
+// ---------------------------------------------------------------------
 // §3.5 — per sample, the inbreeding coefficient
 // ---------------------------------------------------------------------
 
@@ -1250,6 +1422,267 @@ pub struct RepeatTractsLeftOut {
 pub struct MisreadAfterRuns {
     /// One row per read group and entry of the table.
     pub entries: Vec<MisreadAfterRunRow>,
+}
+
+/// **`[misplacement]` — each read group's misplacement table** (`read_stray.md` §3.2, §5, §6).
+/// The default is the section with no row.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Misplacement {
+    /// One row a read group, by sample name and then the read group's index in its sample.
+    pub read_groups: Vec<MisplacementReadGroupRow>,
+    /// One row a class with an entry, in the read groups' order and then by class.
+    #[serde(default)]
+    pub classes: Vec<MisplacementClassRow>,
+}
+
+/// One read group's shape, how its table was fitted, its floor and its foreign share.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MisplacementReadGroupRow {
+    /// Its index among its sample's read groups, in the psp header's order: the same whatever
+    /// order the run named the psps in.
+    pub read_group: u32,
+    /// The sample it belongs to.
+    pub sample: String,
+    /// Its highest MAPQ, which defines its top class.
+    pub top_mapq: u8,
+    /// `B`, its fragment-length bound, in bases.
+    pub fragment_bound: u32,
+    /// Whether most of its reads are paired.
+    pub paired: bool,
+    /// `own_reads` (15 reads a position or more), `settled_sites` (shallower, in a cohort), or
+    /// why the table is absent: `shallow_alone`, `no_floor`, or [`FLOOR_NOT_CREDIBLE`].
+    pub fitted_from: String,
+    /// The sites the fit read.
+    pub sites: u64,
+    /// `φ`, its rate at the top class; absent where the table is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<f64>,
+    /// `s`, its foreign share without batches; absent where not fitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreign_share: Option<f64>,
+    /// What filled the read group's foreign slot: `floor`, `contamination`, or `none`.
+    pub foreign_share_from: String,
+    /// Which command wrote the row: [`FITTED_BY_ESTIMATE_PARAMETERS`] or [`FITTED_BY_FIRST_PASS`].
+    /// Missing reads as `first_pass`, which is what every row of a format-14 file is, and a
+    /// `first_pass` row is written without it.
+    #[serde(
+        default = "fitted_by_first_pass",
+        skip_serializing_if = "is_fitted_by_first_pass"
+    )]
+    pub fitted_by: String,
+    /// `E[1 − p]`, what the foreign share was divided by (`read_stray.md` §5.2): the cohort's mean
+    /// frequency of the reference allele, the sample left out, where the sample is homozygous for
+    /// the alternative. Written on `estimate_parameters` rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_reference_in_foreign: Option<f64>,
+    /// The census positions `expected_reference_in_foreign` was averaged over; 0 where it is the
+    /// stated 1/3. Written on `estimate_parameters` rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_in_foreign_positions: Option<u64>,
+}
+
+fn fitted_by_first_pass() -> String {
+    FITTED_BY_FIRST_PASS.to_owned()
+}
+
+fn is_fitted_by_first_pass(by: &str) -> bool {
+    by == FITTED_BY_FIRST_PASS
+}
+
+impl Misplacement {
+    /// **The rows `estimate-parameters` wrote, with their classes**: the deep read groups'
+    /// tables, floors and foreign shares (`read_stray_floor_in_census.md` §4.6).
+    #[must_use]
+    pub fn fitted_by_estimate_parameters(&self) -> Misplacement {
+        self.fitted_by(FITTED_BY_ESTIMATE_PARAMETERS)
+    }
+
+    /// **The rows `estimate-parameters`' first pass wrote, with their classes.**
+    #[must_use]
+    pub fn fitted_by_first_pass(&self) -> Misplacement {
+        self.fitted_by(FITTED_BY_FIRST_PASS)
+    }
+
+    /// **Each read group's class rows, in the section's order**, keyed by sample name and the
+    /// read group's index in its sample. Built once, so that a reader of every read group's
+    /// classes does not scan every class row for each read group: a cohort of a thousand samples
+    /// of five lanes holds 5,000 read-group rows and about 100,000 class rows.
+    #[must_use]
+    pub fn classes_by_read_group(
+        &self,
+    ) -> std::collections::HashMap<(&str, u32), Vec<&MisplacementClassRow>> {
+        let mut by_group: std::collections::HashMap<(&str, u32), Vec<&MisplacementClassRow>> =
+            std::collections::HashMap::new();
+        for class in &self.classes {
+            by_group
+                .entry((class.sample.as_str(), class.read_group))
+                .or_default()
+                .push(class);
+        }
+        by_group
+    }
+
+    /// The rows whose `fitted_by` is `by`, and the classes of their read groups.
+    fn fitted_by(&self, by: &str) -> Misplacement {
+        let read_groups: Vec<MisplacementReadGroupRow> = self
+            .read_groups
+            .iter()
+            .filter(|row| row.fitted_by == by)
+            .cloned()
+            .collect();
+        // A set, not a scan of the rows for each class ([`classes_by_read_group`] says why).
+        let kept: std::collections::HashSet<(&str, u32)> = read_groups
+            .iter()
+            .map(|row| (row.sample.as_str(), row.read_group))
+            .collect();
+        let classes = self
+            .classes
+            .iter()
+            .filter(|class| kept.contains(&(class.sample.as_str(), class.read_group)))
+            .cloned()
+            .collect();
+        Misplacement {
+            read_groups,
+            classes,
+        }
+    }
+}
+
+impl MisplacementClassRow {
+    /// **One row for each class `table` holds an entry for**, in class order, for read group
+    /// `read_group` (its index in its psp header) of `sample`. Both commands that write
+    /// `[misplacement]` write a table's classes through this.
+    #[must_use]
+    pub fn rows_of(
+        sample: &str,
+        read_group: u32,
+        table: &crate::parameter_estimation::misplacement_table::MisplacementTable,
+    ) -> Vec<MisplacementClassRow> {
+        use crate::parameter_estimation::misplacement_table::{
+            ClassWarrant, is_fingerprinted, mapq_part_of, placement_of,
+        };
+        table
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(k, entry)| {
+                let entry = entry.as_ref()?;
+                Some(MisplacementClassRow {
+                    sample: sample.to_owned(),
+                    read_group,
+                    mapq_part: mapq_part_of(k) as u8,
+                    mate: ["in_place", "elsewhere", "unpaired"][placement_of(k)].to_owned(),
+                    fingerprint: is_fingerprinted(k),
+                    chance: entry.chance,
+                    warrant: match entry.warrant {
+                        ClassWarrant::Fitted => "fitted",
+                        ClassWarrant::PooledOverMates => "pooled_over_mates",
+                        ClassWarrant::PooledOverFingerprinted => "pooled_over_fingerprinted",
+                        ClassWarrant::PooledOverReadGroups => "pooled_over_read_groups",
+                        ClassWarrant::Stated => "stated",
+                    }
+                    .to_owned(),
+                    reads: entry.reads,
+                })
+            })
+            .collect()
+    }
+}
+
+/// One class's entry in a read group's table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MisplacementClassRow {
+    /// The sample of the read group it belongs to.
+    pub sample: String,
+    /// The read group's index among its sample's read groups.
+    pub read_group: u32,
+    /// The class's MAPQ part: its band (MAPQ / 10), or 26 for the read group's top MAPQ.
+    pub mapq_part: u8,
+    /// `in_place`, `elsewhere` or `unpaired`.
+    pub mate: String,
+    /// Whether the class is of reads carrying the other copy's fingerprint (`read_stray.md` §3.5).
+    /// Written only when true; a file without it reads as false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fingerprint: bool,
+    /// `t_k`.
+    pub chance: f64,
+    /// `fitted`, `pooled_over_mates`, `pooled_over_fingerprinted`, `pooled_over_read_groups` or
+    /// `stated`.
+    pub warrant: String,
+    /// The reads it was measured on.
+    pub reads: f64,
+}
+
+/// **`[autozygosity]` — each sample's fitted model of autozygosity along its genome**
+/// (`local_autozygosity.md` §3.4, §4.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Autozygosity {
+    /// **The digest of the segments file `estimate-parameters` wrote beside this one**
+    /// (`segments_file.md`), which calling checks before it uses the file. `None` only in a file
+    /// written before 2027, which `call-from-psps` refuses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments_file: Option<String>,
+    /// One row a sample, in sample-name order, where each sample's inbreeding along the genome was
+    /// estimated under the fitted parameters. **No row says that the segments were found before the
+    /// fit**, duplicated and inbred ones together, from the psps' segment summaries.
+    pub by_sample: Vec<AutozygosityRow>,
+}
+
+impl Autozygosity {
+    /// **Whether the parameters describe each sample without its duplicated segments**, so that
+    /// they can be used only to call it without them too. The model of the rows looks for no
+    /// duplicated segment, and a cohort has one sample or more, so a file with rows had none left
+    /// out.
+    #[must_use]
+    pub fn fitted_without_duplicated_segments(&self) -> bool {
+        self.segments_file.is_some() && self.by_sample.is_empty()
+    }
+}
+
+/// One sample's fitted model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutozygosityRow {
+    /// The sample's name.
+    pub sample: String,
+    /// How long an autozygous segment lasts on average, in bases.
+    pub autozygous_segment_bp: f64,
+    /// How long a non-autozygous segment lasts on average, in bases.
+    pub non_autozygous_segment_bp: f64,
+    /// The share of the sample's sites in the autozygous state, each weighted by the distance it
+    /// stands for.
+    pub autozygous_share: f64,
+    /// The probability a site shows a heterozygote whatever the state.
+    pub false_heterozygote_rate: f64,
+    /// The share of the sample's sites in heterozygous clusters inside autozygous genome (part of
+    /// `autozygous_share`).
+    pub cluster_share: f64,
+    /// `cohort_frequency` or `own_genotype_frequencies`.
+    pub genotype_frequencies: String,
+    /// The biallelic SNP sites the model read.
+    pub sites: u64,
+    /// The segments handed to calling.
+    pub segments: u64,
+    /// **What the per-sample decision found** (spec §3.6): `segments`, `not_inbred`,
+    /// `untrustworthy`, or `declared` (the `[inbreeding]` coefficient the user declared).
+    pub outcome: String,
+    /// The evidence that the sample is inbred anywhere: the Bayesian information criterion's
+    /// difference between the model with no inbred region and the segment model. Above
+    /// `model::LEAST_EVIDENCE_OF_INBREEDING_PER_SITE` a site, with cohort frequencies, the sample
+    /// is inbred.
+    pub evidence_of_inbreeding: f64,
+    /// Reliability: the share of sites whose state is decided (probability ≤ 0.1 or ≥ 0.9).
+    pub decided_share: f64,
+    /// Reliability: expected moves between autozygous and non-autozygous genome per megabase.
+    pub expected_switches_per_mb: f64,
+    /// The segment model's log-likelihood gain over the model with no inbred region, per site.
+    pub likelihood_gain_per_site: f64,
+    /// Reliability: sites per megabase.
+    pub sites_per_mb: f64,
 }
 
 /// Where a base sits after the run a row names.
@@ -2072,6 +2505,29 @@ pub(crate) mod tests {
                     },
                 ],
             },
+            // Two groups, one sample mostly in each: the shape calling reads.
+            population_structure: Some(PopulationStructure {
+                groups: 2,
+                reason: None,
+                markers: Some(4_912),
+                eigenvalues_over_noise_edge: vec![2.072, 1.163, 0.35],
+                rounds: Some(37),
+                converged: Some(true),
+                merged: Some(1),
+                fst_between_groups: vec![0.214],
+                break_even_fst: vec![0.031],
+                inbreeding_against_groups: Some(true),
+                by_sample: vec![
+                    MembershipRow {
+                        sample: "TS-1".into(),
+                        membership: vec![0.9, 0.1],
+                    },
+                    MembershipRow {
+                        sample: AWKWARD_SAMPLE.into(),
+                        membership: vec![0.25, 0.75],
+                    },
+                ],
+            }),
             ordinary_site_prior: OrdinarySitePrior {
                 reference_concentration: 1.0,
                 alternative_concentration_total: 0.000_6,
@@ -2185,6 +2641,8 @@ pub(crate) mod tests {
                     in_stutter_tail: 2,
                 }],
             }),
+            autozygosity: None,
+            misplacement: None,
             // **Every entry for read group 1**, since a read group with rows needs all of them;
             // the first fitted with both standard errors, the rest defaulted without, so both
             // shapes of a row are in the file. The single-length entries carry their length twice
@@ -2524,6 +2982,185 @@ pub(crate) mod tests {
         assert_eq!(read, written);
     }
 
+    /// **`[misplacement]` survives the text**: written by `to_toml` and read back by `from_toml`,
+    /// with a read group's absent floor and foreign share left absent.
+    #[test]
+    fn the_misplacement_section_survives_the_text() {
+        let mut file = a_file_using_every_shape();
+        file.misplacement = Some(super::tests_support::a_misplacement_section());
+        let text = file.to_toml();
+        assert!(text.contains("[misplacement]"));
+        let read = ParametersFile::from_toml(&text).expect("the written file parses");
+        assert_eq!(read.misplacement, file.misplacement);
+        read.validate().expect("the section is valid");
+    }
+
+    /// **A `[misplacement]` number that is not a number is refused by name, not left unreadable**
+    /// (review 2026-12-23). The section's writer spelled its floats as Rust does, so a `NaN`
+    /// chance was written `NaN`, which TOML does not read: the file failed to parse, far from
+    /// its cause. Spelled `nan`, it parses and `validate` names the key.
+    #[test]
+    fn a_misplacement_number_that_is_not_a_number_is_refused_by_name() {
+        let mut file = a_file_using_every_shape();
+        let mut section = super::tests_support::a_misplacement_section();
+        section.classes[0].chance = f64::NAN;
+        file.misplacement = Some(section);
+        let text = file.to_toml();
+        assert!(text.contains("chance = nan"), "the class row in: {text}");
+        let read = ParametersFile::from_toml(&text).expect("the text parses");
+        match read.validate() {
+            Err(ParametersFileError::Meaningless { field, .. }) => {
+                assert_eq!(field, "misplacement.classes[0].chance");
+            }
+            other => panic!("a NaN chance was not refused by name: {other:?}"),
+        }
+    }
+
+    /// **Format 15's keys survive the text** (`read_stray_floor_in_census.md` §4.5): a row
+    /// `estimate-parameters` wrote keeps its `fitted_by`, its `E[1 − p]` and the positions that
+    /// rests on, beside first-pass rows written as they always were, without `fitted_by`.
+    #[test]
+    fn an_estimate_parameters_row_survives_the_text() {
+        let mut file = a_file_using_every_shape();
+        let mut section = super::tests_support::a_misplacement_section();
+        section
+            .read_groups
+            .push(super::tests_support::an_estimate_parameters_row());
+        file.misplacement = Some(section);
+        let text = file.to_toml();
+        let rows: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("foreign_share_from"))
+            .collect();
+        assert_eq!(rows.len(), 3, "{text}");
+        assert!(!rows[0].contains("fitted_by") && !rows[1].contains("fitted_by"));
+        assert!(rows[2].contains("fitted_by = \"estimate_parameters\""));
+        assert!(rows[2].contains("reference_in_foreign_positions = 1234"));
+        let read = ParametersFile::from_toml(&text).expect("the written file parses");
+        assert_eq!(read.misplacement, file.misplacement);
+        read.validate().expect("the section is valid at format 15");
+    }
+
+    /// **A format-14 section reads its rows as the first pass's**: written without `fitted_by`,
+    /// every row reads back `first_pass`, and the first pass's own filter keeps all of them while
+    /// `estimate-parameters`'s keeps none.
+    #[test]
+    fn a_row_without_fitted_by_reads_as_the_first_pass() {
+        let mut file = a_file_using_every_shape();
+        file.format_version = 14;
+        file.misplacement = Some(super::tests_support::a_misplacement_section());
+        let text = file.to_toml();
+        assert!(
+            text.lines()
+                .filter(|line| line.contains("foreign_share_from"))
+                .all(|row| !row.contains("fitted_by"))
+        );
+        let read = ParametersFile::from_toml(&text).expect("a format-14 file parses");
+        read.validate().expect("and is valid");
+        let section = read.misplacement.expect("the section is there");
+        assert!(
+            section
+                .read_groups
+                .iter()
+                .all(|row| row.fitted_by == FITTED_BY_FIRST_PASS)
+        );
+        assert_eq!(section.fitted_by_first_pass(), section);
+        let none = section.fitted_by_estimate_parameters();
+        assert!(none.read_groups.is_empty() && none.classes.is_empty());
+    }
+
+    /// **Each command's filter keeps its own rows and their classes**: a section holding one row
+    /// of each, with a class under each, splits into two sections of one row and one class.
+    #[test]
+    fn the_rows_split_by_the_command_that_wrote_them() {
+        let mut section = super::tests_support::a_misplacement_section();
+        section
+            .read_groups
+            .push(super::tests_support::an_estimate_parameters_row());
+        let mut theirs = section.classes[0].clone();
+        theirs.read_group = 1;
+        section.classes.push(theirs.clone());
+        let estimated = section.fitted_by_estimate_parameters();
+        assert_eq!(
+            estimated.read_groups,
+            vec![super::tests_support::an_estimate_parameters_row()]
+        );
+        assert_eq!(estimated.classes, vec![theirs]);
+        let first = section.fitted_by_first_pass();
+        assert_eq!(first.read_groups.len(), 2);
+        assert_eq!(first.classes, vec![section.classes[0].clone()]);
+    }
+
+    /// **A fingerprinted class survives the text, and an unfingerprinted one is written without the
+    /// field** (`read_stray.md` §3.5), so a table without fingerprinted classes reads as before.
+    #[test]
+    fn a_fingerprinted_misplacement_class_survives_the_text() {
+        let mut file = a_file_using_every_shape();
+        let mut section = super::tests_support::a_misplacement_section();
+        let unfingerprinted_text = {
+            let mut plain = a_file_using_every_shape();
+            plain.misplacement = Some(section.clone());
+            plain.to_toml()
+        };
+        assert!(!unfingerprinted_text.contains("fingerprint"));
+        let mut row = section.classes[0].clone();
+        row.fingerprint = true;
+        row.chance = 0.25;
+        section.classes.push(row);
+        file.misplacement = Some(section);
+        let text = file.to_toml();
+        assert!(text.contains("fingerprint = true"));
+        let read = ParametersFile::from_toml(&text).expect("the written file parses");
+        assert_eq!(read.misplacement, file.misplacement);
+    }
+
+    /// **`[autozygosity]` survives the text**: written by `to_toml` and read back by
+    /// `from_toml` to the same rows. Kept out of [`a_file_using_every_shape`], whose text is the
+    /// checked-in golden file and whose run-parameters round trip has no field for it (calling
+    /// reads the segments file, not this section).
+    #[test]
+    fn the_autozygosity_section_survives_the_text() {
+        let mut file = a_file_using_every_shape();
+        file.autozygosity = Some(Autozygosity {
+            segments_file: Some("0123456789abcdef".to_owned()),
+            by_sample: vec![AutozygosityRow {
+                sample: "plant_a".to_owned(),
+                autozygous_segment_bp: 812_345.0,
+                non_autozygous_segment_bp: 54_321.0,
+                autozygous_share: 0.875,
+                false_heterozygote_rate: 0.000_125,
+                cluster_share: 0.004_5,
+                genotype_frequencies: "cohort_frequency".to_owned(),
+                sites: 4_321,
+                segments: 17,
+                outcome: "segments".to_owned(),
+                evidence_of_inbreeding: 1_234.5,
+                decided_share: 0.9375,
+                expected_switches_per_mb: 0.5,
+                likelihood_gain_per_site: 0.03125,
+                sites_per_mb: 812.5,
+            }],
+        });
+        let text = file.to_toml();
+        assert!(text.contains("[autozygosity]"));
+        let read = ParametersFile::from_toml(&text).expect("reads back");
+        assert_eq!(read, file);
+        let fitted_without = |file: &ParametersFile| {
+            let section = file.autozygosity.as_ref().expect("the section");
+            section.fitted_without_duplicated_segments()
+        };
+        assert!(!fitted_without(&read));
+
+        // A fit without each sample's duplicated segments names the file and holds no row.
+        file.autozygosity = Some(Autozygosity {
+            segments_file: Some("0123456789abcdef".to_owned()),
+            by_sample: Vec::new(),
+        });
+        let text = file.to_toml();
+        assert_eq!(ParametersFile::from_toml(&text).expect("reads back"), file);
+        assert!(fitted_without(&file));
+    }
+
     /// **Every key and every spelling of the emitted file, pinned against a checked-in copy.**
     ///
     /// This is the test that makes the file's names a compatibility surface rather than an
@@ -2534,6 +3171,7 @@ pub(crate) mod tests {
     /// hand-written writer emits one-row-a-line inline tables and carries comments, and its
     /// golden file is `testdata/every_shape_as_written.toml`. What this one holds is the
     /// *names*, which are the same under either writer.
+
     #[test]
     fn the_whole_shape_emits_the_documented_toml() {
         let text = toml::to_string(&a_file_using_every_shape()).expect("serialises");
@@ -2603,6 +3241,28 @@ pub(crate) mod tests {
         assert_eq!(keys, written);
     }
 
+    /// The variable that lets the two tests that rewrite a golden file do so.
+    const REWRITE_GOLDEN_FILES: &str = "REWRITE_GOLDEN_FILES";
+
+    /// **Whether the run asked, by name, for the golden files to be rewritten**:
+    /// `REWRITE_GOLDEN_FILES=1` in its environment. `#[ignore]` alone is not that request:
+    /// `cargo test -- --include-ignored`, which runs the measurements, would rewrite both files
+    /// from whatever the tree holds, and the two tests that compare against them would then
+    /// pass by definition. Without the variable the rewriting tests write nothing and say so.
+    ///
+    /// The name does not begin with `PVC_`: those are the caller's switches, and the suite
+    /// refuses to run with one set
+    /// (`cli::environment_switches`, `the_tests_run_with_no_switch_set`).
+    // A note for the person who ran the test by name, printed only then.
+    #[allow(clippy::print_stderr)]
+    pub(crate) fn asked_to_rewrite_the_golden_files() -> bool {
+        let asked = std::env::var(REWRITE_GOLDEN_FILES).is_ok_and(|value| value == "1");
+        if !asked {
+            eprintln!("nothing rewritten: set {REWRITE_GOLDEN_FILES}=1 to rewrite the golden file");
+        }
+        asked
+    }
+
     /// **Rewrite `testdata/every_shape.toml` from the fixture.**
     ///
     /// Ignored, so it never runs in an ordinary suite: it makes
@@ -2611,11 +3271,16 @@ pub(crate) mod tests {
     /// shape, and read the resulting diff:
     ///
     /// ```text
-    /// cargo test --lib calling::parameters_file -- --ignored regenerate
+    /// REWRITE_GOLDEN_FILES=1 cargo test --lib calling::parameters_file -- --ignored regenerate
     /// ```
+    ///
+    /// **Without the variable it writes nothing** ([`asked_to_rewrite_the_golden_files`]).
     #[test]
     #[ignore = "rewrites the golden file; run deliberately after an intended shape change"]
     fn regenerate_the_golden_file() {
+        if !asked_to_rewrite_the_golden_files() {
+            return;
+        }
         let text = toml::to_string(&a_file_using_every_shape()).expect("serialises");
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/calling/parameters_file/testdata/every_shape.toml");
@@ -2649,6 +3314,7 @@ pub(crate) mod tests {
         assert_eq!(spelling(Warrant::Borrowed), "borrowed");
         assert_eq!(spelling(Warrant::Supplied), "supplied");
         assert_eq!(spelling(Warrant::Defaulted), "defaulted");
+        assert_eq!(spelling(Warrant::Recalibrated), "recalibrated");
 
         assert_eq!(
             spelling(ContaminationFittedFrom::ThisReadGroupsOwnReads),
@@ -3331,20 +3997,22 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
     /// Pinned so that bumping it is a deliberate act with a test to change, rather than a literal
     /// somebody edits in a fixture.
     #[test]
-    fn the_format_version_this_build_writes_is_ten() {
-        assert_eq!(FORMAT_VERSION, 10);
-        assert_eq!(a_file_using_every_shape().format_version, 10);
+    fn the_format_version_this_build_writes_is_fifteen() {
+        assert_eq!(FORMAT_VERSION, 15);
+        assert_eq!(a_file_using_every_shape().format_version, 15);
     }
 
-    /// **A version-3 file reads, with both informational tables absent** — the fixture with its
-    /// version set back, the two tables and format 5's key taken out of its text, and the outlier
-    /// weight at the 0.20 a build before format 6 recorded — and passes a run's checks; **a
-    /// version-11 file is refused**; and a version-3 build's reader, which knows neither table,
-    /// would refuse a version-4 file rather than misread it: every table refuses a key it does not
-    /// know, so the written text of either table, put in a file whose shape lacks it, is refused
-    /// naming the key.
+    /// **A version-3 file still parses, with both informational tables absent** — the fixture
+    /// with its version set back, the two tables and format 5's key taken out of its text, and the
+    /// outlier weight at the 0.20 a build before format 6 recorded — **but a run refuses it at
+    /// its `format_version`**, as it refuses a version-11 file: since 2026-12-09 every file
+    /// before version 12 carries a multiplier fitted before base-quality recalibration, which
+    /// would count the same errors twice. **A version-16 file is refused** too; and a version-3
+    /// build's reader, which knows neither table, would refuse a version-4 file rather than
+    /// misread it: every table refuses a key it does not know, so the written text of either
+    /// table, put in a file whose shape lacks it, is refused naming the key.
     #[test]
-    fn a_version_three_file_reads_without_the_tables_and_a_version_eleven_file_is_refused() {
+    fn a_file_before_version_twelve_parses_and_is_refused_and_a_version_sixteen_file_is_refused() {
         let mut version_three = a_file_using_every_shape();
         version_three.format_version = 3;
         version_three.ordinary_site_prior.fitted_density = None;
@@ -3352,6 +4020,7 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
         version_three.repeat_tracts_left_out = None;
         version_three.misread_after_runs = None;
         version_three.snp_indel_fit = None;
+        version_three.population_structure = None;
         version_three
             .repeat_tracts
             .stutter_multiplier_by_read_group
@@ -3368,13 +4037,41 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
         assert_eq!(read, version_three);
         assert!(read.ordinary_site_prior.fitted_density.is_none());
         assert!(read.duplicated_positions.is_none());
-        read.validate()
-            .expect("a version-3 file passes the checks a run applies");
+        let refusal = read
+            .validate()
+            .expect_err("a version-3 file predates recalibration");
+        assert!(
+            matches!(
+                &refusal,
+                ParametersFileError::Meaningless { field, problem }
+                    if field == "format_version"
+                        && problem.starts_with("is 3, from before base-quality recalibration")
+            ),
+            "{refusal:?}"
+        );
 
         let mut version_eleven = a_file_using_every_shape();
         version_eleven.format_version = 11;
         let read = ParametersFile::from_toml(&version_eleven.to_toml())
             .expect("a version-11 file with this build's keys parses");
+        let refusal = read
+            .validate()
+            .expect_err("a version-11 file predates recalibration");
+        assert!(
+            matches!(
+                &refusal,
+                ParametersFileError::Meaningless { field, problem }
+                    if field == "format_version"
+                        && problem.starts_with("is 11, from before base-quality recalibration")
+                        && problem.contains("count the same errors twice")
+            ),
+            "{refusal:?}"
+        );
+
+        let mut version_sixteen = a_file_using_every_shape();
+        version_sixteen.format_version = 16;
+        let read = ParametersFile::from_toml(&version_sixteen.to_toml())
+            .expect("a version-16 file with this build's keys parses");
         assert!(matches!(
             read.validate(),
             Err(ParametersFileError::Meaningless { field, .. }) if field == "format_version"
@@ -3408,5 +4105,79 @@ repeat_tract_outlier_weight = { value = 0.20, warrant = "defaulted" }
         without.ordinary_site_prior.fitted_density = None;
         without.duplicated_positions = None;
         assert_eq!(with.what_the_run_fitted(), without.what_the_run_fitted());
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::{Misplacement, MisplacementClassRow, MisplacementReadGroupRow};
+
+    /// A row `estimate-parameters` wrote: read group 1 of `plant_a`, fitted from its own reads,
+    /// with its `E[1 − p]` and the positions it rests on.
+    pub(crate) fn an_estimate_parameters_row() -> MisplacementReadGroupRow {
+        MisplacementReadGroupRow {
+            read_group: 1,
+            sample: "plant_a".to_owned(),
+            top_mapq: 60,
+            fragment_bound: 612,
+            paired: true,
+            fitted_from: "own_reads".to_owned(),
+            sites: 98_765,
+            floor: Some(0.000_2),
+            foreign_share: Some(0.000_6),
+            foreign_share_from: "floor".to_owned(),
+            fitted_by: super::FITTED_BY_ESTIMATE_PARAMETERS.to_owned(),
+            expected_reference_in_foreign: Some(1.0 / 3.0),
+            reference_in_foreign_positions: Some(1_234),
+        }
+    }
+
+    /// A `[misplacement]` section as the first pass writes it: one shallow cohort read group
+    /// fitted from settled sites, and one absent.
+    pub(crate) fn a_misplacement_section() -> Misplacement {
+        Misplacement {
+            read_groups: vec![
+                MisplacementReadGroupRow {
+                    read_group: 0,
+                    sample: "plant_a".to_owned(),
+                    top_mapq: 60,
+                    fragment_bound: 612,
+                    paired: true,
+                    fitted_from: "settled_sites".to_owned(),
+                    sites: 81_234,
+                    floor: Some(0.000_125),
+                    foreign_share: None,
+                    foreign_share_from: "none".to_owned(),
+                    fitted_by: crate::calling::parameters_file::FITTED_BY_FIRST_PASS.to_owned(),
+                    expected_reference_in_foreign: None,
+                    reference_in_foreign_positions: None,
+                },
+                MisplacementReadGroupRow {
+                    read_group: 0,
+                    sample: "plant_b".to_owned(),
+                    top_mapq: 60,
+                    fragment_bound: 1_500,
+                    paired: false,
+                    fitted_from: "shallow_alone".to_owned(),
+                    sites: 0,
+                    floor: None,
+                    foreign_share: None,
+                    foreign_share_from: "none".to_owned(),
+                    fitted_by: crate::calling::parameters_file::FITTED_BY_FIRST_PASS.to_owned(),
+                    expected_reference_in_foreign: None,
+                    reference_in_foreign_positions: None,
+                },
+            ],
+            classes: vec![MisplacementClassRow {
+                sample: "plant_a".to_owned(),
+                read_group: 0,
+                mapq_part: 2,
+                mate: "in_place".to_owned(),
+                fingerprint: false,
+                chance: 0.052_5,
+                warrant: "fitted".to_owned(),
+                reads: 12_345.0,
+            }],
+        }
     }
 }

@@ -44,9 +44,9 @@ Three choices keep the count from mistaking something else for a misread.
   and its insertions and deletions (one each), not counting that base itself.
 - *Counted base*: a base that passes the caller's read filter and the other-differences limit, at
   a position not dropped.
-- *Recalibrated error*: for a stated quality, its stated error times its group's ratio of counted
-  mismatches to the mismatches the stated qualities predict (§3.3). For a group of one quality, that
-  is the mismatches among counted bases of that quality divided by their number.
+- *Recalibrated error*: for a stated quality, its measured rate (mismatches among counted bases of
+  that quality), pulled toward a parabola fitted over all qualities, harder the fewer mismatches it
+  has (spec §3.3; revised 2026-12-09).
 
 ## 2. What was measured (tomato, 2026-12-09)
 
@@ -127,9 +127,8 @@ The exact rules are in the spec, [`base_quality_recalibration.md`](../spec/base_
 - Each remaining read with at most 2 other differences adds its base to its read group's tally at
   its stated quality.
 - The table is the identity if the sample averages fewer than 15 reads a position over the blocks,
-  or if the read group has fewer than 100 counted mismatches. Otherwise adjacent qualities are
-  grouped until each group has 100 mismatches, each group's ratio multiplies its stated errors, the
-  errors are made non-increasing in quality, quality 0 stays at error 1, and no error is raised
+  or if the read group has fewer than 100 counted mismatches. Otherwise each counted quality keeps
+  its measured rate pulled toward a parabola by how few mismatches it has (spec §3.3), the errors are made non-increasing in quality, quality 0 stays at error 1, and no error is raised
   above ¾.
 
 A read's other differences need its mismatches with their qualities and its CIGAR (the alignment's
@@ -152,9 +151,9 @@ same read, and its doc comment says why it differs.
   The combination with mapping quality (the worse of the two) is unchanged.
   - **Quality 0 stays at error 1** (spec §3.3, step 5).
   - **The table must not make a lower quality less wrong than a higher one.** `open_record.rs:1296`
-    takes the lowest quality over several bases and converts that one. After grouping (§3.3), the
-    table's errors are made non-increasing in stated quality (a group whose rate falls below the
-    next-higher group's takes that group's rate), so the lowest quality still gives the largest
+    takes the lowest quality over several bases and converts that one. After the pull (§3.3), the
+    table's errors are made non-increasing in stated quality (a quality whose rate falls below a
+    higher quality's takes that rate), so the lowest quality still gives the largest
     error.
 - **The error-rate scale becomes 1.** With the table applied when the quality is converted, multiplying again by the
   fitted scale would undo it: the fit's rate includes the mismatches the read filter excludes. When
@@ -175,8 +174,8 @@ same read, and its doc comment says why it differs.
    is written, where the table can no longer be applied. *Recommended.*
 2. **The 15-read rule looks at the sample's depth, not the read group's.** The two-read rule
    separates the sample's variants from misreads, and that depends on how many reads the sample has
-   at a position, from all its read groups. A read group too small to fill its table still gets one
-   through the grouping in §3.3; a read group with fewer than 100 counted mismatches in total keeps
+   at a position, from all its read groups. A read group with qualities too sparse to measure alone still
+   gets a table through the curve in §3.3; a read group with fewer than 100 counted mismatches in total keeps
    its stated qualities. *Recommended.* This refines the rule as agreed on 2026-12-08, which was
    worded per read group; for a sample with one read group the two are the same.
 3. **The cap of 30 reads a position.** At 300 reads, the two-read rule would drop nearly every
@@ -250,8 +249,8 @@ On the laptop unless the owner approves rick:
 - **Depth invariance:** HG002 at 30x, and the trio's 300x thinned to 15, 30, 60, 300 reads a
   position: the table must agree across depths within 0.1 Phred units at every quality with more
   than 1,000 counted mismatches.
-- **Unbinned qualities:** the same on a sample with 40 quality values, checking the grouping of
-  §3.3.
+- **Unbinned qualities:** the same on a sample with 40 quality values, checking the curve and the
+  pull of §3.3.
 
 ### Milestone G — the accuracy checks
 

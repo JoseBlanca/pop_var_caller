@@ -84,6 +84,8 @@
 //! but in [`crate::types`], with the rest of ng's shared vocabulary.
 
 #[cfg(test)]
+mod freq_loop_probe;
+#[cfg(test)]
 mod genotype_table_parity;
 #[cfg(test)]
 mod loop_parity;
@@ -91,17 +93,21 @@ mod loop_parity;
 mod quality_parity;
 
 pub mod allele_candidates;
+pub mod census_site_copies;
 pub mod evidence_shaping;
 pub mod genotype_prior;
 pub mod genotype_table;
 pub mod inference;
 pub mod likelihood;
+pub mod misplacement_collector;
 pub mod parameters_file;
 pub mod quality;
+pub mod read_stray;
 pub mod run_parameters;
 
 mod candidate_alleles;
 mod frozen_parameters;
+pub mod local_inbreeding;
 mod locus_evidence;
 mod locus_inference;
 mod scratch;
@@ -128,6 +134,8 @@ pub use locus_inference::{LocusInference, RepeatTractProvenance, SampleGenotypeC
 // lint does not count.
 #[allow(unused_imports)]
 pub(crate) use scratch::EmissionCost;
+#[cfg(test)]
+pub(crate) use scratch::GroupTermBuffers;
 pub use scratch::{CallingScratch, UNWRITTEN_SCRATCH_VALUE};
 pub(crate) use scratch::{CohortSummingBuffers, SampleScoringBuffers};
 

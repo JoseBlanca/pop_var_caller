@@ -36,6 +36,7 @@ use crate::neighbour_evidence::stage::NeighbourEvidenceDecision;
 use crate::neighbour_evidence::windows::{MarginThinning, WindowSizes};
 use crate::region_typing::GenomeRegions;
 use crate::regions::{ContigBounds, Region};
+use crate::segment_detection::file::{DuplicatedSegment, DuplicatedSegments};
 use crate::types::{InbreedingF, Ploidy};
 use crate::vcf::header::{HeaderContig, VcfHeaderMetadata};
 use crate::window_coverage::SampleHistogram;
@@ -48,7 +49,10 @@ pub const RESUME_FILE_NAME: &str = "resume.json";
 pub const HISTOGRAMS_FILE_NAME: &str = "coverage-histograms.tsv";
 
 /// **The manifest's own layout**, raised whenever a field is added, removed or read differently.
-const RESUME_FORMAT: u32 = 1;
+///
+/// 2: the samples' duplicated segments and the filter's model for them are always written, so that a
+/// manifest without them is refused and not read as a run without segments.
+const RESUME_FORMAT: u32 = 2;
 
 /// **Everything a resumed run needs besides the spill**, read back from a scratch directory.
 pub struct ResumePoint {
@@ -113,6 +117,7 @@ pub fn save(
             target_fdr_bits: asked_for.target_fdr.get().to_bits(),
             tag_instead_of_dropping: asked_for.tag_instead_of_dropping,
             window_bases: asked_for.window_bases,
+            carriers_are_left_out: asked_for.carriers_are_left_out,
         },
         header: HeaderParts::of(metadata),
         refinement: metadata.neighbour_evidence().map(RefinementParts::of),
@@ -139,23 +144,27 @@ pub fn save(
 /// check, or if there is no spill.
 pub fn load(directory: &Path) -> Result<ResumePoint, ResumeError> {
     let manifest_path = directory.join(RESUME_FILE_NAME);
-    let manifest: Manifest = {
-        let file = File::open(&manifest_path).map_err(|source| ResumeError::Read {
-            path: manifest_path.clone(),
-            source,
-        })?;
-        serde_json::from_reader(BufReader::new(file)).map_err(|source| ResumeError::Manifest {
-            path: manifest_path.clone(),
-            source,
-        })?
+    let malformed = |source| ResumeError::Manifest {
+        path: manifest_path.clone(),
+        source,
     };
-    if manifest.resume_format != RESUME_FORMAT {
+    let file = File::open(&manifest_path).map_err(|source| ResumeError::Read {
+        path: manifest_path.clone(),
+        source,
+    })?;
+    // **The layout is read before the rest**, which another layout may lack or spell otherwise.
+    let fields: serde_json::Value =
+        serde_json::from_reader(BufReader::new(file)).map_err(malformed)?;
+    if let Some(found) = fields["resume_format"].as_u64()
+        && found != u64::from(RESUME_FORMAT)
+    {
         return Err(ResumeError::OtherFormat {
             what: "resume manifest",
-            found: manifest.resume_format,
+            found: u32::try_from(found).unwrap_or(u32::MAX),
             expected: RESUME_FORMAT,
         });
     }
+    let manifest: Manifest = serde_json::from_value(fields).map_err(malformed)?;
     if manifest.spill_format != SPILL_FORMAT {
         return Err(ResumeError::OtherFormat {
             what: "spill",
@@ -182,6 +191,7 @@ pub fn load(directory: &Path) -> Result<ResumePoint, ResumeError> {
             .map_err(|why| invalid("the target FDR", why.to_string()))?,
         tag_instead_of_dropping: manifest.hidden_dup.tag_instead_of_dropping,
         window_bases: manifest.hidden_dup.window_bases,
+        carriers_are_left_out: manifest.hidden_dup.carriers_are_left_out,
     };
     let samples = manifest.header.sample_names.len();
     if inbreeding.len() != samples {
@@ -318,6 +328,7 @@ struct HiddenDupAsked {
     target_fdr_bits: u64,
     tag_instead_of_dropping: bool,
     window_bases: u64,
+    carriers_are_left_out: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -421,6 +432,44 @@ struct RefinementParts {
     margin_density_thousandths: Option<u32>,
     path_agreement_bits: u64,
     reads_in_draw: bool,
+    /// Each sample's duplicated segments, in the run's sample order, so that the
+    /// resumed run too leaves each sample as calling wrote it inside its own. Empty for a run given
+    /// none.
+    duplicated: Vec<Vec<DuplicatedParts>>,
+}
+
+/// One duplicated segment of one sample; positions 1-based, both ends inside.
+#[derive(Serialize, Deserialize)]
+struct DuplicatedParts {
+    contig: u32,
+    first: u64,
+    last: u64,
+    copies_bits: u64,
+    probability_bits: u64,
+}
+
+impl DuplicatedParts {
+    fn of(contig: u32, segment: &DuplicatedSegment) -> Self {
+        Self {
+            contig,
+            first: segment.first,
+            last: segment.last,
+            copies_bits: segment.copies.to_bits(),
+            probability_bits: segment.probability.to_bits(),
+        }
+    }
+
+    fn into_segment(self) -> (u32, DuplicatedSegment) {
+        (
+            self.contig,
+            DuplicatedSegment {
+                first: self.first,
+                last: self.last,
+                copies: f64::from_bits(self.copies_bits),
+                probability: f64::from_bits(self.probability_bits),
+            },
+        )
+    }
 }
 
 impl RefinementParts {
@@ -440,6 +489,16 @@ impl RefinementParts {
                 .map(|thinning| thinning.thousandths_per_kb.get()),
             path_agreement_bits: decision.path_agreement.get().to_bits(),
             reads_in_draw: decision.reads_in_draw,
+            duplicated: decision
+                .duplicated
+                .iter()
+                .map(|sample| {
+                    sample
+                        .iter()
+                        .map(|(contig, segment)| DuplicatedParts::of(contig, segment))
+                        .collect()
+                })
+                .collect(),
         }
     }
 
@@ -453,6 +512,21 @@ impl RefinementParts {
                 what: "the phase path agreement".to_string(),
                 why: "not a share in (0, 1]".to_string(),
             })?;
+        let duplicated: Vec<DuplicatedSegments> = self
+            .duplicated
+            .into_iter()
+            .map(|sample| {
+                DuplicatedSegments::from_segments(
+                    sample.into_iter().map(DuplicatedParts::into_segment),
+                )
+            })
+            .collect();
+        if !duplicated.is_empty() && duplicated.len() != inbreeding.len() {
+            return Err(ResumeError::Invalid {
+                what: "the duplicated segments".to_string(),
+                why: format!("{} for {} samples", duplicated.len(), inbreeding.len()),
+            });
+        }
         Ok(NeighbourEvidenceDecision {
             ran: self.ran,
             why: self.why,
@@ -477,6 +551,7 @@ impl RefinementParts {
             // The memory check is not kept: a resumed run reads its own limit, and names its own
             // scratch directory.
             memory_watch: crate::neighbour_evidence::peak::MemoryWatch::default(),
+            duplicated: duplicated.into(),
         })
     }
 }

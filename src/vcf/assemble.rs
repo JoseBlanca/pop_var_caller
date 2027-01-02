@@ -82,8 +82,9 @@ pub struct SampleEvidenceForOutput {
     /// **Each written allele's shared differences in this sample** — `(written allele,
     /// positions)`, from the merge's
     /// [`SampleSupport::shared_differences`](crate::cohort_observation::SampleSupport::shared_differences)
-    /// renumbered as the locus's table numbers its alleles. Empty at most loci.
-    pub shared_differences: Vec<(usize, Box<[u32]>)>,
+    /// renumbered as the locus's table numbers its alleles (`allele` is the written allele),
+    /// with each pair's mask. Empty at most loci.
+    pub shared_differences: Vec<crate::cohort_observation::AlleleSharedDifferences>,
 }
 
 /// **Everything a record needs that the called locus does not already carry.**
@@ -545,22 +546,13 @@ fn drop_alternatives_no_sample_calls(
     flank_deletions: &mut Vec<FlankDeletion>,
     read_alleles: &mut RecordReadAlleles,
 ) {
-    // The reference allele is never dropped: it is the bases the record's span spells, and
-    // `VcfRecord::new` refuses a record without one.
-    let mut kept = vec![false; alleles.len()];
-    kept[0] = true;
-    let mut any_named = false;
-    for column in sample_columns.iter() {
-        if let Some(genotype) = column.call.genotype() {
-            for allele in genotype.alleles() {
-                any_named = true;
-                // PANIC-FREE: `VcfRecord::new` asserts the same bound a few lines later, and
-                // every genotype here was built over this very allele table.
-                kept[usize::from(allele.get())] = true;
-            }
-        }
-    }
-    if !any_named || kept.iter().all(|k| *k) {
+    let kept = alleles_the_genotypes_name(
+        sample_columns
+            .iter()
+            .filter_map(|column| column.call.genotype()),
+        alleles.len(),
+    );
+    if kept.iter().all(|k| *k) {
         return;
     }
 
@@ -635,6 +627,52 @@ fn drop_alternatives_no_sample_calls(
     });
     // A read allele on a dropped alternative goes with it (read phase spec §2.3, step 2).
     read_alleles.renumber(&renumbered);
+}
+
+/// Which of a locus's alleles its record keeps: the reference, and every alternative some written
+/// genotype names — or all of them where no sample is written with a genotype (see
+/// [`drop_alternatives_no_sample_calls`]).
+fn alleles_the_genotypes_name<'a>(
+    written_genotypes: impl Iterator<Item = &'a Genotype>,
+    allele_count: usize,
+) -> Vec<bool> {
+    // The reference allele is never dropped: it is the bases the record's span spells, and
+    // `VcfRecord::new` refuses a record without one.
+    let mut kept = vec![false; allele_count];
+    kept[0] = true;
+    let mut any_named = false;
+    for genotype in written_genotypes {
+        for allele in genotype.alleles() {
+            any_named = true;
+            // PANIC-FREE: `VcfRecord::new` asserts the same bound on the record these genotypes
+            // go into, and every one was built over this very allele table.
+            kept[usize::from(allele.get())] = true;
+        }
+    }
+    if !any_named {
+        kept.fill(true);
+    }
+    kept
+}
+
+/// **The candidates a called locus's record writes**, as indices into its candidate table: the
+/// record's allele `i` is the `i`-th of them.
+#[must_use]
+pub fn candidates_the_record_writes(locus: &LocusInference) -> Vec<usize> {
+    let written_genotypes = locus.per_sample.iter().filter_map(|call| match call {
+        SampleGenotypeCall::Called {
+            genotype,
+            reads_were_uninformative: false,
+            ..
+        } => Some(genotype),
+        // Written `./.` ([`written_call`]).
+        SampleGenotypeCall::Called { .. } | SampleGenotypeCall::Missing => None,
+    });
+    alleles_the_genotypes_name(written_genotypes, locus.alleles().len())
+        .into_iter()
+        .enumerate()
+        .filter_map(|(candidate, kept)| kept.then_some(candidate))
+        .collect()
 }
 
 /// **A sample's rows over the alleles the record keeps**: only the genotypes whose alleles are all
@@ -722,14 +760,16 @@ fn het_shared_differences_of(
             continue;
         }
         het.testable_samples += 1;
-        if let Some((_, positions)) = sample
+        if let Some(held) = sample
             .shared_differences
             .iter()
-            .find(|(allele, _)| *allele == alternative)
+            .find(|held| held.allele == alternative)
         {
             // PANIC-FREE: a run's samples are counted in a `u32` everywhere downstream.
             let index = u32::try_from(index).expect("a run's samples are counted in a u32");
-            het.samples.push((index, positions.clone()));
+            het.samples.push((index, held.positions.clone()));
+            het.pair_masks
+                .push(held.pair_masks.clone().into_boxed_slice());
         }
     }
     het

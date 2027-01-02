@@ -1,0 +1,478 @@
+# parts A: 2736193 low-depth carrier genotypes of variants called in 1 to 3 accessions
+# 3x: 1270872 carrier genotypes, 1270872 in accessions at twice the level's depth or more
+# 10x: 1465321 carrier genotypes, 211448 in accessions at twice the level's depth or more
+
+## kind=snp carriers=1: per level, build, QUAL band: carrier genotypes; then for each yardstick confirmed, not confirmed, not judged, % not confirmed
+level	build	band	n	same_C	same_U	same_nj	same_%U	other_C	other_U	other_nj	other_%U	reads_C	reads_U	reads_nj	reads_%U
+3x	main	<10	6926	5101	693	1132	12.0	4810	731	1385	13.2	5997	261	668	4.2
+3x	main	10-15	4456	3676	267	513	6.8	3497	331	628	8.6	4140	56	260	1.3
+3x	main	15-20	10256	9065	376	815	4.0	8736	439	1081	4.8	9899	71	286	0.7
+3x	main	20-30	13979	11463	492	2024	4.1	10896	569	2514	5.0	13138	82	759	0.6
+3x	main	30-50	18410	17021	528	861	3.0	16618	620	1172	3.6	18059	29	322	0.2
+3x	main	>=50	39341	37114	945	1282	2.5	36078	999	2264	2.7	38416	133	792	0.3
+3x	main	all	93368	83440	3301	6627	3.8	80635	3689	9044	4.4	89649	632	3087	0.7
+3x	principled	<10	802	332	299	171	47.4	344	299	159	46.5	511	116	175	18.5
+3x	principled	10-15	1506	967	261	278	21.3	1008	263	235	20.7	1216	100	190	7.6
+3x	principled	15-20	3366	2294	473	599	17.1	2424	452	490	15.7	2863	191	312	6.3
+3x	principled	20-30	5683	3455	1255	973	26.6	3651	1237	795	25.3	4668	333	682	6.7
+3x	principled	30-50	23934	18724	1501	3709	7.4	19602	1344	2988	6.4	22374	301	1259	1.3
+3x	principled	>=50	60059	54863	1777	3419	3.1	56352	1611	2096	2.8	58865	123	1071	0.2
+3x	principled	all	95350	80635	5566	9149	6.5	83381	5206	6763	5.9	90497	1164	3689	1.3
+10x	main	<10	228	102	29	97	22.1	59	72	97	55.0	149	11	68	6.9
+10x	main	10-15	144	86	16	42	15.7	60	36	48	37.5	107	9	28	7.8
+10x	main	15-20	175	114	15	46	11.6	87	35	53	28.7	153	1	21	0.6
+10x	main	20-30	274	191	26	57	12.0	130	73	71	36.0	231	5	38	2.1
+10x	main	30-50	597	528	18	51	3.3	382	153	62	28.6	570	1	26	0.2
+10x	main	>=50	11122	10849	129	144	1.2	10296	643	183	5.9	11006	41	75	0.4
+10x	main	all	12540	11870	233	437	1.9	11014	1012	514	8.4	12216	68	256	0.6
+10x	principled	<10	61	9	38	14	80.9	13	33	15	71.7	24	15	22	38.5
+10x	principled	10-15	84	21	38	25	64.4	30	29	25	49.2	49	11	24	18.3
+10x	principled	15-20	88	10	45	33	81.8	24	32	32	57.1	43	12	33	21.8
+10x	principled	20-30	209	32	94	83	74.6	55	76	78	58.0	108	29	72	21.2
+10x	principled	30-50	427	163	131	133	44.6	222	82	123	27.0	330	22	75	6.2
+10x	principled	>=50	11857	10753	845	259	7.3	11498	171	188	1.5	11730	29	98	0.2
+10x	principled	all	12726	10988	1191	547	9.8	11842	423	461	3.4	12284	118	324	1.0
+
+## kind=indel carriers=1: per level, build, QUAL band: carrier genotypes; then for each yardstick confirmed, not confirmed, not judged, % not confirmed
+level	build	band	n	same_C	same_U	same_nj	same_%U	other_C	other_U	other_nj	other_%U	reads_C	reads_U	reads_nj	reads_%U
+3x	main	<10	790	614	43	133	6.5	592	34	164	5.4	0	0	790	.
+3x	main	10-15	277	224	17	36	7.1	221	16	40	6.8	0	0	277	.
+3x	main	15-20	306	229	20	57	8.0	217	22	67	9.2	0	0	306	.
+3x	main	20-30	866	654	55	157	7.8	619	58	189	8.6	0	0	866	.
+3x	main	30-50	882	745	27	110	3.5	739	28	115	3.7	0	0	882	.
+3x	main	>=50	3315	2792	168	355	5.7	2739	176	400	6.0	0	0	3315	.
+3x	main	all	6436	5258	330	848	5.9	5127	334	975	6.1	0	0	6436	.
+3x	principled	<10	484	331	27	126	7.5	336	34	114	9.2	0	0	484	.
+3x	principled	10-15	221	169	15	37	8.2	170	17	34	9.1	0	0	221	.
+3x	principled	15-20	320	237	25	58	9.5	246	22	52	8.2	0	0	320	.
+3x	principled	20-30	827	589	54	184	8.4	616	60	151	8.9	0	0	827	.
+3x	principled	30-50	868	724	42	102	5.5	731	45	92	5.8	0	0	868	.
+3x	principled	>=50	3253	2745	156	352	5.4	2771	172	310	5.8	0	0	3253	.
+3x	principled	all	5973	4795	319	859	6.2	4870	350	753	6.7	0	0	5973	.
+10x	main	<10	25	11	4	10	26.7	10	6	9	37.5	0	0	25	.
+10x	main	10-15	13	10	1	2	9.1	5	4	4	44.4	0	0	13	.
+10x	main	15-20	12	10	1	1	9.1	10	1	1	9.1	0	0	12	.
+10x	main	20-30	29	21	0	8	0.0	14	2	13	12.5	0	0	29	.
+10x	main	30-50	38	32	1	5	3.0	30	4	4	11.8	0	0	38	.
+10x	main	>=50	673	586	36	51	5.8	554	70	49	11.2	0	0	673	.
+10x	main	all	790	670	43	77	6.0	623	87	80	12.3	0	0	790	.
+10x	principled	<10	4	0	2	2	100.0	0	2	2	100.0	0	0	4	.
+10x	principled	10-15	9	3	1	5	25.0	4	1	4	20.0	0	0	9	.
+10x	principled	15-20	16	7	5	4	41.7	8	4	4	33.3	0	0	16	.
+10x	principled	20-30	33	18	6	9	25.0	19	6	8	24.0	0	0	33	.
+10x	principled	30-50	34	17	8	9	32.0	21	5	8	19.2	0	0	34	.
+10x	principled	>=50	692	586	58	48	9.0	617	29	46	4.5	0	0	692	.
+10x	principled	all	788	631	80	77	11.3	669	47	72	6.6	0	0	788	.
+
+## kind=repeat carriers=1: per level, build, QUAL band: carrier genotypes; then for each yardstick confirmed, not confirmed, not judged, % not confirmed
+level	build	band	n	same_C	same_U	same_nj	same_%U	other_C	other_U	other_nj	other_%U	reads_C	reads_U	reads_nj	reads_%U
+3x	main	<10	325	244	14	67	5.4	211	13	101	5.8	0	0	325	.
+3x	main	10-15	215	166	15	34	8.3	139	15	61	9.7	0	0	215	.
+3x	main	15-20	160	125	4	31	3.1	115	4	41	3.4	0	0	160	.
+3x	main	20-30	257	204	8	45	3.8	176	7	74	3.8	0	0	257	.
+3x	main	30-50	299	258	8	33	3.0	237	7	55	2.9	0	0	299	.
+3x	main	>=50	4813	3589	241	983	6.3	3215	226	1372	6.6	0	0	4813	.
+3x	main	all	6069	4586	290	1193	5.9	4093	272	1704	6.2	0	0	6069	.
+3x	principled	<10	277	185	9	83	4.6	210	9	58	4.1	0	0	277	.
+3x	principled	10-15	157	103	5	49	4.6	119	5	33	4.0	0	0	157	.
+3x	principled	15-20	179	129	9	41	6.5	140	10	29	6.7	0	0	179	.
+3x	principled	20-30	288	193	12	83	5.9	223	12	53	5.1	0	0	288	.
+3x	principled	30-50	436	342	17	77	4.7	368	19	49	4.9	0	0	436	.
+3x	principled	>=50	4558	3025	243	1290	7.4	3370	258	930	7.1	0	0	4558	.
+3x	principled	all	5895	3977	295	1623	6.9	4430	313	1152	6.6	0	0	5895	.
+10x	main	<10	19	7	5	7	41.7	7	5	7	41.7	0	0	19	.
+10x	main	10-15	8	4	1	3	20.0	2	1	5	33.3	0	0	8	.
+10x	main	15-20	5	4	0	1	0.0	3	0	2	0.0	0	0	5	.
+10x	main	20-30	22	15	3	4	16.7	17	3	2	15.0	0	0	22	.
+10x	main	30-50	23	18	1	4	5.3	17	0	6	0.0	0	0	23	.
+10x	main	>=50	1392	1021	72	299	6.6	1012	66	314	6.1	0	0	1392	.
+10x	main	all	1469	1069	82	318	7.1	1058	75	336	6.6	0	0	1469	.
+10x	principled	<10	12	4	5	3	55.6	4	5	3	55.6	0	0	12	.
+10x	principled	10-15	13	4	1	8	20.0	4	2	7	33.3	0	0	13	.
+10x	principled	15-20	7	4	2	1	33.3	4	2	1	33.3	0	0	7	.
+10x	principled	20-30	24	18	3	3	14.3	17	3	4	15.0	0	0	24	.
+10x	principled	30-50	27	21	1	5	4.5	24	1	2	4.0	0	0	27	.
+10x	principled	>=50	1423	1003	105	315	9.5	1015	111	297	9.9	0	0	1423	.
+10x	principled	all	1506	1054	117	335	10.0	1068	124	314	10.4	0	0	1506	.
+
+## kind=other carriers=1: per level, build, QUAL band: carrier genotypes; then for each yardstick confirmed, not confirmed, not judged, % not confirmed
+level	build	band	n	same_C	same_U	same_nj	same_%U	other_C	other_U	other_nj	other_%U	reads_C	reads_U	reads_nj	reads_%U
+3x	main	<10	17	8	5	4	38.5	7	5	5	41.7	0	0	17	.
+3x	main	10-15	2	0	1	1	100.0	0	1	1	100.0	0	0	2	.
+3x	main	15-20	8	5	1	2	16.7	4	1	3	20.0	0	0	8	.
+3x	main	20-30	2	1	1	0	50.0	1	1	0	50.0	0	0	2	.
+3x	main	30-50	11	8	1	2	11.1	4	1	6	20.0	0	0	11	.
+3x	main	>=50	173	111	29	33	20.7	104	30	39	22.4	0	0	173	.
+3x	main	all	213	133	38	42	22.2	120	39	54	24.5	0	0	213	.
+3x	principled	<10	6	1	0	5	0.0	1	0	5	0.0	0	0	6	.
+3x	principled	10-15	2	1	1	0	50.0	1	1	0	50.0	0	0	2	.
+3x	principled	15-20	3	1	1	1	50.0	1	1	1	50.0	0	0	3	.
+3x	principled	20-30	7	4	2	1	33.3	4	2	1	33.3	0	0	7	.
+3x	principled	30-50	9	2	3	4	60.0	4	3	2	42.9	0	0	9	.
+3x	principled	>=50	131	83	24	24	22.4	90	24	17	21.1	0	0	131	.
+3x	principled	all	158	92	31	35	25.2	101	31	26	23.5	0	0	158	.
+10x	main	<10	0	0	0	0	.	0	0	0	.	0	0	0	.
+10x	main	10-15	0	0	0	0	.	0	0	0	.	0	0	0	.
+10x	main	15-20	1	0	1	0	100.0	0	1	0	100.0	0	0	1	.
+10x	main	20-30	1	0	0	1	.	0	0	1	.	0	0	1	.
+10x	main	30-50	0	0	0	0	.	0	0	0	.	0	0	0	.
+10x	main	>=50	29	22	6	1	21.4	22	5	2	18.5	0	0	29	.
+10x	main	all	31	22	7	2	24.1	22	6	3	21.4	0	0	31	.
+10x	principled	<10	0	0	0	0	.	0	0	0	.	0	0	0	.
+10x	principled	10-15	1	0	1	0	100.0	0	1	0	100.0	0	0	1	.
+10x	principled	15-20	0	0	0	0	.	0	0	0	.	0	0	0	.
+10x	principled	20-30	0	0	0	0	.	0	0	0	.	0	0	0	.
+10x	principled	30-50	3	1	1	1	50.0	1	1	1	50.0	0	0	3	.
+10x	principled	>=50	26	18	7	1	28.0	18	6	2	25.0	0	0	26	.
+10x	principled	all	30	19	9	2	32.1	19	8	3	29.6	0	0	30	.
+
+## kind=snp carriers=2-3: per level, build, QUAL band: carrier genotypes; then for each yardstick confirmed, not confirmed, not judged, % not confirmed
+level	build	band	n	same_C	same_U	same_nj	same_%U	other_C	other_U	other_nj	other_%U	reads_C	reads_U	reads_nj	reads_%U
+3x	main	<10	4161	2689	232	1240	7.9	2399	224	1538	8.5	3512	55	594	1.5
+3x	main	10-15	3450	2352	141	957	5.7	2172	124	1154	5.4	3005	30	415	1.0
+3x	main	15-20	4101	2910	162	1029	5.3	2635	154	1312	5.5	3636	28	437	0.8
+3x	main	20-30	12370	9279	390	2701	4.0	8448	365	3557	4.1	11190	70	1110	0.6
+3x	main	30-50	37294	30207	811	6276	2.6	27762	792	8740	2.8	34929	105	2260	0.3
+3x	main	>=50	408059	383482	5706	18871	1.5	368796	5370	33893	1.4	401857	391	5811	0.1
+3x	main	all	469435	430919	7442	31074	1.7	412212	7029	50194	1.7	458129	679	10627	0.1
+3x	principled	<10	818	191	302	325	61.3	203	316	299	60.9	436	109	273	20.0
+3x	principled	10-15	632	205	217	210	51.4	211	223	198	51.4	395	63	174	13.8
+3x	principled	15-20	824	294	227	303	43.6	313	236	275	43.0	556	83	185	13.0
+3x	principled	20-30	2463	1043	528	892	33.6	1147	578	738	33.5	1836	160	467	8.0
+3x	principled	30-50	13021	7102	1612	4307	18.5	7754	1745	3522	18.4	10662	439	1920	4.0
+3x	principled	>=50	462476	406574	8083	47819	1.9	424998	8819	28659	2.0	451755	1104	9617	0.2
+3x	principled	all	480234	415409	10969	53856	2.6	434626	11917	33691	2.7	465640	1958	12636	0.4
+10x	main	<10	221	60	10	151	14.3	39	18	164	31.6	110	3	108	2.7
+10x	main	10-15	162	63	10	89	13.7	52	10	100	16.1	102	2	58	1.9
+10x	main	15-20	149	51	5	93	8.9	45	10	94	18.2	97	1	51	1.0
+10x	main	20-30	359	141	20	198	12.4	95	33	231	25.8	232	7	120	2.9
+10x	main	30-50	699	351	20	328	5.4	256	43	400	14.4	514	9	176	1.7
+10x	main	>=50	75971	73567	499	1905	0.7	55722	758	19491	1.3	74226	115	1630	0.2
+10x	main	all	77561	74233	564	2764	0.8	56209	872	20480	1.5	75281	137	2143	0.2
+10x	principled	<10	130	5	71	54	93.4	5	74	51	93.7	42	29	59	40.8
+10x	principled	10-15	90	5	55	30	91.7	6	54	30	90.0	29	19	42	39.6
+10x	principled	15-20	83	5	43	35	89.6	6	46	31	88.5	35	14	34	28.6
+10x	principled	20-30	221	26	66	129	71.7	36	68	117	65.4	96	25	100	20.7
+10x	principled	30-50	577	85	142	350	62.6	115	139	323	54.7	287	48	242	14.3
+10x	principled	>=50	78100	56043	1290	20767	2.3	74283	1112	2705	1.5	75632	298	2170	0.4
+10x	principled	all	79201	56169	1667	21365	2.9	74451	1493	3257	2.0	76121	433	2647	0.6
+
+## kind=indel carriers=2-3: per level, build, QUAL band: carrier genotypes; then for each yardstick confirmed, not confirmed, not judged, % not confirmed
+level	build	band	n	same_C	same_U	same_nj	same_%U	other_C	other_U	other_nj	other_%U	reads_C	reads_U	reads_nj	reads_%U
+3x	main	<10	553	408	29	116	6.6	396	28	129	6.6	0	0	553	.
+3x	main	10-15	396	313	9	74	2.8	298	7	91	2.3	0	0	396	.
+3x	main	15-20	442	334	19	89	5.4	325	17	100	5.0	0	0	442	.
+3x	main	20-30	1011	762	40	209	5.0	730	32	249	4.2	0	0	1011	.
+3x	main	30-50	2693	2162	65	466	2.9	2070	67	556	3.1	0	0	2693	.
+3x	main	>=50	22696	19731	661	2304	3.2	19253	649	2794	3.3	0	0	22696	.
+3x	main	all	27791	23710	823	3258	3.4	23072	800	3919	3.4	0	0	27791	.
+3x	principled	<10	479	266	44	169	14.2	274	50	155	15.4	0	0	479	.
+3x	principled	10-15	313	211	28	74	11.7	216	30	67	12.2	0	0	313	.
+3x	principled	15-20	375	250	12	113	4.6	252	14	109	5.3	0	0	375	.
+3x	principled	20-30	1051	728	52	271	6.7	744	57	250	7.1	0	0	1051	.
+3x	principled	30-50	2548	1835	115	598	5.9	1926	124	498	6.0	0	0	2548	.
+3x	principled	>=50	25541	21559	664	3318	3.0	22012	709	2820	3.1	0	0	25541	.
+3x	principled	all	30307	24849	915	4543	3.6	25424	984	3899	3.7	0	0	30307	.
+10x	main	<10	24	11	2	11	15.4	11	2	11	15.4	0	0	24	.
+10x	main	10-15	18	9	1	8	10.0	6	2	10	25.0	0	0	18	.
+10x	main	15-20	17	6	1	10	14.3	6	0	11	0.0	0	0	17	.
+10x	main	20-30	36	20	1	15	4.8	18	1	17	5.3	0	0	36	.
+10x	main	30-50	79	47	4	28	7.8	36	6	37	14.3	0	0	79	.
+10x	main	>=50	4800	4272	118	410	2.7	3595	146	1059	3.9	0	0	4800	.
+10x	main	all	4974	4365	127	482	2.8	3672	157	1145	4.1	0	0	4974	.
+10x	principled	<10	18	7	3	8	30.0	9	3	6	25.0	0	0	18	.
+10x	principled	10-15	12	5	1	6	16.7	7	0	5	0.0	0	0	12	.
+10x	principled	15-20	17	5	3	9	37.5	5	3	9	37.5	0	0	17	.
+10x	principled	20-30	25	4	6	15	60.0	5	5	15	50.0	0	0	25	.
+10x	principled	30-50	62	18	5	39	21.7	20	7	35	25.9	0	0	62	.
+10x	principled	>=50	5051	3723	168	1160	4.3	4381	176	494	3.9	0	0	5051	.
+10x	principled	all	5185	3762	186	1237	4.7	4427	194	564	4.2	0	0	5185	.
+
+## kind=repeat carriers=2-3: per level, build, QUAL band: carrier genotypes; then for each yardstick confirmed, not confirmed, not judged, % not confirmed
+level	build	band	n	same_C	same_U	same_nj	same_%U	other_C	other_U	other_nj	other_%U	reads_C	reads_U	reads_nj	reads_%U
+3x	main	<10	173	100	11	62	9.9	84	9	80	9.7	0	0	173	.
+3x	main	10-15	188	123	19	46	13.4	114	18	56	13.6	0	0	188	.
+3x	main	15-20	192	134	7	51	5.0	119	7	66	5.6	0	0	192	.
+3x	main	20-30	526	365	16	145	4.2	315	18	193	5.4	0	0	526	.
+3x	main	30-50	1223	882	57	284	6.1	809	48	366	5.6	0	0	1223	.
+3x	main	>=50	21432	16495	629	4308	3.7	15082	586	5764	3.7	0	0	21432	.
+3x	main	all	23734	18099	739	4896	3.9	16523	686	6525	4.0	0	0	23734	.
+3x	principled	<10	197	102	9	86	8.1	124	11	62	8.1	0	0	197	.
+3x	principled	10-15	207	134	5	68	3.6	150	6	51	3.8	0	0	207	.
+3x	principled	15-20	203	113	10	80	8.1	128	13	62	9.2	0	0	203	.
+3x	principled	20-30	553	329	23	201	6.5	382	25	146	6.1	0	0	553	.
+3x	principled	30-50	1166	757	50	359	6.2	821	52	293	6.0	0	0	1166	.
+3x	principled	>=50	21481	15061	578	5842	3.7	16410	673	4398	3.9	0	0	21481	.
+3x	principled	all	23807	16496	675	6636	3.9	18015	780	5012	4.2	0	0	23807	.
+10x	main	<10	5	1	0	4	0.0	1	0	4	0.0	0	0	5	.
+10x	main	10-15	4	1	1	2	50.0	1	1	2	50.0	0	0	4	.
+10x	main	15-20	6	0	0	6	.	0	0	6	.	0	0	6	.
+10x	main	20-30	30	8	1	21	11.1	8	1	21	11.1	0	0	30	.
+10x	main	30-50	54	17	6	31	26.1	14	4	36	22.2	0	0	54	.
+10x	main	>=50	7061	5403	105	1553	1.9	5210	106	1745	2.0	0	0	7061	.
+10x	main	all	7160	5430	113	1617	2.0	5234	112	1814	2.1	0	0	7160	.
+10x	principled	<10	4	1	0	3	0.0	1	0	3	0.0	0	0	4	.
+10x	principled	10-15	5	0	1	4	100.0	1	1	3	50.0	0	0	5	.
+10x	principled	15-20	3	2	0	1	0.0	2	0	1	0.0	0	0	3	.
+10x	principled	20-30	25	4	1	20	20.0	4	2	19	33.3	0	0	25	.
+10x	principled	30-50	36	12	2	22	14.3	13	4	19	23.5	0	0	36	.
+10x	principled	>=50	6865	5068	110	1687	2.1	5240	131	1494	2.4	0	0	6865	.
+10x	principled	all	6938	5087	114	1737	2.2	5261	138	1539	2.6	0	0	6938	.
+
+## kind=other carriers=2-3: per level, build, QUAL band: carrier genotypes; then for each yardstick confirmed, not confirmed, not judged, % not confirmed
+level	build	band	n	same_C	same_U	same_nj	same_%U	other_C	other_U	other_nj	other_%U	reads_C	reads_U	reads_nj	reads_%U
+3x	main	<10	18	9	1	8	10.0	6	1	11	14.3	0	0	18	.
+3x	main	10-15	8	6	0	2	0.0	3	0	5	0.0	0	0	8	.
+3x	main	15-20	2	2	0	0	0.0	2	0	0	0.0	0	0	2	.
+3x	main	20-30	29	20	1	8	4.8	20	1	8	4.8	0	0	29	.
+3x	main	30-50	66	47	6	13	11.3	42	6	18	12.5	0	0	66	.
+3x	main	>=50	895	623	101	171	14.0	594	100	201	14.4	0	0	895	.
+3x	main	all	1018	707	109	202	13.4	667	108	243	13.9	0	0	1018	.
+3x	principled	<10	11	4	1	6	20.0	3	1	7	25.0	0	0	11	.
+3x	principled	10-15	14	3	2	9	40.0	3	2	9	40.0	0	0	14	.
+3x	principled	15-20	8	1	3	4	75.0	2	3	3	60.0	0	0	8	.
+3x	principled	20-30	17	12	0	5	0.0	15	0	2	0.0	0	0	17	.
+3x	principled	30-50	34	15	1	18	6.2	17	1	16	5.6	0	0	34	.
+3x	principled	>=50	1000	659	112	229	14.5	695	114	191	14.1	0	0	1000	.
+3x	principled	all	1084	694	119	271	14.6	735	121	228	14.1	0	0	1084	.
+10x	main	<10	0	0	0	0	.	0	0	0	.	0	0	0	.
+10x	main	10-15	1	0	0	1	.	0	0	1	.	0	0	1	.
+10x	main	15-20	0	0	0	0	.	0	0	0	.	0	0	0	.
+10x	main	20-30	1	0	0	1	.	0	0	1	.	0	0	1	.
+10x	main	30-50	1	1	0	0	0.0	1	0	0	0.0	0	0	1	.
+10x	main	>=50	261	220	12	29	5.2	179	19	63	9.6	0	0	261	.
+10x	main	all	264	221	12	31	5.2	180	19	65	9.5	0	0	264	.
+10x	principled	<10	4	0	2	2	100.0	0	2	2	100.0	0	0	4	.
+10x	principled	10-15	0	0	0	0	.	0	0	0	.	0	0	0	.
+10x	principled	15-20	3	0	3	0	100.0	0	3	0	100.0	0	0	3	.
+10x	principled	20-30	4	1	1	2	50.0	1	1	2	50.0	0	0	4	.
+10x	principled	30-50	1	0	0	1	.	0	0	1	.	0	0	1	.
+10x	principled	>=50	273	178	36	59	16.8	214	35	24	14.1	0	0	273	.
+10x	principled	all	285	179	42	64	19.0	215	41	29	16.0	0	0	285	.
+
+## raw verdicts of the same-build and other-build yardsticks (C confirmed, U genotype without the allele at GQ>=30, N genotype below GQ 30 or no call, F record filtered, A no record), singletons, eligible accessions
+level	build	kind	yardstick	C	U	N	F	A_8+reads	A_fewer
+3x	main	snp	same	83440	16	5714	0	3285	913
+3x	main	snp	other	80635	10	8143	0	3679	901
+3x	main	indel	same	5258	5	743	0	325	105
+3x	main	indel	other	5127	8	862	0	326	113
+3x	main	repeat	same	4586	11	1018	17	279	158
+3x	main	repeat	other	4093	13	1540	22	259	142
+3x	principled	snp	same	80635	10	8062	0	5556	1087
+3x	principled	snp	other	83381	13	5607	0	5193	1156
+3x	principled	indel	same	4795	5	762	0	314	97
+3x	principled	indel	other	4870	3	640	0	347	113
+3x	principled	repeat	same	3977	18	1468	16	277	139
+3x	principled	repeat	other	4430	17	985	14	296	153
+10x	main	snp	same	11870	3	370	0	230	67
+10x	main	snp	other	11014	6	310	0	1006	204
+10x	main	indel	same	670	3	71	0	40	6
+10x	main	indel	other	623	2	62	0	85	18
+10x	main	repeat	same	1069	2	264	11	80	43
+10x	main	repeat	other	1058	1	279	12	74	45
+10x	principled	snp	same	10988	3	307	0	1188	240
+10x	principled	snp	other	11842	2	354	0	421	107
+10x	principled	indel	same	631	0	57	0	80	20
+10x	principled	indel	other	669	0	64	0	47	8
+10x	principled	repeat	same	1054	1	269	11	116	55
+10x	principled	repeat	other	1068	2	248	11	122	55
+
+## equal counts: singletons (1 carrier), eligible accessions; each build's calls, and the build with more cut at the QUAL where it has as many singleton calls as the other
+level	kind	build	qual_cut	n	same_C	same_U	same_%U	other_C	other_U	other_%U	reads_C	reads_U	reads_%U
+3x	snp	main	none	93368	83440	3301	3.8	80635	3689	4.4	89649	632	0.7
+3x	snp	principled	none	95350	80635	5566	6.5	83381	5206	5.9	90497	1164	1.3
+3x	snp	principled	14.8	93368	79608	5028	5.9	82304	4666	5.4	89063	960	1.1
+3x	indel	main	none	6436	5258	330	5.9	5127	334	6.1	0	0	.
+3x	indel	main	6.4	5973	4882	307	5.9	4764	317	6.2	0	0	.
+3x	indel	principled	none	5973	4795	319	6.2	4870	350	6.7	0	0	.
+10x	snp	main	none	12540	11870	233	1.9	11014	1012	8.4	12216	68	0.6
+10x	snp	principled	none	12726	10988	1191	9.8	11842	423	3.4	12284	118	1.0
+10x	snp	principled	16.9	12540	10952	1095	9.1	11787	346	2.9	12186	87	0.7
+10x	indel	main	none	790	670	43	6.0	623	87	12.3	0	0	.
+10x	indel	main	1.9	788	669	43	6.0	621	87	12.3	0	0	.
+10x	indel	principled	none	788	631	80	11.3	669	47	6.6	0	0	.
+
+## singleton SNPs and indels by whether the other build made the same call at the same depth (eligible accessions)
+level	kind	build	other_build_low	n	same_C	same_U	same_%U	other_C	other_U	other_%U	reads_C	reads_U	reads_%U
+3x	snp	main	same_call	92682	83286	2907	3.4	80506	3282	3.9	89329	472	0.5
+3x	snp	main	record_without	1	0	0	.	0	0	.	0	0	.
+3x	snp	main	no_record	685	154	394	71.9	129	407	75.9	320	160	33.3
+3x	snp	main	filtered	0	0	0	.	0	0	.	0	0	.
+3x	snp	principled	same_call	89589	78347	2895	3.6	81115	2463	2.9	86582	400	0.5
+3x	snp	principled	record_without	1	1	0	0.0	1	0	0.0	1	0	0.0
+3x	snp	principled	no_record	5760	2287	2671	53.9	2265	2743	54.8	3914	764	16.3
+3x	snp	principled	filtered	0	0	0	.	0	0	.	0	0	.
+3x	indel	main	same_call	5906	4904	255	4.9	4796	243	4.8	0	0	.
+3x	indel	main	record_without	0	0	0	.	0	0	.	0	0	.
+3x	indel	main	no_record	530	354	75	17.5	331	91	21.6	0	0	.
+3x	indel	main	filtered	0	0	0	.	0	0	.	0	0	.
+3x	indel	principled	same_call	5388	4411	219	4.7	4524	229	4.8	0	0	.
+3x	indel	principled	record_without	0	0	0	.	0	0	.	0	0	.
+3x	indel	principled	no_record	585	384	100	20.7	346	121	25.9	0	0	.
+3x	indel	principled	filtered	0	0	0	.	0	0	.	0	0	.
+10x	snp	main	same_call	12398	11851	151	1.3	11008	907	7.6	12167	26	0.2
+10x	snp	main	record_without	1	0	0	.	0	0	.	1	0	0.0
+10x	snp	main	no_record	141	19	82	81.2	6	105	94.6	48	42	46.7
+10x	snp	main	filtered	0	0	0	.	0	0	.	0	0	.
+10x	snp	principled	same_call	12176	10892	848	7.2	11709	112	0.9	11992	15	0.1
+10x	snp	principled	record_without	1	0	1	100.0	0	1	100.0	0	1	100.0
+10x	snp	principled	no_record	549	96	342	78.1	133	310	70.0	292	102	25.9
+10x	snp	principled	filtered	0	0	0	.	0	0	.	0	0	.
+10x	indel	main	same_call	736	651	21	3.1	611	57	8.5	0	0	.
+10x	indel	main	record_without	0	0	0	.	0	0	.	0	0	.
+10x	indel	main	no_record	54	19	22	53.7	12	30	71.4	0	0	.
+10x	indel	main	filtered	0	0	0	.	0	0	.	0	0	.
+10x	indel	principled	same_call	708	597	51	7.9	640	15	2.3	0	0	.
+10x	indel	principled	record_without	1	0	1	100.0	0	0	.	0	0	.
+10x	indel	principled	no_record	79	34	28	45.2	29	32	52.5	0	0	.
+10x	indel	principled	filtered	0	0	0	.	0	0	.	0	0	.
+
+## the reads showing the allele (mapping quality 20 or more) at singleton SNPs, eligible accessions; group = shared (the other build makes the same call) or alone; verdict of the reads yardstick and of the other build's full-depth calls
+level	build	group	yardstick	verdict	sites	alt1	alt2	alt3	alt4+	2alt_one_strand	of	3alt_one_strand	of	%alt_reads_bq<20	%alt_reads_3+other_diffs	%alt_reads_within_10_of_an_end	sites_all_alt_3+other_diffs	mean_low_reads
+3x	main	alone	reads	C	320	24	195	52	47	121	195	19	52	16	49	18	120	3.1
+3x	main	alone	reads	U	160	21	123	7	1	65	123	3	7	12	34	69	42	3.0
+3x	main	alone	other	C	129	9	84	17	18	51	84	4	17	19	31	16	23	2.7
+3x	main	alone	other	U	407	45	280	45	29	166	280	21	45	11	47	48	144	3.2
+3x	main	alone	same	C	154	9	101	20	23	59	101	5	20	18	31	17	29	2.8
+3x	main	alone	same	U	394	45	271	45	25	162	271	23	45	13	48	48	143	3.2
+3x	main	shared	reads	C	89329	1442	27038	24179	36531	14618	27038	6866	24179	7	25	13	10667	3.5
+3x	main	shared	reads	U	472	35	250	20	4	174	250	12	20	22	58	17	146	1.8
+3x	main	shared	other	C	80506	1129	22606	21864	34772	11935	22606	6059	21864	7	24	13	8097	3.6
+3x	main	shared	other	U	3282	176	1370	772	770	890	1370	336	772	8	55	11	1445	3.3
+3x	main	shared	same	C	83286	1216	23775	22698	35446	12615	23775	6311	22698	7	24	13	8524	3.6
+3x	main	shared	same	U	2907	173	1174	632	728	790	1174	295	632	8	64	11	1515	3.4
+3x	principled	alone	reads	C	3915	289	2610	568	406	1578	2610	242	568	27	58	12	1754	3.1
+3x	principled	alone	reads	U	764	76	354	33	3	252	354	21	33	21	69	16	282	2.7
+3x	principled	alone	other	C	2266	100	1611	292	232	857	1611	99	292	38	44	13	577	2.6
+3x	principled	alone	other	U	2743	305	1531	334	177	1169	1531	184	334	13	81	11	1796	3.5
+3x	principled	alone	same	C	2288	113	1613	298	229	866	1613	98	298	36	45	13	629	2.7
+3x	principled	alone	same	U	2671	301	1482	329	170	1133	1482	185	329	13	81	11	1745	3.5
+3x	principled	shared	reads	C	86582	1336	26035	23449	35637	14016	26035	6616	23449	7	25	13	9896	3.5
+3x	principled	shared	reads	U	400	28	230	13	3	156	230	6	13	22	57	18	124	1.7
+3x	principled	shared	other	C	81115	1158	23052	22102	34674	12203	23052	6122	22102	7	24	13	8058	3.6
+3x	principled	shared	other	U	2463	128	1002	545	627	668	1002	250	545	8	62	11	1260	3.4
+3x	principled	shared	same	C	78347	1061	21901	21261	34008	11528	21901	5863	21261	7	24	13	7609	3.6
+3x	principled	shared	same	U	2895	139	1222	695	680	783	1222	296	695	8	53	11	1218	3.3
+10x	main	alone	reads	C	49	2	18	9	19	10	18	4	9	15	35	21	12	7.3
+10x	main	alone	reads	U	42	2	12	17	6	9	12	3	17	4	22	86	4	8.0
+10x	main	alone	other	C	6	0	2	0	4	1	2	0	0	11	21	4	0	8.8
+10x	main	alone	other	U	105	5	42	32	19	27	42	7	32	9	29	62	15	7.7
+10x	main	alone	same	C	19	0	6	3	9	3	6	1	3	17	24	13	0	8.4
+10x	main	alone	same	U	82	5	34	25	12	22	34	6	25	5	29	70	13	7.6
+10x	main	shared	reads	C	12167	27	267	495	11371	189	267	199	495	8	14	13	410	9.2
+10x	main	shared	reads	U	26	1	8	5	1	6	8	3	5	11	72	19	10	7.5
+10x	main	shared	other	C	11008	9	122	308	10560	89	122	122	308	8	14	13	278	9.4
+10x	main	shared	other	U	907	9	60	142	681	37	60	55	142	10	22	12	89	8.2
+10x	main	shared	same	C	11851	14	181	424	11219	123	181	162	424	8	14	13	306	9.3
+10x	main	shared	same	U	151	6	22	36	77	20	22	21	36	9	53	10	70	9.0
+10x	principled	alone	reads	C	292	9	58	67	156	40	58	38	67	23	52	9	115	8.7
+10x	principled	alone	reads	U	103	5	27	19	19	20	27	12	19	17	75	21	40	8.6
+10x	principled	alone	other	C	133	0	29	18	78	17	29	4	18	27	29	10	18	6.4
+10x	principled	alone	other	U	311	17	67	87	109	49	67	66	87	21	73	11	171	10.2
+10x	principled	alone	same	C	96	0	24	10	58	14	24	3	10	26	39	9	20	6.2
+10x	principled	alone	same	U	343	18	73	94	121	51	73	67	94	21	66	12	168	9.9
+10x	principled	shared	reads	C	11992	23	247	464	11253	172	247	183	464	8	14	13	371	9.3
+10x	principled	shared	reads	U	15	0	4	3	1	4	4	2	3	10	62	29	4	6.0
+10x	principled	shared	other	C	11709	13	165	406	11116	112	165	154	406	8	14	13	283	9.4
+10x	principled	shared	other	U	112	4	14	23	66	14	14	13	23	8	50	10	48	9.1
+10x	principled	shared	same	C	10892	9	110	294	10472	79	110	116	294	8	14	13	258	9.5
+10x	principled	shared	same	U	848	5	52	124	659	31	52	45	124	10	21	12	61	8.2
+
+## mirror: confident full-depth variant genotypes (GQ>=30, record passing) and what the low-depth call set has for that accession
+level	low_build	yardstick_build	kind	full_depth_carriers	total	found_gq30	found_lower_gq	no_record	filtered	no_call	called_without	%missed
+10x	main	main	indel	1	6868	5185	1275	404	0	0	4	5.9
+10x	main	main	indel	2-3	29760	23737	4652	1157	0	32	182	4.6
+10x	main	main	indel	4+	988349	916037	54256	10510	0	4062	3484	1.8
+10x	main	main	other	1	435	195	61	179	0	0	0	41.1
+10x	main	main	other	2-3	2826	1419	348	1024	0	6	29	37.5
+10x	main	main	other	4+	25627	13176	4234	7573	0	49	595	32.1
+10x	main	main	repeat	1	6333	4182	1825	322	1	0	3	5.1
+10x	main	main	repeat	2-3	22184	15983	5669	336	0	18	178	2.4
+10x	main	main	repeat	4+	235386	192431	40077	1236	12	632	998	1.2
+10x	main	main	snp	1	103105	87001	14499	1599	0	0	6	1.6
+10x	main	main	snp	2-3	468129	415782	46619	4529	0	114	1085	1.2
+10x	main	main	snp	4+	2503197	2229116	236527	28416	0	2501	6637	1.5
+10x	main	principled	indel	1	6654	5012	1161	479	0	0	2	7.2
+10x	main	principled	indel	2-3	28769	22829	4296	1414	0	40	190	5.7
+10x	main	principled	indel	4+	996204	909624	65237	12195	0	5380	3768	2.1
+10x	main	principled	other	1	396	169	54	172	0	0	1	43.7
+10x	main	principled	other	2-3	2639	1326	282	987	0	4	40	39.1
+10x	main	principled	other	4+	25099	12401	4406	7690	0	44	558	33.0
+10x	main	principled	repeat	1	5479	3772	1413	290	1	0	3	5.4
+10x	main	principled	repeat	2-3	19671	14810	4300	357	0	13	191	2.9
+10x	main	principled	repeat	4+	222513	184501	34640	1695	5	615	1057	1.5
+10x	main	principled	snp	1	98599	84304	12616	1676	0	0	3	1.7
+10x	main	principled	snp	2-3	440207	395526	37745	6197	0	106	633	1.6
+10x	main	principled	snp	4+	2547368	2197156	291446	47440	0	4552	6774	2.3
+10x	principled	main	indel	1	6868	4738	1849	279	0	0	2	4.1
+10x	principled	main	indel	2-3	29760	23930	4777	885	0	45	123	3.5
+10x	principled	main	indel	4+	988349	924734	46954	9475	0	4069	3117	1.7
+10x	principled	main	other	1	435	173	86	175	0	0	1	40.5
+10x	principled	main	other	2-3	2826	1434	356	1008	0	5	23	36.7
+10x	principled	main	other	4+	25627	13570	4039	7399	0	51	568	31.3
+10x	principled	main	repeat	1	6333	2895	3147	281	7	0	3	4.6
+10x	principled	main	repeat	2-3	22184	13663	8006	314	2	19	180	2.3
+10x	principled	main	repeat	4+	235386	163097	69788	958	27	631	885	1.1
+10x	principled	main	snp	1	103105	77967	24174	956	0	0	8	0.9
+10x	principled	main	snp	2-3	468129	412079	52167	3183	0	117	583	0.8
+10x	principled	main	snp	4+	2503197	2231004	254139	10177	0	2497	5380	0.7
+10x	principled	principled	indel	1	6654	4722	1673	258	0	1	0	3.9
+10x	principled	principled	indel	2-3	28769	23524	4154	958	0	53	80	3.8
+10x	principled	principled	indel	4+	996204	933290	44325	10453	0	5430	2706	1.9
+10x	principled	principled	other	1	396	162	76	158	0	0	0	39.9
+10x	principled	principled	other	2-3	2639	1387	269	959	0	3	21	37.2
+10x	principled	principled	other	4+	25099	13380	3898	7362	0	45	414	31.2
+10x	principled	principled	repeat	1	5479	2812	2408	253	3	0	3	4.7
+10x	principled	principled	repeat	2-3	19671	13178	5989	301	3	14	186	2.6
+10x	principled	principled	repeat	4+	222513	162345	57332	1299	6	614	917	1.3
+10x	principled	principled	snp	1	98599	76232	21504	862	0	0	1	0.9
+10x	principled	principled	snp	2-3	440207	393380	42259	4129	0	111	328	1.0
+10x	principled	principled	snp	4+	2547368	2270803	243952	23276	0	4582	4755	1.3
+3x	main	main	indel	1	6868	813	3286	2766	0	0	3	40.3
+3x	main	main	indel	2-3	29760	3307	17834	5514	0	1447	1658	29.0
+3x	main	main	indel	4+	988349	635962	212825	26883	0	90004	22675	14.1
+3x	main	main	other	1	435	11	63	361	0	0	0	83.0
+3x	main	main	other	2-3	2826	75	520	2108	0	45	78	78.9
+3x	main	main	other	4+	25627	2892	5217	15010	0	947	1561	68.4
+3x	main	main	repeat	1	6333	601	2735	2991	0	0	6	47.3
+3x	main	main	repeat	2-3	22184	2730	12767	4140	0	1146	1401	30.1
+3x	main	main	repeat	4+	235386	83267	116351	6651	3	21862	7252	15.2
+3x	main	main	snp	1	103105	18275	57316	27496	0	8	10	26.7
+3x	main	main	snp	2-3	468129	79256	324967	29703	0	24320	9883	13.7
+3x	main	main	snp	4+	2503197	712079	1524705	69357	0	170369	26687	10.6
+3x	main	principled	indel	1	6654	808	3174	2666	0	1	5	40.2
+3x	main	principled	indel	2-3	28769	3221	17223	5485	0	1351	1489	28.9
+3x	main	principled	indel	4+	996204	635260	215163	29888	0	93708	22185	14.6
+3x	main	principled	other	1	396	11	55	330	0	0	0	83.3
+3x	main	principled	other	2-3	2639	70	475	1988	0	41	65	79.3
+3x	main	principled	other	4+	25099	2935	5033	14818	0	953	1360	68.3
+3x	main	principled	repeat	1	5479	568	2421	2484	0	0	6	45.4
+3x	main	principled	repeat	2-3	19671	2646	11370	3504	0	926	1225	28.7
+3x	main	principled	repeat	4+	222513	82177	107793	6435	1	19580	6527	14.6
+3x	main	principled	snp	1	98599	18068	55119	25395	0	7	10	25.8
+3x	main	principled	snp	2-3	440207	75692	309050	27610	0	21606	6249	12.6
+3x	main	principled	snp	4+	2547368	707119	1545196	88614	0	184961	21478	11.6
+3x	principled	main	indel	1	6868	546	3557	2764	0	0	1	40.3
+3x	principled	main	indel	2-3	29760	6442	16490	4529	0	1505	794	22.9
+3x	principled	main	indel	4+	988349	720966	131992	24356	0	90514	20521	13.7
+3x	principled	main	other	1	435	6	71	358	0	0	0	82.3
+3x	principled	main	other	2-3	2826	134	536	2080	0	46	30	76.3
+3x	principled	main	other	4+	25627	4004	4513	14925	0	954	1231	66.8
+3x	principled	main	repeat	1	6333	259	3147	2914	2	0	11	46.2
+3x	principled	main	repeat	2-3	22184	2140	13844	4029	11	1162	998	27.9
+3x	principled	main	repeat	4+	235386	78106	123477	6376	19	21890	5518	14.4
+3x	principled	main	snp	1	103105	11368	66105	25614	0	11	7	24.9
+3x	principled	main	snp	2-3	468129	135084	277653	26258	0	24677	4457	11.8
+3x	principled	main	snp	4+	2503197	1359914	890787	62760	0	171040	18696	10.1
+3x	principled	principled	indel	1	6654	555	3462	2634	0	0	3	39.6
+3x	principled	principled	indel	2-3	28769	6362	15871	4465	0	1423	648	22.7
+3x	principled	principled	indel	4+	996204	724625	130678	26719	0	94442	19740	14.1
+3x	principled	principled	other	1	396	6	64	325	0	0	1	82.3
+3x	principled	principled	other	2-3	2639	124	489	1960	0	41	25	76.8
+3x	principled	principled	other	4+	25099	4121	4286	14672	0	964	1056	66.5
+3x	principled	principled	repeat	1	5479	253	2800	2419	0	0	7	44.3
+3x	principled	principled	repeat	2-3	19671	2082	12361	3393	13	939	883	26.6
+3x	principled	principled	repeat	4+	222513	77802	113787	6164	7	19600	5153	13.9
+3x	principled	principled	snp	1	98599	11318	63760	23506	0	9	6	23.9
+3x	principled	principled	snp	2-3	440207	129610	262646	24452	0	21918	1581	10.9
+3x	principled	principled	snp	4+	2547368	1385501	881997	79795	0	186049	14026	11.0

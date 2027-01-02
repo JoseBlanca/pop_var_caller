@@ -46,19 +46,25 @@ use crate::psp::{
     ReferenceIdentity, WriteStats, WriterProvenance,
 };
 use crate::read::ReadFilterConfig;
+use crate::read::filtering::ReadFilterCounts;
 use crate::read::input::read_groups::{ReadGroups, build_read_groups};
 use crate::read::input::reference::OpenReference;
 use crate::read::input::{IngestError, SampleReads};
 use crate::reference_info::{ContigInfo, ReferenceInfo};
 use crate::region_typing::GenomeRegions;
 use crate::region_typing::RegionKind;
+use crate::region_typing::packed::SpanList;
 use crate::repeat_catalog::{GenomeSegments, ReadScope, RepeatCatalog, StrRepeatCriteria};
 use crate::run::psp_writer_line::{PspTrailer, PspWriterLine};
 use crate::types::{Bp, ContigId, GenomeRegion, Position, ReadGroupId};
 
+use super::misplacement_sites::MisplacementSiteGatherer;
 use super::read_filter_provenance::read_filter_parameters;
+use super::read_preparation_provenance::ReadPreparation;
+use super::recalibration::recalibrate_sample;
 use super::walker::{WalkReference, run_generators};
 use super::{RunError, RunSegments, Segmentation, WalkProgress};
+use crate::segment_summary::SegmentSummaryGatherer;
 
 /// What one sample's walk opens and how it filters — the per-sample counterpart of direct
 /// mode's [`AlignmentInputs`](super::AlignmentInputs), minus everything that only exists at
@@ -106,10 +112,33 @@ pub struct SampleObservationGatherer {
     reached: WalkProgress,
     /// **The census being accumulated, or nothing** — fed at the yield point below.
     census: Option<CensusWriter>,
+    /// **The sites the sample offers its misplacement fit, or nothing**: gathered where the census
+    /// is built and the walk runs under the read-stray model, fed the loci the psp stores, and
+    /// attached to the census when it is finished (`read_stray.md` §3.3).
+    misplacement_sites: Option<MisplacementSiteGatherer>,
+    /// **The sample's segment summary being gathered, or nothing**: gathered wherever a census is,
+    /// fed the loci the psp stores, and sealed behind the census (`segment_summary.md` §3).
+    segment_summary: Option<SegmentSummaryGatherer>,
     /// The walk. When the run keeps a census, it also walks the flank bases beside each repeat
     /// ([`CensusPlan::str_flanks`]) for the census alone, and keeps their loci aside for
     /// [`feed_flanks_before`](Self::feed_flanks_before).
     loci: SampleLocusObservationsIterator<RunSegments>,
+}
+
+/// **What writing one sample's psp leaves to report.**
+#[derive(Debug)]
+pub struct WrittenPsp {
+    /// What reached the file.
+    pub stats: WriteStats,
+    /// How many of its bytes are the sample's census.
+    pub census_bytes: u64,
+    /// How many of its bytes are the sample's segment summary.
+    pub segment_summary_bytes: u64,
+    /// The walk's final tally.
+    pub counts: LocusCounts,
+    /// **Why this sample's reads were dropped, per read group, over the whole walk.**
+    /// `generate-psps` warns from it when the filters dropped every read of a sample.
+    pub read_filters: Vec<(Option<ReadGroupId>, ReadFilterCounts)>,
 }
 
 /// **What a run needs to build the census inside each sample's psp**, shared by every sample of
@@ -149,7 +178,7 @@ pub struct CensusPlan {
     /// fit's mismapped class; this list is the difference between the two, and the gatherer's walk
     /// walks it as ordinary ground for the census only, beside the repeat ground it walks for the
     /// psp. Sorted, not overlapping; empty for a run that read no catalog.
-    pub str_flanks: Arc<Vec<GenomeRegion>>,
+    pub str_flanks: Arc<SpanList>,
 }
 
 /// **What a run chooses about its census**, as a person or a command supplies it.
@@ -282,7 +311,7 @@ impl CensusPlan {
             (Some(catalog), Some(criteria)) => {
                 str_window_flanks(catalog, criteria, &analysed).map_err(planned)?
             }
-            _ => Vec::new(),
+            _ => SpanList::default(),
         };
         Ok(Self {
             loci: Arc::new(loci),
@@ -343,15 +372,13 @@ impl CensusPlan {
             self.read_cap,
             self.depth_cap,
         );
-        for region in segmentation.segments() {
-            if region.kind == RegionKind::Generic {
-                writer.mark_walked(region.region);
-            }
+        for region in segmentation.segments().generic_regions() {
+            writer.mark_walked(region);
         }
         // The flanks the walk covers for the census alone ([`str_flanks`](Self::str_flanks)) are
         // walked too.
         for region in self.str_flanks.iter() {
-            writer.mark_walked(*region);
+            writer.mark_walked(region);
         }
         // **Satellites handed to the generic path are walked and called, and not counted**
         // (`--call-satellites` changes nothing in the fit, `command_line.md` §4.4.1).
@@ -477,6 +504,16 @@ impl SampleObservationGatherer {
             source: Box::new(source),
         })?;
 
+        // **The first pass, before the walk and before the header**: the sample's tables have to
+        // exist before its first read is charged, and the header records them
+        // (`base_quality_recalibration.md` §3.1, §3.4).
+        let recalibration = recalibrate_sample(
+            reads.sample_name(),
+            &reads,
+            &read_groups.named(&only_sample.read_groups),
+            segmentation.analysed_regions(),
+            &walk_reference,
+        )?;
         let header = header_for(
             &inputs,
             reads.sample_name().to_string(),
@@ -484,6 +521,7 @@ impl SampleObservationGatherer {
             &walk_reference,
             &segmentation,
             provenance,
+            recalibration.record(),
         );
         let generators = run_generators(
             &walk_reference,
@@ -492,6 +530,7 @@ impl SampleObservationGatherer {
             // criteria the ground was actually cut with, the same rule as direct mode's
             // by construction.
             segmentation.inputs(),
+            recalibration.quality_errors(),
         )?;
         // **Built before the walk**, with every generic stretch already marked walked —
         // `CensusPlan::writer_for` says why.
@@ -520,6 +559,14 @@ impl SampleObservationGatherer {
         // (`SampleLocusObservationsIterator::with_census_only_regions`), so the census sees there
         // what a generic walk would and the psp gets no record from them. One walk, one cursor:
         // the reads a flank shares with its neighbouring regions are decoded once.
+        // **The misplacement fit's sites ride in the census** (`read_stray.md` §3.3), for every
+        // sample whatever its depth: which samples are fitted from them is decided once, in
+        // `estimate-parameters`. A walk without the read-stray model records no read classes, so
+        // it gathers nothing and its census holds no such section.
+        let misplacement_sites = (census.is_some()
+            && header.read_stray == crate::read::misplacement::ReadStray::On)
+            .then(|| MisplacementSiteGatherer::new(read_groups.iter().map(|(id, _)| id)));
+        let segment_summary = census.is_some().then(SegmentSummaryGatherer::new);
         let census_only_regions = match census_plan {
             Some(plan) if census.is_some() && !plan.str_flanks.is_empty() => {
                 Some(Arc::clone(&plan.str_flanks))
@@ -538,6 +585,8 @@ impl SampleObservationGatherer {
             header,
             reached: WalkProgress::NothingYet,
             census,
+            misplacement_sites,
+            segment_summary,
             loci,
         })
     }
@@ -574,7 +623,7 @@ impl SampleObservationGatherer {
     }
 
     /// Drain this walk into a psp at `path`: header, every observation as one record, then the
-    /// seal — and **the seal carries this sample's census as the file's trailer**
+    /// seal — and **the seal carries this sample's census and segment summary as the file's trailer**
     /// (`psp_census_pair.md` §3.1), so one walk makes one file and there is no second path to
     /// name. A walk opened without a census plan seals an empty trailer, which is what every
     /// psp in this tree carried before. Returns the store's write totals and the walk's final
@@ -601,7 +650,18 @@ impl SampleObservationGatherer {
     ///
     /// A census that will not encode ([`RunError::CensusNotEncoded`]) fails before the seal, so
     /// it too leaves no readable psp.
-    pub fn write_psp(mut self, path: &Path) -> Result<(WriteStats, LocusCounts), RunError> {
+    pub fn write_psp(self, path: &Path) -> Result<(WriteStats, LocusCounts), RunError> {
+        self.write_psp_and_report(path)
+            .map(|written| (written.stats, written.counts))
+    }
+
+    /// [`write_psp`](Self::write_psp), with everything else a report of the walk needs
+    /// ([`WrittenPsp`]): the walk is consumed here, and nothing can read it afterwards.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`write_psp`](Self::write_psp).
+    pub fn write_psp_and_report(mut self, path: &Path) -> Result<WrittenPsp, RunError> {
         let writer = PspWriter::create(path, self.header.clone()).map_err(|source| {
             RunError::PspNotWritten {
                 path: path.to_path_buf(),
@@ -626,13 +686,43 @@ impl SampleObservationGatherer {
         // census named the psp's own header digest and that digest is only known once the file
         // is whole. Written into the psp there is nothing left to name, so the dependency is
         // gone and the census can go in.
-        let evidence = self.census.take().map(CensusWriter::finish);
-        let trailer = Self::census_as_a_trailer(evidence.as_ref(), &self.header.sample)?;
+        let sites = self
+            .misplacement_sites
+            .take()
+            .map(MisplacementSiteGatherer::finish);
+        let evidence = self
+            .census
+            .take()
+            .map(CensusWriter::finish)
+            .map(|evidence| match sites {
+                Some(sites) => evidence.with_misplacement_sites(sites),
+                None => evidence,
+            });
+        let trailer = match evidence.zip(self.segment_summary.take()) {
+            Some((evidence, summary)) => PspTrailer::CensusAndSegmentSummary {
+                census: Self::encoded_census(&evidence, &self.header.sample)?,
+                segment_summary: summary.finish(),
+            },
+            None => PspTrailer::Nothing,
+        };
+        let (census_bytes, segment_summary_bytes) = match &trailer {
+            PspTrailer::CensusAndSegmentSummary {
+                census,
+                segment_summary,
+            } => (census.len() as u64, segment_summary.len() as u64),
+            PspTrailer::Nothing => (0, 0),
+        };
         let stats = line.finish(trailer)?;
-        Ok((stats, counts))
+        Ok(WrittenPsp {
+            stats,
+            census_bytes,
+            segment_summary_bytes,
+            counts,
+            read_filters: self.loci.generators().read_filter_counts(),
+        })
     }
 
-    /// **The sample's census, encoded as the psp's trailer** — empty for a walk that built none.
+    /// **The sample's census, encoded for the psp's trailer.**
     ///
     /// **It names no psp, and cannot.** A census kept in a file of its own used to name the psp
     /// it was built from, so that a pair which had come apart could be caught; a census that *is*
@@ -647,19 +737,13 @@ impl SampleObservationGatherer {
     /// **No test covers that branch and none can.** A `Vec<u8>` as an `io::Write` never returns
     /// an error, so the failure exists to keep `write_census`'s signature honest rather than to
     /// be raised — which is why it is carried rather than unwrapped.
-    fn census_as_a_trailer(
-        evidence: Option<&SampleCensusEvidence>,
-        sample: &str,
-    ) -> Result<PspTrailer, RunError> {
-        let Some(evidence) = evidence else {
-            return Ok(PspTrailer::Nothing);
-        };
+    fn encoded_census(evidence: &SampleCensusEvidence, sample: &str) -> Result<Vec<u8>, RunError> {
         let mut bytes = Vec::new();
         write_census(evidence, &mut bytes).map_err(|source| RunError::CensusNotEncoded {
             sample: sample.to_string(),
             source: Box::new(source),
         })?;
-        Ok(PspTrailer::Census(bytes))
+        Ok(bytes)
     }
 }
 
@@ -672,6 +756,7 @@ fn header_for(
     walk_reference: &WalkReference,
     segmentation: &Segmentation,
     mut provenance: WriterProvenance,
+    base_quality_recalibration: crate::psp::RecalibrationRecord,
 ) -> Header {
     // The FASTA's basename is the printable identity the header wants — never the
     // directory, which would leak the producer's layout (spec §6.1). The path comes from
@@ -693,6 +778,11 @@ fn header_for(
         .collect();
     provenance.input_reference = reference_basename.clone();
     provenance.record_parameters(read_filter_parameters(&inputs.read_filters));
+    // **How the reads were prepared**, by the values in force and not by which switches were
+    // set, so that a file written under an earlier default says so.
+    provenance.record_parameters(
+        ReadPreparation::in_force(&inputs.locus_generator_settings).parameters(),
+    );
     // **The read cap the file was written under**, so a run reading it can tell whether its own
     // cap is tighter and has to be applied again as the records are decoded.
     provenance.record_parameters([(
@@ -749,8 +839,10 @@ fn header_for(
         observation_reach_ceiling_bp: Bp(u64::from(
             inputs.locus_generator_settings.max_record_span,
         )),
+        read_stray: crate::read::misplacement::ReadStray::from_environment(),
         writer: provenance,
         segmentation_inputs: segmentation.inputs().clone(),
+        base_quality_recalibration,
         manifest: Manifest::as_this_build_writes_it(),
     }
 }
@@ -764,6 +856,8 @@ impl std::fmt::Debug for SampleObservationGatherer {
             header,
             reached,
             census,
+            misplacement_sites: _,
+            segment_summary: _,
             loci: _,
         } = self;
         formatter
@@ -809,6 +903,17 @@ impl Iterator for SampleObservationGatherer {
                 if let Some(census) = self.census.as_mut() {
                     census.add_locus(&observation);
                 }
+                // **Offered here and not in the census writer**, which is also fed the flank
+                // bases walked for it alone: those are repeat-tract ground to calling, and the
+                // first pass never scores them.
+                if let Some(sites) = self.misplacement_sites.as_mut() {
+                    sites.offer(&observation);
+                }
+                // **Here for the same reason**: a flank base's reads are in its repeat's record,
+                // which gives the depth there, and counting them twice would double it.
+                if let Some(summary) = self.segment_summary.as_mut() {
+                    summary.offer(&observation);
+                }
                 Some(Ok(observation))
             }
             Err(source) => Some(Err(self.failed(source))),
@@ -848,16 +953,16 @@ fn str_window_flanks(
     catalog: &RepeatCatalog,
     criteria: &StrRepeatCriteria,
     analysed: &SelectableRegions,
-) -> Result<Vec<GenomeRegion>, SelectionError> {
-    let generic = |segments: GenomeSegments<'_>| -> Result<Vec<GenomeRegion>, SelectionError> {
-        let mut spans = Vec::new();
+) -> Result<SpanList, SelectionError> {
+    let generic = |segments: GenomeSegments<'_>| -> Result<SpanList, SelectionError> {
+        let mut spans = SpanList::default();
         for segment in segments {
             let segment = segment.map_err(SelectionError::Catalog)?;
             if segment.kind == RegionKind::Generic {
                 spans.push(segment.region);
             }
         }
-        spans.sort_by_key(|span| (span.contig, span.start));
+        spans.sort();
         Ok(spans)
     };
     let scope = ReadScope::Regions(analysed.spans());
@@ -875,18 +980,19 @@ fn str_window_flanks(
 }
 
 /// The parts of `from` that no span of `taken` covers; both sorted and each free of overlaps.
-fn subtract_spans(from: &[GenomeRegion], taken: &[GenomeRegion]) -> Vec<GenomeRegion> {
-    let mut out = Vec::new();
+fn subtract_spans(from: &SpanList, taken: &SpanList) -> SpanList {
+    let mut out = SpanList::default();
     let mut first = 0;
-    for span in from {
-        while first < taken.len()
-            && (taken[first].contig, taken[first].end) < (span.contig, span.start)
+    for span in from.iter() {
+        while taken
+            .get(first)
+            .is_some_and(|cut| (cut.contig, cut.end) < (span.contig, span.start))
         {
             first += 1;
         }
         let mut start = span.start.get();
-        for cut in taken[first..]
-            .iter()
+        for cut in taken
+            .iter_from(first)
             .take_while(|cut| (cut.contig, cut.start) <= (span.contig, span.end))
         {
             if cut.contig != span.contig {
@@ -909,6 +1015,7 @@ fn subtract_spans(from: &[GenomeRegion], taken: &[GenomeRegion]) -> Vec<GenomeRe
             });
         }
     }
+    out.give_back_spare_memory();
     out
 }
 
@@ -941,19 +1048,20 @@ mod tests {
         };
         // Before: ground 1..=100 and 121..=200 around a repeat at 101..=120, and 1..=50 on
         // contig 1. After: the repeat widened to 95..=126 on contig 0, and not at all on contig 1.
+        let list = |spans: &[GenomeRegion]| spans.iter().copied().collect::<SpanList>();
         let before = [span(0, 1, 100), span(0, 121, 200), span(1, 1, 50)];
         let after = [span(0, 1, 94), span(0, 127, 200), span(1, 1, 50)];
         assert_eq!(
-            subtract_spans(&before, &after),
-            vec![span(0, 95, 100), span(0, 121, 126)]
+            subtract_spans(&list(&before), &list(&after)),
+            list(&[span(0, 95, 100), span(0, 121, 126)])
         );
         // Widened on one side only, and a stretch the widening split in two.
         let after = [span(0, 1, 100), span(0, 127, 150), span(0, 160, 200)];
         assert_eq!(
-            subtract_spans(&before[..2], &after),
-            vec![span(0, 121, 126), span(0, 151, 159)]
+            subtract_spans(&list(&before[..2]), &list(&after)),
+            list(&[span(0, 121, 126), span(0, 151, 159)])
         );
-        assert!(subtract_spans(&before, &before).is_empty());
+        assert!(subtract_spans(&list(&before), &list(&before)).is_empty());
     }
 
     /// The two fixture contigs, as the fixture reference declares them.
@@ -1120,12 +1228,32 @@ mod tests {
         read_filters: ReadFilterConfig,
         settings: PileupGeneratorConfig,
     ) -> Vec<SampleLocusObservations> {
+        direct_walk_charged(
+            paths,
+            reference,
+            segmentation,
+            read_filters,
+            settings,
+            Arc::default(),
+        )
+    }
+
+    /// [`direct_walk`], each read charged by its read group's table in `quality_errors`.
+    fn direct_walk_charged(
+        paths: &[PathBuf],
+        reference: &OpenReference,
+        segmentation: Arc<Segmentation>,
+        read_filters: ReadFilterConfig,
+        settings: PileupGeneratorConfig,
+        quality_errors: Arc<crate::read::quality_errors::SampleQualityErrors>,
+    ) -> Vec<SampleLocusObservations> {
         let reads =
             SampleReads::open_only_sample(paths, reference, read_filters).expect("the direct open");
         let generators = run_generators(
             &WalkReference::of(reference).expect("bases"),
             settings,
             segmentation.inputs(),
+            quality_errors,
         )
         .expect("generators");
         SampleLocusObservationsIterator::new(RunSegments::of(segmentation), reads, generators)
@@ -1217,6 +1345,46 @@ mod tests {
 
         assert_eq!(header.format_version, crate::psp::FORMAT_VERSION);
         assert_eq!(header.manifest, Manifest::as_this_build_writes_it());
+    }
+
+    /// **The tables a walk is given reach its reads.** The same fixture walked with no tables and
+    /// with a table that doubles every error for its read group: no observation is charged less,
+    /// and the walk as a whole is charged more. Which site charges what is tested in the pileup;
+    /// this is the wiring from `run_generators` to the reads.
+    #[test]
+    fn the_tables_given_to_a_walk_reach_its_reads() {
+        use crate::read::quality_errors::{RecalibrationTable, SampleQualityErrors};
+        let (_reference_dir, reference) = fixture_reference(true);
+        let (_a_dir, bam_a) = bam_with_library("NA12878", "libA", "a.bam");
+        let paths = vec![bam_a];
+        let walk = |tables| {
+            direct_walk_charged(
+                &paths,
+                &reference,
+                segmentation(),
+                ReadFilterConfig::default(),
+                PileupGeneratorConfig::default(),
+                tables,
+            )
+        };
+        let stated = walk(Arc::default());
+        let doubled = walk(Arc::new(SampleQualityErrors::from_tables([(
+            crate::types::ReadGroupId(0),
+            RecalibrationTable::scaled_identity(2.0),
+        )])));
+        assert_eq!(stated.len(), doubled.len());
+        let step = 1.0 / crate::types::SummedLogError::STEPS_PER_NAT as f64;
+        let mut added = 0.0;
+        for (stated, doubled) in stated.iter().zip(&doubled) {
+            assert_eq!(stated.observations.len(), doubled.observations.len());
+            for (s, d) in stated.observations.iter().zip(&doubled.observations) {
+                assert_eq!(s.bases, d.bases);
+                let more = d.q_sum.nats() - s.q_sum.nats();
+                assert!(more >= -step, "{s:?} against {d:?}");
+                added += more;
+            }
+        }
+        assert!(added > std::f64::consts::LN_2 - step, "{added}");
     }
 
     /// **The fixture can tell applied settings from the defaults** — the guard that makes
@@ -2013,5 +2181,395 @@ mod census_tests {
                     .sum::<usize>()
             })
             .expect("a decoded census is resident")
+    }
+
+    /// The sites in a psp's census, by its own read-group id, read out of its trailer.
+    fn misplacement_sites_in(
+        psp: &Path,
+    ) -> BTreeMap<ReadGroupId, crate::parameter_estimation::misplacement_table::SampledSites> {
+        use crate::parameter_estimation::joint::census::CohortCensusEvidence;
+        let trailer = PspReader::open(psp)
+            .expect("the psp opens")
+            .trailer()
+            .expect("the trailer reads");
+        let census = decode_census(&trailer)
+            .expect("the trailer is a census")
+            .census;
+        // One sample: its groups keep their own numbers under the run-wide numbering.
+        let mut cohort = CohortCensusEvidence::new(vec![census]).expect("one sample is a cohort");
+        cohort
+            .with_misplacement_sites(0..1, |samples| {
+                samples[0]
+                    .iter()
+                    .map(|(group, sites)| (*group, (*sites).clone()))
+                    .collect()
+            })
+            .expect("a decoded census is resident")
+    }
+
+    /// **The census keeps the sites of the loci the psp stores, and of no flank walked for the
+    /// census alone**: what a gatherer offered the walk's yielded loci keeps is what the trailer
+    /// holds.
+    ///
+    /// **It does not discriminate as far as it might.** The fixture's flanks are walked (asserted
+    /// below) but none of them is a site — its sequencing errors never put two reads of one base
+    /// at a flank position — so a gatherer that were also offered the flanks would pass too. What
+    /// keeps them out is that the gatherer is offered loci only at the yield point.
+    #[test]
+    fn the_misplacement_sites_are_the_psps_loci_and_not_the_census_flanks() {
+        use crate::cli::test_fixtures::a_varying_cohort_with_sequencing_errors_on_disk;
+        use crate::run::misplacement_sites::MisplacementSiteGatherer;
+
+        let cohort = a_varying_cohort_with_sequencing_errors_on_disk();
+        let (segmentation, plan) =
+            crate::run::test_fixtures::a_census_plan_over(&cohort.reference, &cohort.catalog);
+        assert!(
+            !plan.str_flanks.is_empty(),
+            "the fixture has flanks to leave out"
+        );
+        let psp = cohort.directory.path().join("one.psp");
+        let _ = gatherer_over(
+            &cohort.alignments[0],
+            &cohort.reference,
+            &segmentation,
+            Some(&plan),
+        )
+        .write_psp(&psp)
+        .expect("the walk writes its psp");
+        let held = misplacement_sites_in(&psp);
+
+        let mut walk = gatherer_over(
+            &cohort.alignments[0],
+            &cohort.reference,
+            &segmentation,
+            Some(&plan),
+        );
+        let groups: Vec<ReadGroupId> = walk
+            .header
+            .read_groups
+            .iter()
+            .map(|group| group.walk_local_id)
+            .collect();
+        assert_eq!(groups.len(), 2, "the first sample declares two read groups");
+        // The walk's own loci, drawn past the gatherer so that its flanks stay queued.
+        let mut stored = MisplacementSiteGatherer::new(groups.iter().copied());
+        for locus in walk.loci.by_ref() {
+            stored.offer(&locus.expect("the walk reads"));
+        }
+        let mut flank_loci = 0;
+        while walk.loci.next_census_only_locus_before(None).is_some() {
+            flank_loci += 1;
+        }
+        let stored = stored.finish();
+        assert_eq!(held, stored);
+        assert!(
+            stored.values().any(|sites| !sites.is_empty()),
+            "the walk's loci hold a site, or this compares two empty samples"
+        );
+        assert!(
+            flank_loci > 0,
+            "the walk covered flanks for the census alone"
+        );
+    }
+
+    /// **Every site the first pass offers a one-sample run is in the census's sample, with the
+    /// same reads and the same error to the bit** (`read_stray_floor_in_census.md` §3.6): the
+    /// first pass reads the psp's records back through calling's merge and selection, the census
+    /// was gathered from the walk. The census may hold more: the sites the first pass's frequency
+    /// test drops.
+    #[test]
+    fn every_site_the_first_pass_offers_is_in_the_census() {
+        use crate::calling::allele_candidates::CandidateSelectionConfig;
+        use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
+        use crate::calling::inference::RunnableCallingLoopConfig;
+        use crate::calling::parameters_file::DeclaredInbreeding;
+        use crate::calling::read_stray::ReadStrayParameters;
+        use crate::cli::test_fixtures::a_varying_cohort_with_sequencing_errors_on_disk;
+        use crate::parameter_estimation::misplacement_table::ClassReads;
+        use crate::reference_info::{
+            ReferenceCheck, ReferenceInfoCache, read_reference_verifying_or_creating_fai,
+        };
+        use crate::run::{MergeParameters, OpenPspCohort, PspVariantCaller, StoredCohortInputs};
+        use crate::types::Ploidy;
+
+        let cohort = a_varying_cohort_with_sequencing_errors_on_disk();
+        let (segmentation, plan) =
+            crate::run::test_fixtures::a_census_plan_over(&cohort.reference, &cohort.catalog);
+        let psp = cohort.directory.path().join("one.psp");
+        let _ = gatherer_over(
+            &cohort.alignments[0],
+            &cohort.reference,
+            &segmentation,
+            Some(&plan),
+        )
+        .write_psp(&psp)
+        .expect("the walk writes its psp");
+        drop(segmentation);
+        let mut held = misplacement_sites_in(&psp);
+
+        let psps = OpenPspCohort::open(&[psp]).expect("the psp opens as a cohort");
+        let remap = psps.read_group_remap(0).expect("one sample").to_vec();
+        let mut parameters = crate::calling::run_parameters::RunParameters::of_defaults(
+            psps.read_groups(),
+            Ploidy::try_new(2).expect("a diploid"),
+            &DeclaredInbreeding::nothing_said(),
+        );
+        parameters.set_read_stray(ReadStrayParameters::absent(psps.read_groups().len()));
+        let cache = Arc::new(ReferenceInfoCache::new());
+        let (info, verify) = read_reference_verifying_or_creating_fai(
+            &cache,
+            cohort.reference.clone(),
+            ReferenceCheck::VerifyAgainstIndex,
+        )
+        .expect("the reference reads");
+        let with_checksums = match verify {
+            Some(handle) => handle.join().expect("the reference verifies"),
+            None => Arc::clone(&info),
+        };
+        let reference = OpenReference::new(info);
+        let (segmentation, _) =
+            crate::run::test_fixtures::a_census_plan_over(&cohort.reference, &cohort.catalog);
+        let segmentation = Arc::try_unwrap(segmentation).unwrap_or_else(|_| {
+            panic!("nothing else holds the segmentation a fresh plan was built with")
+        });
+        let mut offered: Vec<Vec<(ReadGroupId, ClassReads)>> = Vec::new();
+        PspVariantCaller::open(
+            psps,
+            StoredCohortInputs {
+                reference: &reference,
+                reference_with_checksums: &with_checksums,
+            },
+            segmentation,
+            parameters,
+            RunnableCallingLoopConfig::default(),
+            CandidateSelectionConfig::default(),
+            MergeParameters::DEFAULT,
+        )
+        .expect("the caller opens")
+        .walk_two_allele_snp_sites(&MarginalizedDirichletPrior, &mut |_, site| {
+            offered.push(site.class_reads[0].clone());
+            Ok(())
+        })
+        .expect("the first pass walks");
+        assert!(
+            !offered.is_empty(),
+            "the fixture's variant reaches the first pass"
+        );
+
+        let mut matched = 0;
+        for reads in offered {
+            let mut start = 0;
+            while start < reads.len() {
+                let group = reads[start].0;
+                let end = start
+                    + reads[start..]
+                        .iter()
+                        .take_while(|(of, _)| *of == group)
+                        .count();
+                let site: Vec<ClassReads> = reads[start..end].iter().map(|(_, r)| *r).collect();
+                let own = ReadGroupId(
+                    remap
+                        .iter()
+                        .position(|run_wide| *run_wide == group)
+                        .expect("the sample's own group") as u32,
+                );
+                let kept = held.get_mut(&own).expect("a section a read group");
+                let tier = kept.tiers.iter_mut().find_map(|tier| {
+                    let at = tier.sites.iter().position(|held| {
+                        held.len() == site.len()
+                            && held.iter().zip(&site).all(|(h, s)| {
+                                (h.class, h.reference, h.alternative, h.error.to_bits())
+                                    == (s.class, s.reference, s.alternative, s.error.to_bits())
+                            })
+                    })?;
+                    Some(tier.sites.remove(at))
+                });
+                assert!(
+                    tier.is_some(),
+                    "read group {own:?}'s site {site:?} is not in the census"
+                );
+                matched += 1;
+                start = end;
+            }
+        }
+        assert!(matched > 0);
+    }
+
+    /// **After `estimate-parameters`' site test, the census's sites are the sites the first pass
+    /// offers a one-sample run** (`read_stray_floor_in_census.md` §5.11): the first pass walks the
+    /// psp through calling's merge, selection and frequency test
+    /// (`PspVariantCaller::walk_two_allele_snp_sites`, which hands on only the sites
+    /// `carries_the_alternative` keeps); the census was gathered from the walk without that test
+    /// and is then scored by [`CensusSiteScorer`] under the same parameters. The two sets of sites
+    /// are equal, each site's reads and error to the bit.
+    ///
+    /// **The fixture gives the test something to drop**: at seven positions some of the second
+    /// sample's 20 reads show one wrong base, from 2 reads at Q10 to 5 at Q20, besides the
+    /// sample's one heterozygous site, three positions where all 20 reads show another base (the
+    /// homozygous sites the read group's typical error is read at) and the fixture's scattered
+    /// errors. The census keeps 11 sites; the first pass offers 6, dropping the five whose
+    /// alternative reads its frequency loop puts under half a copy. Without the scorer the census
+    /// holds more sites than the first pass offers, which the test asserts too. **Scored at each
+    /// class's mean error rather than split back**, three of those five are kept (5 reads at Q10,
+    /// 4 at Q15, 3 at Q20, each among reads at Q35): the split is what makes the two agree.
+    ///
+    /// [`CensusSiteScorer`]: crate::calling::census_site_copies::CensusSiteScorer
+    #[test]
+    fn the_census_sites_the_site_test_keeps_are_the_first_pass_s() {
+        use crate::calling::allele_candidates::CandidateSelectionConfig;
+        use crate::calling::census_site_copies::{
+            CensusSite, CensusSiteScorer, typical_read_error,
+        };
+        use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
+        use crate::calling::inference::RunnableCallingLoopConfig;
+        use crate::calling::parameters_file::DeclaredInbreeding;
+        use crate::calling::read_stray::ReadStrayParameters;
+        use crate::calling::run_parameters::RunParameters;
+        use crate::cli::test_fixtures::{
+            LowQualityError, a_varying_cohort_with_low_quality_errors_on_disk,
+        };
+        use crate::reference_info::{
+            ReferenceCheck, ReferenceInfoCache, read_reference_verifying_or_creating_fai,
+        };
+        use crate::run::{MergeParameters, OpenPspCohort, PspVariantCaller, StoredCohortInputs};
+        use crate::types::Ploidy;
+
+        /// A site's class reads as compared: class, reference, alternative, error bits.
+        type Site = Vec<(usize, u32, u32, u64)>;
+        fn site_of(reads: &[crate::parameter_estimation::misplacement_table::ClassReads]) -> Site {
+            reads
+                .iter()
+                .map(|r| (r.class, r.reference, r.alternative, r.error.to_bits()))
+                .collect()
+        }
+
+        let error = |position, reads, quality| LowQualityError {
+            position,
+            reads,
+            quality,
+        };
+        let cohort = a_varying_cohort_with_low_quality_errors_on_disk(&[
+            error(340, 2, 10),
+            error(360, 3, 10),
+            error(380, 5, 10),
+            error(400, 3, 35),
+            error(420, 5, 20),
+            error(440, 4, 15),
+            error(480, 3, 20),
+            error(330, 20, 35),
+            error(350, 20, 35),
+            error(370, 20, 35),
+        ]);
+        let (segmentation, plan) =
+            crate::run::test_fixtures::a_census_plan_over(&cohort.reference, &cohort.catalog);
+        let psp = cohort.directory.path().join("two.psp");
+        let _ = gatherer_over(
+            &cohort.alignments[1],
+            &cohort.reference,
+            &segmentation,
+            Some(&plan),
+        )
+        .write_psp(&psp)
+        .expect("the walk writes its psp");
+        drop(segmentation);
+        let held = misplacement_sites_in(&psp);
+
+        let psps = OpenPspCohort::open(&[psp]).expect("the psp opens as a cohort");
+        let remap = psps.read_group_remap(0).expect("one sample").to_vec();
+        assert_eq!(remap.len(), 1, "the second sample has one read group");
+        let defaults = || {
+            RunParameters::of_defaults(
+                psps.read_groups(),
+                Ploidy::try_new(2).expect("a diploid"),
+                &DeclaredInbreeding::nothing_said(),
+            )
+        };
+        let scoring = defaults();
+        let mut parameters = defaults();
+        parameters.set_read_stray(ReadStrayParameters::absent(psps.read_groups().len()));
+        let cache = Arc::new(ReferenceInfoCache::new());
+        let (info, verify) = read_reference_verifying_or_creating_fai(
+            &cache,
+            cohort.reference.clone(),
+            ReferenceCheck::VerifyAgainstIndex,
+        )
+        .expect("the reference reads");
+        let with_checksums = match verify {
+            Some(handle) => handle.join().expect("the reference verifies"),
+            None => Arc::clone(&info),
+        };
+        let reference = OpenReference::new(info);
+        let (segmentation, _) =
+            crate::run::test_fixtures::a_census_plan_over(&cohort.reference, &cohort.catalog);
+        let segmentation = Arc::try_unwrap(segmentation).unwrap_or_else(|_| {
+            panic!("nothing else holds the segmentation a fresh plan was built with")
+        });
+        let mut offered: Vec<Site> = Vec::new();
+        PspVariantCaller::open(
+            psps,
+            StoredCohortInputs {
+                reference: &reference,
+                reference_with_checksums: &with_checksums,
+            },
+            segmentation,
+            parameters,
+            RunnableCallingLoopConfig::default(),
+            CandidateSelectionConfig::default(),
+            MergeParameters::DEFAULT,
+        )
+        .expect("the caller opens")
+        .walk_two_allele_snp_sites(&MarginalizedDirichletPrior, &mut |_, site| {
+            assert!(
+                site.carries_the_alternative(),
+                "the walk hands on kept sites only"
+            );
+            let reads: Vec<_> = site.class_reads[0].iter().map(|(_, r)| *r).collect();
+            offered.push(site_of(&reads));
+            Ok(())
+        })
+        .expect("the first pass walks");
+
+        let run_wide = remap[0];
+        let own = ReadGroupId(0);
+        let census: Vec<Site> = held[&own]
+            .fit_sites()
+            .iter()
+            .map(|site| site_of(&site.reads))
+            .collect();
+        let mut scorer = CensusSiteScorer::new(&scoring.view(), &[run_wide]);
+        let sites = held[&own].fit_sites();
+        let typical_error = typical_read_error(sites.iter().map(|site| site.reads.as_slice()));
+        let mut kept: Vec<Site> = sites
+            .iter()
+            .filter(|site| {
+                scorer.carries_the_alternative(
+                    run_wide,
+                    CensusSite {
+                        reads: &site.reads,
+                        mapqs: crate::parameter_estimation::misplacement_table::MapqSpan::up_to(60),
+                        typical_error,
+                    },
+                )
+            })
+            .map(|site| site_of(&site.reads))
+            .collect();
+        assert!(
+            census.len() > offered.len(),
+            "the census holds {} sites and the first pass offers {}: the fixture gives the site \
+             test nothing to drop",
+            census.len(),
+            offered.len()
+        );
+        kept.sort();
+        offered.sort();
+        assert_eq!(kept, offered);
+        assert!(
+            kept.iter().any(|site| site
+                .iter()
+                .map(|(_, _, alternative, _)| alternative)
+                .sum::<u32>()
+                >= 8),
+            "the sample's heterozygous site is kept"
+        );
     }
 }

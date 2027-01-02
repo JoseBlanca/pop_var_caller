@@ -47,16 +47,20 @@ pub mod edge_deletion_gathering;
 pub mod explain;
 pub mod fragment_keeper;
 pub mod gatherer;
+pub mod misplacement_sites;
 pub mod paralog_filter;
 pub mod psp_caller;
 pub mod psp_prefetch;
 pub mod psp_source;
 pub mod psp_writer_line;
 pub mod read_filter_provenance;
+pub mod read_preparation_provenance;
+pub mod recalibration;
 pub mod records;
 pub mod report;
 pub mod segments;
 mod side_pool;
+pub mod stutter_moves;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
 #[cfg(test)]
@@ -64,7 +68,9 @@ mod tract_junction_ownership;
 pub mod walker;
 
 /// Re-exported for the `estimate-parameters` driver; it lives in the fit it reads.
-pub use crate::parameter_estimation::joint::fit::fitted_inbreeding_of;
+pub use crate::parameter_estimation::joint::fit::{
+    fitted_inbreeding_of, fitted_inbreeding_with_groups,
+};
 #[cfg(test)]
 pub use callers::CalledCohort;
 pub use callers::{
@@ -88,9 +94,13 @@ pub use census_freshness::{
     what_the_heads_say_about_every_census_in_a_cohort,
     what_the_run_says_about_every_census_in_a_cohort,
 };
-pub use gatherer::{CensusPlan, CensusSelection, SampleObservationGatherer, SampleWalkInputs};
+pub use gatherer::{
+    CensusPlan, CensusSelection, SampleObservationGatherer, SampleWalkInputs, WrittenPsp,
+};
+pub(crate) use psp_caller::refuse_a_file_against_another_reference;
 pub use psp_caller::{
-    OpenPspCohort, PspVariantCaller, StoredCohortInputs, StoredCohortTallies, StoredSample,
+    OpenPspCohort, PspVariantCaller, SampleMisplacementShape, StoredCohortInputs,
+    StoredCohortTallies, StoredSample,
 };
 #[cfg(test)]
 pub use psp_source::PspObservationSource;
@@ -120,6 +130,34 @@ use crate::types::{GenomePosition, GenomeRegion};
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    /// **The cohort's psps were walked under different misplacement models**: some carry each
+    /// read's MAPQ in its misplacement weight and error, and the others leave it to calling's
+    /// table (`read_stray.md` §3.4). Their reads cannot be scored together.
+    #[error(
+        "the psps were written under different misplacement models: {on} under read-stray `on` \
+         (for example {an_on}) and {off} under `off` (for example {an_off}); write them again \
+         under one"
+    )]
+    MixedReadStray {
+        on: usize,
+        off: usize,
+        an_on: String,
+        an_off: String,
+    },
+
+    /// **The psps of one run were not prepared alike**: they record different values of a
+    /// read-preparation setting, or some were written under the read-level rule and others
+    /// before any record (`run_streaming.md` §6.2). The refusal names the setting, the values
+    /// and the files.
+    #[error(transparent)]
+    ReadPreparation(#[from] read_preparation_provenance::ReadPreparationRefusal),
+
+    /// **The autozygosity step's first pass stopped because what it hands its sites to
+    /// refused one** — the emission file would not take it. The refusal itself is reported by
+    /// the step, which holds it.
+    #[error("the autozygosity step's first pass stopped: its emission file refused a site")]
+    FirstPassStopped,
+
     /// The run's segments could not be read out of the repeat catalog.
     ///
     /// **The path is carried here because the catalog's own error often does not have it**:
@@ -147,6 +185,17 @@ pub enum RunError {
         sample: String,
         /// What opening it hit — the file, and why.
         source: Box<IngestError>,
+    },
+
+    /// One sample's base-quality recalibration could not be measured: its first pass over the
+    /// alignments, before its walk, could not read the reads or the reference
+    /// (`doc/devel/ng/spec/base_quality_recalibration.md` §3.1).
+    #[error("sample {sample}: its base qualities could not be recalibrated")]
+    Recalibrating {
+        /// The sample as its read groups name it.
+        sample: String,
+        /// What the first pass hit.
+        source: Box<crate::base_quality_recalibration::FirstPassError>,
     },
 
     /// The run was given no alignment files, so it has no cohort to call.
@@ -289,6 +338,27 @@ pub enum RunError {
         in_the_parameters: usize,
         /// How many this run has.
         in_the_run: usize,
+    },
+
+    /// **The parameters split a cohort that is not diploid into genetic groups, and the exact
+    /// posterior that calls two-allele sites in a split cohort is written for diploids**
+    /// (`calling_exact_posterior_groups.md` §4.2).
+    ///
+    /// The pre-pass never splits such a cohort (its group fit answers one group, "not
+    /// diploid"), so only a hand-edited file reaches this. Refused rather than called with the
+    /// frequency loop at those sites, which would make the ploidy decide the computation with
+    /// nothing in the output to say so.
+    #[error(
+        "the parameters file splits a cohort of ploidy {ploidy} into {groups} genetic groups, \
+         and the exact posterior this caller uses at ordinary sites in a split cohort is \
+         written for diploids; to call the cohort as one group, set `groups = 1` in the file's \
+         [population_structure] section and delete its `by_sample` rows"
+    )]
+    SplitCohortThatIsNotDiploid {
+        /// How many groups the parameters hold.
+        groups: usize,
+        /// The run's ploidy.
+        ploidy: u8,
     },
 
     /// A sample's reads are against a different build of the reference's assembly.

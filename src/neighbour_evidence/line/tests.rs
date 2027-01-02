@@ -369,3 +369,64 @@ fn a_site_with_every_sample_unchanged_is_not_counted_as_recalled() {
     );
     assert_eq!(recalled.records_recalled, 1);
 }
+
+/// **A line that carries its samples' posteriors unrounded keeps them in step with the `GP`
+/// written here** (`crate::vcf::unrounded_posteriors`): a re-called sample's are the pass's, and
+/// a sample that keeps calling's row over fewer alleles gets that row cut and divided as `GP` is,
+/// from the unrounded numbers.
+#[test]
+fn unrounded_posteriors_follow_the_rows_the_pass_writes() {
+    let carried = |row: &[f64]| unrounded_posteriors_text(row);
+    let unchanged = [0.0004, 0.9984, 0.0002, 0.0004, 0.0004, 0.0002];
+    let format = format!("{BIALLELIC_FORMAT}:{UNROUNDED_POSTERIORS_KEY}");
+    let source = line(
+        &[
+            &format!(
+                "0/1:28:6:3,3,0:30,0,30,40,40,80:0,0.998,0,0,0,0:{}",
+                carried(&unchanged)
+            ),
+            // No unrounded row came with this one's `GP`: none is sent on.
+            "0/1:10:5:2,3,0:40,0,20,30,30,50:0.1,0.8,0,0.1,0,0:.",
+            &format!(
+                "0/2:10:5:2,0,3:40,30,20,0,30,50:0.1,0,0,0.8,0.1,0:{}",
+                carried(&[0.1, 0.0, 0.0, 0.8, 0.1, 0.0])
+            ),
+        ],
+        "C,G",
+        "AF=0.3,0.2;AC=2,1;AN=6;DP=16;MQALT=60.00,55.00;MQDIFF=0.00,-5.00",
+        &format,
+    );
+    let (text, _) = rewrite(
+        &source,
+        vec![Outcome::Unchanged, Outcome::Unchanged, Outcome::Called],
+        vec![
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, //
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, //
+            0.0, 0.25, 0.75, 0.0, 0.0, 0.0,
+        ],
+    );
+    let text = text.expect("kept");
+    let fields: Vec<&str> = text.split('\t').collect();
+    assert_eq!(fields[4], "C");
+    assert_eq!(fields[8], format!("{format}:PS"));
+    let columns = sample_columns(&text);
+    // The first three genotypes are the ones over the alleles left; they held 0.999 of the row.
+    let total: f64 = unchanged[..3].iter().sum();
+    let kept: Vec<f64> = unchanged[..3].iter().map(|value| value / total).collect();
+    assert_eq!(
+        columns[0],
+        format!("0/1:28:6:3,3:30,0,30:0,0.999,0:{}:.", carried(&kept))
+    );
+    assert_eq!(
+        read_unrounded_posteriors(columns[0].split(':').nth(6).expect("the row")),
+        Some(kept)
+    );
+    assert_eq!(columns[1], "0/1:10:5:2,3:40,0,20:0.111,0.889,0:.:.");
+    assert_eq!(
+        columns[2],
+        format!(
+            "1/1:6:5:2,0:20,10,0:0,0.25,0.75:{}:.",
+            carried(&[0.0, 0.25, 0.75])
+        )
+    );
+}

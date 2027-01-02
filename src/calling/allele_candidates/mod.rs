@@ -1358,6 +1358,7 @@ pub(super) mod fixtures {
                 q_sum,
                 ..AlleleSupport::default()
             },
+            classes: crate::read::read_class::ReadClassSplit::none(),
         }
     }
 
@@ -1388,6 +1389,7 @@ pub(super) mod fixtures {
     /// read.
     pub(super) fn partial_of(num_reads: u32) -> PartialObservation {
         PartialObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             held_flank: None,
             witnessed_in_locus: WitnessedLocusPositions::one_run_from_offset_and_length(0, 2)
                 .expect("a two-position witness"),
@@ -1396,6 +1398,7 @@ pub(super) mod fixtures {
             num_reads,
             q_sum: -3.0,
             sequence_may_run_on_past: None,
+            classes: crate::read::read_class::ReadClassSplit::none(),
         }
     }
 

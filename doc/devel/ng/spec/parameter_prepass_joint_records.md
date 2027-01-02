@@ -600,6 +600,22 @@ stored, the width returns attached to the summary rather than to evidence that d
 *None of the five needs a new mechanism: they are equality comparisons beside the eight above, and
 they fail in exactly the same silent way.*
 
+> **Amended 2026-12-17 (census version 6,
+> [`../impl_plan/read_stray_floor_in_census.md`](../impl_plan/read_stray_floor_in_census.md) §3):
+> each read group also carries its misplacement site sample, beside the records and not among the
+> values above.** Under the read-stray model ([`read_stray.md`](read_stray.md) §3.3) the walk keeps,
+> per read group, a bounded sample of the sample's own two-allele SNP sites: two tiers (every read
+> at the top MAPQ, or a read below it), at most 50,000 sites each, each site its reads by read class
+> with the class's base error. `estimate-parameters` fits a deep sample's misplacement table, floor
+> and foreign share from it. It is a **section** (§6.2), not a header value: a read group's sample
+> can take a few megabytes (at most 4.8 MB, plan §3.5), and the header is read for every sample
+> before anything is decoded. **The bound it was kept under is the one value it adds to what must
+> agree**, and it is written into the section itself (sites kept per tier, 50,000): a section kept
+> under another bound is refused as stale rather than read. Present for every declared read group
+> or for none: a census walked without the read-stray model keeps none. **A census of version 5 or
+> older is refused**, and the message names the psps and says to write them again with
+> `generate-psps` (`src/run/census_freshness.rs`).
+
 ---
 
 ## 6. Cross-cutting concerns
@@ -815,7 +831,16 @@ should require a program to hold a whole sample's evidence to use any of it.
 
 **What the layout must therefore carry:** a directory at the head of the file giving the byte extent of
 each section — the generic records per read group, and the repeat-tract records per (read group ×
-stratum) — so a reader can take one section without decoding the rest. The twelve recording terms and
+stratum) — so a reader can take one section without decoding the rest.
+
+> **Amended 2026-12-17 (census version 6,
+> [`../impl_plan/read_stray_floor_in_census.md`](../impl_plan/read_stray_floor_in_census.md) §3.3,
+> §3.4): a third kind of section, one per read group, holds its misplacement site sample** (§5's
+> amendment). Its directory key is tag `2` and the read group, and it sorts after the two kinds
+> above, so their order is unchanged. It is lent like the others, for the length of a call and a
+> band of samples at a time (`CohortCensusEvidence::with_misplacement_sites`), and only
+> `estimate-parameters`'s misplacement fit asks for it: the generic and repeat-tract fits never
+> decode it. The twelve recording terms and
 the kept-loci digest stay outside the sections, since they are checked before anything is read.
 
 **And "one section at a time" has to be enforced by the interface rather than left to whoever writes

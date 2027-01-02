@@ -22,6 +22,15 @@ reconciliation table). Naming: **STR** in prose, `ssr` in code.*
 > (`src/pileup/`) are cited as `d9e7b076:src/pileup/...`, which `git show` opens, and `src/ng/` paths
 > are now under `src/`.
 
+> **What follows read preparation (2026-12-24).** Two later steps act on a prepared read before
+> the pileup walk sees it, and neither is described in this document. The look-ahead
+> (`src/read/misplacement.rs`) holds each read until every read overlapping it has arrived and
+> weighs it. The read-level indel rule, the default since 2026-12-22, then re-reads each end of
+> the read against the indels that other reads of the sample write with a gap, and may rewrite or
+> soft-clip the end: [`indel_read_end.md`](indel_read_end.md). The shift check, which lowers base
+> qualities inside `LeftAlignPreparer`, has no specification file; its description is the module
+> documentation of `src/read/shift_check.rs`, and `indel_read_end.md` §7 says how the two meet.
+
 ---
 
 ## 1. What read preparation is — and why only the generic path has it

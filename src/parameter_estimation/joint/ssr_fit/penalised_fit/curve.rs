@@ -6,7 +6,7 @@
 //! nothing here knows about classes, loci or rounds.
 
 use super::*;
-use crate::parameter_estimation::joint::linear_algebra::{BandCholesky, SymmetricBand};
+use crate::linear_algebra::{BandCholesky, SymmetricBand};
 
 /// **The slip rate's curve data with read groups apart** (spec `str_library_stutter.md` §3.3): at
 /// each repeat count with counts, each read group's slipped and exactly-read reads at its

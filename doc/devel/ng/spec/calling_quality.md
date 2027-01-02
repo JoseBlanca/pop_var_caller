@@ -679,6 +679,13 @@ ramp, weight 1 by default. It exists for false SNPs the sequencer made by misrea
 in many reads beside G and C runs, which the likelihood counts as independent evidence. Its design,
 the options weighed and the measurements are in [`low_base_quality.md`](low_base_quality.md).
 
+**Since 2026-12-20 a locus with an indel allele is not charged `BQPEN`.** The penalty was designed
+for misread substitutions. At loci where any written allele differs in length from the reference
+it removed more true calls than false ones: on chr16 and chr19 to 22 at 30×, sparing those loci
+finds 23 missed indels on HG002 for no false one and 95 on HG06807 for 7, and the same at 10×
+(`doc/devel/reports/day_2026-12-19_indels.md` §7). Two deep human samples; not measured on a
+cohort. `PVC_LBQ_SNPS_ONLY=off` charges every locus as before, for a comparison run.
+
 ### 6.7 The read-position half could not fire until 2026-11-01
 
 **Until 2026-11-01 a read counted as placed left when it merely started left of the site**, which

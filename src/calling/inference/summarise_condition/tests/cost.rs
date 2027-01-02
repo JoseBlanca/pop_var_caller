@@ -72,7 +72,7 @@ fn the_emission_count_is_candidates_times_the_sum_over_samples_at_every_pass_cou
     // table_assemblies: 2, row_assemblies: 6` — every field doubled — and a fresh scratch
     // per locus hides it completely.
     let mut scratch = worker_scratch();
-    for config in [capped_at(2), RunnableCallingLoopConfig::default()] {
+    for config in [capped_at(2), the_loop_everywhere()] {
         let inference = shipped_arm().call_locus(
             &evidence,
             &parameters,
@@ -106,8 +106,8 @@ fn the_emission_count_is_candidates_times_the_sum_over_samples_at_every_pass_cou
 /// takes** — the loop's zero-allocation invariant, as far as a crate that forbids
 /// `unsafe` can observe it (`CallingScratch::buffer_fingerprints`).
 ///
-/// The same locus is called twice on **one** scratch, capped at two passes and then at
-/// the default, and every buffer comes back at the same address with the same length. A
+/// The same locus is called twice on **one** scratch, under the loop, capped at two passes and
+/// then at the default, and every buffer comes back at the same address with the same length. A
 /// `Vec` that grew during a pass would have moved its bytes; a per-pass buffer added to
 /// the scratch would have changed a length.
 ///
@@ -148,7 +148,7 @@ fn no_buffer_of_the_scratch_moves_or_grows_however_many_passes_the_loop_takes() 
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &the_loop_everywhere(),
         &mut scratch,
     );
     let after_four = scratch.buffer_fingerprints();

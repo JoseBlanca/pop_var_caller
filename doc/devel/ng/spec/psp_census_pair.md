@@ -137,6 +137,16 @@ at every position kept.
 ([`ng_fit_stage_b_2026-09-05.md`](../../reports/implementations/ng_fit_stage_b_2026-09-05.md)) —
 and it is always built. There is no walk without a census.
 
+*Amended 2026-12-26:* **the trailer now holds two things: the census, and behind it the sample's
+segment summary** ([`segment_summary.md`](segment_summary.md)). Both come from the same walk, and
+the type the walk seals the file with ([`PspTrailer`, `psp_writer_line.rs`](../../../../src/run/psp_writer_line.rs))
+holds both or neither, so a psp cannot carry the summary of another walk. The census's own bytes and
+version did not change. Wherever this document takes the trailer's extent for the census's (§5), read
+the trailer less the summary, whose last 34 bytes give its length
+([`census_extent_in`, `segment_summary/reader.rs`](../../../../src/segment_summary/reader.rs)); a psp
+without a summary is all census, as before. A command that replaces the trailer, such as §8's, would
+have to write both: the summary can be made again from the psp's records.
+
 ### 3.2 One `.partial` file, one rename — simpler than today
 
 `generate-psps` writes the psp to a `.partial` name and renames it whole; today it does the same for
@@ -187,6 +197,14 @@ cause, so one run tells the user the whole regeneration job.
 | no census | the footer's trailer length is zero ([`reader.rs:228-247`](../../../../src/psp/reader.rs)) | the footer, already read at open |
 | a census of an older format | the version word at the trailer's front against `VERSION` ([`census_file.rs:75`](../../../../src/parameter_estimation/joint/census_file.rs)) | one short read at the trailer offset |
 | recorded under other settings | the twelve settings the census records against the ones this run records under, naming the first that differs ([`what_the_run_says_about_every_census_in_a_cohort`](../../../../src/run/census_freshness.rs) against [`CensusPlan::recording_terms`](../../../../src/run/gatherer.rs)): seven say which positions were chosen, five say in what units the evidence was written down. The digest of the kept positions is the backstop behind it ([`fit_a_cohort`](../../../../src/run/census_fit.rs)) | the reference read and the selection rebuilt — 4 to 19 s in §2's measurements |
+
+*Amended 2026-12-17:* **the census is at version 6**
+([`../impl_plan/read_stray_floor_in_census.md`](../impl_plan/read_stray_floor_in_census.md) §3.4).
+Version 6 added a third kind of section, each read group's misplacement site sample
+([`parameter_prepass_joint_records.md`](parameter_prepass_joint_records.md) §5, §6.2, amended the
+same day), so a census of version 5 or older is refused by the second row above, as *an older
+format*, and every psp has to be written again with `generate-psps`. The history of the version
+word is in `VERSION`'s documentation (`census_file.rs`).
 
 The first two are judged before the reference is read, so a refusal for a missing census is
 immediate. The third needs the reference read and the selection rebuilt, so it is taken after

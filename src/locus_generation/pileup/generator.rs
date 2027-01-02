@@ -25,7 +25,7 @@ use crate::read::input::SampleReads;
 use crate::read::input::cursor::CursorCounts;
 use crate::read::input::region_raw_aligned_reads::read_end;
 use crate::read::input::sample_cursor::{ReadSerial, SampleCursor};
-use crate::read::misplacement::{DEFAULT_MODEL, MisplacementLookahead};
+use crate::read::misplacement::{DEFAULT_MODEL, MisplacementLookahead, ReadStray};
 use crate::read::{AlignedRead, PreparedRead, ReadPrepError, ReadPreparer};
 use crate::ref_seq::{ContigTable, EvictableRefSeq, RawRefSeq};
 use crate::types::{ContigId, GenomeRegion, Position, ReadGroupId};
@@ -250,6 +250,8 @@ impl PileupGeneratorConfig {
             max_active_reads: self.max_active_reads,
             clipped_partials_min_indel_len: self.clipped_partials_min_indel_len,
             clipped_snp_rule: self.clipped_snp_rule,
+            // A research switch, read from the environment and not a knob of this config.
+            mate_overlap: super::MateOverlapRule::from_env(),
         }
     }
 }
@@ -820,11 +822,21 @@ impl<R: RawRefSeq, P: ReadPreparer> Iterator for PreparedSampleReads<R, P> {
 
     fn next(&mut self) -> Option<PreparedRead> {
         loop {
+            // Under the read-end rule (`crate::read::indel_read_end`) a released read is judged
+            // and queued, and handed on once no later read can start before it.
+            if let Some(read) = self.misplacement.pop_read_end(false) {
+                return Some(read);
+            }
             if self.misplacement.oldest_is_ready(self.prepared_ended) {
-                return self.misplacement.release();
+                if !self.misplacement.rereads_ends() {
+                    return self.misplacement.release();
+                }
+                let reference = Arc::clone(&self.reference);
+                self.misplacement.release_to_read_ends(&*reference);
+                continue;
             }
             if self.prepared_ended {
-                return None;
+                return self.misplacement.pop_read_end(true);
             }
             let Some(raw) = self.next_raw() else {
                 self.prepared_ended = true;
@@ -1072,6 +1084,10 @@ impl<R: RawRefSeq, P: ReadPreparer> RegionReadSource for PreparedSampleReads<R, 
         self.done = false;
         self.prepared_ended = false;
         self.misplacement.reset();
+        // The read-end rule re-reads no end against a deletion the walk would cut at the
+        // segment's edge (`IndelReadEnds::walk_within`).
+        self.misplacement
+            .walk_read_ends_within(segment.start.get(), segment.end.get());
         self.left.begin(segment.start.get());
         self.recent.begin(segment.start.get());
         Ok(())
@@ -1749,6 +1765,9 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             && region.start.get() <= u64::from(u32::MAX))
         .then(|| region.start.get() as u32);
         walker.move_to_region(region, stop_after, junction_start)?;
+        if self.current_region_census_only {
+            walker.chain_ids_are_taken_back();
+        }
         // **After the move, not before**, so a region that could not be reached leaves no
         // half-open walk behind for `end_walk` to fold.
         let chain_ids_at_open = walker.chain_id_counters();
@@ -1897,7 +1916,12 @@ impl<R: RawRefSeq + EvictableRefSeq + ContigTable + Send + 'static, P: ReadPrepa
             // clears this; without it the walker's construction peek would ask a cursor
             // that has no region and read the answer as end of input.
             done: true,
-            misplacement: MisplacementLookahead::new(DEFAULT_MODEL),
+            misplacement: MisplacementLookahead::new(DEFAULT_MODEL)
+                .with_read_stray(ReadStray::from_environment())
+                .with_read_ends(crate::read::indel_read_end::in_force_from_environment())
+                .with_restored_qualities(
+                    crate::read::indel_read_end::restores_lowered_qualities_from_environment(),
+                ),
             prepared_ended: true,
             reference: Arc::clone(&self.reference),
             left: LeftContext::new(),
@@ -1999,6 +2023,7 @@ mod tests {
             qual: Vec::new(),
             mate_ref_id: None,
             mate_pos: None,
+            template_length: 0,
             adaptor_boundary: None,
             read_group: ReadGroupId(0),
         };
@@ -4601,8 +4626,18 @@ mod tests {
         // The misplacement look-ahead holds each read until the stream has passed its last
         // base, so releasing the peeked read costs one pull more: still a read length ahead of
         // the walk, never the region (`crate::read::misplacement`).
+        // The read-end rule, on by default since 2026-12-22, holds a read until none can still
+        // be rewritten to start before it, about 460 bases: more than this 200-base fixture, so
+        // here it leaves the first locus nothing to show. Its own bound is tested on 20,000
+        // bases in `indel_read_end`
+        // (`the_rule_holds_a_bounded_stretch_of_reads_not_the_region`).
+        let streamed = if crate::read::indel_read_end::in_force_from_environment() {
+            5
+        } else {
+            3
+        };
         assert!(
-            after_first <= 3,
+            after_first <= streamed,
             "the first locus needs the read under the walker, the one peeked ahead and the \
              read past the peeked one's end (the misplacement look-ahead), not the region's \
              whole read set; {after_first} of 5 were pulled"

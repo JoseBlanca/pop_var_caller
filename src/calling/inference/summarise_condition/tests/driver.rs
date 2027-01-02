@@ -36,11 +36,13 @@ fn the_driver_calls_genotypes_from_reads_and_builds_the_table_once() {
     );
     let mut scratch = worker_scratch();
 
+    // The loop's numbers, so the loop: the shipped settings call this two-allele site by the
+    // exact posterior, which the next test covers.
     let inference = shipped_arm().call_locus(
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &the_loop_everywhere(),
         &mut scratch,
     );
 
@@ -74,6 +76,55 @@ fn the_driver_calls_genotypes_from_reads_and_builds_the_table_once() {
          folded row reads no frequency and does not move. `passes` was {}",
         inference.passes
     );
+}
+
+/// **The shipped settings call a two-allele ordinary site by the exact posterior**: one pass,
+/// converged, the same genotypes as the loop on reads this clear, and the cohort's four
+/// chromosomes accounted for — and the emissions and the table still built once.
+#[test]
+fn the_shipped_settings_call_a_two_allele_site_by_the_exact_posterior() {
+    let (alleles, _) = generic_locus(1);
+    let carrier = [observation(1, 0, 8, 4, 4)];
+    let reference_sample = [observation(0, 0, 8, 4, 4)];
+    let per_sample = [called_sample(&carrier), called_sample(&reference_sample)];
+    let evidence = LocusEvidence::generic(locus_region(), &per_sample);
+    let calibration = [ReadGroupCalibration::unscaled()];
+    let inbreeding = [outbred(), outbred()];
+    let strata = StratumFits::over(&[], std::collections::BTreeMap::new());
+    let parameters = uncontaminated_run(
+        &calibration,
+        &inbreeding,
+        &strata,
+        &NO_SUBSTITUTION_RATES,
+        diploid(),
+    );
+    let mut scratch = worker_scratch();
+
+    let inference = shipped_arm().call_locus(
+        &evidence,
+        &parameters,
+        alleles,
+        &RunnableCallingLoopConfig::default(),
+        &mut scratch,
+    );
+
+    assert_eq!(
+        called(&inference, 0).0.alleles(),
+        [AlleleId(1), AlleleId(1)]
+    );
+    assert_eq!(
+        called(&inference, 1).0.alleles(),
+        [AlleleId(0), AlleleId(0)]
+    );
+    assert!(inference.converged);
+    assert_eq!(inference.passes, 1, "the exact posterior runs no iteration");
+    let total: f64 = inference.cohort_expected_copies().copies().iter().sum();
+    assert!(
+        (total - 4.0).abs() < 1e-12,
+        "two diploid samples, four chromosomes: {total}"
+    );
+    assert_eq!(scratch.emission_cost().emission_builds, 1);
+    assert_eq!(scratch.emission_cost().table_assemblies, 1);
 }
 
 /// **The arm says which arm it is**, because the seam exists to compare three of them and
@@ -303,11 +354,27 @@ fn call_locus_claims_each_row_with_its_own_samples_inbreeding_coefficient() {
     );
     let mut scratch = worker_scratch();
 
+    // The exact posterior reads the same row map: under it too the two qualities part, and the
+    // inbred sample, whose prior moves away from a heterozygote, is the less confident.
+    let exact = shipped_arm().call_locus(
+        &evidence,
+        &parameters,
+        alleles.clone(),
+        &RunnableCallingLoopConfig::default(),
+        &mut scratch,
+    );
+    let (outbred_exact, inbred_exact) = (called(&exact, 0).1.get(), called(&exact, 1).1.get());
+    assert!(
+        (outbred_exact - 24.678_165).abs() < 1e-3 && (inbred_exact - 19.356_028).abs() < 1e-3,
+        "the same reads under F = 0 and F = 0.9, exact posterior: {outbred_exact} and \
+         {inbred_exact}"
+    );
+
     let inference = shipped_arm().call_locus(
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &the_loop_everywhere(),
         &mut scratch,
     );
 
@@ -378,6 +445,7 @@ fn emission_evaluations_charge_the_partial_observations_too() {
     let (alleles, _) = generic_locus(1);
     let rows = [observation(0, 0, 2, 1, 1), observation(1, 0, 6, 5, 2)];
     let partials = [PartialObservation {
+        misplacement: crate::types::MisplacementSums::NONE,
         held_flank: None,
         witnessed_in_locus: WitnessedLocusPositions::from_half_open_runs([(0_u16, 1_u16)])
             .expect("one witnessed position"),
@@ -386,6 +454,7 @@ fn emission_evaluations_charge_the_partial_observations_too() {
         num_reads: 50,
         q_sum: -100.0,
         sequence_may_run_on_past: None,
+        classes: crate::read::read_class::ReadClassSplit::none(),
     }];
     let per_sample = [GenericLocusSample {
         evidence: GenericSampleEvidence::new(&rows, 0.0, &partials),
@@ -427,8 +496,9 @@ fn emission_evaluations_charge_the_partial_observations_too() {
 
 /// **The same one build at four passes as at two** — which is what "independent of the
 /// pass count" means, and what a single fixture at two passes cannot say. Three samples
-/// over three alleles, each showing one read of each: the loop takes four passes and the
-/// table is still built once.
+/// over three alleles, each showing one read of each: the loop, asked for by name since the
+/// shipped settings call this site by the exact posterior, takes four passes and the table is
+/// still built once.
 ///
 /// This is also the driver's only fixture above two samples and above two alleles.
 #[test]
@@ -461,7 +531,7 @@ fn the_table_is_built_once_at_a_locus_that_takes_four_passes() {
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &the_loop_everywhere(),
         &mut scratch,
     );
 
@@ -510,9 +580,32 @@ fn call_locus_calls_a_cohort_of_one() {
     let inference = shipped_arm().call_locus(
         &evidence,
         &parameters,
+        alleles.clone(),
+        &the_loop_everywhere(),
+        &mut scratch,
+    );
+    // **At one sample the two methods are one computation**: the loop's prior there is the
+    // Dirichlet-multinomial on the seed alone, which is the exact posterior's integral with no
+    // other sample in it. So they agree to the quadrature's accuracy, measured within 8 in
+    // 100,000 on any probability (`gauss_quadrature_2026-12-11.md`).
+    let exact = shipped_arm().call_locus(
+        &evidence,
+        &parameters,
         alleles,
         &RunnableCallingLoopConfig::default(),
         &mut scratch,
+    );
+    assert_eq!(called(&exact, 0).0, called(&inference, 0).0);
+    let (loop_copies, exact_copies) = (
+        inference.cohort_expected_copies().copies(),
+        exact.cohort_expected_copies().copies(),
+    );
+    assert!(
+        loop_copies
+            .iter()
+            .zip(exact_copies)
+            .all(|(a, b)| (a - b).abs() < 1e-5),
+        "one sample: the loop's copies {loop_copies:?} and the exact posterior's {exact_copies:?}"
     );
 
     assert_eq!(

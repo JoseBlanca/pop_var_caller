@@ -232,11 +232,12 @@ impl ParalogScoringContext {
 
         // **Destructured exhaustively** — the sibling codec does the same, for the same reason:
         // a field added to the row is a field this, the only reader of it, would otherwise drop in
-        // silence. Spec §8's deferred tract-aware allele term is exactly such a field.
+        // silence.
         let SpilledSample {
             window,
             ref_reads,
             alt_reads,
+            stutter,
         } = *entry.samples.get(sample)?;
         // A pair that cannot be summed is a corrupt spill row — two counts whose total overflows
         // `u32`, which no run produces and no codec refuses. It is treated as an absence, which is
@@ -267,6 +268,7 @@ impl ParalogScoringContext {
             alt_reads,
             total_reads,
             inbreeding_coefficient: *self.inbreeding.get(sample)?,
+            stutter,
         })
     }
 

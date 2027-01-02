@@ -50,7 +50,7 @@ use super::open_record::{
 };
 use super::read_sampling;
 use super::shared_differences::SharedDifferenceStore;
-use super::{PreparedRead, ReadLengthError, WalkerConfig};
+use super::{MateOverlapRule, PreparedRead, ReadLengthError, WalkerConfig};
 use crate::ref_seq::RefSeq;
 use crate::types::ContigId;
 
@@ -583,6 +583,13 @@ where
         }
         Ok(())
     }
+
+    /// Say that the caller takes back the chain ids the region just moved to issues
+    /// ([`restore_chain_ids_kept_across_regions`](PileupWalker::restore_chain_ids_kept_across_regions)),
+    /// so the walk may pass over more of what lies before the region. Holds until the next move.
+    pub fn chain_ids_are_taken_back(&mut self) {
+        self.state.chain_ids_taken_back = true;
+    }
 }
 
 impl<I, F> Iterator for PileupWalker<I, F>
@@ -926,6 +933,9 @@ struct WalkerState {
     /// [`CLIP_REACH_LIMIT`](super::partial_rescore::CLIP_REACH_LIMIT) bases before it, and a
     /// read ending before it is kept only for its clip ([`WalkerState::admit_read`]).
     region_start: Option<u32>,
+    /// Whether the chain ids this region issues are taken back when it ends, as a census-only
+    /// region's are ([`PileupWalker::chain_ids_are_taken_back`]).
+    chain_ids_taken_back: bool,
     /// **The admitted reads' differences, by read pair**, from which each locus handed over
     /// takes the differences its variant read pairs share ([`super::shared_differences`]).
     /// Region-scoped: a new region's walk starts with none.
@@ -1019,7 +1029,8 @@ impl WalkerState {
             // `admit_read` makes room first. Only a walker that is never handed an
             // allocator, such as one the tests build through `run`, walks with this one.
             chain_ids: ChainIdAllocator::with_caps(u32::MAX, config.mate_lookup_window),
-            open_records: OpenPileupRecordTable::with_cap(config.max_record_span),
+            open_records: OpenPileupRecordTable::with_cap(config.max_record_span)
+                .with_one_read_per_fragment(config.mate_overlap.one_read_per_fragment()),
             summary: RunSummary::default(),
             config,
             contributors_buf: Vec::new(),
@@ -1044,6 +1055,7 @@ impl WalkerState {
                 })
             }),
             region_start: None,
+            chain_ids_taken_back: false,
             shared_differences: SharedDifferenceStore::default(),
         }
     }
@@ -1145,6 +1157,7 @@ impl WalkerState {
             clip_hold,
             // Replaced outright, like the bound.
             region_start,
+            chain_ids_taken_back,
             // Region-scoped: the reads it holds are the region being left's.
             shared_differences,
         } = self;
@@ -1155,6 +1168,7 @@ impl WalkerState {
             hold.prune_counted = 0;
         }
         *region_start = first_base;
+        *chain_ids_taken_back = false;
         *region_end = bound;
         *junction_start_pending = junction_start;
         *junction = None;
@@ -1361,12 +1375,63 @@ impl WalkerState {
         Ok(())
     }
 
+    /// **Whether the walker stands before its region, on a position none of whose events can reach
+    /// it**, so that there is nothing to do there.
+    ///
+    /// A region's walk starts where its first read starts, about a read length before the region,
+    /// and the generator drops every locus that starts before the region. Folding those columns
+    /// cost a quarter of `generate-psps` on a human sample at 30×, most of it for the ten or
+    /// fifteen bases beside each repeat that are walked for the census alone.
+    ///
+    /// What the region does need from before it is an indel: a deletion reaching into it, or an
+    /// insertion at its junction with a repeat. So a position is passed over only where no read
+    /// anchors an indel and no record is open. Every other event is one matched base, whose
+    /// record starts and ends there.
+    ///
+    /// **And only where the chain ids come out the same.** A locus waiting for clipped reads keeps
+    /// the walk going for [`CLIP_REACH_LIMIT`](super::partial_rescore::CLIP_REACH_LIMIT) bases
+    /// past it, and a walk that goes on past its region numbers the reads it meets there. So a
+    /// position whose wait could outlast the region is not passed over, unless the region's ids
+    /// are taken back.
+    ///
+    /// The walk's counters leave these positions out, as the region's loci do.
+    fn nothing_here_reaches_the_region(&self) -> bool {
+        let Some(region_start) = self.region_start else {
+            return false;
+        };
+        let walker_pos = self.walker_pos;
+        let wait_ends_within_the_region = self.region_end.is_some_and(|region_end| {
+            walker_pos.saturating_add(super::partial_rescore::CLIP_REACH_LIMIT) <= region_end
+        });
+        if walker_pos >= region_start
+            || !(wait_ends_within_the_region || self.chain_ids_taken_back)
+            || self.open_records.first_open_anchor().is_some()
+            || self.active_reads.iter().any(|active| {
+                active
+                    .cursor
+                    .may_anchor_an_indel_at(walker_pos, &active.read.cigar)
+            })
+        {
+            return false;
+        }
+        // A read that ends before the region is not one that stayed silent over it.
+        for active in self.active_reads.iter() {
+            if active.read.alignment_end < region_start {
+                active.ever_contributed.set(true);
+            }
+        }
+        true
+    }
+
     fn process_position<F: RefSeq>(
         &mut self,
         reference: &F,
         out: &mut VecDeque<SampleLocusObservations>,
     ) -> Result<(), WalkerError> {
         let walker_pos = self.walker_pos;
+        if self.nothing_here_reaches_the_region() {
+            return Ok(());
+        }
         // **Resolve the region's junction on the first processed position** — not at
         // `begin_region`, which holds no reference. One base is read, once per region
         // that begins beside repeat ground, and only when the region has positions to
@@ -1535,8 +1600,10 @@ impl WalkerState {
         if may_have_mate_overlap {
             resolve_mate_overlap_at_pos(
                 contributors,
+                &self.active_reads,
                 &mut self.summary,
                 &mut self.mate_overlap_buf,
+                self.config.mate_overlap,
             );
         } else {
             debug_assert!(
@@ -1754,7 +1821,9 @@ impl WalkerState {
         // (`reads_without_observation`, `reads_discarded_by_cap`) and the complete/partial
         // split is read only by tests; the **holed** pair is kept, because nothing else in
         // a non-test build can state how often a read was blind in the middle of a record.
-        let (record, witness, storage) = open.finalise_recycling();
+        let fingerprint = super::shared_differences::fingerprint_own_positions()
+            .map(|own| (&mut self.shared_differences, own));
+        let (record, witness, storage) = open.finalise_recycling_fingerprinted(fingerprint);
         self.open_records.recycle(storage);
         self.summary.reads_with_holed_witness += u64::from(witness.reads_with_holed_witness);
         self.summary.hole_positions += u64::from(witness.hole_positions);
@@ -1840,7 +1909,10 @@ impl WalkerState {
                             start_plus_len: record.footprint_end_exclusive(),
                             source,
                         })?;
-                    let (locus, witness, storage) = record.finalise_recycling();
+                    let fingerprint = super::shared_differences::fingerprint_own_positions()
+                        .map(|own| (&mut self.shared_differences, own));
+                    let (locus, witness, storage) =
+                        record.finalise_recycling_fingerprinted(fingerprint);
                     self.open_records.recycle(storage);
                     self.summary.reads_with_holed_witness +=
                         u64::from(witness.reads_with_holed_witness);
@@ -2160,9 +2232,21 @@ fn column_shares_a_chain_id(contributors: &[ReadContribution]) -> bool {
 #[allow(clippy::ptr_arg)]
 fn resolve_mate_overlap_at_pos(
     contributors: &mut Vec<ReadContribution>,
+    active_reads: &ActiveReads,
     summary: &mut RunSummary,
     scratch: &mut MateOverlapScratch,
+    rule: MateOverlapRule,
 ) {
+    // Each contributor's base-quality recalibration table: the overlap rule combines two mates'
+    // charged errors, not their stated qualities (`base_quality_recalibration.md` §3.4).
+    let table_of = |contributor: &ReadContribution| {
+        std::sync::Arc::clone(
+            &active_reads
+                .at(contributor.active_index)
+                .read
+                .quality_errors,
+        )
+    };
     // Build a small index: chain_id → list of contributor
     // indices. Anything with a list length >= 2 is a candidate.
     // ahash::AHashMap matches the rest of the module — std HashMap's
@@ -2280,25 +2364,74 @@ fn resolve_mate_overlap_at_pos(
                         .expect("match-only overlap: each side has a Match event at walker_pos");
                     let base_b = match_base_at_pos(&contributors[b])
                         .expect("match-only overlap: each side has a Match event at walker_pos");
-                    if base_a == base_b {
-                        // Agree case: sum BQs (cap 200), keeper
-                        // takes the sum, other is zeroed.
-                        let combined_bq = sum_bq_capped_at_200(
-                            contributors[a].bq_baq_at_walker_pos,
-                            contributors[b].bq_baq_at_walker_pos,
-                        );
+                    if rule.one_read_per_fragment() {
+                        // One fragment, one read (`MateOverlapRule`): the better mate stays,
+                        // the other is dropped here and barred from the records this position
+                        // reaches, as an indel loser is.
+                        let ln_error_a = table_of(&contributors[a])
+                            .ln_error(contributors[a].bq_baq_at_walker_pos);
+                        let ln_error_b = table_of(&contributors[b])
+                            .ln_error(contributors[b].bq_baq_at_walker_pos);
+                        let keeper_idx = match ln_error_a.total_cmp(&ln_error_b) {
+                            std::cmp::Ordering::Less => a,
+                            std::cmp::Ordering::Greater => b,
+                            std::cmp::Ordering::Equal => pick_agree_keeper(contributors, a, b),
+                        };
+                        let loser_idx = if keeper_idx == a { b } else { a };
+                        if base_a != base_b {
+                            // Agreement keeps the better mate's quality as it is, so only a
+                            // disagreement rewrites anything.
+                            let (ln_kept, ln_dropped) = if keeper_idx == a {
+                                (ln_error_a, ln_error_b)
+                            } else {
+                                (ln_error_b, ln_error_a)
+                            };
+                            let keeper_table = table_of(&contributors[keeper_idx]);
+                            let ln_kept_base_wrong = match rule {
+                                MateOverlapRule::FragmentPosterior => {
+                                    ln_kept_base_wrong_given_disagreement(ln_kept, ln_dropped)
+                                }
+                                MateOverlapRule::Fragment | MateOverlapRule::SummedPair => {
+                                    0.8 * ln_kept
+                                }
+                            };
+                            bq_updates.push((
+                                keeper_idx,
+                                keeper_table.highest_quality_charging_at_least(ln_kept_base_wrong),
+                                false,
+                            ));
+                        }
+                        to_remove.push(loser_idx);
+                        losers_removed.push(contributors[loser_idx].read_id);
+                    } else if base_a == base_b {
+                        // Agree case: the keeper is charged both mates' errors together —
+                        // their product, each from its own recalibration table — and the
+                        // other is zeroed. The keeper's quality is the one its table charges
+                        // that product, capped at 200; with identity tables that is the
+                        // samtools sum of the two qualities, capped at 200.
                         let keeper_idx = pick_agree_keeper(contributors, a, b);
+                        let combined_ln_error = table_of(&contributors[a])
+                            .ln_error(contributors[a].bq_baq_at_walker_pos)
+                            + table_of(&contributors[b])
+                                .ln_error(contributors[b].bq_baq_at_walker_pos);
+                        let combined_bq = table_of(&contributors[keeper_idx])
+                            .highest_quality_charging_at_least(combined_ln_error)
+                            .min(MATE_OVERLAP_QUALITY_CAP);
                         let other_idx = if keeper_idx == a { b } else { a };
                         bq_updates.push((keeper_idx, combined_bq, false));
                         bq_updates.push((other_idx, 0, true));
                     } else {
-                        // Disagree case: higher-BQ side keeps its
-                        // BQ scaled by 0.8 (samtools' "we trust
-                        // this less" haircut); loser zeroed.
+                        // Disagree case: the higher-BQ side keeps 0.8 of its charged error's
+                        // Phred value (samtools' "we trust this less" haircut), from its own
+                        // recalibration table; the loser is zeroed. With an identity table
+                        // that is samtools' 0.8 × BQ, truncated.
                         let winner_idx = pick_disagree_winner(contributors, a, b);
                         let loser_idx = if winner_idx == a { b } else { a };
-                        let scaled_bq =
-                            scale_bq_by_0_8(contributors[winner_idx].bq_baq_at_walker_pos);
+                        let winner_table = table_of(&contributors[winner_idx]);
+                        let scaled_bq = winner_table.highest_quality_charging_at_least(
+                            0.8 * winner_table
+                                .ln_error(contributors[winner_idx].bq_baq_at_walker_pos),
+                        );
                         bq_updates.push((winner_idx, scaled_bq, false));
                         bq_updates.push((loser_idx, 0, true));
                     }
@@ -2334,11 +2467,45 @@ fn resolve_mate_overlap_at_pos(
     // and charged the ordering everywhere.
     //
     // Removal is applied back to front so earlier indices stay valid either way.
+    //
+    // One compacting pass, not a `remove` per loser: under `MateOverlapRule::Fragment` every
+    // pair at a column leaves a loser, and a column at 30× holds several pairs.
     to_remove.sort_unstable();
     to_remove.dedup();
-    for idx in to_remove.drain(..).rev() {
-        contributors.remove(idx);
+    if !to_remove.is_empty() {
+        let mut index = 0usize;
+        let mut next_loser = 0usize;
+        contributors.retain(|_| {
+            let dropped = to_remove.get(next_loser) == Some(&index);
+            if dropped {
+                next_loser += 1;
+            }
+            index += 1;
+            !dropped
+        });
+        to_remove.clear();
     }
+}
+
+/// `ln` of the chance that the kept mate's base is the wrong one, given that two overlapping
+/// mates show different bases ([`MateOverlapRule::FragmentPosterior`]).
+///
+/// One of the two mates misread the base. With `εa` the kept mate's error and `εb` the dropped
+/// mate's, and misreads independent between mates, the kept base is wrong with probability
+/// `εa(1−εb) / (εa(1−εb) + εb(1−εa))`. (Both wrong, each to a different base, is `εa·εb·2/9`
+/// and is left out.) Never better than the kept mate's own error.
+fn ln_kept_base_wrong_given_disagreement(ln_error_kept: f64, ln_error_dropped: f64) -> f64 {
+    let kept = crate::float::exp(ln_error_kept).clamp(0.0, 1.0);
+    let dropped = crate::float::exp(ln_error_dropped).clamp(0.0, 1.0);
+    let kept_wrong = kept * (1.0 - dropped);
+    let dropped_wrong = dropped * (1.0 - kept);
+    if kept_wrong + dropped_wrong <= 0.0 {
+        // Nothing separates the two mates: both charged no error at all, or both certain to be
+        // wrong (Phred 0). Half, but never better than the kept mate's own error, which for two
+        // Phred-0 mates is 1 (review 2026-12-20, finding 21).
+        return crate::float::ln(0.5).max(ln_error_kept);
+    }
+    crate::float::ln(kept_wrong / (kept_wrong + dropped_wrong)).max(ln_error_kept)
 }
 
 /// Loser-selection for the indel-overlap case. BQ first, then
@@ -2414,10 +2581,15 @@ fn match_base_at_pos(c: &ReadContribution) -> Option<u8> {
     })
 }
 
-/// `min(a + b, 200)` in u8 space without overflow. Cap from
-/// samtools (`tweak_overlap_quality` in
-/// [`htslib/sam.c:5919-5921`](../../../htslib/sam.c#L5919-L5921)) —
-/// quality values above ~Q200 are effectively meaningless.
+/// The highest quality the mate-overlap rule gives an agreeing pair's keeper. Cap from samtools
+/// (`tweak_overlap_quality` in
+/// [`htslib/sam.c:5919-5921`](../../../htslib/sam.c#L5919-L5921)) — quality values above ~Q200
+/// are effectively meaningless.
+const MATE_OVERLAP_QUALITY_CAP: u8 = 200;
+
+/// `min(a + b, 200)` in u8 space without overflow: samtools' rule, which the overlap rule
+/// reproduces with identity tables. Kept as the reference the tests hold it to.
+#[cfg(test)]
 fn sum_bq_capped_at_200(a: u8, b: u8) -> u8 {
     let sum = (a as u16) + (b as u16);
     sum.min(200) as u8
@@ -2426,7 +2598,8 @@ fn sum_bq_capped_at_200(a: u8, b: u8) -> u8 {
 /// `(bq * 0.8)` truncated to u8, matching samtools' C `0.8 *
 /// uint8_t` cast at
 /// [`htslib/sam.c:5927`](../../../htslib/sam.c#L5927) (truncation,
-/// not rounding).
+/// not rounding). Kept, like [`sum_bq_capped_at_200`], as the tests' reference.
+#[cfg(test)]
 fn scale_bq_by_0_8(bq: u8) -> u8 {
     (bq as f64 * 0.8) as u8
 }
@@ -3252,6 +3425,103 @@ mod tests {
         );
     }
 
+    /// **Passing over the positions before a region changes none of the region's loci**, whatever
+    /// indels the reads carry there. Both walks are of regions that end before base 300, where
+    /// only a region whose chain ids are taken back passes anything over: the other walk folds
+    /// every position.
+    #[test]
+    fn the_loci_of_a_region_are_the_same_with_the_positions_before_it_passed_over() {
+        let mut state = 7u64;
+        let mut draw = |below: u64| {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            crate::splitmix::splitmix64(state) % below
+        };
+        let bases: String = (0..400)
+            .map(|_| b"ACGT"[draw(4) as usize] as char)
+            .collect();
+        let reference = MockFasta::new(&bases);
+        let config = WalkerConfig::default();
+        let (mut passed_over, mut deletions_into_a_region) = (0, 0);
+        for case in 0..300 {
+            let region_start = 60 + draw(40);
+            let region_end = region_start + 5 + draw(40);
+            let mut starts: Vec<u32> = (0..12).map(|_| 1 + draw(region_end) as u32).collect();
+            starts.sort_unstable();
+            let reads: Vec<PreparedRead> = starts
+                .iter()
+                .enumerate()
+                .map(|(i, &start)| {
+                    let left = 5 + draw(40) as u32;
+                    let changed = 1 + draw(12) as u32;
+                    let (op, in_read, in_reference) = match draw(4) {
+                        0 => (CigarOp::Insertion(changed), changed, 0),
+                        1 | 2 => (CigarOp::Deletion(changed), 0, changed),
+                        _ => (CigarOp::Match(changed), changed, changed),
+                    };
+                    let right = 10 + draw(30) as u32;
+                    let length = (left + in_read + right) as usize;
+                    let shown: Vec<u8> = (0..length)
+                        .map(|at| match draw(25) {
+                            0 => b"ACGT"[draw(4) as usize],
+                            _ => bases.as_bytes()[(start as usize - 1 + at) % 400],
+                        })
+                        .collect();
+                    let mut read = snp_read(&format!("r{i}"), start, &shown, &vec![35; length]);
+                    read.cigar = vec![CigarOp::Match(left), op, CigarOp::Match(right)];
+                    read.alignment_end = start + left + in_reference + right - 1;
+                    let deleted = u64::from(start + left)..u64::from(start + left + in_reference);
+                    deletions_into_a_region += usize::from(
+                        deleted.start < region_start && deleted.contains(&region_start),
+                    );
+                    read
+                })
+                .collect();
+            let junction = (case % 2 == 0).then_some(region_start as u32);
+            let walk = |taken_back: bool| {
+                let mut walker = run(
+                    ScriptedRegionSource::new(reads.clone()),
+                    &reference,
+                    &config,
+                );
+                walker
+                    .move_to_region(
+                        scripted_region(region_start, region_end),
+                        region_end as u32,
+                        junction,
+                    )
+                    .expect("the scripted source cannot fail");
+                if taken_back {
+                    walker.chain_ids_are_taken_back();
+                }
+                let loci: Vec<Locus> = walker
+                    .by_ref()
+                    .map(|item| item.expect("the walk succeeds"))
+                    .collect();
+                let before = |locus: &&Locus| u64::from(locus.anchor()) < region_start;
+                let outside = loci.iter().filter(before).count();
+                let inside: Vec<String> = loci
+                    .iter()
+                    // The generator drops what starts past the region too, and a walk waiting
+                    // for clipped reads goes on further past it.
+                    .filter(|locus| {
+                        (region_start..=region_end).contains(&u64::from(locus.anchor()))
+                    })
+                    .map(|locus| format!("{locus:?}"))
+                    .collect();
+                (outside, inside)
+            };
+            let (folded, expected) = walk(false);
+            let (left, loci) = walk(true);
+            assert_eq!(loci, expected, "case {case}, region from {region_start}");
+            passed_over += folded - left;
+        }
+        assert!(
+            passed_over > 5_000,
+            "only {passed_over} positions passed over"
+        );
+        assert!(deletions_into_a_region > 50, "{deletions_into_a_region}");
+    }
+
     /// **The chain-id allocator is the one thing that must *not* be restarted.**
     ///
     /// It is the run's, lent to the walker for a chromosome, and
@@ -3465,6 +3735,47 @@ mod tests {
 
     // --- Boundary tests for the samtools-C parity helpers --------
 
+    /// **With identity tables the overlap rule is samtools' integer arithmetic, for every pair of
+    /// qualities**: the keeper of an agreeing pair gets the capped sum, the winner of a
+    /// disagreeing one 0.8 of its quality, truncated. So a walk without recalibration writes what
+    /// it wrote before the rule combined charged errors.
+    #[test]
+    fn with_identity_tables_the_overlap_rule_is_samtools_integer_arithmetic() {
+        let identity = crate::read::quality_errors::RecalibrationTable::identity();
+        for a in 0..=u8::MAX {
+            for b in 0..=u8::MAX {
+                let combined = identity
+                    .highest_quality_charging_at_least(identity.ln_error(a) + identity.ln_error(b))
+                    .min(MATE_OVERLAP_QUALITY_CAP);
+                assert_eq!(combined, sum_bq_capped_at_200(a, b), "{a} + {b}");
+            }
+            assert_eq!(
+                identity.highest_quality_charging_at_least(0.8 * identity.ln_error(a)),
+                scale_bq_by_0_8(a),
+                "0.8 × {a}"
+            );
+        }
+    }
+
+    /// **With a measured table the keeper is charged both mates' corrected errors**: a table
+    /// charging every quality 8 Phred units worse gives two agreeing Q30 mates Q44 together
+    /// (22 + 22), where applying the correction once to their summed Q60 would give Q52.
+    #[test]
+    fn an_agreeing_pair_is_charged_each_mates_corrected_error() {
+        let mut errors = [0.0_f64; 256];
+        for (quality, error) in errors.iter_mut().enumerate().skip(1) {
+            *error = -((quality as f64 - 8.0).max(0.0)) * std::f64::consts::LN_10 / 10.0;
+        }
+        let table = crate::read::quality_errors::RecalibrationTable::from_ln_errors(errors);
+        let combined =
+            table.highest_quality_charging_at_least(table.ln_error(30) + table.ln_error(30));
+        assert_eq!(
+            combined, 52,
+            "the keeper's stated quality, which the table charges Q44"
+        );
+        assert!((table.ln_error(combined) - 2.0 * table.ln_error(30)).abs() < 1e-9);
+    }
+
     #[test]
     fn sum_bq_capped_at_200_caps_exactly_at_200() {
         assert_eq!(sum_bq_capped_at_200(0, 0), 0);
@@ -3480,6 +3791,16 @@ mod tests {
         assert_eq!(scale_bq_by_0_8(5), 4); // 4.0 exact
         assert_eq!(scale_bq_by_0_8(7), 5); // 5.6 → trunc 5 (round would give 6)
         assert_eq!(scale_bq_by_0_8(30), 24); // 24.0
+    }
+    /// Two disagreeing Phred-0 mates: the kept base is charged its own error of 1, not one half.
+    #[test]
+    fn two_disagreeing_phred_0_mates_are_charged_no_less_than_their_own_error() {
+        let ln_error_phred_0 = crate::read::prepared_read::phred_to_ln_perr(0);
+        assert_eq!(ln_error_phred_0, 0.0);
+        assert!(
+            ln_kept_base_wrong_given_disagreement(ln_error_phred_0, ln_error_phred_0)
+                >= ln_error_phred_0
+        );
     }
 }
 

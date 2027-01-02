@@ -80,7 +80,9 @@ pvc call-from-alignments --reference genome.fa \
 
 **psp mode: three steps, with parameters estimated from your data.** First summarise each
 sample's reads into a per-sample pileup file (*psp*), then estimate the parameters from the
-cohort, then call. A sample added later needs only its own psp.
+cohort, then call. A sample added later needs only its own psp. With five samples or more, the second
+step also finds the segments of the genome that some samples carry duplicated, and the third leaves
+those samples uncalled there.
 
 ```
 pvc generate-psps --reference genome.fa --alignment s1.bam --output-dir psps/   # once per sample
@@ -89,7 +91,8 @@ pvc call-from-psps --reference genome.fa --psp psps/ \
     --parameters cohort.parameters.toml --output calls.vcf.gz
 ```
 
-Given the same samples and the same parameters, the two modes write the same calls.
+Direct mode does not look for duplicated segments in the samples, nor for the segments where a sample is
+inbred. Without them, and given the same samples and parameters, the two modes write the same calls.
 
 `pvc <command> --help` describes every option. The [user guide](doc/user/calling.md) compares
 the two modes, and [Recipes](doc/user/recipes.md) gives the recommended commands for some common

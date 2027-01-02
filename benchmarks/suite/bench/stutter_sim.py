@@ -231,7 +231,11 @@ def _true_stutter_step(ctx, name, sim_dir, reference, catalog, callsets, bams, c
                          os.path.join(d, "logs"), max_concurrent=ctx.threads)
         psps = [os.path.join(source, f"{s}.psp") for s in samples]
         m = run_commands([callers.pvc_call_from_psps(ctx, reference, catalog, psps, calls,
-                                                     os.path.join(d, "call.log"), parameters=params)],
+                                                     os.path.join(d, "call.log"), parameters=params,
+                                                     # a file made from the defaults, which no
+                                                     # `estimate-parameters` run wrote, has no
+                                                     # inbreeding segments
+                                                     extra="--no-inbreeding-segments")],
                          os.path.join(d, "logs"))
         if source != psp_dir:
             shutil.rmtree(source)

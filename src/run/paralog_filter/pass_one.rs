@@ -22,7 +22,7 @@
 use crate::read_phase::fragments::RecordFragments;
 use crate::run::paralog_filter::flank_changes::flank_change_records;
 use crate::types::Ploidy;
-use crate::vcf::encode::{record_line, written_position};
+use crate::vcf::encode::{flank_record_line, record_line, written_position};
 use crate::vcf::{HeaderContig, VcfRecord, VcfWriteError, VcfWriter};
 use crate::window_coverage::WindowCoverage;
 
@@ -62,10 +62,12 @@ pub fn entry_for(
          entry would silently carry a prefix of the cohort"
     );
 
+    let stutter = record.stutter_shares();
     let samples = windows
         .iter()
         .zip(record.sample_columns())
-        .map(|(window, column)| {
+        .enumerate()
+        .map(|(sample, (window, column))| {
             let reads = column.read_counts.allele_reads();
             SpilledSample {
                 window: *window,
@@ -74,6 +76,8 @@ pub fn entry_for(
                 // collapsed-duplication story asks what share of the reads is non-reference — not
                 // which alternative each one carried (spec §3.2).
                 alt_reads: reads.iter().skip(1).copied().sum(),
+                // None at all where stutter moves no read of the record's.
+                stutter: stutter.get(sample).copied().unwrap_or_default(),
             }
         })
         .collect();
@@ -115,8 +119,10 @@ pub fn entries_for(
         .iter()
         .map(|flank_record| {
             let mut entry = entry_for(flank_record, windows, contigs, ploidy);
+            // That step writes a flank record one record per base, and may sum its posteriors to
+            // do so: they go with the line unrounded (`crate::vcf::unrounded_posteriors`).
             entry.line = crate::vcf::str_split::with_internal_flag(
-                entry.line,
+                flank_record_line(flank_record, contigs, ploidy).into_bytes(),
                 crate::vcf::str_split::FLANK_RECORD_KEY,
             );
             entry

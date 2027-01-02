@@ -831,21 +831,30 @@ fn fill_emissions<Model: SsrEmissionModel>(
                 };
                 let forward = complete_emission(
                     model,
-                    observation,
+                    &observation.bases,
+                    observation.flank_deletion,
                     allele,
                     &scored_from(ReadDirection::Forward),
                     scratch,
                 );
                 let reverse = complete_emission(
                     model,
-                    observation,
+                    &observation.bases,
+                    observation.flank_deletion,
                     allele,
                     &scored_from(ReadDirection::Reverse),
                     scratch,
                 );
                 scratch.set_emission_by_strand(position, candidate, forward, reverse);
             } else {
-                let scored = complete_emission(model, observation, allele, context, scratch);
+                let scored = complete_emission(
+                    model,
+                    &observation.bases,
+                    observation.flank_deletion,
+                    allele,
+                    context,
+                    scratch,
+                );
                 scratch.set_emission(position, candidate, scored);
             }
         }
@@ -931,37 +940,33 @@ fn with_flanks_outside<'a>(
     }
 }
 
-/// One complete observation scored against one candidate under `context` — over the wider of the
-/// two flank extents where they differ (see [`fill_emissions`]).
-fn complete_emission<Model: SsrEmissionModel>(
+/// One complete read — the bases it showed and the flank bases its own deletion left out — scored
+/// against one candidate under `context`, over the wider of the two flank extents where they
+/// differ (see [`fill_emissions`]).
+pub(crate) fn complete_emission<Model: SsrEmissionModel>(
     model: &Model,
-    observation: &SequenceObservation,
+    shown: &[u8],
+    shown_flank_deletion: crate::locus_generation::FlankDeletion,
     allele: &SsrCandidate<'_>,
     context: &SsrScoringContext<'_>,
     scratch: &mut SsrRowScratch<Model::Scratch>,
 ) -> f64 {
-    if observation.flank_deletion == allele.flank_deletion {
+    if shown_flank_deletion == allele.flank_deletion {
         model.emission(
-            &observation.bases,
+            shown,
             allele,
             &with_flanks_outside(context, allele.flank_deletion),
             scratch.model_scratch_mut(),
         )
     } else {
         let wider = crate::locus_generation::FlankDeletion {
-            left: observation
-                .flank_deletion
-                .left
-                .max(allele.flank_deletion.left),
-            right: observation
-                .flank_deletion
-                .right
-                .max(allele.flank_deletion.right),
+            left: shown_flank_deletion.left.max(allele.flank_deletion.left),
+            right: shown_flank_deletion.right.max(allele.flank_deletion.right),
         };
         let (read_over, allele_over) = &mut scratch.respelled;
         let respelled = respelled_over(
-            &observation.bases,
-            observation.flank_deletion,
+            shown,
+            shown_flank_deletion,
             wider,
             allele.reference_flanks,
             read_over,
@@ -999,8 +1004,8 @@ fn complete_emission<Model: SsrEmissionModel>(
                 scored
             }
             _ => {
-                let read_flank = i64::from(observation.flank_deletion.left)
-                    + i64::from(observation.flank_deletion.right);
+                let read_flank =
+                    i64::from(shown_flank_deletion.left) + i64::from(shown_flank_deletion.right);
                 let allele_flank =
                     i64::from(allele.flank_deletion.left) + i64::from(allele.flank_deletion.right);
                 let flank_change = context
@@ -1009,7 +1014,7 @@ fn complete_emission<Model: SsrEmissionModel>(
                 if flank_change > 0.0 {
                     flank_change
                         * model.emission(
-                            &observation.bases,
+                            shown,
                             allele,
                             &with_flanks_outside(context, allele.flank_deletion),
                             scratch.model_scratch_mut(),
@@ -1070,7 +1075,10 @@ mod tests {
     /// One observation: some bases, seen by `reads` reads that spanned the whole tract.
     fn spanning(bases: &[u8], reads: u32) -> SequenceObservation {
         SequenceObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
+            classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
+            shared_difference_masks: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: bases.to_vec().into_boxed_slice(),
@@ -1833,7 +1841,8 @@ mod tests {
             misread.flank_deletion = deletion;
             complete_emission(
                 &StutterSubstitutionEmission,
-                &misread,
+                &misread.bases,
+                misread.flank_deletion,
                 &candidates[0],
                 &context,
                 &mut SsrRowScratch::default(),

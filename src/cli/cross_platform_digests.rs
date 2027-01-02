@@ -345,7 +345,101 @@ mod tests {
     /// writes its shortened tract with the gap, so none of its reads is placed a copy off. Those
     /// caps were chance explanations of mismatches near read ends, the defect the floor removes.
     /// It was `cb3bdcf2e39c7f530012f8da6e2a7921`.
-    const FITTED_PARAMETERS_MD5: &str = "642e72a3bc3aeb828934025a2972408b";
+    ///
+    /// **Re-recorded 2026-12-08** for parameters-file format 11 (`[population_structure]`), and
+    /// again the same day when `estimate-parameters` began fitting the genetic groups: the file now
+    /// carries the section, with one group and the reason (this fixture is below the fit's eight
+    /// samples or hundred markers). Checked on the code-quality oracle's real-data files, where the
+    /// version line and that section were the only differences, and every VCF record matched.
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64)**, for
+    /// base-quality recalibration (`base_quality_recalibration.md` §3.4): every library's
+    /// multiplier is now 1, warranted `recalibrated`, with no count or error, where the fit set
+    /// it from its rate; `format_version` is 11; and the file's opening count of fitted groups and
+    /// prose move with the warrant. The fixture is shallower than 15 reads a position, so its
+    /// tables are the identity and the multipliers' change is the whole arithmetic change.
+    /// After it, the change was measured on the real cohorts by `scripts/code_quality_oracle.sh`
+    /// (`doc/devel/reports/implementations/base_quality_recalibration_oracle_2026-12-09.md`), and
+    /// macOS (arm64) writes the same bytes. It was `642e72a3bc3aeb828934025a2972408b`.
+    ///
+    /// **Re-recorded 2026-12-10** when `bq-recal` merged into `principled`: format 12, with both
+    /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
+    /// It was `480ebb0e9d49fb2177ee76750b44f384` on `bq-recal`
+    /// and `fd7c944e547d234445dd635a9c6282a7` on `principled`.
+    ///
+    /// **Re-recorded 2026-12-11 for the grouped exact posterior**
+    /// (`calling_exact_posterior_groups.md`): `[population_structure]`'s comment now says calling
+    /// reads `fst_between_groups`. Only the comment moved; putting the old one back reproduces
+    /// the old checksum exactly. It was `dce7c7201a62749946c87095cd487b8e`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-13: the windowed inbreeding is on by default**
+    /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
+    /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
+    /// comes back exactly. It was `62d825eb6e0c479e368ae1d704f3fb3a`. Recorded in the Linux container (arm64).
+    ///
+    /// **The two branches below were re-recorded apart, then merged.** On `principled`:
+    ///
+    /// **Re-recorded 2026-12-13: a sample found not inbred is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised), not at 0. Every sample here is found not inbred,
+    /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
+    /// the `[autozygosity]` comment now says a `not_inbred` sample takes its genome-wide coefficient.
+    /// It was `63cb8cd4c2ea5d61b5b08619afa77f71`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-14: an untrustworthy sample is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised) instead of stopping the run; only the
+    /// `[autozygosity]` comment changed, and with the old comment the old checksum comes back
+    /// exactly. It was `8be368b1d78e34d4f8b07497bd6dfd57`. Recorded in the Linux container (arm64).
+    ///
+    /// That ended at `f95ee0bbdcc295e91e7450538352aae6`. On `read-stray`, from the same starting point:
+    ///
+    /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
+    /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
+    /// the old checksum returns exactly. It was `63cb8cd4c2ea5d61b5b08619afa77f71`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-13: the read-stray model on by default** (`read_stray.md`): MAPQ
+    /// leaves each read's error and its misplacement weight for the read class's table, so the
+    /// fit's error rates and the calls move. With `PVC_READ_STRAY=off` the old checksum returns
+    /// exactly. It was `f1e7ca2faa8cfeeb517fa0d01b3ca4cc`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-17: parameters file format 15** (`read_stray_floor_in_census.md` §4,
+    /// `estimate-parameters` writing `[misplacement]` rows). The file read here is the one
+    /// `call-from-psps` left, whose first pass replaces the section, so only the `format_version`
+    /// line and the section's note moved: with 14 and the old note put back, the old checksum
+    /// returns exactly. It was `401ed64b77df1b8e7eccb9723e924837`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-17: the first pass keeps the deep rows** (`read_stray_floor_in_census.md`
+    /// §5). Every sample here reads about 18 reads a position, so each is deep and
+    /// `estimate-parameters` writes its read groups' `[misplacement]` rows; the first pass now
+    /// writes them back unchanged where it used to replace them with its own fit. Only those rows
+    /// moved: each gains `fitted_by`, `expected_reference_in_foreign` and
+    /// `reference_in_foreign_positions`, and its `sites` is the sample's own two-allele sites
+    /// (1 a read group) instead of the cohort's (2). Every row was and is `no_floor`, with no
+    /// table and no foreign share, so nothing is scored differently. It was `56194d65258b4d8cec8cd28528b95901`. Recorded in
+    /// the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-19: the census sites go through the first pass's site test**
+    /// (`read_stray_floor_in_census.md` §5.11). Only `[misplacement]` rows' `sites` moved:
+    /// `one`'s second read group's `sites` goes from 1 to 0: the fixture gives every
+    /// alternative read of `one`'s heterozygous site to its first read group, so the second,
+    /// scored alone, shows no alternative read there and loses the site. Every row is still `no_floor`, with no table and no foreign share, so nothing is
+    /// scored differently. With the test made to keep every site, the old checksum returns
+    /// exactly. It was `0ba777349c124068634a13f63cbb0885`. Recorded in the Linux container (arm64).
+    ///
+    /// That ended at `7fb675790c4928b983d97e4145b04f0e`.
+    ///
+    /// **Re-recorded 2026-12-20: `read-stray` merged into `principled`.** The merged file is
+    /// `read-stray`'s line for line except the `[autozygosity]` comment, which is `principled`'s
+    /// (a `not_inbred` or `untrustworthy` sample is called at its genome-wide coefficient): with
+    /// `read-stray`'s comment put back, `read-stray`'s checksum returns exactly. Against
+    /// `principled`'s file it adds `read-stray`'s changes: `format_version` 13 to 15 and the
+    /// `[misplacement]` section. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2027-01-01: `estimate-parameters` finds the segments** (`segments_file.md`).
+    /// Two samples are too few to look for duplicated segments in, and the `[autozygosity]` rows stay.
+    /// The section gains four lines on its segments file: three of comment and the digest, which this
+    /// test leaves out. Without them the old checksum returns exactly. It was
+    /// `0b679a7bc0831f20508d7bbe5c311c75`. Recorded on macOS (arm64).
+    const FITTED_PARAMETERS_MD5: &str = "5d8cf7a0a44470fcd2ad50c8358c3661";
 
     /// The checksum of the VCF called with that file, without its `##commandline` and
     /// `##reference` lines.
@@ -617,7 +711,109 @@ mod tests {
     /// the shared-difference rule's `##FILTER=<ID=foreignDiff,…>` line, declared wherever the
     /// hidden-duplication filter runs. That line is the whole change: with it taken out the old
     /// checksum came back. It was `1e53b93a76646802605073109bd76c7d`.
-    const CALLS_MD5: &str = "5d649436c0bdeddb18843a39004f0ba9";
+    ///
+    /// **Re-recorded 2026-12-08**, twice, for parameters-file format 11 and then for the genetic
+    /// groups the file gained: only the `##pvcParameters` header line moved, because it carries the
+    /// parameters file's checksum; no record changed (checked on the code-quality oracle's real-data
+    /// calls).
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64)**, with the
+    /// fit above: the calls are scored under multipliers of 1 in place of the fitted ones, and
+    /// the `##pvcParameters` md5 moves.
+    /// After it, the change was measured on the real cohorts by `scripts/code_quality_oracle.sh`
+    /// (`doc/devel/reports/implementations/base_quality_recalibration_oracle_2026-12-09.md`), and
+    /// macOS (arm64) writes the same bytes. It was `5d649436c0bdeddb18843a39004f0ba9`.
+    ///
+    /// **Re-recorded 2026-12-10** when `bq-recal` merged into `principled`: format 12, with both
+    /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
+    /// It was `f7a51b9820c76c86859633bca31ce56f` on `bq-recal`
+    /// and `d237301333d0457bb4846d5ecfce7152` on `principled`.
+    ///
+    /// **Re-recorded 2026-12-11 for the grouped exact posterior**: the `##pvcParameters` line
+    /// names the parameters file's checksum, which moved with its comment; putting the old
+    /// comment back reproduces the old checksum exactly. It was `ec927af0327be6e6db49a68a408be42e`. Recorded in the
+    /// Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-12** when `read-weight` merged into `principled`: each read's
+    /// misplacement chance became its weight in the likelihood (`read_likelihoods.md` §2.1). On
+    /// `read-weight` alone it had moved this checksum to `6c0f8e3e19ffd0f64b974b3a0b4137f4`; the
+    /// value below is both changes together. It was `bbb2c13660840d3f20a250b0710c76ee` on
+    /// `principled`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-13: the windowed inbreeding is on by default**
+    /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
+    /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
+    /// comes back exactly. It was `b07308e4c63e85b681ce9f463985cd90`. Recorded in the Linux container (arm64).
+    ///
+    /// **The two branches below were re-recorded apart, then merged.** On `principled`:
+    ///
+    /// **Re-recorded 2026-12-13: a sample found not inbred is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised), not at 0. Every sample here is found not inbred,
+    /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
+    /// the VCF header records the parameters file's new md5.
+    /// It was `c101ec1a83b4174094ebc440a00b8021`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-14: an untrustworthy sample is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised) instead of stopping the run; only the
+    /// `[autozygosity]` comment changed, and with the old comment the old checksum comes back
+    /// exactly. It was `1052ceba68738fd8eca057374d36ca42`. Recorded in the Linux container (arm64).
+    ///
+    /// That ended at `53f512cc4a9ed545573335fa5ebe947b`. On `read-stray`, from the same starting point:
+    ///
+    /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
+    /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
+    /// the old checksum returns exactly. It was `c101ec1a83b4174094ebc440a00b8021`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-13: the read-stray model on by default** (`read_stray.md`): MAPQ
+    /// leaves each read's error and its misplacement weight for the read class's table, so the
+    /// fit's error rates and the calls move. With `PVC_READ_STRAY=off` the old checksum returns
+    /// exactly. It was `0c379540b38b1358ceb63b5e339c23df`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-14: what a read from elsewhere shows** (`read_stray.md` §3.1): misplaced
+    /// reads share the other copy's base per site, and a foreign read shows a variant with 1 in 3,
+    /// in place of `u = 1`. With `PVC_READ_STRAY_SITE=off PVC_READ_STRAY_FOREIGN_Q=off` the old
+    /// checksum returns exactly. It was `82bd0cbf5bb4c88fed0c79f2c08814fe`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-17: parameters file format 15** (`read_stray_floor_in_census.md` §4).
+    /// Only the parameters file's md5 in the `##pvcParameters` header line moved: with the old
+    /// file's md5 put back, the old checksum returns exactly. It was `67d7a8105f995fdf12ed3dfc99d42b69`. Recorded in the
+    /// Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-17: the first pass keeps the deep rows** (`read_stray_floor_in_census.md`
+    /// §5). Only the parameters file's md5 in the `##pvcParameters` header line moved: with the old
+    /// file's md5 put back, the old checksum returns exactly. No genotype, QUAL or FILTER moved: the
+    /// deep rows hold no table and no foreign share. It was `459bdca87f548f84894a841591c5b67c`. Recorded in the Linux container
+    /// (arm64).
+    ///
+    /// **Re-recorded 2026-12-19: the census sites go through the first pass's site test**
+    /// (`read_stray_floor_in_census.md` §5.11). Only the parameters file's md5 in the
+    /// `##pvcParameters` header line moved: with the old file's md5 put back, the old checksum
+    /// returns exactly. No genotype, QUAL or FILTER moved: every deep row is still `no_floor`. It
+    /// was `c4a98be6fceffe805979094d64716f97`. Recorded in the Linux container (arm64).
+    ///
+    /// That ended at `a4059403844f464d05d001d34df7fbfb`.
+    ///
+    /// **Re-recorded 2026-12-20: `read-stray` merged into `principled`.** Only the parameters
+    /// file's md5 in the `##pvcParameters` header line differs from `read-stray`'s VCF: every
+    /// record is `read-stray`'s byte for byte. Against `principled`'s VCF the records move as
+    /// `read-stray`'s model moved them: QUAL and PL at the two SNPs (QUAL 264.4 to 266.3 at 121), no genotype or FILTER. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-25: an STR record's `GQ` is no longer 99 for a probability that rounds
+    /// to one** (`behaviour_across_input_range_2026-12-25.md` §3.1). Only `GQ` at the STR record
+    /// chrV:201 moved, from 99 to the record's `GQ` before it is trimmed (76 and 47): with 99 put
+    /// back there, the old checksum returns exactly. It was `8c9e7242a31a62b65db1d7380076ce83`.
+    /// Recorded in the Linux container on x86_64 (rick), where the checksum before it also held.
+    ///
+    /// **Re-recorded 2026-12-31: the hidden-duplication filter allows for stutter**
+    /// (`filter_stutter_2026-12-31.md`). What moves is `PARALOG_LR` at the STR record chrV:201,
+    /// −4.4650 to −4.5953 and the `##paralogFilter` line's `lr_cut`, 31.85 to 32.05: with no
+    /// stutter handed to the filter, the old checksum returns exactly. It was
+    /// `56e2c313c12e96ab44c7b09992081ae1`. Recorded on macOS (arm64), and holds on Linux x86_64.
+    ///
+    /// **Re-recorded 2027-01-01: `estimate-parameters` finds the segments** (`segments_file.md`).
+    /// Only the `##pvcParameters` line's md5 moves: with the old one put back, the old checksum returns
+    /// exactly. It was `06f7a91ca0ff839e35fa681c4cd06c5e`. Recorded on macOS (arm64).
+    const CALLS_MD5: &str = "3b05bf23b9f9b7611d036d1b1c9c4042";
 
     /// **The checksum of the parameters file fitted on the same cohort with sequencing errors in its
     /// reads** ([`a_varying_cohort_with_sequencing_errors_on_disk`]) — the file that carries the fit's
@@ -815,7 +1011,101 @@ mod tests {
     /// rule at medium indels were merged together (branch `dvgap-combined`): both change the reads'
     /// evidence, so the fit and the calls move. Checked on macOS (arm64) only; Linux not yet
     /// checked. It was `678f898cabf52228a28b6ccad0751882`.
-    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "42bea155a69a62f55fd5fb99240fcfca";
+    ///
+    /// **Re-recorded 2026-12-08** for parameters-file format 11 (`[population_structure]`), and
+    /// again the same day when `estimate-parameters` began fitting the genetic groups: the file now
+    /// carries the section, with one group and the reason (this fixture is below the fit's eight
+    /// samples or hundred markers). Checked on the code-quality oracle's real-data files, where the
+    /// version line and that section were the only differences, and every VCF record matched.
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64)**, for
+    /// base-quality recalibration (`base_quality_recalibration.md` §3.4): every library's
+    /// multiplier is now 1, warranted `recalibrated`, with no count or error, where the fit set
+    /// it from its rate; `format_version` is 11; and the file's opening count of fitted groups and
+    /// prose move with the warrant. The fixture is shallower than 15 reads a position, so its
+    /// tables are the identity and the multipliers' change is the whole arithmetic change.
+    /// After it, the change was measured on the real cohorts by `scripts/code_quality_oracle.sh`
+    /// (`doc/devel/reports/implementations/base_quality_recalibration_oracle_2026-12-09.md`), and
+    /// macOS (arm64) writes the same bytes. It was `42bea155a69a62f55fd5fb99240fcfca`.
+    ///
+    /// **Re-recorded 2026-12-10** when `bq-recal` merged into `principled`: format 12, with both
+    /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
+    /// It was `e5033c74131440658f9af5a83b8d2cf1` on `bq-recal`
+    /// and `81db6a57aacf9893345108f4288e535d` on `principled`.
+    ///
+    /// **Re-recorded 2026-12-11 for the grouped exact posterior**
+    /// (`calling_exact_posterior_groups.md`): `[population_structure]`'s comment now says calling
+    /// reads `fst_between_groups`. Only the comment moved; putting the old one back reproduces
+    /// the old checksum exactly. It was `bd6c6e4e9564c4c671fb3aded1209226`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-13: the windowed inbreeding is on by default**
+    /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
+    /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
+    /// comes back exactly. It was `79d10dc7bf1173ba01222f2a91539258`. Recorded in the Linux container (arm64).
+    ///
+    /// **The two branches below were re-recorded apart, then merged.** On `principled`:
+    ///
+    /// **Re-recorded 2026-12-13: a sample found not inbred is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised), not at 0. Every sample here is found not inbred,
+    /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
+    /// the `[autozygosity]` comment now says a `not_inbred` sample takes its genome-wide coefficient.
+    /// It was `66ec0ebebb93aca69c4e8686a561170f`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-14: an untrustworthy sample is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised) instead of stopping the run; only the
+    /// `[autozygosity]` comment changed, and with the old comment the old checksum comes back
+    /// exactly. It was `b15a46a66de669e008751b34273c722f`. Recorded in the Linux container (arm64).
+    ///
+    /// That ended at `14f11939b4acec4880b3bdbddb7f4240`. On `read-stray`, from the same starting point:
+    ///
+    /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
+    /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
+    /// the old checksum returns exactly. It was `66ec0ebebb93aca69c4e8686a561170f`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-13: the read-stray model on by default** (`read_stray.md`): MAPQ
+    /// leaves each read's error and its misplacement weight for the read class's table, so the
+    /// fit's error rates and the calls move. With `PVC_READ_STRAY=off` the old checksum returns
+    /// exactly. It was `efe4c03ebdc21fb69b8328c0f32b19b5`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-17: parameters file format 15** (`read_stray_floor_in_census.md` §4,
+    /// `estimate-parameters` writing `[misplacement]` rows). The file read here is the one
+    /// `call-from-psps` left, whose first pass replaces the section, so only the `format_version`
+    /// line and the section's note moved: with 14 and the old note put back, the old checksum
+    /// returns exactly. It was `37e6b206fa993e95843ec323a4d65575`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-17: the first pass keeps the deep rows** (`read_stray_floor_in_census.md`
+    /// §5). Every sample here reads about 18 reads a position, so each is deep and
+    /// `estimate-parameters` writes its read groups' `[misplacement]` rows; the first pass now
+    /// writes them back unchanged where it used to replace them with its own fit. Only those rows
+    /// moved: each gains `fitted_by`, `expected_reference_in_foreign` and
+    /// `reference_in_foreign_positions`, and its `sites` is the sample's own two-allele sites
+    /// (1 a read group) instead of the cohort's (2). Every row was and is `no_floor`, with no
+    /// table and no foreign share, so nothing is scored differently. It was `344242843ee543c0d40a64b47c69456e`. Recorded in
+    /// the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-19: the census sites go through the first pass's site test**
+    /// (`read_stray_floor_in_census.md` §5.11). Only `[misplacement]` rows' `sites` moved:
+    /// `one`'s second read group's `sites` goes from 1 to 0: the fixture gives every
+    /// alternative read of `one`'s heterozygous site to its first read group, so the second,
+    /// scored alone, shows no alternative read there and loses the site. Every row is still `no_floor`, with no table and no foreign share, so nothing is
+    /// scored differently. With the test made to keep every site, the old checksum returns
+    /// exactly. It was `711799c2bd9d794b6aa26bb5680a2c6f`. Recorded in the Linux container (arm64).
+    ///
+    /// That ended at `969b791e3caf05a84a94f414d5043f20`.
+    ///
+    /// **Re-recorded 2026-12-20: `read-stray` merged into `principled`.** The merged file is
+    /// `read-stray`'s line for line except the `[autozygosity]` comment, which is `principled`'s
+    /// (a `not_inbred` or `untrustworthy` sample is called at its genome-wide coefficient): with
+    /// `read-stray`'s comment put back, `read-stray`'s checksum returns exactly. Against
+    /// `principled`'s file it adds `read-stray`'s changes: `format_version` 13 to 15 and the
+    /// `[misplacement]` section. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2027-01-01: `estimate-parameters` finds the segments** (`segments_file.md`).
+    /// Two samples are too few to look for duplicated segments in, and the `[autozygosity]` rows stay.
+    /// The section gains four lines on its segments file: three of comment and the digest, which this
+    /// test leaves out. Without them the old checksum returns exactly. It was
+    /// `6de89f80ba9a011a0bd062f866954c29`. Recorded on macOS (arm64).
+    const WITH_ERRORS_FITTED_PARAMETERS_MD5: &str = "07568571346422e418fafe350ae104e9";
 
     /// The checksum of the VCF called with that file, as [`CALLS_MD5`] is of the first.
     ///
@@ -1072,7 +1362,113 @@ mod tests {
     /// the shared-difference rule's `##FILTER=<ID=foreignDiff,…>` line, declared wherever the
     /// hidden-duplication filter runs. That line is the whole change: with it taken out the old
     /// checksum came back. It was `d181fd48e94df0f8f047f29b0faccb0c`.
-    const WITH_ERRORS_CALLS_MD5: &str = "e7762238c1df417cd10f34d09174b9c0";
+    ///
+    /// **Re-recorded 2026-12-08**, twice, for parameters-file format 11 and then for the genetic
+    /// groups the file gained: only the `##pvcParameters` header line moved, because it carries the
+    /// parameters file's checksum; no record changed (checked on the code-quality oracle's real-data
+    /// calls).
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64)**, with the
+    /// fit above: the calls are scored under multipliers of 1 in place of the fitted ones, and
+    /// the `##pvcParameters` md5 moves.
+    /// After it, the change was measured on the real cohorts by `scripts/code_quality_oracle.sh`
+    /// (`doc/devel/reports/implementations/base_quality_recalibration_oracle_2026-12-09.md`), and
+    /// macOS (arm64) writes the same bytes. It was `e7762238c1df417cd10f34d09174b9c0`.
+    ///
+    /// **Re-recorded 2026-12-10** when `bq-recal` merged into `principled`: format 12, with both
+    /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
+    /// It was `ecfdddedc3c638762d8c0ac7ffde9d79` on `bq-recal`
+    /// and `db22762bb066f67b0a10b0d5bb95e472` on `principled`.
+    ///
+    /// **Re-recorded 2026-12-11 for the grouped exact posterior**: the `##pvcParameters` line
+    /// names the parameters file's checksum, which moved with its comment; putting the old
+    /// comment back reproduces the old checksum exactly. It was `a8a2433be5a88b9f406286b6100f0ad2`. Recorded in the
+    /// Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-12** when `read-weight` merged into `principled`. On `read-weight`
+    /// each read's misplacement chance left its error and became its weight in the likelihood
+    /// (`read_likelihoods.md` §2.1), moving this checksum to `0522f1a4a1f777d40e6fb3a42fc2c6e3`. No
+    /// genotype moves: the homozygotes' third PL falls by 18 to 33 and the two variant sites'
+    /// QUAL by 9 to 17, because a read that agrees with the reference can no longer argue against
+    /// `1/1` by more than its chance of having come from elsewhere allows. With the weight
+    /// switched off (`PVC_READ_WEIGHT=off`) the old checksum comes back. The value below is both
+    /// changes together. It was `cf1930b9f66a0863d24748b5643b5d3b` on `principled`. Recorded in
+    /// the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-13: the windowed inbreeding is on by default**
+    /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
+    /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
+    /// comes back exactly. It was `03020b1bb4e0b531f32c92744493cab2`. Recorded in the Linux container (arm64).
+    ///
+    /// **The two branches below were re-recorded apart, then merged.** On `principled`:
+    ///
+    /// **Re-recorded 2026-12-13: a sample found not inbred is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised), not at 0. Every sample here is found not inbred,
+    /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
+    /// the VCF header records the parameters file's new md5.
+    /// It was `a6723a62a5b9d1d338d50dad55003054`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-14: an untrustworthy sample is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised) instead of stopping the run; only the
+    /// `[autozygosity]` comment changed, and with the old comment the old checksum comes back
+    /// exactly. It was `e60f7a5f3139fcadf2b4ca6ba5105cc1`. Recorded in the Linux container (arm64).
+    ///
+    /// That ended at `27d0d6f412a7e08b6479c03da06c764b`. On `read-stray`, from the same starting point:
+    ///
+    /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
+    /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
+    /// the old checksum returns exactly. It was `a6723a62a5b9d1d338d50dad55003054`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-13: the read-stray model on by default** (`read_stray.md`): MAPQ
+    /// leaves each read's error and its misplacement weight for the read class's table, so the
+    /// fit's error rates and the calls move. With `PVC_READ_STRAY=off` the old checksum returns
+    /// exactly. It was `1af3254ed35a74ec533cc013dc827b03`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-14: what a read from elsewhere shows** (`read_stray.md` §3.1): misplaced
+    /// reads share the other copy's base per site, and a foreign read shows a variant with 1 in 3,
+    /// in place of `u = 1`. With `PVC_READ_STRAY_SITE=off PVC_READ_STRAY_FOREIGN_Q=off` the old
+    /// checksum returns exactly. It was `fff74ba03eb7da1ecdd675f5d694567c`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-17: parameters file format 15** (`read_stray_floor_in_census.md` §4).
+    /// Only the parameters file's md5 in the `##pvcParameters` header line moved: with the old
+    /// file's md5 put back, the old checksum returns exactly. It was `3bcf768208d8182fbfe693abf37aa42f`. Recorded in the
+    /// Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-17: the first pass keeps the deep rows** (`read_stray_floor_in_census.md`
+    /// §5). Only the parameters file's md5 in the `##pvcParameters` header line moved: with the old
+    /// file's md5 put back, the old checksum returns exactly. No genotype, QUAL or FILTER moved: the
+    /// deep rows hold no table and no foreign share. It was `33fbe834f806328b8ffefa826600f99a`. Recorded in the Linux container
+    /// (arm64).
+    ///
+    /// **Re-recorded 2026-12-19: the census sites go through the first pass's site test**
+    /// (`read_stray_floor_in_census.md` §5.11). Only the parameters file's md5 in the
+    /// `##pvcParameters` header line moved: with the old file's md5 put back, the old checksum
+    /// returns exactly. No genotype, QUAL or FILTER moved: every deep row is still `no_floor`. It
+    /// was `bda7b467f6fa70f20208351ca42f085e`. Recorded in the Linux container (arm64).
+    ///
+    /// That ended at `daf64d11f6f573e08e210a421d725d50`.
+    ///
+    /// **Re-recorded 2026-12-20: `read-stray` merged into `principled`.** Only the parameters
+    /// file's md5 in the `##pvcParameters` header line differs from `read-stray`'s VCF: every
+    /// record is `read-stray`'s byte for byte. Against `principled`'s VCF the records move as
+    /// `read-stray`'s model moved them: QUAL and PL at the two SNPs (QUAL 253.9 to 264.5 at 121), no genotype or FILTER. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-25: an STR record's `GQ` is no longer 99 for a probability that rounds
+    /// to one** (`behaviour_across_input_range_2026-12-25.md` §3.1). Only `GQ` at the STR record
+    /// chrV:201 moved, from 99 to the record's `GQ` before it is trimmed (65 and 44): with 99 put
+    /// back there, the old checksum returns exactly. It was `c63f0c48e766cf9cc8194d709ff80623`.
+    /// Recorded in the Linux container on x86_64 (rick), where the checksum before it also held.
+    ///
+    /// **Re-recorded 2026-12-31: the hidden-duplication filter allows for stutter**
+    /// (`filter_stutter_2026-12-31.md`). What moves is `PARALOG_LR` at the STR record chrV:201,
+    /// −4.7447 to −4.8513: with no
+    /// stutter handed to the filter, the old checksum returns exactly. It was
+    /// `418e9da1cb68b91c76b21b0b1605a630`. Recorded on macOS (arm64), and holds on Linux x86_64.
+    ///
+    /// **Re-recorded 2027-01-01: `estimate-parameters` finds the segments** (`segments_file.md`).
+    /// Only the `##pvcParameters` line's md5 moves: with the old one put back, the old checksum returns
+    /// exactly. It was `a5966b0cbfd294442e7348ba92708615`. Recorded on macOS (arm64).
+    const WITH_ERRORS_CALLS_MD5: &str = "27973723a88fdedced75e89cef6da079";
 
     /// **The same cohort grown to 21 samples**
     /// ([`a_larger_varying_cohort_with_sequencing_errors_on_disk`]), the fit and the calls. **A
@@ -1278,7 +1674,108 @@ mod tests {
     /// rule at medium indels were merged together (branch `dvgap-combined`): both change the reads'
     /// evidence, so the fit and the calls move. Checked on macOS (arm64) only; Linux not yet
     /// checked. It was `a55462091919f0348957f5ceb4a2e633`.
-    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "26f92f9901bcbf9233daf76e41cae7a2";
+    ///
+    /// **Re-recorded 2026-12-08** for parameters-file format 11 (`[population_structure]`), and
+    /// again the same day when `estimate-parameters` began fitting the genetic groups: the file now
+    /// carries the section, with one group and the reason (this fixture is below the fit's eight
+    /// samples or hundred markers). Checked on the code-quality oracle's real-data files, where the
+    /// version line and that section were the only differences, and every VCF record matched.
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64)**, for
+    /// base-quality recalibration (`base_quality_recalibration.md` §3.4): every library's
+    /// multiplier is now 1, warranted `recalibrated`, with no count or error, where the fit set
+    /// it from its rate; `format_version` is 11; and the file's opening count of fitted groups and
+    /// prose move with the warrant. The fixture is shallower than 15 reads a position, so its
+    /// tables are the identity and the multipliers' change is the whole arithmetic change.
+    /// After it, the change was measured on the real cohorts by `scripts/code_quality_oracle.sh`
+    /// (`doc/devel/reports/implementations/base_quality_recalibration_oracle_2026-12-09.md`), and
+    /// macOS (arm64) writes the same bytes. It was `26f92f9901bcbf9233daf76e41cae7a2`.
+    ///
+    /// **Re-recorded 2026-12-10** when `bq-recal` merged into `principled`: format 12, with both
+    /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
+    /// It was `7835cdf48d823e5d09772bde322464ec` on `bq-recal`
+    /// and `01103a78a1695aa0b8310099952d4db6` on `principled`.
+    ///
+    /// **Re-recorded 2026-12-11 for the grouped exact posterior**
+    /// (`calling_exact_posterior_groups.md`): `[population_structure]`'s comment now says calling
+    /// reads `fst_between_groups`. Only the comment moved; putting the old one back reproduces
+    /// the old checksum exactly. It was `72ff88f6826eddc165e499c033d890a6`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-13: the windowed inbreeding is on by default**
+    /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
+    /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
+    /// comes back exactly. It was `1f280d75e0611de7699dea1808b3b41c`. Recorded in the Linux container (arm64).
+    ///
+    /// **The two branches below were re-recorded apart, then merged.** On `principled`:
+    ///
+    /// **Re-recorded 2026-12-13: a sample found not inbred is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised), not at 0. Every sample here is found not inbred,
+    /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
+    /// the `[autozygosity]` comment now says a `not_inbred` sample takes its genome-wide coefficient.
+    /// It was `18ceb33d6ae60dfe1bd64f6dd343baac`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-14: an untrustworthy sample is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised) instead of stopping the run; only the
+    /// `[autozygosity]` comment changed, and with the old comment the old checksum comes back
+    /// exactly. It was `17c98ccf64b62c4fed1265e832c0ed5d`. Recorded in the Linux container (arm64).
+    ///
+    /// That ended at `00efae14bc4c067e6d5b3f90892b7a52`. On `read-stray`, from the same starting point:
+    ///
+    /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
+    /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
+    /// the old checksum returns exactly. It was `18ceb33d6ae60dfe1bd64f6dd343baac`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-13: the read-stray model on by default** (`read_stray.md`): MAPQ
+    /// leaves each read's error and its misplacement weight for the read class's table, so the
+    /// fit's error rates and the calls move. With `PVC_READ_STRAY=off` the old checksum returns
+    /// exactly. It was `0bf68bb73be820135bb9073611fd754e`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-14: the misplacement table learned from AA sites only, with the
+    /// deep-sample set-aside rule, and what a read from elsewhere shows** (`read_stray.md` §3.1,
+    /// §3.3). The fitted `[misplacement]` section moves with the first, the scores with the second.
+    /// It was `51231153ca2560287b3b4477a2bf43df`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-17: parameters file format 15** (`read_stray_floor_in_census.md` §4,
+    /// `estimate-parameters` writing `[misplacement]` rows). The file read here is the one
+    /// `call-from-psps` left, whose first pass replaces the section, so only the `format_version`
+    /// line and the section's note moved: with 14 and the old note put back, the old checksum
+    /// returns exactly. It was `a522c31d8230fd12d5b731b5a9c259e6`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-17: the first pass keeps the deep rows** (`read_stray_floor_in_census.md`
+    /// §5). Every sample here reads about 18 reads a position, so each is deep and
+    /// `estimate-parameters` writes its read groups' `[misplacement]` rows; the first pass now
+    /// writes them back unchanged where it used to replace them with its own fit. Only those rows
+    /// moved: each gains `fitted_by`, `expected_reference_in_foreign` and
+    /// `reference_in_foreign_positions`, and its `sites` is the sample's own two-allele sites
+    /// (1 to 3 a read group) instead of the cohort's (21). Every row was and is `no_floor`, with no
+    /// table and no foreign share, so nothing is scored differently. It was `a323d3d0d1d89cefc975a8a1964f8a11`. Recorded in
+    /// the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-19: the census sites go through the first pass's site test**
+    /// (`read_stray_floor_in_census.md` §5.11). Only `[misplacement]` rows' `sites` moved:
+    /// `one`'s second read group's `sites` goes from 1 to 0, as in
+    /// [`FITTED_PARAMETERS_MD5`], and ten of the further samples' (s05 to s09, s12, s14 to
+    /// s16, s20) go from 2 or 3 to 1: each keeps its own heterozygous site and loses the sites
+    /// where the fixture's scattered errors put two reads of one wrong base, which the frequency
+    /// loop puts under half a copy. Every row is still `no_floor`, with no table and no foreign share, so nothing is
+    /// scored differently. With the test made to keep every site, the old checksum returns
+    /// exactly. It was `b34244af59c1b7a0033a113566b331b6`. Recorded in the Linux container (arm64).
+    ///
+    /// That ended at `dda5f1bce92ff8e9e0f5b1dc88992345`.
+    ///
+    /// **Re-recorded 2026-12-20: `read-stray` merged into `principled`.** The merged file is
+    /// `read-stray`'s line for line except the `[autozygosity]` comment, which is `principled`'s
+    /// (a `not_inbred` or `untrustworthy` sample is called at its genome-wide coefficient): with
+    /// `read-stray`'s comment put back, `read-stray`'s checksum returns exactly. Against
+    /// `principled`'s file it adds `read-stray`'s changes: `format_version` 13 to 15 and the
+    /// `[misplacement]` section, and the `[autozygosity]` rows' segment lengths, which move because the first pass now scores the deep samples with their `estimate-parameters` rows. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2027-01-01: `estimate-parameters` finds the segments** (`segments_file.md`).
+    /// The cohort is now searched for duplicated segments, and every fitted number stays. Only the
+    /// `[autozygosity]` section moves, whose rows are now in the segments file. With
+    /// `--no-duplicated-segments` and without the section's four new lines, the old checksum returns
+    /// exactly. It was `06d113387645e0cc440d721df08aa607`. Recorded on macOS (arm64).
+    const OF_21_SAMPLES_FITTED_PARAMETERS_MD5: &str = "b810d63af8c86c8ae1a851e3b53a1c0a";
     /// **Re-recorded 2026-10-07** with the strand penalty of [`CALLS_MD5`]'s last note: the same 22
     /// records and genotypes, the SNPs' `QUAL` lower. It was `4a2c9b7ef87c94f09d55261bb290bf57`.
     /// Recorded in the Linux container (arm64, glibc) only.
@@ -1555,7 +2052,125 @@ mod tests {
     /// alternative reads, its 16.7 Phred penalty gone), and the header gains the shared-difference
     /// rule's `##FILTER=<ID=foreignDiff,…>` line. Linux not yet checked. It was
     /// `63dc44b875157bd90909a29b3029463a` on fixA-main.
-    const OF_21_SAMPLES_CALLS_MD5: &str = "e5719b39328eb678fcf8e7836066e3f2";
+    ///
+    /// **Re-recorded 2026-12-08**, twice, for parameters-file format 11 and then for the genetic
+    /// groups the file gained: only the `##pvcParameters` header line moved, because it carries the
+    /// parameters file's checksum; no record changed (checked on the code-quality oracle's real-data
+    /// calls).
+    ///
+    /// **Re-recorded 2026-12-09 in the Linux container (arm64)**, with the
+    /// fit above: the calls are scored under multipliers of 1 in place of the fitted ones, and
+    /// the `##pvcParameters` md5 moves.
+    /// After it, the change was measured on the real cohorts by `scripts/code_quality_oracle.sh`
+    /// (`doc/devel/reports/implementations/base_quality_recalibration_oracle_2026-12-09.md`), and
+    /// macOS (arm64) writes the same bytes. It was `e5719b39328eb678fcf8e7836066e3f2`.
+    ///
+    /// **Re-recorded 2026-12-10** when `bq-recal` merged into `principled`: format 12, with both
+    /// the genetic groups and the recalibrated multipliers; recorded in the Linux container (arm64).
+    /// It was `30b61df295b3592178aea76e752de745` on `bq-recal`
+    /// and `fbb294b9b04c67e96c98704720f364d7` on `principled`.
+    ///
+    /// **Re-recorded 2026-12-11** for the exact leave-one-out posterior at two-allele ordinary
+    /// sites (`doc/devel/ng/spec/calling_exact_posterior.md`), which replaces the frequency loop
+    /// there: the fit is untouched and the calls move. The same bytes on macOS (arm64) and in the
+    /// Linux container (arm64). Measured first on the code-quality oracle's real-data calls,
+    /// against `principled`: tomato63 (63 accessions, about 3 reads a position) changes 17 of
+    /// 328,482 genotypes and loses 4 records of `QUAL` 2.5 or less; tomato315 (simulated, 315
+    /// samples) changes 13 of 242,235; the one-sample runs (HG002, tomato3x) write the same
+    /// bytes; tomato16 carries two genetic groups, so it keeps the loop and writes the same bytes.
+    /// It was `d10769865832589264b9fc1edce8b92d`.
+    ///
+    /// **Re-recorded 2026-12-11 for the grouped exact posterior**: the `##pvcParameters` line
+    /// names the parameters file's checksum, which moved with its comment; putting the old
+    /// comment back reproduces the old checksum exactly. It was `e7cdef1c7562125980d1fba56e461440`. Recorded in the
+    /// Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-12** when `read-weight` merged into `principled`, with the read
+    /// weight of [`WITH_ERRORS_CALLS_MD5`]'s last note. On `read-weight` alone it moved this
+    /// checksum to `f637cb1af6e286107f79e5ad494a8f24`: three genotypes move, all heterozygous calls
+    /// on 2 variant reads of 20 at GQ 5 and 7 (chrV:285 in one sample, chrV:377 in two) that
+    /// become `0/0`; every heterozygote on 10 of 20 keeps its call. The fixture's reads carry
+    /// simulated sequencing errors, so those two reads carry differences their columns do not
+    /// explain. With `PVC_READ_WEIGHT=off` the old checksum comes back. The value below is both
+    /// changes together. It was `c6fe056317725bfef541d784125c5a4e` on `principled`. Recorded in
+    /// the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-13: the windowed inbreeding is on by default**
+    /// (`local_autozygosity.md`): `call-from-psps` adds `[autozygosity]` to the parameters file,
+    /// and the VCF header records the file's md5. With `PVC_AUTOZYGOSITY=off` the old checksum
+    /// comes back exactly. It was `1bde4cab2f12c0916de0ad8d762a2301`. Recorded in the Linux container (arm64).
+    ///
+    /// **The two branches below were re-recorded apart, then merged.** On `principled`:
+    ///
+    /// **Re-recorded 2026-12-13: a sample found not inbred is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised), not at 0. Every sample here is found not inbred,
+    /// so the records are now byte-identical to a run with `PVC_AUTOZYGOSITY=off`;
+    /// the VCF header records the parameters file's new md5.
+    /// It was `bd048683ea38140ac23d67ac7eddae1a`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-14: an untrustworthy sample is called at its fitted coefficient**
+    /// (`local_autozygosity.md` §3.6, revised) instead of stopping the run; only the
+    /// `[autozygosity]` comment changed, and with the old comment the old checksum comes back
+    /// exactly. It was `a332c795ad8b1da77cd507a59ab19a89`. Recorded in the Linux container (arm64).
+    ///
+    /// That ended at `d2aa19338623bfca4e6cba1c27a7b70f`. On `read-stray`, from the same starting point:
+    ///
+    /// **Re-recorded 2026-12-13: parameters file format 14** (`read_stray.md` §6, the
+    /// `[misplacement]` section). Only the `format_version` line moved: with it put back at 13,
+    /// the old checksum returns exactly. It was `bd048683ea38140ac23d67ac7eddae1a`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-13: the read-stray model on by default** (`read_stray.md`): MAPQ
+    /// leaves each read's error and its misplacement weight for the read class's table, so the
+    /// fit's error rates and the calls move. With `PVC_READ_STRAY=off` the old checksum returns
+    /// exactly. It was `17e8b3bcd8526509edf1804f6e7ee6a6`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-14: the misplacement table learned from AA sites only, with the
+    /// deep-sample set-aside rule, and what a read from elsewhere shows** (`read_stray.md` §3.1,
+    /// §3.3). The fitted `[misplacement]` section moves with the first, the scores with the second.
+    /// It was `abe0f34132b4381866ced84791038275`. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-17: parameters file format 15** (`read_stray_floor_in_census.md` §4).
+    /// Only the parameters file's md5 in the `##pvcParameters` header line moved: with the old
+    /// file's md5 put back, the old checksum returns exactly. It was `4b6431f5ded05ef94160d7c7959d9052`. Recorded in the
+    /// Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-17: the first pass keeps the deep rows** (`read_stray_floor_in_census.md`
+    /// §5). Only the parameters file's md5 in the `##pvcParameters` header line moved: with the old
+    /// file's md5 put back, the old checksum returns exactly. No genotype, QUAL or FILTER moved: the
+    /// deep rows hold no table and no foreign share. It was `e75706b6a1076df8ad52faa785506d18`. Recorded in the Linux container
+    /// (arm64).
+    ///
+    /// **Re-recorded 2026-12-19: the census sites go through the first pass's site test**
+    /// (`read_stray_floor_in_census.md` §5.11). Only the parameters file's md5 in the
+    /// `##pvcParameters` header line moved: with the old file's md5 put back, the old checksum
+    /// returns exactly. No genotype, QUAL or FILTER moved: every deep row is still `no_floor`. It
+    /// was `0012f2fa925ea251c063b132d66c92ff`. Recorded in the Linux container (arm64).
+    ///
+    /// That ended at `edec3f2388bcea76a20d976f356f7de7`.
+    ///
+    /// **Re-recorded 2026-12-20: `read-stray` merged into `principled`.** Only the parameters
+    /// file's md5 in the `##pvcParameters` header line differs from `read-stray`'s VCF: every
+    /// record is `read-stray`'s byte for byte. Against `principled`'s VCF the records move as
+    /// `read-stray`'s model moved them: QUALs and PLs, three records with a genotype changed and one record of 23 gone, no FILTER. Recorded in the Linux container (arm64).
+    ///
+    /// **Re-recorded 2026-12-25: an STR record's `GQ` is no longer 99 for a probability that rounds
+    /// to one** (`behaviour_across_input_range_2026-12-25.md` §3.1). Only `GQ` at the STR record
+    /// chrV:201 moved, from 99 to the record's `GQ` before it is trimmed (51 to 75 over the 21 samples): with 99 put
+    /// back there, the old checksum returns exactly. It was `89e97ed88e5a88815a398b6df31a8021`.
+    /// Recorded in the Linux container on x86_64 (rick), where the checksum before it also held.
+    ///
+    /// **Re-recorded 2026-12-31: the hidden-duplication filter allows for stutter**
+    /// (`filter_stutter_2026-12-31.md`). What moves is `PARALOG_LR` at the STR record chrV:201,
+    /// −5.5041 to −5.6224: with no
+    /// stutter handed to the filter, the old checksum returns exactly. It was
+    /// `f46f87bc72ddd6ef041fdd0bcf902403`. Recorded on macOS (arm64), and holds on Linux x86_64.
+    ///
+    /// **Re-recorded 2027-01-01: `estimate-parameters` finds the segments** (`segments_file.md`).
+    /// Every genotype, GQ, DP, AD and QUAL stays. `PARALOG_LR` moves in all 22 records, at chrV:32
+    /// from −6.2318 to −6.8453, because the filter uses its model for a cohort already searched for
+    /// duplicated segments. With `--no-duplicated-segments`, only the `##pvcParameters` line's md5
+    /// moves. It was `1034713d61e62c7fb41f29925174db1d`. Recorded on macOS (arm64).
+    const OF_21_SAMPLES_CALLS_MD5: &str = "83316d02e29c5cc256b54591f07cb4e6";
 
     /// How many samples [`OF_21_SAMPLES_FITTED_PARAMETERS_MD5`] is of: one past the largest cohort
     /// whose errors come from the whole matrix (`fit::information::FULL_MATRIX_SAMPLES`, 20).
@@ -1585,6 +2200,22 @@ mod tests {
             .collect()
     }
 
+    /// The parameters file without the digest of its segments file. That digest names the psps by
+    /// where their parts start, and a psp's header holds its command line, which here is the test
+    /// binary's own, and its date: the same reads written again get another digest.
+    fn comparable_parameters(fitted: &str) -> String {
+        assert_eq!(
+            fitted.matches("\nsegments_file = ").count(),
+            1,
+            "the parameters file must name its segments file:\n{fitted}"
+        );
+        fitted
+            .lines()
+            .filter(|line| !line.starts_with("segments_file = "))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    }
+
     /// Walk the cohort, fit it and call it with the fit. Hands back the parameters file's path
     /// and the VCF's.
     fn walked_fitted_and_called(cohort: &AVaryingCohort) -> (PathBuf, PathBuf) {
@@ -1599,6 +2230,7 @@ mod tests {
                 .map(|sample| psp_path_for(&psps, sample))
                 .collect(),
             output: calls.clone(),
+            no_inbreeding_segments: false,
             regions: None,
             parameters: Some(parameters.clone()),
             defaults: false,
@@ -1661,6 +2293,8 @@ mod tests {
             skip_contamination: false,
             sequencing_batches: None,
             start_from: None,
+            segments: None,
+            no_duplicated_segments: false,
             threads: 0,
         })
         .expect("the cohort fits");
@@ -1682,7 +2316,10 @@ mod tests {
             .expect("a pool of the asked-for width");
         let (parameters, calls) = pool.install(|| walked_fitted_and_called(&cohort));
         let fitted = std::fs::read_to_string(&parameters).expect("the fit wrote its file");
-        (fitted, comparable_vcf(&calls))
+        let comparable = comparable_parameters(&fitted);
+        let called = comparable_vcf(&calls)
+            .replace(&md5_hex(fitted.as_bytes()), &md5_hex(comparable.as_bytes()));
+        (comparable, called)
     }
 
     /// **The fit and the calls made with it have the checksums recorded on the platforms this
@@ -1716,18 +2353,27 @@ mod tests {
 
     /// **The fit's standard errors have their recorded checksums** — recorded on arm64 Linux (glibc)
     /// and arm64 macOS; x86_64 not yet compared: the same cohort with sequencing errors in its
-    /// reads, whose file carries a standard error on every library's multiplier.
+    /// reads.
+    ///
+    /// **⚑ Since 2026-12-09 this file carries no error from the fit's matrix.** Until then every
+    /// library's multiplier carried one; now each multiplier is 1, `recalibrated`, with none, and
+    /// the two samples leave the density's and the inbreeding coefficients' errors unwritten. What
+    /// the checksums still pin here is the rest of the fit and the calls on reads with sequencing
+    /// errors; the matrix's errors are pinned by the 21-sample test below.
     #[test]
     fn a_fit_with_standard_errors_writes_the_same_bytes_on_every_platform() {
         let (fitted, called) = one_run_of(a_varying_cohort_with_sequencing_errors_on_disk, THREADS);
-        let multipliers_with_an_error = fitted
+        let recalibrated_multipliers = fitted
             .lines()
-            .filter(|line| line.contains("error_probability_multiplier = { value = "))
-            .filter(|line| line.contains("standard_error = "))
+            .filter(|line| {
+                line.contains(
+                    "error_probability_multiplier = { value = 1.0, warrant = \"recalibrated\" }",
+                )
+            })
             .count();
         assert_eq!(
-            multipliers_with_an_error, 3,
-            "each of the three libraries' multipliers carries the error this test exists to pin:\n\
+            recalibrated_multipliers, 3,
+            "each of the three libraries' multipliers is the recalibration's 1, with no error:\n\
              {fitted}"
         );
         let fitted_md5 = md5_hex(fitted.as_bytes());
@@ -1766,20 +2412,33 @@ mod tests {
     }
 
     /// **The errors computed a sample's block at a time have their recorded checksums too**: 21
-    /// samples, past the 20 at which the fit stops keeping the whole matrix. Every library's
-    /// multiplier carries an error.
+    /// samples, past the 20 at which the fit stops keeping the whole matrix.
+    ///
+    /// Until 2026-12-09 every library's multiplier carried such an error. Since then each
+    /// multiplier is 1, `recalibrated`, with none, and the matrix's errors reach the file through
+    /// the fitted density instead: its fixed non-reference share carries one.
     #[test]
     fn errors_computed_a_block_at_a_time_write_the_same_bytes_on_every_platform() {
         let (fitted, called) = one_run_of(a_cohort_past_the_whole_matrix, THREADS);
         let read_groups = SAMPLES_PAST_THE_WHOLE_MATRIX + 1;
-        let multipliers_with_an_error = fitted
+        let recalibrated_multipliers = fitted
             .lines()
-            .filter(|line| line.contains("error_probability_multiplier = { value = "))
-            .filter(|line| line.contains("standard_error = "))
+            .filter(|line| {
+                line.contains(
+                    "error_probability_multiplier = { value = 1.0, warrant = \"recalibrated\" }",
+                )
+            })
             .count();
         assert_eq!(
-            multipliers_with_an_error, read_groups,
-            "each of the {read_groups} libraries' multipliers carries an error:\n{fitted}"
+            recalibrated_multipliers, read_groups,
+            "each of the {read_groups} libraries' multipliers is the recalibration's 1:\n{fitted}"
+        );
+        assert!(
+            fitted
+                .lines()
+                .any(|line| line.starts_with("fixed_non_reference_share = ")
+                    && line.contains("standard_error = ")),
+            "the fitted density carries an error computed a block at a time:\n{fitted}"
         );
         let fitted_md5 = md5_hex(fitted.as_bytes());
         let calls_md5 = md5_hex(called.as_bytes());

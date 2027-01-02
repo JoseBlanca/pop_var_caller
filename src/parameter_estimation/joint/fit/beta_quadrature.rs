@@ -2,7 +2,7 @@
 //! the special functions the shapes' step reads.
 
 use crate::float;
-use crate::parameter_estimation::joint::linear_algebra;
+use crate::linear_algebra;
 
 use super::expectation::{genotype_frequencies, genotype_frequencies_slope_in_frequency};
 
@@ -26,31 +26,49 @@ pub(super) struct BetaQuadrature {
     /// `ln f` at each node, for the test that measures the digamma form ([`Statistics`]).
     #[cfg(test)]
     pub(super) ln_nodes: Vec<f64>,
-    /// `[node][sample][genotype]` — how common each genotype is at that node's frequency for
+    /// `[sample][genotype][node]` — how common each genotype is at that node's frequency for
     /// that sample's own inbreeding. **Computed once for the whole pass**, because it depends
     /// on nothing that varies from position to position, and it sits in the innermost loop.
-    pub(super) priors: Vec<f64>,
-    /// `[node][sample][genotype]` — how that genotype frequency moves with the node's frequency
+    /// A genotype's nodes are side by side so that loop takes several of them an instruction;
+    /// read them through [`Self::priors_of`].
+    priors: Vec<f64>,
+    /// `[sample][genotype][node]` — how that genotype frequency moves with the node's frequency
     /// (`genotype_frequencies_slope_in_frequency`), laid out as `priors`: what the likelihood's
     /// slope in the density's shapes reads as the rule's nodes move.
-    pub(super) prior_slopes: Vec<f64>,
+    prior_slopes: Vec<f64>,
 }
 
 impl BetaQuadrature {
     /// The rule, plus the genotype priors every position will read.
     pub(super) fn with_genotype_priors(a: f64, b: f64, count: usize, hom_excess: &[f64]) -> Self {
         let mut rule = Self::new(a, b, count);
-        rule.priors = Vec::with_capacity(rule.nodes.len() * hom_excess.len() * 3);
-        rule.prior_slopes = Vec::with_capacity(rule.nodes.len() * hom_excess.len() * 3);
-        for &f in &rule.nodes {
-            for &excess in hom_excess {
-                rule.priors
-                    .extend_from_slice(&genotype_frequencies(f, excess));
-                rule.prior_slopes
-                    .extend_from_slice(&genotype_frequencies_slope_in_frequency(f, excess));
+        let nodes = rule.nodes.len();
+        rule.priors = vec![0.0; hom_excess.len() * 3 * nodes];
+        rule.prior_slopes = vec![0.0; hom_excess.len() * 3 * nodes];
+        for (s, &excess) in hom_excess.iter().enumerate() {
+            for (node, &f) in rule.nodes.iter().enumerate() {
+                let priors = genotype_frequencies(f, excess);
+                let slopes = genotype_frequencies_slope_in_frequency(f, excess);
+                for genotype in 0..3 {
+                    let at = (s * 3 + genotype) * nodes + node;
+                    rule.priors[at] = priors[genotype];
+                    rule.prior_slopes[at] = slopes[genotype];
+                }
             }
         }
         rule
+    }
+
+    /// Sample `s`'s priors of the three genotypes, each a slice over the nodes.
+    #[inline(always)]
+    pub(super) fn priors_of(&self, s: usize) -> [&[f64]; 3] {
+        by_genotype(&self.priors, s, self.nodes.len())
+    }
+
+    /// How sample `s`'s priors move with the nodes' frequencies, laid out as [`Self::priors_of`].
+    #[inline(always)]
+    pub(super) fn prior_slopes_of(&self, s: usize) -> [&[f64]; 3] {
+        by_genotype(&self.prior_slopes, s, self.nodes.len())
     }
 
     pub(super) fn new(a: f64, b: f64, count: usize) -> Self {
@@ -80,6 +98,12 @@ impl BetaQuadrature {
             prior_slopes: Vec::new(),
         }
     }
+}
+
+/// Sample `s`'s three slices of a `[sample][genotype][node]` table.
+#[inline(always)]
+fn by_genotype(table: &[f64], s: usize, nodes: usize) -> [&[f64]; 3] {
+    std::array::from_fn(|genotype| &table[(s * 3 + genotype) * nodes..][..nodes])
 }
 
 /// Nodes and weights of the `count`-point Gauss–Jacobi rule on `[-1, 1]` with weight

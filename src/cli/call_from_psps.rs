@@ -42,6 +42,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use clap::Args;
+
+mod misplacement;
 use thiserror::Error;
 
 use crate::calling::genotype_prior::dirichlet_multinomial::MarginalizedDirichletPrior;
@@ -52,6 +54,7 @@ use crate::cli::generate_psps::PSP_FILE_EXTENSION;
 use crate::cli::psp_inputs::{PspArgumentRefusal, psps_named};
 use crate::cli::run_ground::{self, GroundError};
 use crate::cli::run_output::{self, LogFileError};
+use crate::cli::segments_of_the_run::{SegmentsOfTheRun, WITHOUT_INBREEDING_FLAG};
 use crate::fasta::ContigList;
 use crate::parameter_estimation::joint::loci::ReferenceDigest;
 use crate::read::input::read_groups::ReadGroups;
@@ -130,6 +133,13 @@ pub struct CallFromPspsArgs {
     ///
     /// It is refused if it was fitted against another reference, or for other samples or read
     /// groups.
+    ///
+    /// The segments of each sample are read from the file that `estimate-parameters` wrote with it,
+    /// `<parameters>.segments.tsv`, so keep the two together: a run is refused if that file is not
+    /// there, or is not the one written with the parameters. A sample gets `./.` in every record
+    /// that touches a segment it carries duplicated, where its reads come from several copies, and
+    /// adds nothing to those sites; the other samples are called there as anywhere.
+    /// `--refine-genotypes` leaves those `./.` as they are.
     #[arg(long)]
     pub parameters: Option<PathBuf>,
 
@@ -140,6 +150,17 @@ pub struct CallFromPspsArgs {
     /// use built-in repeat stutter rates.
     #[arg(long)]
     pub defaults: bool,
+
+    /// Call without the inbreeding segments: each sample's genome-wide inbreeding coefficient
+    /// at every position.
+    ///
+    /// An inbreeding segment is a stretch of a sample's genome where its two chromosome copies
+    /// are identical because both come from one recent ancestor. A run with `--parameters`, at
+    /// ploidy 2, calls a heterozygote inside one as less likely than outside it. The duplicated
+    /// segments are used all the same. A run with `--defaults`, or at another ploidy, has no
+    /// segments.
+    #[arg(long)]
+    pub no_inbreeding_segments: bool,
 
     // The flags both calling commands share, in the order `--help` lists them.
     #[command(flatten)]
@@ -351,6 +372,17 @@ pub enum CallFromPspsCliError {
     #[error(transparent)]
     Log(#[from] LogFileError),
 
+    /// The segments file beside the parameters file could not be used.
+    #[error(transparent)]
+    Segments(#[from] crate::cli::segments_of_the_run::SegmentsOfTheRunError),
+
+    /// The parameters file's `[misplacement]` section does not fit this run.
+    #[error("the parameters file's [misplacement] section does not fit this run")]
+    ReadStray {
+        /// What did not fit.
+        #[source]
+        source: crate::calling::read_stray::ReadStrayParametersError,
+    },
     /// The run itself was refused, or stopped.
     #[error("the run stopped")]
     Run {
@@ -460,11 +492,12 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
     let asked_ploidy = calling_run::ploidy_asked_for(args.calling.ploidy)?;
     let candidate_selection =
         calling_run::candidate_selection_for(args.advanced.max_generic_alleles)?;
-    calling_run::refuse_an_output_that_cannot_be_written(&args.output)?;
+    let output: &Path = &args.output;
+    calling_run::refuse_an_output_that_cannot_be_written(output)?;
     calling_run::refuse_a_tmp_dir_that_is_not_a_directory(args.calling.tmp_dir.as_deref())?;
-    if !is_standard_output(&args.output) && args.output.exists() && !args.calling.force {
+    if !is_standard_output(output) && output.exists() && !args.calling.force {
         return Err(CallFromPspsCliError::OutputAlreadyThere {
-            path: args.output.clone(),
+            path: output.to_path_buf(),
         });
     }
     let paths = psps_named_by(args)?;
@@ -484,7 +517,7 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         .calling
         .log
         .clone()
-        .unwrap_or_else(|| run_output::beside(&args.output, "pvc_calls.log"));
+        .unwrap_or_else(|| run_output::beside(output, "pvc_calls.log"));
     let run_log = run_output::open_log(&log, args.calling.force)?;
 
     // **The cohort is opened first, because the cohort is what says what ground there is** (spec
@@ -495,6 +528,12 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
     // reference — each file is compared with the reference when the caller is built.
     let cohort =
         OpenPspCohort::open(&paths).map_err(|source| CallFromPspsCliError::Run { source })?;
+    // **What the files say of how they were written, and the refusal of a cohort whose reads
+    // were not prepared alike** (`run_streaming.md` §6.2), before the reference is read.
+    let written = cohort
+        .how_the_files_were_written()
+        .map_err(|source| CallFromPspsCliError::Run { source })?;
+    crate::cli::psp_inputs::say_how_the_psps_were_written(&written);
     let analysed = ground_to_call(args, &cohort)?;
     // **What the psps cover, named once for the log and the report**: a job over one chromosome
     // of whole-genome psps says both what it called and what the files hold.
@@ -589,7 +628,7 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         &log,
     );
 
-    let numbers = calling_run::run_parameters(
+    let mut numbers = calling_run::run_parameters(
         args.parameters.as_deref(),
         args.calling.ploidy,
         cohort.read_groups(),
@@ -597,14 +636,67 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         asked_ploidy,
         segmentation.inputs().repeat_tract_criteria(),
     )?;
+    // **Scored under the read-stray model where the psps were walked under it** (`read_stray.md`
+    // §3.1, §3.3; `read_stray_floor_in_census.md` §5.1), with every row of the file's
+    // `[misplacement]` section. A file that lacks a deep sample's rows is refused: it was written
+    // before `estimate-parameters` fitted them, or for other psps.
+    let read_stray_on = cohort
+        .read_stray()
+        .map_err(|source| CallFromPspsCliError::Run { source })?
+        == crate::read::misplacement::ReadStray::On;
+    if read_stray_on {
+        if let Some(format) = numbers.parameters_format {
+            misplacement::refuse_a_file_without_the_deep_rows(
+                format,
+                numbers.misplacement.as_ref(),
+                &cohort.misplacement_shapes(),
+                cohort.sample_names(),
+            )
+            .map_err(|source| CallFromPspsCliError::ReadStray { source })?;
+        }
+        let read_groups = cohort.read_groups();
+        let tables = match &numbers.misplacement {
+            Some(section) => {
+                let samples: Vec<(&str, &[crate::types::ReadGroupId])> = read_groups
+                    .read_groups_per_sample()
+                    .iter()
+                    .map(|sample| (&*sample.sample, sample.read_groups.as_slice()))
+                    .collect();
+                crate::calling::read_stray::ReadStrayParameters::from_section(section, &samples)
+                    .map_err(|source| CallFromPspsCliError::ReadStray { source })?
+            }
+            None => crate::calling::read_stray::ReadStrayParameters::absent(read_groups.len()),
+        };
+        numbers.parameters.set_read_stray(tables);
+    }
     let ploidy = numbers.parameters.ploidy();
+    // **With the segments written beside the parameters file** (`doc/devel/ng/spec/segments_file.md`
+    // §5). A parameters file that names none, and a segments file that is missing or is another, are
+    // refused here, before the caller is built.
+    let sample_names: Vec<String> = cohort.sample_names().map(str::to_owned).collect();
+    let segments = match args.parameters.as_deref() {
+        None => None,
+        Some(parameters) => SegmentsOfTheRun::beside(
+            parameters,
+            numbers.autozygosity.as_ref(),
+            args.no_inbreeding_segments,
+            ploidy,
+            &paths,
+            &sample_names,
+            &contigs,
+        )?,
+    };
     // **Captured before the parameters move into the caller.** The filter reads one coefficient
     // a sample, in the run's sample order, and the caller consumes the parameters it lives on.
     let inbreeding_by_sample: Vec<InbreedingF> = numbers
         .parameters
         .inbreeding_coefficient_by_sample()
         .to_vec();
-
+    let inbreeding_is_supplied: Vec<bool> = numbers
+        .inbreeding_by_sample
+        .iter()
+        .map(|it| it.provenance == crate::parameter_estimation::Provenance::Supplied)
+        .collect();
     let digest = ReferenceDigest::of(&with_checksums)
         .map_err(|source| CallingRunError::ReferenceNotDigested { source })?;
     let parameters_file = numbers.parameters_file(
@@ -631,13 +723,41 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
     .map_err(|source| CallFromPspsCliError::Run { source })?
     .with_psp_prefetch_budget(args.psp_prefetch_bytes)
     .with_max_reads_per_position(args.read_cap())
+    // **The read-end rule is the files', not this run's**, and the caller took it from them
+    // when it was opened (`PspVariantCaller::open`; `indel_read_end.md` §5, §6): these
+    // settings do not change it.
     .with_settings(calling_run::calling_settings(
         args.max_depth,
         explain.as_ref().map(|(regions, _)| regions),
         args.calling.min_site_quality,
         args.calling.low_base_quality_weight,
     ));
-    let sample_names: Vec<String> = caller.sample_names().map(str::to_owned).collect();
+    let looked_for_duplications = segments
+        .as_ref()
+        .filter(|segments| segments.duplications_looked_for());
+    let asked_for =
+        asked_for.map(|asked| asked.with_the_carriers_left_out(looked_for_duplications.is_some()));
+    let caller = match looked_for_duplications {
+        Some(segments) => {
+            segments.say_what_is_duplicated();
+            caller.with_duplicated_segments(segments.duplicated())
+        }
+        None => caller,
+    };
+    let caller = match &segments {
+        Some(segments) if !args.no_inbreeding_segments => {
+            caller.with_local_inbreeding(segments.inbreeding(&inbreeding_is_supplied))
+        }
+        _ => {
+            if args.no_inbreeding_segments && args.parameters.is_some() {
+                tracing::info!(
+                    "inbreeding segments: not used ({WITHOUT_INBREEDING_FLAG}); every sample is \
+                     called at its genome-wide coefficient"
+                );
+            }
+            caller
+        }
+    };
 
     let read_groups = caller.read_groups().clone();
     let metadata = calling_run::header_for(
@@ -653,21 +773,25 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
     } else {
         metadata
     };
-    let metadata =
-        metadata.the_neighbour_evidence_decision(calling_run::neighbour_evidence_decision(
-            args.advanced.refine_genotypes,
-            &inbreeding_by_sample,
-            ploidy,
-            args.advanced.phase_min_path_agreement,
-            calling_run::RefineWindowArgs {
-                window_bytes: args.advanced.refine_window_bytes,
-                window_floor: args.advanced.refine_window_floor,
-                core_floor: args.advanced.refine_core_floor,
-                margin_density: args.advanced.refine_margin_density,
-                window_max: args.advanced.refine_window_max,
-                core_max: args.advanced.refine_core_max,
-            },
-        ));
+    let decision = calling_run::neighbour_evidence_decision(
+        args.advanced.refine_genotypes,
+        &inbreeding_by_sample,
+        ploidy,
+        args.advanced.phase_min_path_agreement,
+        calling_run::RefineWindowArgs {
+            window_bytes: args.advanced.refine_window_bytes,
+            window_floor: args.advanced.refine_window_floor,
+            core_floor: args.advanced.refine_core_floor,
+            margin_density: args.advanced.refine_margin_density,
+            window_max: args.advanced.refine_window_max,
+            core_max: args.advanced.refine_core_max,
+        },
+    );
+    let decision = match looked_for_duplications {
+        Some(segments) => decision.with_duplicated_segments(segments.duplicated()),
+        None => decision,
+    };
+    let metadata = metadata.the_neighbour_evidence_decision(decision);
     // **Fragments are gathered only where the output will read them**, which the header just
     // settled: refinement, if the decision above runs it, or phase from reads alone at ploidy two.
     // Elsewhere — any other ploidy — gathering them would cost the calling threads, the ordered
@@ -687,7 +811,7 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
     calling_run::warn_of_read_phase_without_the_duplication_filter(asked_for.is_some(), ploidy);
     let mut scratch = match asked_for {
         Some(_) => Some(calling_run::scratch_directory_for(
-            &args.output,
+            output,
             args.calling.tmp_dir.as_deref(),
             calling_run::ScratchOnFailure::from_keep_flag(args.calling.keep_tmp_on_error),
         )?),
@@ -710,9 +834,9 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         ))
     } else {
         CalledRecordSink::StraightToTheVcf(Box::new(
-            VcfWriter::create(&args.output, metadata.clone(), ploidy).map_err(|source| {
+            VcfWriter::create(output, metadata.clone(), ploidy).map_err(|source| {
                 CallFromPspsCliError::Output {
-                    path: args.output.clone(),
+                    path: output.to_path_buf(),
                     source,
                 }
             })?,
@@ -737,7 +861,7 @@ pub fn run_call_from_psps(args: &CallFromPspsArgs) -> Result<(), CallFromPspsCli
         calling_run::CalledRun::Stored(calling, stored),
         &mut scratch,
         calling_run::RunTail {
-            output: &args.output,
+            output,
             explain: explain.as_ref(),
             contigs: &contigs,
             sample_names: &sample_names,

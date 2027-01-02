@@ -58,9 +58,10 @@ use pop_var_caller::calling::likelihood::ssr_emission::{
 use pop_var_caller::calling::{
     CallingScratch, CandidateAlleles, ContaminationView, FrozenParameters, GenericLocusSample,
     LocusInference, ReadGroupCalibration, ReferenceBesideLocus, RepeatTractProvenance,
-    SsrSampleEvidence,
+    SampleGenotypeCall, SsrSampleEvidence,
 };
 use pop_var_caller::cohort_observation::CohortObservation;
+use pop_var_caller::genetic_groups::GroupMembership;
 use pop_var_caller::cohort_observation::MinAltReads;
 use pop_var_caller::locus_generation::{
     LocusKind, ReadWitness, SampleLocusObservations, SequenceObservation, SsrDetail,
@@ -117,7 +118,10 @@ fn showed(bases: &[u8], reads: u32) -> SequenceObservation {
 /// folded over the read groups whose reads reached it.
 fn showed_from(bases: &[u8], reads: u32, read_group: ReadGroupId) -> SequenceObservation {
     SequenceObservation {
+        misplacement: pop_var_caller::types::MisplacementSums::NONE,
+        classes: pop_var_caller::read::read_class::ReadClassSplit::none(),
         shared_differences: Box::default(),
+        shared_difference_masks: Box::default(),
         flank_deletion: pop_var_caller::locus_generation::FlankDeletion::NONE,
         held_flank: None,
         bases: bases.to_vec().into_boxed_slice(),
@@ -264,6 +268,30 @@ fn call_with_calibration(
     per_sample: &[SampleLocusObservations],
     calibration: &[ReadGroupCalibration],
 ) -> LocusInference {
+    call_under(per_sample, calibration, CallingLoopConfig::DEFAULT)
+}
+
+/// The same, under the calling configuration given — the shipped one but for what a test turns.
+fn call_under(
+    per_sample: &[SampleLocusObservations],
+    calibration: &[ReadGroupCalibration],
+    calling: CallingLoopConfig,
+) -> LocusInference {
+    call_in_groups(
+        per_sample,
+        calibration,
+        calling,
+        &GroupMembership::whole_cohort(),
+    )
+}
+
+/// The same, with the cohort split into the genetic groups given.
+fn call_in_groups(
+    per_sample: &[SampleLocusObservations],
+    calibration: &[ReadGroupCalibration],
+    calling: CallingLoopConfig,
+    membership: &GroupMembership,
+) -> LocusInference {
     let merged = merge(per_sample);
     let mut selection_scratch = SelectionScratch::new();
     let selection = select_generic(
@@ -284,11 +312,9 @@ fn call_with_calibration(
     );
 
     let run = Run::of(per_sample.len(), calibration);
-    let parameters = run.parameters();
+    let parameters = run.parameters().with_group_membership(membership);
     let arm = SummariseConditionLoop::new(StutterSubstitutionEmission, MarginalizedDirichletPrior);
-    let config = CallingLoopConfig::DEFAULT
-        .validate()
-        .expect("the shipped configuration");
+    let config = calling.validate().expect("the shipped configuration");
     let mut scratch: CallingScratch<StutterSubstitutionScratch> = CallingScratch::default();
     arm.call_locus(
         &evidence,
@@ -655,6 +681,10 @@ fn a_locus_with_two_alternatives_is_called_over_all_three_and_the_ids_are_select
 
 /// **The loop iterates at three reads a sample, which is where this project's own cohort sits.**
 ///
+/// The shipped settings call this two-allele site by the exact posterior
+/// (`calling_exact_posterior.md`), so the loop is asked for here by name; the test after this one
+/// calls the same reads under the shipped settings.
+///
 /// Every other fixture here is at twenty reads a sample, where the emission swamps the prior and
 /// the frequency loop settles in a single pass — so nothing else in this file would notice a
 /// convergence rule that never ran. **At three reads the same three genotypes come out and the
@@ -673,7 +703,14 @@ fn at_three_reads_a_sample_the_loop_iterates_and_the_calls_hold() {
         sample_locus(vec![showed(b"A", 2), showed(b"T", 1)]),
         sample_locus(vec![showed(b"A", 3)]),
     ];
-    let inference = call(&per_sample);
+    let inference = call_under(
+        &per_sample,
+        &[ReadGroupCalibration::unscaled()],
+        CallingLoopConfig {
+            exact_posterior_at_two_allele_sites: false,
+            ..CallingLoopConfig::DEFAULT
+        },
+    );
 
     assert_eq!(inference.alleles().len(), 2);
     assert_eq!(genotype_of(&inference, 0), vec![1, 1]);
@@ -689,6 +726,192 @@ fn at_three_reads_a_sample_the_loop_iterates_and_the_calls_hold() {
     assert!(
         (copies[0] - 3.309_384_0).abs() < 1e-6,
         "the prior still moves the cohort at three reads: {copies:?}"
+    );
+}
+
+/// **The same three reads a sample under the shipped settings, which call the site by the exact
+/// posterior**: the same three genotypes, in the single computation the exact posterior is.
+///
+/// The cohort's expected copies land at **3.3676 reference against 2.6324 alternative**, further
+/// from an even split than the loop's 3.3094: each sample's prior here leaves out its own reads,
+/// while the loop's shared estimate counts them, and at three reads that pulls the uncertain
+/// sample's copies towards the frequency its own reads suggest.
+#[test]
+fn at_three_reads_a_sample_the_exact_posterior_makes_the_loops_calls() {
+    let per_sample = vec![
+        sample_locus(vec![showed(b"T", 3)]),
+        sample_locus(vec![showed(b"A", 2), showed(b"T", 1)]),
+        sample_locus(vec![showed(b"A", 3)]),
+    ];
+    let inference = call(&per_sample);
+
+    assert_eq!(inference.alleles().len(), 2);
+    assert_eq!(genotype_of(&inference, 0), vec![1, 1]);
+    assert_eq!(genotype_of(&inference, 1), vec![0, 1]);
+    assert_eq!(genotype_of(&inference, 2), vec![0, 0]);
+    assert_eq!(
+        inference.passes, 1,
+        "the exact posterior is one computation"
+    );
+    assert!(inference.converged);
+
+    let copies = inference.cohort_expected_copies().copies();
+    assert!(
+        (copies[0] + copies[1] - 6.0).abs() < 1e-9,
+        "three diploid samples hold six copies: {copies:?}"
+    );
+    assert!(
+        (copies[0] - 3.367_601_1).abs() < 1e-6,
+        "further from an even split than the loop's 3.3094: {copies:?}"
+    );
+}
+
+/// **A site with three alleles is called by the exact posterior with the minor alleles
+/// together** (`calling_multiallelic_posterior.md`): one computation, the loop's genotypes, and
+/// every chromosome accounted for.
+///
+/// Six samples at five reads over a reference `A`: three show only `A`, one only `T`, one `A`
+/// three times and `T` twice, one only `C`. Candidates are `[A, C, T]`, `A` the major allele.
+/// **The second switch decides**: with it off the loop calls the same site and iterates.
+///
+/// **Five reads, not three**: at three reads a sample, a cohort this small and the default seed,
+/// the share integrals call the sample showing only `T` `A/A` where the exact three-allele
+/// integral and the loop call it `A/T` (spec §7.3). Five reads are past that: the prototype's
+/// exact integral, the share integrals and the loop all call `T/T`, `A/T` and `C/C` here.
+#[test]
+fn a_three_allele_site_is_called_by_the_exact_posterior_with_the_minor_alleles_together() {
+    let per_sample = vec![
+        sample_locus(vec![showed(b"A", 5)]),
+        sample_locus(vec![showed(b"A", 5)]),
+        sample_locus(vec![showed(b"A", 5)]),
+        sample_locus(vec![showed(b"T", 5)]),
+        sample_locus(vec![showed(b"A", 3), showed(b"T", 2)]),
+        sample_locus(vec![showed(b"C", 5)]),
+    ];
+    let calibration = [ReadGroupCalibration::unscaled()];
+    let exact = call(&per_sample);
+    let looped = call_under(
+        &per_sample,
+        &calibration,
+        CallingLoopConfig {
+            minor_alleles_together_at_multi_allele_sites: false,
+            ..CallingLoopConfig::DEFAULT
+        },
+    );
+
+    assert_eq!(exact.alleles().len(), 3);
+    assert_eq!(exact.passes, 1, "the exact posterior is one computation");
+    assert!(exact.converged);
+    assert!(
+        looped.passes > 1,
+        "with the switch off the loop calls the site, and iterates: {} passes",
+        looped.passes
+    );
+    for (sample, genotype) in [
+        vec![0, 0],
+        vec![0, 0],
+        vec![0, 0],
+        vec![2, 2],
+        vec![0, 2],
+        vec![1, 1],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(genotype_of(&exact, sample), genotype, "sample {sample}");
+        assert_eq!(genotype_of(&looped, sample), genotype, "sample {sample}, loop");
+    }
+    let copies = exact.cohort_expected_copies().copies();
+    assert_eq!(copies.len(), 3, "one entry an allele");
+    assert!(
+        (copies.iter().sum::<f64>() - 12.0).abs() < 1e-9,
+        "six diploid samples hold twelve copies: {copies:?}"
+    );
+
+    // **Split into two groups**, the minor alleles both in the second: the same branch, with
+    // the groups read.
+    let mut shares = vec![vec![1.0, 0.0]; 3];
+    shares.extend(vec![vec![0.0, 1.0]; 3]);
+    let split = GroupMembership::try_new(2, &shares)
+        .expect("two groups of three")
+        .with_fst_between_groups(&[0.3])
+        .expect("one pair");
+    let grouped = call_in_groups(
+        &per_sample,
+        &calibration,
+        CallingLoopConfig::DEFAULT,
+        &split,
+    );
+    assert_eq!(grouped.passes, 1, "the exact posterior is one computation");
+    assert!(grouped.converged);
+    let copies = grouped.cohort_expected_copies().copies();
+    assert!(
+        (copies.iter().sum::<f64>() - 12.0).abs() < 1e-9,
+        "six diploid samples hold twelve copies: {copies:?}"
+    );
+}
+
+/// **A cohort split into two genetic groups is called by the exact posterior with the groups**
+/// (`calling_exact_posterior_groups.md`): one computation, and each sample's prior comes from
+/// its own group first.
+///
+/// Group 1 is four samples showing only the alternative and group 2 four showing only the
+/// reference, F_ST 0.3 between them. One more sample in each group shows the same two reads, one
+/// of each allele. **Pooled, the two would be called alike**, since nothing else tells them
+/// apart. Split, the one in the alternative-rich group is more confidently heterozygous: its
+/// group says the alternative is common, and the other's group says it is rare, so a
+/// homozygous-reference call takes probability away from the second one's heterozygote.
+#[test]
+fn a_cohort_split_into_two_groups_is_called_by_the_exact_posterior_with_the_groups() {
+    let mut per_sample = vec![sample_locus(vec![showed(b"T", 3)]); 4];
+    per_sample.push(sample_locus(vec![showed(b"A", 1), showed(b"T", 1)]));
+    per_sample.extend(vec![sample_locus(vec![showed(b"A", 3)]); 4]);
+    per_sample.push(sample_locus(vec![showed(b"A", 1), showed(b"T", 1)]));
+    let mut shares = vec![vec![1.0, 0.0]; 5];
+    shares.extend(vec![vec![0.0, 1.0]; 5]);
+    let split = GroupMembership::try_new(2, &shares)
+        .expect("two groups of five")
+        .with_fst_between_groups(&[0.3])
+        .expect("one pair");
+    let calibration = [ReadGroupCalibration::unscaled()];
+
+    let grouped = call_in_groups(
+        &per_sample,
+        &calibration,
+        CallingLoopConfig::DEFAULT,
+        &split,
+    );
+    assert_eq!(grouped.passes, 1, "the exact posterior is one computation");
+    assert!(grouped.converged);
+    for sample in 0..4 {
+        assert_eq!(genotype_of(&grouped, sample), vec![1, 1]);
+        assert_eq!(genotype_of(&grouped, sample + 5), vec![0, 0]);
+    }
+    let copies = grouped.cohort_expected_copies().copies();
+    assert!(
+        (copies[0] + copies[1] - 20.0).abs() < 1e-9,
+        "ten diploid samples hold twenty copies: {copies:?}"
+    );
+
+    let quality = |inference: &LocusInference, sample: usize| {
+        match &inference.per_sample[sample] {
+            SampleGenotypeCall::Called {
+                genotype_quality, ..
+            } => genotype_quality.get(),
+            SampleGenotypeCall::Missing => panic!("sample {sample} was set aside"),
+        }
+    };
+    let pooled = call(&per_sample);
+    assert!(
+        (quality(&pooled, 4) - quality(&pooled, 9)).abs() < 1e-9,
+        "pooled, the two samples with the same reads are called alike"
+    );
+    assert_eq!(genotype_of(&grouped, 4), vec![0, 1]);
+    assert!(
+        quality(&grouped, 4) > quality(&grouped, 9) + 1.0,
+        "split, the group decides: {} against {}",
+        quality(&grouped, 4),
+        quality(&grouped, 9)
     );
 }
 
@@ -826,7 +1049,10 @@ fn tract_repeat_counts() -> Vec<NonZeroU32> {
 /// emission's charge, and neither the repeat-tract row nor its emission model touches it.
 fn tract_reads(repeats: u32, reads: u32) -> SequenceObservation {
     SequenceObservation {
+        misplacement: pop_var_caller::types::MisplacementSums::NONE,
+        classes: pop_var_caller::read::read_class::ReadClassSplit::none(),
         shared_differences: Box::default(),
+        shared_difference_masks: Box::default(),
         flank_deletion: pop_var_caller::locus_generation::FlankDeletion::NONE,
         held_flank: None,
         bases: tract_bases(repeats).into_boxed_slice(),

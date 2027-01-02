@@ -128,8 +128,9 @@ BED, to tell whether a variant's reads ever reached the file.
 | `repeat-catalog` | T0 | Scans the reference once for tandem repeats and writes the catalogue | keep |
 | `call-from-alignments` | T1 | Direct mode: alignments → VCF | keep |
 | `generate-psps` | T2 | Reads each sample's alignments and writes its psp | keep |
-| `estimate-parameters` | T4 | Fits the model's parameters from psps → parameters file | keep |
+| `estimate-parameters` | T4 | Finds each sample's duplicated and inbred segments and fits the model's parameters, from psps → parameters file and segments file | keep |
 | `call-from-psps` | T3 | psp mode: psps → VCF | keep |
+| `detect-segments` | — | Finds the segments alone, as `estimate-parameters` does first | dev (§4.3.2) |
 | `inspect-psp` | T5 | Dumps what one psp stored over a BED, as a table | dev (§5.3) |
 | `regenerate-census` | — | Rewrites the parameter-fitting sample stored in old psps' tails, for psps written by earlier builds | remove (§5.3) |
 | `type-regions` | — | Writes how the reference is divided into repeat and non-repeat ground, as a table | dev (§5.3) |
@@ -176,6 +177,61 @@ by the same sentence everywhere. These are the shared ones.
 | `--explain-loci BED TSV` | off | Writes why each locus in the BED was called as it was | dev (§5.3) |
 | `--cohort-locus-builder-regions-len` | chosen from cohort size | How much genome one round of locus building covers; trades memory for speed | change: rename `--locus-builder-regions-len`; dev (§5.3) |
 | `--psp-prefetch-bytes` (psps only) | 8 GiB | How much of the psps to read ahead into the OS file cache | dev (§5.3) |
+| `--no-inbreeding-segments` (psps only) | off: with `--parameters` at ploidy 2 the run calls with the inbreeding segments in the file beside the parameters file | Call with one inbreeding coefficient per sample, without the inbreeding segments, the stretches of a sample's genome where its two chromosome copies are identical because both come from one recent ancestor | new, 2026-12-24 (§4.3.1); main help |
+
+#### 4.3.1 Inbreeding segments: `estimate-parameters` estimates them, calling reads them
+
+**Owner's decision, 2026-12-24**, replacing the option `--inbreeding-segments
+estimate|use|estimate-and-call|off` approved that morning. Until then `call-from-psps` found
+each sample's inbreeding segments before it called
+([`local_autozygosity.md`](local_autozygosity.md) §6). A cohort too large for one run is called
+by one job per chromosome, all sharing one parameters file, and those jobs could not each
+estimate: the segments must come from the whole genome, and two jobs estimating at once would
+write over each other's files. The option made the user say which run did which part. Now
+`estimate-parameters`, which runs once per cohort over the whole genome, does the estimating,
+and no calling run is told anything:
+
+```
+pvc estimate-parameters ... --psp psps/ --output cohort.parameters.toml
+pvc call-from-psps ... --parameters cohort.parameters.toml \
+    --regions beds/chr01.bed --output chr01.vcf.gz --log chr01.log
+```
+
+- **`estimate-parameters` writes two files**: the parameters file and, beside it, the segments
+  file (`<output>.segments.tsv` since 2027-01-01).
+- **`call-from-psps` reads both and writes neither.** The parameters file says whether its
+  segments were estimated (`local_autozygosity.md` §4.3). A segments file that is missing, or
+  that was estimated for other psps or another parameters file, is refused with a message that
+  says to run `estimate-parameters` again.
+- **`--no-inbreeding-segments` is a flag, and the only thing left to choose.** The choice is
+  yes or no. Keeping `--inbreeding-segments off` would leave an option whose one word invites
+  asking for the others.
+- **`--output` is required again** by the parser: every `call-from-psps` run writes calls.
+- The environment variable `PVC_AUTOZYGOSITY` left the step out until 2027-01-01, when §4.3.2 gave the
+  choice an option.
+
+#### 4.3.2 Duplicated segments: one step with the fits
+
+**Owner's decision, 2027-01-01.** Finding the segments had been a command of its own, `detect-segments`,
+between `generate-psps` and `estimate-parameters`, and its file had to be given to the fit and to the
+calling with `--segments`. Whoever wants the best calls of a cohort needs both steps, so
+`estimate-parameters` now does both, and the two commands of §4.3.1 are all there is to type.
+
+| option | of | what it does |
+|---|---|---|
+| `--segments FILE` | `estimate-parameters`, Advanced | uses a file already made for these psps, such as the one that a run whose fits failed left, instead of looking for the segments again |
+| `--no-duplicated-segments` | `estimate-parameters`, Advanced | fits and calls without looking for duplicated segments, to compare; what cohorts of fewer than five samples always get |
+
+- The two exclude each other. `call-from-psps --segments` is gone: the file is found beside the
+  parameters file.
+- `detect-segments` is a developer's tool, `pvc dev detect-segments`, with the options it had. It refuses
+  fewer than five samples.
+- **`--inbreeding` states the coefficient and no more**: duplicated segments are still looked for.
+- **The segments are looked for after every refusal that the command line, the psps and the other files can
+  cause**, and before the fits. Psps written before `generate-psps` stored their summary are refused
+  first of all, by name.
+- When each file is refused, and the order in which they are written, are in
+  [`segments_file.md`](segments_file.md) §5.
 
 ### 4.4 What counts as a repeat
 
@@ -385,6 +441,7 @@ $ pvc dev --help
 Commands:
   inspect-psp             What one psp stored over a BED
   type-regions            How the reference is divided into repeat and non-repeat ground
+  detect-segments         Each sample's duplicated and inbred segments, without fitting
   estimate-contamination  Contamination estimate on its own, for comparing methods
 ```
 
@@ -536,6 +593,24 @@ The first line for each subcommand:
 
 `generate-psps` also says which sample it is on (`sample 2 of 2: TS-104`), since it reads them
 one after another.
+
+**A sample whose every read the read filters dropped is a warning** (added 2026-12-25). The run
+still ends with exit status 0 and writes its file, a VCF with no genotype for the sample or a psp
+with no locus, and the warning is what says why. It names the sample and the reads each filter
+dropped (the numbers are illustrative):
+
+```
+warning: every read of the sample HG002 (17190 reads: 17190 with no base qualities) was dropped by the read filters, so no genotype is written for it
+```
+
+It is printed by the two commands that read alignments, `call-from-alignments` and
+`generate-psps`. A psp records no count of reads, so `estimate-parameters` and `call-from-psps`
+cannot tell such a sample from one that had no read. It is one line whatever the cohort's size,
+as item 3 asks: up to 3 such samples are each named with their counts; with more, the line gives
+how many samples, the reads each filter dropped summed over them and the first 3 names, and the
+log gives each sample's counts. A sample with no read at all is not warned about. The counts are
+of reads as the walk met them: a read lying over ordinary sequence and over a repeat is counted
+by each, so a count can exceed the number of records in the file.
 
 ### 7.3 The log file
 

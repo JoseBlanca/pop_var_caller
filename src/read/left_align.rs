@@ -25,6 +25,8 @@ use crate::bam::alignment_input::cigar_ref_span;
 use crate::read::aligned_read::AlignedRead;
 use crate::read::prepared_read::PreparedRead;
 use crate::read::prepared_read::prepare_passthrough;
+use crate::read::quality_errors::SampleQualityErrors;
+use crate::read::read_class::ReadClassCode;
 use crate::ref_seq::{EvictableRefSeq, RefSeq};
 use crate::types::ContigId;
 
@@ -48,11 +50,11 @@ fn cigar_has_indel(cigar: &[CigarOp]) -> bool {
 
 /// Reused buffers for [`LeftAlignPreparer`] — allocated once per worker, never per read.
 ///
-/// It holds one thing, and holding it is the whole reason the scratch exists:
-/// [`ReadPreparer::prepare_read`] takes `&self`, and
-/// [`RefSeq::fetch_into`] writes the window into a buffer the *caller* owns — so without a
-/// scratch every indel-bearing read would allocate one. **Reads with no indel never touch it**:
-/// they need no reference at all.
+/// Holding these is the whole reason the scratch exists: [`ReadPreparer::prepare_read`] takes
+/// `&self`, and [`RefSeq::fetch_into`] writes the window into a buffer the *caller* owns — so
+/// without a scratch every read would allocate one. A read with no indel leaves
+/// `reference_window` alone; **every read fills `shift_window`** while the shift check is on
+/// ([`crate::read::shift_check`]), which it is by default.
 ///
 /// Buffers only. Nothing here may change a result, which is what makes `Default` a safe way to
 /// build it: whatever `Default` picks is invisible at every call site. When the gated re-align
@@ -92,6 +94,10 @@ pub struct LeftAlignPreparer<R: RefSeq> {
     /// The prior of the repeat-shift check ([`crate::read::shift_check`]), in Phred; `None`
     /// skips the check, and then a read with no indel fetches no reference at all.
     shift_prior: Option<f64>,
+    /// The sample's base-quality recalibration tables, one per read group: each read prepared
+    /// carries its read group's ([`PreparedRead::quality_errors`]). `None` leaves every read on
+    /// the identity table, its stated qualities.
+    quality_errors: Option<std::sync::Arc<SampleQualityErrors>>,
 }
 
 impl<R: RefSeq> LeftAlignPreparer<R> {
@@ -100,7 +106,19 @@ impl<R: RefSeq> LeftAlignPreparer<R> {
         Self {
             reference,
             shift_prior: crate::read::shift_check::shift_prior_phred(),
+            quality_errors: None,
         }
+    }
+
+    /// The same preparer, giving each read its read group's table from `quality_errors`
+    /// (`doc/devel/ng/spec/base_quality_recalibration.md` §3.4).
+    #[must_use]
+    pub fn with_quality_errors(
+        mut self,
+        quality_errors: std::sync::Arc<SampleQualityErrors>,
+    ) -> Self {
+        self.quality_errors = Some(quality_errors);
+        self
     }
 
     /// The same preparer without the repeat-shift check: indels left-aligned, qualities as the
@@ -179,14 +197,14 @@ impl<R: RefSeq> LeftAlignPreparer<R> {
         scratch: &mut LeftAlignScratch,
         prior: f64,
     ) -> Result<(), ReadPrepError> {
-        use crate::read::shift_check::{MAX_SHIFT, cap_shift_explained_bases};
+        use crate::read::shift_check::{cap_shift_explained_bases, max_shift};
         use crate::ref_seq::RefSeqError;
         let span = u64::from(cigar_ref_span(&read.cigar));
         if span == 0 || read.qual.len() != read.seq.len() {
             return Ok(());
         }
         let contig = ContigId(u32::try_from(read.ref_id).expect("ref_id fits u32"));
-        let margin = MAX_SHIFT as u64;
+        let margin = max_shift() as u64;
         let start = read.pos.saturating_sub(margin).max(1);
         let mut length = read.pos + span + margin - start;
         match self
@@ -210,7 +228,7 @@ impl<R: RefSeq> LeftAlignPreparer<R> {
             &scratch.shift_window,
             start,
             prior,
-            crate::read::shift_check::MIN_SHIFTED_SPAN,
+            crate::read::shift_check::min_shifted_span(),
             &mut scratch.shift,
         );
         Ok(())
@@ -223,10 +241,12 @@ impl<R: RefSeq + EvictableRefSeq> ReadPreparer for LeftAlignPreparer<R> {
     /// Prepare one read: canonicalise its indels if it has any, otherwise hand back what the
     /// record already says.
     ///
-    /// **A read with no indel costs one CIGAR scan.** No reference is fetched, the scratch is
-    /// never touched, and nothing can fail — which is most reads. That is not an optimisation
-    /// bolted on afterwards; it is what makes the reference's *only* consumer here the
-    /// left-alignment of the minority of reads that carry a gap (spec §5).
+    /// **A read with no indel is not left-aligned**: one CIGAR scan decides it, which is most
+    /// reads. It is not free of the reference, though. While the shift check is on, which is the
+    /// default, every read fetches its footprint widened by the check's reach either side (500
+    /// bases, [`crate::read::shift_check::max_shift`]): a copy from the resident window, 0.3
+    /// microseconds a read. Only with `PVC_SHIFT_PRIOR_PHRED=off` does a read with no indel
+    /// fetch nothing.
     fn prepare_read(
         &self,
         mut read: AlignedRead,
@@ -235,6 +255,8 @@ impl<R: RefSeq + EvictableRefSeq> ReadPreparer for LeftAlignPreparer<R> {
         if cigar_has_indel(&read.cigar) {
             self.canonicalize(&mut read, scratch)?;
         }
+        // The check does not run on every read, and what it lowered is asked below.
+        scratch.shift.forget_lowered();
         if let Some(prior) = self.shift_prior {
             self.check_shift(&mut read, scratch, prior)?;
         }
@@ -242,14 +264,53 @@ impl<R: RefSeq + EvictableRefSeq> ReadPreparer for LeftAlignPreparer<R> {
         // raw qualities as `bq_baq` and the read group — is production's `--no-baq` arm, called
         // rather than re-derived, which is what makes the parity fixture exact on every field this
         // step does not itself compute (spec §9, §11).
-        Ok(Some(prepare_passthrough(read)))
+        let mut prepared = prepare_passthrough(read);
+        // The qualities the shift check overwrote, kept for the read-level indel rule
+        // ([`PreparedRead::shift_lowered`]). No allocation for a read the check left alone.
+        prepared.shift_lowered.extend(
+            scratch
+                .shift
+                .lowered()
+                .iter()
+                .map(|&(at, quality)| (at as u32, quality)),
+        );
+        if let Some(tables) = &self.quality_errors {
+            prepared.quality_errors = tables.of(prepared.read_group);
+            // The read's class against its read group's shape (`read_stray.md` §2).
+            prepared.class = ReadClassCode::of_read(
+                prepared.mapq,
+                prepared.mate,
+                tables.shape_of(prepared.read_group),
+            );
+            // A base that extends the run read just before it takes the quality its run class
+            // was measured at, before anything converts a quality into an error
+            // (`crate::read::quality_errors`; spec `base_quality_recalibration.md` §3.5).
+            let table = std::sync::Arc::clone(&prepared.quality_errors);
+            table.apply_run_extension(
+                &prepared.seq,
+                &mut prepared.bq_baq,
+                prepared.is_reverse_strand,
+            );
+            // The kept qualities go through the same classes: each is what `bq_baq` would hold
+            // had the shift check not run.
+            for (at, quality) in &mut prepared.shift_lowered {
+                if let Some(class) = crate::read::quality_errors::run_extension_class(
+                    &prepared.seq,
+                    *at as usize,
+                    prepared.is_reverse_strand,
+                ) {
+                    *quality = table.run_extended_quality(class, *quality);
+                }
+            }
+        }
+        Ok(Some(prepared))
     }
 
     /// Release the reference bases already left behind — see the trait method.
     ///
-    /// This preparer fetches only for reads that carry an indel, so its window is sparse and
-    /// grows more slowly than the walk's. It still grows: two indels a kilobase apart leave
-    /// the kilobase between them resident.
+    /// With the shift check on this preparer fetches for every read, 500 bases either side of
+    /// it, so its window follows the walk's; with the check off it fetches only for reads that
+    /// carry an indel and its window is sparse. Either way it grows until released.
     fn evict_reference_before(&self, pos: u64) {
         self.reference.evict_before(pos);
     }
@@ -321,9 +382,65 @@ mod tests {
             qual: vec![30; seq.len()],
             mate_ref_id: None,
             mate_pos: None,
+            template_length: 0,
             adaptor_boundary: None,
             read_group: PLACEHOLDER_READ_GROUP,
         }
+    }
+
+    /// **A prepared read remembers the qualities the shift check lowered**, and a read prepared
+    /// after it with the same scratch does not inherit them. The reference holds five 10-base
+    /// copies of a unit, the third differing at one base; the read comes from a haplotype
+    /// without the second copy and is laid without the gap, so it shows the odd copy's
+    /// neighbour as a mismatch that a 10-base shift removes.
+    #[test]
+    fn a_prepared_read_keeps_the_qualities_the_shift_check_lowered() {
+        let mut contig = b"GATTACAGGCTTAGCCATGAGTCCTA".to_vec();
+        for copy in [
+            b"ACGTTGCAAC",
+            b"ACGTTGCAAC",
+            b"ACGTAGCAAC",
+            b"ACGTTGCAAC",
+            b"ACGTTGCAAC",
+        ] {
+            contig.extend_from_slice(copy);
+        }
+        contig.extend_from_slice(b"TGGCATCCGATTGCATGGACTTCAGC");
+        let mut haplotype = contig[..36].to_vec();
+        haplotype.extend_from_slice(&contig[46..]);
+        let seq = haplotype[20..80].to_vec();
+        let clean = contig[20..80].to_vec();
+        let preparer = LeftAlignPreparer::new(InMemoryRefSeq::from_contigs(vec![contig]));
+        let mut scratch = LeftAlignScratch::default();
+        let prepared = preparer
+            .prepare_read(read_with(21, vec![CigarOp::Match(60)], &seq), &mut scratch)
+            .expect("in range")
+            .expect("kept");
+        assert!(
+            !prepared.shift_lowered.is_empty(),
+            "the check lowered a base"
+        );
+        for (at, quality) in prepared.bq_baq.iter().enumerate() {
+            match prepared
+                .shift_lowered
+                .iter()
+                .find(|&&(lowered, _)| lowered as usize == at)
+            {
+                Some(&(_, before)) => {
+                    assert_eq!(before, 30, "the stated quality is kept");
+                    assert!(*quality < 30, "and the one in force is lower");
+                }
+                None => assert_eq!(*quality, 30, "base {at} was not lowered"),
+            }
+        }
+        let prepared = preparer
+            .prepare_read(
+                read_with(21, vec![CigarOp::Match(60)], &clean),
+                &mut scratch,
+            )
+            .expect("in range")
+            .expect("kept");
+        assert!(prepared.shift_lowered.is_empty());
     }
 
     /// The scratch starts empty and allocates nothing: a preparer that never meets an

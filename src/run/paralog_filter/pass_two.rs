@@ -411,7 +411,10 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
     let mut flank_records: Vec<(usize, usize)> = Vec::new();
     // The shared-difference rule's gate, and each record's `REF` length where it is on — 4 bytes
     // a record, beside the contig and position the windowed rate keeps (spec §12).
-    let shared_difference_gate = super::shared_differences::gate_in_force();
+    // With the share-of-pairs rule on and the gated rule off, the places are kept at a gate no
+    // record reaches.
+    let shared_difference_gate = super::shared_differences::gate_in_force()
+        .or(super::shared_differences::share_action_in_force().map(|_| f64::INFINITY));
     let keeps_places = windowed.is_some() || shared_difference_gate.is_some();
     let mut ref_lens: Vec<u32> = Vec::new();
     // **Copy on one thread, unpack and score on the pool, fold on this thread.** The spill is a

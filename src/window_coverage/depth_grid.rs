@@ -38,6 +38,20 @@ fn lower_edge(k: usize) -> f64 {
     DEPTH_GRID_LOWEST_READS * float::exp(k as f64 * log_step())
 }
 
+/// The edges of the grid bin that counts the windows of this depth, in reads a position.
+pub(crate) fn depth_grid_bin_around(mean_depth: f64) -> (f64, f64) {
+    let bin = grid_bin_of(mean_depth);
+    (lower_edge(bin), lower_edge(bin + 1))
+}
+
+/// The regular grid bin of a depth between the grid's lowest and highest.
+fn grid_bin_of(mean_depth: f64) -> usize {
+    // The `min` guards the float rounding just under the highest edge, which can land a depth one
+    // past the last regular bin.
+    ((float::ln(mean_depth / DEPTH_GRID_LOWEST_READS) / log_step()) as usize)
+        .min(DEPTH_GRID_BINS as usize - 1)
+}
+
 impl DepthGrid {
     pub(super) fn new(gc_bins: u32) -> Self {
         let gc_bins = gc_bins as usize;
@@ -66,10 +80,7 @@ impl DepthGrid {
         } else if mean_depth <= DEPTH_GRID_LOWEST_READS {
             0
         } else {
-            // The `min` guards the float rounding just under the highest edge, which can land a
-            // depth the branch above did not catch one past the last regular bin.
-            ((float::ln(mean_depth / DEPTH_GRID_LOWEST_READS) / log_step()) as usize)
-                .min(grid_bins - 1)
+            grid_bin_of(mean_depth)
         };
         let cell = &mut self.counts[gc_bin * Self::columns() + grid_bin];
         *cell = cell.saturating_add(1);

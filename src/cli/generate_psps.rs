@@ -55,7 +55,7 @@ use std::sync::Arc;
 use clap::Args;
 use thiserror::Error;
 
-use crate::cli::provenance::{current_command_line, rfc3339_now};
+use crate::cli::provenance::{BUILD_COMMIT, current_command_line, rfc3339_now};
 use crate::cli::run_ground::{self, GroundError};
 use crate::fasta::ContigList;
 use crate::locus_generation::LocusCounts;
@@ -63,6 +63,7 @@ use crate::locus_generation::pileup::PileupGeneratorConfig;
 use crate::parameter_estimation::joint::loci::{SelectionError, UnambiguousRuns};
 use crate::psp::{WriteStats, WriterProvenance};
 use crate::read::ReadFilterConfig;
+use crate::read::filtering::ReadFilterCounts;
 use crate::read::input::read_groups::{
     ReadGroupError, ReadGroups, SampleReadGroups, build_read_groups,
 };
@@ -75,9 +76,12 @@ use crate::region_typing::segment_criteria::{
 };
 use crate::region_typing::{DEFAULT_MAX_STR_BUNDLE_LEN, DEFAULT_MAX_STR_LEN};
 use crate::repeat_catalog::RepeatCatalog;
-use crate::run::report::{describe, plural, share_of};
+use crate::run::report::{
+    describe, plural, read_filter_line, share_of, summed_over_read_groups,
+    warning_that_the_filters_took_every_read,
+};
 use crate::run::{
-    CensusPlan, CensusSelection, RunError, SampleObservationGatherer, SampleWalkInputs,
+    CensusPlan, CensusSelection, RunError, SampleObservationGatherer, SampleWalkInputs, WrittenPsp,
 };
 use crate::types::MAX_MOTIF_LEN;
 
@@ -408,12 +412,20 @@ pub struct SampleWalkOutcome {
     pub stats: WriteStats,
     /// What the walk met: segments dispatched, handled, and the two kinds of refused.
     pub counts: LocusCounts,
-    /// How many bytes of the psp are its census — the trailer's length.
+    /// How many bytes of the psp are its census, the front of its trailer.
     ///
     /// **There is no second file to name** (`psp_census_pair.md` §3): the census is written
     /// into the psp as it is sealed, so what a person wants to know about it is how much of
     /// the file it is, and the file is already named above.
     pub census_bytes: u64,
+    /// How many bytes of the psp are its segment summary, the rest of its trailer
+    /// (`segment_summary.md` §3).
+    pub segment_summary_bytes: u64,
+    /// **What the read filters did to this sample's reads over the whole walk**, summed over
+    /// its read groups: reads kept, and reads dropped by each filter. A psp records none of
+    /// this, so this command is the only one of the psp route that can say that the filters
+    /// dropped every read of a sample, and why.
+    pub read_filters: ReadFilterCounts,
 }
 
 /// **What the walk stage has to say about itself when it finishes.**
@@ -456,12 +468,14 @@ impl SampleWalkOutcome {
         let mut line = String::new();
         let _ = write!(
             line,
-            "{}: {} loci stored, {} bytes at {}, of which {} bytes are its census",
+            "{}: {} loci stored, {} bytes at {}, of which {} bytes are its census and {} its segment \
+             summary",
             self.sample,
             self.stats.records,
             self.stats.bytes,
             self.psp.display(),
             self.census_bytes,
+            self.segment_summary_bytes,
         );
         let _ = write!(
             line,
@@ -505,7 +519,7 @@ impl WalkReport {
     /// ([`SampleWalkOutcome::bases_walked`]).
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
-        let mut lines = Vec::with_capacity(self.samples.len() + 3);
+        let mut lines = Vec::with_capacity(2 * self.samples.len() + 3);
         lines.push(format!(
             "walked {} sample{} over {} — {} bases asked for",
             self.samples.len(),
@@ -522,12 +536,17 @@ impl WalkReport {
                 ));
             }
             lines.push(format!("  {}", outcome.line()));
+            lines.push(format!(
+                "    {}: {}",
+                outcome.sample,
+                read_filter_line(&outcome.read_filters)
+            ));
         }
         // **The census's share of the total, not a second total.** The run writes one file a
         // sample now, so the psp bytes are what it put on disk whole; what the census costs is
         // still worth saying, because it is what step 2 will read and the rest is not.
         lines.push(format!(
-            "{} sample{}: {} bytes of psp, of which {} bytes are census",
+            "{} sample{}: {} bytes of psp, of which {} bytes are census and {} segment summaries",
             self.samples.len(),
             plural(self.samples.len() as u64),
             self.samples
@@ -538,8 +557,26 @@ impl WalkReport {
                 .iter()
                 .map(|outcome| outcome.census_bytes)
                 .sum::<u64>(),
+            self.samples
+                .iter()
+                .map(|outcome| outcome.segment_summary_bytes)
+                .sum::<u64>(),
         ));
         lines
+    }
+
+    /// **The warning for the samples whose every read the read filters dropped**, or `None`
+    /// where there is none. One line whatever the number of samples
+    /// ([`warning_that_the_filters_took_every_read`]); each sample's counts are in
+    /// [`lines`](Self::lines), which go to the log.
+    #[must_use]
+    pub fn warning_that_the_filters_took_every_read(&self) -> Option<String> {
+        let by_sample: Vec<(&str, ReadFilterCounts)> = self
+            .samples
+            .iter()
+            .map(|outcome| (outcome.sample.as_str(), outcome.read_filters.clone()))
+            .collect();
+        warning_that_the_filters_took_every_read(&by_sample, "the psp holds no evidence for")
     }
 }
 
@@ -585,6 +622,12 @@ pub fn run_generate_psps(args: &GeneratePspsArgs) -> Result<(), GeneratePspsCliE
     let lines = report.lines();
     for line in &lines {
         tracing::debug!("report: {line}");
+    }
+    // **A sample whose every read the filters dropped is a warning, on the terminal and in the
+    // log**: its psp is well formed and holds nothing, and no later command can say why, because
+    // a psp records no count of reads (review of 2026-12-25).
+    if let Some(warning) = report.warning_that_the_filters_took_every_read() {
+        tracing::warn!("{warning}");
     }
     if let Some(total) = lines.last() {
         tracing::info!(
@@ -778,7 +821,7 @@ fn walk_every_sample(args: &GeneratePspsArgs) -> Result<WalkReport, GeneratePsps
         // shredded one. It is not a lock: the existence check below is advisory, and two
         // invocations racing on one sample is still a thing not to do.
         let while_writing = psp_path.with_extension(format!("psp.{}.partial", std::process::id()));
-        let walk = || -> Result<(WriteStats, LocusCounts), RunError> {
+        let walk = || -> Result<WrittenPsp, RunError> {
             let gatherer = SampleObservationGatherer::open(
                 SampleWalkInputs {
                     alignments: &files,
@@ -792,7 +835,7 @@ fn walk_every_sample(args: &GeneratePspsArgs) -> Result<WalkReport, GeneratePsps
                 provenance.clone(),
                 Some(&census),
             )?;
-            gatherer.write_psp(&while_writing)
+            gatherer.write_psp_and_report(&while_writing)
         };
         let produced = match walk() {
             Ok(produced) => produced,
@@ -820,17 +863,25 @@ fn walk_every_sample(args: &GeneratePspsArgs) -> Result<WalkReport, GeneratePsps
                 source,
             }
         })?;
-        let (stats, counts) = produced;
+        let WrittenPsp {
+            stats,
+            census_bytes,
+            segment_summary_bytes,
+            counts,
+            read_filters,
+        } = produced;
+        let read_filters = summed_over_read_groups(&read_filters);
+        // **In this sample's own log**, which is the one a person opens for this psp: the
+        // cohort's report goes to the last sample's log only.
+        tracing::debug!("reads: {}", read_filter_line(&read_filters));
         let outcome = SampleWalkOutcome {
             sample: sample.sample.to_string(),
             psp: psp_path,
-            // **The writer's own count of what it wrote**, not a reopen of the finished file:
-            // every sample here is walked with a census plan (above), so this is that sample's
-            // census, and `WriteStats` carries it beside the psp's own size so the report's two
-            // numbers come from one place.
-            census_bytes: stats.trailer_bytes,
+            census_bytes,
+            segment_summary_bytes,
             stats,
             counts,
+            read_filters,
         };
         // **Said as each sample finishes, not only at the end**: a cohort of sixty is an hour
         // or more, and a command that says nothing until it is done cannot be told from a
@@ -900,6 +951,7 @@ fn provenance() -> Result<WriterProvenance, GeneratePspsCliError> {
     Ok(WriterProvenance {
         tool: "ng".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
+        commit: Some(BUILD_COMMIT.to_string()),
         subcommand: SUBCOMMAND.to_string(),
         // Both overwritten by the gatherer from the files it opens.
         input_alignments: Vec::new(),

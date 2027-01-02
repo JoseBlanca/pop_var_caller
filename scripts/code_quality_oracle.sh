@@ -16,13 +16,18 @@
 # of the same build disagree; 3 outputs identical but a step got slower or larger; 2 the run could
 # not be made (missing input, failed build, a step that exited non-zero).
 #
-# **What runs.** One pass is twenty-three steps, each a separate `pvc` process, at --threads 4:
+# **What runs.** One pass is twenty-five steps, each a separate `pvc` process, at --threads 4:
 #
 #   catalog-tomato, catalog-grch38       repeat-catalog over the whole tomato and human references
 #   tomato16-*                           16 tomato accessions over one 100 kb region: generate-psps,
 #                                        estimate-parameters, then call-from-psps and
-#                                        call-from-alignments with the fitted file, and
-#                                        call-from-psps again with --refine-genotypes
+#                                        call-from-alignments with the fitted file (the fit
+#                                        splits them into two genetic groups, so this is the
+#                                        gate's one split cohort), and call-from-psps again
+#                                        with --refine-genotypes. The fit runs twice: once
+#                                        without the inbreeding segments, for the two calls
+#                                        compared with each other, and once as a user runs
+#                                        it, for the refined call and the call with segments
 #   tomato63-call-from-alignments        all 63 accessions over two regions, --defaults
 #   tomato1-call-from-alignments         one accession over all 80 regions (8 Mb), --defaults
 #   hg002-*                              GIAB HG002 at about 290 reads a position over the first 50
@@ -389,21 +394,33 @@ one_pass() {
   local psps
   psps=$(psps_in_order tomato16/psps $(cd "$in/tomato" && ls *.bench.cram | head -n 16))
   [ "$(echo $psps | wc -w | tr -d ' ')" = 32 ] || die "expected 16 tomato16 psps, found: $psps"
+  # **The two routes are compared without segments**: call-from-alignments has none, so with them
+  # the routes differ by design. The fit does not look for duplicated ones, and the calls from psps
+  # do not use the inbred ones. A user's own run, with both, is tomato16-estimate-with-segments
+  # below, and the two calls after it use its files.
   step tomato16-estimate-parameters pvc estimate-parameters $tomato_ref $psps \
-    --output tomato16/parameters.toml --threads $threads --force --quiet \
+    --no-duplicated-segments --output tomato16/parameters.toml --threads $threads --force --quiet \
     --log logs/tomato16-estimate-parameters.pvc.log
   NG_WINDOW_COVERAGE_FILE=tomato16/from_psps.windows \
   step tomato16-call-from-psps pvc call-from-psps $tomato_ref $psps \
-    --parameters tomato16/parameters.toml --threads $threads --output tomato16/from_psps.vcf \
+    --parameters tomato16/parameters.toml --no-inbreeding-segments --threads $threads \
+    --output tomato16/from_psps.vcf \
     --force --quiet --log logs/tomato16-call-from-psps.pvc.log
   NG_WINDOW_COVERAGE_FILE=tomato16/from_alignments.windows \
   step tomato16-call-from-alignments pvc call-from-alignments $tomato_ref $tomato16_alignments \
     --regions $T/regions1.bed --parameters tomato16/parameters.toml --threads $threads \
     --output tomato16/from_alignments.vcf --force --quiet \
     --log logs/tomato16-call-from-alignments.pvc.log
+  step tomato16-estimate-with-segments pvc estimate-parameters $tomato_ref $psps \
+    --output tomato16/with_segments.parameters.toml --threads $threads --force --quiet \
+    --log logs/tomato16-estimate-with-segments.pvc.log
   step tomato16-call-refined pvc call-from-psps $tomato_ref $psps \
-    --parameters tomato16/parameters.toml --refine-genotypes --threads $threads \
+    --parameters tomato16/with_segments.parameters.toml --refine-genotypes --threads $threads \
     --output tomato16/refined.vcf --force --quiet --log logs/tomato16-call-refined.pvc.log
+  step tomato16-call-with-segments pvc call-from-psps $tomato_ref $psps \
+    --parameters tomato16/with_segments.parameters.toml --threads $threads \
+    --output tomato16/with_segments.vcf --force --quiet \
+    --log logs/tomato16-call-with-segments.pvc.log
 
   NG_WINDOW_COVERAGE_FILE=tomato63/from_alignments.windows \
   step tomato63-call-from-alignments pvc call-from-alignments $tomato_ref $tomato63_alignments \
@@ -543,6 +560,13 @@ artefacts() {
   done
   echo "psps tomato315/psps"
   echo "vcf tomato315/refined.vcf"
+  # The windowed inbreeding's default run (2026-12-13), last so the lines above keep their places.
+  echo "vcf tomato16/with_segments.vcf"
+  echo "file tomato16/with_segments.parameters.toml"
+  echo "file tomato16/with_segments.parameters.toml.segments.tsv"
+  # The segments of the one-sample fits.
+  echo "file hg002/parameters.toml.segments.tsv"
+  echo "file tomato3x/parameters.toml.segments.tsv"
 }
 
 # digests OUT [KEEP_DIR] — one `digest NAME MD5` line per output, and the slice the run walked; with

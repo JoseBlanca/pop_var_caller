@@ -298,7 +298,8 @@ fn a_contaminated_locus_builds_its_emissions_once_and_assembles_them_once_a_pass
 ///
 /// The fixture is the contaminated one above with the fraction taken away, so the two can
 /// be read side by side: same reads, same evidence, `table_assemblies` 1 against
-/// `passes + 2`.
+/// `passes + 2`. **Under the loop by name**: the shipped settings call this three-allele site
+/// by the exact posterior, which takes no passes.
 #[test]
 fn an_uncontaminated_locus_assembles_its_table_once_however_many_passes_it_takes() {
     let (alleles, _) = generic_locus(2);
@@ -341,7 +342,7 @@ fn an_uncontaminated_locus_assembles_its_table_once_however_many_passes_it_takes
         &evidence,
         &parameters,
         alleles,
-        &RunnableCallingLoopConfig::default(),
+        &the_loop_everywhere(),
         &mut scratch,
     );
     assert_eq!(inference.passes, 4);

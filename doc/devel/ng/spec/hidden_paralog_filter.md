@@ -225,11 +225,9 @@ copy number, the ALT reads, the total reads, and the sample's inbreeding coeffic
   which scored every segment from its split, had been the best of the routings measured on tomato
   and on GIAB's STR segments.
 
-  **What is given up.** An STR record's `AD` counts only reads spanning the whole segment, and a
-  read that stuttered onto another listed length is counted to that length. It moves reads between
-  alleles, and between reference and alternative where a listed length is the reference's
-  neighbour, by an amount that has nothing to do with copy number. How much that costs is
-  unmeasured until data with known stutter exists (§8).
+  **Stutter moves reads between the two counts, and the score allows for it** — see *What stutter
+  moves* below (2026-12-31). Until then the filter allowed 1 read in 100 to disagree with a
+  homozygote everywhere, and took the rest for an extra copy.
 
   **Why not production's rule.** A collapsed duplication leaves the same coverage footprint at a
   tract as at a SNP, and a filter that never looked at tracts would leave every such tract in the
@@ -267,6 +265,76 @@ copy number, the ALT reads, the total reads, and the sample's inbreeding coeffic
 
   *Adopted by the owner 2026-10-21 (§11); until then the split was a strict binomial, as in
   production.*
+
+- **What stutter moves between reference and alternative** (built 2026-12-31). A read that
+  stuttered shows another length than its molecule. If that length is a listed allele, `AD` counts
+  the read there; if not, the read is in no `AD` entry and the filter never sees it. So the filter
+  needs two shares per sample and record, not the stutter level:
+
+  - `s_ref`: of the counted reads of reference molecules, the share counted to an alternative;
+  - `s_alt`: of the counted reads of alternative molecules, the share counted to the reference.
+
+  At a run of 18 Gs where 20 reads in 100 lose or gain a base, a record that lists 17 and 18 has an
+  `s_ref` of about 0.15 (only the losses are listed); one that lists 17, 18 and 19 has about 0.18;
+  and one that lists 18 and 10 has almost none.
+
+  **Where they come from.** Calling already computes how probable each listed allele's bases are in a
+  read of each other listed allele: the STR read model, with the stutter fitted for the read
+  group, the motif length and the molecule's own repeat count (`read_likelihoods.md` §4). The shares are
+  that model with no wrong bases in it, `E(shown | molecule)`, for the alleles the record writes:
+
+  ```text
+  s_ref = Σ_{j ≠ ref} E(j | ref) / Σ_j E(j | ref)
+  s_alt = Σ_a w_a E(ref | a) / Σ_a w_a Σ_j E(j | a)        a over the alternatives, j over all alleles
+  ```
+
+  Where calling has no fitted stutter for a class it uses a default model, and so does this.
+  `w_a` says which alternative the sample's alternative molecules are: the expected copies of each in
+  the sample's genotype posterior, or the cohort's where the posterior holds no alternative at all.
+  Two alternatives differ much here: one base short of the reference loses many reads to it,
+  eight bases short loses none. **A sample with several read groups** gets the mean of its
+  groups' shares, weighted by the reads each group has in `AD`.
+
+  **How they enter the score.** With ε = 0.01, the allowance for wrong bases and wrong mapping, which stays:
+
+  | who | expected alternative share, before | now |
+  |---|---|---|
+  | homozygous reference | ε | ε + s_ref (1 − 2ε) |
+  | heterozygote | ½ | ½ (1 − s_alt) + ½ s_ref |
+  | homozygous alternative | 1 − ε | 1 − ε − s_alt (1 − 2ε) |
+  | extra copy, m of T alternative | m/T | (m/T)(1 − s_alt) + (1 − m/T) s_ref |
+
+  Both stories get the same allowance, with or without segments. With both shares at zero the score is
+  the previous one, bit for bit: every SNP and indel outside an STR segment, every flank record
+  (§3.8), and every STR record whose alleles differ only by substitutions. (A SNP written out of an STR
+  record's flank bases shows that record's score, so its `PARALOG_LR` can change.)
+
+  **At very high stutter** `s_ref + s_alt` approaches 1, every row of the table has the same share, and the
+  read split says nothing: only depth is left. **At one read a sample** the shares change the score
+  little per sample, and over a cohort they add up.
+
+  **What it does not correct.** The stutter is the one fitted for the class (read group, motif length, repeat
+  count), not this locus's own. A locus that stutters well above its class still shows some excess.
+
+- **What the samples with one copy may show, in a run with duplicated segments**
+  ([`segments_file.md`](segments_file.md); built 2026-12-27). In production's duplication story every
+  sample without the extra copy shows the reference. In a run with segments the samples without it
+  have a genotype like any other sample's, `0/0`, `0/1` or `1/1`, in the proportions that the
+  allele's frequency and the sample's inbreeding give; the frequency is integrated over, as in the
+  real-variant story (`ParalogModelParams::one_copy_samples_carry_either_allele`). At
+  SL4.0ch01:6,044,394, 21 of 63 tomato accessions are `T/T`, 18 are `C/C`, and 22 are heterozygous at
+  1.8 times the usual depth: production's story cannot explain the 18 and keeps the site, and this one
+  removes it.
+
+  **When it is used:** duplicated segments were looked for when the parameters were fitted, whether any
+  was found or not. They are not in a cohort of fewer than five samples, or with `estimate-parameters
+  --no-duplicated-segments`, and there the filter is production's.
+  Until 2026-12-31 any file changed the model: for three tomato accessions, one without a single
+  segment took the records that pass from 2,631 to 2,186. `resume-calling` takes the same decision
+  from its scratch directory.
+
+  **A sample left out in its duplicated segment** has no reads in the record, so it is absent from the
+  score, like any sample with `total_reads == 0`.
 
 - **A record with no alternative allele is not scored.** A refused tract written `ALT .` with
   every sample no-called ([`vcf_output.md`](vcf_output.md) §8) establishes nothing to flag.
@@ -384,6 +452,10 @@ entry :=
       mean_depth    u32        -- an f32's bits
       ref_reads     varint     -- AD[0]
       alt_reads     varint     -- every alternative's reads, summed (§3.2)
+    stutters        u8         -- 1 where stutter moves reads in some sample; 0 = no rows follow
+    per sample, only where stutters is 1:
+      s_ref         u16        -- the two shares of §3.2, in units of 1/65535
+      s_alt         u16
   fragments_bytes varint     -- the compressed length of the fragments' frame; 0 = none
   fragments       one zstd frame: the record's reads that reach another record
                              (read phase spec §4.1), sample and fragment as steps
@@ -437,7 +509,8 @@ consumed by mistake. *Holding records in memory*: the entry is per sample per re
 cohort size times the record count.
 
 **Spill format 2 (2026-12-01)** adds `window_record_offset` (§3.8); a resume point written by a
-build with format 1 is refused.
+build with format 1 is refused. **Format 5 (2026-12-31)** adds the two stutter shares: one byte a
+record, and four bytes more a sample, before compression, at the STR records where stutter moves reads.
 
 ### 3.5 Pass three — the verdict, and what the file says
 
@@ -517,6 +590,8 @@ pub struct SampleObservation {
     pub alt_reads: u32,
     pub total_reads: u32,
     pub inbreeding_coefficient: f64,
+    /// What stutter moves between the two counts (§3.2); zero outside STR records.
+    pub stutter: StutterShares,
 }
 
 /// What pass two needs from pass one, per sample, for the whole run.
@@ -552,6 +627,7 @@ pub struct SpilledSample {
     pub window: WindowCoverage,   // the pair, NaN = absent
     pub ref_reads: u32,
     pub alt_reads: u32,           // every alternative's reads, summed
+    pub stutter: StutterShares,   // the two shares of §3.2, two bytes each
 }
 
 /// What pass two settles for pass three. Production's `ParalogCalibration`, copied,
@@ -750,12 +826,11 @@ should mostly agree — and reports the difference rather than chasing it.
 
 - **The score's power at tracts and indels**, and whether the tract depth caveat biases it. Home: the plan's D4 measurement first; if it flags nothing or flags wildly, the
   decision in §3.2 comes back here.
-- **A tract-aware allele term** — an H2 story for a collapsed copy whose difference is a repeat
-  length. Home: a later document under this one, once the stuttering benchmark says whether it is
-  needed. **Until then the generic term stands in** (owner, 2026-10-08 and 2026-10-10; §3.2): a
-  run writes SNPs inside STR records, and their allele evidence was worth more there than the smear
-  stutter adds. Its measure is how many STR records the filter drops on stuttering data, which the
-  stuttering benchmark ([`str_stutter_benchmark.md`](str_stutter_benchmark.md)) can give.
+- **~~A tract-aware allele term.~~** *Built 2026-12-31* (§3.2, *What stutter moves*): the generic
+  term, with the reads stutter moves between reference and alternative allowed for. The stuttering
+  benchmark ([`str_stutter_benchmark.md`](str_stutter_benchmark.md)) is to be run on it.
+- **A locus that stutters more than its class.** The shares come from the class's fit. Home: here, if
+  a benchmark shows real repeats still dropped.
 - **Scoring pass two in parallel.** Home: the plan's D2 measurement decides whether it is worth
   a step.
 - **A mapping-quality rescue of the diverging-paralog blind spot** — production's spec §7 names

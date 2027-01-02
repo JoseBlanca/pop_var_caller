@@ -55,6 +55,7 @@ use crate::region_typing::GenomeRegions;
 use crate::run::edge_deletion_gathering::{EdgeDeletionGathering, EdgeDeletionGatheringCounts};
 use crate::run::fragment_keeper::{FragmentKeeper, KeptRecord};
 use crate::run::side_pool::SidePool;
+use crate::segment_detection::file::DuplicatedSegments;
 use crate::types::{Bp, GenomePosition, ReadGroupId};
 use crate::vcf::VcfRecord;
 use crate::window_coverage::{SampleHistogram, WindowCoverage};
@@ -66,13 +67,45 @@ use super::callers::{
     DESCRIPTORS_A_RUN_NEEDS_BESIDES_ITS_ALIGNMENT_FILES, MergeParameters,
     call_cohort_from_sources_handing_each_record_over, call_cohort_from_sources_in_rounds,
     reference_path_to_name, refuse_a_catalog_built_on_another_reference,
-    refuse_parameters_assembled_for_another_cohort, refuse_two_references_that_are_not_one,
+    refuse_a_split_cohort_that_is_not_diploid, refuse_parameters_assembled_for_another_cohort,
+    refuse_two_references_that_are_not_one,
 };
 use super::cohort_merge::observation_cache::{MergeReference, ObservationCache};
 use super::psp_prefetch::{DEFAULT_PSP_PREFETCH_BUDGET_BYTES, PspPrefetch};
 use super::psp_source::{PspSummarySource, StoredSampleTallies};
 use super::walker::WalkReference;
 use super::{RunError, Segmentation, SegmentationInputs};
+
+/// **One sample's route to its misplacement table, and its read groups' shapes**
+/// ([`OpenPspCohort::misplacement_shapes`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SampleMisplacementShape {
+    pub route: crate::parameter_estimation::misplacement_table::SampleRoute,
+    /// Each read group's run-wide id in this cohort and its shape, in its psp header's order: entry
+    /// `i` is the read group the parameters file names by index `i`.
+    pub read_groups: Vec<(ReadGroupId, crate::read::read_class::ReadGroupShape)>,
+    /// **The lowest MAPQ the sample's walk admitted** (`read-filter-min-mapq` in its psp's
+    /// header): no read of the sample is below it, so the bands of ten its tables are fitted by
+    /// start there
+    /// ([`MapqSpan`](crate::parameter_estimation::misplacement_table::MapqSpan)). 0 where the
+    /// walk dropped no read for its MAPQ, or its header does not say.
+    pub lowest_mapq: u8,
+}
+
+impl SampleMisplacementShape {
+    /// The mapping qualities the reads of the sample's read group `index` (its place in the psp
+    /// header) span: from the lowest the walk admitted to the read group's top.
+    #[must_use]
+    pub fn mapqs_of(
+        &self,
+        index: usize,
+    ) -> crate::parameter_estimation::misplacement_table::MapqSpan {
+        crate::parameter_estimation::misplacement_table::MapqSpan {
+            lowest: self.lowest_mapq,
+            top: self.read_groups[index].1.top_mapq,
+        }
+    }
+}
 
 /// Every psp of a cohort, open, with what its headers agree on.
 ///
@@ -229,6 +262,11 @@ impl OpenPspCohort {
         self.psps.len()
     }
 
+    /// Each psp's header, in the run's sample order.
+    pub fn headers(&self) -> impl Iterator<Item = &crate::psp::Header> {
+        self.psps.iter().map(PspReader::header)
+    }
+
     /// The individuals, in the run's sample order.
     pub fn sample_names(&self) -> impl Iterator<Item = &str> {
         self.psps.iter().map(|psp| psp.header().sample.as_str())
@@ -257,6 +295,98 @@ impl OpenPspCohort {
     #[must_use]
     pub fn read_groups(&self) -> &ReadGroups {
         &self.read_groups
+    }
+
+    /// **Each sample's route to its misplacement table and each read group's shape**
+    /// (`read_stray.md` §3.3), in the run's sample order: the route from the psp's mean depth
+    /// and the cohort's size, each read group's top MAPQ, fragment bound and pairing from its
+    /// recalibration row, [`ReadGroupShape::FALLBACK`](crate::read::read_class::ReadGroupShape)
+    /// where it has none.
+    ///
+    /// **The one place a sample is judged deep**: `estimate-parameters`, which fits the deep
+    /// samples' tables, and `estimate-parameters`' first pass, which fits the rest, both read it, so
+    /// the two cannot disagree about which samples are which.
+    #[must_use]
+    pub fn misplacement_shapes(&self) -> Vec<SampleMisplacementShape> {
+        use crate::parameter_estimation::misplacement_table::SampleRoute;
+        use crate::read::read_class::ReadGroupShape;
+        let samples = self.sample_count();
+        self.headers()
+            .zip(self.read_groups.read_groups_per_sample())
+            .map(|(header, own)| {
+                let recalibration = &header.base_quality_recalibration;
+                let mut read_groups: Vec<(ReadGroupId, ReadGroupShape)> = own
+                    .read_groups
+                    .iter()
+                    .map(|&read_group| (read_group, ReadGroupShape::FALLBACK))
+                    .collect();
+                for row in &recalibration.read_groups {
+                    if let Some(slot) = read_groups.get_mut(row.walk_local_id.get() as usize) {
+                        slot.1 = row.shape;
+                    }
+                }
+                SampleMisplacementShape {
+                    route: SampleRoute::of(recalibration.mean_depth, samples),
+                    read_groups,
+                    lowest_mapq: lowest_mapq_admitted(header),
+                }
+            })
+            .collect()
+    }
+
+    /// **The misplacement model every psp was walked under**, which decides how calling scores
+    /// their reads (`read_stray.md` §3.4).
+    ///
+    /// # Errors
+    ///
+    /// [`RunError::MixedReadStray`] where the files disagree.
+    pub fn read_stray(&self) -> Result<crate::read::misplacement::ReadStray, RunError> {
+        use crate::read::misplacement::ReadStray;
+        let on: Vec<&Path> = self
+            .psps
+            .iter()
+            .zip(&self.paths)
+            .filter(|(psp, _)| psp.header().read_stray == ReadStray::On)
+            .map(|(_, path)| path.as_path())
+            .collect();
+        let off: Vec<&Path> = self
+            .psps
+            .iter()
+            .zip(&self.paths)
+            .filter(|(psp, _)| psp.header().read_stray == ReadStray::Off)
+            .map(|(_, path)| path.as_path())
+            .collect();
+        match (on.first(), off.first()) {
+            (Some(an_on), Some(an_off)) => Err(RunError::MixedReadStray {
+                on: on.len(),
+                off: off.len(),
+                an_on: an_on.display().to_string(),
+                an_off: an_off.display().to_string(),
+            }),
+            (Some(_), None) => Ok(ReadStray::On),
+            _ => Ok(ReadStray::Off),
+        }
+    }
+
+    /// **What the files record of how they were written**: the build, the read-preparation
+    /// settings, and the read-end rule calling is to use (`run_streaming.md` §6.1, §6.2), for
+    /// the command to put in its log.
+    ///
+    /// # Errors
+    ///
+    /// [`RunError::ReadPreparation`] where the files' reads were not prepared alike.
+    pub fn how_the_files_were_written(
+        &self,
+    ) -> Result<super::read_preparation_provenance::WhatThePspFilesRecord, RunError> {
+        use super::read_preparation_provenance::{ReadPreparation, what_the_psp_files_record};
+        let in_force = ReadPreparation::in_force(
+            &crate::locus_generation::pileup::PileupGeneratorConfig::default(),
+        )
+        .parameters();
+        Ok(what_the_psp_files_record(
+            self.paths.iter().map(PathBuf::as_path).zip(self.headers()),
+            &in_force,
+        )?)
     }
 
     #[cfg(test)]
@@ -476,6 +606,8 @@ pub struct PspVariantCaller {
     /// The run's own settings: the depth ceiling, the loci to explain, the site-quality floor,
     /// the low-base-quality weight and whether fragments are gathered.
     settings: CallingSettings,
+    /// Each sample's duplicated segments, in the run's order; empty for a run without segments.
+    duplicated: Vec<Arc<DuplicatedSegments>>,
 }
 
 impl PspVariantCaller {
@@ -502,7 +634,8 @@ impl PspVariantCaller {
     /// are not one genome; [`RunError::PspAgainstAnotherReference`] for a file whose contig
     /// table is not this run's; [`RunError::SegmentationInputsDiffer`] for one walked under
     /// a different catalog or different repeat-tract criteria; and
-    /// [`RunError::RegionsOutsideThePsp`] for a run whose regions reach outside a file's.
+    /// [`RunError::RegionsOutsideThePsp`] for a run whose regions reach outside a file's;
+    /// [`RunError::ReadPreparation`] for files whose reads were not prepared alike.
     pub fn open(
         cohort: OpenPspCohort,
         reference: StoredCohortInputs<'_>,
@@ -523,6 +656,13 @@ impl PspVariantCaller {
         // (plan step F1). What is left for a run to catch is parameters assembled for one
         // cohort handed to a caller opened over another, which is what this counts.
         refuse_parameters_assembled_for_another_cohort(&parameters, cohort.read_groups())?;
+        // **The read-end rule is the files', and it is read here and not left to the caller.**
+        // The files' reads were collected by another process, perhaps under another rule, and
+        // calling re-reads an indel cut short by the rule they were collected under
+        // (`indel_read_end.md` §5, §6). This is also where a cohort whose reads were not
+        // prepared alike is refused for a caller that did not ask first.
+        let read_end_rule = cohort.how_the_files_were_written()?.read_end_rule;
+        refuse_a_split_cohort_that_is_not_diploid(&parameters, &calling_loop_config)?;
         refuse_two_references_that_are_not_one(reference.info(), reference_with_checksums)?;
         // **The reference is opened for reading bases here**, with direct mode's own refusal:
         // a record with an empty allele is padded from it, so a `.fai` alone cannot call.
@@ -580,17 +720,61 @@ impl PspVariantCaller {
             calling_loop_config,
             candidate_selection,
             merge_parameters,
+            duplicated: Vec::new(),
             psp_prefetch_budget_bytes: DEFAULT_PSP_PREFETCH_BUDGET_BYTES,
             max_reads_per_position: crate::locus_generation::pileup::DEFAULT_MAX_READS_PER_POSITION,
-            settings: CallingSettings::default(),
+            settings: CallingSettings {
+                read_end_rule,
+                ..CallingSettings::default()
+            },
         })
+    }
+
+    /// **The same caller, calling each sample with its coefficient along its genome**: the
+    /// windowed inbreeding's segments (`doc/devel/ng/spec/local_autozygosity.md`).
+    ///
+    /// # Panics
+    ///
+    /// When the segments cover a different number of samples than the run has.
+    #[must_use]
+    pub fn with_local_inbreeding(
+        mut self,
+        source: crate::calling::local_inbreeding::LocalInbreeding,
+    ) -> Self {
+        self.parameters.set_local_inbreeding(source);
+        self
+    }
+
+    /// **The same caller, taking each sample as without reads in its duplicated segments**: it gets
+    /// `./.` there and adds nothing to the site's allele frequencies, quality or filters.
+    ///
+    /// # Panics
+    ///
+    /// When there is not one entry for each of the run's samples.
+    #[must_use]
+    pub fn with_duplicated_segments(mut self, duplicated: Vec<DuplicatedSegments>) -> Self {
+        assert_eq!(
+            duplicated.len(),
+            self.sample_names().count(),
+            "one list of duplicated segments for each sample of the run"
+        );
+        self.duplicated = duplicated.into_iter().map(Arc::new).collect();
+        self
     }
 
     /// **The same caller, configured with `settings`** — direct mode's
     /// [`with_settings`](super::callers::AlignedFilesVariantCaller::with_settings).
+    ///
+    /// **All of `settings` but its read-end rule**, which stays the one the files record
+    /// ([`open`](Self::open)): `CallingSettings::default()` holds this process's own rule, so a
+    /// caller that set one field and took the rest from the default would otherwise call the
+    /// files by the environment it happens to run in.
     #[must_use]
     pub fn with_settings(mut self, settings: CallingSettings) -> Self {
-        self.settings = settings;
+        self.settings = CallingSettings {
+            read_end_rule: self.settings.read_end_rule,
+            ..settings
+        };
         self
     }
 
@@ -689,6 +873,118 @@ impl PspVariantCaller {
         )
     }
 
+    /// **The autozygosity step's first pass** (`doc/devel/ng/spec/local_autozygosity.md` §2): the
+    /// cohort's psps read through calling's merge, and every two-allele SNP site's genotype
+    /// likelihoods and frequency at `F = 0` handed to `on_site` in genome order. Nothing else is
+    /// scored, and nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// A psp that will not read, a reference that will not read beside a locus, and the first
+    /// refusal of `on_site`.
+    pub(crate) fn walk_two_allele_snp_sites(
+        self,
+        prior: &(dyn crate::calling::genotype_prior::GenotypePriorModel + Sync),
+        on_site: &mut impl FnMut(
+            crate::types::GenomeRegion,
+            crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods,
+        ) -> Result<(), RunError>,
+    ) -> Result<super::callers::TwoAlleleWalkCounts, RunError> {
+        let Self {
+            cohort,
+            segmentation,
+            walk_reference,
+            parameters,
+            calling_loop_config,
+            candidate_selection,
+            merge_parameters,
+            psp_prefetch_budget_bytes,
+            max_reads_per_position,
+            settings,
+            duplicated,
+        } = self;
+        let padding_reference = walk_reference.accessor();
+        let reference_for_the_merge = walk_reference.accessor();
+        let contigs = walk_reference.contigs();
+        let OpenPspCohort {
+            mut psps,
+            paths,
+            read_groups,
+            segmentation_inputs: as_walked,
+            observation_reach_ceiling,
+        } = cohort;
+        let first_wanted = (segmentation.inputs().analysed_regions != as_walked.analysed_regions)
+            .then(|| {
+                segmentation
+                    .inputs()
+                    .analysed_regions
+                    .iter()
+                    .next()
+                    .map(|first| GenomePosition {
+                        contig: first.contig,
+                        position: first.start,
+                    })
+            })
+            .flatten();
+        let measured_over = first_wanted.map(|_| segmentation.inputs().analysed_regions.clone());
+        let prefetch = PspPrefetch::start(&psps, &paths, psp_prefetch_budget_bytes);
+        let mut sources = Vec::with_capacity(psps.len());
+        for (at, (psp, sample)) in psps
+            .iter_mut()
+            .zip(read_groups.read_groups_per_sample())
+            .enumerate()
+        {
+            assert_eq!(
+                psp.header().sample.as_str(),
+                &*sample.sample,
+                "the psp for {} was paired with {}'s read groups. This is a defect in ng rather \
+                 than anything about the data.",
+                psp.header().sample,
+                sample.sample,
+            );
+            let read_cap =
+                super::psp_source::read_cap::needs_thinning(psp.header(), max_reads_per_position)
+                    .then_some(max_reads_per_position);
+            let source = match first_wanted {
+                Some(first_wanted) => PspSummarySource::over_part(
+                    psp,
+                    &sample.read_groups,
+                    first_wanted,
+                    observation_reach_ceiling,
+                )?,
+                None => PspSummarySource::over(psp, &sample.read_groups)?,
+            };
+            sources.push(
+                source
+                    .with_read_cap(read_cap)
+                    .with_depth_ceiling(Some(settings.depth_ceiling))
+                    .without_the_duplicated(duplicated.get(at).cloned()),
+            );
+        }
+        let inputs = CohortCallingInputs {
+            segmentation: segmentation.as_ref(),
+            merge_parameters,
+            parameters: &parameters,
+            calling_loop_config: &calling_loop_config,
+            candidate_selection: &candidate_selection,
+            padding_reference,
+            contigs: &contigs,
+            settings: &settings,
+        };
+        super::callers::walk_two_allele_snp_sites(
+            cache_over(
+                sources,
+                Box::new(reference_for_the_merge),
+                prefetch,
+                measured_over.as_ref(),
+                &duplicated,
+            ),
+            inputs,
+            prior,
+            on_site,
+        )
+    }
+
     /// `call_cohort_handing_each_record_over`, with
     /// each record **got ready by `prepare` on the pool, a batch of [`PREPARED_A_BATCH`] at a
     /// time,** and then taken by `hand_over` on the calling thread, in genome order, beside every
@@ -727,6 +1023,7 @@ impl PspVariantCaller {
             psp_prefetch_budget_bytes,
             max_reads_per_position,
             settings,
+            duplicated,
         } = self;
         // **One accessor for the whole run, never shared** — it walks forward with the merge
         // and releases what it has passed, exactly as direct mode's does.
@@ -771,7 +1068,11 @@ impl PspVariantCaller {
         // cache is dropped, at the end of the calling pass.
         let prefetch = PspPrefetch::start(&psps, &paths, psp_prefetch_budget_bytes);
         let mut sources = Vec::with_capacity(psps.len());
-        for (psp, sample) in psps.iter_mut().zip(read_groups.read_groups_per_sample()) {
+        for (at, (psp, sample)) in psps
+            .iter_mut()
+            .zip(read_groups.read_groups_per_sample())
+            .enumerate()
+        {
             // **The one place two per-sample lists are walked together**, and a mis-pairing
             // here would hand one sample's records another sample's read-group numbers —
             // scored against another individual's calibration, with every number in range and
@@ -807,7 +1108,8 @@ impl PspVariantCaller {
             sources.push(
                 source
                     .with_read_cap(read_cap)
-                    .with_depth_ceiling(Some(settings.depth_ceiling)),
+                    .with_depth_ceiling(Some(settings.depth_ceiling))
+                    .without_the_duplicated(duplicated.get(at).cloned()),
             );
         }
 
@@ -875,6 +1177,7 @@ impl PspVariantCaller {
                         Box::new(reference_for_the_merge),
                         prefetch,
                         measured_over.as_ref(),
+                        &duplicated,
                     ),
                     inputs,
                     genotyper,
@@ -888,6 +1191,7 @@ impl PspVariantCaller {
                         Box::new(reference_for_the_merge),
                         prefetch,
                         measured_over.as_ref(),
+                        &duplicated,
                     ),
                     inputs,
                     genotyper,
@@ -959,6 +1263,9 @@ impl PspVariantCaller {
                         sample_name: psp.header().sample.clone(),
                         read: read.read,
                         read_filters_the_walk_applied: StoredSample::read_filters_of(psp.header()),
+                        recalibration: super::recalibration::SampleRecalibrationReport::of_header(
+                            psp.header(),
+                        ),
                     }
                 })
                 .collect(),
@@ -1024,6 +1331,9 @@ pub struct StoredSample {
     /// from different reads, and a cohort assembled from files walked under different filters
     /// would otherwise call without a word about it.
     pub read_filters_the_walk_applied: BTreeMap<String, ParameterValue>,
+    /// **The base-quality recalibration the walk that wrote this file applied**, as its header
+    /// records it (`base_quality_recalibration.md` §3.4), for the run report.
+    pub recalibration: super::recalibration::SampleRecalibrationReport,
 }
 
 impl StoredSample {
@@ -1044,6 +1354,16 @@ impl StoredSample {
             .filter(|(key, _)| key.starts_with(READ_FILTER_PROVENANCE_PREFIX))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect()
+    }
+}
+
+/// **The lowest MAPQ a psp's walk admitted**, from the read filters its header records: the
+/// `read-filter-min-mapq` key, an integer where the filter was on. 0 where it was off, where the
+/// key is missing, or where its value is no MAPQ, each of which bounds nothing.
+fn lowest_mapq_admitted(header: &Header) -> u8 {
+    match header.writer.parameters.get("read-filter-min-mapq") {
+        Some(ParameterValue::Integer(lowest)) => u8::try_from(*lowest).unwrap_or(0),
+        _ => 0,
     }
 }
 
@@ -1123,7 +1443,7 @@ fn the_settings_every_file_agrees_on(headers: &[&Header]) -> Result<Segmentation
 /// is not the run's has every observation on the wrong chromosome. The per-contig checksums are
 /// compared only where both sides carry one: a psp written from a `.fai`-only reference has
 /// none, and an absent digest is a check that could not be made rather than one that passed.
-fn refuse_a_file_against_another_reference(
+pub(crate) fn refuse_a_file_against_another_reference(
     header: &Header,
     reference: &ReferenceInfo,
 ) -> Result<(), RunError> {
@@ -1613,13 +1933,15 @@ where
 /// The merge's cache over `sources`, telling `prefetch` where every cover begins when there is
 /// one. **The prefetch moves into the hook**, so it stops when the calling pass drops the cache.
 /// With `measured_over`, the cache measures window coverage only over records overlapping it.
+/// `duplicated` is each sample's duplicated segments, or empty.
 fn cache_over<'a>(
     sources: Vec<PspSummarySource<'a>>,
     reference: Box<dyn MergeReference + Send + Sync>,
     prefetch: Option<PspPrefetch>,
     measured_over: Option<&GenomeRegions>,
+    duplicated: &[Arc<DuplicatedSegments>],
 ) -> ObservationCache<PspSummarySource<'a>> {
-    let cache = ObservationCache::over(sources, reference);
+    let cache = ObservationCache::over(sources, reference).leaving_out(duplicated);
     let cache = match measured_over {
         Some(ground) => cache.measuring_coverage_only_over(ground),
         None => cache,
@@ -1773,6 +2095,11 @@ mod tests {
             lane.id = format!("{sample}-{}", lane.id);
         }
         edit(&mut header);
+        // An edit that changed the read groups leaves the recalibration one row a read group.
+        if header.base_quality_recalibration.read_groups.len() != header.read_groups.len() {
+            header.base_quality_recalibration =
+                crate::psp::RecalibrationRecord::stated_for_tests(header.read_groups.len());
+        }
         let path = dir.path().join(format!("{sample}.psp"));
         let writer = PspWriter::create(&path, header).expect("the header writes");
         let _ = writer.finish(b"").expect("the file seals");
@@ -1861,6 +2188,25 @@ mod tests {
         parameters: RunParameters,
         merge_parameters: MergeParameters,
     ) -> Result<PspVariantCaller, RunError> {
+        open_the_caller_merging_under(
+            cohort,
+            reference,
+            segmentation,
+            parameters,
+            merge_parameters,
+            RunnableCallingLoopConfig::default(),
+        )
+    }
+
+    /// The same, under the given calling-loop settings too.
+    fn open_the_caller_merging_under(
+        cohort: OpenPspCohort,
+        reference: &OpenReference,
+        segmentation: Segmentation,
+        parameters: RunParameters,
+        merge_parameters: MergeParameters,
+        calling_loop: RunnableCallingLoopConfig,
+    ) -> Result<PspVariantCaller, RunError> {
         PspVariantCaller::open(
             cohort,
             StoredCohortInputs {
@@ -1869,10 +2215,26 @@ mod tests {
             },
             segmentation,
             parameters,
-            RunnableCallingLoopConfig::default(),
+            calling_loop,
             CandidateSelectionConfig::default(),
             merge_parameters,
         )
+    }
+
+    /// **The frequency loop at every locus**, for the tests below whose two samples' three
+    /// reads at a variant carry almost no information (each read favours the alternative
+    /// homozygote over the reference one by about 1.5 times). The exact posterior rightly calls
+    /// such a site homozygous reference in both samples, so it writes no record; the loop calls
+    /// it variant through its echo. These tests are about what a written record carries, not
+    /// about whether it is called, so they need the records the loop writes.
+    fn the_loop_at_every_locus() -> RunnableCallingLoopConfig {
+        crate::calling::inference::CallingLoopConfig {
+            exact_posterior_at_two_allele_sites: false,
+            minor_alleles_together_at_multi_allele_sites: false,
+            ..crate::calling::inference::CallingLoopConfig::DEFAULT
+        }
+        .validate()
+        .expect("the shipped settings with the loop everywhere")
     }
 
     // -----------------------------------------------------------------
@@ -2888,6 +3250,108 @@ mod tests {
         );
     }
 
+    /// **A caller over psp files calls by the read-end rule the files record, whatever settings
+    /// it is given.** These files record no settings, so they are taken as written under
+    /// `one-base` (`run_streaming.md` §6.2), which is not what a process without
+    /// `PVC_INDEL_READ_END` set collects its own reads under. Before 2026-12-25 the caller
+    /// started from this process's rule, and kept it unless the command set the files' by hand.
+    #[test]
+    fn the_caller_takes_the_read_end_rule_from_its_files() {
+        use crate::read::indel_read_end::IndelReadEndSetting;
+        let (_dir, _segmentation, paths) = a_cohort();
+        let (_reference_dir, reference) = fixture_reference_from_its_index();
+        let cohort = OpenPspCohort::open(&paths).expect("the two files agree");
+        let of_the_files = cohort
+            .how_the_files_were_written()
+            .expect("prepared alike")
+            .read_end_rule;
+        assert_eq!(of_the_files, IndelReadEndSetting::OneBaseAtCalling);
+        let parameters = parameters_for(cohort.read_groups());
+        let caller = open_the_caller_merging_under(
+            cohort,
+            &reference,
+            Arc::try_unwrap(a_segmentation(ground(false))).expect("one handle"),
+            parameters,
+            MergeParameters::DEFAULT,
+            the_loop_at_every_locus(),
+        )
+        .expect("the cohort matches the run");
+        assert_eq!(caller.settings.read_end_rule, of_the_files);
+
+        // Settings built from the default carry this process's rule; the caller keeps the
+        // files' and takes the rest.
+        let given = CallingSettings {
+            min_site_quality: crate::types::Phred::ZERO,
+            read_end_rule: IndelReadEndSetting::ReadsOnly,
+            ..CallingSettings::default()
+        };
+        let caller = caller.with_settings(given);
+        assert_eq!(caller.settings.read_end_rule, of_the_files);
+        assert_eq!(caller.settings.min_site_quality, crate::types::Phred::ZERO);
+    }
+
+    /// **Each sample's lowest admitted MAPQ is the one its own psp records**
+    /// (`read-filter-min-mapq`), and 0 for a psp that records none, which bounds nothing. The
+    /// second file records 7, a value no default has. (Added by the review of the tests of
+    /// 2026-12-25: the one test of this compared a walk under the default filter with the
+    /// default, 20, so the built-in constant passed for the psp's own value.)
+    #[test]
+    fn the_lowest_mapq_admitted_is_each_psps_own() {
+        let (_dir, _segmentation, paths) = a_cohort_whose_second_file(|header| {
+            header.writer.record_parameters([(
+                "read-filter-min-mapq".to_owned(),
+                ParameterValue::Integer(7),
+            )]);
+        });
+        let cohort = OpenPspCohort::open(&paths).expect("the two files agree");
+        let lowest: Vec<u8> = cohort
+            .misplacement_shapes()
+            .iter()
+            .map(|shape| shape.lowest_mapq)
+            .collect();
+        assert_eq!(lowest, [0, 7]);
+    }
+
+    /// **A caller is not opened over files whose reads were prepared under different
+    /// settings** (`run_streaming.md` §6.2), also by code that did not ask the cohort first:
+    /// `pvc call-from-psps` asks before it opens the caller, and a caller opened another way
+    /// has only this refusal. The second file records a shift-check reach of 60 bases and the
+    /// first one of 500.
+    #[test]
+    fn a_caller_is_not_opened_over_files_prepared_under_different_settings() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let segmentation = a_segmentation(ground(false));
+        let recording_a_reach_of = |reach: i64| {
+            move |header: &mut Header| {
+                header.writer.record_parameters([(
+                    "read-preparation-shift-check-reach-bp".to_owned(),
+                    ParameterValue::Integer(reach),
+                )]);
+            }
+        };
+        let paths = vec![
+            a_psp(&dir, "alpha", &segmentation, recording_a_reach_of(500)),
+            a_psp(&dir, "beta", &segmentation, recording_a_reach_of(60)),
+        ];
+        let (_reference_dir, reference) = fixture_reference_from_its_index();
+        let cohort = OpenPspCohort::open(&paths).expect("the headers agree on the cohort");
+        let parameters = parameters_for(cohort.read_groups());
+        let refused = open_the_caller(
+            cohort,
+            &reference,
+            Arc::try_unwrap(a_segmentation(ground(false))).expect("one handle"),
+            parameters,
+        )
+        .expect_err("a cohort prepared under two settings");
+        assert!(matches!(refused, RunError::ReadPreparation(_)), "{refused}");
+        let said = refused.to_string();
+        assert!(
+            said.contains("read-preparation-shift-check-reach-bp is 500")
+                && said.contains("and 60"),
+            "{said}"
+        );
+    }
+
     /// **A run told its output reads no fragments hands over the records a gathering run does,
     /// each with no fragments; a run told it does hands them over with the reads that link them**
     /// (read phase spec §2.4) — direct mode's
@@ -2915,11 +3379,13 @@ mod tests {
         let handed_over = |gathered: bool| {
             let cohort = OpenPspCohort::open(&paths).expect("the two files agree");
             let parameters = parameters_for(cohort.read_groups());
-            let caller = open_the_caller(
+            let caller = open_the_caller_merging_under(
                 cohort,
                 &reference,
                 Arc::try_unwrap(a_segmentation(ground(false))).expect("one handle"),
                 parameters,
+                MergeParameters::DEFAULT,
+                the_loop_at_every_locus(),
             )
             .expect("the cohort matches the run")
             // Three reads a sample are too few to pass the shipped site-quality gate, and
@@ -3037,12 +3503,13 @@ mod tests {
                 ),
                 ..MergeParameters::DEFAULT
             };
-            let caller = open_the_caller_merging(
+            let caller = open_the_caller_merging_under(
                 cohort,
                 &reference,
                 Arc::try_unwrap(a_segmentation(ground(false))).expect("one handle"),
                 parameters,
                 merge_parameters,
+                the_loop_at_every_locus(),
             )
             .expect("the cohort matches the run")
             .with_settings(CallingSettings {

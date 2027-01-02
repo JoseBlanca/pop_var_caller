@@ -43,7 +43,9 @@ mod convergence;
 mod cost;
 mod driver;
 mod final_pass;
+mod first_pass;
 mod frequency_loop;
+mod local_inbreeding;
 mod repeat_tract;
 
 /// The repeat unit every repeat tract in this file is built on — **a dinucleotide**, so that
@@ -115,7 +117,10 @@ fn tract_alleles() -> CandidateAlleles {
 /// emission model touches it. Zeroing it here would change no number below.
 fn tract_reads(repeats: u32, reads: u32) -> SequenceObservation {
     SequenceObservation {
+        misplacement: crate::types::MisplacementSums::NONE,
+        classes: crate::read::read_class::ReadClassSplit::none(),
         shared_differences: Box::default(),
+        shared_difference_masks: Box::default(),
         flank_deletion: crate::locus_generation::FlankDeletion::NONE,
         held_flank: None,
         bases: tract_bases(repeats).into_boxed_slice(),
@@ -143,7 +148,10 @@ fn tract_reads_that_ran_out(repeats: u32, reads: u32) -> SequenceObservation {
     let bases = tract_bases(repeats);
     let covered = u16::try_from(bases.len()).expect("a short fixture tract");
     SequenceObservation {
+        misplacement: crate::types::MisplacementSums::NONE,
+        classes: crate::read::read_class::ReadClassSplit::none(),
         shared_differences: Box::default(),
+        shared_difference_masks: Box::default(),
         flank_deletion: crate::locus_generation::FlankDeletion::NONE,
         held_flank: None,
         read_witness: ReadWitness::from_left(
@@ -422,10 +430,28 @@ fn generic_locus(alternatives: usize) -> (CandidateAlleles, Arc<GenotypeTable>) 
     (alleles, table)
 }
 
+/// The shipped settings with the **frequency loop at every locus**, for the tests that pin the
+/// loop's own numbers at an ordinary site, which the shipped settings call by the exact
+/// posterior at two alleles and at three or more.
+fn the_loop_everywhere() -> RunnableCallingLoopConfig {
+    CallingLoopConfig {
+        exact_posterior_at_two_allele_sites: false,
+        minor_alleles_together_at_multi_allele_sites: false,
+        ..CallingLoopConfig::DEFAULT
+    }
+    .validate()
+    .expect("the shipped settings with the loop everywhere")
+}
+
 /// A configuration that ships, with the pass cap moved.
+///
+/// **With the loop at every locus**, since the cap is the loop's and an ordinary site is
+/// otherwise called by the exact posterior, which runs no passes.
 fn capped_at(max_passes: u32) -> RunnableCallingLoopConfig {
     CallingLoopConfig {
         max_passes: NonZeroU32::new(max_passes).expect("a cap of at least one pass"),
+        exact_posterior_at_two_allele_sites: false,
+        minor_alleles_together_at_multi_allele_sites: false,
         ..CallingLoopConfig::DEFAULT
     }
     .validate()
@@ -517,6 +543,8 @@ fn observation(
     placed_left_reads: u32,
 ) -> GenericObservation {
     GenericObservation {
+        source_row: crate::calling::likelihood::GenericObservation::NO_SOURCE_ROW,
+        misplacement: crate::types::MisplacementSums::NONE,
         allele: AlleleId(allele),
         read_group: ReadGroupId(read_group),
         num_reads,

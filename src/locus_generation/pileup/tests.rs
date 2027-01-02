@@ -107,7 +107,10 @@ impl MultiChromRefFetcher for MockFasta {
 pub fn snp_read(qname: &str, alignment_start: u32, seq: &[u8], qual: &[u8]) -> PreparedRead {
     let len = seq.len() as u32;
     PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start,
         alignment_end: alignment_start + len - 1,
@@ -119,6 +122,8 @@ pub fn snp_read(qname: &str, alignment_start: u32, seq: &[u8], qual: &[u8]) -> P
         is_reverse_strand: false,
         qname: Arc::from(qname),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
     }
@@ -211,6 +216,20 @@ impl Locus {
 }
 
 /// Drive `run` on a fixed input list, collecting the emitted loci.
+/// [`drive_walker`] under the mate-overlap rule in force until 2026-12-20
+/// (`PVC_MATE_OVERLAP=sum`, [`MateOverlapRule::SummedPair`](super::MateOverlapRule)), which the
+/// tests of that rule's arithmetic still exercise.
+pub fn drive_walker_under_the_sum_rule(
+    reads: Vec<PreparedRead>,
+    ref_fetcher: MockFasta,
+) -> Vec<Locus> {
+    let config = WalkerConfig {
+        mate_overlap: super::MateOverlapRule::SummedPair,
+        ..WalkerConfig::default()
+    };
+    drive_walker_with_config(reads, ref_fetcher, &config).0
+}
+
 pub fn drive_walker(reads: Vec<PreparedRead>, ref_fetcher: MockFasta) -> Vec<Locus> {
     drive_walker_with_summary(reads, ref_fetcher).0
 }
@@ -287,7 +306,10 @@ fn deletion_record_has_extended_ref_span() {
     // REF "ATTT" (4 bases), DEL allele "A" (anchor only).
     let fa = MockFasta::new("AAAATTTGG");
     let r = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 9,
@@ -298,6 +320,8 @@ fn deletion_record_has_extended_ref_span() {
         is_reverse_strand: false,
         qname: Arc::from("r1"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -336,7 +360,10 @@ fn deletion_record_does_not_double_count_ref_reads() {
     // every five-scalar value by ref_span.
     let fa = MockFasta::new("ACGTAC");
     let r1 = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 5,
@@ -347,13 +374,18 @@ fn deletion_record_does_not_double_count_ref_reads() {
         is_reverse_strand: false,
         qname: Arc::from("r1"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
         mapq: 60,
     };
     let r2 = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 2,
         alignment_end: 6,
@@ -364,6 +396,8 @@ fn deletion_record_does_not_double_count_ref_reads() {
         is_reverse_strand: false,
         qname: Arc::from("r2"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -451,7 +485,10 @@ fn refold_after_widen_clears_chain_id_from_old_bucket() {
     // chain-anchored constituent with no observations.
     let fa = MockFasta::new("ACGTAC");
     let r0 = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 4,
@@ -462,13 +499,18 @@ fn refold_after_widen_clears_chain_id_from_old_bucket() {
         is_reverse_strand: false,
         qname: Arc::from("r0"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
         mapq: 60,
     };
     let r1 = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 5,
@@ -479,13 +521,18 @@ fn refold_after_widen_clears_chain_id_from_old_bucket() {
         is_reverse_strand: false,
         qname: Arc::from("r1"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
         mapq: 60,
     };
     let r3 = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 3,
         alignment_end: 5,
@@ -496,6 +543,8 @@ fn refold_after_widen_clears_chain_id_from_old_bucket() {
         is_reverse_strand: false,
         qname: Arc::from("r3"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -531,7 +580,10 @@ fn insertion_record_has_alt_longer_than_ref() {
     // insertion ("XX"), 5 M from pos 2.
     let fa = MockFasta::new("AAAACGT");
     let r = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 6,
@@ -542,6 +594,8 @@ fn insertion_record_has_alt_longer_than_ref() {
         is_reverse_strand: false,
         qname: Arc::from("r1"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -680,7 +734,10 @@ fn placed_left_at_an_indel_record_counts_against_its_anchor() {
     // it, so 3 bases right of the anchor is the fewest it can have.)
     let fa = MockFasta::new("ACGTACGTACGT");
     let deletion = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 9,
@@ -692,6 +749,8 @@ fn placed_left_at_an_indel_record_counts_against_its_anchor() {
         is_reverse_strand: false,
         qname: Arc::from("deletion"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
     };
@@ -887,7 +946,10 @@ fn mate_overlap_bq_tie_prefers_first_mate_not_earlier_position() {
     // first-of-pair distinction was ignored.
     let fa = MockFasta::new("ACG");
     let m_first = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 3,
@@ -898,13 +960,18 @@ fn mate_overlap_bq_tie_prefers_first_mate_not_earlier_position() {
         is_reverse_strand: false,
         qname: Arc::from("p"),
         mate_role: MateRole::FirstOfPair,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
         mapq: 60,
     };
     let m_second = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 3,
@@ -915,6 +982,8 @@ fn mate_overlap_bq_tie_prefers_first_mate_not_earlier_position() {
         is_reverse_strand: false,
         qname: Arc::from("p"),
         mate_role: MateRole::SecondOfPair,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -924,7 +993,7 @@ fn mate_overlap_bq_tie_prefers_first_mate_not_earlier_position() {
     // even though both have alignment_start = 1, to make sure the
     // tie-break is decided by `MateRole::FirstOfPair` rather than
     // by stream order or alignment_start.
-    let records = drive_walker(vec![m_second, m_first], fa);
+    let records = drive_walker_under_the_sum_rule(vec![m_second, m_first], fa);
     let rec = &records[0];
     assert_eq!(rec.reference_observation().num_obs, 2);
     // Kept mate's contribution = max(ln_BQ(Q=30), -2.0) ≈ -2.0.
@@ -956,7 +1025,7 @@ fn mate_overlap_zeroes_lower_bq_contribution() {
     let fa = MockFasta::new("ACG");
     let (m1, mut m2) = paired_snp_reads("p", 1, 1, b"ACG", &[30; 3]);
     m2.bq_baq = vec![10; 3];
-    let records = drive_walker(vec![m1, m2], fa);
+    let records = drive_walker_under_the_sum_rule(vec![m1, m2], fa);
     let rec = &records[0];
     assert_eq!(rec.reference_observation().num_obs, 2, "both mates count");
     // q_sum at default mq_log_err = -3.0:
@@ -982,7 +1051,10 @@ fn mate_overlap_agree_keeper_carries_summed_bq() {
     // negative mq_log_err so MQ never wins the max.
     let fa = MockFasta::new("A");
     let make = |is_first: bool, bq: u8| PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 1,
@@ -997,6 +1069,8 @@ fn mate_overlap_agree_keeper_carries_summed_bq() {
         } else {
             MateRole::SecondOfPair
         },
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1004,7 +1078,7 @@ fn mate_overlap_agree_keeper_carries_summed_bq() {
     };
     let m1 = make(true, 20);
     let m2 = make(false, 20);
-    let records = drive_walker(vec![m1, m2], fa);
+    let records = drive_walker_under_the_sum_rule(vec![m1, m2], fa);
     assert_eq!(records.len(), 1);
     let rec = &records[0];
     assert_eq!(rec.reference_observation().num_obs, 2);
@@ -1026,7 +1100,10 @@ fn mate_overlap_agree_combined_bq_caps_at_200() {
     // → capped at 200.
     let fa = MockFasta::new("A");
     let make = |is_first: bool, bq: u8| PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 1,
@@ -1041,6 +1118,8 @@ fn mate_overlap_agree_combined_bq_caps_at_200() {
         } else {
             MateRole::SecondOfPair
         },
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1048,7 +1127,7 @@ fn mate_overlap_agree_combined_bq_caps_at_200() {
     };
     let m1 = make(true, 150);
     let m2 = make(false, 100);
-    let records = drive_walker(vec![m1, m2], fa);
+    let records = drive_walker_under_the_sum_rule(vec![m1, m2], fa);
     let q = records[0].reference_observation().q_sum.nats();
     // ln_perr(200) ≈ -46.05. Without the cap it would be
     // ln_perr(250) ≈ -57.56.
@@ -1065,7 +1144,10 @@ fn mate_overlap_disagree_winner_bq_scaled_by_0_8() {
     // less" haircut at htslib/sam.c:5927); the loser is zeroed.
     let fa = MockFasta::new("A");
     let make = |is_first: bool, base: u8, bq: u8| PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 1,
@@ -1080,6 +1162,8 @@ fn mate_overlap_disagree_winner_bq_scaled_by_0_8() {
         } else {
             MateRole::SecondOfPair
         },
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1089,7 +1173,7 @@ fn mate_overlap_disagree_winner_bq_scaled_by_0_8() {
     // "G" with lower BQ → loser, zeroed.
     let m1 = make(true, b'A', 30);
     let m2 = make(false, b'G', 20);
-    let records = drive_walker(vec![m1, m2], fa);
+    let records = drive_walker_under_the_sum_rule(vec![m1, m2], fa);
     let rec = &records[0];
     let ref_allele = rec
         .observations
@@ -1155,7 +1239,10 @@ fn paired_mate_indel_overlap_yields_single_observation() {
     let fa = MockFasta::new("AAAACGT");
     let cigar = vec![CigarOp::Match(1), CigarOp::Insertion(2), CigarOp::Match(5)];
     let mate_a = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 6,
@@ -1166,6 +1253,8 @@ fn paired_mate_indel_overlap_yields_single_observation() {
         is_reverse_strand: false,
         qname: Arc::from("p"),
         mate_role: MateRole::FirstOfPair,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1591,7 +1680,10 @@ fn a_deletion_position_is_capped_like_every_other_position() {
         .map(|i| snp_read(&format!("ref{i}"), 1, b"ACGTA", &[30; 5]))
         .collect();
     reads.extend((0..300).map(|i| PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 2,
         alignment_end: 6,
@@ -1602,6 +1694,8 @@ fn a_deletion_position_is_capped_like_every_other_position() {
         is_reverse_strand: false,
         qname: Arc::from(format!("del{i}")),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1724,7 +1818,10 @@ fn zero_ref_span_input_is_a_hard_error() {
     // alignment_start must hard-error on admission.
     let fa = MockFasta::new("ACGT");
     let r = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 3,
         alignment_end: 2,
@@ -1735,6 +1832,8 @@ fn zero_ref_span_input_is_a_hard_error() {
         is_reverse_strand: false,
         qname: Arc::from("zero"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1774,7 +1873,10 @@ fn two_short_deletions_widening_one_record_past_the_cap_error_with_a_true_messag
             .copied()
             .collect();
         PreparedRead {
+            ln_placed: 0.0,
+            quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
             differences: Vec::new(),
+            shift_lowered: Vec::new(),
             chrom_id: 0,
             alignment_start: start,
             alignment_end: start + 2 * flank + deleted - 1,
@@ -1789,6 +1891,8 @@ fn two_short_deletions_widening_one_record_past_the_cap_error_with_a_true_messag
             is_reverse_strand: false,
             qname: Arc::from(name),
             mate_role: MateRole::Solo,
+            mate: crate::read::read_class::MateGeometry::Unpaired,
+            class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
             adaptor_boundary: None,
             read_group: ReadGroupId(0),
             mapq: 60,
@@ -1825,7 +1929,10 @@ fn open_record_widening_past_max_record_span_errors() {
     let ref_len = (super::DEFAULT_MAX_RECORD_SPAN as usize) + 50;
     let fa = MockFasta::new(&"A".repeat(ref_len));
     let r = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: ref_len as u32,
@@ -1840,6 +1947,8 @@ fn open_record_widening_past_max_record_span_errors() {
         is_reverse_strand: false,
         qname: Arc::from("wide"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1863,7 +1972,10 @@ fn admit_rejects_seq_shorter_than_cigar_consumes() {
     // CIGAR consumes 5 read bases (5M), but seq has only 3.
     let fa = MockFasta::new("ACGTA");
     let r = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 5,
@@ -1874,6 +1986,8 @@ fn admit_rejects_seq_shorter_than_cigar_consumes() {
         is_reverse_strand: false,
         qname: Arc::from("short"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1895,7 +2009,10 @@ fn admit_rejects_seq_shorter_than_cigar_consumes() {
 fn admit_rejects_seq_bq_length_mismatch() {
     let fa = MockFasta::new("ACGTA");
     let r = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 5,
@@ -1906,6 +2023,8 @@ fn admit_rejects_seq_bq_length_mismatch() {
         is_reverse_strand: false,
         qname: Arc::from("bq_short"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -1930,7 +2049,10 @@ fn admit_rejects_cigar_consuming_more_read_bases_than_seq_provides() {
     // is OOB. Admit-time check must catch it first.
     let fa = MockFasta::new("ACGTA");
     let r = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 4,
@@ -1941,6 +2063,8 @@ fn admit_rejects_cigar_consuming_more_read_bases_than_seq_provides() {
         is_reverse_strand: false,
         qname: Arc::from("cigar_long"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -2024,7 +2148,10 @@ fn prepared_read_length_with_insertion_includes_inserted_bases() {
     // match. Confirms the helper sums the I op (read-consuming)
     // and not just the M ops.
     let r = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 4,
@@ -2035,6 +2162,8 @@ fn prepared_read_length_with_insertion_includes_inserted_bases() {
         is_reverse_strand: false,
         qname: Arc::from("r"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -2047,7 +2176,10 @@ fn prepared_read_length_with_insertion_includes_inserted_bases() {
 fn prepared_read_length_with_deletion_excludes_deleted_bases() {
     // CIGAR 2M2D2M consumes 4 read bases (D op is reference-only).
     let r = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 6,
@@ -2058,6 +2190,8 @@ fn prepared_read_length_with_deletion_excludes_deleted_bases() {
         is_reverse_strand: false,
         qname: Arc::from("r"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -2083,7 +2217,10 @@ fn prepared_read_length_seq_bq_mismatch_returns_typed_error() {
 fn prepared_read_length_cigar_seq_mismatch_returns_typed_error() {
     // seq.len = bq_baq.len = 4 but cigar consumes 3 read bases.
     let r = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 3,
@@ -2094,6 +2231,8 @@ fn prepared_read_length_cigar_seq_mismatch_returns_typed_error() {
         is_reverse_strand: false,
         qname: Arc::from("r"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -2113,7 +2252,10 @@ fn prepared_read_length_checks_seq_bq_before_cigar() {
     // Both invariants violated; the seq/bq check runs first so
     // SeqBqMismatch wins. Locks in the deterministic ordering.
     let r = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 1,
         alignment_end: 3,
@@ -2124,6 +2266,8 @@ fn prepared_read_length_checks_seq_bq_before_cigar() {
         is_reverse_strand: false,
         qname: Arc::from("r"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
 
@@ -2170,7 +2314,10 @@ fn spliced_ref_bases(from: usize, to: usize) -> Vec<u8> {
 fn spliced_and_deleting_reads(deletion_len: u32) -> Vec<PreparedRead> {
     let deletion_len_usize = deletion_len as usize;
     let spliced = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 28,
         alignment_end: 48,
@@ -2181,12 +2328,17 @@ fn spliced_and_deleting_reads(deletion_len: u32) -> Vec<PreparedRead> {
         is_reverse_strand: false,
         qname: Arc::from("spliced"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
         mapq: 60,
     };
     let deleting = PreparedRead {
+        ln_placed: 0.0,
+        quality_errors: crate::read::quality_errors::RecalibrationTable::shared_identity(),
         differences: Vec::new(),
+        shift_lowered: Vec::new(),
         chrom_id: 0,
         alignment_start: 26,
         alignment_end: 31 + deletion_len,
@@ -2205,6 +2357,8 @@ fn spliced_and_deleting_reads(deletion_len: u32) -> Vec<PreparedRead> {
         is_reverse_strand: false,
         qname: Arc::from("deleting"),
         mate_role: MateRole::Solo,
+        mate: crate::read::read_class::MateGeometry::Unpaired,
+        class: crate::read::read_class::ReadClassCode::TOP_UNPAIRED,
         adaptor_boundary: None,
         read_group: ReadGroupId(0),
         mapq: 60,
@@ -2355,4 +2509,266 @@ fn the_walks_summary_counts_the_spliced_read_and_the_positions_it_was_blind_over
         (0, 0),
         "a partial witness of one run is not a hole",
     );
+}
+
+// ---------------------------------------------------------------------
+// One fragment, one read (`MateOverlapRule`; the default is `FragmentPosterior`)
+// ---------------------------------------------------------------------
+
+fn one_read_per_fragment(rule: super::MateOverlapRule) -> WalkerConfig {
+    WalkerConfig {
+        mate_overlap: rule,
+        ..WalkerConfig::default()
+    }
+}
+
+/// Two mates covering one base, with a mapping error too small to mask the base quality.
+fn mates_at_one_base(bases: (u8, u8), qualities: (u8, u8)) -> Vec<PreparedRead> {
+    let (mut first, mut second) = paired_snp_reads("pair", 1, 1, &[bases.0], &[qualities.0]);
+    second.seq = vec![bases.1];
+    second.bq_baq = vec![qualities.1];
+    first.mq_log_err = -100.0;
+    second.mq_log_err = -100.0;
+    vec![first, second]
+}
+
+fn phred_to_nats(phred: f64) -> f64 {
+    -phred / 10.0 * std::f64::consts::LN_10
+}
+
+/// The defect the rule corrects, stated first under the rule in force until 2026-12-20
+/// (`PVC_MATE_OVERLAP=sum`): mates at Phred 25 and 30 leave two reads carrying Phred 55 between
+/// them, which calling reads as two independent reads at Phred 27.5.
+#[test]
+fn under_the_sum_rule_agreeing_overlapping_mates_count_as_two_reads() {
+    let (records, _) = drive_walker_with_config(
+        mates_at_one_base((b'A', b'A'), (25, 30)),
+        MockFasta::new("A"),
+        &one_read_per_fragment(super::MateOverlapRule::SummedPair),
+    );
+    let reference = records[0].reference_observation();
+    assert_eq!(reference.num_obs, 2);
+    assert!((reference.q_sum.nats() - phred_to_nats(55.0)).abs() < 0.01);
+    assert_eq!(reference.chain_ids.len(), 1);
+}
+
+#[test]
+fn agreeing_overlapping_mates_count_as_one_read_at_the_better_quality() {
+    for rule in [
+        super::MateOverlapRule::Fragment,
+        super::MateOverlapRule::FragmentPosterior,
+    ] {
+        let (records, summary) = drive_walker_with_config(
+            mates_at_one_base((b'A', b'A'), (25, 30)),
+            MockFasta::new("A"),
+            &one_read_per_fragment(rule),
+        );
+        assert_eq!(records.len(), 1);
+        let reference = records[0].reference_observation();
+        assert_eq!(reference.num_obs, 1, "{rule:?}: one fragment, one read");
+        assert!(
+            (reference.q_sum.nats() - phred_to_nats(30.0)).abs() < 0.01,
+            "{rule:?}: the better mate's own quality, got {}",
+            reference.q_sum
+        );
+        assert_eq!(reference.chain_ids.len(), 1);
+        assert_eq!(summary.mate_overlap_positions, 1);
+    }
+}
+
+/// **With a measured recalibration table the overlap rule combines the errors the table
+/// charges, not the stated qualities** (`base_quality_recalibration.md` §3.4). Both mates carry
+/// a table that charges every quality 8 Phred units worse than it states.
+///
+/// - Agreeing mates stated at Phred 30 are charged Phred 22 each, so under the sum rule the pair
+///   is charged Phred 44. Summing the stated qualities first would charge it 60 − 8 = 52.
+/// - Disagreeing mates stated at 20 and 35: the better one is charged Phred 27, and keeps 0.8
+///   of that, 21.6, which the table can charge as 21. Taking 0.8 of the stated 35 first would
+///   charge it 28 − 8 = 20.
+///
+/// (Added by the review of the tests of 2026-12-25: every walk in the tests ran with the table
+/// that changes nothing, so the rule reading that table in place of each read's own passed.)
+#[test]
+fn overlapping_mates_are_combined_by_the_errors_their_table_charges() {
+    let mut errors = [0.0_f64; 256];
+    for (quality, error) in errors.iter_mut().enumerate().skip(1) {
+        *error = phred_to_nats((quality as f64 - 8.0).max(0.0));
+    }
+    let table = Arc::new(crate::read::quality_errors::RecalibrationTable::from_ln_errors(errors));
+    let mates = |bases, qualities| {
+        let mut mates = mates_at_one_base(bases, qualities);
+        for mate in &mut mates {
+            mate.quality_errors = Arc::clone(&table);
+        }
+        mates
+    };
+
+    let (records, _) = drive_walker_with_config(
+        mates((b'A', b'A'), (30, 30)),
+        MockFasta::new("A"),
+        &one_read_per_fragment(super::MateOverlapRule::SummedPair),
+    );
+    let reference = records[0].reference_observation();
+    assert_eq!(reference.num_obs, 2);
+    assert!(
+        (reference.q_sum.nats() - phred_to_nats(44.0)).abs() < 0.01,
+        "agreeing: got {}",
+        reference.q_sum
+    );
+
+    let (records, _) = drive_walker_with_config(
+        mates((b'C', b'A'), (20, 35)),
+        MockFasta::new("A"),
+        &one_read_per_fragment(super::MateOverlapRule::Fragment),
+    );
+    let reference = records[0].reference_observation();
+    assert_eq!(reference.num_obs, 1);
+    assert!(
+        (reference.q_sum.nats() - phred_to_nats(21.0)).abs() < 0.01,
+        "disagreeing: got {}",
+        reference.q_sum
+    );
+}
+
+/// The better mate is the second one here, so the choice is by quality and not by mate order.
+#[test]
+fn disagreeing_overlapping_mates_leave_no_observation_of_the_losing_base() {
+    let (records, _) = drive_walker_with_config(
+        mates_at_one_base((b'C', b'A'), (20, 35)),
+        MockFasta::new("A"),
+        &one_read_per_fragment(super::MateOverlapRule::Fragment),
+    );
+    let locus = &records[0];
+    assert_eq!(
+        locus.observations.len(),
+        1,
+        "only the better mate's base: {:?}",
+        locus.observations
+    );
+    let reference = locus.reference_observation();
+    assert_eq!(reference.num_obs, 1);
+    // 0.8 of Phred 35 is Phred 28.
+    assert!(
+        (reference.q_sum.nats() - phred_to_nats(28.0)).abs() < 0.01,
+        "got {}",
+        reference.q_sum
+    );
+}
+
+/// Under `fragment-posterior` a disagreement is worth what two independent misread chances
+/// make it: nothing between two equal mates, nearly the better mate's quality less the other's
+/// when they differ a lot.
+#[test]
+fn a_disagreeing_pair_is_charged_the_chance_that_the_kept_base_is_the_misread_one() {
+    let kept_quality = |qualities: (u8, u8)| {
+        let (records, _) = drive_walker_with_config(
+            mates_at_one_base((b'A', b'C'), qualities),
+            MockFasta::new("A"),
+            &one_read_per_fragment(super::MateOverlapRule::FragmentPosterior),
+        );
+        let locus = &records[0];
+        assert_eq!(locus.observations.len(), 1, "{:?}", locus.observations);
+        let reference = locus.reference_observation();
+        assert_eq!(reference.num_obs, 1);
+        -reference.q_sum.nats() * 10.0 / std::f64::consts::LN_10
+    };
+    // Equal mates: one half, Phred 3.01, charged as the highest whole quality not claiming more.
+    assert!((kept_quality((35, 35)) - 3.0).abs() < 0.01);
+    // Phred 37 against Phred 10: 0.0002·0.9 / (0.0002·0.9 + 0.1·0.9998) is Phred 27.5.
+    assert!((kept_quality((37, 10)) - 27.0).abs() < 0.01);
+    // Never better than the kept mate's own quality.
+    assert!(kept_quality((37, 0)) <= 37.0);
+}
+
+/// The better mate of a match-only overlap is chosen position by position. Over a deletion's
+/// record, four positions wide, the first mate wins at the anchor and the second at the next
+/// position. Barring every loser would bar both mates and leave the fragment out of the record;
+/// the record keeps the mate barred first out, and the other stands for the pair.
+#[test]
+fn a_pair_whose_better_mate_changes_inside_a_record_still_leaves_one_observation() {
+    let mut deletion = snp_read("del", 1, b"AAAAGG", &[30; 6]);
+    deletion.alignment_end = 9;
+    deletion.cigar = vec![CigarOp::Match(4), CigarOp::Deletion(3), CigarOp::Match(2)];
+    let (mut first, mut second) = paired_snp_reads("pair", 1, 1, b"AAAATTTGG", &[30; 9]);
+    first.bq_baq[3] = 40; // the anchor, position 4: the first mate wins
+    second.bq_baq[3] = 20;
+    first.bq_baq[4] = 10; // position 5: the second mate wins
+    second.bq_baq[4] = 40;
+    let (records, _) = drive_walker_with_config(
+        vec![deletion, first, second],
+        MockFasta::new("AAAATTTGG"),
+        &one_read_per_fragment(super::MateOverlapRule::Fragment),
+    );
+    let anchor = records
+        .iter()
+        .find(|r| r.anchor() == 4)
+        .expect("the deletion's record");
+    assert_eq!(anchor.footprint_len(), 4);
+    let reference = anchor.reference_observation();
+    assert_eq!(
+        reference.num_obs, 1,
+        "the pair, once: {:?}",
+        anchor.observations
+    );
+    assert_eq!(reference.chain_ids.len(), 1);
+}
+
+/// A mate that folded into a wide record before its mate arrived, and then loses to it at the
+/// record's last position, must not stay beside it: it is never a contributor there again.
+#[test]
+fn a_mate_that_loses_at_a_records_last_position_withdraws_what_it_folded() {
+    let mut deletion = snp_read("del", 1, b"AAAAGG", &[30; 6]);
+    deletion.alignment_end = 9;
+    deletion.cigar = vec![CigarOp::Match(4), CigarOp::Deletion(3), CigarOp::Match(2)];
+    // The first mate covers the whole record (positions 4..=7); the second starts on its last
+    // position, at a better quality.
+    let (mut first, _) = paired_snp_reads("pair", 1, 1, b"AAAATTT", &[30; 7]);
+    let (_, mut second) = paired_snp_reads("pair", 7, 7, b"TGG", &[40; 3]);
+    first.alignment_end = 7;
+    second.alignment_end = 9;
+    let (records, _) = drive_walker_with_config(
+        vec![deletion, first, second],
+        MockFasta::new("AAAATTTGG"),
+        &one_read_per_fragment(super::MateOverlapRule::Fragment),
+    );
+    let anchor = records
+        .iter()
+        .find(|r| r.anchor() == 4)
+        .expect("the deletion's record");
+    let reads_of_the_pair: u32 = anchor
+        .observations
+        .iter()
+        .filter(|observation| !observation.chain_ids.is_empty())
+        .filter(|observation| observation.bases.len() > 1 || observation.bases[0] != b'A')
+        .map(|observation| observation.num_obs)
+        .sum();
+    assert!(
+        reads_of_the_pair <= 1,
+        "the pair at most once: {:?}",
+        anchor.observations
+    );
+}
+/// **Review, 2026-12-20.** Two equal mates that disagree keep the first mate's base, whichever
+/// arrives first.
+#[test]
+fn equal_disagreeing_mates_keep_the_first_mates_base_in_either_stream_order() {
+    for reversed in [false, true] {
+        let mut reads = mates_at_one_base((b'A', b'C'), (30, 30));
+        if reversed {
+            reads.reverse();
+        }
+        let (records, _) = drive_walker_with_config(
+            reads,
+            MockFasta::new("A"),
+            &one_read_per_fragment(super::MateOverlapRule::FragmentPosterior),
+        );
+        let locus = &records[0];
+        assert_eq!(
+            locus.observations.len(),
+            1,
+            "reversed {reversed}: {:?}",
+            locus.observations
+        );
+        assert_eq!(&*locus.observations[0].bases, b"A", "reversed {reversed}");
+    }
 }

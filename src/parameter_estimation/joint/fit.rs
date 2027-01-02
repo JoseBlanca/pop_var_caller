@@ -49,6 +49,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::float;
+use crate::genetic_groups::{GroupFit, GroupFitConfig, GroupOutcome};
 use crate::parameter_estimation::depth_bins::{DepthBin, DepthBinEdges};
 use crate::parameter_estimation::progress::StageProgress;
 use crate::parameter_estimation::{DEFAULT_ERROR_RATE, Estimate, Provenance};
@@ -63,6 +64,7 @@ use super::contamination::{
     ContaminationBatches, ContaminationConfig, NotIdentifiedReason, SampleContaminationEstimates,
     fit_contamination_over, not_identified_anywhere,
 };
+use super::reference_in_foreign::{ReferenceInForeign, reference_in_foreign_over};
 
 mod beta_quadrature;
 mod determined;
@@ -79,7 +81,7 @@ pub use determined::{
     STATED_FREQUENCY,
 };
 use expectation::{PassKeeps, expectation_pass_every, fill_depth_weights};
-pub use inbreeding::fitted_inbreeding_of;
+pub use inbreeding::{FITTED_INBREEDING_CAP, fitted_inbreeding_of, fitted_inbreeding_with_groups};
 use information::InformationSums;
 use maximisation::{
     GOLDEN_SECTION_WIDTH, fits_homozygote_excess, maximisation, samples_with_reads,
@@ -340,6 +342,13 @@ pub struct JointFit {
     /// ([`contamination`](super::contamination), 2026-08-20). A sample sequenced from one
     /// library has one entry, and there the grain makes no difference.
     pub contamination: BTreeMap<String, SampleContaminationEstimates>,
+    /// **The cohort's genetic groups and each sample's share in each**, in the cohort's sample
+    /// order; `None` where the run did not ask for them ([`JointFitConfig::genetic_groups`]).
+    pub genetic_groups: Option<GroupFit>,
+    /// **Each sample's `E[1 − p]`**, in the cohort's order: what a deep sample's floor is divided
+    /// by for its foreign share (`read_stray.md` §5.2). [`ReferenceInForeign::UNMEASURED`] for a
+    /// sample [`JointFitConfig::reference_in_foreign_for`] does not name.
+    pub reference_in_foreign: Vec<ReferenceInForeign>,
     /// The population's expected heterozygosity, read off the density.
     pub expected_heterozygosity: f64,
     /// **For every kept position, in position order, the probability that it is mismapped** —
@@ -704,6 +713,13 @@ pub struct JointFitConfig {
     /// count a sample and four read counts a read group. A run that estimates it prints what they
     /// hold, on its `contamination:` progress line.
     pub contamination_batches: Option<ContaminationBatches>,
+    /// **How the cohort's genetic groups are fitted, or `None` not to fit them**
+    /// ([`genetic_groups`](super::genetic_groups), `cohort_groups_prior.md` §3).
+    ///
+    /// On by default: the fit reads the contamination fit's candidate markers, keeps one common
+    /// one per stretch of genome, and gives each sample a share in each group it finds. A cohort
+    /// with no structure above noise, or of fewer than 15 samples, gets one group.
+    pub genetic_groups: Option<GroupFitConfig>,
     /// Whether positions a sample carries more copies of than the reference get a class of
     /// their own ([`DuplicatedPositions`]).
     ///
@@ -761,6 +777,11 @@ pub struct JointFitConfig {
     /// fit says so and starts as it would without them. A run from them that does not converge,
     /// or that finds fewer than two samples with reads, is set aside for the starting points too.
     pub earlier_fit: Option<EarlierFit>,
+    /// **Which samples get `E[1 − p]` measured** ([`ReferenceInForeign`]), one flag a sample in
+    /// the cohort's order: the deep samples, whose foreign share `estimate-parameters` reads off
+    /// their floor (`read_stray_floor_in_census.md` §4.3). Empty, the default, measures none and
+    /// costs nothing; every sample then gets [`ReferenceInForeign::UNMEASURED`].
+    pub reference_in_foreign_for: Vec<bool>,
 }
 
 /// **The numbers an earlier run of this fit returned, matched to this run's read groups and
@@ -838,6 +859,7 @@ impl Default for JointFitConfig {
             edges: Arc::new(DepthBinEdges::for_census()),
             contamination: ContaminationConfig::default(),
             contamination_batches: None,
+            genetic_groups: Some(GroupFitConfig::default()),
             duplicated_positions: true,
             coverage_odds: Vec::new(),
             genotype_posteriors: false,
@@ -845,6 +867,7 @@ impl Default for JointFitConfig {
             depth_as_a_range: true,
             explore_on: 250_000,
             earlier_fit: None,
+            reference_in_foreign_for: Vec::new(),
         }
     }
 }
@@ -2193,6 +2216,55 @@ fn the_winners_errors_and_contamination(
         });
         not_identified_anywhere(lent, NotIdentifiedReason::NotAsked)
     };
+    // **Each deep sample's `E[1 − p]`** (`read_stray.md` §5.2), from the same lent sections and
+    // the same converged error rates; nothing it gives feeds back into the fit.
+    let reference_in_foreign = if config.reference_in_foreign_for.iter().any(|&deep| deep) {
+        let started = std::time::Instant::now();
+        let measured = reference_in_foreign_over(
+            lent,
+            depth_cap,
+            &config.edges,
+            &error_rate,
+            &config.reference_in_foreign_for,
+        );
+        stage.always(|into| {
+            format!(
+                "SNP/indel fit: E[1 − p] of {} deep sample(s), over {} homozygous-alternative \
+                 position(s) among them, in {:.1} s; {into}",
+                config
+                    .reference_in_foreign_for
+                    .iter()
+                    .filter(|&&deep| deep)
+                    .count(),
+                measured.iter().map(|one| one.positions).sum::<u64>(),
+                started.elapsed().as_secs_f64()
+            )
+        });
+        measured
+    } else {
+        vec![ReferenceInForeign::UNMEASURED; lent.len()]
+    };
+    // **The cohort's genetic groups**, from the same candidate markers.
+    let genetic_groups = config.genetic_groups.as_ref().map(|group_config| {
+        let fit = super::genetic_groups::fit_genetic_groups_over(
+            lent,
+            depth_cap,
+            &config.edges,
+            &error_rate,
+            &statistics.noisy_posterior,
+            &statistics.segregating_posterior,
+            &config.contamination,
+            config.ploidy.get(),
+            group_config,
+        );
+        stage.always(|into| {
+            format!(
+                "SNP/indel fit: genetic groups: {}; {into}",
+                what_the_group_fit_found(&fit)
+            )
+        });
+        fit
+    });
     // **Each read group's ordinary-position rate's error, found through its sample**: the
     // errors are laid out a sample at a time, and a read group is one section of one sample. A
     // read group no sample lends an ordinary-position section for — a sample whose census
@@ -2212,6 +2284,8 @@ fn the_winners_errors_and_contamination(
         starts,
         trace,
         contamination,
+        genetic_groups,
+        reference_in_foreign,
         standard_errors,
         density_report,
         duplicated_report,
@@ -2231,6 +2305,8 @@ impl JointFit {
             starts,
             trace,
             contamination,
+            genetic_groups,
+            reference_in_foreign,
             standard_errors,
             density_report,
             duplicated_report,
@@ -2358,6 +2434,8 @@ impl JointFit {
             hom_excess,
             rates,
             contamination,
+            genetic_groups,
+            reference_in_foreign,
             expected_heterozygosity: parameters.density.expected_heterozygosity(),
             duplicated: parameters.duplicated.map(|value| Estimate {
                 value,
@@ -3377,6 +3455,59 @@ fn trace_the_returned_fit(
     }
 }
 
+/// One progress line's worth of what the group fit found.
+fn what_the_group_fit_found(fit: &GroupFit) -> String {
+    match &fit.outcome {
+        GroupOutcome::OneGroup(reason) => format!("one group ({reason}){}", pairs_of(fit)),
+        GroupOutcome::Groups {
+            membership,
+            rounds,
+            converged,
+            ..
+        } => {
+            format!(
+                "{} groups from {} markers; shares fitted in {rounds} round(s){}",
+                membership.group_count(),
+                fit.markers.unwrap_or(0),
+                if *converged {
+                    ""
+                } else {
+                    ", stopped at the limit"
+                },
+            ) + &pairs_of(fit)
+        }
+    }
+}
+
+/// Each pair of groups' F_ST against its break-even, and the merges, for the progress line.
+fn pairs_of(fit: &GroupFit) -> String {
+    if fit.pairs.is_empty() {
+        return String::new();
+    }
+    let pairs: Vec<String> = fit
+        .pairs
+        .iter()
+        .map(|pair| {
+            format!(
+                "{}-{} {:.3} (needs {:.3})",
+                pair.groups[0] + 1,
+                pair.groups[1] + 1,
+                pair.fst,
+                pair.break_even
+            )
+        })
+        .collect();
+    format!(
+        "; F_ST between groups {}{}",
+        pairs.join(", "),
+        match fit.merged {
+            0 => String::new(),
+            1 => "; one pair merged as too alike".to_string(),
+            n => format!("; {n} pairs merged as too alike"),
+        }
+    )
+}
+
 /// What the SNP/indel half of [`fit_jointly`] hands back from inside the evidence's loan.
 struct FittedCohort {
     parameters: Parameters,
@@ -3388,6 +3519,8 @@ struct FittedCohort {
     starts: Vec<StartRecord>,
     trace: Vec<PassSummary>,
     contamination: Vec<SampleContaminationEstimates>,
+    genetic_groups: Option<GroupFit>,
+    reference_in_foreign: Vec<ReferenceInForeign>,
     standard_errors: StandardErrors,
     density_report: DensityReport,
     duplicated_report: Option<DuplicatedReport>,
@@ -4288,6 +4421,8 @@ mod tests {
             hom_excess: BTreeMap::new(),
             rates: BTreeMap::new(),
             contamination: BTreeMap::new(),
+            genetic_groups: None,
+            reference_in_foreign: Vec::new(),
             expected_heterozygosity,
             noisy_posterior: Vec::new(),
             genotype_posterior: Vec::new(),
@@ -4665,6 +4800,7 @@ pub mod bench_fixtures {
             hom_excess,
             duplicated_share,
             CarrierFrequency::TomatoCounts,
+            None,
             seed,
         )
     }
@@ -4715,6 +4851,42 @@ pub mod bench_fixtures {
             hom_excess,
             duplicated_share,
             carriers,
+            None,
+            seed,
+        )
+    }
+
+    /// **A cohort split into genetic groups**: sample `s` belongs to group `groups_of_samples[s]`,
+    /// and at each segregating position each group's frequency is drawn from a Beta around the
+    /// position's ancestral one, at `fst` (Balding–Nichols). No mismapped positions, no
+    /// duplications; each sample read at its own depth.
+    pub fn draw_cohort_in_groups(
+        depths: &[f64],
+        groups_of_samples: &[usize],
+        fst: f64,
+        positions: usize,
+        density: FrequencyDensity,
+        seed: u64,
+    ) -> DrawnCohort {
+        let libraries: Vec<Vec<DrawnLibrary>> = depths
+            .iter()
+            .map(|&mean_depth| {
+                vec![DrawnLibrary {
+                    clean: 0.004,
+                    noisy: 0.06,
+                    mean_depth,
+                }]
+            })
+            .collect();
+        draw_cohort_carried_by(
+            &libraries,
+            0.0,
+            positions,
+            density,
+            0.0,
+            0.0,
+            CarrierFrequency::TomatoCounts,
+            Some((groups_of_samples, fst)),
             seed,
         )
     }
@@ -4731,9 +4903,15 @@ pub mod bench_fixtures {
         hom_excess: f64,
         duplicated_share: f64,
         carriers: CarrierFrequency,
+        structure: Option<(&[usize], f64)>,
         seed: u64,
     ) -> DrawnCohort {
         let samples = libraries_of_each_sample.len();
+        let group_count = structure.map_or(0, |(groups, _)| {
+            assert_eq!(groups.len(), samples, "one group a sample");
+            groups.iter().max().map_or(0, |g| g + 1)
+        });
+        let mut group_frequencies = vec![0.0; group_count];
         let every_library: Vec<DrawnLibrary> =
             libraries_of_each_sample.iter().flatten().copied().collect();
         let mut numbered = 0_usize;
@@ -4781,6 +4959,15 @@ pub mod bench_fixtures {
                 1 => 1.0,
                 _ => draw.beta(density.a, density.b),
             };
+            if let Some((_, fst)) = structure {
+                for g in &mut group_frequencies {
+                    *g = if branch == 2 {
+                        draw.beta(f * (1.0 - fst) / fst, (1.0 - f) * (1.0 - fst) / fst)
+                    } else {
+                        f
+                    };
+                }
+            }
             let (duplicated, carrier_frequency) = if duplicated_share > 0.0 {
                 let duplicated = draw.uniform() < duplicated_share;
                 let carrier_frequency = match carriers {
@@ -4811,7 +4998,10 @@ pub mod bench_fixtures {
                     match branch {
                         0 => 0_usize,
                         1 => 2,
-                        _ => draw.pick(&genotype_frequencies(f, excess[sample])),
+                        _ => draw.pick(&genotype_frequencies(
+                            structure.map_or(f, |(groups, _)| group_frequencies[groups[sample]]),
+                            excess[sample],
+                        )),
                     }
                 };
                 if genotype == 1 && !duplicated {
@@ -6964,5 +7154,81 @@ mod whole_fit_tests {
         assert_eq!(density.determined.share_above.standard_error, None);
         assert_eq!(density.expected_heterozygosity.standard_error, None);
         assert_eq!(density.expected_alternative_frequency.standard_error, None);
+    }
+
+    /// **What the joint fit gives a shallow outbred sample as its coefficient** (review of the
+    /// genetic groups, 2026-12-21): the coefficient a sample keeps where the group fit cannot
+    /// measure one against its groups. Three groups of 16 outbred samples at 3x, and twelve more
+    /// outbred samples of group 0, four each at 0.5x, 0.2x and 0.05x; unstructured, then at F_ST
+    /// 0.25. Printed, not asserted.
+    ///
+    /// Measured 2026-12-21 at 2,000,000 positions, 3 in 100 segregating (`PROBE_POSITIONS`;
+    /// about 18 minutes for both): **no groups**, the 3x samples average 0.003 and the 0.2x ones
+    /// come out 0, 0.03, 0.04 and 0.10, each ± about 0.09; **at F_ST 0.25** every sample is
+    /// inflated by the groups (Wahlund): the 3x samples average 0.18, the 0.2x ones 0.12 to 0.25 ±
+    /// 0.09. At the default 100,000 positions the 0.2x samples come out up to 0.72 ± 0.30 even
+    /// with no groups.
+    #[test]
+    #[ignore = "a measurement, printed"]
+    fn the_joint_fits_coefficient_for_shallow_samples_in_groups() {
+        use super::bench_fixtures::draw_cohort_in_groups;
+        let positions: usize = std::env::var("PROBE_POSITIONS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(100_000);
+        let mut groups: Vec<usize> = (0..48).map(|i| i / 16).collect();
+        groups.extend(std::iter::repeat_n(0, 12));
+        let depths: Vec<f64> = (0..60)
+            .map(|i| match i {
+                0..48 => 3.0,
+                48..52 => 0.5,
+                52..56 => 0.2,
+                _ => 0.05,
+            })
+            .collect();
+        let density = FrequencyDensity {
+            p_invariant: 0.97,
+            p_fixed_alt: 0.002,
+            a: 0.3,
+            b: 1.2,
+        };
+        for fst in [1e-9, 0.25] {
+            let cohort = draw_cohort_in_groups(&depths, &groups, fst, positions, density, 0x6A0F);
+            let started = std::time::Instant::now();
+            let fit = fit_jointly(
+                &mut as_cohort(&cohort.samples),
+                &JointFitConfig {
+                    duplicated_positions: false,
+                    contamination_batches: None,
+                    ..JointFitConfig::default()
+                },
+            )
+            .expect("the drawn cohort fits");
+            let of = |s: usize| {
+                let e = &fit.hom_excess[format!("s{s}").as_str()];
+                (
+                    e.value.get(),
+                    e.standard_error.unwrap_or(f64::NAN),
+                    cohort.positions_with_two_reads[s],
+                )
+            };
+            let deep: Vec<f64> = (0..48).map(|s| of(s).0).collect();
+            println!(
+                "F_ST {fst}: {positions} positions, fitted in {:.0?}; 3x samples' excess mean {:.3}, \
+                 largest {:.3}",
+                started.elapsed(),
+                deep.iter().sum::<f64>() / 48.0,
+                deep.iter().copied().fold(0.0, f64::max)
+            );
+            for (label, range) in [("0.5x", 48..52), ("0.2x", 52..56), ("0.05x", 56..60)] {
+                let shown: Vec<String> = range
+                    .map(|s| {
+                        let (f, se, two) = of(s);
+                        format!("{f:.3} ± {se:.3} ({two} positions with two reads)")
+                    })
+                    .collect();
+                println!("  {label}: {}", shown.join("; "));
+            }
+        }
     }
 }

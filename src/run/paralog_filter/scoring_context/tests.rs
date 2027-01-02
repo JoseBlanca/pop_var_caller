@@ -5,6 +5,7 @@
 use super::{ParalogScoringContext, WhyNoCoverageModel};
 use crate::paralog::{CoverageFitConfig, CoverageModelError, ParalogModelParams};
 use crate::run::paralog_filter::{SpillEntry, SpilledSample};
+use crate::stutter_shares::StutterShares;
 use crate::types::{ContigId, InbreedingF, Position};
 use crate::window_coverage::{CoverageByGcHistogram, SampleHistogram, WindowCoverage};
 
@@ -105,6 +106,7 @@ fn a_generic_locus(samples: Vec<(WindowCoverage, u32, u32)>) -> SpillEntry {
                 window,
                 ref_reads,
                 alt_reads,
+                stutter: StutterShares::NONE,
             })
             .collect(),
     }
@@ -128,6 +130,18 @@ fn a_tract_hands_the_scorer_its_read_split_and_its_zero_read_sample_is_absent() 
         context.observation_of(&entry, 1).is_none(),
         "a tract's sample with no reads entered the score"
     );
+}
+
+/// **What stutter moves reaches the scorer with the sample's reads.**
+#[test]
+fn a_samples_stutter_shares_reach_the_scorer() {
+    let context = a_context_over(1);
+    let mut entry = a_tract(vec![(a_window(ONE_COPY_DEPTH), 2, 7)]);
+    entry.samples[0].stutter = StutterShares::new(0.2, 0.05);
+    let observation = context
+        .observation_of(&entry, 0)
+        .expect("a covered sample with reads");
+    assert_eq!(observation.stutter, StutterShares::new(0.2, 0.05));
 }
 
 #[test]

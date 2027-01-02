@@ -121,7 +121,8 @@ pub struct CallFromAlignmentsArgs {
     /// the run calls with the numbers built into pvc (see --defaults).
     ///
     /// It is refused if it was fitted against another reference, or for other samples or read
-    /// groups.
+    /// groups, or without the duplicated segments of each sample, which this command cannot leave
+    /// out: fit with `--no-duplicated-segments` for it.
     #[arg(long)]
     pub parameters: Option<PathBuf>,
 
@@ -329,6 +330,28 @@ pub enum CallFromAlignmentsCliError {
         /// What the type said was wrong with it.
         #[source]
         source: crate::run::paralog_filter::NotATargetFdr,
+    },
+
+    /// The parameters file's `[misplacement]` section does not fit this run.
+    #[error("the parameters file's [misplacement] section does not fit this run")]
+    ReadStray {
+        /// What did not fit.
+        #[source]
+        source: crate::calling::read_stray::ReadStrayParametersError,
+    },
+
+    /// The parameters were fitted with each sample left out in its duplicated segments, which this
+    /// command cannot do (`doc/devel/ng/spec/segments_file.md` §5).
+    #[error(
+        "the parameters file {} was fitted without the duplicated segments of each sample, and \
+         call-from-alignments cannot leave a sample out of them. Walk the alignments with `pvc \
+         generate-psps` and call with `pvc call-from-psps`, or fit the parameters again with \
+         `pvc estimate-parameters --no-duplicated-segments`",
+        parameters.display()
+    )]
+    FittedWithoutDuplicatedSegments {
+        /// The parameters file.
+        parameters: PathBuf,
     },
 
     /// The hidden-duplication filter could not finish the run.
@@ -586,7 +609,7 @@ pub fn run_call_from_alignments(
     let read_groups = build_read_groups(&args.alignments)
         .map_err(|source| CallFromAlignmentsCliError::ReadGroups { source })?;
     say_what_this_run_does(args, &read_groups, &analysed, &log);
-    let numbers = calling_run::run_parameters(
+    let mut numbers = calling_run::run_parameters(
         args.parameters.as_deref(),
         args.calling.ploidy,
         &read_groups,
@@ -594,6 +617,50 @@ pub fn run_call_from_alignments(
         asked_ploidy,
         segmentation.inputs().repeat_tract_criteria(),
     )?;
+    if let (Some(parameters), Some(section)) = (&args.parameters, &numbers.autozygosity) {
+        if section.fitted_without_duplicated_segments() {
+            return Err(
+                CallFromAlignmentsCliError::FittedWithoutDuplicatedSegments {
+                    parameters: parameters.clone(),
+                },
+            );
+        }
+        // **This command calls without the inbreeding segments, and says so where the parameters
+        // file has them** (`local_autozygosity.md` §2): `call-from-psps` given the same file calls
+        // other genotypes inside a segment, so the log records which of the two it was.
+        if section.by_sample.iter().any(|row| row.segments > 0) {
+            tracing::info!(
+                "inbreeding segments: not used. {} has them, and call-from-alignments calls every \
+                 sample at its genome-wide coefficient; `pvc call-from-psps` calls with the \
+                 segments",
+                parameters.display()
+            );
+        }
+    }
+    // **Under the read-stray model, the tables the parameters file holds**, as `call-from-psps`'s
+    // calling pass reads them (`read_stray.md` §3.1, §3.3, §6): the deep samples' rows
+    // `estimate-parameters` fitted, and any rows a first pass wrote. This command has no first
+    // pass, so a read group without a row keeps its stated MAPQ and takes no foreign share.
+    // Until 2026-12-20 every table here was absent, so the two routes called one cohort under one
+    // file from different numbers (`doc/devel/reports/reviews/principled_2026-12-20_evaluation.md`,
+    // finding 1).
+    if crate::read::misplacement::ReadStray::from_environment()
+        == crate::read::misplacement::ReadStray::On
+    {
+        let tables = match &numbers.misplacement {
+            Some(section) => {
+                let samples: Vec<(&str, &[crate::types::ReadGroupId])> = read_groups
+                    .read_groups_per_sample()
+                    .iter()
+                    .map(|sample| (&*sample.sample, sample.read_groups.as_slice()))
+                    .collect();
+                crate::calling::read_stray::ReadStrayParameters::from_section(section, &samples)
+                    .map_err(|source| CallFromAlignmentsCliError::ReadStray { source })?
+            }
+            None => crate::calling::read_stray::ReadStrayParameters::absent(read_groups.len()),
+        };
+        numbers.parameters.set_read_stray(tables);
+    }
     // **The run's ploidy is the parameters', not the flag's.** A supplied file states the
     // ploidy its numbers were fitted at, and the records' `GT` has to be enumerated at the same
     // one the model scored at; `run_parameters` has already refused a flag that disagrees with

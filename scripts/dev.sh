@@ -163,17 +163,36 @@ fi
 # paragraph above describes for `RUSTFLAGS`, in a second family of names, and
 # the fix is the same one.
 #
+# **`PVC_*` is forwarded too, added 2026-12-13.** pvc reads its measurement
+# switches from the environment (`PVC_READ_STRAY`, `PVC_POP_STRUCTURE`, ...),
+# and the benchmark suite runs pvc inside this container, so
+# `PVC_READ_STRAY=off benchmarks/suite/run_suite.sh` would
+# otherwise measure the default and label it as the switch.
+#
 # `compgen -e` lists exported names only, so shell-local variables cannot leak
 # in. Indirect expansion `${!name}` reads each one's value.
 FORWARDED_ENV=()
 while read -r forwarded_name; do
     case "$forwarded_name" in
         CARGO_TARGET_DIR | CARGO_HOME | RUSTUP_HOME | HOME) continue ;;
-        CARGO_* | NG_* | RUSTFLAGS | RUSTDOCFLAGS | RUSTC_WRAPPER | RUST_BACKTRACE | RUST_LOG)
+        CARGO_* | NG_* | PVC_* | RUSTFLAGS | RUSTDOCFLAGS | RUSTC_WRAPPER | RUST_BACKTRACE | RUST_LOG)
             FORWARDED_ENV+=(-e "$forwarded_name=${!forwarded_name}")
             ;;
     esac
 done < <(compgen -e)
+
+# **The commit the sources are at, asked of git here on the host**, for the build
+# to record in the binary (`build.rs`; a psp file names the build that wrote it).
+# Asked here because the container often cannot: a git worktree's repository
+# lies outside the one directory mounted. Where git has no answer the variable
+# is left unset and the build records `unknown`.
+#
+# Not under the `PVC_` prefix: pvc reports every `PVC_*` variable set when it
+# runs as a switch of the run, and this one is read by the build alone.
+SOURCE_COMMIT_ENV=()
+if source_commit="$(sh "$PROJECT_DIR/scripts/source_commit.sh")"; then
+    SOURCE_COMMIT_ENV=(-e "POP_VAR_CALLER_SOURCE_COMMIT=$source_commit")
+fi
 
 # Empty-array expansions trip `set -u` on bash 3.2 (macOS default).
 # The `${arr[@]+"${arr[@]}"}` form expands to zero args when the
@@ -188,6 +207,7 @@ exec "$RUNTIME" run --rm "${TTY_FLAGS[@]}" ${RESOURCE_FLAGS[@]+"${RESOURCE_FLAGS
     -v "$MOUNT_SPEC" ${EXTRA_MOUNTS[@]+"${EXTRA_MOUNTS[@]}"} \
     -w "$PROJECT_DIR" \
     ${FORWARDED_ENV[@]+"${FORWARDED_ENV[@]}"} \
+    ${SOURCE_COMMIT_ENV[@]+"${SOURCE_COMMIT_ENV[@]}"} \
     -e CARGO_TARGET_DIR="$PROJECT_DIR/target-container" \
     -e HOME="$HOME" \
     "$IMAGE" \

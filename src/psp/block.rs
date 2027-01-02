@@ -2276,7 +2276,10 @@ mod tests {
             },
             reference_bases: bases.clone(),
             observations: vec![SequenceObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
+                classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
+                shared_difference_masks: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases,
@@ -4084,7 +4087,10 @@ mod tests {
         let mut enormous = a_record(0, 500, 1);
         enormous.observations = (0..4_000u32)
             .map(|read| SequenceObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
+                classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
+                shared_difference_masks: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: vec![b"ACGT"[(read % 4) as usize]; 24].into_boxed_slice(),
@@ -4566,7 +4572,10 @@ mod tests {
         let mut bulky = a_record(0, start, 1);
         bulky.observations = (0..4u32)
             .map(|read| SequenceObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
+                classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
+                shared_difference_masks: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: bases[read as usize * 12..(read as usize + 1) * 12]
@@ -4925,7 +4934,10 @@ mod tests {
         let mut wide = a_record(0, start, 1);
         wide.observations = (0..observations)
             .map(|read| SequenceObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
+                classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
+                shared_difference_masks: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: vec![b"ACGT"[(read % 4) as usize]; 16].into_boxed_slice(),
@@ -5055,7 +5067,10 @@ mod tests {
         let mut enormous = a_record(0, 500, 1);
         enormous.observations = (0..40_000u32)
             .map(|read| SequenceObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
+                classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
+                shared_difference_masks: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: vec![b"ACGT"[(read % 4) as usize]; 16].into_boxed_slice(),
@@ -5585,6 +5600,12 @@ mod tests {
     /// writer's block ceiling until they are 127 to 128 bytes takes every schedule back to zero,
     /// which is the opposite direction from *larger payloads are cut more often*.
     ///
+    /// **2026-12-16 (psp 1.7): every record body grew by one empty byte and the spans of 1 to 4
+    /// bases stopped restarting at every block ceiling from 40 to 160.** Records of 1 or 2 bases
+    /// restart again (326 parses over the sweep), so the fixture uses those. A restart seems to
+    /// need zstd to hand a block's output over before the whole frame has arrived, which it does
+    /// for a block it stored uncompressed; that is a guess, not measured.
+    ///
     /// **The sibling test is what covers a record straddling the buffer**, and that is a
     /// different cause from anything here: nothing in this sweep comes near the 16 kB rolling
     /// buffer.
@@ -5595,7 +5616,7 @@ mod tests {
     fn a_decode_refilled_at_every_source_byte_boundary_gives_the_same_records() {
         // Small enough to run a schedule per byte, varied enough that records differ in width.
         let records: Vec<_> = (0..40)
-            .map(|index| a_record(0, 100 + index * 3, 1 + index % 4))
+            .map(|index| a_record(0, 100 + index * 3, 1 + index % 2))
             .collect();
         let on_disk = blocks_on_disk(&records, A_GRID, Some(90));
         assert!(
@@ -5698,7 +5719,10 @@ mod tests {
         let mut enormous = a_record(0, 500, 1);
         enormous.observations = (0..2_600u32)
             .map(|read| SequenceObservation {
+                misplacement: crate::types::MisplacementSums::NONE,
+                classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
+                shared_difference_masks: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: vec![b"ACGT"[(read % 4) as usize]; 12].into_boxed_slice(),

@@ -59,6 +59,13 @@ pub struct WhatTheOperatorAskedFor {
     /// `--hidden-dup-window`. `0` is the one genome-wide rate
     /// ([`crate::paralog::windowed_prior`]).
     pub window_bases: u64,
+    /// Whether the samples are left out in the segments they carry duplicated: such segments were
+    /// looked for in the cohort, whether any was found or not. The filter then judges what is left
+    /// with the model in which, under a duplication, the samples
+    /// with one copy may carry either allele. On 63 tomato lines at full depth, that model
+    /// removes 27,785 heterozygotes the other keeps: 6.4 a site, a third of them with fewer than
+    /// 3 variant reads in 10.
+    pub carriers_are_left_out: bool,
 }
 
 impl WhatTheOperatorAskedFor {
@@ -90,6 +97,7 @@ impl WhatTheOperatorAskedFor {
             target_fdr: TargetFdr::try_new(target_fdr)?,
             tag_instead_of_dropping,
             window_bases: DEFAULT_HIDDEN_DUP_WINDOW_BASES,
+            carriers_are_left_out: false,
         }))
     }
 
@@ -99,6 +107,15 @@ impl WhatTheOperatorAskedFor {
     pub fn with_window(self, window_bases: u64) -> Self {
         Self {
             window_bases,
+            ..self
+        }
+    }
+
+    /// The same request, for a run whose samples' duplicated segments were looked for, or not.
+    #[must_use]
+    pub fn with_the_carriers_left_out(self, carriers_are_left_out: bool) -> Self {
+        Self {
+            carriers_are_left_out,
             ..self
         }
     }
@@ -282,6 +299,7 @@ pub fn fit_score_and_write_the_calls_explaining(
         target_fdr,
         tag_instead_of_dropping,
         window_bases,
+        carriers_are_left_out,
     } = asked_for;
     // **The calling pass is measured from the spill's own birth**, which is the one place both
     // subcommands go through on their way into pass one. Timing it in each subcommand would put
@@ -294,7 +312,10 @@ pub fn fit_score_and_write_the_calls_explaining(
     let scoring = ParalogScoringContext::new(
         histograms,
         inbreeding,
-        &ParalogModelParams::default(),
+        &ParalogModelParams {
+            one_copy_samples_carry_either_allele: carriers_are_left_out,
+            ..ParalogModelParams::default()
+        },
         &CoverageFitConfig::default(),
     )
     .map_err(ParalogFilterError::TheCoverageFitIsNotConfigured)?;

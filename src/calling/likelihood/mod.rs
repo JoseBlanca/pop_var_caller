@@ -449,6 +449,20 @@ impl ReadGroupCalibration {
         }
     }
 
+    /// **The calibration of a read group whose reads were charged its base-quality recalibration
+    /// table when they were walked**: a scale of exactly one, warranted
+    /// [`Provenance::Recalibrated`]. Multiplying again by a fitted scale would undo the table: the
+    /// fitted rate includes the mismatches the recalibration's read filter leaves out
+    /// (`doc/devel/ng/spec/base_quality_recalibration.md` §3.4).
+    #[must_use]
+    pub fn recalibrated() -> Self {
+        Self {
+            scale: 1.0,
+            provenance: Provenance::Recalibrated,
+            scale_standard_error: None,
+        }
+    }
+
     /// **A calibration of exactly one, which leaves every read's reported error as it is** —
     /// marked `Defaulted`, as [`defaulted`](Self::defaulted) is.
     ///
@@ -799,7 +813,7 @@ pub fn fill_batch_allele_copies(
 /// tomato-sized cohort, and **all of it for a sample alone in its batch**, where an alternative
 /// homozygote would return `q(alt) = 1`.
 ///
-/// The genotype prior faced this exactly and answered it the same way: `fill_sample_concentration`
+/// The genotype prior faced this exactly and answered it the same way: `fill_group_cohort_term`
 /// subtracts a sample's own expected copies before using the cohort's as that sample's prior.
 /// This is that subtraction, one axis over (owner, 2026-08-24; a review found the batch of one).
 ///
@@ -831,7 +845,7 @@ pub fn fill_batch_allele_copies(
 /// row for; and on a batch whose copies sum to something that is not finite. **In debug**, on a
 /// sample holding materially more copies than the batch it is part of — the sample's own copies
 /// are one addend of that sum, so the two count paths have gone out of step, which is
-/// `fill_sample_concentration`'s own check for the same subtraction.
+/// `fill_group_cohort_term`'s own check for the same subtraction.
 #[cfg(test)]
 #[must_use]
 pub fn fill_contaminant_allele_frequencies(
@@ -1629,9 +1643,22 @@ pub struct GenericObservation {
     pub mapq_sum: u32,
     /// See [`Self::mapq_sum`].
     pub mapq_sum_sq: u64,
+    /// **How likely these reads are to have been placed here from another copy of the
+    /// sequence** — the row weighs each read by it (spec §2.1, the third term with a per-read
+    /// weight; [`MisplacementSums`](crate::types::MisplacementSums)).
+    pub misplacement: crate::types::MisplacementSums,
+    /// **Which of the sample's merge rows this came from**, an index into the rows
+    /// [`GenericSampleEvidence::with_class_rows`] hands the row, so that the row can read the
+    /// observation's reads by class (`read_stray.md` §3.4) without this type owning them: it is
+    /// `Copy` and its size is pinned. [`Self::NO_SOURCE_ROW`] where built from no merge row.
+    pub source_row: u32,
 }
 
 impl GenericObservation {
+    /// [`Self::source_row`] of an observation built from no merge row: its reads are one class,
+    /// at their mean MAPQ.
+    pub const NO_SOURCE_ROW: u32 = u32::MAX;
+
     /// The six numbers of one merge row, under the candidate id selection gave that row's
     /// allele.
     ///
@@ -1643,6 +1670,8 @@ impl GenericObservation {
     /// **Four of the six are the read model's and two are the site quality's**
     /// ([`Self::forward_reads`], [`Self::placed_left_reads`]). They are copied here rather
     /// than fetched later because the merge row they come from is released with the locus.
+    ///
+    /// [`Self::source_row`] is left unset ([`Self::NO_SOURCE_ROW`]).
     #[must_use]
     pub fn of_supported_allele(row: &SupportedAllele, allele: AlleleId) -> Self {
         Self {
@@ -1656,6 +1685,8 @@ impl GenericObservation {
             fragments: row.support.num_fragments,
             mapq_sum: row.support.mapq_sum,
             mapq_sum_sq: row.support.mapq_sum_sq,
+            misplacement: row.support.misplacement,
+            source_row: Self::NO_SOURCE_ROW,
         }
     }
 
@@ -1699,7 +1730,7 @@ impl GenericObservation {
     ) -> f64 {
         out.clear();
         let mut dropped_q_sum = 0.0;
-        for row in rows {
+        for (at, row) in rows.iter().enumerate() {
             let mapped = candidate_of_merge_allele
                 .get(row.allele)
                 .unwrap_or_else(|| {
@@ -1711,7 +1742,10 @@ impl GenericObservation {
                     )
                 });
             match mapped {
-                Some(allele) => out.push(Self::of_supported_allele(row, *allele)),
+                Some(allele) => out.push(Self {
+                    source_row: u32::try_from(at).expect("a sample's merge rows fit in u32"),
+                    ..Self::of_supported_allele(row, *allele)
+                }),
                 None => dropped_q_sum += row.support.q_sum,
             }
         }
@@ -1777,6 +1811,10 @@ pub struct GenericSampleEvidence<'a> {
     /// ([`PartialObservation::bases`]). Scoring indexes the *allele's* projection with the
     /// witness, never the partial's own bases.
     pub partials: &'a [PartialObservation],
+    /// **The merge rows `supported` was narrowed from**, read only for each observation's reads
+    /// by class ([`GenericObservation::source_row`]). Empty where the evidence was built without
+    /// them: each observation's reads then count as one class at their mean MAPQ.
+    pub class_rows: &'a [SupportedAllele],
 }
 
 impl<'a> GenericSampleEvidence<'a> {
@@ -1814,6 +1852,7 @@ impl<'a> GenericSampleEvidence<'a> {
             supported,
             unmatched_q_sum,
             partials,
+            class_rows: &[],
         }
     }
 
@@ -1828,7 +1867,28 @@ impl<'a> GenericSampleEvidence<'a> {
             supported: &[],
             unmatched_q_sum: 0.0,
             partials: &[],
+            class_rows: &[],
         }
+    }
+
+    /// The same evidence, with the merge rows its observations were narrowed from, so that the
+    /// row can read their reads by class.
+    #[must_use]
+    pub fn with_class_rows(mut self, class_rows: &'a [SupportedAllele]) -> Self {
+        self.class_rows = class_rows;
+        self
+    }
+
+    /// `observation`'s reads by class, where the merge row it came from is at hand.
+    #[must_use]
+    pub fn classes_of(
+        &self,
+        observation: &GenericObservation,
+    ) -> Option<&'a crate::read::read_class::ReadClassSplit> {
+        self.class_rows
+            .get(observation.source_row as usize)
+            .map(|row| &row.classes)
+            .filter(|classes| !classes.is_empty())
     }
 }
 
@@ -2182,6 +2242,18 @@ impl<'a> ReadGroupCalibrations<'a> {
     /// On a read group the run supplied no calibration for. A row scoring evidence from a group
     /// the parameters do not cover is a caller bug, and reading it as uncalibrated would be a
     /// genotype quietly moved rather than a run that stopped.
+    /// How many read groups these cover.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether they cover none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     #[must_use]
     pub fn of(&self, read_group: ReadGroupId) -> &'a ReadGroupCalibration {
         let at = read_group.get() as usize;
@@ -2208,9 +2280,11 @@ impl<'a> ReadGroupCalibrations<'a> {
 /// sample showed, what the locus is, what the run's chemistry is, its scratch, and its output.
 #[derive(Copy, Clone, Debug)]
 pub struct ReadGroupParameters<'a> {
-    #[cfg_attr(not(test), expect(dead_code, reason = "only tests read it"))]
     calibration: ReadGroupCalibrations<'a>,
     contamination: ContaminationMixture<'a>,
+    /// Each read group's misplacement table and foreign share, where the run scores under the
+    /// read-stray model (`read_stray.md` §3.1); `None` scores every read as principled did.
+    read_stray: Option<&'a crate::calling::read_stray::ReadStrayParameters>,
 }
 
 impl<'a> ReadGroupParameters<'a> {
@@ -2234,6 +2308,7 @@ impl<'a> ReadGroupParameters<'a> {
         Self {
             calibration: ReadGroupCalibrations::over(calibration),
             contamination,
+            read_stray: None,
         }
     }
 
@@ -2255,6 +2330,35 @@ impl<'a> ReadGroupParameters<'a> {
     #[must_use]
     pub fn contamination(&self) -> ContaminationMixture<'a> {
         self.contamination
+    }
+
+    /// **Score under the read-stray model** with these tables, or as principled where `None`.
+    ///
+    /// # Panics
+    ///
+    /// When the tables cover a different number of read groups than the calibrations.
+    #[must_use]
+    pub fn with_read_stray(
+        mut self,
+        read_stray: Option<&'a crate::calling::read_stray::ReadStrayParameters>,
+    ) -> Self {
+        if let Some(tables) = read_stray {
+            assert_eq!(
+                tables.read_group_count(),
+                self.calibration.len(),
+                "the read-stray tables cover {} read groups and the run supplied {} calibrations",
+                tables.read_group_count(),
+                self.calibration.len()
+            );
+        }
+        self.read_stray = read_stray;
+        self
+    }
+
+    /// The read-stray tables, where the run scores under that model.
+    #[must_use]
+    pub fn read_stray(&self) -> Option<&'a crate::calling::read_stray::ReadStrayParameters> {
+        self.read_stray
     }
 }
 
@@ -2563,6 +2667,7 @@ mod tests {
             allele,
             read_group: ReadGroupId(read_group),
             support: AlleleSupport {
+                misplacement: crate::types::MisplacementSums::NONE,
                 num_reads,
                 num_fwd: 7.0,
                 q_sum,
@@ -2572,6 +2677,7 @@ mod tests {
                 num_low_quality: 0,
                 num_fragments: num_reads,
             },
+            classes: crate::read::read_class::ReadClassSplit::none(),
         }
     }
 
@@ -2592,6 +2698,7 @@ mod tests {
     /// equality does not license indexing one with the other.
     fn partial_row(num_reads: u32, q_sum: f64) -> PartialObservation {
         PartialObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             held_flank: None,
             witnessed_in_locus: WitnessedLocusPositions::one_run_from_offset_and_length(2, 5)
                 .expect("a five-position run from offset two is a witness"),
@@ -2600,6 +2707,7 @@ mod tests {
             num_reads,
             q_sum,
             sequence_may_run_on_past: None,
+            classes: crate::read::read_class::ReadClassSplit::none(),
         }
     }
 
@@ -2622,7 +2730,10 @@ mod tests {
 
     fn ssr_observation(bases: &[u8], witness: ReadWitness, num_obs: u32) -> SequenceObservation {
         SequenceObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
+            classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
+            shared_difference_masks: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: bases.into(),
@@ -2677,8 +2788,12 @@ mod tests {
         // read's strand share made the strand test asymmetric. `f32` shares kept it at 32 and
         // saved nothing measurable: a row lives for one locus on one worker. Three eights, plus
         // the two-byte allele id and the two four-byte counts padded out to sixteen.
-        // 56 since the two mapping-quality sums joined it (fix A, 2026-12-05).
-        assert_eq!(std::mem::size_of::<GenericObservation>(), 56);
+        // 56 since the two mapping-quality sums joined it (fix A, 2026-12-05); 80 since the
+        // reads' misplacement sums did (a count and two step sums, 2026-12-11), and 88 with their
+        // third group (a second count and a third sum). 96 since the index of the merge row it came
+        // from joined it (read-stray, 2026-12-13), which is how the row reads its reads by class
+        // without this type owning them.
+        assert_eq!(std::mem::size_of::<GenericObservation>(), 96);
         assert_eq!(std::mem::align_of::<GenericObservation>(), 8);
         assert!(!std::mem::needs_drop::<GenericObservation>());
     }
@@ -3037,6 +3152,7 @@ mod tests {
             .iter()
             .map(|&quality| {
                 crate::locus_generation::pileup::minted_ln_read_error(
+                    &crate::read::quality_errors::RecalibrationTable::identity(),
                     quality,
                     MAPPING_QUALITY_60_LOG_ERROR,
                 )
@@ -4483,11 +4599,11 @@ mod tests {
     }
 
     /// A sample that claims more copies than the batch it is one addend of means the two count
-    /// paths have gone out of step — the check `fill_sample_concentration` makes for the same
+    /// paths have gone out of step — the check `fill_group_cohort_term` makes for the same
     /// subtraction, at the same threshold.
     /// **Debug-profile only** — `fill_contaminant_allele_frequencies`' own `# Panics` says so
     /// in as many words (*"**In debug**, on a sample holding materially more copies than the
-    /// batch it is part of"*), mirroring `fill_sample_concentration`'s check for the same
+    /// batch it is part of"*), mirroring `fill_group_cohort_term`'s check for the same
     /// subtraction. See [`rows_out_of_pair_order_are_refused_in_debug`] for why the attribute
     /// is here and what it must never be used for.
     #[test]

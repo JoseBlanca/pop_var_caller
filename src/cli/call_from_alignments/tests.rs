@@ -1101,8 +1101,8 @@ fn the_runs_ground_partition_is_the_dumps_at_the_same_floors() {
         let run = segments_over(&super::ground_request(&asking_with), &analysed, &reference)
             .expect("the run walks");
         assert_eq!(
-            run.segments(),
-            dumped.as_slice(),
+            run.segments().iter().collect::<Vec<_>>(),
+            dumped,
             "the run and the dump disagree about the ground at {:?}",
             floors.classification.min_copies,
         );
@@ -1110,7 +1110,7 @@ fn the_runs_ground_partition_is_the_dumps_at_the_same_floors() {
         // **And the partition is exact**, which the dump cannot say because it prints whatever
         // it is handed. Every base of the contig is in exactly one region, in order.
         let mut next = 1;
-        for region in run.segments() {
+        for region in run.segments().iter() {
             assert_eq!(
                 region.region.start.get(),
                 next,
@@ -1428,4 +1428,43 @@ fn generic_path_only_refuses_a_catalog_and_the_repeat_settings() {
         .expect("the option exists")
         .get_help_heading();
     assert_eq!(heading, Some("Advanced"));
+}
+
+/// **Parameters fitted without duplicated segments are refused**: they describe each sample without the
+/// segments it carries duplicated, and this command would call it there from all its reads.
+#[test]
+fn parameters_fitted_without_duplicated_segments_are_refused() {
+    let (_reference_dir, _zeta_dir, _alpha_dir, args) = a_cohort_on_disk();
+    run_call_from_alignments(&args).expect("the defaults run");
+    let parameters = crate::cli::calling_run::parameters_the_run_logged(&args.output, None);
+    let again = CallFromAlignmentsArgs {
+        parameters: Some(parameters.clone()),
+        defaults: false,
+        calling: crate::cli::calling_run::CallingFlags {
+            force: true,
+            ..args.calling.clone()
+        },
+        ..args.clone()
+    };
+    run_call_from_alignments(&again).expect("parameters fitted without one");
+
+    let text = std::fs::read_to_string(&parameters).expect("the parameters file");
+    let mut file = ParametersFile::from_toml(&text).expect("a parameters file");
+    file.autozygosity = Some(crate::calling::parameters_file::Autozygosity {
+        segments_file: Some("0123456789abcdef".to_owned()),
+        by_sample: Vec::new(),
+    });
+    std::fs::write(&parameters, file.to_toml()).expect("rewritten");
+    let refused = run_call_from_alignments(&again).expect_err("fitted without the segments");
+    assert!(
+        matches!(
+            refused,
+            CallFromAlignmentsCliError::FittedWithoutDuplicatedSegments { .. }
+        ),
+        "{refused:?}"
+    );
+    let refused = refused.to_string();
+    for part in ["pvc call-from-psps", "--no-duplicated-segments"] {
+        assert!(refused.contains(part), "{refused}");
+    }
 }

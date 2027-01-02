@@ -24,6 +24,31 @@ fn a_directory_with_no_resume_point_is_refused() {
     assert!(!output.exists());
 }
 
+/// **A directory that holds no resume point is left as it was**, without `--keep-tmp-on-error`
+/// too. `pvc resume-calling --scratch-dir <the run's output directory>` removed that directory
+/// and everything in it on its way out of "cannot be resumed" (review of 2026-12-25: a
+/// directory of VCFs, logs and a parameters file on rick).
+#[test]
+fn a_directory_with_no_resume_point_is_not_removed() {
+    let parent = tempfile::tempdir().expect("a temporary directory");
+    let given = parent.path().join("results");
+    std::fs::create_dir(&given).expect("the test's directory");
+    let kept = given.join("calls.vcf.gz");
+    std::fs::write(&kept, b"somebody's calls").expect("the test's file");
+    let failed = run_resume_calling(&ResumeCallingArgs {
+        scratch_dir: given.clone(),
+        output: parent.path().join("resumed.vcf"),
+        log: Some(parent.path().join("resumed.log")),
+        ..no_resume_options()
+    })
+    .expect_err("nothing to resume");
+    assert!(matches!(failed, ResumeCallingCliError::NotResumable { .. }));
+    assert!(
+        kept.is_file(),
+        "the directory given held no resume point and was removed with what it held"
+    );
+}
+
 /// **A scratch directory that is not there is refused** as such.
 #[test]
 fn a_scratch_directory_that_is_not_there_is_refused() {

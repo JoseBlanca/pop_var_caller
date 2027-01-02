@@ -25,6 +25,16 @@ alone cannot show whether it carries too few heterozygotes, so with one sample F
 marked `defaulted` in the file. If you prefer another value, state it with
 `estimate-parameters --inbreeding F`.
 
+**The F of the file is one value for the whole genome of a sample.**
+`estimate-parameters` also looks for the stretches of each sample's genome that are inbred, the
+inbreeding segments, and inside and outside them `call-from-psps` uses its own values instead of
+this one ([Methods § 7](methods.md#inbreeding-segments)). It stores the segments in a file beside
+the parameters file, named after it with `.autozygosity_segments.tsv` added, and writes what it
+estimated for each sample into the parameters file, as the `[autozygosity]` section. For this it
+reads the records of the psps once, after estimating the other parameters, and in the same pass
+it estimates the rows of the `[misplacement]` section of the samples with fewer than 15 reads a
+position. `call-from-psps` does not change the parameters file.
+
 With one sample, pvc estimates which lengths each class of repeat carries, but not how much that
 varies from one repeat to the next. That variation is written as the *between-repeat share*, a
 number between 0 and 1 that grows as the lengths vary more; with one sample it is held at 1/2,
@@ -69,7 +79,10 @@ section.
 
 ## Changing a value
 
-Edit the file and pass it to the calling step with `--parameters`. To change one built-in value in
+Edit the file and pass it to the calling step with `--parameters`. If the file has inbreeding
+segments beside it, `call-from-psps` then refuses it, because the segments were estimated with
+the values the file had before the edit: add `--no-inbreeding-segments`, and every sample is
+called with its genome-wide F. To change one built-in value in
 direct mode, run once without `--parameters`. The log of that run contains the values it used,
 between the lines `# ---- parameters file begins ----` and `# ---- parameters file ends ----`.
 That block is itself a valid parameters file: copy it out, edit it and pass it back with

@@ -5,15 +5,25 @@
 # catalog and a fitted parameters file give a defect somewhere to show up.
 #
 #   fit       estimate-parameters at 1 thread and at each of THREAD_COUNTS, and with the psps
-#             reversed: the same parameters file
+#             reversed: the same parameters file and the same segments file, which
+#             estimate-parameters writes beside it
 #   psp       call-from-psps at 1 thread, at each of THREAD_COUNTS, with the psps reversed, and
 #             with a narrow locus-building region: the same VCF
 #   direct    call-from-alignments at 1 thread, at each of THREAD_COUNTS, and with the alignments
-#             reversed: the same VCF; and with the fitted parameters, psp mode's VCF
-#   regions   call-from-alignments over the whole BED, and once per BED line with the results
-#             joined: the same records. Only with the hidden-dup filter off (--hidden-dup-fdr 0),
-#             whose false-discovery rate is a genome-wide quantity and so legitimately depends on
-#             what else was called.
+#             reversed: the same VCF; and with parameters fitted without looking for duplicated
+#             segments (--no-duplicated-segments), the VCF of psp mode called without the
+#             inbreeding segments (--no-inbreeding-segments): the direct route has neither
+#   regions   call-from-psps with the fitted parameters over every region, and once per BED line
+#             with the results joined: the same records. Only with the hidden-dup filter off
+#             (--hidden-dup-fdr 0), whose false-discovery rate is a genome-wide quantity and so
+#             legitimately depends on what else was called. The segments are on:
+#             estimate-parameters found them over everything the psps cover, so a run over
+#             one BED line reads the segments a run over every line reads. Not on the direct route: it
+#             measures the base-quality recalibration and the fragment bound on the reads it
+#             calls, so one BED line is scored with numbers measured on that line alone.
+#             BED lines that meet inside a repeat region each call that repeat (by design,
+#             `grown_over_str_ground`), so the joined runs then hold it twice: cut the BED
+#             outside repeats.
 #
 # **Several thread counts, not one.** How the ground is cut into building regions depends on the
 # thread count (`round_shape_for`), so a defect at a region's edge shows at some counts and not
@@ -131,22 +141,34 @@ psp_reversed=()
 for ((i = ${#psp_files[@]} - 1; i >= 0; i--)); do psp_reversed+=("${psp_files[i]}"); done
 
 echo "=== fit ==="
+segments_suffix=.segments.tsv
+fit_extra=""
 fit() {
   local name=$1 nthreads=$2; shift 2
+  # shellcheck disable=SC2086
   "$bin" estimate-parameters --reference "$reference" --catalog "$catalog" \
     $(as_args --psp "$@") --threads "$nthreads" \
-    --output "$out/$name.parameters.toml" --log "$out/$name.fit.log" --force \
+    $fit_extra --output "$out/$name.parameters.toml" --log "$out/$name.fit.log" --force \
     > "$out/$name.fit.stdout" 2>&1
 }
 fit fit_t1 1 "${psp_files[@]}"
 for n in "${thread_counts[@]}"; do
   fit "fit_t$n" "$n" "${psp_files[@]}"
   compare "fit: 1 thread vs $n" "$out/fit_t1.parameters.toml" "$out/fit_t$n.parameters.toml"
+  compare "fit: segments, 1 thread vs $n" \
+    "$out/fit_t1.parameters.toml$segments_suffix" "$out/fit_t$n.parameters.toml$segments_suffix"
 done
+# Calling looks for the segments file beside the parameters file, under its name: copy both.
 cp "$out/fit_t$threads.parameters.toml" "$out/fit_tn.parameters.toml"
+cp "$out/fit_t$threads.parameters.toml$segments_suffix" "$out/fit_tn.parameters.toml$segments_suffix"
 fit fit_reversed "$threads" "${psp_reversed[@]}"
 compare "fit: psps reversed" "$out/fit_tn.parameters.toml" "$out/fit_reversed.parameters.toml"
+compare "fit: segments, psps reversed" \
+  "$out/fit_tn.parameters.toml$segments_suffix" "$out/fit_reversed.parameters.toml$segments_suffix"
 parameters=$out/fit_tn.parameters.toml
+# For the direct route, which cannot leave a sample out of its duplicated segments.
+fit_extra=--no-duplicated-segments fit fit_whole "$threads" "${psp_files[@]}"
+parameters_whole=$out/fit_whole.parameters.toml
 
 echo "=== psp mode ==="
 call_psps() {
@@ -185,21 +207,32 @@ for n in "${thread_counts[@]}"; do
 done
 cp "$out/direct_t$threads.vcf" "$out/direct_tn.vcf"
 call_direct direct_reversed "$threads" "--defaults --regions $regions" "${reversed[@]}"
-call_direct direct_fitted "$threads" "--parameters $parameters --regions $regions" \
+call_direct direct_fitted "$threads" "--parameters $parameters_whole --regions $regions" \
   "${alignments[@]}"
 compare "direct: alignments reversed" "$out/direct_tn.vcf" "$out/direct_reversed.vcf" vcf
-compare "direct vs psp mode, fitted parameters" "$out/psp_tn.vcf" "$out/direct_fitted.vcf" vcf
+# Against a psp run without any segments: call-from-alignments has none, and a cohort
+# with inbred samples is called differently with them by design (63 tomato accessions: 1,497
+# lines apart with them, none without).
+parameters=$parameters_whole call_psps psp_no_segments "$threads" "--no-inbreeding-segments" "${psp_files[@]}"
+compare "direct vs psp mode, fitted parameters, no inbreeding segments" \
+  "$out/psp_no_segments.vcf" "$out/direct_fitted.vcf" vcf
 
 echo "=== regions ==="
-call_direct regions_whole "$threads" "--defaults --hidden-dup-fdr 0 --regions $regions" \
-  "${alignments[@]}"
+# On the psp route, with the fitted parameters: the direct route measures the base-quality
+# recalibration and the fragment bound on the reads of the ground it calls, so a run over one BED
+# line scores its reads with numbers measured on that line alone, and differs by design. The
+# segments are on: they were found once, by estimate-parameters, over everything.
+regions_psps() {
+  local name=$1 extra=$2
+  call_psps "$name" "$threads" "--hidden-dup-fdr 0 $extra" "${psp_files[@]}"
+}
+regions_psps regions_whole ""
 mkdir -p "$out/regions_split"
 line=0
 while read -r contig start end _; do
   line=$((line + 1))
   printf '%s\t%s\t%s\n' "$contig" "$start" "$end" > "$out/regions_split/$line.bed"
-  call_direct "regions_split/$line" "$threads" \
-    "--defaults --hidden-dup-fdr 0 --regions $out/regions_split/$line.bed" "${alignments[@]}"
+  regions_psps "regions_split/$line" "--regions $out/regions_split/$line.bed"
 done < <(grep -v '^#\|^track\|^browser' "$regions")
 # The joined file takes the header of the first piece; the records are each piece's, put in the
 # order a whole run writes them — contigs as the header's `##contig` lines list them, then by

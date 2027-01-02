@@ -31,12 +31,13 @@ use std::collections::BTreeMap;
 
 use crate::calling::parameters_file::{
     CensusIdentity, DepthRuleSettings, FittedDensity, FittedDuplicatedPositions,
-    InformationalNumber, PairedNumber, ParametersFile, ReadsBehindEachCalibration,
-    RepeatTractsLeftOut, SeedRung, SnpIndelFitAsReturned, SnpIndelFitReadGroupRow,
-    SnpIndelFitSampleRow, SnpIndelFitStart, StartOutcome, StutterTailPeriodRow,
-    StutterTailRuleSettings, TractsLeftOutRow,
+    InformationalNumber, PairedNumber, ParametersFile, PopulationStructure,
+    ReadsBehindEachCalibration, RepeatTractsLeftOut, SeedRung, SnpIndelFitAsReturned,
+    SnpIndelFitReadGroupRow, SnpIndelFitSampleRow, SnpIndelFitStart, StartOutcome,
+    StutterTailPeriodRow, StutterTailRuleSettings, TractsLeftOutRow,
 };
 use crate::calling::run_parameters::RunParameters;
+use crate::genetic_groups::{GroupFit, GroupMembership, GroupOutcome};
 use crate::misread_context::MisreadTable;
 use crate::parameter_estimation::calibration::MintedReadErrors;
 use crate::parameter_estimation::joint::census::{
@@ -387,16 +388,18 @@ pub fn every_read_group_pooled(cohort: &CohortCensusEvidence) -> BTreeMap<ReadGr
 ///
 /// # The base-quality calibration, and where its two halves come from
 ///
-/// A library's calibration is fitted from two numbers together: the error rate the run measured,
-/// and what the library's own base qualities claimed — Σ over reads of `ln P(this read is
-/// wrong)`, with the count it ran over. **`assemble` refuses one without the other**, and says
-/// why: they come from one pass over one set of reads.
+/// **Since 2026-12-09 every library's calibration is a multiplier of 1, warranted
+/// `recalibrated`**: each read was charged its read group's base-quality recalibration table
+/// when it was walked (`base_quality_recalibration.md` §3.4), so `assemble` no longer builds a
+/// scale from the two numbers below. It still takes them together: the error rate the run
+/// measured, and what the library's own base qualities claimed — Σ over reads of `ln P(this
+/// read is wrong)`, with the count it ran over. **`assemble` refuses one without the other**, and
+/// says why: they come from one pass over one set of reads.
 ///
 /// The rate comes from this fit. The totals come from the census, which accumulates them as the
 /// loci go past — the same accumulator the per-sample calibration pre-pass uses, with its unit
 /// unchanged. **A read group whose census accumulated nothing is left out of both maps**, so the
-/// pair stays whole and that library takes the defaulted calibration rather than a fitted rate
-/// with no evidence behind it.
+/// pair stays whole.
 ///
 /// `inbreeding` is one coefficient a sample **in the run's own sample order**, already resolved
 /// against the ladder in
@@ -525,6 +528,17 @@ pub fn parameters_from_the_fit(
         ploidy,
     )
     .with_misread_after_runs(misread_after_runs_of(cohort))
+    // **Calling builds each sample's prior from the groups it shares with the others**
+    // (`cohort_groups_prior.md` §4); where the fit found one group, or did not run, every sample
+    // is wholly in that one, which is the cohort pooled.
+    .with_group_membership(
+        fit.generic
+            .genetic_groups
+            .as_ref()
+            .and_then(GroupFit::membership)
+            .cloned()
+            .unwrap_or_else(GroupMembership::whole_cohort),
+    )
 }
 
 /// **Each read group's misread table after runs, fitted from its census counts**
@@ -644,6 +658,58 @@ pub fn parameters_file_of(
     file.with_what_the_data_determine(fitted_density, duplicated_positions)
         .with_repeat_tracts_left_out(Some(the_tracts_left_out_as_written(tracts_left_out)))
         .with_snp_indel_fit(Some(the_fit_as_returned(snp_indel_fit)))
+        .with_population_structure_report(
+            snp_indel_fit
+                .genetic_groups
+                .as_ref()
+                .map(the_population_structure_report),
+        )
+}
+
+/// **What the group fit found, for `[population_structure]`'s reader**: why there is one group,
+/// the markers, the eigenvalues against the noise edge, and how the share fit ended. The shares
+/// come from the run's parameters ([`ParametersFile::with_population_structure_report`]).
+fn the_population_structure_report(fit: &GroupFit) -> PopulationStructure {
+    let (reason, rounds, converged) = match &fit.outcome {
+        GroupOutcome::OneGroup(reason) => (Some(reason.to_string()), None, None),
+        GroupOutcome::Groups {
+            rounds, converged, ..
+        } => (None, Some(*rounds), Some(*converged)),
+    };
+    PopulationStructure {
+        groups: u32::try_from(fit.group_count()).expect("a handful of groups"),
+        reason,
+        markers: fit.markers.map(|markers| markers as u64),
+        // Three decimals: the ratio says how far above noise an axis stands, not its digits.
+        eigenvalues_over_noise_edge: fit
+            .axes
+            .as_ref()
+            .filter(|axes| axes.noise_edge.is_finite() && axes.noise_edge > 0.0)
+            .map(|axes| {
+                axes.leading_eigenvalues
+                    .iter()
+                    .map(|value| (value / axes.noise_edge * 1e3).round() / 1e3)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        rounds,
+        converged,
+        inbreeding_against_groups: matches!(&fit.outcome, GroupOutcome::Groups { .. })
+            .then_some(true),
+        merged: (fit.merged > 0).then(|| u32::try_from(fit.merged).expect("a handful of merges")),
+        // Three decimals: an F_ST from a few thousand markers.
+        fst_between_groups: fit
+            .pairs
+            .iter()
+            .map(|pair| (pair.fst * 1e3).round() / 1e3)
+            .collect(),
+        break_even_fst: fit
+            .pairs
+            .iter()
+            .map(|pair| (pair.break_even * 1e3).round() / 1e3)
+            .collect(),
+        by_sample: Vec::new(),
+    }
 }
 
 /// **The SNP/indel fit's own numbers, unconverted** (`[snp_indel_fit]`): what a later fit of the
@@ -1220,36 +1286,37 @@ mod writing_the_parameters_file {
         }
     }
 
-    /// **The base-quality calibration is fitted, and the file says which library's it is.**
+    /// **The base-quality calibration says where it came from: every library's is the
+    /// recalibration's.**
     ///
-    /// Both halves are present: the rate from this fit, the minted totals from the census. A
-    /// library whose census accumulated nothing is left out of both maps and takes the defaulted
-    /// calibration — never a fitted rate with no evidence behind it.
+    /// Since 2026-12-09 the census fit's rates and minted totals no longer set a multiplier: each
+    /// read was charged its read group's recalibration table when it was walked, so every row is
+    /// 1, `recalibrated`, with no count and no error drawn from the fitted rate — whether or not
+    /// the library's census accumulated both halves.
     #[test]
     fn the_base_quality_calibration_says_where_it_came_from() {
-        let (_parameters, file) = a_fitted_cohorts_parameters();
+        let (parameters, file) = a_fitted_cohorts_parameters();
 
         assert!(!file.base_quality_calibration.by_read_group.is_empty());
+        assert_eq!(
+            file.base_quality_calibration.by_read_group.len(),
+            parameters.calibration_by_read_group().len(),
+            "one row a library"
+        );
         for row in &file.base_quality_calibration.by_read_group {
-            assert!(
-                matches!(
-                    row.error_probability_multiplier.warrant,
-                    Warrant::FittedHere | Warrant::Defaulted,
+            let multiplier = &row.error_probability_multiplier;
+            assert_eq!(
+                (
+                    multiplier.value,
+                    multiplier.warrant,
+                    multiplier.observations,
+                    multiplier.standard_error
                 ),
-                "a calibration is either fitted from this library's own evidence or honestly \
-                 defaulted, never anything else: {:?}",
-                row.error_probability_multiplier.warrant,
+                (1.0, Warrant::Recalibrated, None, None),
+                "read group {}: the recalibration's multiplier, resting on no fitted rate",
+                row.read_group,
             );
         }
-        assert!(
-            file.base_quality_calibration
-                .by_read_group
-                .iter()
-                .any(|row| row.error_probability_multiplier.warrant == Warrant::FittedHere),
-            "at least one library of the fixture has both halves, so at least one calibration \
-             is fitted — otherwise this route still cannot produce one and the change did \
-             nothing",
-        );
     }
 
     /// **The file names the census these numbers were fitted from**, term by term — which is
@@ -1473,16 +1540,17 @@ mod a_sample_with_repeat_tracts_only {
     };
     use crate::repeat_catalog::StrRepeatCriteria;
 
-    /// **Its read group and its sample are written `defaulted`, from nothing, with no error — and
-    /// the run gets that far.** Four drawn samples and a fifth with one repeat-tract section. The
-    /// census sums what a library's qualities claimed at ordinary positions only, so the fifth
-    /// read group has no totals, while the drawn four are given some. Before 2026-10-06 the run
-    /// stopped assembling at that read group with a panic; now it takes the defaulted multiplier of
-    /// one, beside the four fitted ones. Its sample's inbreeding coefficient is the default,
-    /// `defaulted`, where it was a fitted number no read informed. The drawn samples keep fitted
-    /// coefficients with errors.
+    /// **Its read group is written `recalibrated` and its sample `defaulted`, from nothing, with
+    /// no error — and the run gets that far.** Four drawn samples and a fifth with one
+    /// repeat-tract section. The census sums what a library's qualities claimed at ordinary
+    /// positions only, so the fifth read group has no totals, while the drawn four are given some.
+    /// Before 2026-10-06 the run stopped assembling at that read group with a panic; it then took
+    /// the defaulted multiplier beside the four fitted ones, and since 2026-12-09 all five take the
+    /// recalibration's multiplier of 1, totals or not. Its sample's inbreeding coefficient is the
+    /// default, `defaulted`, where it was a fitted number no read informed. The drawn samples keep
+    /// fitted coefficients with errors.
     #[test]
-    fn its_read_group_and_its_coefficient_are_written_defaulted() {
+    fn its_read_group_is_written_recalibrated_and_its_coefficient_defaulted() {
         let mut drawn = draw_cohort(
             4,
             2_000,
@@ -1498,8 +1566,9 @@ mod a_sample_with_repeat_tracts_only {
             0x5EED_0E20_0000_0002,
         );
         // **Real claimed-error totals for the four drawn read groups** — a thousand reads at Q30
-        // each — so that their rates make fitted multipliers beside the fifth's defaulted one. Drawn
-        // samples are built without any.
+        // each — so that four read groups have both halves and the fifth has none: before
+        // 2026-12-09 that made four fitted multipliers beside a defaulted one, and now all five must
+        // come out the same. Drawn samples are built without any.
         drawn.samples = std::mem::take(&mut drawn.samples)
             .into_iter()
             .enumerate()
@@ -1576,18 +1645,13 @@ mod a_sample_with_repeat_tracts_only {
             crate::types::Ploidy::try_new(2).expect("diploid"),
             SequencingBatches::all_together_over(cohort.read_groups().len(), cohort.len()),
         );
-        assert_eq!(
-            parameters.calibration_by_read_group()[4],
-            ReadGroupCalibration::defaulted()
-        );
-        for group in 0..4 {
-            let fitted = parameters.calibration_by_read_group()[group];
+        assert_eq!(parameters.calibration_by_read_group().len(), 5);
+        for group in 0..5 {
             assert_eq!(
-                fitted.provenance,
-                Provenance::FittedHere,
-                "read group {group}"
+                parameters.calibration_by_read_group()[group],
+                ReadGroupCalibration::recalibrated(),
+                "read group {group}, with minted totals or without"
             );
-            assert!(fitted.scale_standard_error.is_some(), "read group {group}");
         }
 
         let file = parameters_file_of(
@@ -1609,12 +1673,7 @@ mod a_sample_with_repeat_tracts_only {
                 multiplier.observations,
                 multiplier.standard_error
             ),
-            (
-                crate::calling::likelihood::DEFAULT_ERROR_PROBABILITY_MULTIPLIER,
-                Warrant::Defaulted,
-                None,
-                None
-            )
+            (1.0, Warrant::Recalibrated, None, None)
         );
         let coefficient = |sample: &str| {
             file.inbreeding

@@ -15,11 +15,16 @@
 //!   region*: a repeat tract or generic sequence — and the settings that decide it.
 //! - [`read`], [`alignment`] — a decoded read turned into evidence: filtered, prepared,
 //!   left-aligned, and lined up against the reference across repeat tracts.
+//! - [`base_quality_recalibration`] — for each read group, the misread rate measured at each stated
+//!   base quality, which the walk charges in place of the rate the quality states.
 //! - [`locus_generation`] — one sample's loci over those typed regions; [`psp`] — the per-sample
 //!   store (one file per sample) the loci can be written to and the cohort merge, below, reads
 //!   back.
 //! - [`window_coverage`], [`paralog`] — each sample's depth and GC fraction by window, and the
 //!   hidden-duplication filter's statistics built on them.
+//! - [`segment_summary`], [`segment_detection`] — a small summary of each sample in its psp, and each
+//!   sample's duplicated and inbred segments found from a cohort's summaries. No command uses the
+//!   second yet.
 //! - [`parameter_estimation`] — the error rates, heterozygosity and inbreeding the caller runs on,
 //!   measured from the cohort's own loci before anything is called.
 //! - [`misread_context`] — which entry of the misread-after-a-run table a base belongs to: one rule
@@ -96,13 +101,16 @@ mod scanner_parity;
 
 pub mod alignment;
 pub mod bam;
+pub mod base_quality_recalibration;
 pub mod calling;
 pub mod cli;
 pub mod cohort_observation;
 pub mod error_render;
 pub mod fasta;
 pub mod float;
+pub mod genetic_groups;
 pub mod genetics;
+pub mod linear_algebra;
 pub mod locus_generation;
 pub mod memory_limit;
 pub mod misread_context;
@@ -121,8 +129,11 @@ pub mod region_typing;
 pub mod regions;
 pub mod repeat_catalog;
 pub mod run;
+pub mod segment_detection;
+pub mod segment_summary;
 pub mod segmentation_inputs;
 pub mod splitmix;
+pub mod stutter_shares;
 pub mod tandem_repeat;
 pub mod types;
 pub mod vcf;

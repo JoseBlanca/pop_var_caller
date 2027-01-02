@@ -574,6 +574,36 @@ the default is over 300 times the usual depth. At **several hundred reads a posi
 within a small factor: a read group sequenced at 400× will lose ordinary loci to its own depth,
 and a run at that depth has to raise it.
 
+### 4.7 A sample in one of its duplicated segments is left out of the whole locus — 2026-12-31
+
+`call-from-psps` and `estimate-parameters` give the merge each sample's duplicated segments
+([`segments_file.md`](segments_file.md)). Whoever reads the merged loci takes
+ground on which a sample has no record as ground where its reads matched the reference (§4.2). So a
+sample must keep all its records of a locus or none of them. Until 2026-12-31 it lost record by
+record the ones that touched a segment: of a deletion that crossed the segment's end it lost the
+deletion and kept the bases beside it, and was called `0/0` with a depth and a quality.
+
+**The rule: once the whole cohort's records have closed a locus, a sample is left out of it when one
+of its duplicated segments touches any base of the locus.** The closing walk
+([`close.rs`](../../../../src/run/cohort_merge/close.rs)) is the only place that decides it, for SNPs,
+indels and repeats, for calling and for the first pass over the cohort that `estimate-parameters`
+makes. The sample's source drops only records that lie wholly inside one segment, which the rule
+would leave out in any case; that saves decoding them.
+
+**The records of the samples that stay are then closed again.** An allele that only a left-out
+sample showed is no longer there, and the locus may be narrower, fall apart in several, or be too
+quiet to build (§4.3). With nobody left it is too quiet. What comes out is what a cohort without
+those samples would give over that ground.
+
+**The builder's region is still decided by where the whole cohort's locus began** (§6.2). A locus
+closed again can begin further on, even in the next builder's region, and must be built once.
+For the same reason a cover draws the samples half a coverage window past the last locus that begins
+in its region (§6.4), and not past the region's end only: the first base of a locus closed again is
+somewhere inside the locus it was part of, and its coverage window has to be there.
+
+**Without segments, or in a cohort where no sample has one,** the walk hands out each locus after
+one look at an empty list.
+
 ---
 
 ## 5. There are no safe places to cut, and none are looked for

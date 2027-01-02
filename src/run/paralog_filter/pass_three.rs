@@ -369,44 +369,71 @@ fn prepare_one(
         _ => false,
     };
 
-    let line = if flank_record_needed == Some(false)
-        || ((flagged || foreign) && !tag_instead_of_dropping)
-    {
-        None
-    } else {
-        // **What decides the fields is whether the record was scored — a finite ratio** (spec
-        // §3.5). An unscored record gets neither, because it has nothing to report.
-        let mut info_to_add: Vec<String> = Vec::new();
-        if ratio.is_finite() {
-            info_to_add.push(format!("PARALOG_LR={:.*}", PARALOG_RATIO_DECIMALS, ratio));
-            // **The probability can be missing where the ratio is not.** It needs the run's
-            // fitted duplication rate to be a rate — strictly between none and all — and a run
-            // that fitted 0 or 1 has no log-odds to add. The copied calibration answers `None`
-            // there rather than a saturated 0 or 1, and the field is then simply absent.
-            if let Some(posterior) = posterior {
-                info_to_add.push(format!(
-                    "PARALOG_POST={:.*}",
-                    PARALOG_POSTERIOR_DECIMALS, posterior
-                ));
-            }
+    // **The share-of-pairs rule** (research, off by default): the samples at least half of whose
+    // variant read pairs carry an uncalled shared difference, on a record no other verdict
+    // removes. Judged against the same records as the rule above.
+    let share_action = super::shared_differences::share_action_in_force();
+    let held_by_share = match (&verdicts.shared_differences, share_action) {
+        (Some((_, places)), Some(_))
+            if !flagged
+                && !foreign
+                && entry.window_record_offset.is_none()
+                && !entry.is_repeat_tract =>
+        {
+            super::shared_differences::samples_held_by_share(
+                &entry.het_shared_differences,
+                entry.contig.get(),
+                places,
+                |other| verdict_at(verdicts, other).0,
+            )
         }
-        let filter_to_add = if flagged {
-            Some(HIDDEN_PARALOG_FILTER_ID)
+        _ => Vec::new(),
+    };
+
+    let line =
+        if flank_record_needed == Some(false) || ((flagged || foreign) && !tag_instead_of_dropping)
+        {
+            None
         } else {
-            foreign.then_some(FOREIGN_DIFFERENCE_FILTER_ID)
-        };
-        Some(
-            rewrite_filter_and_info(&entry.line, filter_to_add, &info_to_add).map_err(
-                |source| PassThreeError::Patch {
+            // **What decides the fields is whether the record was scored — a finite ratio** (spec
+            // §3.5). An unscored record gets neither, because it has nothing to report.
+            let mut info_to_add: Vec<String> = Vec::new();
+            if ratio.is_finite() {
+                info_to_add.push(format!("PARALOG_LR={:.*}", PARALOG_RATIO_DECIMALS, ratio));
+                // **The probability can be missing where the ratio is not.** It needs the run's
+                // fitted duplication rate to be a rate — strictly between none and all — and a run
+                // that fitted 0 or 1 has no log-odds to add. The copied calibration answers `None`
+                // there rather than a saturated 0 or 1, and the field is then simply absent.
+                if let Some(posterior) = posterior {
+                    info_to_add.push(format!(
+                        "PARALOG_POST={:.*}",
+                        PARALOG_POSTERIOR_DECIMALS, posterior
+                    ));
+                }
+            }
+            if !held_by_share.is_empty() {
+                info_to_add.push(format!("FOREIGN_SHARE={}", held_by_share.len()));
+            }
+            let filter_to_add = if flagged {
+                Some(HIDDEN_PARALOG_FILTER_ID)
+            } else {
+                foreign.then_some(FOREIGN_DIFFERENCE_FILTER_ID)
+            };
+            let patched = rewrite_filter_and_info(&entry.line, filter_to_add, &info_to_add)
+                .map_err(|source| PassThreeError::Patch {
                     contig: entry.contig.get(),
                     position: entry.position.get(),
                     // Counting from one, because it is a place in a file a person will look for.
                     ordinal: index as u64 + 1,
                     source,
-                },
-            )?,
-        )
-    };
+                })?;
+            Some(match share_action {
+                Some(action) if !held_by_share.is_empty() => {
+                    super::shared_differences::rewrite_genotypes(&patched, &held_by_share, action)
+                }
+                _ => patched,
+            })
+        };
 
     Ok(PreparedRecord {
         flank_record_needed,

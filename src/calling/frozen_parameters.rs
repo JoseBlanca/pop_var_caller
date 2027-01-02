@@ -1,8 +1,10 @@
 //! [`FrozenParameters`]: everything the parameter pre-pass fitted, borrowed once for the whole
 //! run.
 
-use crate::calling::genotype_prior::SpectrumSeed;
+use crate::calling::genotype_prior::{GroupMembership, SpectrumSeed, WHOLE_COHORT};
 use crate::calling::likelihood::ssr::RepeatTractOutlierWeight;
+use crate::calling::local_inbreeding::LocalInbreeding;
+use crate::calling::read_stray::ReadStrayParameters;
 use crate::calling::{ContaminationView, ReadGroupCalibration};
 use crate::misread_context::MisreadTable;
 use crate::parameter_estimation::Estimate;
@@ -84,6 +86,19 @@ pub struct FrozenParameters<'a> {
     /// **Each read group's misread table after runs** (`str_context_error_fit.md` §6); a read
     /// group absent from it scores under [`MisreadTable::defaults`].
     misread_tables: &'a BTreeMap<ReadGroupId, MisreadTable>,
+    /// **Each sample's share in each of the cohort's genetic groups**
+    /// (`doc/devel/ng/impl_plan/cohort_groups_prior.md` §4). One group holding every sample unless
+    /// a constructor is told otherwise ([`Self::with_group_membership`]); the prior's cohort term
+    /// is then the pooled leave-one-out sum.
+    group_membership: &'a GroupMembership,
+    /// **Each sample's coefficient along its genome, where the windowed inbreeding ran**; calling
+    /// takes it in place of [`Self::inbreeding_coefficient_by_sample`]. `None` unless a
+    /// constructor is told otherwise ([`Self::with_local_inbreeding`]).
+    local_inbreeding: Option<&'a LocalInbreeding>,
+    /// **Each read group's misplacement table and foreign share**, where the run scores under
+    /// the read-stray model (`read_stray.md`). `None` unless a constructor is told otherwise
+    /// ([`Self::with_read_stray`]).
+    read_stray: Option<&'a ReadStrayParameters>,
 }
 
 /// No read group's own misread table: what a view built without one points at.
@@ -310,6 +325,9 @@ impl<'a> FrozenParameters<'a> {
             ploidy,
             repeat_tract_outlier_weight: RepeatTractOutlierWeight::defaulted(),
             misread_tables: &NO_MISREAD_TABLES,
+            group_membership: &WHOLE_COHORT,
+            local_inbreeding: None,
+            read_stray: None,
         }
     }
 
@@ -351,6 +369,70 @@ impl<'a> FrozenParameters<'a> {
     pub fn with_misread_tables(mut self, tables: &'a BTreeMap<ReadGroupId, MisreadTable>) -> Self {
         self.misread_tables = tables;
         self
+    }
+
+    /// **Build each sample's prior from its own genetic groups**; with
+    /// [`GroupMembership::whole_cohort`], from the cohort pooled.
+    ///
+    /// # Panics
+    ///
+    /// When the membership covers a different number of samples than the run has.
+    #[must_use]
+    pub fn with_group_membership(mut self, membership: &'a GroupMembership) -> Self {
+        assert!(
+            membership.covers(self.inbreeding_coefficient_by_sample.len()),
+            "the group membership covers {:?} samples and the run has {}; it is read by the \
+             run's own sample index, so the two lists describe different runs",
+            membership.table_sample_count(),
+            self.inbreeding_coefficient_by_sample.len()
+        );
+        self.group_membership = membership;
+        self
+    }
+
+    /// **Each sample's share in each genetic group**: one group holding every sample where the
+    /// cohort is not split.
+    #[inline]
+    #[must_use]
+    pub fn group_membership(&self) -> &'a GroupMembership {
+        self.group_membership
+    }
+
+    /// **Call with each sample's coefficient along its genome**, or with the genome-wide ones
+    /// where `None`; what [`RunParameters::view`] passes on.
+    ///
+    /// [`RunParameters::view`]: super::run_parameters::RunParameters::view
+    #[inline]
+    #[must_use]
+    pub fn with_local_inbreeding(mut self, source: Option<&'a LocalInbreeding>) -> Self {
+        self.local_inbreeding = source;
+        self
+    }
+
+    /// **Score under the read-stray model** with these tables, or as principled where `None`;
+    /// what [`RunParameters::view`] passes on.
+    ///
+    /// [`RunParameters::view`]: super::run_parameters::RunParameters::view
+    #[inline]
+    #[must_use]
+    pub fn with_read_stray(mut self, source: Option<&'a ReadStrayParameters>) -> Self {
+        self.read_stray = source;
+        self
+    }
+
+    /// **Each read group's misplacement table and foreign share**, where the run scores under
+    /// the read-stray model.
+    #[inline]
+    #[must_use]
+    pub fn read_stray(&self) -> Option<&'a ReadStrayParameters> {
+        self.read_stray
+    }
+
+    /// **Each sample's coefficient along its genome**, where the windowed inbreeding ran.
+    #[inline]
+    #[must_use]
+    pub fn local_inbreeding(&self) -> Option<&'a LocalInbreeding> {
+        self.local_inbreeding
     }
 
     /// **The misread table a read group's reads are scored under at repeat tracts**: its own,

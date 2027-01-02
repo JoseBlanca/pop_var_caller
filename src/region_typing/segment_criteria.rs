@@ -85,6 +85,8 @@
 //!    any locus whose flank clamped to zero — a tract with no anchor. Arithmetic
 //!    only; production embeds the bases here, and ng does not (above).
 
+use std::sync::Arc;
+
 use std::fmt;
 
 use crate::tandem_repeat::{PeriodRange, RepeatInterval};
@@ -141,8 +143,8 @@ pub enum SsrSegmentError {
 /// accessors are infallible by construction.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SsrSegment {
-    /// Contig name.
-    chrom: Box<str>,
+    /// Contig name. Shared, because a genome's segments name a few contigs millions of times.
+    chrom: Arc<str>,
     /// Tract start (1-based, inclusive).
     start: u64,
     /// Tract end (1-based, inclusive).
@@ -161,7 +163,7 @@ impl SsrSegment {
     /// arithmetic on detector output, and an off-by-one here is a *wrong locus,
     /// not a crash*.
     pub fn new(
-        chrom: Box<str>,
+        chrom: Arc<str>,
         start: u64,
         end: u64,
         motif: Motif,
@@ -186,6 +188,11 @@ impl SsrSegment {
     #[inline]
     pub fn chrom(&self) -> &str {
         &self.chrom
+    }
+
+    /// The contig name, sharing this segment's copy.
+    pub fn shared_chrom(&self) -> Arc<str> {
+        Arc::clone(&self.chrom)
     }
 
     /// Tract start (1-based, inclusive).
@@ -1239,13 +1246,7 @@ fn finish_locus(
     // hence two panics here, a second margin on the caller's fetch, and a second
     // reference read per window. All of it served a payload nothing consumed.
 
-    match SsrSegment::new(
-        chrom.to_string().into_boxed_str(),
-        tract_start,
-        tract_end,
-        motif,
-        purity,
-    ) {
+    match SsrSegment::new(chrom.into(), tract_start, tract_end, motif, purity) {
         Ok(locus) => Ok(locus),
         // Unreachable: every gate above guarantees the invariants (`minimal_trim`
         // gives `st < en`, so `tract_start <= tract_end`; `recompute_purity` returns

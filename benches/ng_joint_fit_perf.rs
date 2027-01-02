@@ -312,9 +312,10 @@ const FEWEST_INFORMATION_PASSES: usize = 7;
 ///   short of [`JUDGING_PASSES`]; on these draws it is ten, which the setup checks, and the fit is
 ///   deterministic, so every iteration times the same passes. A drawn cohort that converged at
 ///   pass 5 would time a different amount of work in every tree whose numbers moved.
-/// - Contamination is off. It runs once, after the alternation, and is not the code this group
-///   watches; at ten passes it would hold a far larger share of a timed fit than of a production
-///   one (see [`PASSES`] for the same caveat on the group above).
+/// - Contamination is off, as it is by default (`contamination_batches` is `None`). It runs
+///   once, after the alternation, and is not the code this group watches; at ten passes it
+///   would hold a far larger share of a timed fit than of a production one (see [`PASSES`] for
+///   the same caveat on the group above).
 /// - The per-pass trace is on: it is how the setup check finds the first judging pass.
 #[cfg(feature = "bench-fixtures")]
 fn judging_config() -> JointFitConfig {
@@ -322,7 +323,6 @@ fn judging_config() -> JointFitConfig {
         max_passes: JUDGING_PASSES,
         log_likelihood_stillness: f64::INFINITY,
         decrement_threshold: 0.0,
-        estimate_contamination: false,
         pass_trace: true,
         ..generic_config()
     }

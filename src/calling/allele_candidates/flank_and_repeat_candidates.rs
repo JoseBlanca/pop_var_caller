@@ -555,6 +555,7 @@ mod tests {
         }
         .expect("a witness of at least one position");
         PartialObservation {
+            misplacement: crate::types::MisplacementSums::NONE,
             witnessed_in_locus: witnessed,
             read_group: ReadGroupId(0),
             bases: Box::from(bases),
@@ -562,6 +563,7 @@ mod tests {
             q_sum: -1.0,
             sequence_may_run_on_past: None,
             held_flank: (reach == locus_len).then_some(held),
+            classes: crate::read::read_class::ReadClassSplit::none(),
         }
     }
 

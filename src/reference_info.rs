@@ -551,19 +551,24 @@ fn is_base_byte(b: u8) -> bool {
     b.wrapping_sub(0x21) < 0x5e
 }
 
-/// How many leading bytes of `w` are bases. Checked sixteen at a time without an early exit,
-/// so the common case — a whole sequence line — compiles to vector compares.
-#[inline]
+/// How many leading bytes of `w` are bases.
 fn leading_bases(w: &[u8]) -> usize {
+    leading_bytes(w, is_base_byte)
+}
+
+/// How many leading bytes of `w` are `wanted`. Checked sixteen at a time without an early exit,
+/// so the common case — a whole sequence line — compiles to vector compares.
+#[inline(always)]
+pub(crate) fn leading_bytes(w: &[u8], wanted: impl Fn(u8) -> bool) -> usize {
     let (chunks, _) = w.as_chunks::<16>();
     let mut done = 0;
     for chunk in chunks {
-        if !chunk.iter().fold(true, |all, &b| all & is_base_byte(b)) {
+        if !chunk.iter().fold(true, |all, &b| all & wanted(b)) {
             break;
         }
         done += 16;
     }
-    done + w[done..].iter().take_while(|&&b| is_base_byte(b)).count()
+    done + w[done..].iter().take_while(|&&b| wanted(b)).count()
 }
 
 /// Where the pass is in the file's grammar.
