@@ -111,6 +111,7 @@ impl ReadStrayParameters {
 
     /// The same tables with reads from elsewhere scored at `u = 1` in both slots, as before the
     /// 2026-12-14 amendment: for tests that check the tables' plumbing against that row.
+    #[cfg(test)]
     #[must_use]
     pub fn with_uniform_elsewhere(mut self) -> Self {
         self.site_divergence = None;
@@ -219,6 +220,7 @@ impl ReadStrayParameters {
 
     /// Set read group `read_group`'s table from `ln(1 − t_k)` per class code (`None` for a class
     /// without an entry) and its foreign share. For tests.
+    #[cfg(test)]
     pub fn set_read_group(
         &mut self,
         read_group: ReadGroupId,

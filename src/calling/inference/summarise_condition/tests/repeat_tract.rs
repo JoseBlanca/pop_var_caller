@@ -44,7 +44,7 @@ fn call_tract_over(
     let detail = tract_detail();
     let per_sample: Vec<SsrSampleEvidence<'_>> = observations_of_each_sample
         .iter()
-        .map(|observations| SsrSampleEvidence::new(observations, &detail, TEST_TRACT_LEN))
+        .map(|observations| SsrSampleEvidence::new(observations, TEST_TRACT_LEN))
         .collect();
     let evidence = LocusEvidence::ssr(locus_region(), &per_sample, &detail, repeat_counts);
     let inbreeding = vec![outbred(); per_sample.len()];
@@ -119,7 +119,7 @@ fn call_tract_at_threshold(
     let detail = tract_detail();
     let per_sample: Vec<SsrSampleEvidence<'_>> = observations_of_each_sample
         .iter()
-        .map(|observations| SsrSampleEvidence::new(observations, &detail, TEST_TRACT_LEN))
+        .map(|observations| SsrSampleEvidence::new(observations, TEST_TRACT_LEN))
         .collect();
     let repeat_counts = tract_repeat_counts();
     let evidence = LocusEvidence::ssr(locus_region(), &per_sample, &detail, &repeat_counts);
@@ -261,7 +261,7 @@ fn a_one_run_bundle_is_called_as_the_segment_over_its_bases() {
     let per_sample: Vec<SsrSampleEvidence<'_>> = observations
         .iter()
         .map(|observations| {
-            SsrSampleEvidence::of_bundle(
+            SsrSampleEvidence::new(
                 observations,
                 crate::locus_generation::LocusLen::of_region(locus_region()),
             )
@@ -1162,7 +1162,7 @@ fn call_contaminated_tract_under(
     let detail = tract_detail();
     let per_sample: Vec<SsrSampleEvidence<'_>> = observations_of_each_sample
         .iter()
-        .map(|observations| SsrSampleEvidence::new(observations, &detail, TEST_TRACT_LEN))
+        .map(|observations| SsrSampleEvidence::new(observations, TEST_TRACT_LEN))
         .collect();
     let samples = per_sample.len();
     let repeat_counts = tract_repeat_counts();

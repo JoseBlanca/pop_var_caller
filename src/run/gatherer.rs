@@ -92,7 +92,7 @@ pub struct SampleWalkInputs<'a> {
 ///
 /// An [`Iterator`] over the sample's [`SampleLocusObservations`], plus the [`Header`] the
 /// file they belong in will carry — built at [`open`](Self::open), before any record exists.
-/// [`write_psp`](Self::write_psp) is the ordinary way to consume one: it drains the iterator
+/// [`write_psp_and_report`](Self::write_psp_and_report) is the ordinary way to consume one: it drains the iterator
 /// into a [`PspWriter`] record by record.
 ///
 /// **Not `Clone`**, for the walker's reason: it owns one sample's open files and its
@@ -615,19 +615,27 @@ impl SampleObservationGatherer {
 
     #[cfg(test)]
     /// The walk's running tally — current at any point, final once the walk is spent.
-    /// [`write_psp`](Self::write_psp) hands the final tally back, since it consumes the
+    /// [`write_psp_and_report`](Self::write_psp_and_report) hands the final tally back, since it consumes the
     /// gatherer.
     #[must_use]
     pub fn counts(&self) -> &LocusCounts {
         self.loci.counts()
     }
 
+    /// [`write_psp_and_report`](Self::write_psp_and_report), giving only the write totals and the
+    /// walk's final tally.
+    #[cfg(test)]
+    pub fn write_psp(self, path: &Path) -> Result<(WriteStats, LocusCounts), RunError> {
+        self.write_psp_and_report(path)
+            .map(|written| (written.stats, written.counts))
+    }
+
     /// Drain this walk into a psp at `path`: header, every observation as one record, then the
     /// seal — and **the seal carries this sample's census and segment summary as the file's trailer**
     /// (`psp_census_pair.md` §3.1), so one walk makes one file and there is no second path to
     /// name. A walk opened without a census plan seals an empty trailer, which is what every
-    /// psp in this tree carried before. Returns the store's write totals and the walk's final
-    /// tally, side by side — the two halves of a per-sample report.
+    /// psp in this tree carried before. Returns everything a report of the walk needs
+    /// ([`WrittenPsp`]): the walk is consumed here, and nothing can read it afterwards.
     ///
     /// This is spec §5.2's "psp writer consumes the gatherer", whole. The walk is serial and
     /// the records leave in genome order, so the file is the walk — which is what lets
@@ -650,17 +658,6 @@ impl SampleObservationGatherer {
     ///
     /// A census that will not encode ([`RunError::CensusNotEncoded`]) fails before the seal, so
     /// it too leaves no readable psp.
-    pub fn write_psp(self, path: &Path) -> Result<(WriteStats, LocusCounts), RunError> {
-        self.write_psp_and_report(path)
-            .map(|written| (written.stats, written.counts))
-    }
-
-    /// [`write_psp`](Self::write_psp), with everything else a report of the walk needs
-    /// ([`WrittenPsp`]): the walk is consumed here, and nothing can read it afterwards.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`write_psp`](Self::write_psp).
     pub fn write_psp_and_report(mut self, path: &Path) -> Result<WrittenPsp, RunError> {
         let writer = PspWriter::create(path, self.header.clone()).map_err(|source| {
             RunError::PspNotWritten {

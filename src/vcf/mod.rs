@@ -46,11 +46,13 @@ pub mod unrounded_posteriors;
 pub mod writer;
 
 pub use assemble::{LocusEvidenceForOutput, SampleEvidenceForOutput, assemble_record};
+#[cfg(test)]
+pub(crate) use encode::sample_columns;
 pub(crate) use encode::written_position;
 pub use encode::{
     FREQUENCY_DECIMALS, MAPPING_QUALITY_DECIMALS, MISSING_FIELD, PENALTY_DECIMALS,
     QUALITY_DECIMALS, fixed_columns, format_keys, frequency_text, info_column,
-    mapping_quality_text, penalty_text, quality_text, record_line, sample_columns,
+    mapping_quality_text, penalty_text, quality_text, record_line,
 };
 pub use header::{
     FILE_FORMAT, FOREIGN_DIFFERENCE_FILTER_ID, HIDDEN_PARALOG_FILTER_ID, HeaderContig,

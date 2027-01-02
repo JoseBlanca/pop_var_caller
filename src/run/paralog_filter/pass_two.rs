@@ -164,8 +164,8 @@ impl LrHistogramShape {
 /// **What pass two settles for pass three**: how common duplications are in this run, where the
 /// cut falls, and every record's ratio in spill order.
 ///
-/// Spec §3.7's `ParalogVerdicts`, with four additions the run report needs — see
-/// [`Self::records_in_the_fit`], [`Self::ratios_outside_the_histogram`], [`Self::config`] and
+/// Spec §3.7's `ParalogVerdicts`, with three additions the run report needs — see
+/// [`Self::records_in_the_fit`], [`Self::ratios_outside_the_histogram`] and
 /// [`Self::lr_histogram`].
 #[derive(Debug)]
 pub struct ParalogVerdicts {
@@ -200,13 +200,6 @@ pub struct ParalogVerdicts {
     /// move. Nothing acts on this count yet; the plan's D2 and D3 are the runs that report it on
     /// real data.
     pub ratios_outside_the_histogram: u64,
-    /// The rate-fitting knobs the run used — the iteration's start, tolerance and cap, and the
-    /// fallback rate.
-    ///
-    /// **Recorded because they are inherited constants that nothing has re-measured.** Spec §3.1
-    /// says the model's are prototype-tuned on tomato2 and taken as given; a number in that
-    /// position which no run ever prints is a number nobody checks.
-    pub config: CalibrationConfig,
     /// The range and resolution the ratios were binned over.
     pub lr_histogram: LrHistogramShape,
     /// Each record's probability under its own window's duplication rate, and the cut on it,
@@ -566,7 +559,6 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
         ratios,
         records_in_the_fit,
         ratios_outside_the_histogram,
-        config: *config,
         lr_histogram,
     })
 }

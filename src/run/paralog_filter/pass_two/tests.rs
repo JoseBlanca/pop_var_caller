@@ -544,10 +544,6 @@ fn the_shipped_fallback_rate_is_the_documented_one() {
         "the shipped fallback is {DEFAULT_FALLBACK_PARALOG_PRIOR}; got {}",
         verdicts.calibration.prior.prior_probability
     );
-    assert_eq!(
-        verdicts.config.fallback_prior, DEFAULT_FALLBACK_PARALOG_PRIOR,
-        "and the verdicts record which rate the run used"
-    );
 }
 
 /// **An estimate that runs out of iterations is replaced, not used** — and the words the run

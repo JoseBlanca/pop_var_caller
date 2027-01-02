@@ -250,6 +250,7 @@ impl<'a> SampleReadAlleles<'a> {
     }
 
     /// Every one, whole, in order.
+    #[cfg(test)]
     pub fn iter(self) -> impl Iterator<Item = ReadAllele> + 'a {
         (0..self.len()).map(move |index| self.get(index))
     }

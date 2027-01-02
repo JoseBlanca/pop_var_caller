@@ -497,6 +497,7 @@ impl IndelReadEnds {
             .is_none_or(|(first, last)| anchor >= first && last_deleted <= last)
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn counts(&self) -> RereadCounts {
         self.counts
@@ -609,6 +610,7 @@ impl IndelReadEnds {
     }
 
     /// Judge a read the look-ahead released, and queue it in start order.
+    #[cfg(test)]
     pub fn take<R: RawRefSeq + ?Sized>(&mut self, mut read: PreparedRead, reference: &R) {
         let original_start = read.alignment_start;
         self.judge(&mut read, reference);

@@ -80,7 +80,7 @@
 //! are complete by then.
 //!
 //! A difference the column does not call counts by **the chance its column could have
-//! confirmed a heterozygous variant at all** ([`confirmation_chance`]), and so does each
+//! confirmed a heterozygous variant at all** (`confirmation_chance`), and so does each
 //! compared base: a read is not charged for what its sample's depth could not have explained.
 //! That chance is not monotone in depth — 1 in 2 at one read (the read's own difference is a
 //! call), 1 in 4 at two, 1 in 2 at three, 11 in 16 at four, one from about 30 on — so a column
@@ -132,7 +132,7 @@ pub const MIN_LN_PLACED: f64 = -30.0;
 /// 544 bytes a 100-base read), so 20,000 reads is about 22 MB a sample. Every held read starts
 /// within one read length of the oldest, so 20,000 held reads is a pileup about 20,000 deep:
 /// when the cap forces a release, each column the released read covers already holds thousands
-/// of reads, far past the 64 at which [`confirmation_chance`] is one, and a call there does not
+/// of reads, far past the 64 at which `confirmation_chance` is one, and a call there does not
 /// turn on the reads still to come. It sits below the walker's own ceiling,
 /// `DEFAULT_MAX_ACTIVE_READS` (32,768), so the look-ahead never holds more than the walk itself
 /// is prepared to.
@@ -922,6 +922,7 @@ pub fn column_calls_homozygous_variant(shown: f64, depth: f64) -> bool {
 /// The chance [`column_calls_variant`] calls a heterozygous variant in a column of `depth`
 /// reads: the binomial tail at the smallest count it calls. One from 64 reads on, where the tail
 /// is one to within a part in a million.
+#[cfg(test)]
 #[must_use]
 pub fn confirmation_chance(depth: f64) -> f64 {
     let table = confirmation_table();

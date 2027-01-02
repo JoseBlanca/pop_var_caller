@@ -210,10 +210,12 @@ impl ReadClassCode {
 
     /// The code of a read group's top class with the mate in place, the class whose stated value
     /// is kept (`read_stray.md` §3.2): what a read prepared without a shape gets at MAPQ 60.
+    #[cfg(test)]
     pub const TOP_IN_PLACE: ReadClassCode = ReadClassCode(Self::TOP_PART * 3);
 
     /// The code of a read group's top class, unpaired: what a test read with no mate and the top
     /// MAPQ gets.
+    #[cfg(test)]
     pub const TOP_UNPAIRED: ReadClassCode = ReadClassCode(Self::TOP_PART * 3 + 2);
 
     /// `class` as a code.

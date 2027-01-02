@@ -208,13 +208,14 @@ impl CensusSiteScorer {
     /// # Panics
     ///
     /// When `read_group` is not one of the sample's.
+    #[cfg(test)]
     pub fn alternative_copies(&mut self, read_group: ReadGroupId, site: CensusSite<'_>) -> f64 {
         self.site_likelihoods(read_group, site).alternative_copies
     }
 
     /// **Whether the first pass would have offered this site**:
     /// [`carries_the_alternative`](crate::calling::local_inbreeding::first_pass::TwoAlleleSiteLikelihoods::carries_the_alternative)
-    /// on the site's likelihoods ([`Self::alternative_copies`]).
+    /// on the site's likelihoods (`Self::alternative_copies`).
     pub fn carries_the_alternative(
         &mut self,
         read_group: ReadGroupId,

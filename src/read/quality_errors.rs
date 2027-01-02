@@ -138,6 +138,7 @@ impl RecalibrationTable {
     }
 
     /// Whether this table gives some run class its own errors.
+    #[cfg(test)]
     #[must_use]
     pub fn has_run_extension(&self) -> bool {
         self.run_extension_quality.is_some()

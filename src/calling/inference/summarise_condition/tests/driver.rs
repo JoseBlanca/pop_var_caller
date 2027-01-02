@@ -632,7 +632,7 @@ fn call_locus_calls_a_cohort_of_one() {
 #[should_panic(expected = "reached the SNP/indel path's evidence")]
 fn a_tract_handed_to_the_snp_paths_evidence_accessor_is_refused() {
     let detail = tract_detail();
-    let per_sample = [SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN)];
+    let per_sample = [SsrSampleEvidence::new(&[], TEST_TRACT_LEN)];
     let repeat_counts = tract_repeat_counts();
     let evidence = LocusEvidence::ssr(locus_region(), &per_sample, &detail, &repeat_counts);
     let _ = generic_evidence_of(&evidence);
@@ -662,8 +662,8 @@ fn is_callable_rules_no_sample_out_on_a_repeat_tract() {
         right_flank: Box::from(b"TTTAAA".as_slice()),
     };
     let per_sample = [
-        SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN),
-        SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN),
+        SsrSampleEvidence::new(&[], TEST_TRACT_LEN),
+        SsrSampleEvidence::new(&[], TEST_TRACT_LEN),
     ];
     let repeat_counts = tract_repeat_counts();
     let evidence = LocusEvidence::ssr(locus_region(), &per_sample, &detail, &repeat_counts);

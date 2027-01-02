@@ -159,6 +159,7 @@ pub struct AutozygosityFit {
 impl AutozygosityFit {
     /// **The chain's long-run autozygous share**, clusters included: the fraction of an endless
     /// genome from this chain that would lie in autozygous segments.
+    #[cfg(test)]
     #[must_use]
     pub fn long_run_autozygous_share(&self) -> f64 {
         self.autozygous_segment_bp / (self.autozygous_segment_bp + self.non_autozygous_segment_bp)

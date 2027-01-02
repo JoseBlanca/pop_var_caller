@@ -1947,8 +1947,7 @@ mod tests {
         alleles: &[SsrCandidate<'_>],
         observations: &[SequenceObservation],
     ) -> Vec<LogProb> {
-        let detail = detail();
-        let evidence = SsrSampleEvidence::new(observations, &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(observations, TEST_TRACT_LEN);
         let contexts = gathered.scoring_contexts(alleles);
         let table = GenotypeTable::build(diploid(), alleles.len());
         let view = table.view();

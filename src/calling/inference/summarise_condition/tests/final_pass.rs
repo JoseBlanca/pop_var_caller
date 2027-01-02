@@ -736,7 +736,7 @@ fn a_repeat_tract_carries_a_site_quality_and_no_artifact_summary() {
     alleles.admit(Box::from(b"ATATAT".as_slice()));
     let table = GenotypeTable::build(diploid(), 2);
     let view = table.view();
-    let per_sample = [SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN)];
+    let per_sample = [SsrSampleEvidence::new(&[], TEST_TRACT_LEN)];
     let repeat_counts = tract_repeat_counts();
     let evidence = LocusEvidence::ssr(locus_region(), &per_sample, &detail, &repeat_counts);
 

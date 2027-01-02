@@ -175,6 +175,7 @@ impl SpillFile {
     }
 
     /// Where the file is, or would be.
+    #[cfg(test)]
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path

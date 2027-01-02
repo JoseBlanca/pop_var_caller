@@ -545,6 +545,7 @@ impl<'a> PspSummarySource<'a> {
     ///
     /// If `body` was released — the merge only ever asks for a body inside its own window, so
     /// a panic here is a defect in the eviction's bookkeeping rather than anything about a file.
+    #[cfg(test)]
     #[must_use]
     pub fn body_bytes(&self, body: &core::ops::Range<usize>) -> &[u8] {
         let from = body

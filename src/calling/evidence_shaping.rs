@@ -468,7 +468,7 @@ pub fn shape_ssr_locus<'a>(
     views.extend(
         observations_of_each_run_sample
             .iter()
-            .map(|observations| SsrSampleEvidence::new(observations, detail, tract_len)),
+            .map(|observations| SsrSampleEvidence::new(observations, tract_len)),
     );
     LocusEvidence::ssr(region, views, detail, candidate_repeat_counts)
 }
@@ -489,7 +489,7 @@ pub fn shape_ssr_bundle_locus<'a>(
     views.extend(
         observations_of_each_run_sample
             .iter()
-            .map(|observations| SsrSampleEvidence::of_bundle(observations, hull_len)),
+            .map(|observations| SsrSampleEvidence::new(observations, hull_len)),
     );
     LocusEvidence::ssr_bundle(region, views, detail, candidate_parses)
 }
@@ -841,11 +841,10 @@ mod tests {
             classes: crate::read::read_class::ReadClassSplit::none(),
         });
         let observation = merged_tract(2, vec![sample]);
-        let detail = ssr_detail();
         let mut scratch = SsrEvidenceScratch::default();
         let rebuilt = scratch.rebuild(&observation, 1);
 
-        let evidence = SsrSampleEvidence::new(&rebuilt[0], &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(&rebuilt[0], TEST_TRACT_LEN);
         assert_eq!(
             evidence
                 .complete_observations()

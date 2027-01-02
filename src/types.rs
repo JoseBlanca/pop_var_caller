@@ -146,6 +146,7 @@ impl GenomeRegion {
     /// The region `[start, end]` on contig number `contig`, 1-based and inclusive like every
     /// region — shorthand for the struct literal, which names the contig at a glance:
     /// `GenomeRegion::on(0, 10, 20)`.
+    #[cfg(test)]
     #[inline]
     pub const fn on(contig: u32, start: u64, end: u64) -> GenomeRegion {
         GenomeRegion {
@@ -1231,6 +1232,7 @@ pub struct Ploidy(u8);
 
 impl Ploidy {
     /// Two copies — the ploidy of most samples and of most tests.
+    #[cfg(test)]
     pub const DIPLOID: Ploidy = Ploidy(2);
 
     /// The constructor for a number read at run time. Zero copies is rejected: it is not a

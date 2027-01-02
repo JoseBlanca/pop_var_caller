@@ -134,7 +134,7 @@ pub mod stutter_rates;
 use crate::calling::genotype_prior::{COUNT_PATH_DESYNC_THRESHOLD, SampleAlleleCopies};
 use crate::cohort_observation::{PartialObservation, SupportedAllele};
 use crate::float;
-use crate::locus_generation::{LocusLen, ReadWitness, SequenceObservation, SsrDetail};
+use crate::locus_generation::{LocusLen, ReadWitness, SequenceObservation};
 use crate::parameter_estimation::Provenance;
 use crate::parameter_estimation::joint::contamination::{
     ContaminationEstimate, ContaminationSource,
@@ -411,14 +411,14 @@ impl ReadGroupCalibration {
     }
 
     /// **A calibration of exactly one, which leaves every read's reported error as it is** —
-    /// marked `Defaulted`, as [`defaulted`](Self::defaulted) is.
+    /// marked `Defaulted`, as `defaulted` is.
     ///
     /// **No run takes this; it is for fixtures.** Until 2026-10-22 the default multiplier was
     /// one, and the tests that score reads by hand were written against it: their expected
     /// numbers are the minted errors themselves. Those tests are about the row's arithmetic, not
     /// about what a run without a fit is charged, so they take this rather than follow
     /// [`DEFAULT_ERROR_PROBABILITY_MULTIPLIER`] wherever it moves. A test of what an unfitted
-    /// run is charged takes [`defaulted`](Self::defaulted).
+    /// run is charged takes `defaulted`.
     ///
     /// Public rather than test-only because the integration tests under `tests/` use it too.
     #[must_use]
@@ -1863,10 +1863,6 @@ pub struct SsrSampleEvidence<'a> {
     /// that scoring a partial as complete has to be written rather than fallen into, and
     /// that the split has one spelling instead of one per caller.
     pub observations: &'a [SequenceObservation],
-    /// The tract's motif and flanks — which repeat it is scored against. `None` at an STR
-    /// bundle, whose runs and flanks travel on the locus's evidence instead
-    /// ([`SsrLocusShape`](crate::calling::SsrLocusShape)). The row reads neither.
-    pub detail: Option<&'a SsrDetail>,
     /// **The locus's reference length in positions** — a segment's tract or a bundle's hull: the
     /// axis a partial witness is on, and what says which flank a partial read held
     /// ([`HeldFlank::of_witness`]). The one source of that length for the row.
@@ -1882,29 +1878,13 @@ pub struct SsrSampleEvidence<'a> {
 pub(crate) const TEST_TRACT_LEN: LocusLen = LocusLen::from_positions(1_000);
 
 impl<'a> SsrSampleEvidence<'a> {
-    /// A sample's observations at one tract of `tract_len` reference positions, against that
-    /// tract's repeat detail.
+    /// A sample's observations at a locus of `locus_len` reference positions: a segment's tract or
+    /// a bundle's hull.
     #[must_use]
-    pub fn new(
-        observations: &'a [SequenceObservation],
-        detail: &'a SsrDetail,
-        tract_len: LocusLen,
-    ) -> Self {
+    pub fn new(observations: &'a [SequenceObservation], locus_len: LocusLen) -> Self {
         Self {
             observations,
-            detail: Some(detail),
-            locus_len: tract_len,
-        }
-    }
-
-    /// A sample's observations at one STR bundle whose hull spans `hull_len` reference
-    /// positions.
-    #[must_use]
-    pub fn of_bundle(observations: &'a [SequenceObservation], hull_len: LocusLen) -> Self {
-        Self {
-            observations,
-            detail: None,
-            locus_len: hull_len,
+            locus_len,
         }
     }
 
@@ -2598,7 +2578,6 @@ mod tests {
     use super::*;
     use crate::cohort_observation::AlleleSupport;
     use crate::locus_generation::WitnessedLocusPositions;
-    use crate::types::Motif;
 
     /// A merge row with every field distinguishable, so a field crossed with another one
     /// changes an answer. `num_fwd`, the mapping moments and `placed_left` are deliberately
@@ -2655,15 +2634,6 @@ mod tests {
             q_sum,
             sequence_may_run_on_past: None,
             classes: crate::read::read_class::ReadClassSplit::none(),
-        }
-    }
-
-    /// The tract's repeat detail, shared by the repeat-path fixtures.
-    fn ssr_detail() -> SsrDetail {
-        SsrDetail {
-            motif: Motif::new(b"AC").expect("AC is a motif"),
-            left_flank: b"GGTT"[..].into(),
-            right_flank: b"TTGG"[..].into(),
         }
     }
 
@@ -2937,8 +2907,7 @@ mod tests {
             ssr_observation(b"ACAC", ran_out_after(4), 5),
             ssr_observation(b"ACACAC", ReadWitness::Complete, 3),
         ];
-        let detail = ssr_detail();
-        let evidence = SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(&observations, TEST_TRACT_LEN);
 
         let complete: Vec<(usize, u32)> = evidence
             .complete_observations()
@@ -2951,9 +2920,6 @@ mod tests {
 
         assert_eq!(complete, vec![(0, 12), (2, 3)]);
         assert_eq!(partial, vec![(1, 5)]);
-        // The tract's own detail is the whole of what the emission is told about which
-        // repeat it is scoring against, and nothing else here reads it back.
-        assert_eq!(evidence.detail, Some(&detail));
         assert_eq!(evidence.observations, &observations[..]);
     }
 
@@ -2968,8 +2934,7 @@ mod tests {
             ssr_observation(b"ACACAC", ReadWitness::Complete, 9),
             ssr_observation(b"ACACAC", ran_out_after(6), 4),
         ];
-        let detail = ssr_detail();
-        let evidence = SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(&observations, TEST_TRACT_LEN);
 
         assert_eq!(
             evidence
@@ -2999,8 +2964,7 @@ mod tests {
             ssr_observation(b"ACAC", ran_out_after(4), 5),
             ssr_observation(b"ACACAC", ReadWitness::Complete, 3),
         ];
-        let detail = ssr_detail();
-        let evidence = SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(&observations, TEST_TRACT_LEN);
 
         let mut seen: Vec<usize> = evidence
             .complete_observations()
@@ -3301,11 +3265,7 @@ mod tests {
             out: &mut [f64],
             scratch: &mut SsrRowScratch<()>,
         ) {
-            scratch.prepare_emissions(
-                &SsrSampleEvidence::new(&[], &ssr_detail(), TEST_TRACT_LEN),
-                0,
-                f64::NAN,
-            );
+            scratch.prepare_emissions(&SsrSampleEvidence::new(&[], TEST_TRACT_LEN), 0, f64::NAN);
             out[0] = f64::from(evidence.supported.len() as u32);
         }
 
@@ -3337,24 +3297,15 @@ mod tests {
             ssr_observation(b"ACACAC", ReadWitness::Complete, 3),
             ssr_observation(b"ACAC", ran_out_after(4), 2),
         ];
-        let detail = ssr_detail();
         let mut scratch: SsrRowScratch<()> = SsrRowScratch::default();
 
-        scratch.prepare_emissions(
-            &SsrSampleEvidence::new(&three, &detail, TEST_TRACT_LEN),
-            2,
-            f64::NAN,
-        );
+        scratch.prepare_emissions(&SsrSampleEvidence::new(&three, TEST_TRACT_LEN), 2, f64::NAN);
         for (at, slot) in scratch.emissions_mut().iter_mut().enumerate() {
             *slot = at as f64 + 1.0;
         }
         assert_eq!(scratch.emission_count(), 6);
 
-        scratch.prepare_emissions(
-            &SsrSampleEvidence::new(&two, &detail, TEST_TRACT_LEN),
-            3,
-            -1.0,
-        );
+        scratch.prepare_emissions(&SsrSampleEvidence::new(&two, TEST_TRACT_LEN), 3, -1.0);
 
         assert_eq!(scratch.emission_count(), 6);
         assert!(scratch.emissions_mut().iter().all(|&slot| slot == -1.0));
@@ -3375,8 +3326,7 @@ mod tests {
             ssr_observation(b"ACAC", ran_out_after(4), 5),
             ssr_observation(b"ACACAC", ReadWitness::Complete, 3),
         ];
-        let detail = ssr_detail();
-        let evidence = SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(&observations, TEST_TRACT_LEN);
         let mut scratch: SsrRowScratch<()> = SsrRowScratch::default();
 
         scratch.prepare_emissions(&evidence, 4, f64::NAN);
@@ -3399,10 +3349,9 @@ mod tests {
     #[should_panic(expected = "is past the")]
     fn a_candidate_past_the_prepared_width_is_a_caller_bug() {
         let observations = [ssr_observation(b"ACAC", ReadWitness::Complete, 4)];
-        let detail = ssr_detail();
         let mut scratch: SsrRowScratch<()> = SsrRowScratch::default();
         scratch.prepare_emissions(
-            &SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN),
+            &SsrSampleEvidence::new(&observations, TEST_TRACT_LEN),
             2,
             0.0,
         );
@@ -3421,8 +3370,7 @@ mod tests {
             ssr_observation(b"ACAC", ReadWitness::Complete, 4),
             ssr_observation(b"ACACAC", ReadWitness::Complete, 2),
         ];
-        let detail = ssr_detail();
-        let evidence = SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN);
+        let evidence = SsrSampleEvidence::new(&observations, TEST_TRACT_LEN);
         let mut scratch: SsrRowScratch<()> = SsrRowScratch::default();
 
         scratch.prepare_emissions(&evidence, 2, f64::NAN);
@@ -3437,25 +3385,20 @@ mod tests {
     #[test]
     fn an_empty_locus_leaves_an_empty_emission_cache() {
         let observations = [ssr_observation(b"ACAC", ReadWitness::Complete, 4)];
-        let detail = ssr_detail();
         let mut scratch: SsrRowScratch<()> = SsrRowScratch::default();
 
         scratch.prepare_emissions(
-            &SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN),
+            &SsrSampleEvidence::new(&observations, TEST_TRACT_LEN),
             4,
             1.0,
         );
         assert_eq!(scratch.emission_count(), 4);
 
-        scratch.prepare_emissions(
-            &SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN),
-            4,
-            1.0,
-        );
+        scratch.prepare_emissions(&SsrSampleEvidence::new(&[], TEST_TRACT_LEN), 4, 1.0);
         assert_eq!(scratch.emission_count(), 0);
 
         scratch.prepare_emissions(
-            &SsrSampleEvidence::new(&observations, &detail, TEST_TRACT_LEN),
+            &SsrSampleEvidence::new(&observations, TEST_TRACT_LEN),
             0,
             1.0,
         );
@@ -3467,15 +3410,10 @@ mod tests {
     /// Nothing else here touches it, and deleting the accessor leaves the tests green.
     #[test]
     fn the_models_own_scratch_is_reachable_and_survives_a_locus() {
-        let detail = ssr_detail();
         let mut scratch: SsrRowScratch<Vec<u8>> = SsrRowScratch::default();
 
         scratch.model_scratch_mut().extend_from_slice(b"ACGT");
-        scratch.prepare_emissions(
-            &SsrSampleEvidence::new(&[], &detail, TEST_TRACT_LEN),
-            3,
-            0.0,
-        );
+        scratch.prepare_emissions(&SsrSampleEvidence::new(&[], TEST_TRACT_LEN), 3, 0.0);
 
         assert_eq!(scratch.model_scratch_mut().as_slice(), b"ACGT");
     }
