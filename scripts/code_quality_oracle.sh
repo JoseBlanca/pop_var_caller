@@ -85,7 +85,10 @@
 # VCF). Left out, because they legitimately differ between two runs of one build:
 #
 #   VCF   the `##commandline=` and `##pvcLog=` header lines
-#   psp   the header's `created =` and `command-line =` lines (the timestamp, and the command)
+#   psp   the header's `created =`, `command-line =` and `commit =` lines (the timestamp, the
+#         command, and the commit pvc was built from). The builds this script makes all name one
+#         made-up commit; a binary given as CQ_BIN must come from a clean tree, because a commit
+#         followed by `-dirty` makes the header longer
 #   windows  row order (the rows are sorted first; the format does not promise an order)
 #
 # Every input is reached through a symbolic link under `CQ_WORK/in` and every path on a command
@@ -95,7 +98,7 @@
 # routes must agree with each other (call-from-psps and call-from-alignments with one parameters
 # file, or both with --defaults, write the same VCF, on tomato16, hg002, tomato3x and tomato315).
 # A third check is tomato3x's: the CRAM and its BAM copy must give byte-identical psps (but for
-# the header's `input-alignments` line, which names the input file, and the two lines left out
+# the header's `input-alignments` line, which names the input file, and the three lines left out
 # above) and the same VCF, window coverage and histograms.
 #
 # **How time and memory are judged.** Every step is measured with /usr/bin/time: wall seconds, peak
@@ -271,10 +274,15 @@ tomato315_reads=$(cd "$in/tomato315" && decoded *.bam)
 # ---------------------------------------------------------------------------------------------
 # The binary
 # ---------------------------------------------------------------------------------------------
+# A psp's header names the commit its pvc was built from. Left alone, every commit would move every
+# psp's checksum, and a build with uncommitted changes (`<commit>-dirty`) would also move the
+# header's length. So every build made here is told the same commit, of a real one's length.
+build_commit=0000000000000000000000000000000000000000
 if [ -n "${CQ_BIN:-}" ]; then
   bin=$CQ_BIN
 else
   echo "=== building pvc (release, target-host) ==="
+  POP_VAR_CALLER_SOURCE_COMMIT=$build_commit \
   CARGO_TARGET_DIR="$root/target-host" cargo build --release --bin pvc --quiet \
     --manifest-path "$root/Cargo.toml" || die "the build failed"
   bin=$root/target-host/release/pvc
@@ -507,7 +515,7 @@ normalise() {
       local length
       length=$(od -An -t u8 -j 4 -N 8 "$2" | tr -d ' ')
       head -c 12 "$2"
-      psp_header "$2" | grep -v '^created = \|^command-line = '
+      psp_header "$2" | grep -v '^created = \|^command-line = \|^commit = '
       tail -c +$((13 + length)) "$2"
       ;;
     # A psp read from another file of the same reads: as `psp`, without the header's
@@ -516,7 +524,7 @@ normalise() {
       local length
       length=$(od -An -t u8 -j 4 -N 8 "$2" | tr -d ' ')
       head -c 12 "$2"
-      psp_header "$2" | grep -v '^created = \|^command-line = \|^input-alignments = '
+      psp_header "$2" | grep -v '^created = \|^command-line = \|^commit = \|^input-alignments = '
       tail -c +$((13 + length)) "$2"
       ;;
     # A directory of psps: one `name checksum` line each, so a difference names the psp.

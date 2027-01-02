@@ -1,0 +1,78 @@
+# Cleanup, bug hunt and code quality: the plan
+
+Agreed with the owner on 2027-01-02. This file holds the order of the work and where each item
+stands. Update it in the same commit that finishes an item. `doc/devel/todo.md` topic 21 points here.
+
+**The order, and why.** First remove what pvc no longer needs, then look for bugs, then improve the
+structure. Code that is going to be deleted should be neither searched for bugs nor tidied.
+
+**Why the bug hunt runs pvc instead of reading it again.** The reviews of December 2026 read every
+line `principled` added, and running pvc afterwards still found serious defects: on 63 tomato
+accessions 96,751 of 2,742,453 genotypes carried `GQ` 99 without deserving it, and `resume-calling`
+could delete a directory of results
+(`reports/reviews/behaviour_across_input_range_2026-12-25.md`,
+`reports/reviews/behaviour_groups_options_size_2026-12-25.md`).
+
+## Rules for all of it
+
+- Work happens on branch `cruft-removal`, made from `main` at 50d5d9f3, in the worktree
+  `../pop_var_caller-cruft-removal`. Each agent has its own worktree and branch, and the manager
+  merges them.
+- A change that alters an output, slows a step or raises memory stops and goes to the owner with the
+  evidence. Every other cleanup goes ahead without asking.
+- `scripts/code_quality_oracle.sh --identity` passes on every commit that touches program code. The
+  manager runs the timed check after merging, with nothing else running on the laptop.
+- One heavy job at a time on the laptop. Nothing runs on `rick` or `kimura` without the owner's word.
+- Merging into `main` and pushing wait for the owner.
+
+**Status words:** `open`, `in progress`, `waiting for owner`, `done` (with the commit), `dropped`
+(with the reason).
+
+## Step 0. Renew the safety check
+
+| item | status |
+|---|---|
+| 0.1 `scripts/code_quality_oracle.sh`: leave the build's commit out of the comparison. Psp headers have carried it since 2026-12-24, so every commit would have looked like a changed output | in progress |
+| 0.2 Record the baseline again on `main` (the old one is of 2026-12-14, with 59 of 69 outputs stale) | in progress |
+| 0.3 Delete `scripts/promote_ng_oracle.sh` and its baseline (7 of 7 outputs stale; the review of 2026-12-24 recommended deleting the baseline), unless something still uses the script | open |
+
+## Step 1. Remove what pvc no longer needs
+
+Program code, without tests and comments, grew from about 75,000 to 102,000 lines between
+2026-12-01 and 2027-01-02.
+
+| item | status |
+|---|---|
+| 1.1 **Experiment switches**: table of the 45 `PVC_*` environment variables pvc reads (3 of them only in tests), and of any other variable read by the program. For each: what it does, the default, whether its question is settled and where, keep or delete | in progress |
+| 1.2 The owner looks over the table of 1.1 | open |
+| 1.3 Delete the settled switches, with the code only they reach | open |
+| 1.4 **Unreachable code**: ask the compiler what the `pvc` command cannot reach, as on 2026-10-31, and delete it | open |
+| 1.5 **Programs in `examples/`**: 26 of 41 are named by no script, test or benchmark. Check each, delete the finished experiments | in progress (survey) |
+| 1.6 **Scripts and tests of the deleted caller**: which one-off scripts, comparisons with the old caller and research probes still protect something | in progress (survey) |
+| 1.7 **Worktrees and branches**: remove the merged ones; archive tag for an unmerged one before its branch goes | in progress (survey) |
+
+## Step 2. Bug hunt
+
+| item | status |
+|---|---|
+| 2.1 Go through the open findings in `todo.md` (topics 14, 15, 17, 20), mark those already solved, rank the rest | open |
+| 2.2 The hidden-duplication filter's frequency grids were sized for tens of samples: at 5,000 samples a duplication carried by one sample scores −30.3 where a grid reaching 1 in 10,000 gives about +2.9. Changes calls | open |
+| 2.3 Give deliberately damaged files to the readers of the segments files, which `fuzz/` does not cover | open |
+| 2.4 The comparisons that must not change a call: sample order, thread count, regions split or whole, psp route against direct route (`scripts/run_invariance_oracle.sh`, `scripts/read_transform_oracle.sh`), on today's code | open |
+| 2.5 The same runs with debug assertions and overflow checks on (`--profile soak`), including the segment detection | open |
+| 2.6 Sizes never run: thousands of samples; large cohorts at 300 reads a position. The largest cohort so far is 1,008 files, clones of 63 accessions. Needs `rick` | open |
+| 2.7 Deliberate wrong changes, one at a time, to code no such test has covered: segment detection and the performance work of January 2027. Then the 181 wrong changes the review of 2026-12-25 left uncaught | open |
+
+## Step 3. Code quality
+
+| item | status |
+|---|---|
+| 3.1 Look for the same logic written twice in the code added since 2026-12-01 | open |
+| 3.2 Split or reorder a file only where a reader gains by it. First candidate: `src/parameter_estimation/joint/fit.rs`, about 2,550 lines of program code | open |
+| 3.3 Comments and specs that describe deleted code, switches or branches as current | open |
+| 3.4 `doc/devel/todo.md`: move finished topics to Closed | open |
+
+## Log
+
+- **2027-01-02** Plan agreed. Worktree and branch created. Steps 0.1, 0.2 and the surveys of step 1
+  started.

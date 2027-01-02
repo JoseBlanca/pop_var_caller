@@ -960,6 +960,12 @@ position, fitted parameters, SNPs by genotype match: false 34,092 -> 43,540, mis
   the SNP and indel fit is slow on outbred cohorts (over an hour
   for 4 Mb at 10 reads, 2 threads).
 
+### 21. Cleanup, bug hunt and code quality (2027-01)
+
+- **status:** in progress since 2027-01-02. The plan, its order and the state of every item are in
+  `doc/devel/cleanup_plan_2027-01.md`
+- **branch:** `cruft-removal`, from `main` 50d5d9f3; worktree `pop_var_caller-cruft-removal`
+
 ## Robustness table: every module against every kind of error
 
 Each step of pvc has to stay right under every kind of error in the data, not only the module built
