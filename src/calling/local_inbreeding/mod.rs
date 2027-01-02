@@ -154,4 +154,22 @@ mod tests {
             }
         }
     }
+
+    /// **A locus that reaches over a segment's end is called with the coefficient where it starts.**
+    #[test]
+    fn a_locus_takes_the_coefficient_of_its_first_base() {
+        let source = LocalInbreeding(Arc::new(vec![SampleSegments {
+            sample: "plant".to_owned(),
+            genome_wide_mixture: 0.5,
+            by_contig: BTreeMap::from([(0, vec![(1, 0.9), (1_001, 0.1)])]),
+            outcome: "segments".to_owned(),
+        }]));
+        let over_the_end = GenomeRegion {
+            end: Position(1_010),
+            ..region(990)
+        };
+        let genome_wide = InbreedingF::try_new(0.5).expect("a coefficient");
+        let used = inbreeding_at(Some(&source), 0, over_the_end, genome_wide).get();
+        assert_eq!(used, 0.9);
+    }
 }
