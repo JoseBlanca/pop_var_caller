@@ -7,8 +7,8 @@
 //! - **A run left no record of the switches it ran under.** The log lists every option of the
 //!   command line and none of these. [`as_settings`] puts each one set into the log's header.
 //! - **A value a switch does not take stopped the run where the switch was first read**, by a
-//!   panic, which a release build turns into an abort: `PVC_FOREIGN_SHARE=x` stopped
-//!   `call-from-psps` in the hidden-duplication filter, after the whole cohort had been called.
+//!   panic, which a release build turns into an abort: one stopped `call-from-psps` in the
+//!   hidden-duplication filter, after the whole cohort had been called.
 //!   Other switches took a value they could not read as *off* (`PVC_READ_STRAY_SITE=x`) or as the
 //!   default (`PVC_SHIFT_REACH=6o`), and said nothing. [`check`] refuses both before anything is
 //!   read.
@@ -62,10 +62,6 @@ const SWITCHES: &[(&str, Takes)] = &[
     ("PVC_ARTIFACT_ODDS", ON_OR_OFF),
     ("PVC_ARTIFACT_PENALTIES", ON_OR_OFF),
     ("PVC_ARTIFACT_PRIOR", Takes::OneRateOrFour),
-    (
-        "PVC_AUTOZYGOSITY_CLUSTERS",
-        Takes::Words(&["", "on", "off"]),
-    ),
     ("PVC_AUTOZYGOSITY_KEEP_EMISSIONS", Takes::Anything),
     (
         "PVC_AUTOZYGOSITY_PRIOR",
@@ -77,7 +73,6 @@ const SWITCHES: &[(&str, Takes)] = &[
     ),
     ("PVC_DETERMINISM_CHILD", Takes::Anything),
     ("PVC_DETERMINISM_PARENT", Takes::Anything),
-    ("PVC_DUMP_READ_WEIGHTS", Takes::Anything),
     ("PVC_EXP_PARTIAL", Takes::Words(&["0", "1"])),
     ("PVC_FAST_COLUMN", Takes::Words(&["0", "1"])),
     ("PVC_FINGERPRINT_FLOOR", Takes::Words(&["plain", "pooled"])),
@@ -96,16 +91,6 @@ const SWITCHES: &[(&str, Takes)] = &[
             words: &[],
         },
     ),
-    (
-        "PVC_FOREIGN_GATE",
-        Takes::Number {
-            from: 0.0,
-            to: 1.0,
-            ends_included: true,
-            words: &["off"],
-        },
-    ),
-    ("PVC_FOREIGN_SHARE", Takes::Words(&["off", "nocall", "ref"])),
     ("PVC_INDEL_READ_END", Takes::ReadBy(indel_read_end)),
     ("PVC_INDEL_READ_END_LOG", Takes::Anything),
     ("PVC_JOINT_FIT_TRACE", Takes::Anything),
@@ -122,9 +107,6 @@ const SWITCHES: &[(&str, Takes)] = &[
             or_nothing: false,
         },
     ),
-    ("PVC_MISPLACEMENT_DUMP", Takes::Anything),
-    ("PVC_MISPLACEMENT_KEPT_SITES", Takes::Anything),
-    ("PVC_MISPLACEMENT_SITES", Takes::Anything),
     ("PVC_MISPLACE_REF_AT_HOM", ON_OR_OFF_OR_DIGIT),
     ("PVC_PARITY_CASES", Takes::Anything),
     ("PVC_PENALTY_CONTAMINATION_SCALE", ON_OR_OFF),
@@ -405,13 +387,11 @@ mod tests {
     }
 
     /// **A value a switch does not take is refused before the run starts, and told what the
-    /// switch takes.** Each of these ran until the switch was first read: `PVC_FOREIGN_SHARE=x`
-    /// aborted `call-from-psps` in the hidden-duplication filter, after every record was called;
-    /// `PVC_READ_STRAY_SITE=x` was read as `off`; `PVC_SHIFT_REACH=6o` as the default reach.
+    /// switch takes.** Before this check `PVC_READ_STRAY_SITE=x` was read as `off`, and
+    /// `PVC_SHIFT_REACH=6o` as the default reach.
     #[test]
     fn a_value_a_switch_does_not_take_is_refused() {
         for (name, value, takes) in [
-            ("PVC_FOREIGN_SHARE", "x", "`off`, `nocall`, `ref`"),
             ("PVC_READ_STRAY_SITE", "x", "above 0 and below 1, or `off`"),
             ("PVC_READ_STRAY_SITE", "1", "above 0 and below 1"),
             ("PVC_SHIFT_REACH", "6o", "a whole number from 1 to 2000"),
@@ -499,18 +479,13 @@ mod tests {
             ("PVC_READ_STRAY_SITE", "0.03"),
             ("PVC_READ_STRAY_SITE", "off"),
             ("PVC_READ_STRAY_FOREIGN_Q", "0"),
-            ("PVC_FOREIGN_GATE", "0.5"),
-            ("PVC_FOREIGN_SHARE", "nocall"),
             ("PVC_ARTIFACT_PRIOR", "0.01"),
             ("PVC_ARTIFACT_PRIOR", "0.01, 0.02,0.03,0.04"),
             ("PVC_AUTOZYGOSITY_PRIOR", "not_inbred"),
             ("PVC_SOFTCLIP", "capped"),
             ("PVC_SOFTCLIP_ENDS", "five"),
             ("PVC_ARTIFACT_DUMP", "/some/where.tsv"),
-            (
-                "NG_TRACT_DISCOVERY",
-                "anything: recorded, judged where it is read",
-            ),
+            ("NG_WINDOW_COVERAGE_FILE", "/some/where.tsv"),
         ]);
         assert_eq!(check(&taken), Ok(Vec::new()));
     }

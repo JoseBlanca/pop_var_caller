@@ -16,9 +16,8 @@
 //! records the measurement.
 //!
 //! **Allele discovery is not a loop here.** It admits the tract lengths that recur too often
-//! in one sample to be slippage ([`DiscoveryConfig`]), and it runs as a **pre-pass inside
-//! candidate selection** ([`DiscoveryMode::BeforeTheLoop`], wired in
-//! [`select_ssr`](crate::calling::allele_candidates::ssr::select_ssr)). Building it
+//! in one sample to be slippage, and it runs as a **pre-pass inside candidate selection**
+//! ([`select_ssr`](crate::calling::allele_candidates::ssr::select_ssr)). Building it
 //! showed the eligible set is a function of the observations and the
 //! candidate table alone — no posterior enters it — so a discovery round wrapped around the
 //! frequency loop would admit nothing the pre-pass had not. The two round-wrapped settings
@@ -38,13 +37,6 @@
 //! type that refuses anything below two, because a cap admitting no alternative is refusal
 //! under another name. A second field of the same name here would be two spellings of one
 //! rule, and the weaker of the two (`doc/devel/ng/arch/calling_em_loop.md` §2.1).
-//!
-//! **The same argument decides how discovery's evidence bar is held.** A read floor plus a
-//! share of one sample's own reads, both of which must clear, is exactly the rule the merge
-//! already ships as [`MinAltReads`] — so discovery reuses that type rather than restating it
-//! in a `u32` and an `f64`. The *numbers* stay discovery's own, because spec §4.1's third
-//! open question sweeps them independently of selection's; what is shared is the type, and
-//! with it the impossibility of a negative share or a floor of zero reads.
 
 pub(crate) mod exact_posterior;
 pub mod repeat_tract_parameters;
@@ -55,7 +47,6 @@ use std::num::NonZeroU32;
 use crate::calling::{
     CallingScratch, CandidateAlleles, FrozenParameters, LocusEvidence, LocusInference,
 };
-use crate::cohort_observation::{MinAltObs, MinAltReadShare, MinAltReads};
 
 /// Stop the frequency loop when the largest change in the cohort's expected allele copies,
 /// **divided by the number of chromosomes in the cohort**, falls below this.
@@ -99,40 +90,6 @@ pub const CONVERGENCE_THRESHOLD_RANGE_MAX: f64 = 0.1;
 /// ten times what was seen.
 pub const DEFAULT_MAX_PASSES: u32 = 50;
 
-/// How many of one sample's reads must show a tract length before discovery may admit it
-/// as an allele.
-///
-/// **Both halves of the shipped bar must clear, so that a single stray read cannot mint an
-/// allele.** Inherited from HipSTR's high-depth human setting and **soft** — the two halves
-/// bind at opposite ends of the depth range, and below about 13 reads only this one does
-/// anything, because 2 reads already clears 15% (spec §4.1). That is a property of the
-/// shipped numbers rather than a guarantee of the type: [`MinAltReads`] admits a share of
-/// zero, and spec §4.1's third open question sweeps both halves.
-pub const DEFAULT_DISCOVERY_MIN_READS: u32 = 2;
-
-/// What share of one sample's **tract-spanning** reads must show a length before discovery
-/// may admit it. HipSTR's, inherited and soft — see [`DEFAULT_DISCOVERY_MIN_READS`] for
-/// why the pair cannot be right at both ends of the depth range.
-///
-/// **Of one sample's reads, not of the cohort's.** HipSTR's other admission route is
-/// cohort-wide — above 5% of samples, or 5% of reads — and ng builds neither, so the two
-/// readings are live and this is the one that applies.
-pub const DEFAULT_DISCOVERY_MIN_SPANNING_READ_SHARE: f64 = 0.15;
-
-/// How much evidence one sample must show before discovery admits a tract length:
-/// [`DEFAULT_DISCOVERY_MIN_READS`] reads, or
-/// [`DEFAULT_DISCOVERY_MIN_SPANNING_READ_SHARE`] of that sample's tract-spanning reads,
-/// whichever is more.
-///
-/// **The merge's own type, with discovery's own numbers.** Sharing the type is what stops a
-/// negative share or a floor of zero reads being expressible at all; keeping the numbers
-/// separate is what lets spec §4.1's third open question sweep them without moving the rule
-/// that decides whether a locus is built.
-pub const DEFAULT_DISCOVERY_BAR: MinAltReads = MinAltReads {
-    floor: MinAltObs(non_zero_default(DEFAULT_DISCOVERY_MIN_READS)),
-    share: MinAltReadShare::new_or_panic(DEFAULT_DISCOVERY_MIN_SPANNING_READ_SHARE),
-};
-
 /// Turn a default written as a plain `u32` into the [`NonZeroU32`] the field holds.
 ///
 /// **Defaults are written as `u32` because that is where an operator reading the source looks
@@ -144,97 +101,6 @@ const fn non_zero_default(default_value: u32) -> NonZeroU32 {
     match NonZeroU32::new(default_value) {
         Some(value) => value,
         None => panic!("a calling-loop default that fills a non-zero field must be non-zero"),
-    }
-}
-
-/// Whether a locus may gain alleles its selection missed.
-///
-/// A repeat tract can hide a real allele under stutter: a short allele in a sample that also
-/// carries a long one looks exactly like a contraction slip, and a diploid sample's nomination
-/// puts forward at most two lengths, so a third never reaches the table however many reads
-/// carry it (spec §4.1).
-///
-/// **Discovery runs before the frequency loop, inside candidate selection**
-/// ([`BeforeTheLoop`](Self::BeforeTheLoop), wired in
-/// [`select_ssr`](crate::calling::allele_candidates::ssr::select_ssr)). Spec §4.1 had it look
-/// against the converged posteriors, in rounds around the loop. Building it
-/// showed that ng's tract locus generator realigns every read before the caller sees it, so
-/// an observation's bases *are* the tract sequence a retrace would imply: the eligible set is
-/// a function of the observations and the candidate table alone, and no posterior enters it.
-/// A round around the loop would therefore admit nothing the pre-pass had not, and the two
-/// round-wrapped settings were removed
-/// (`doc/devel/ng/research/tract_genotype_accuracy_2026-09-03.md` §6.5).
-///
-/// No variant is the default: [`DiscoveryConfig::DEFAULT`] is the one place that says which
-/// setting ships.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub enum DiscoveryMode {
-    /// No discovery. The alleles a locus is called over are what candidate selection settled
-    /// on, and they do not change during the loop. A measurement arm (`NG_TRACT_DISCOVERY=0`).
-    Off,
-    /// **The shipped setting.** Discover before the loop runs at all, inside candidate
-    /// selection: a tract sequence one sample showed with reads clearing the bar is admitted
-    /// as a candidate, its reads counted in `AD` rather than the per-sample leftover, and the
-    /// loop then runs once over the widened table.
-    BeforeTheLoop,
-}
-
-/// Discovering alleles from the calling: whether it runs, and how much evidence a length
-/// needs.
-///
-/// **On by default** since the owner adopted it on 2026-09-03. What it costs is one walk over
-/// the merge's rows per tract in candidate selection, not a second convergence. How often an
-/// allele is actually hidden under stutter is still unmeasured on this project's data
-/// (spec §4, §12's question 3; research doc §6.5).
-#[derive(Copy, Clone, PartialEq, Debug)]
-pub struct DiscoveryConfig {
-    /// Whether discovery runs at all. Defaults to
-    /// [`DiscoveryMode::BeforeTheLoop`] — **the shipped setting since the owner's adoption
-    /// of 2026-09-03** (the tract-accuracy program's L7,
-    /// `doc/devel/ng/research/tract_accuracy_program_report.md`): measured at +0.11/+0.04
-    /// points at 30× and +0.13/+0.03 at 50× with the spurious-heterozygote class enlarged by
-    /// 0 and 2 tracts, and behaviourally inert on the 63-accession tomato cohort at ~3 reads
-    /// (2 records of 228,852 changed, both coherent admissions).
-    pub mode: DiscoveryMode,
-    /// How much evidence one sample must show before a length is admitted. Defaults to
-    /// [`DEFAULT_DISCOVERY_BAR`] — 2 reads or 15% of that sample's tract-spanning reads,
-    /// whichever is more.
-    pub bar: MinAltReads,
-}
-
-impl DiscoveryConfig {
-    /// The pre-pass, at the shipped bar — what every run gets since the L7 adoption; a run
-    /// that wants discovery off says so (`NG_TRACT_DISCOVERY=0` until the parameters-file
-    /// key this switch owes exists).
-    pub const DEFAULT: Self = Self {
-        mode: DiscoveryMode::BeforeTheLoop,
-        bar: DEFAULT_DISCOVERY_BAR,
-    };
-
-    #[cfg(test)]
-    /// Whether discovery is switched off. False is the shipped setting.
-    #[inline]
-    #[must_use]
-    pub fn is_off(&self) -> bool {
-        matches!(self.mode, DiscoveryMode::Off)
-    }
-
-    /// **The bar candidate selection's discovery pre-pass applies, or `None` where discovery
-    /// is off** — what the run driver hands to
-    /// [`SsrSelectionConfig::discovery`](crate::calling::allele_candidates::ssr::SsrSelectionConfig::discovery).
-    #[inline]
-    #[must_use]
-    pub fn pre_pass_bar(&self) -> Option<MinAltReads> {
-        match self.mode {
-            DiscoveryMode::BeforeTheLoop => Some(self.bar),
-            DiscoveryMode::Off => None,
-        }
-    }
-}
-
-impl Default for DiscoveryConfig {
-    fn default() -> Self {
-        Self::DEFAULT
     }
 }
 
@@ -264,9 +130,6 @@ pub struct CallingLoopConfig {
     /// Defaults to [`DEFAULT_MAX_PASSES`] (50). A [`NonZeroU32`], because a cap of zero
     /// passes would call no genotype anywhere.
     pub max_passes: NonZeroU32,
-    /// Whether candidate selection runs the STR discovery pre-pass. On by default
-    /// ([`DiscoveryConfig::DEFAULT`]).
-    pub discovery: DiscoveryConfig,
     /// Whether an ordinary site with two alleles is called by the **exact leave-one-out
     /// posterior** ([`exact_posterior`]) rather than the frequency loop.
     ///
@@ -296,11 +159,10 @@ pub struct CallingLoopConfig {
 }
 
 impl CallingLoopConfig {
-    /// What ships: the frequency loop, after candidate selection's discovery pre-pass.
+    /// What ships.
     pub const DEFAULT: Self = Self {
         convergence_threshold: DEFAULT_CONVERGENCE_THRESHOLD,
         max_passes: non_zero_default(DEFAULT_MAX_PASSES),
-        discovery: DiscoveryConfig::DEFAULT,
         exact_posterior_at_two_allele_sites: true,
         minor_alleles_together_at_multi_allele_sites: true,
     };
@@ -314,9 +176,8 @@ impl CallingLoopConfig {
     ///
     /// **What it refuses is a value outside its range** — a convergence threshold that is not
     /// a fraction on the frequency scale. Fewer of these than there
-    /// were: a floor of zero reads, a share outside `[0, 1]` and a pass cap of zero are no
-    /// longer refused here because they are no longer *expressible*, held instead by
-    /// [`MinAltReads`] and by [`NonZeroU32`].
+    /// were: a pass cap of zero is no longer refused here because it is no longer
+    /// *expressible*, held instead by [`NonZeroU32`].
     ///
     /// # Errors
     ///
@@ -479,65 +340,10 @@ mod tests {
         // **Compared against the numbers, not against the constants they came from.**
         // `assert_eq!(field, DEFAULT_X)` is an identity — `Default` read `DEFAULT_X` a
         // moment earlier — so it holds for whatever value the constant is edited to.
-        // Measured: written that way, changing the discovery share to 0.9 left the whole
-        // suite green.
         // These are the numbers the design's open questions will move deliberately, and a
         // deliberate move should have to edit a test that states the old value.
         assert_eq!(config.convergence_threshold, 1e-3);
         assert_eq!(config.max_passes.get(), 50);
-        assert!(!config.discovery.is_off());
-        assert_eq!(config.discovery.mode, DiscoveryMode::BeforeTheLoop);
-
-        // **The pre-pass is the shipped mode since the L7 adoption (2026-09-03).**
-        assert_eq!(config.discovery.bar.floor.get(), 2); // HipSTR's read floor
-        assert_eq!(config.discovery.bar.share.get(), 0.15); // HipSTR's share of one sample
-    }
-
-    /// **The shipped default is not the one from next door**, and the two must be free to
-    /// move apart.
-    ///
-    /// Discovery's bar and candidate selection's are the same *rule* — a read floor, or a
-    /// share of one sample's own reads, whichever is more — and share a type for that reason.
-    /// They are not the same *numbers*: spec §4.1's third open question sweeps discovery's
-    /// pair independently of the rule that decides whether a locus is built at all. This
-    /// pins that they are separately stated, so a sweep of one cannot move the other.
-    #[test]
-    fn discovery_and_candidate_selection_share_a_rule_and_not_its_numbers() {
-        use crate::calling::allele_candidates::DEFAULT_MIN_ALLELE_SUPPORT;
-
-        assert_ne!(DEFAULT_DISCOVERY_BAR, DEFAULT_MIN_ALLELE_SUPPORT);
-        assert_ne!(
-            DEFAULT_DISCOVERY_BAR.share.get(),
-            DEFAULT_MIN_ALLELE_SUPPORT.share.get()
-        );
-    }
-
-    /// Both discovery modes validate.
-    #[test]
-    fn both_discovery_modes_validate() {
-        let mut discovering_before_the_loop = CallingLoopConfig::default();
-        discovering_before_the_loop.discovery.mode = DiscoveryMode::BeforeTheLoop;
-        assert!(discovering_before_the_loop.validate().is_ok());
-
-        let mut not_discovering = CallingLoopConfig::default();
-        not_discovering.discovery.mode = DiscoveryMode::Off;
-        assert!(not_discovering.validate().is_ok());
-    }
-
-    /// **What the driver reads off a validated configuration**: the pre-pass mode hands
-    /// selection its bar, and off hands it nothing.
-    #[test]
-    fn only_the_pre_pass_mode_hands_selection_a_bar() {
-        let mut config = DiscoveryConfig::DEFAULT;
-        assert_eq!(
-            config.pre_pass_bar(),
-            Some(DEFAULT_DISCOVERY_BAR),
-            "the shipped default IS the pre-pass since the L7 adoption, carrying \
-             discovery's own bar rather than selection's"
-        );
-
-        config.mode = DiscoveryMode::Off;
-        assert_eq!(config.pre_pass_bar(), None, "off runs no pre-pass");
     }
 
     /// The convergence threshold's range check refuses every value outside its range.
@@ -595,27 +401,6 @@ mod tests {
             CallingLoopConfigError::ConvergenceThresholdOutOfRange { threshold: 0.25 }
         );
         assert!(refusal.to_string().contains("0.25"), "{refusal}");
-    }
-
-    /// **Three things `validate` used to refuse are now values nobody can write**, and that is
-    /// a stronger guarantee than a check.
-    ///
-    /// A pass cap of zero, a discovery bar of zero reads and a share outside `[0, 1]` were
-    /// range checks and error variants of their own. They are now
-    /// held by [`NonZeroU32`] and by [`MinAltReads`]'s own constructors, so the illegal value
-    /// never exists to be checked — which no mutation of `validate` can undo.
-    #[test]
-    fn the_counts_and_the_bar_refuse_their_illegal_values_at_construction() {
-        assert_eq!(NonZeroU32::new(0), None);
-        assert_eq!(MinAltReadShare::new(-0.01), None);
-        assert_eq!(MinAltReadShare::new(1.01), None);
-        assert_eq!(MinAltReadShare::new(f64::NAN), None);
-        assert_eq!(MinAltReadShare::new(f64::INFINITY), None);
-
-        // And the shipped bar answers the question discovery asks of one sample:
-        // 2 reads, or 15% of that sample's tract-spanning reads, whichever is more.
-        assert_eq!(DEFAULT_DISCOVERY_BAR.required_of(3), 2);
-        assert_eq!(DEFAULT_DISCOVERY_BAR.required_of(100), 15);
     }
 
     /// A site quality standing in for one the worker computed — this stand-in looks at no

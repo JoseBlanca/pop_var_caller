@@ -53,7 +53,7 @@ src/calling/
 family beside `mod.rs` (`candidate_alleles.rs`, `locus_evidence.rs`, `frozen_parameters.rs`,
 `scratch.rs`, `locus_inference.rs`), with `mod.rs` holding only the module map and re-exports.
 There is no `discovery.rs`: allele discovery runs as a pre-pass inside candidate selection
-(`DiscoveryMode::BeforeTheLoop`, wired in `select_ssr`), so the loop has two levels, frequency and
+(`nominate_discovered_sequences`, called by `select_ssr`), so the loop has two levels, frequency and
 slippage, not three. And `assignment.rs` was never built; `inference/` holds `mod.rs`,
 `summarise_condition.rs` (its tests under `summarise_condition/tests/`),
 `repeat_tract_parameters.rs` and `slippage_refit.rs`.*

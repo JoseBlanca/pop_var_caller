@@ -352,43 +352,16 @@ fn prepare_one(
     // **The shared-difference rule**, on a record the hidden-duplication filter keeps whose
     // probability of being a duplication reaches the gate (spec §12). Judged against the records
     // written before the rule, so no verdict of its own feeds another.
-    let foreign = match &verdicts.shared_differences {
-        Some((gate, places))
-            if !flagged
-                && entry.window_record_offset.is_none()
-                && !entry.is_repeat_tract
-                && posterior.is_some_and(|posterior| posterior >= *gate) =>
-        {
-            super::shared_differences::removes(
-                &entry.het_shared_differences,
-                entry.contig.get(),
-                places,
-                |other| verdict_at(verdicts, other).0,
-            )
-        }
-        _ => false,
-    };
-
-    // **The share-of-pairs rule** (research, off by default): the samples at least half of whose
-    // variant read pairs carry an uncalled shared difference, on a record no other verdict
-    // removes. Judged against the same records as the rule above.
-    let share_action = super::shared_differences::share_action_in_force();
-    let held_by_share = match (&verdicts.shared_differences, share_action) {
-        (Some((_, places)), Some(_))
-            if !flagged
-                && !foreign
-                && entry.window_record_offset.is_none()
-                && !entry.is_repeat_tract =>
-        {
-            super::shared_differences::samples_held_by_share(
-                &entry.het_shared_differences,
-                entry.contig.get(),
-                places,
-                |other| verdict_at(verdicts, other).0,
-            )
-        }
-        _ => Vec::new(),
-    };
+    let foreign = !flagged
+        && entry.window_record_offset.is_none()
+        && !entry.is_repeat_tract
+        && posterior.is_some_and(|posterior| posterior >= super::shared_differences::GATE)
+        && super::shared_differences::removes(
+            &entry.het_shared_differences,
+            entry.contig.get(),
+            &verdicts.record_places,
+            |other| verdict_at(verdicts, other).0,
+        );
 
     let line =
         if flank_record_needed == Some(false) || ((flagged || foreign) && !tag_instead_of_dropping)
@@ -411,9 +384,6 @@ fn prepare_one(
                     ));
                 }
             }
-            if !held_by_share.is_empty() {
-                info_to_add.push(format!("FOREIGN_SHARE={}", held_by_share.len()));
-            }
             let filter_to_add = if flagged {
                 Some(HIDDEN_PARALOG_FILTER_ID)
             } else {
@@ -427,12 +397,7 @@ fn prepare_one(
                     ordinal: index as u64 + 1,
                     source,
                 })?;
-            Some(match share_action {
-                Some(action) if !held_by_share.is_empty() => {
-                    super::shared_differences::rewrite_genotypes(&patched, &held_by_share, action)
-                }
-                _ => patched,
-            })
+            Some(patched)
         };
 
     Ok(PreparedRecord {

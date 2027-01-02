@@ -33,7 +33,7 @@ use crate::parameter_estimation::joint::fit::JointFit;
 use crate::parameter_estimation::joint::reference_in_foreign::ReferenceInForeign;
 use crate::parameter_estimation::misplacement_table::{
     FitSite, FloorDoubt, MIN_CLASS_READS, MIN_MEAN_DEPTH_FOR_OWN_READS, MapqSpan, ReadGroupFit,
-    SampleRoute, SampledSites, SitePrior, fit_own_reads, foreign_share, table_of,
+    SampleRoute, SampledSites, fit_own_reads, foreign_share, table_of,
 };
 use crate::read::read_class::ReadGroupShape;
 use crate::run::{OpenPspCohort, SampleMisplacementShape};
@@ -174,11 +174,9 @@ pub(super) fn section_from_the_census(
                     let mut scorer = CensusSiteScorer::new(parameters, &groups_of[&group.sample]);
                     let typical_error =
                         typical_read_error(offered.iter().map(|site| site.reads.as_slice()));
-                    let mut kept_at: Vec<usize> = Vec::new();
                     let sites: Vec<FitSite> = offered
                         .into_iter()
-                        .enumerate()
-                        .filter(|(_, site)| {
+                        .filter(|site| {
                             scorer.carries_the_alternative(
                                 group.id,
                                 CensusSite {
@@ -188,13 +186,7 @@ pub(super) fn section_from_the_census(
                                 },
                             )
                         })
-                        .map(|(index, site)| {
-                            kept_at.push(index);
-                            site
-                        })
                         .collect();
-                    dump_kept_sites(group.header_index, &kept_at, &sites);
-                    dump_fit_sites(&sites);
                     let stands_for: f64 = sites.iter().map(|site| site.weight).sum();
                     Fitted {
                         at,
@@ -424,90 +416,6 @@ pub(super) fn lines_for_what_was_not_fitted(
         .collect()
 }
 
-/// **Research aid, not a feature**: with `PVC_MISPLACEMENT_DUMP=<path>` set, each deep read
-/// group's fit sites are appended to that file as TSV (site, weight, prior, class, reference
-/// reads, alternative reads, base error), one line a class at a site, so fit variants can be tried
-/// outside the caller. Unset, nothing is written. A write that fails is reported and ignored.
-/// The only writer: the deep read groups are fitted here and nowhere else.
-fn dump_fit_sites(sites: &[FitSite]) {
-    use std::io::Write as _;
-    let Some(path) = std::env::var_os("PVC_MISPLACEMENT_DUMP") else {
-        return;
-    };
-    let written = (|| -> std::io::Result<()> {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
-        let mut out = std::io::BufWriter::new(file);
-        for (at, site) in sites.iter().enumerate() {
-            let prior = match site.prior {
-                SitePrior::Shared => "shared".to_owned(),
-                SitePrior::Settled([rr, ra, aa]) => format!("{rr},{ra},{aa}"),
-            };
-            for r in &site.reads {
-                writeln!(
-                    out,
-                    "{at}\t{}\t{prior}\t{}\t{}\t{}\t{:e}",
-                    site.weight, r.class, r.reference, r.alternative, r.error
-                )?;
-            }
-        }
-        out.flush()
-    })();
-    if let Err(error) = written {
-        tracing::warn!("PVC_MISPLACEMENT_DUMP: {error}");
-    }
-}
-
-/// **Research aid, not a feature**: with `PVC_MISPLACEMENT_KEPT_SITES=<path>` set, every census
-/// site a deep read group keeps after the first pass's test ([`CensusSiteScorer`]) is appended to
-/// that file, one line a read class, in the columns of `generate-psps`'s `PVC_MISPLACEMENT_SITES`
-/// (`run::misplacement_sites`): contig, position, read group (its index in its psp header, which
-/// is the walk's own id), class, reference reads, alternative reads, base error.
-///
-/// **The census keeps no position**, so the contig column is `.` and the position column holds
-/// the site's index among the read group's census sites (both tiers, top-MAPQ tier first, each in
-/// genome order); the indices the test dropped are missing. A read group's lines are written
-/// together; read groups fitted in parallel share the file. Unset, nothing is written. A write
-/// that fails is reported and ignored.
-fn dump_kept_sites(read_group: u32, kept_at: &[usize], sites: &[FitSite]) {
-    use std::io::Write as _;
-    use std::sync::{Mutex, OnceLock};
-    static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
-    let file = FILE.get_or_init(|| {
-        let path = std::env::var_os("PVC_MISPLACEMENT_KEPT_SITES")?;
-        match std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
-            Ok(file) => Some(Mutex::new(file)),
-            Err(error) => {
-                tracing::warn!("PVC_MISPLACEMENT_KEPT_SITES: {error}");
-                None
-            }
-        }
-    });
-    let Some(file) = file else {
-        return;
-    };
-    let mut text = String::new();
-    for (index, site) in kept_at.iter().zip(sites) {
-        for r in &site.reads {
-            text.push_str(&format!(
-                ".\t{index}\t{read_group}\t{}\t{}\t{}\t{:e}\n",
-                r.class, r.reference, r.alternative, r.error
-            ));
-        }
-    }
-    if let Ok(mut file) = file.lock()
-        && let Err(error) = file.write_all(text.as_bytes())
-    {
-        tracing::warn!("PVC_MISPLACEMENT_KEPT_SITES: {error}");
-    }
-}
-
 /// `samples` (ascending) cut into runs of consecutive indices, each at most `most` long.
 fn bands_of(samples: &[usize], most: usize) -> Vec<std::ops::Range<usize>> {
     let mut out: Vec<std::ops::Range<usize>> = Vec::new();
@@ -631,7 +539,7 @@ mod tests {
     #[test]
     fn a_floor_that_is_not_believed_leaves_a_marked_row_and_is_not_lent() {
         use crate::parameter_estimation::misplacement_table::{
-            ClassReads, IN_PLACE, PLACEMENTS, TOP_MAPQ_PART, class_index,
+            ClassReads, IN_PLACE, PLACEMENTS, SitePrior, TOP_MAPQ_PART, class_index,
         };
         let top = class_index(TOP_MAPQ_PART, IN_PLACE);
         let low = 3 * PLACEMENTS + IN_PLACE;

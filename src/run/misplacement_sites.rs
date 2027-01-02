@@ -19,8 +19,7 @@
 //!    [`DEFAULT_MIN_ALLELE_SUPPORT`]), and that one is a single base;
 //! 3. its reads showing the reference base count as reference and those showing that base as
 //!    alternative, per read group and class
-//!    ([`add_class_reads`](crate::parameter_estimation::misplacement_table::add_class_reads), the
-//!    function the first pass forms them with).
+//!    ([`add_class_reads`], the function the first pass forms them with).
 //!
 //! Each read group's sites are kept to a bound by the first pass's own [`SiteSample`], keyed by
 //! the first pass's own hash of the position, so a site both routes see is kept or dropped by
@@ -34,49 +33,6 @@ use crate::parameter_estimation::misplacement_table::{
     ClassReads, FitSite, SampledSites, SitePrior, SiteSample, add_class_reads,
 };
 use crate::types::ReadGroupId;
-
-/// **Research aid, not a feature**: with `PVC_MISPLACEMENT_SITES=<path>` set, every site a sample
-/// offers its own-reads fit is appended to that file before any sampling, one line a read class:
-/// contig index, position as the walk gives it, read group (the sample's own id), class, reference
-/// reads, alternative reads, base error. A site's lines are written together; samples walked in
-/// parallel share the file. Unset, nothing is written.
-fn dump_offered_site(
-    contig: u32,
-    position: u64,
-    read_group: u32,
-    reads: &[(ReadGroupId, ClassReads)],
-) {
-    use std::io::Write as _;
-    use std::sync::{Mutex, OnceLock};
-    static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
-    let file = FILE.get_or_init(|| {
-        let path = std::env::var_os("PVC_MISPLACEMENT_SITES")?;
-        match std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
-            Ok(file) => Some(Mutex::new(file)),
-            Err(error) => {
-                tracing::warn!("PVC_MISPLACEMENT_SITES: {error}");
-                None
-            }
-        }
-    });
-    let Some(file) = file else {
-        return;
-    };
-    let mut text = String::new();
-    for (_, r) in reads {
-        text.push_str(&format!(
-            "{contig}\t{position}\t{read_group}\t{}\t{}\t{}\t{:e}\n",
-            r.class, r.reference, r.alternative, r.error
-        ));
-    }
-    if let Ok(mut file) = file.lock() {
-        let _ = file.write_all(text.as_bytes());
-    }
-}
 
 /// **The sites one sample offers its own-reads misplacement fit, gathered as its psp is written.**
 ///
@@ -130,12 +86,6 @@ impl MisplacementSiteGatherer {
                     .take_while(|(of, _)| *of == group)
                     .count();
             if let Ok(at) = self.sampled.binary_search_by_key(&group, |(of, _)| *of) {
-                dump_offered_site(
-                    locus.region.contig.get(),
-                    locus.region.start.get(),
-                    group.get(),
-                    &self.reads[start..end],
-                );
                 self.sampled[at].1.offer(
                     key,
                     FitSite {

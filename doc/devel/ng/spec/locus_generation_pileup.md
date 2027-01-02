@@ -958,6 +958,11 @@ since truncation is in admission order and says nothing about groups; a per-grou
 capped locus is reading a biased cross. Neither is a defect to fix here, but a model that ignores
 `reads_discarded_by_cap` will be wrong in a direction it cannot see.
 
+> **The rule on reference-matching reads below was replaced on 2026-08-17 (owner).** Every
+> observation now names each read behind it, so that a read that covered a position and agreed with
+> the reference is told apart from one that never reached it (`SequenceObservation::chain_ids`,
+> `src/locus_generation/mod.rs`). The argument is kept as the record of the first design.
+
 **`chain_ids` — carry, never for REF, and make it structural.** The memory lesson is already banked
 in the code being ported: `finalise()` skips `allele_index == 0`, so REF chain ids are never
 materialised (`d9e7b076:src/pileup/walker/open_record.rs`); the
@@ -1379,8 +1384,9 @@ inherited suite to catch a regression here, and owes new fixtures:
 4. A read witnessing an indel whose own anchor base was masked — the one residual where a reference
    base is still borrowed (§4); the test pins that it is one base and no more.
 5. Two read groups supporting one allele — two observations, summing to the single-group total.
-6. A deletion at a region boundary whose footprint reaches into the next region — the halo case
-   (§2); its support must match a single-region walk over the same span.
+6. A deletion at a region boundary whose footprint reaches into the next region (§2): each region
+   has the deletion's part over its own bases, with every read that covers them, and no other row
+   differs from a single-region walk over the same span.
 
 ## 13. Acceptance test
 
@@ -1421,9 +1427,8 @@ in the order they should be built.
    - Every fetched read is accounted for: it supports an observation, is counted in
      `reads_without_observation`, was discarded by the cap, or was silent over the whole footprint
      (§6).
-   - **No observation carries a chain id for a read that agreed with the reference across
-     everything it witnessed** — §6's invariant, stated per read because observation splitting means "the
-     REF observation" is no longer a unique observation. Checked rather than commented.
+   - **Every observation names each read behind it**, reads that agreed with the reference included
+     (the owner's ruling of 2026-08-17, which replaced §6's rule). Checked rather than commented.
    - **On a fixture with two read groups, an allele supported by both is two observations**, one per group,
      whose `num_obs` sum to the single-group total — the check that §6's split is computed and not
      defaulted, and the measurement the grain question needs (§11). On a one-group fixture the observation

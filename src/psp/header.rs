@@ -552,8 +552,8 @@ pub const MAX_HEADER_BODY_BYTES: u64 = (16 * 1024 * 1024) - HEADER_FRAMING_BYTES
 ///
 /// **1.7 since 2026-12-16** (branch `read-stray`), when each record body gained
 /// `observation-shared-difference-masks`: which of an observation's shared differences each of its
-/// read pairs carries. A 1.6 psp carries none, and the share-of-pairs rule would see no pair carry
-/// anything, so it is refused.
+/// read pairs carries. A 1.6 psp carries none, and the share-of-pairs rule (removed since)
+/// would have seen no pair carry anything, so it is refused.
 ///
 /// **1.8 since 2026-12-20** (branch `day-merge`), when two overlapping mates of one read pair
 /// became one read at the positions both cover (`locus_generation_pileup.md` §5;

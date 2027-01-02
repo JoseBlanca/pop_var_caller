@@ -330,9 +330,7 @@ pub fn fit_score_and_write_the_calls_explaining(
         WindowedPriorConfig::for_window(window_bases).as_ref(),
     )
     .map_err(ParalogFilterError::Scoring)?;
-    if let Some((_, places)) = verdicts.shared_differences.as_mut() {
-        places.walked = walked.cloned();
-    }
+    verdicts.record_places.walked = walked.cloned();
     let scoring_wall = began_scoring.elapsed();
 
     // **The writing clock starts here, before the header is assembled**, because assembling it
@@ -499,13 +497,12 @@ pub fn what_to_tell_the_operator(run: &FilteredRun) -> Vec<String> {
         ));
     }
     // **The shared-difference rule** (spec §12), whose removals are not in the counts above.
-    if let Some((gate, _)) = &verdicts.shared_differences {
-        lines.push(format!(
-            "  shared-difference rule (PARALOG_POST at least {gate}): {} record(s) dropped, {} \
-             tagged",
-            did.foreign_dropped, did.foreign_tagged,
-        ));
-    }
+    lines.push(format!(
+        "  shared-difference rule (PARALOG_POST at least {}): {} record(s) dropped, {} tagged",
+        super::shared_differences::GATE,
+        did.foreign_dropped,
+        did.foreign_tagged,
+    ));
 
     lines.push(format!(
         "  duplication rate {:.6} ({}), cut at {}, over {} of {} sample(s) with a coverage model",

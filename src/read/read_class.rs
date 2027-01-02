@@ -416,8 +416,9 @@ pub struct ClassReads {
 ///
 /// It sits beside the observation's own totals rather than replacing them: summed over its
 /// classes, the reads and the MAPQ sum equal the observation's exactly. The misplacement sums
-/// equal it to within one step of [`SummedLnPlaced`] per class and group, because each class is
-/// rounded from its own float sum, as the observation is from its whole one.
+/// equal it to within one step of [`SummedLnPlaced`](crate::types::SummedLnPlaced) per class and
+/// group, because each class is rounded from its own float sum, as the observation is from its
+/// whole one.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct ReadClassSplit {
     entries: SmallVec<[ClassReads; 1]>,

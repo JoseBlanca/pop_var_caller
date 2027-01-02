@@ -196,7 +196,7 @@ pub struct HetSharedDifferences {
     pub samples: Vec<(u32, Box<[u32]>)>,
     /// **Beside each entry of `samples`, its variant read pairs' masks over its positions**
     /// ([`AlleleSharedDifferences::pair_masks`](crate::cohort_observation::AlleleSharedDifferences::pair_masks)),
-    /// for the share-of-pairs rule. Empty, or as long as `samples`.
+    /// which no rule reads. Empty, or as long as `samples`.
     pub pair_masks: Vec<Box<[u32]>>,
 }
 

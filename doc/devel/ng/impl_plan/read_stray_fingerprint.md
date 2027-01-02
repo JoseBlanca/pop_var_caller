@@ -246,6 +246,10 @@ positions only). Not built; for the owner.
 
 ### The share rule (owner, 2026-12-16: build it, with both actions, and measure on rick)
 
+> **Removed from the code on 2027-01-02**, with its switch `PVC_FOREIGN_SHARE`: it was never on by
+> default and its result below was no gain. The code is at 50d5d9f3. Every psp still stores the masks
+> it read.
+
 The owner's reading: the fingerprint's signal is there but diluted when it is mixed into the
 read-class table and its floor; use it directly at calling, on the allele. Agreed in form: a rule
 on the allele (not on reads, which would turn a true heterozygote with a missed neighbour into a

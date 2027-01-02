@@ -6,6 +6,10 @@
 [`../spec/read_stray.md`](../spec/read_stray.md) §3.3, §3.5, §5, §6, §10. Built 2026-12-17, in
 three steps; each step's departures are in §3.6a, §4.7 and §5.9.*
 
+*The three variables this plan used to write the fit's sites to a file (`PVC_MISPLACEMENT_SITES`,
+`PVC_MISPLACEMENT_KEPT_SITES`, `PVC_MISPLACEMENT_DUMP`) were removed on 2027-01-02, their
+measurements done. Their code is at 50d5d9f3.*
+
 ## 1. What this builds
 
 ### 1.1 The problem, and the fix the owner chose

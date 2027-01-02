@@ -651,14 +651,7 @@ impl AlignedFilesVariantCaller {
         // `call_locus` runs before it reads anything.
         let mut shaping = GenericEvidenceScratch::default();
         let mut tract_shaping = SsrEvidenceScratch::default();
-        // The discovery pre-pass is a *selection* pass (research doc
-        // tract_genotype_accuracy_2026-09-03 §6.5), so the loop configuration's discovery
-        // setting is honoured by handing selection its bar — on by default; `None`, where a
-        // run switched discovery off, runs no pre-pass.
-        let tract_selection = SsrSelectionConfig {
-            discovery: calling_loop_config.discovery.pre_pass_bar(),
-            ..SsrSelectionConfig::at_ploidy(frozen.ploidy())
-        };
+        let tract_selection = SsrSelectionConfig::at_ploidy(frozen.ploidy());
         let mut scratch: CallingScratch<S> = CallingScratch::default();
         let mut called_loci = Vec::new();
         let mut loci_too_wide_to_assemble = Vec::new();
@@ -985,14 +978,7 @@ fn split_the_inputs<'a, G, Source>(
         cache.explaining_drops(regions.clone());
     }
     let frozen = parameters.view();
-    // The discovery pre-pass is a *selection* pass (research doc
-    // tract_genotype_accuracy_2026-09-03 §6.5), so the loop configuration's discovery setting is
-    // honoured by handing selection its bar — `None`, the shipped default, runs no pre-pass and
-    // selects byte-identically. Same as `call_cohort`.
-    let tract_selection = SsrSelectionConfig {
-        discovery: calling_loop_config.discovery.pre_pass_bar(),
-        ..SsrSelectionConfig::at_ploidy(frozen.ploidy())
-    };
+    let tract_selection = SsrSelectionConfig::at_ploidy(frozen.ploidy());
     let context = LocusCallingContext {
         genotyper,
         explain,

@@ -388,6 +388,13 @@ changes no genotype. **Whether to spend a branch on skipping it is Q6, not a rul
 
 ## 4. The candidate set: fixed by default, grown as a measured option
 
+> **Settled on 2026-09-03 (owner).** Discovery runs in every run, once, inside candidate selection
+> and before the loop, so the loop still never changes its candidates. Which lengths it admits
+> depends on the reads alone and on no posterior, so the rounds around the loop described in this
+> section and §2 would admit nothing more and were not kept
+> (`../research/tract_genotype_accuracy_2026-09-03.md` §6.5). The setting that turned it off was
+> removed on 2027-01-02; its code is at 50d5d9f3.
+
 **What ships: the alleles a locus is called over are settled before the first pass and do not change
 during it. That is a default, not a settled decision** — the loop is built so it can grow them, and
 §12's Q3 is the measurement that will keep the default or overturn it.

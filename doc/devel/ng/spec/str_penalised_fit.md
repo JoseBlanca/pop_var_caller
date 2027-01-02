@@ -957,7 +957,8 @@ curves.
 
 - **2026-10-14, owner:** adopt penalised EM with the one-locus floor.
 - **2026-10-14, owner:** the CLI flag `--str-param-estimates-at-once` is removed, with an error
-  naming why, rather than accepted and ignored.
+  naming why, rather than accepted and ignored. [*The error was removed on 2027-01-02, with no
+  script left that passes the flag; it is now an unknown option. Code at 50d5d9f3.*]
 - **2026-10-14, owner: errors on rare allele lengths are reported as absent.** A share under 3 loci's
   worth (share × loci with reads < 3) gets no error, and the log says how many were withheld; such
   errors were measured too small (§2.6). The 3 rests on two settings measured by track 1; soft.

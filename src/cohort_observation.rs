@@ -212,8 +212,8 @@ pub struct AlleleSharedDifferences {
     pub positions: Box<[u32]>,
     /// **Each of the sample's read pairs showing the allele, as its mask over `positions`**
     /// ([`SequenceObservation::shared_difference_masks`](crate::locus_generation::SequenceObservation::shared_difference_masks)),
-    /// zero for a pair that carries none: the share-of-pairs rule's count of pairs and of pairs
-    /// carrying a position.
+    /// zero for a pair that carries none. No rule reads it since the share-of-pairs rule was
+    /// removed (2027-01-02; `impl_plan/read_stray_fingerprint.md`, "the share rule").
     pub pair_masks: Vec<u32>,
 }
 

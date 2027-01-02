@@ -335,8 +335,8 @@ calling then treated the blocks as autozygous: their true heterozygotes found fe
 cluster state the tomato samples' segments break up at every such stretch: the median sample's
 expected switches go from 1.3 to 7.9 a megabase (tomato1, about 3x) and from 1.6 to 24.8 (full
 depth), and the decision of §3.6 would stop the run on 46 and 59 of tomato1's 63 runs, and on 20 of
-tomato2's 59 samples, against 1, 1 and 2 with it. `PVC_AUTOZYGOSITY_CLUSTERS=off` leaves it out, for
-measurement only.
+tomato2's 59 samples, against 1, 1 and 2 with it. The setting that left it out
+(`PVC_AUTOZYGOSITY_CLUSTERS=off`) was removed on 2027-01-02; its code is at 50d5d9f3.
 
 Because the three ways out of a state are asked one after another, each length still has its own
 one-dimensional update.
@@ -618,10 +618,9 @@ cannot read each other's. The `[autozygosity]` rows are in sample-name order, so
 the md5 the VCF header records of it, does not depend on the order the psps were named in.
 `PVC_AUTOZYGOSITY_KEEP_EMISSIONS`, set to any value, keeps the first pass's emission file for
 diagnosis (`examples/autozygosity_probe.rs` reads it). The value is not read: `0` keeps the file,
-and so does the variable set to nothing, where `PVC_AUTOZYGOSITY_PRIOR` and
-`PVC_AUTOZYGOSITY_CLUSTERS` set to nothing count as unset. `PVC_AUTOZYGOSITY_PRIOR` and
-`PVC_AUTOZYGOSITY_CLUSTERS` are read by `estimate-parameters`, which now runs the fit. A run that looks
-for duplicated segments warns that the three do nothing there.
+and so does the variable set to nothing, where `PVC_AUTOZYGOSITY_PRIOR` set to nothing counts as
+unset. Both are read by `estimate-parameters`, which runs the fit. A run that looks for duplicated
+segments warns that they do nothing there.
 
 **The logs.** The step's lines go into `estimate-parameters`' log (`--log`, or
 `pvc_call_parameters.log` beside the output): the first pass's counts and times, the fit's, the

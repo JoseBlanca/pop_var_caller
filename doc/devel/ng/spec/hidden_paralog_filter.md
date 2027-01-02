@@ -913,10 +913,10 @@ strict binomial the highest score a split alone could reach at one copy's depth 
 likelihood, the configurations, the prior, or the cut. A larger dispersion that would make depth the
 gate again was measured and declined (report §5.2).
 
-## 12. The shared-difference rule — built 2026-12-06, not adopted
+## 12. The shared-difference rule — built 2026-12-06, on in every run
 
 *Built on branch `foreign-diff`; version 2 of "called" (below) is the built-in behaviour, the
-owner's choice on 2026-12-06. Adoption is the owner's decision. Evidence:
+owner's choice on 2026-12-06. Evidence:
 [`low_share_hets_linkage_2026-12-06.md`](../../reports/low_share_hets_linkage_2026-12-06.md) §1, §9
 (the analysis) and [`foreign_diff_2026-12-06.md`](../../reports/foreign_diff_2026-12-06.md) (the
 build and its measurements).*
@@ -1015,7 +1015,7 @@ rule removed, before and after, labelled by the GIAB truth (inside its confident
 |---|---|---|
 | 5x (30x thinned) | 19 / 400 | 1 / 1 |
 | 10x | 4 / 100 | 0 / 0 |
-| 5x, gate open (`PVC_FOREIGN_GATE=0`) | 28 / 585 | 1 / 1 |
+| 5x, gate open (a gate of 0) | 28 / 585 | 1 / 1 |
 
 The windows are a deliberately hard case — every one holds a true heterozygote, with others within
 reach of its reads — so the counts show the defect's size there, not a rate to expect elsewhere.
@@ -1043,6 +1043,9 @@ there is one; pass two adds 4 bytes a record.
 `--hidden-dup-tag`. A record this filter flags is never also judged by the rule. The run report
 counts what the rule did on its own line.
 
-**Experiment switch, not an interface.** `PVC_FOREIGN_GATE` sets the gate, or `off` turns the
-rule off. The switch between the two definitions of "called" (`PVC_FOREIGN_FLAGGED_CALLED`) was
-removed when the owner chose version 2.
+**No switch of its own.** The gate is fixed at 0.001. The experiment switch that set it or turned the
+rule off (`PVC_FOREIGN_GATE`) was removed on 2027-01-02, and with it a second rule, on the share of a
+sample's variant read pairs that carry an uncalled difference (`PVC_FOREIGN_SHARE`; measured and
+rejected, [`read_stray_fingerprint.md`](../impl_plan/read_stray_fingerprint.md), "The share rule"); the
+code of both is at 50d5d9f3. The switch between the two definitions of "called"
+(`PVC_FOREIGN_FLAGGED_CALLED`) was removed when the owner chose version 2.

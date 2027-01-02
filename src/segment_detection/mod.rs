@@ -2,7 +2,7 @@
 //! samples' segment summaries alone** (`doc/devel/ng/impl_plan/duplicated_and_inbred_segments.md`
 //! §4.1; results in `doc/devel/reports/segment_detection_2026-12-26.md`).
 //!
-//! `pvc estimate-parameters` runs it and writes what it finds to a [`file`], which
+//! `pvc estimate-parameters` runs it and writes what it finds to a [`mod@file`], which
 //! `estimate-parameters` and `call-from-psps` read. `examples/segment_detection.rs` runs it with other
 //! settings and writes tables.
 //!
