@@ -1457,7 +1457,7 @@ effect.
 
 **Measured, 2026-08-12, and the direction is the opposite of what this section used to claim**
 ([`../reports/joint_contamination_2026-08-12.md`](../reports/joint_contamination_2026-08-12.md),
-`examples/ng_joint_contamination_harness.rs`). An earlier version said a sample from a diverged
+`50d5d9f3:examples/ng_joint_contamination_harness.rs`). An earlier version said a sample from a diverged
 subpopulation carries alleles the pooled spectrum calls rare, that rare alleles turning up in a sample
 are the contamination signature, and so **structure would be read as contamination**. It is not. Fifty
 samples, four subpopulations, three reads a site:
@@ -1848,7 +1848,7 @@ None of them is per locus.
 
 **Measured, 2026-08-12, and it is the strongest result on this path**
 ([`../reports/joint_str_estimator_2026-08-12.md`](../reports/joint_str_estimator_2026-08-12.md),
-`examples/ng_joint_str_harness.rs`). Twenty samples, drawn truths.
+`50d5d9f3:examples/ng_joint_str_harness.rs`). Twenty samples, drawn truths.
 
 - **`κ` is identified**: fitted 0.487 against a truth of 0.500 at three length classes.
 - **Per-stratum really is the large-`κ` limit**, so the choice between the two is one fitted number

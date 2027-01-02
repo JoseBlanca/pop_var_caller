@@ -1,6 +1,8 @@
 """How well the background-copy probability catches wrong fills: ng_neighbour_pass_probe's output
 scored against the founder simulator's truth, at SNP records matching a truth record.
 
+The probe was deleted 2027-01-02: 50d5d9f3:examples/ng_neighbour_pass_probe.rs.
+
 usage: uv run python score_background_copy.py <truth.vcf.gz> <probe.tsv>
 
 A fill is a sample-site calling wrote ./. and the pass called (GQ >= 10). For each limit on the

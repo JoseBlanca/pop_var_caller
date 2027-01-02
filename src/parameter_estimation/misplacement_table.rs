@@ -34,7 +34,7 @@
 //! ([`SitePrior::Shared`]) or given per site by the other samples ([`SitePrior::Settled`]). The
 //! weights and `v_RR` take the expectation–maximisation step of the likelihood of all the reads;
 //! the rates take theirs from the AA genotype only, so the rounds do not climb that likelihood and
-//! are stopped when the numbers stop moving ([`fit_read_group`]).
+//! are stopped when the numbers stop moving (`fit_within_rounds`).
 //!
 //! # Two fits for a deep sample
 //!
@@ -240,7 +240,7 @@ pub struct ReadGroupFit {
     pub converged: bool,
     /// **The log-likelihood of all the reads under the numbers returned**: each site's reads
     /// summed over its three genotypes, times the site's weight. **The fit does not maximise it,
-    /// and its rounds can lower it** ([`fit_read_group`]): the rates are set from the alternative
+    /// and its rounds can lower it** (`fit_within_rounds`): the rates are set from the alternative
     /// homozygotes alone. It describes the fit; it does not measure how good it is. 0 for rates
     /// counted in closed form.
     pub ln_likelihood: f64,
@@ -306,6 +306,14 @@ impl MeasuredFloor {
     }
 }
 
+/// [`fit_within_rounds`] with a run's round cap and start rate and no class held: what the tests
+/// call.
+#[cfg(test)]
+#[must_use]
+pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
+    fit_within_rounds(sites, MAX_ROUNDS, START_RATE, None)
+}
+
 /// **Fit one read group's misplacement rates** (module documentation).
 ///
 /// Sites with no reads are ignored. With no sites the fit has no reads in any class, so every
@@ -340,18 +348,17 @@ impl MeasuredFloor {
 /// # When it stops
 ///
 /// When a round moves none of its numbers by more than [`CONVERGED_CHANGE`]
-/// ([`FittedNumbers::largest_change_to`]), or after [`MAX_ROUNDS`] rounds, with [`ReadGroupFit::converged`] false. The log-likelihood plays no
-/// part. Until 2026-12-25 the fit stopped when the log-likelihood gained less than 1 part in 10
+/// ([`FittedNumbers::largest_change_to`]), or after `most_rounds` rounds, with
+/// [`ReadGroupFit::converged`] false. The log-likelihood plays no part. Until 2026-12-25 the fit stopped when the log-likelihood gained less than 1 part in 10
 /// million in a round, which a fall always does: the fit above stopped after its third round
 /// with `v_RR` at 0.898, where its rounds come to rest at 0.394
 /// (`doc/devel/reports/misplacement_fit_stop_rule_2026-12-25.md`).
-#[must_use]
-pub fn fit_read_group(sites: &[FitSite]) -> ReadGroupFit {
-    fit_within_rounds(sites, MAX_ROUNDS, START_RATE, None)
-}
-
-/// [`fit_read_group`] with its round cap, the rate every class starts from, and one class's rate
-/// **held** where given: the class is scored at that rate and never relearned.
+///
+/// # Its arguments
+///
+/// `most_rounds` is the round cap ([`MAX_ROUNDS`] in a run), `start_rate` the rate every class
+/// starts from, and `held` one class's rate **held** where given: the class is scored at that rate
+/// and never relearned.
 fn fit_within_rounds(
     sites: &[FitSite],
     most_rounds: usize,

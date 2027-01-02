@@ -1,5 +1,7 @@
 """Score ng_neighbour_pass_probe's output against the founder simulator's truth.vcf, at SNPs whose
-record matches the truth's exactly (chrom, pos, ref, alt), by what the sample's reads said."""
+record matches the truth's exactly (chrom, pos, ref, alt), by what the sample's reads said.
+
+The probe was deleted 2027-01-02: 50d5d9f3:examples/ng_neighbour_pass_probe.rs."""
 import sys, collections
 truth_vcf, probe = sys.argv[1], sys.argv[2]
 truth, samples = {}, None

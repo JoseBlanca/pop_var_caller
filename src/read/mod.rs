@@ -47,7 +47,7 @@ pub use filtering::ReadFilterConfig;
 pub use prepared_read::{MateRole, PreparedRead, ReadLengthError};
 
 // **`ReadFilterConfig` is the only one of step 1's *types* re-exported here, because it is
-// the only one anything outside the crate names** — four `examples/` build one to drive a
+// the only one anything outside the crate names** — two `examples/` build one to drive a
 // walk. How a policy is recorded in a psp header lives in `run::read_filter_provenance`,
 // beside the walk that writes it and the calling stage that reads it back.
 // `ReadFilter`, `RecordSource`, `ReadFilterError`, `RawAlignedRead` and `NoodlesRawAlignedRead`

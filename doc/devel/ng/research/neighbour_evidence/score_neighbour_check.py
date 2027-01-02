@@ -1,6 +1,8 @@
 """How well the neighbour check catches wrong fills: ng_neighbour_pass_probe's output scored against
 the founder simulator's truth, at SNP records matching a truth record.
 
+The probe was deleted 2027-01-02: 50d5d9f3:examples/ng_neighbour_pass_probe.rs.
+
 usage: uv run python score_neighbour_check.py <truth.vcf.gz> <probe.tsv>
 
 For each sample-site the probe filled (calling wrote ./., the pass called it with GQ >= 10), the

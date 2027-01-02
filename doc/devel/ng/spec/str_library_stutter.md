@@ -225,7 +225,7 @@ group's own counts even when two share a multiplier, and pooling loses them. So 
 group keeps today's pooled table**, which keeps it today's to the bit, and a run with two or more
 builds the keyed table in every round.
 
-**What it costs, measured 2026-11-02** (`examples/ng_str_distinct_rows_by_read_group.rs`, the
+**What it costs, measured 2026-11-02** (`50d5d9f3:examples/ng_str_distinct_rows_by_read_group.rs`, the
 evidence gathered as `estimate-parameters` gathers it, the depth rule applied):
 
 | cohort | read groups | rows (tract × sample with reads) | distinct rows, pooled (today) | distinct rows, keyed by read group |

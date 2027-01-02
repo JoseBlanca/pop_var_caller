@@ -270,7 +270,7 @@ trustworthy**, which is the criterion rather than a taste: below it the neutral 
 better guess and above it the panel's own is.
 
 **What to measure, and the shape of the run is already established.**
-[`examples/ng_joint_sample_count_sweep.rs`](../../../../examples/ng_joint_sample_count_sweep.rs)
+`50d5d9f3:examples/ng_joint_sample_count_sweep.rs`
 refits *the same drawn positions* at 2, 3, 5, 10, 25 and 50 samples — holding the positions fixed
 across the arms is what stops the answer moving for a reason that has nothing to do with panel
 size, and the new sweep must do the same. For each cohort size, and **at several depths**:

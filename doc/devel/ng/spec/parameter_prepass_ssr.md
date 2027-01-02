@@ -1940,7 +1940,7 @@ entries rather than millions — with the current numbers recorded when the real
 walks each cohort.
 
 1. **The fit recovers known stutter behaviour, exactly rather than by simulation.**
-   [`../../../../examples/ng_str_stutter_harness.rs`](../../../../examples/ng_str_stutter_harness.rs)
+   `50d5d9f3:examples/ng_str_stutter_harness.rs` (deleted 2027-01-02)
    weights every entry by its exact probability under a known truth, so what it reports is bias with
    no sampling noise in it. **Three algebraic checks run before any fit, and each rejects a broken
    scoring rule in one line**: the rule sums to one over the entry space at any parameter values; no
