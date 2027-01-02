@@ -683,17 +683,6 @@ pub struct SequenceObservation {
     /// §12). Counted in the walk (`pileup::shared_differences`), because only the walk sees
     /// every read's differences.
     pub shared_differences: Box<[u32]>,
-    /// **Which of [`shared_differences`](Self::shared_differences) each read pair of this
-    /// observation carries**: one entry per read pair, bit `i` set when the pair shows the shared
-    /// substitution at the list's position `i` (32 bits, [`MAX_SHARED_DIFFERENCES`]). A pair
-    /// carrying none is a zero, so the list's length is the observation's count of read pairs.
-    ///
-    /// **Empty wherever the list is**, and on a pair counted at an earlier observation of the
-    /// same bases (a pair is listed once per locus). Filled in the walk with the list, for the
-    /// share-of-pairs rule (`impl_plan/read_stray_fingerprint.md`, "the share rule"), which was
-    /// measured and removed: no rule reads it, and calling drops it as it takes each record
-    /// (`run::psp_source`, `run::walker`). Format 1.7.
-    pub shared_difference_masks: Box<[u32]>,
 }
 
 /// How far from a locus, in bases, a difference two of its variant read pairs share is looked
@@ -2011,7 +2000,6 @@ mod tests {
             misplacement: crate::types::MisplacementSums::NONE,
             classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
-            shared_difference_masks: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: Box::from(bases),
@@ -2494,7 +2482,6 @@ mod tests {
                 misplacement: crate::types::MisplacementSums::NONE,
                 classes: crate::read::read_class::ReadClassSplit::none(),
                 shared_differences: Box::default(),
-                shared_difference_masks: Box::default(),
                 flank_deletion: crate::locus_generation::FlankDeletion::NONE,
                 held_flank: None,
                 bases: Box::from(&b"T"[..]),
@@ -2557,7 +2544,6 @@ mod tests {
             misplacement: crate::types::MisplacementSums::NONE,
             classes: crate::read::read_class::ReadClassSplit::none(),
             shared_differences: Box::default(),
-            shared_difference_masks: Box::default(),
             flank_deletion: crate::locus_generation::FlankDeletion::NONE,
             held_flank: None,
             bases: Box::from(&b"ATATAT"[..]),

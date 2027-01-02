@@ -1092,8 +1092,6 @@ fn build_kept(
             }));
         };
         observation.read_group = run_wide;
-        // Stored for a rule since removed; no calling rule reads which pair shows which difference.
-        observation.shared_difference_masks = Box::default();
     }
     if let Some(cap) = with.read_cap {
         let thinned = read_cap::thin_to_read_cap(&mut record, cap, with.read_stray);

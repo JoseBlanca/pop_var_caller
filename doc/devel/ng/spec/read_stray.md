@@ -701,7 +701,8 @@ substitution (`src/locus_generation/pileup/shared_differences.rs`; at most 32, t
    today. The fingerprint is decided at calling, from the mask and the first pass's genotypes, so
    the psp does not depend on anything fitted.
 
-The psp format moves to 1.7; a 1.6 psp is refused, as with earlier bumps.
+The psp format moves to 1.7; a 1.6 psp is refused, as with earlier bumps. *(The rules that read
+the masks were measured and removed, and format 1.9 of 2027-01-02 no longer holds them.)*
 
 **Contamination is fingerprinted too.** A contaminant's reads come from another person's
 haplotypes, so they show that person's own variants nearby, shared among them. Two people differ at

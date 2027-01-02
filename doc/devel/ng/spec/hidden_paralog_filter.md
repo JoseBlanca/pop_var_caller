@@ -947,8 +947,8 @@ duplicated, and the gate is what makes the rule pay.
    record showed whole (an allele composed read by read across several records carries none); on
    the record, as `VcfRecord::het_shared_differences` — for each sample whose genotype holds the
    reference and one alternative shown by two or more reads, that alternative's list; on the spill,
-   beside the samples (since spill format 3). Only the positions travel: which read pair shows
-   which of them is in the psp too (format 1.7), and calling drops it on reading.
+   beside the samples (since spill format 3). Only the positions travel. Formats 1.7 and 1.8
+   of the psp also held which read pair shows which of them, for a rule since removed; 1.9 does not.
 3. **Pass three decides** (`src/run/paralog_filter/shared_differences.rs`). A listed position
    is **called** when a record the run parked covers it, `POS` to the end of `REF` — **whether or
    not this filter flags that record** (a window record's flank changes count where they are

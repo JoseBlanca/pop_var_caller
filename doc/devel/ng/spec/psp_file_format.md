@@ -580,7 +580,7 @@ tandem-repeat regions at 30× (one psp, 50,000 regions), the file shrank from 83
 81,818,345 (1.9%): the STR records hold more observations, and the generic path no longer writes a
 record for each flank base they took over.
 
-#### Formats 1.3 to 1.8 — recorded in the specs that made them
+#### Formats 1.3 to 1.9 — recorded in the specs that made them
 
 The next bumps changed what a field means rather than how the file is framed, so each is
 described where its design is. The constant's own documentation (`FORMAT_VERSION`,
@@ -607,6 +607,8 @@ described where its design is. The constant's own documentation (`FORMAT_VERSION
   ([`locus_generation_pileup.md`](locus_generation_pileup.md), "Overlapping mates count as one
   read"). A 1.7 psp is refused, so that the two ways of counting are not mixed in one cohort:
   write it again with `generate-psps`.
+- **1.9** (2027-01-02): each record body loses `observation-shared-difference-masks`, which no rule
+  had read since the share-of-pairs rule was removed. A 1.8 psp is refused.
 
 **Still 1.8 after 2026-12-24**, when the header gained two things in its text and nothing in its
 records: `commit` in `[writer]`, the build that wrote the file, and thirteen `read-preparation-…`
