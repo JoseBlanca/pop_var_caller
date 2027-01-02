@@ -654,4 +654,28 @@ mod tests {
             "a near jump extends: the intervening bases are still resident"
         );
     }
+
+    /// **A reference with Windows line ends gives the same bases**, at any start.
+    #[test]
+    fn carriage_returns_are_not_bases() {
+        let bases = positional_bases(350);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("ref.fa");
+        let mut text = b">chr1\r\n".to_vec();
+        for line in bases.chunks(60) {
+            text.extend_from_slice(line);
+            text.extend_from_slice(b"\r\n");
+        }
+        std::fs::write(&path, text).expect("write fasta");
+        std::fs::write(dir.path().join("ref.fa.fai"), "chr1\t350\t7\t60\t62\n").expect("write fai");
+        for first in [1, 59, 60, 61, 200] {
+            let mut reader = RawChromReader::for_contig(&path, "chr1").expect("open");
+            let wanted = 351 - first;
+            assert_eq!(
+                reader.fetch(first as u32, wanted as u32).unwrap(),
+                &bases[first - 1..],
+                "from {first}"
+            );
+        }
+    }
 }
