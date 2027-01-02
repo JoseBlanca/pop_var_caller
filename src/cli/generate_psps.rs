@@ -77,8 +77,8 @@ use crate::region_typing::segment_criteria::{
 use crate::region_typing::{DEFAULT_MAX_STR_BUNDLE_LEN, DEFAULT_MAX_STR_LEN};
 use crate::repeat_catalog::RepeatCatalog;
 use crate::run::report::{
-    describe, plural, read_filter_line, share_of, summed_over_read_groups,
-    warning_that_the_filters_took_every_read,
+    describe, left_out_as_too_wide_line, plural, read_filter_line, share_of,
+    summed_over_read_groups, warning_that_the_filters_took_every_read,
 };
 use crate::run::{
     CensusPlan, CensusSelection, RunError, SampleObservationGatherer, SampleWalkInputs, WrittenPsp,
@@ -413,6 +413,9 @@ pub struct SampleWalkOutcome {
     /// this, so this command is the only one of the psp route that can say that the filters
     /// dropped every read of a sample, and why.
     pub read_filters: ReadFilterCounts,
+    /// Times a read was left out because an indel of its own would have made a record too wide
+    /// to walk. Said here and by no later command: a psp does not record it.
+    pub reads_left_out_as_too_wide: u64,
 }
 
 /// **What the walk stage has to say about itself when it finishes.**
@@ -528,6 +531,10 @@ impl WalkReport {
                 outcome.sample,
                 read_filter_line(&outcome.read_filters)
             ));
+            lines.extend(
+                left_out_as_too_wide_line(outcome.reads_left_out_as_too_wide)
+                    .map(|line| format!("    {}: {line}", outcome.sample)),
+            );
         }
         // **The census's share of the total, not a second total.** The run writes one file a
         // sample now, so the psp bytes are what it put on disk whole; what the census costs is
@@ -856,11 +863,15 @@ fn walk_every_sample(args: &GeneratePspsArgs) -> Result<WalkReport, GeneratePsps
             segment_summary_bytes,
             counts,
             read_filters,
+            reads_left_out_as_too_wide,
         } = produced;
         let read_filters = summed_over_read_groups(&read_filters);
         // **In this sample's own log**, which is the one a person opens for this psp: the
         // cohort's report goes to the last sample's log only.
         tracing::debug!("reads: {}", read_filter_line(&read_filters));
+        if let Some(line) = left_out_as_too_wide_line(reads_left_out_as_too_wide) {
+            tracing::debug!("reads: {line}");
+        }
         let outcome = SampleWalkOutcome {
             sample: sample.sample.to_string(),
             psp: psp_path,
@@ -869,6 +880,7 @@ fn walk_every_sample(args: &GeneratePspsArgs) -> Result<WalkReport, GeneratePsps
             stats,
             counts,
             read_filters,
+            reads_left_out_as_too_wide,
         };
         // **Said as each sample finishes, not only at the end**: a cohort of sixty is an hour
         // or more, and a command that says nothing until it is done cannot be told from a

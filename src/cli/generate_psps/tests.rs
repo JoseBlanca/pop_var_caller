@@ -1052,6 +1052,7 @@ fn the_per_sample_line_prints_the_numbers_it_names() {
             unhandled_out_of_scope_bp: 200,
         },
         read_filters: ReadFilterCounts::default(),
+        reads_left_out_as_too_wide: 0,
     };
     let line = outcome.line();
 
@@ -1109,6 +1110,7 @@ fn a_walk_that_covered_its_whole_ground_carries_no_uncovered_clause() {
             ..Default::default()
         },
         read_filters: ReadFilterCounts::default(),
+        reads_left_out_as_too_wide: 0,
     };
     let line = outcome.line();
 

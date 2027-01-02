@@ -641,6 +641,13 @@ impl<'a> RunReport<'a> {
                      skipped, which is not a drop",
                 ));
             }
+            lines.extend(
+                left_out_as_too_wide_line(
+                    walk.snp_indel
+                        .map_or(0, |counts| counts.reads_left_out_as_too_wide),
+                )
+                .map(|line| format!("    {line}")),
+            );
             if walk.loci_over_the_depth_ceiling > 0 {
                 lines.push(format!(
                     "    {} loci dropped over the depth ceiling",
@@ -1066,6 +1073,22 @@ pub fn read_filter_line(counts: &ReadFilterCounts) -> String {
             did.kept, did.dropped, did.why
         )
     }
+}
+
+/// **What the report says of the reads left out for the width of an indel of theirs**, or nothing
+/// where there were none. The limit is the one both commands walk at.
+///
+/// Counted once for each indel, so a read with two such indels, or with one that reaches two of
+/// the run's regions, is counted twice. The read counts everywhere else, so this is no drop.
+pub fn left_out_as_too_wide_line(times: u64) -> Option<String> {
+    (times > 0).then(|| {
+        format!(
+            "{times} read{} left out around an insertion or a deletion of theirs: with it, one \
+             SNP/indel locus would have covered more than {} reference bases",
+            plural(times),
+            crate::locus_generation::pileup::DEFAULT_MAX_RECORD_SPAN,
+        )
+    })
 }
 
 fn what_the_filters_did(counts: &ReadFilterCounts) -> WhatTheFiltersDid {

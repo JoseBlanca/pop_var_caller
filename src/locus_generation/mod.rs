@@ -1571,6 +1571,16 @@ impl GeneratorSet {
         self.generic.counts()
     }
 
+    /// Times the generic generator left a read out because an indel of its own would have made a
+    /// record too wide to walk; zero where no such generator counts.
+    #[must_use]
+    pub fn reads_left_out_as_too_wide(&self) -> u64 {
+        match self.generic_counts() {
+            Some(GeneratorCounts::Pileup(counts)) => counts.reads_left_out_as_too_wide,
+            _ => 0,
+        }
+    }
+
     /// **Why this sample's reads were dropped, per read group, summed over every generator of
     /// the set** — spec §8's finish-time tally, which a run reports.
     ///

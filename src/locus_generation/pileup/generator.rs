@@ -344,6 +344,9 @@ pub struct PileupGeneratorCounts {
     /// The reads missing from those positions, summed. `positions_short_of_cap` says how
     /// often; this says how much.
     pub short_of_cap_deficit: u64,
+    /// Times a read was left out because an indel of its own would have made a record wider than
+    /// [`max_record_span`](PileupGeneratorConfig::max_record_span).
+    pub reads_left_out_as_too_wide: u64,
     /// The deepest column the walk assembled, before the per-position cap and after the
     /// mate-overlap collapse. A **max**, like `active_reads_high_water`.
     pub column_depth_high_water: u32,
@@ -452,6 +455,7 @@ impl PileupGeneratorCounts {
             reads_evicted_at_ceiling,
             positions_short_of_cap,
             short_of_cap_deficit,
+            reads_left_out_as_too_wide,
             column_depth_high_water,
             pending_mates_high_water,
             capped_column_reads_seen,
@@ -498,6 +502,7 @@ impl PileupGeneratorCounts {
         self.reads_evicted_at_ceiling += reads_evicted_at_ceiling;
         self.positions_short_of_cap += positions_short_of_cap;
         self.short_of_cap_deficit += short_of_cap_deficit;
+        self.reads_left_out_as_too_wide += reads_left_out_as_too_wide;
         // Maxes, like `active_reads_high_water` — a peak over regions is the largest
         // single region's peak, not their sum. `pending_mates_high_water` comes off the
         // allocator, which the walker keeps for a whole chromosome, so a *delta* would be
@@ -2186,6 +2191,36 @@ mod tests {
         }
     }
 
+    /// A preparer that takes one base quality off **one named read**, which the walk refuses when
+    /// it admits it: a failure of the walk itself, and not of the preparation.
+    struct LosesAQuality(&'static str);
+
+    impl ReadPreparer for LosesAQuality {
+        type Scratch = ();
+        fn prepare_read(
+            &self,
+            read: AlignedRead,
+            scratch: &mut Self::Scratch,
+        ) -> Result<Option<PreparedRead>, ReadPrepError> {
+            let named = read.qname == self.0.as_bytes();
+            let prepared = PassthroughPreparer.prepare_read(read, scratch)?;
+            Ok(prepared.map(|mut read| {
+                if named {
+                    read.bq_baq.pop();
+                }
+                read
+            }))
+        }
+    }
+
+    /// Two reads of the second contig, the second of which [`LosesAQuality`] spoils.
+    fn a_good_read_and_a_malformed_one() -> [RecordBuf; 2] {
+        [
+            read_named_with_length("good", 1, 30, 30),
+            read_named_with_length("malformed", 1, 50, 30),
+        ]
+    }
+
     /// A preparer that fails on every read — the fatal-error path, which the
     /// stream has to shed and the generator has to report.
     struct FailsToPrepare;
@@ -3057,26 +3092,14 @@ mod tests {
 
     /// A failure inside the walk reaches the caller as `Walker` — the variant
     /// that exists because none of the other three describes a walk over inputs
-    /// it already accepted. A deletion wider than `max_record_span` is the
-    /// cheapest one to provoke.
+    /// it already accepted. A read with one base quality too few is the cheapest one to provoke.
     #[test]
     fn a_walk_failure_reaches_the_caller_as_a_walker_error() {
-        use noodles_sam::alignment::record::cigar::op::Kind;
-
-        // The deletion is anchored at 34 and runs to 74, wholly inside the region: since
-        // 2026-09-02 a record is clipped at the region's last base, so a deletion straddling
-        // the end is bounded by the region before the cap can complain about it.
-        let (_reference_dir, _bam_dir, reads) = sample_reads_with(&[read_with_cigar(
-            "too_wide",
-            1,
-            30,
-            &[(Kind::Match, 5), (Kind::Deletion, 40), (Kind::Match, 30)],
-        )]);
-        let mut generator = a_generator(PileupGeneratorConfig {
-            max_record_span: 20,
-            ..PileupGeneratorConfig::default()
-        })
-        .expect("config");
+        let (_reference_dir, _bam_dir, reads) =
+            sample_reads_with(&a_good_read_and_a_malformed_one());
+        let mut generator =
+            a_generator_with(PileupGeneratorConfig::default(), LosesAQuality("malformed"))
+                .expect("config");
 
         generator.begin_segment(region(1, 1, 100));
 
@@ -3084,7 +3107,7 @@ mod tests {
         while matches!(result, Ok(Some(_))) {
             result = generator.next_locus(&reads);
         }
-        let error = result.expect_err("a 41-position record exceeds a 20-position cap");
+        let error = result.expect_err("one quality fewer than bases");
         assert!(
             matches!(error, LocusGenerationError::Walker { .. }),
             "got {error:?}"
@@ -4290,6 +4313,7 @@ mod tests {
             reads_evicted_at_ceiling: 4,
             positions_short_of_cap: 7,
             short_of_cap_deficit: 11,
+            reads_left_out_as_too_wide: 13,
             // Maxes, like `active_reads_high_water` beside them.
             column_depth_high_water: 12,
             pending_mates_high_water: 3,
@@ -4347,6 +4371,7 @@ mod tests {
         assert_eq!(counts.reads_evicted_at_ceiling, 8, "evictions add per walk");
         assert_eq!(counts.positions_short_of_cap, 14, "positions add per walk");
         assert_eq!(counts.short_of_cap_deficit, 22, "the deficit adds per walk");
+        assert_eq!(counts.reads_left_out_as_too_wide, 26, "so does this");
         assert_eq!(
             counts.column_depth_high_water, 12,
             "the deepest column is a peak: 12 in the first walk, 6 in the second"
@@ -4747,22 +4772,11 @@ mod tests {
     /// prevent, reached from the other direction.
     #[test]
     fn a_walk_that_failed_does_not_restart() {
-        use noodles_sam::alignment::record::cigar::op::Kind;
-
-        // The deletion is anchored at 34 and runs to 74, wholly inside the region: since
-        // 2026-09-02 a record is clipped at the region's last base, so a deletion straddling
-        // the end is bounded by the region before the cap can complain about it.
-        let (_reference_dir, _bam_dir, reads) = sample_reads_with(&[read_with_cigar(
-            "too_wide",
-            1,
-            30,
-            &[(Kind::Match, 5), (Kind::Deletion, 40), (Kind::Match, 30)],
-        )]);
-        let mut generator = a_generator(PileupGeneratorConfig {
-            max_record_span: 20,
-            ..PileupGeneratorConfig::default()
-        })
-        .expect("config");
+        let (_reference_dir, _bam_dir, reads) =
+            sample_reads_with(&a_good_read_and_a_malformed_one());
+        let mut generator =
+            a_generator_with(PileupGeneratorConfig::default(), LosesAQuality("malformed"))
+                .expect("config");
 
         generator.begin_segment(region(1, 1, 100));
         let mut result = generator.next_locus(&reads);

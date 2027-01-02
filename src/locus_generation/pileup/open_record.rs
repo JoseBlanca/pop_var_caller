@@ -660,6 +660,9 @@ pub(super) struct OpenPileupRecord {
     ///
     /// Surfaced by widening insertion records (`record_span`, 2026-09-11); never specific
     /// to insertions, since a deletion's record has always been several positions wide.
+    ///
+    /// **Also the reads left out of this record because of their indel's width**
+    /// ([`LeftOutRead`]), which have to stay out of it the same way.
     mate_overlap_losers: SmallVec<[u32; 1]>,
     /// The reads that covered this record and witnessed **nothing** inside it — every
     /// position of their window masked, `N`, or otherwise silent, so there is no
@@ -1863,6 +1866,26 @@ pub(super) struct OpenPileupRecordTable {
     ///   ([`deletion_claimed_at_region_start`]);
     /// - any other event anchored before it stops short of it.
     region_first_base: Option<u32>,
+    /// The reads an event of theirs put past [`max_record_span`](Self::max_record_span), kept
+    /// while that event or the record it met can still be reached. Empty on almost every walk.
+    left_out_reads: Vec<LeftOutRead>,
+}
+
+/// **A read left out because one of its indels would have made a record wider than the walk
+/// holds**: its deletion starts inside a record that another read opened and ends more than
+/// `max_record_span` bases after that record's start, or its insertion alone is that long.
+///
+/// The read is left out of that record, and of every other record its indel reaches, whose own
+/// reads would otherwise be compared with the end of a deletion the record does not cover. It
+/// counts everywhere else. So what is lost depends only on the reads around the indel: not on
+/// the order they arrive in, nor on where the walk started.
+#[derive(Debug, Clone, Copy)]
+struct LeftOutRead {
+    read_id: u32,
+    /// The anchor of the record the indel met, if one was open there.
+    record: Option<u32>,
+    /// One past the last reference base the indel reaches.
+    indel_end_exclusive: u32,
 }
 
 impl Default for OpenPileupRecordTable {
@@ -1892,13 +1915,89 @@ impl OpenPileupRecordTable {
             spare: Vec::new(),
             max_record_span,
             region_first_base: None,
+            left_out_reads: Vec::new(),
         }
+    }
+
+    /// Whether no read is being left out of the records around the walker: see [`LeftOutRead`].
+    #[inline]
+    pub(super) fn leaves_no_read_out(&self) -> bool {
+        self.left_out_reads.is_empty()
+    }
+
+    /// Forget the left-out reads whose indel and record the walker has passed.
+    fn forget_passed_left_out_reads(&mut self, walker_pos: u32) {
+        let Self {
+            records,
+            left_out_reads,
+            ..
+        } = self;
+        left_out_reads.retain(|left| {
+            left.indel_end_exclusive > walker_pos
+                || left
+                    .record
+                    .and_then(|anchor| records.get(&anchor))
+                    .is_some_and(|record| record.footprint_end_exclusive() > walker_pos)
+        });
+    }
+
+    /// Whether `read_id` is left out at `walker_pos`. Only after
+    /// [`forget_passed_left_out_reads`](Self::forget_passed_left_out_reads) there: every read
+    /// still listed is left out of the position.
+    fn leaves_out(&self, read_id: u32) -> bool {
+        self.left_out_reads
+            .iter()
+            .any(|left| left.read_id == read_id)
+    }
+
+    /// **The entry for a read whose `event` would make a record wider than
+    /// [`max_record_span`](Self::max_record_span)**, and the first base that record would have
+    /// held of it; `None` for every event that fits.
+    ///
+    /// Judged on the width the event needs, without its slide, which is cut to fit. The record
+    /// it would join starts where it starts whatever the other reads at this position show, so
+    /// the answer does not depend on the order of the reads.
+    fn left_out_by(
+        &self,
+        read_id: u32,
+        event: &ReadEvent,
+        region_end: Option<u32>,
+        junction: Option<JunctionAtRegionStart>,
+    ) -> Option<(LeftOutRead, u32)> {
+        if matches!(event, ReadEvent::Match { .. })
+            || inserted_past_the_regions_last_base(event, region_end)
+        {
+            return None;
+        }
+        let needed = NeededFootprint::of(event, self.region_first_base, junction);
+        let end = clamped_to_region(
+            needed.start,
+            needed.start.saturating_add(needed.span),
+            region_end,
+        );
+        let record = self.find_overlapping(needed.start, end);
+        if end - record.unwrap_or(needed.start) <= self.max_record_span {
+            return None;
+        }
+        let indel_end_exclusive = event
+            .anchor_pos()
+            .saturating_add(event.footprint_span())
+            .max(needed.start.saturating_add(1));
+        Some((
+            LeftOutRead {
+                read_id,
+                record,
+                indel_end_exclusive,
+            },
+            needed.start,
+        ))
     }
 
     /// Point the table at a region beginning at `first_base` (1-based). See
     /// [`region_first_base`](Self::region_first_base).
     pub fn begin_region(&mut self, first_base: Option<u32>) {
         self.region_first_base = first_base;
+        self.left_out_reads.clear();
     }
 
     /// Take back the storage of a record that has just been closed, for the next one to be
@@ -1952,6 +2051,7 @@ impl OpenPileupRecordTable {
         self.closing_keys_buf.clear();
         self.widen_bases_buf.clear();
         self.refold_ids_buf.clear();
+        self.left_out_reads.clear();
     }
 
     /// The lowest anchor position still open, or `None` when nothing is —
@@ -3320,6 +3420,67 @@ fn record_span(event: &ReadEvent) -> u32 {
     }
 }
 
+/// **Where an event's record starts, and how wide the event needs it to be**, before the slide of
+/// an indel through a repeat is added and before the region's last base cuts it.
+#[derive(Debug, Clone, Copy)]
+struct NeededFootprint {
+    start: u32,
+    span: u32,
+    /// Whether the event is a junction insertion the region claims
+    /// ([`claimed_junction_insertion`]).
+    claimed: bool,
+}
+
+impl NeededFootprint {
+    fn of(
+        ev: &ReadEvent,
+        region_first_base: Option<u32>,
+        junction: Option<JunctionAtRegionStart>,
+    ) -> Self {
+        // **A claimed junction insertion is re-homed onto the region's first base**
+        // (`claimed_junction_insertion`): its anchor belongs to the repeat ground
+        // before this region, so the record it opens or joins covers the region's
+        // first base instead — one base, the insertion's own footprint — and the
+        // fold spells the inserted bases before it. Every other event keeps its
+        // anchor.
+        let claimed = claimed_junction_insertion(ev, junction);
+        // **A deletion reaching into the region from before it is the region's too**
+        // (`deletion_claimed_at_region_start`): its record starts on the region's first
+        // base and covers only the deleted bases inside the region.
+        let claimed_deletion_start = deletion_claimed_at_region_start(ev, region_first_base);
+        let start = if claimed {
+            ev.anchor_pos().saturating_add(1)
+        } else if let Some(first) = claimed_deletion_start {
+            first
+        } else {
+            ev.anchor_pos()
+        };
+        // The width the event's own footprint gives the record from `start`: for a
+        // claimed deletion only the part of it inside the region.
+        let span = match claimed_deletion_start {
+            Some(first) => ev
+                .anchor_pos()
+                .saturating_add(record_span(ev))
+                .saturating_sub(first),
+            None => record_span(ev),
+        };
+        // **An event anchored before the region stops at the region's first base.** It is
+        // in the halo, and the generator drops its record; a footprint reaching in would
+        // take the region's first positions into that record and lose them with it. Only
+        // an insertion the region does not claim can still reach that far here — a match
+        // is one base wide, and a deletion that reaches in has been claimed above.
+        let span = match region_first_base {
+            Some(first) if start < first => span.min(first - start),
+            _ => span,
+        };
+        Self {
+            start,
+            span,
+            claimed,
+        }
+    }
+}
+
 /// The furthest a slide is followed, in bases past the indel's left-most placement. A slide
 /// this long is a repeat well past the 100-base satellite cap, which region typing never hands
 /// to a generic region, so the bound only keeps one fetch small; it is not a policy.
@@ -3472,6 +3633,10 @@ pub(super) fn process_position(
 ) -> Result<ProcessOutcome, WalkerError> {
     let mut affected: Vec<u32> = Vec::new();
     let mut widen_count: u64 = 0;
+    let mut reads_left_out_as_too_wide: u64 = 0;
+    if !open.leaves_no_read_out() {
+        open.forget_passed_left_out_reads(walker_pos);
+    }
     // Every read carrying one indel brings its own copy of the event, so the slide is worked
     // out once per distinct indel at this position, not once per read.
     let mut indel_spans: Vec<(u32, u32, Option<&[u8]>, u32)> = Vec::new();
@@ -3480,47 +3645,43 @@ pub(super) fn process_position(
     // Step 3: each event either lands in an existing record (and
     // possibly widens it) or opens a fresh one.
     for contrib in contributors {
+        // **A read whose indel would make a record wider than the walk holds is left out**
+        // (`LeftOutRead`), all of its events here with it, so that it opens no record it is then
+        // left out of.
+        if open.leaves_out(contrib.read_id) {
+            continue;
+        }
+        if let Some((left, first_base)) = contrib
+            .events_at_pos
+            .iter()
+            .find_map(|ev| open.left_out_by(contrib.read_id, ev, region_end, junction))
+        {
+            // Only where the region being walked would have kept the record; what is before and
+            // after it is another region's to count.
+            if open
+                .region_first_base
+                .is_none_or(|first| first_base >= first)
+                && region_end.is_none_or(|last| first_base <= last)
+            {
+                reads_left_out_as_too_wide += 1;
+            }
+            if let Some(key) = left.record
+                && !affected.contains(&key)
+            {
+                affected.push(key);
+            }
+            open.left_out_reads.push(left);
+            continue;
+        }
         for ev in &contrib.events_at_pos {
-            // **A claimed junction insertion is re-homed onto the region's first base**
-            // (`claimed_junction_insertion`): its anchor belongs to the repeat ground
-            // before this region, so the record it opens or joins covers the region's
-            // first base instead — one base, the insertion's own footprint — and the
-            // fold spells the inserted bases before it. Every other event keeps its
-            // anchor.
-            let claimed = claimed_junction_insertion(ev, junction);
-            // **A deletion reaching into the region from before it is the region's too**
-            // (`deletion_claimed_at_region_start`): its record starts on the region's first
-            // base and covers only the deleted bases inside the region.
-            let claimed_deletion_start =
-                deletion_claimed_at_region_start(ev, open.region_first_base);
-            let event_start = if claimed {
-                ev.anchor_pos().saturating_add(1)
-            } else if let Some(first) = claimed_deletion_start {
-                first
-            } else {
-                ev.anchor_pos()
-            };
             if inserted_past_the_regions_last_base(ev, region_end) {
                 continue;
             }
-            // The width the event's own footprint gives the record from `event_start`: for a
-            // claimed deletion only the part of it inside the region.
-            let unslid_span = match claimed_deletion_start {
-                Some(first) => ev
-                    .anchor_pos()
-                    .saturating_add(record_span(ev))
-                    .saturating_sub(first),
-                None => record_span(ev),
-            };
-            // **An event anchored before the region stops at the region's first base.** It is
-            // in the halo, and the generator drops its record; a footprint reaching in would
-            // take the region's first positions into that record and lose them with it. Only
-            // an insertion the region does not claim can still reach that far here — a match
-            // is one base wide, and a deletion that reaches in has been claimed above.
-            let unslid_span = match open.region_first_base {
-                Some(first) if event_start < first => unslid_span.min(first - event_start),
-                _ => unslid_span,
-            };
+            let NeededFootprint {
+                start: event_start,
+                span: unslid_span,
+                claimed,
+            } = NeededFootprint::of(ev, open.region_first_base, junction);
             // A claimed junction insertion is re-homed onto the region's first base and keeps
             // its own width there; every other indel's record reaches its right-most placement.
             let before_region = open
@@ -3601,10 +3762,10 @@ pub(super) fn process_position(
                 slid_end,
                 region_end,
             );
-            // **The slide never makes a record too wide to walk.** `RecordTooWide` is fatal,
-            // and a slide is ground the evidence would like rather than ground a read
-            // demands, so past the cap it stops short: the record keeps at least the width
-            // `record_span` gives it, which is what the cap has always been checked against.
+            // **The slide never makes a record too wide to walk.** A read whose own indel passes
+            // the cap was left out above. A slide is ground the evidence would like rather than
+            // ground a read demands, so past the cap it stops short: the record keeps at least
+            // the width `record_span` gives it, which is what the cap is checked against.
             // The table is keyed by anchor, so the record the event joins starts at `k`.
             let unslid_end = clamped_to_region(
                 event_start,
@@ -3709,6 +3870,7 @@ pub(super) fn process_position(
         spare: _,
         max_record_span: _,
         region_first_base: _,
+        left_out_reads,
     } = open;
     for key in affected {
         // PANIC-FREE: every key in `affected` was either inserted
@@ -3731,6 +3893,25 @@ pub(super) fn process_position(
         // reaches are the records the pair was contested inside; a loser barred here stays
         // barred for as long as the record lives, which is the whole point — the position
         // it lost at is walked past long before the record closes.
+        //
+        // A read left out for its indel's width is barred the same way, and first: where its
+        // mate loses a contest here, the mate is then the one that stands for the pair.
+        let mut a_read_was_left_out = false;
+        for left in left_out_reads.iter() {
+            if left.record != Some(rec_pos) && left.indel_end_exclusive <= rec_pos {
+                continue;
+            }
+            a_read_was_left_out = true;
+            if let Some(previous) = rec.folded_reads.remove(left.read_id) {
+                subtract_contribution(
+                    &mut rec.alleles[previous.allele_index].support,
+                    &previous.contribution,
+                );
+            }
+            if !rec.mate_overlap_losers.contains(&left.read_id) {
+                rec.mate_overlap_losers.push(left.read_id);
+            }
+        }
         for loser in mate_overlap_losers {
             if rec.mate_overlap_losers.contains(loser) {
                 continue;
@@ -3899,9 +4080,17 @@ pub(super) fn process_position(
         // `finalise` is what does, every walk in the suite. (It used to say a parity test
         // on the emitted records caught it; D1 mutated the code and found that it did not.)
         evict_unsupported_alleles(fold_state.alleles, fold_state.folded_reads);
+
+        // A record only the left-out read had opened holds nothing: no read, so no locus.
+        if a_read_was_left_out && fold_state.folded_reads.is_empty() {
+            records.remove(&key);
+        }
     }
 
-    Ok(ProcessOutcome { widen_count })
+    Ok(ProcessOutcome {
+        widen_count,
+        reads_left_out_as_too_wide,
+    })
 }
 
 /// Side-effect counters returned by `process_position` so the
@@ -3913,6 +4102,9 @@ pub(super) struct ProcessOutcome {
     /// Excludes fresh `open_new` calls and re-finds where the
     /// event already fits inside the record's footprint.
     pub widen_count: u64,
+    /// Reads left out here because an indel of theirs would have made a record of the region
+    /// wider than the walk holds ([`LeftOutRead`]).
+    pub reads_left_out_as_too_wide: u64,
 }
 
 fn add_contribution(support: &mut AlleleSupportStats, c: &AlleleSupportStats) {
