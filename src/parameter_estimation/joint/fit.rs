@@ -5019,7 +5019,6 @@ pub mod bench_fixtures {
                         &format!("s{s}"),
                         group_of[s].iter().map(|&group| read_group(group)),
                     ),
-                    BTreeMap::new(),
                     group_of[s]
                         .iter()
                         .map(|&group| {
@@ -6072,7 +6071,6 @@ mod whole_fit_tests {
                     "tracts_only",
                     [ReadGroupId(4)],
                 ),
-                BTreeMap::new(),
                 // **One repeat-tract section and no ordinary one**: the read group is the census's,
                 // and nothing the SNP/indel fit reads holds a read of it.
                 BTreeMap::from([(
@@ -6177,7 +6175,6 @@ mod whole_fit_tests {
                     "tracts_only",
                     [ReadGroupId(2)],
                 ),
-                BTreeMap::new(),
                 BTreeMap::from([(
                     crate::parameter_estimation::joint::census::SectionKey::Ssr(
                         ReadGroupId(2),
@@ -6271,7 +6268,6 @@ mod whole_fit_tests {
                     "tracts_only",
                     [ReadGroupId(1)],
                 ),
-                BTreeMap::new(),
                 BTreeMap::from([(
                     crate::parameter_estimation::joint::census::SectionKey::Ssr(
                         ReadGroupId(1),

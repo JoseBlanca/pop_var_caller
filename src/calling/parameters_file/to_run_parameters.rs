@@ -1379,10 +1379,8 @@ mod the_north_star_round_trip {
     //! **The plan asks for a `RunParameters` assembled from the joint fit on real tomato records.
     //! This is not that**, by the owner's ruling of 2026-08-30, and the reason is that no program
     //! in this tree produces one: `examples/ng_joint_records_walk.rs` stops at a `JointFit` and
-    //! never calls `RunParameters::assemble`; all thirty-three calls to `assemble` are inside
-    //! `#[cfg(test)]` modules; and `assemble` needs the per-read-group minted-error totals, which the joint route
-    //! does not fit — they come from the generic calibration pre-pass, whose only real-data
-    //! program is `examples/ng_minted_error_means.rs`. Joining the two is a new program.
+    //! never calls `RunParameters::assemble`, and every call to `assemble` was inside a
+    //! `#[cfg(test)]` module at that date. Joining the two is a new program.
     //!
     //! **So what is built here is a run shaped like a fit's output**: the maps keyed as the
     //! pre-pass keys them, every one of them through the fit's own doors — `StratumFits::over`
@@ -1431,8 +1429,6 @@ mod the_north_star_round_trip {
     use super::tests::the_counts_the_projection_out_reads;
     use super::*;
     use crate::calling::genotype_prior::{SeedRegime, SpectrumSeed};
-    use crate::float;
-    use crate::parameter_estimation::calibration::MintedReadErrors;
     use crate::parameter_estimation::joint::contamination::{
         ContaminationEstimate, ContaminationSource, NotIdentifiedReason,
     };
@@ -1511,27 +1507,18 @@ mod the_north_star_round_trip {
         SAMPLES * LIBRARIES_A_SAMPLE
     }
 
-    /// The two per-read-group maps assembly takes, keyed as the pre-pass keys them.
+    /// The fitted error rates assembly takes, keyed as the pre-pass keys them.
     ///
     /// **One read group's fitted rate is zero**, which is how assembly reaches
     /// `ReadGroupCalibration::defaulted` — a multiplier of exactly 1.0 whose warrant is
     /// `Defaulted`, spec §5's third row and the one a reader must not read as a fitted answer.
     /// A zero rate is a probability and the fit can emit one; what is refused is
     /// the *scale* it would give, which charges every read of the library the error floor.
-    /// **The others' multipliers differ from one another**, because the minted mean is built from
-    /// a different rate than the one fitted: a fixture whose minted total is `rate.ln() · reads`
-    /// gives every library a scale of exactly one, which is the column where a transposed axis
-    /// would hide best.
-    #[allow(clippy::type_complexity)]
-    fn the_runs_calibration_inputs() -> (
-        BTreeMap<ReadGroupId, Estimate<ErrorRate>>,
-        BTreeMap<ReadGroupId, MintedReadErrors>,
-    ) {
+    fn the_runs_fitted_rates() -> BTreeMap<ReadGroupId, Estimate<ErrorRate>> {
         let mut rates = BTreeMap::new();
-        let mut minted = BTreeMap::new();
         for group in 0..read_group_count() {
             let id = ReadGroupId(group as u32);
-            // **Both maps hold every read group**, because assembly refuses a gap in either:
+            // **The map holds every read group**, because assembly refuses a gap:
             // the axis is `0..n` with nothing missing. What makes one library defaulted is the
             // *value*, not an absence.
             let rate = if group == THE_LIBRARY_NOTHING_WAS_FITTED_FOR {
@@ -1554,16 +1541,8 @@ mod the_north_star_round_trip {
                     standard_error: None,
                 },
             );
-            let reads = 1_000 + group as u32 * 13;
-            // The instrument's own mean, which is not the fitted rate — so the scale between them
-            // is a number of its own rather than exactly one at every library.
-            let reported = a_number(0.0025, &[group, 1]);
-            minted.insert(
-                id,
-                MintedReadErrors::of_observation(float::ln(reported) * f64::from(reads), reads),
-            );
         }
-        (rates, minted)
+        rates
     }
 
     /// **The one library the calibration fit produced nothing for**, so that the run carries a
@@ -1883,7 +1862,7 @@ mod the_north_star_round_trip {
 
     fn a_run_shaped_like_a_fits() -> TheRun {
         let read_groups = the_runs_read_groups();
-        let (rates, minted) = the_runs_calibration_inputs();
+        let rates = the_runs_fitted_rates();
         let inbreeding = the_runs_inbreeding();
         let slippage_group_of: BTreeMap<ReadGroupId, u32> = (0..read_group_count())
             .map(|group| (ReadGroupId(group as u32), (group % SLIPPAGE_GROUPS) as u32))
@@ -1891,7 +1870,6 @@ mod the_north_star_round_trip {
         let (outcomes, derived) = the_runs_outcomes();
         let parameters = RunParameters::assemble(
             &rates,
-            &minted,
             &the_runs_contamination(),
             DeclaredBatches::all_together(&read_groups),
             inbreeding.iter().map(|estimate| estimate.value).collect(),

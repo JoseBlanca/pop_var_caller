@@ -11,7 +11,6 @@ use std::sync::Arc;
 use crate::locus_generation::{
     LocusKind, ReadWitness, SampleLocusObservations, agrees_where_known,
 };
-use crate::parameter_estimation::calibration::MintedReadErrors;
 use crate::parameter_estimation::depth_bins::DepthBinEdges;
 use crate::parameter_estimation::joint::loci::{CensusLoci, CensusLociDigester, SelectionTerms};
 use crate::parameter_estimation::misread_after_runs::MisreadCounter;
@@ -76,12 +75,6 @@ pub struct CensusWriter {
     /// **Who each of those groups is** — the `@RG ID` and the library, which travel into the
     /// census because a cohort of censuses can only be merged on them.
     declared: BTreeMap<ReadGroupId, NamedReadGroup>,
-    /// **Σ `ln P(this read is wrong)` and the read count, per read group**, accumulated as the
-    /// loci go past. What a base-quality calibration is fitted from, and the half of it a census
-    /// carries — see [`SampleCensusEvidence::minted_read_errors`].
-    minted: BTreeMap<ReadGroupId, MintedReadErrors>,
-    /// Scratch for the accumulator, cleared and refilled once a locus rather than allocated.
-    minted_scratch: Vec<(ReadGroupId, MintedReadErrors)>,
     /// **The count of misreads after runs**, where the walk handed the writer its reference
     /// ([`Self::count_misreads_after_runs`]); `None` writes an empty table.
     misread_counter: Option<MisreadCounter>,
@@ -209,8 +202,6 @@ impl CensusWriter {
             stratum_counts: loci.ssr_stratum_counts().clone(),
             read_groups: declared.keys().copied().collect(),
             declared,
-            minted: BTreeMap::new(),
-            minted_scratch: Vec::new(),
             misread_counter: None,
             sample,
             left_out: Vec::new(),
@@ -226,21 +217,6 @@ impl CensusWriter {
         if self.is_left_out(locus.region) {
             return;
         }
-        // **Every generic locus the walk hands over, not only the kept ones.** This is the
-        // accumulator the per-sample calibration pre-pass uses, with its own unit unchanged: a
-        // read at a position, counted once for every position it is seen at, at generic loci,
-        // over complete witnesses, before the per-position depth cap. Restricting it to the
-        // census's kept positions would be a second definition of a per-read-group total, and
-        // the one number it feeds — how far a library's own base qualities may be trusted — is
-        // a property of the library rather than of which positions were kept.
-        crate::parameter_estimation::calibration::minted_error_by_read_group(
-            locus,
-            &mut self.minted_scratch,
-        );
-        for (group, totals) in self.minted_scratch.drain(..) {
-            self.minted.entry(group).or_default().add(totals);
-        }
-
         if let Some(counter) = &mut self.misread_counter {
             counter.add_locus(locus);
         }
@@ -744,7 +720,6 @@ impl CensusWriter {
                 depth_cap: self.depth_cap,
             },
             self.declared,
-            self.minted,
             sections,
         )
         .with_misread_after_runs(

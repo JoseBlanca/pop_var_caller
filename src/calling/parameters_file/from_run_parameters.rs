@@ -1245,8 +1245,6 @@ mod tests {
     use super::*;
     use crate::calling::genotype_prior::SpectrumSeed;
     use crate::calling::likelihood::ssr::{DEFAULT_OUTLIER_WEIGHT, RepeatTractOutlierWeight};
-    use crate::float;
-    use crate::parameter_estimation::calibration::MintedReadErrors;
     use crate::parameter_estimation::joint::contamination::{
         ContaminationEstimate, NotIdentifiedReason,
     };
@@ -1292,11 +1290,6 @@ mod tests {
         }
     }
 
-    /// The accumulator's total for a read group whose reads averaged `mean_reported_error` apiece.
-    fn a_read_groups_minted_totals(mean_reported_error: f64, reads: u32) -> MintedReadErrors {
-        MintedReadErrors::of_observation(float::ln(mean_reported_error) * f64::from(reads), reads)
-    }
-
     /// **Three fitted rates whose scales all differ**, so a row written under the wrong read
     /// group cannot pass a value check. **The scales are what
     /// [`calibrations_built_from_the_runs_rates`] makes of them**; an assembled run scores every
@@ -1330,14 +1323,6 @@ mod tests {
         rates: &BTreeMap<ReadGroupId, Estimate<ErrorRate>>,
     ) -> ReadsBehindEachCalibration {
         ReadsBehindEachCalibration::of_the_fits_rates(rates, run.calibration_by_read_group())
-    }
-
-    fn the_runs_minted_totals() -> BTreeMap<ReadGroupId, MintedReadErrors> {
-        BTreeMap::from([
-            (ReadGroupId(0), a_read_groups_minted_totals(0.008, 1_000)),
-            (ReadGroupId(1), a_read_groups_minted_totals(0.008, 1_000)),
-            (ReadGroupId(2), a_read_groups_minted_totals(0.004, 1_000)),
-        ])
     }
 
     /// A contamination fraction this read group's own reads produced.
@@ -1636,7 +1621,6 @@ mod tests {
         let _ = read_groups;
         RunParameters::assemble(
             &the_runs_fitted_rates(),
-            &the_runs_minted_totals(),
             contamination,
             batching,
             the_runs_inbreeding()
@@ -2522,7 +2506,6 @@ mod tests {
             ReadGroupId(0),
             a_fitted_rate(0.004, Provenance::FittedHere, 812_344),
         )]);
-        let totals = BTreeMap::from([(ReadGroupId(0), a_read_groups_minted_totals(0.008, 1_000))]);
         let one_coefficient = vec![an_inbreeding_estimate(
             0.42,
             Provenance::FittedHere,
@@ -2530,7 +2513,6 @@ mod tests {
         )];
         let run = RunParameters::assemble(
             &rates,
-            &totals,
             &BTreeMap::new(),
             DeclaredBatches::all_together(&read_groups),
             one_coefficient
@@ -2584,9 +2566,7 @@ mod tests {
     /// each library's own mean minted error, with the rate's warrant copied on. Since
     /// base-quality recalibration every read was charged its read group's table when it was
     /// walked, so the multiplier is 1 whatever the rate and whatever its warrant: a defaulted rate
-    /// must not leak onto the multiplier as `defaulted`, nor its zero-read count as a count. The
-    /// two libraries still report different qualities, either side of HG002's measured
-    /// 2.9055 × 10⁻⁴, so a multiplier still built from the rate could not come out at 1 on both.
+    /// must not leak onto the multiplier as `defaulted`, nor its zero-read count as a count.
     #[test]
     fn a_run_whose_rates_were_defaulted_writes_a_file_its_own_reader_accepts() {
         let read_groups =
@@ -2604,18 +2584,12 @@ mod tests {
                 a_fitted_rate(defaulted_rate, Provenance::Defaulted, 0),
             ),
         ]);
-        // Two libraries at real reported qualities — about Q36 and Q33.
-        let totals = BTreeMap::from([
-            (ReadGroupId(0), a_read_groups_minted_totals(2.5e-4, 1_000)),
-            (ReadGroupId(1), a_read_groups_minted_totals(5e-4, 1_000)),
-        ]);
         let coefficients = vec![
             an_inbreeding_estimate(0.42, Provenance::FittedHere, 180_600_412),
             an_inbreeding_estimate(0.11, Provenance::FittedHere, 180_600_412),
         ];
         let run = RunParameters::assemble(
             &rates,
-            &totals,
             &BTreeMap::new(),
             DeclaredBatches::all_together(&read_groups),
             coefficients.iter().map(|estimate| estimate.value).collect(),
@@ -3262,7 +3236,6 @@ mod tests {
         )];
         let run = RunParameters::assemble(
             &rates,
-            &BTreeMap::from([(ReadGroupId(0), a_read_groups_minted_totals(0.008, 1_000))]),
             &BTreeMap::from([(ReadGroupId(0), identified(0.031, 4_211, 90_233))]),
             DeclaredBatches::all_together(&read_groups),
             inbreeding.iter().map(|estimate| estimate.value).collect(),
@@ -3510,7 +3483,6 @@ mod tests {
         )];
         let run = RunParameters::assemble(
             &rates,
-            &BTreeMap::from([(ReadGroupId(0), a_read_groups_minted_totals(0.008, 1_000))]),
             &BTreeMap::from([(ReadGroupId(0), identified(0.031, 4_211, 90_233))]),
             DeclaredBatches::all_together(&read_groups),
             inbreeding.iter().map(|estimate| estimate.value).collect(),

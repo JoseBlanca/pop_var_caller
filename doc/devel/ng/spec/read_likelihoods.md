@@ -640,6 +640,12 @@ rather than minting anything.
 > often mates overlap. That is a second, independent reason for the geometric mean, and it does not
 > depend on the self-consistency argument above.
 
+> **Amended 2027-01-02: nothing accumulates these sums any more.** Base-quality recalibration
+> charges each read its corrected error as it is walked, every read group's scale is 1
+> ([`base_quality_recalibration.md`](base_quality_recalibration.md) §3.4), and the totals the census
+> kept for the scale's denominator were removed with census version 7. The two requirements and the
+> measurements below describe the scale as it was.
+
 Two requirements on them, and the second is easy to get wrong:
 
 - **The per-read quantity summed must be computed by the same function the locus generator mints

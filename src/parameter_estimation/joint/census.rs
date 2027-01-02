@@ -43,7 +43,6 @@ use std::path::PathBuf;
 
 use md5::{Digest, Md5};
 
-use crate::parameter_estimation::calibration::MintedReadErrors;
 use crate::parameter_estimation::depth_bins::{DepthBin, DepthBinEdges};
 use crate::parameter_estimation::joint::loci::{CensusLociDigest, SelectionTerms};
 use crate::parameter_estimation::misplacement_table::SampledSites;
@@ -1582,9 +1581,6 @@ pub struct SampleCensusEvidence {
     /// **Who each of this sample's read groups is**, under the identifier its own sections are
     /// keyed by. Empty only for a value a test built rather than a census read from a file.
     declared: BTreeMap<ReadGroupId, NamedReadGroup>,
-    /// **What this sample's own base qualities claimed**, per read group — Σ `ln P(this read is
-    /// wrong)` and how many reads that ran over.
-    minted: BTreeMap<ReadGroupId, MintedReadErrors>,
     /// **How much more often this sample's reads misread a base after a run when they were
     /// sequenced through it**, per read group (`str_context_error_fit.md` §3). Empty where the walk
     /// counted none.
@@ -1602,14 +1598,12 @@ impl SampleCensusEvidence {
         sample: String,
         terms: RecordingTerms,
         declared: BTreeMap<ReadGroupId, NamedReadGroup>,
-        minted: BTreeMap<ReadGroupId, MintedReadErrors>,
         sections: BTreeMap<SectionKey, Section>,
     ) -> Self {
         Self {
             sample,
             terms,
             declared,
-            minted,
             misread_after_runs: BTreeMap::new(),
             left_out: LeftOutLoci::default(),
             sections: Sections::resident(sections),
@@ -1626,7 +1620,6 @@ impl SampleCensusEvidence {
         sample: String,
         terms: RecordingTerms,
         declared: BTreeMap<ReadGroupId, NamedReadGroup>,
-        minted: BTreeMap<ReadGroupId, MintedReadErrors>,
         path: PathBuf,
         at: u64,
         directory: BTreeMap<SectionKey, ByteExtent>,
@@ -1635,7 +1628,6 @@ impl SampleCensusEvidence {
             sample,
             terms,
             declared,
-            minted,
             misread_after_runs: BTreeMap::new(),
             left_out: LeftOutLoci::default(),
             sections: Sections::backed(path, at, directory),
@@ -1650,17 +1642,6 @@ impl SampleCensusEvidence {
     #[must_use]
     pub fn declared_read_groups(&self) -> &BTreeMap<ReadGroupId, NamedReadGroup> {
         &self.declared
-    }
-
-    /// **What this sample's base qualities claimed, per read group.**
-    ///
-    /// A library's base-quality calibration is fitted from two numbers together: the error rate
-    /// the run measured, and what the qualities themselves said. A census carries the second, so
-    /// a fit over stored evidence can produce a calibration at all rather than falling back to
-    /// the constant.
-    #[must_use]
-    pub fn minted_read_errors(&self) -> &BTreeMap<ReadGroupId, MintedReadErrors> {
-        &self.minted
     }
 
     /// **How much more often this sample's reads misread a base after a run when sequenced
@@ -1721,18 +1702,6 @@ impl SampleCensusEvidence {
         self
     }
 
-    /// **The same census with these claimed-error totals**, for a test whose drawn samples are built
-    /// without any and needs some.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn with_minted_read_errors(
-        mut self,
-        minted: BTreeMap<ReadGroupId, MintedReadErrors>,
-    ) -> Self {
-        self.minted = minted;
-        self
-    }
-
     /// The same sample under run-wide read-group identifiers.
     ///
     /// **The numbers a census carries are its own walk's**, and a walk sees one sample — so every
@@ -1746,11 +1715,6 @@ impl SampleCensusEvidence {
                 .into_iter()
                 .map(|(group, named)| (of[&group], named))
                 .collect(),
-            minted: self
-                .minted
-                .into_iter()
-                .filter_map(|(group, totals)| of.get(&group).map(|now| (*now, totals)))
-                .collect(),
             misread_after_runs: self
                 .misread_after_runs
                 .into_iter()
@@ -1762,7 +1726,7 @@ impl SampleCensusEvidence {
     }
 
     /// **The same sample with its read groups numbered in the order of their declared `@RG ID`s**,
-    /// each one's sections and claimed-error totals moved with it.
+    /// each one's sections and misread counts moved with it.
     ///
     /// A walk numbers a sample's read groups in the order its alignment file's header lists them,
     /// and assembling a cohort keeps that order ([`CohortCensusEvidence::new`]). The fit sums over
@@ -2499,7 +2463,9 @@ pub enum CensusError {
 mod tests {
     use super::*;
     use crate::locus_generation::{LocusKind, ReadWitness, SampleLocusObservations};
+    use crate::misread_context::ENTRY_COUNT;
     use crate::parameter_estimation::joint::loci::{CensusLoci, CensusLociDigester};
+    use crate::parameter_estimation::misread_after_runs::MisreadCounts;
     use crate::types::{ContigId, GenomePosition, GenomeRegion, Position};
 
     /// A read group's evidence counts its depth codes and its observations, by what they
@@ -2630,7 +2596,6 @@ mod tests {
             "s".to_string(),
             terms(),
             NamedReadGroup::drawn_for("s", [ReadGroupId(0), ReadGroupId(1)]),
-            BTreeMap::new(),
             BTreeMap::from([
                 (SectionKey::Generic(ReadGroupId(0)), Section::Generic(one)),
                 (SectionKey::Generic(ReadGroupId(1)), Section::Generic(two)),
@@ -3123,7 +3088,7 @@ mod tests {
     /// evidence moves with its name** (arch `str_penalised_fit.md` §2.4a).
     ///
     /// The walk numbered them in its header's order, `rg-z` before `rg-a`; afterwards `rg-a`
-    /// holds the lower number, and the section and claimed-error totals that were filed under
+    /// holds the lower number, and the section and misread counts that were filed under
     /// `rg-a` are still `rg-a`'s. A relabelling that moved the names and not the evidence would
     /// put one library's reads under the other's error rate, and the last two assertions are
     /// what would see it.
@@ -3149,9 +3114,13 @@ mod tests {
                 Section::Generic(GenericEvidence::never_walked(5)),
             ),
         ]));
-        let claimed = |reads: u64| MintedReadErrors::from_parts(0, reads);
-        sample.minted =
-            BTreeMap::from([(ReadGroupId(0), claimed(30)), (ReadGroupId(1), claimed(50))]);
+        let counted = |reads: u64| {
+            let mut entries = [MisreadCounts::default(); ENTRY_COUNT];
+            entries[0].through_reads = reads;
+            MisreadCountsByEntry::from_entries(entries)
+        };
+        sample.misread_after_runs =
+            BTreeMap::from([(ReadGroupId(0), counted(30)), (ReadGroupId(1), counted(50))]);
 
         let ordered = sample.with_read_groups_in_declared_id_order();
 
@@ -3172,8 +3141,8 @@ mod tests {
             Section::Generic(GenericEvidence::never_walked(5)),
             "rg-a's section went with it",
         );
-        assert_eq!(ordered.minted_read_errors()[&ReadGroupId(0)], claimed(50));
-        assert_eq!(ordered.minted_read_errors()[&ReadGroupId(1)], claimed(30));
+        assert_eq!(ordered.misread_after_runs()[&ReadGroupId(0)], counted(50));
+        assert_eq!(ordered.misread_after_runs()[&ReadGroupId(1)], counted(30));
     }
 
     /// **Two samples declaring one `@RG ID` are refused**, because no run can produce that: the

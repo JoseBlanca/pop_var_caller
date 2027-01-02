@@ -774,7 +774,8 @@ both ways gives byte-identical files.
 **Staleness.** The records file names the pileup it was built from: a digest of that pileup's header —
 reference, analysed regions, read filters, command line — together with its record count. **Never
 modification time.** *With the census inside the psp (the supersession above) the identity has
-nothing left to name and is written absent; what is checked is the census's format version and the
+nothing left to name and is not written (from census version 7; before it, one byte said it was
+absent); what is checked is the census's format version and the
 digest of its kept loci.* On a mismatch the parameters fit **refuses, naming every sample whose
 census is stale and the command that regenerates it** — it does not rebuild on its own, because a
 rebuild is a full pass over the pileup and must be the user's decision

@@ -206,6 +206,13 @@ same day), so a census of version 5 or older is refused by the second row above,
 format*, and every psp has to be written again with `generate-psps`. The history of the version
 word is in `VERSION`'s documentation (`census_file.rs`).
 
+*Amended 2027-01-02:* **the census is at version 7**, which only takes things away: each read
+group's total of its reads' stated errors, and the byte that said whether the census named its psp,
+zero since the census moved into the psp. The totals were the denominator of a base-error multiplier
+fitted for each read group. Since base-quality recalibration every read group's multiplier is 1
+([`base_quality_recalibration.md`](base_quality_recalibration.md) §3.4), and the only use left of
+the totals was a check that they named the same read groups as the fitted error rates.
+
 The first two are judged before the reference is read, so a refusal for a missing census is
 immediate. The third needs the reference read and the selection rebuilt, so it is taken after
 those and before anything is fitted: one verdict a sample, naming the setting that differs and the

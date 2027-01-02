@@ -33,11 +33,9 @@
 //!
 //! ```text
 //!   magic     8 bytes   "NGCENSUS"
-//!   version   u16       6 (`VERSION`)
-//!   header              the sample's name, its read groups, their minted read-error totals,
-//!                       their counts of misreads after runs,
-//!                       the twelve terms it was recorded under, and one byte that is always
-//!                       zero (`encode_header`)
+//!   version   u16       7 (`VERSION`)
+//!   header              the sample's name, its read groups, their counts of misreads after
+//!                       runs, and the twelve terms it was recorded under (`encode_header`)
 //!   directory u32 n, then n × (section key, offset u64, length u64)
 //!   sections            the bytes each directory entry points at
 //! ```
@@ -55,7 +53,6 @@ use std::io::{Read, Seek, Write};
 use std::path::Path;
 
 use crate::misread_context::ENTRY_COUNT;
-use crate::parameter_estimation::calibration::MintedReadErrors;
 use crate::parameter_estimation::depth_bins::CENSUS_DEPTH_BIN_COUNT;
 use crate::parameter_estimation::joint::loci::{BlockDigest, CensusLociDigest};
 use crate::parameter_estimation::misplacement_table::{
@@ -82,7 +79,7 @@ const MAGIC: &[u8; 8] = b"NGCENSUS";
 /// it, so the answer to a version this build does not know is to rebuild rather than to
 /// interpret.
 ///
-/// **Three bumps so far, each one a census this build cannot read at all.** 2 on 2026-08-16,
+/// **Every bump so far is a census this build cannot read at all.** 2 on 2026-08-16,
 /// when the depth code went from five bits on a widening ladder to eight on one with a bin for
 /// every depth to the cap — a version-1 file's depth array is a different number of bytes for
 /// the same position count and its codes index a different ladder, so nothing about it can be
@@ -91,12 +88,15 @@ const MAGIC: &[u8; 8] = b"NGCENSUS";
 /// 2026-11-02, when it began counting misreads after runs per read group
 /// (`str_context_error_fit.md` §3); 6 on 2026-12-17, when it began keeping each read group's
 /// sample of sites for the misplacement fit, a third kind of section
-/// (`impl_plan/read_stray_floor_in_census.md` §3).
+/// (`impl_plan/read_stray_floor_in_census.md` §3); 7 on 2027-01-02, when it stopped keeping each
+/// read group's total of its reads' stated errors, which nothing had been computed from since
+/// base-quality recalibration gave every read group a scale of 1, and the byte that had been zero
+/// since the census moved into the psp.
 ///
 /// **Public because a psp's census is judged before it is decoded** (`psp_census_pair.md` §4.2):
 /// [`CensusVerdict`](crate::run::CensusVerdict) compares the version word at a trailer's
 /// front against this, and names both numbers when they differ.
-pub const VERSION: u16 = 6;
+pub const VERSION: u16 = 7;
 
 /// **The version, written out as a literal, so that changing it is a deliberate edit in two
 /// places.**
@@ -106,7 +106,7 @@ pub const VERSION: u16 = 6;
 /// accident. Every other test compares the file's version word against the constant, so they all
 /// pass whichever value it holds.
 #[cfg(test)]
-const THE_VERSION_THIS_BUILD_WRITES: u16 = 6;
+const THE_VERSION_THIS_BUILD_WRITES: u16 = 7;
 
 /// **How many bytes of a census say which format it is** — the magic above and the version word
 /// behind it, which is all [`version_word_of`] reads.
@@ -234,27 +234,11 @@ fn encode_header(out: &mut Vec<u8>, census: &SampleCensusEvidence) {
         put_str(out, &group.library);
     }
 
-    // **What each library's own base qualities claimed**, in a table of its own rather than a
-    // field beside the names. A calibration is fitted from this and the run's measured error
-    // rate together, so a census that carried the rate's evidence and not this one could produce
-    // no calibration at all.
-    //
-    // **Its own length, so that "no entry" and "an entry that saw no reads" stay different on
-    // the wire.** Writing one entry per declared group would turn the first into the second on
-    // every round trip, and they are different claims: a group nothing was accumulated for
-    // against a group whose reads all had a quality of zero.
-    let minted = census.minted_read_errors();
-    put_u32(out, minted.len() as u32);
-    for (id, totals) in minted {
-        put_u32(out, id.get());
-        out.extend_from_slice(&totals.log_error_sum_scaled().to_le_bytes());
-        put_u64(out, totals.reads());
-    }
-
     // **How often each library misread a base after a run**, through it and from the other
-    // side, at each entry of the table (`str_context_error_fit.md` §3.3): its own length for the
-    // same reason as the table above, and the entry count written so that a table of another
-    // shape is refused rather than read into the wrong entries.
+    // side, at each entry of the table (`str_context_error_fit.md` §3.3): its own length, so that
+    // a read group nothing was counted for and one whose counts are zero stay different, and the
+    // entry count written so that a table of another shape is refused rather than read into the
+    // wrong entries.
     let misread = census.misread_after_runs();
     put_u32(out, misread.len() as u32);
     for (id, counts) in misread {
@@ -299,17 +283,6 @@ fn encode_header(out: &mut Vec<u8>, census: &SampleCensusEvidence) {
     put_u32(out, terms.read_cap.0);
     out.extend_from_slice(&terms.depth_ladder.0);
     put_u32(out, terms.depth_cap.get());
-
-    // **One byte that is always zero, and it stays.** It used to say whether the census named
-    // the psp it was built from — a digest and a record count, so that a census kept in a file of
-    // its own could be checked against that file. A census that *is* its psp's trailer cannot come
-    // apart from it, so no shipped writer has set it since the census moved inside
-    // (`psp_census_pair.md` §3), and none can now: there is nothing left to name a psp with.
-    //
-    // **Keeping it is what leaves every census this build has written byte for byte what it was.**
-    // Dropping it would move every field of the directory and cost a format version, which makes
-    // every psp already on disk unreadable, to save one byte a sample.
-    out.push(0);
 }
 
 fn encode_key(out: &mut Vec<u8>, key: SectionKey) {
@@ -455,7 +428,7 @@ pub fn decode_census(bytes: &[u8]) -> Result<CensusFile, CensusError> {
     if cursor.u16()? != VERSION {
         return Err(CensusError::Malformed);
     }
-    let (sample, declared, minted, misread, terms) = decode_header(&mut cursor)?;
+    let (sample, declared, misread, terms) = decode_header(&mut cursor)?;
     let directory = decode_directory(&mut cursor)?;
 
     let mut sections = std::collections::BTreeMap::new();
@@ -469,7 +442,7 @@ pub fn decode_census(bytes: &[u8]) -> Result<CensusFile, CensusError> {
     }
 
     Ok(CensusFile {
-        census: SampleCensusEvidence::resident(sample, terms, declared, minted, sections)
+        census: SampleCensusEvidence::resident(sample, terms, declared, sections)
             .with_misread_after_runs(misread),
     })
 }
@@ -535,7 +508,7 @@ pub fn open_census_within(
     let census_bytes = usize::try_from(census.len()).unwrap_or(usize::MAX);
     let mut head = Vec::new();
     let mut want = HEAD_READ_BYTES.min(census_bytes);
-    let ((sample, declared, minted, misread, terms), directory) = loop {
+    let ((sample, declared, misread, terms), directory) = loop {
         let already = head.len();
         head.resize(want, 0);
         let filled = read_as_much_as_there_is(&mut file, &mut head[already..])?;
@@ -570,7 +543,6 @@ pub fn open_census_within(
         sample,
         terms,
         declared,
-        minted,
         path.to_path_buf(),
         census.offset(),
         directory.into_iter().collect(),
@@ -653,7 +625,6 @@ pub fn decode_directory_of(bytes: &[u8]) -> Result<Vec<(SectionKey, ByteExtent)>
 type Header = (
     String,
     BTreeMap<ReadGroupId, NamedReadGroup>,
-    BTreeMap<ReadGroupId, MintedReadErrors>,
     BTreeMap<ReadGroupId, MisreadCountsByEntry>,
     RecordingTerms,
 );
@@ -673,24 +644,6 @@ fn decode_header(cursor: &mut Cursor<'_>) -> Result<Header, CensusError> {
         // would name one section's read group two ways, and only one of the two could reach a
         // cohort's merge.
         if declared.insert(id, named).is_some() {
-            return Err(CensusError::Malformed);
-        }
-    }
-
-    let minted_count = cursor.u32()? as usize;
-    let mut minted = BTreeMap::new();
-    for _ in 0..minted_count {
-        let id = ReadGroupId(cursor.u32()?);
-        let sum = i128::from_le_bytes(
-            cursor
-                .take(16)?
-                .try_into()
-                .map_err(|_| CensusError::Malformed)?,
-        );
-        if minted
-            .insert(id, MintedReadErrors::from_parts(sum, cursor.u64()?))
-            .is_some()
-        {
             return Err(CensusError::Malformed);
         }
     }
@@ -776,23 +729,9 @@ fn decode_header(cursor: &mut Cursor<'_>) -> Result<Header, CensusError> {
         return Err(CensusError::Malformed);
     }
 
-    // **The byte the pileup identity used to occupy** — see `encode_header`. It must be zero.
-    // A census with it set was written before the census moved into the psp, names a psp by a
-    // digest and a record count, and **this build does not read one**: that naming was deleted
-    // with the census's sidecar file (`doc/devel/ng/impl_plan/psp_census_pair.md`, step E2), so
-    // a reader that stepped over those 24 bytes would be accepting a file it can no longer say
-    // anything true about. Nothing in the shipped commands can produce one — the fit
-    // and the repair both read a psp's trailer, and the walk has written this byte zero since the
-    // census moved into the psp's trailer — so this refusal is reachable only from a census file
-    // kept from an older build.
-    if cursor.u8()? != 0 {
-        return Err(CensusError::Malformed);
-    }
-
     Ok((
         sample,
         declared,
-        minted,
         misread,
         RecordingTerms {
             selection: SelectionTermsDigest::from_fields(fields),
@@ -1300,7 +1239,6 @@ pub(crate) mod tests_support {
             "corners".to_string(),
             terms(),
             NamedReadGroup::drawn_for("corners", [ReadGroupId(0)]),
-            BTreeMap::new(),
             BTreeMap::from([
                 (
                     SectionKey::Generic(ReadGroupId(0)),
@@ -1974,7 +1912,6 @@ mod tests {
             "many-lanes".to_string(),
             terms(),
             NamedReadGroup::drawn_for("many-lanes", groups.iter().copied()),
-            BTreeMap::new(),
             sections,
         )
         .with_misread_after_runs(misread);
@@ -2169,7 +2106,6 @@ mod tests {
                     format!("s{s}"),
                     terms.clone(),
                     NamedReadGroup::drawn_for(&format!("s{s}"), [ReadGroupId(s)]),
-                    BTreeMap::new(),
                     BTreeMap::from([(
                         // **One read group a sample**: a library is one plant's DNA
                         // preparation, so a cohort's samples never share one, and the cohort's
@@ -2241,7 +2177,6 @@ mod tests {
             "generic".to_string(),
             terms(),
             NamedReadGroup::drawn_for("generic", [ReadGroupId(0)]),
-            BTreeMap::new(),
             BTreeMap::from([(
                 SectionKey::Generic(ReadGroupId(0)),
                 Section::Generic(GenericEvidence::never_walked(3)),
@@ -2253,7 +2188,6 @@ mod tests {
             "tracts".to_string(),
             terms(),
             NamedReadGroup::drawn_for("tracts", [ReadGroupId(0)]),
-            BTreeMap::new(),
             BTreeMap::from([(
                 SectionKey::Ssr(ReadGroupId(0), AT_SIX_REPEATS),
                 Section::Ssr(SsrEvidence::never_walked(0)),
@@ -2289,8 +2223,6 @@ mod tests {
                     },
                 ),
             ]),
-            // What each library's own base qualities claimed, which rides beside the names.
-            BTreeMap::from([(ReadGroupId(3), MintedReadErrors::from_parts(-4_096, 7))]),
             BTreeMap::from([(
                 SectionKey::Generic(ReadGroupId(0)),
                 Section::Generic(GenericEvidence::never_walked(3)),
@@ -2309,19 +2241,6 @@ mod tests {
             "an identifier that is not the entry's position comes back under its own number",
         );
         assert_eq!(named[&ReadGroupId(3)].library, "lib-B");
-
-        let minted = read.census.minted_read_errors();
-        assert_eq!(
-            minted[&ReadGroupId(3)],
-            MintedReadErrors::from_parts(-4_096, 7),
-            "the sum comes back as the scaled integer it went in as, not through a float",
-        );
-        assert!(
-            !minted.contains_key(&ReadGroupId(0)),
-            "a group the walk accumulated nothing for has no entry at all, which is a different \
-             claim from an entry whose sum is zero over some reads — and the table carries its \
-             own length so the two stay apart on the wire",
-        );
     }
 
     /// **The misread counts survive the round trip, entry by entry and under their own read
@@ -2345,7 +2264,6 @@ mod tests {
         let census = SampleCensusEvidence::resident(
             "misreads".to_string(),
             terms(),
-            BTreeMap::new(),
             BTreeMap::new(),
             BTreeMap::from([(
                 SectionKey::Generic(ReadGroupId(0)),
@@ -2376,7 +2294,6 @@ mod tests {
             "named".to_string(),
             terms(),
             NamedReadGroup::drawn_for("named", [ReadGroupId(0)]),
-            BTreeMap::new(),
             BTreeMap::from([(
                 SectionKey::Generic(ReadGroupId(0)),
                 Section::Generic(GenericEvidence::never_walked(1)),
@@ -2423,7 +2340,6 @@ mod tests {
                 name.to_string(),
                 terms(),
                 NamedReadGroup::drawn_for(name, [ReadGroupId(0), ReadGroupId(1)]),
-                BTreeMap::new(),
                 BTreeMap::from([
                     (
                         SectionKey::Generic(ReadGroupId(0)),
