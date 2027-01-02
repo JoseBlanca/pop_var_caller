@@ -23,16 +23,14 @@
 //!   documents behind them and they will not move when the interface does.
 //! - *Provisional* — the shape of [`LocusEvidenceForOutput`] and [`SampleEvidenceForOutput`].
 //!
-//! **⛦ The one input this module could not be given now comes from the loop (2026-09-01).**
-//! Whether a sample's reads said anything is `SampleGenotypeCall::Called`'s
-//! `reads_were_uninformative`, minted where the sample is scored — the likelihoods live in
-//! per-sample scratch the next locus overwrites, so nowhere else can answer it. It used to be a
-//! field of [`SampleEvidenceForOutput`] and this module's one open question.
+//! **Whether a sample's reads tell the genotypes apart is read off the likelihoods on its call**
+//! ([`written_genotypes`]), the ones its `PL` is written from.
 //!
 //! When the stream lands, expect to rewrite the *construction* of these two structs and nothing
 //! below them.
 
 use super::TractWidening;
+use super::encode::pl_is_zero_throughout;
 use super::{
     FilterVerdict, HetSharedDifferences, MapqPool, PaddingBase, SampleCall, SampleColumn,
     SampleReadCounts, TractAnnotation, VcfRecord,
@@ -181,14 +179,16 @@ pub fn assemble_record(
 
     // **Read before any alternative is dropped**, while the genotypes and the evidence still
     // number alleles the same way.
-    let het_shared_differences = het_shared_differences_of(locus, &evidence.samples);
+    let written = written_genotypes(locus);
+    let het_shared_differences = het_shared_differences_of(&written, &evidence.samples);
 
     let sample_columns: Vec<SampleColumn> = locus
         .per_sample
         .iter()
+        .zip(&written)
         .zip(evidence.samples)
-        .map(|(call, sample)| SampleColumn {
-            call: written_call(call),
+        .map(|((call, genotype), sample)| SampleColumn {
+            call: written_call(call, *genotype),
             read_counts: SampleReadCounts::new(
                 sample.allele_reads,
                 sample.reads_no_written_allele_explains,
@@ -471,18 +471,6 @@ impl WidenedTract {
     }
 }
 
-/// **What the file says this sample is** — the no-call rule of spec §7.1, in one place.
-///
-/// Two routes to `./.`, and they are different facts about the sample:
-///
-/// - **the caller declined to invent a genotype** — candidate selection cut an allele this
-///   sample's own reads had earned, so the locus is called over a set that cannot hold what it
-///   carries ([`SampleGenotypeCall::Missing`]);
-/// - **the sample's reads said nothing** — its likelihoods were flat, so the genotype the loop
-///   produced came from the prior alone. Spec §7.1: a sample is never force-called for lack of
-///   evidence.
-///
-/// A sample that is neither keeps the genotype and quality the loop gave it.
 /// **Drop every alternative allele no sample's genotype names**, and renumber what is left.
 ///
 /// # What it removes, and why it is not "alleles with no evidence"
@@ -659,16 +647,8 @@ fn alleles_the_genotypes_name<'a>(
 /// record's allele `i` is the `i`-th of them.
 #[must_use]
 pub fn candidates_the_record_writes(locus: &LocusInference) -> Vec<usize> {
-    let written_genotypes = locus.per_sample.iter().filter_map(|call| match call {
-        SampleGenotypeCall::Called {
-            genotype,
-            reads_were_uninformative: false,
-            ..
-        } => Some(genotype),
-        // Written `./.` ([`written_call`]).
-        SampleGenotypeCall::Called { .. } | SampleGenotypeCall::Missing => None,
-    });
-    alleles_the_genotypes_name(written_genotypes, locus.alleles().len())
+    let written = written_genotypes(locus);
+    alleles_the_genotypes_name(written.into_iter().flatten(), locus.alleles().len())
         .into_iter()
         .enumerate()
         .filter_map(|(candidate, kept)| kept.then_some(candidate))
@@ -682,6 +662,30 @@ pub fn candidates_the_record_writes(locus: &LocusInference) -> Vec<usize> {
 /// likelihoods need nothing, since `PL` is shifted to its best entry when it is written
 /// (`vcf_output.md` §7.2).
 fn rows_over_kept_alleles(rows: &GenotypeRows, kept: &[bool]) -> GenotypeRows {
+    let genotypes = genotypes_over_kept_alleles(rows, kept);
+    let log_likelihoods: Vec<f64> = genotypes
+        .iter()
+        .map(|&genotype| rows.log_likelihoods[genotype])
+        .collect();
+    let mut posteriors: Vec<f64> = genotypes
+        .iter()
+        .map(|&genotype| rows.posteriors[genotype])
+        .collect();
+    let left: f64 = posteriors.iter().sum();
+    if left > 0.0 {
+        for posterior in &mut posteriors {
+            *posterior /= left;
+        }
+    }
+    GenotypeRows {
+        ploidy: rows.ploidy,
+        log_likelihoods: log_likelihoods.into(),
+        posteriors: posteriors.into(),
+    }
+}
+
+/// Which entries of `rows` are genotypes whose alleles are all in `kept`, ascending.
+fn genotypes_over_kept_alleles(rows: &GenotypeRows, kept: &[bool]) -> Vec<usize> {
     let table = GenotypeTable::build(rows.ploidy, kept.len());
     let view = table.view();
     assert_eq!(
@@ -694,33 +698,16 @@ fn rows_over_kept_alleles(rows: &GenotypeRows, kept: &[bool]) -> GenotypeRows {
         view.genotype_count(),
         rows.log_likelihoods.len()
     );
-    let mut log_likelihoods = Vec::new();
-    let mut posteriors = Vec::new();
-    for genotype in 0..view.genotype_count() {
-        // PANIC-FREE: `genotype` ranges over the table's own count.
-        let copies = view
-            .allele_counts_of(GenotypeIdx(genotype as u32))
-            .expect("an index below the genotype count names a genotype");
-        if copies
-            .iter()
-            .zip(kept)
-            .all(|(&count, &keep)| count == 0 || keep)
-        {
-            log_likelihoods.push(rows.log_likelihoods[genotype]);
-            posteriors.push(rows.posteriors[genotype]);
-        }
-    }
-    let left: f64 = posteriors.iter().sum();
-    if left > 0.0 {
-        for posterior in &mut posteriors {
-            *posterior /= left;
-        }
-    }
-    GenotypeRows {
-        ploidy: rows.ploidy,
-        log_likelihoods: log_likelihoods.into(),
-        posteriors: posteriors.into(),
-    }
+    (0..view.genotype_count())
+        .filter(|&genotype| {
+            // PANIC-FREE: `genotype` ranges over the table's own count.
+            view.allele_counts_of(GenotypeIdx(genotype as u32))
+                .expect("an index below the genotype count names a genotype")
+                .iter()
+                .zip(kept)
+                .all(|(&count, &keep)| count == 0 || keep)
+        })
+        .collect()
 }
 
 /// The rows a sample's `PL` and `GP` are written from: every called sample's, the ones whose
@@ -736,16 +723,17 @@ fn written_rows(call: &SampleGenotypeCall) -> Option<GenotypeRows> {
 /// **The heterozygous calls the shared-difference rule can judge, and what each one's variant
 /// read pairs share** (`doc/devel/ng/spec/hidden_paralog_filter.md` §12).
 ///
-/// A sample counts when its written genotype holds the reference and exactly one alternative, and
+/// `written` is each sample's written genotype, if any ([`written_genotypes`]). A sample counts
+/// when its written genotype holds the reference and exactly one alternative, and
 /// two or more of its reads show that alternative: below two read pairs nothing can be shared,
 /// and the rule has no evidence either way.
 fn het_shared_differences_of(
-    locus: &LocusInference,
+    written: &[Option<&Genotype>],
     samples: &[SampleEvidenceForOutput],
 ) -> HetSharedDifferences {
     let mut het = HetSharedDifferences::default();
-    for (index, (call, sample)) in locus.per_sample.iter().zip(samples).enumerate() {
-        let SampleCall::Called { genotype, .. } = written_call(call) else {
+    for (index, (genotype, sample)) in written.iter().zip(samples).enumerate() {
+        let Some(genotype) = genotype else {
             continue;
         };
         let alleles = genotype.alleles();
@@ -773,25 +761,88 @@ fn het_shared_differences_of(
     het
 }
 
-fn written_call(call: &SampleGenotypeCall) -> SampleCall {
-    match call {
-        SampleGenotypeCall::Missing => SampleCall::NoCall,
-        SampleGenotypeCall::Called {
-            genotype,
-            genotype_quality,
-            reads_were_uninformative,
-            // Carried to the column by `written_rows`, whether or not the call is written.
-            genotype_rows: _,
-        } => {
-            if *reads_were_uninformative {
-                SampleCall::NoCall
-            } else {
-                SampleCall::Called {
-                    genotype: genotype.clone(),
-                    genotype_quality: *genotype_quality,
-                }
+/// **Each sample's written genotype, `None` where the file says `./.`** — the no-call rule of spec
+/// §7.1, in one place.
+///
+/// Two routes to `./.`, and they are different facts about the sample:
+///
+/// - **the caller declined to invent a genotype** — candidate selection cut an allele this
+///   sample's own reads had earned, so the locus is called over a set that cannot hold what it
+///   carries ([`SampleGenotypeCall::Missing`]);
+/// - **the sample's written `PL` is 0 for every genotype** — its reads do not tell the genotypes
+///   apart by as much as the file can show, so the genotype the loop produced is the prior's (owner,
+///   2027-01-02). A sample without reads is one such; a sample whose reads support no allele of the
+///   record is another.
+///
+/// **The `PL` judged is the one written**: over the alleles the record keeps, which are those the
+/// written genotypes name. So a no-call can take an alternative's last carrier, the alternative goes,
+/// and another sample's `PL` over what is left may be all zeros in turn; the loop below repeats until
+/// none is. It ends because each turn takes a genotype away, and a `PL` of zeros stays one over fewer
+/// genotypes.
+///
+/// **Only what is written changes.** The sample's likelihoods entered the cohort's allele frequencies
+/// and `QUAL` unless they were exactly equal
+/// ([`reads_said_nothing`](crate::calling::quality::reads_said_nothing)).
+#[must_use]
+pub fn written_genotypes(locus: &LocusInference) -> Vec<Option<&Genotype>> {
+    let rows_of = |sample: usize| match &locus.per_sample[sample] {
+        SampleGenotypeCall::Called { genotype_rows, .. } => Some(genotype_rows),
+        SampleGenotypeCall::Missing => None,
+    };
+    let mut written: Vec<Option<&Genotype>> = locus
+        .per_sample
+        .iter()
+        .map(|call| match call {
+            SampleGenotypeCall::Called {
+                genotype,
+                genotype_rows,
+                ..
+            } => (!pl_is_zero_throughout(genotype_rows.log_likelihoods.iter().copied()))
+                .then_some(genotype),
+            SampleGenotypeCall::Missing => None,
+        })
+        .collect();
+    loop {
+        let kept =
+            alleles_the_genotypes_name(written.iter().copied().flatten(), locus.alleles().len());
+        // Nothing dropped, or every alternative, which leaves a locus that is not written.
+        if kept.iter().all(|keep| *keep) || !kept[1..].contains(&true) {
+            return written;
+        }
+        // Every sample of a run has one ploidy, so one list of genotypes serves them all.
+        let mut genotypes_kept: Option<Vec<usize>> = None;
+        let mut took_one_away = false;
+        for (sample, genotype) in written.iter_mut().enumerate() {
+            let (Some(_), Some(rows)) = (&genotype, rows_of(sample)) else {
+                continue;
+            };
+            let genotypes =
+                genotypes_kept.get_or_insert_with(|| genotypes_over_kept_alleles(rows, &kept));
+            if pl_is_zero_throughout(genotypes.iter().map(|&at| rows.log_likelihoods[at])) {
+                *genotype = None;
+                took_one_away = true;
             }
         }
+        if !took_one_away {
+            return written;
+        }
+    }
+}
+
+/// What the file says a sample is: `genotype`, its entry of [`written_genotypes`], with the quality
+/// the loop gave it, or `./.`.
+fn written_call(call: &SampleGenotypeCall, genotype: Option<&Genotype>) -> SampleCall {
+    match (call, genotype) {
+        (
+            SampleGenotypeCall::Called {
+                genotype_quality, ..
+            },
+            Some(genotype),
+        ) => SampleCall::Called {
+            genotype: genotype.clone(),
+            genotype_quality: *genotype_quality,
+        },
+        _ => SampleCall::NoCall,
     }
 }
 

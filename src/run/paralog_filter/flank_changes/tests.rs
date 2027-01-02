@@ -294,6 +294,39 @@ fn genotype_rows_fold_onto_the_flank_genotypes() {
     );
 }
 
+/// **A sample whose flank record would write a `PL` of 0 for every genotype is not called there**
+/// (`vcf_output.md` §7.1), although the window record calls it: its read tells the repeat's lengths
+/// apart and stops before the flank.
+#[test]
+fn a_flank_genotype_with_a_pl_of_zero_throughout_is_a_no_call() {
+    // Window genotypes 0/0, 0/1, 1/1, 0/2, 1/2, 2/2; alleles 0 reference, 1 the flank SNP, 2 the
+    // longer repeat with the flank SNP, which the sample's read rules out.
+    let mut silent = called(&[1, 1], vec![0, 0, 0]);
+    silent.genotype_rows = Some(GenotypeRows {
+        ploidy: diploid(),
+        log_likelihoods: vec![0.0, -1e-13, 0.0, -9.0, -9.0, -9.0].into_boxed_slice(),
+        posteriors: vec![0.3, 0.2, 0.5, 0.0, 0.0, 0.0].into_boxed_slice(),
+    });
+    let mut carrier = called(&[1, 2], vec![0, 5, 4]);
+    carrier.genotype_rows = Some(GenotypeRows {
+        ploidy: diploid(),
+        log_likelihoods: vec![-30.0, -12.0, -11.0, -12.0, 0.0, -9.0].into_boxed_slice(),
+        posteriors: vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0].into_boxed_slice(),
+    });
+    let record = window_record(
+        &[b"CTGAAAAAAAATCG", b"CTGAAAAAAAAATCG"],
+        vec![silent.clone(), carrier],
+        None,
+    );
+    let snp = &flank_change_records(&record)[0];
+    assert!(snp.sample_columns()[0].call.is_no_call());
+    assert_eq!(genotype_of(&snp.sample_columns()[1]), vec![1, 1]);
+
+    // And a flank change nobody else carries gets no record.
+    let alone = window_record(&[b"CTGAAAAAAAATCG", b"CTGAAAAAAAAATCG"], vec![silent], None);
+    assert!(flank_change_records(&alone).is_empty());
+}
+
 /// **A flank record at the window record's own position goes before it on the spill**, one after
 /// it goes after; each points at the window record.
 #[test]

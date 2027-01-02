@@ -83,7 +83,8 @@ mod tests {
     use crate::cli::test_fixtures::{
         AVaryingCohort, FIRST_SAMPLES_SECOND_SUBSTITUTION, FIRST_SAMPLES_SUBSTITUTION, SATELLITE,
         SECOND_SAMPLES_SUBSTITUTION, TRACT, VARYING_CONTIG,
-        a_deep_varying_cohort_with_phased_pairs_on_disk, a_varying_cohort_on_disk,
+        a_deep_varying_cohort_with_phased_pairs_on_disk,
+        a_shallow_varying_cohort_with_sequencing_errors_on_disk, a_varying_cohort_on_disk,
         a_varying_cohort_with_a_phased_pair_on_disk, a_varying_cohort_with_a_satellite_on_disk,
     };
     use crate::region_typing::segment_criteria::{
@@ -304,6 +305,69 @@ mod tests {
             from_alignments, from_psps,
             "the same cohort and the same parameters must give the same VCF, whole",
         );
+    }
+
+    /// **`GT` is `./.` exactly where `PL` is 0 for every genotype** (`vcf_output.md` §7.1), asked of
+    /// every sample of every record that carries a `PL`. Hands back how many samples are `./.` and how
+    /// many are called.
+    fn the_no_call_rule_holds(lines: &[String]) -> (usize, usize) {
+        let (mut no_calls, mut called) = (0, 0);
+        for line in lines.iter().filter(|line| !line.starts_with('#')) {
+            let columns: Vec<&str> = line.split('\t').collect();
+            let at = |key: &str| {
+                columns[8]
+                    .split(':')
+                    .position(|field| field == key)
+                    .expect("every record has GT and PL")
+            };
+            let (genotype_at, likelihoods_at) = (at("GT"), at("PL"));
+            for column in &columns[9..] {
+                let fields: Vec<&str> = column.split(':').collect();
+                let (genotype, likelihoods) = (fields[genotype_at], fields[likelihoods_at]);
+                if likelihoods == "." {
+                    continue;
+                }
+                let is_no_call = genotype.split(['/', '|']).all(|allele| allele == ".");
+                assert_eq!(
+                    is_no_call,
+                    likelihoods.split(',').all(|value| value == "0"),
+                    "GT {genotype} beside PL {likelihoods} in {line}"
+                );
+                if is_no_call {
+                    no_calls += 1;
+                } else {
+                    called += 1;
+                }
+            }
+        }
+        (no_calls, called)
+    }
+
+    /// The rule over whole runs: both routes, at two copies and at four, on a cohort at five reads a
+    /// position with an STR and sequencing errors, where samples lack reads at some records.
+    #[test]
+    fn a_sample_is_a_no_call_exactly_where_its_pl_is_zero_throughout() {
+        let cohort = a_shallow_varying_cohort_with_sequencing_errors_on_disk();
+        let output = cohort.directory.path().join("calls.vcf");
+        let psps = walked_into_psps(&cohort);
+        for ploidy in [2, 4] {
+            let mut from_alignments = alignments_args(&cohort, &output);
+            from_alignments.calling.ploidy = Some(ploidy);
+            run_call_from_alignments(&from_alignments).expect("the cohort calls");
+            let (no_calls, called) = the_no_call_rule_holds(&comparable(&output));
+            assert!(
+                called > 0,
+                "ploidy {ploidy}: {no_calls} no-calls and {called} calls"
+            );
+
+            let mut from_psps = psps_args(&cohort, &output, &psps, &["one", "two"]);
+            from_psps.calling.ploidy = Some(ploidy);
+            run_call_from_psps(&from_psps).expect("the stored cohort calls");
+            assert_eq!(
+                the_no_call_rule_holds(&comparable(&output)),
+                (no_calls, called)
+            );
+        }
     }
 
     // ------------------------------------------------------------------ the filter's oracles

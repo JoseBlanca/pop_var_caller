@@ -43,7 +43,12 @@ fn written_quality(probability: f64) -> String {
 
 /// Run lines through the step and collect what it writes.
 fn run(lines: &[&str], may_phase: bool) -> Vec<String> {
-    let mut step = StrSplit::new(may_phase);
+    run_after(lines, may_phase, false)
+}
+
+/// [`run`], saying whether refinement re-called the lines.
+fn run_after(lines: &[&str], may_phase: bool, refined: bool) -> Vec<String> {
+    let mut step = StrSplit::new(may_phase, refined);
     let mut out: Vec<String> = Vec::new();
     let mut write = |line: &[u8]| -> Result<(), ()> {
         out.push(String::from_utf8(line.to_vec()).expect("utf-8"));
@@ -545,4 +550,109 @@ fn a_sample_without_rows_keeps_its_place_in_a_cut_record() {
     assert_eq!(out.len(), 2, "{out:#?}");
     assert_eq!(field(&out[0], 10), "./.:.:0:0,0:.:.");
     assert_eq!(field(&out[1], 10), "./.:.:0:0,0:.:.:.");
+}
+
+/// A window over `ACG TTTT GCA` with the flank SNP `G>A` at 102 (allele 1) and a fifth T (allele 2).
+/// The first sample carries both; the second has one read, which stops inside the repeat: it rules
+/// out the fifth T and says nothing of the SNP.
+const ONE_READ_SHORT_OF_THE_FLANK: &str = "chr1\t100\t.\tACGTTTTGCA\tACATTTTGCA,ACGTTTTTGCA\t\
+90.0\tPASS\tAF=0.5,0.25;AC=2,1;AN=4;DP=13;STR;RU=T;PERIOD=1;REPSTART=103;REPEND=106\t\
+GT:GQ:DP:AD:PL:GP:REPCNB\t\
+1/2:50:12:0,6,6:90,80,80,80,0,80:0,0,0,0,1,0:4,5\t\
+0/1:5:1:0,0,0:0,0,0,30,30,30:0.2,0.7,0.1,0,0,0:4,4";
+
+fn second_sample<'a>(line: &'a str, key: &str) -> &'a str {
+    let at = field(line, 8)
+        .split(':')
+        .position(|k| k == key)
+        .expect("key in FORMAT");
+    field(line, 10).split(':').nth(at).expect("value")
+}
+
+/// **A record cut from a window calls no sample whose `PL` it writes 0 throughout**
+/// (`vcf_output.md` §7.1), and neither counts nor phases it; the record where the sample's `PL`
+/// says something keeps its call.
+#[test]
+fn a_record_cut_from_a_window_calls_no_sample_whose_pl_it_writes_zero_throughout() {
+    let out = run(&[&carrying(ONE_READ_SHORT_OF_THE_FLANK)], true);
+    assert_eq!(out.len(), 2, "{out:#?}");
+    let (snp, repeat) = (&out[0], &out[1]);
+    assert_eq!(second_sample(snp, "PL"), "0,0,0");
+    assert_eq!(field(snp, 10), "./.:.:1:0,0:0,0,0:0.2,0.7,0.1:.");
+    assert_eq!((info(snp, "AC"), info(snp, "AN")), (Some("1"), Some("2")));
+    assert_eq!(second_sample(repeat, "GT"), "0/0");
+    assert_eq!(second_sample(repeat, "PL"), "0,30,30");
+    assert_eq!(
+        (info(repeat, "AC"), info(repeat, "AN")),
+        (Some("1"), Some("4"))
+    );
+}
+
+/// The cut record nobody is left carrying is not written.
+#[test]
+fn a_cut_record_whose_only_carrier_is_a_no_call_is_not_written() {
+    let line = ONE_READ_SHORT_OF_THE_FLANK
+        .replace("1/2:50:12", "2/2:50:12")
+        .replace(
+            "90,80,80,80,0,80:0,0,0,0,1,0:4,5",
+            "90,80,80,80,80,0:0,0,0,0,0,1:5,5",
+        );
+    let out = run(&[&carrying(&line)], true);
+    assert_eq!(out.len(), 1, "{out:#?}");
+    assert_eq!(field(&out[0], 1), "103");
+}
+
+/// A sample heterozygous in two records of which one is a no-call is not phased: there is nothing to
+/// phase the other with.
+#[test]
+fn a_no_call_in_one_cut_record_leaves_the_other_unphased() {
+    // The second sample is 1/2 in the window: heterozygous for the SNP and for the fifth T.
+    let line = ONE_READ_SHORT_OF_THE_FLANK.replace(
+        "0/1:5:1:0,0,0:0,0,0,30,30,30:0.2,0.7,0.1,0,0,0:4,4",
+        "1/2:5:1:0,0,0:30,30,30,0,0,30:0,0,0,0.4,0.6,0:4,5",
+    );
+    // Window genotypes 0/2 and 1/2 are equally likely: the SNP's 0/0 and 0/1 at 0, its 1/1 at 30.
+    let out = run(&[&carrying(&line)], true);
+    assert_eq!(second_sample(&out[0], "PL"), "0,0,30");
+    assert_eq!(second_sample(&out[0], "GT"), "1|0");
+    // With 2/2 and 1/1 no likelier than they, the SNP's `PL` is flat and the fifth T's is not.
+    let line = line.replace(":30,30,30,0,0,30:", ":30,30,0,0,0,30:");
+    let out = run(&[&carrying(&line)], true);
+    assert_eq!(second_sample(&out[0], "PL"), "0,0,0");
+    assert_eq!(second_sample(&out[0], "GT"), "./.");
+    assert_eq!(second_sample(&out[1], "GT"), "0/1");
+    assert_eq!(second_sample(&out[1], "PS"), ".");
+}
+
+/// **After refinement the rule is not asked of a `PASS` record**: its genotypes come from
+/// neighbouring sites too, and refinement keeps the ones it fills beside a `PL` of zeros. A record
+/// with another filter is not re-called, so the rule holds there.
+#[test]
+fn refinements_genotypes_are_kept_in_the_records_cut_from_a_window() {
+    let line = carrying(ONE_READ_SHORT_OF_THE_FLANK);
+    let out = run_after(&[&line], true, true);
+    assert_eq!(second_sample(&out[0], "PL"), "0,0,0");
+    assert_eq!(second_sample(&out[0], "GT"), "0/1");
+    assert_eq!(info(&out[0], "AN"), Some("4"));
+
+    let filtered = line.replace("\tPASS\t", "\ttooManyAlleles\t");
+    let out = run_after(&[&filtered], true, true);
+    assert_eq!(second_sample(&out[0], "GT"), "./.");
+}
+
+/// **An alternative left with no carrier is not written beside one that has some**: the window is
+/// written whole, where its carriers are called.
+#[test]
+fn a_cut_record_that_would_write_an_alternative_nobody_carries_is_not_cut() {
+    // Two flank SNPs at 102, G>A (allele 1) and G>C (allele 2); allele 3 is a fifth T. The second
+    // sample alone carries G>C, and its read stops before the base.
+    let line = "chr1\t100\t.\tACGTTTTGCA\tACATTTTGCA,ACCTTTTGCA,ACGTTTTTGCA\t90.0\tPASS\t\
+AF=0.25,0.25,0.25;AC=1,1,1;AN=4;DP=13;STR;RU=T;PERIOD=1;REPSTART=103;REPEND=106\t\
+GT:GQ:DP:AD:PL:GP:REPCNB\t\
+1/3:50:12:0,6,0,6:90,80,80,80,80,80,80,0,80,80:0,0,0,0,0,0,0,1,0,0:4,5\t\
+0/2:5:1:0,0,0,0:0,0,0,0,0,0,30,30,30,30:0.2,0.1,0.1,0.4,0.1,0.1,0,0,0,0:4,4";
+    let out = run(&[&carrying(line)], true);
+    assert_eq!(out.len(), 1, "{out:#?}");
+    assert_eq!(field(&out[0], 4).split(',').count(), 3);
+    assert_eq!(second_sample(&out[0], "GT"), "0/2");
 }

@@ -51,12 +51,11 @@ pub enum SampleGenotypeCall {
         /// its genotype likelihoods were flat, so every genotype was equally probable
         /// under them and the prior decided alone.
         ///
-        /// **It is what turns a called sample into a `./.`** at emission
-        /// (`doc/devel/ng/spec/vcf_output.md` §7.1), and it is recorded **here**, by
-        /// whoever scored the sample, because nothing downstream can recover it: the
-        /// likelihoods live in per-sample scratch the loop overwrites at the next locus.
-        /// `vcf::assemble`'s own module note named this as the one input it could not be
-        /// given; this is the answer to it.
+        /// **It says the sample was left out of the cohort's allele counts and `QUAL`**
+        /// ([`reads_said_nothing`](crate::calling::quality::reads_said_nothing)), and the
+        /// explanation of a locus reports it. It does not decide what the file says: emission
+        /// writes `./.` wherever the sample's `PL` is 0 for every genotype, which includes every
+        /// sample marked here and a few that are not (`doc/devel/ng/spec/vcf_output.md` §7.1).
         ///
         /// **It must be the likelihood and not the posterior.** A sample with no reads is
         /// scored by the loop and comes back with a genotype, because the prior decides it
@@ -86,11 +85,13 @@ pub enum SampleGenotypeCall {
 
 #[cfg(test)]
 impl SampleGenotypeCall {
-    /// **Test fixtures only**: a called sample's rows replaced by flat ones — every genotype equally
-    /// likely and equally probable — over `allele_count` alleles at the genotype's ploidy, so a
-    /// fixture built without a calling pass still carries rows the VCF assembly can index.
+    /// **Test fixtures only**: a called sample's rows replaced by ones over `allele_count` alleles at
+    /// the genotype's ploidy, so a fixture built without a calling pass still carries rows the VCF
+    /// assembly can index. Where the reads said nothing every genotype is equally likely; otherwise
+    /// the called genotype is the most likely and every other is written `PL` 40. The posteriors are
+    /// all equal.
     #[must_use]
-    pub fn with_flat_rows(self, allele_count: usize) -> Self {
+    pub fn with_rows_over(self, allele_count: usize) -> Self {
         match self {
             Self::Called {
                 genotype,
@@ -102,14 +103,31 @@ impl SampleGenotypeCall {
                     u8::try_from(genotype.alleles().len()).expect("a fixture's ploidy fits a u8"),
                 )
                 .expect("a fixture's genotype names at least one copy");
-                let genotypes = GenotypeTable::build(ploidy, allele_count).genotype_count();
+                let table = GenotypeTable::build(ploidy, allele_count);
+                let mut called = vec![0_u32; allele_count];
+                for allele in genotype.alleles() {
+                    called[usize::from(allele.get())] += 1;
+                }
+                let log_likelihoods: Box<[f64]> = table
+                    .view()
+                    .genotype_allele_counts()
+                    .chunks_exact(allele_count)
+                    .map(|copies| {
+                        if reads_were_uninformative || *copies == called[..] {
+                            0.0
+                        } else {
+                            -4.0 * std::f64::consts::LN_10
+                        }
+                    })
+                    .collect();
+                let genotypes = log_likelihoods.len();
                 Self::Called {
                     genotype,
                     genotype_quality,
                     reads_were_uninformative,
                     genotype_rows: GenotypeRows {
                         ploidy,
-                        log_likelihoods: vec![0.0; genotypes].into(),
+                        log_likelihoods,
                         posteriors: vec![1.0 / genotypes as f64; genotypes].into(),
                     },
                 }

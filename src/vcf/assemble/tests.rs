@@ -35,11 +35,11 @@ fn alleles() -> CandidateAlleles {
     table
 }
 
-/// Each called sample's rows made flat over `allele_count` alleles, so the assembly can index them.
-fn flat_rows(calls: Vec<SampleGenotypeCall>, allele_count: usize) -> Vec<SampleGenotypeCall> {
+/// Each called sample's rows over `allele_count` alleles, so the assembly can index them.
+fn rows_over(calls: Vec<SampleGenotypeCall>, allele_count: usize) -> Vec<SampleGenotypeCall> {
     calls
         .into_iter()
-        .map(|call| call.with_flat_rows(allele_count))
+        .map(|call| call.with_rows_over(allele_count))
         .collect()
 }
 
@@ -66,7 +66,7 @@ fn called_saying(
 /// A called locus over the two-allele table, with the given per-sample calls.
 fn locus(calls: Vec<SampleGenotypeCall>, copies: Vec<f64>, converged: bool) -> LocusInference {
     let table = alleles();
-    let calls = flat_rows(calls, table.len());
+    let calls = rows_over(calls, table.len());
     let expected = ExpectedAlleleCopies::new(copies, &table);
     LocusInference::new(
         region(),
@@ -149,7 +149,7 @@ fn a_sample_whose_reads_said_nothing_is_written_as_a_no_call() {
     let columns = sample_columns(&record, diploid());
     assert_eq!(
         columns,
-        "0/1:40:19:10,9:0,0,0:0.333,0.333,0.333\t./.:.:0:0,0:0,0,0:0.333,0.333,0.333"
+        "0/1:40:19:10,9:40,0,40:0.333,0.333,0.333\t./.:.:0:0,0:0,0,0:0.333,0.333,0.333"
     );
     // The loop had given the second sample a genotype; the file does not repeat it.
     assert!(matches!(
@@ -179,7 +179,7 @@ fn a_sample_the_caller_declined_to_call_is_written_as_a_no_call_too() {
     // Its evidence is still written beside the missing call.
     assert_eq!(
         sample_columns(&record, diploid()),
-        "0/1:40:19:10,9:0,0,0:0.333,0.333,0.333\t./.:.:9:2,2:.:."
+        "0/1:40:19:10,9:40,0,40:0.333,0.333,0.333\t./.:.:9:2,2:.:."
     );
 }
 
@@ -193,7 +193,7 @@ fn a_sample_with_reads_that_spoke_keeps_the_genotype_the_loop_gave_it() {
     );
     assert_eq!(
         sample_columns(&record, diploid()),
-        "1/1:55:17:1,14:0,0,0:0.333,0.333,0.333"
+        "1/1:55:17:1,14:40,40,0:0.333,0.333,0.333"
     );
 }
 
@@ -222,6 +222,139 @@ fn a_sample_written_as_a_no_call_leaves_an_and_ac_alone() {
         info.starts_with("AF=0.250000;AC=1;AN=2;DP=12;"),
         "got {info}"
     );
+}
+
+/// A call of `genotype` whose reads gave these log-likelihoods, in the genotype table's order; the
+/// loop found them not exactly equal.
+fn called_with_likelihoods(genotype: &[u16], log_likelihoods: &[f64]) -> SampleGenotypeCall {
+    SampleGenotypeCall::Called {
+        genotype: Genotype::new(genotype.iter().copied().map(AlleleId).collect()),
+        genotype_quality: quality(12.0),
+        reads_were_uninformative: false,
+        genotype_rows: GenotypeRows {
+            ploidy: Ploidy::try_new(u8::try_from(genotype.len()).expect("a small ploidy"))
+                .expect("at least one copy"),
+            log_likelihoods: log_likelihoods.into(),
+            posteriors: vec![1.0 / log_likelihoods.len() as f64; log_likelihoods.len()].into(),
+        },
+    }
+}
+
+/// A locus over `table` whose calls keep the rows they were built with.
+fn locus_keeping_rows(table: CandidateAlleles, calls: Vec<SampleGenotypeCall>) -> LocusInference {
+    let expected = ExpectedAlleleCopies::new(vec![1.0; table.len()], &table);
+    LocusInference::new(
+        region(),
+        table,
+        calls,
+        expected,
+        true,
+        3,
+        Provenance::FittedHere,
+        None,
+        quality(0.0),
+        None,
+    )
+}
+
+/// Each sample's `GT` in the record of `locus`, every sample with no read of any allele.
+fn written_genotypes(locus: &LocusInference, ploidy: Ploidy) -> Vec<String> {
+    let alleles = locus.alleles().len();
+    let samples = vec![sample(vec![0; alleles], 1); locus.per_sample.len()];
+    let evidence = LocusEvidenceForOutput {
+        allele_mapq: vec![MapqPool::default(); alleles],
+        ..evidence(vec![sample(vec![0; 2], 0)], FilterVerdict::Pass)
+    };
+    let record = assemble_record(
+        locus,
+        LocusEvidenceForOutput {
+            samples,
+            ..evidence
+        },
+        RecordReadAlleles::default(),
+    );
+    sample_columns(&record, ploidy)
+        .split('\t')
+        .map(|column| column.split(':').next().expect("a GT").to_string())
+        .collect()
+}
+
+/// **`./.` exactly when the written `PL` is 0 for every genotype** (owner, 2027-01-02).
+///
+/// The first row is inbA02's at SL4.0ch01_8M:2532375 of the simulated cohort: its likelihoods differ
+/// by 1.8e-13, and until 2027-01-02 it was written `1/1`. In the second the largest difference is
+/// 0.49 Phred, which `PL` rounds to 0; in the third it is 0.51, which it rounds to 1.
+#[test]
+fn a_sample_is_written_as_a_no_call_exactly_when_its_pl_is_zero_throughout() {
+    let of_phred = |phred: f64| -phred * std::f64::consts::LN_10 / 10.0;
+    let locus = locus_keeping_rows(
+        alleles(),
+        vec![
+            called_with_likelihoods(
+                &[1, 1],
+                &[
+                    -0.163_750_578_917_491_95,
+                    -0.163_750_578_917_581_27,
+                    -0.163_750_578_917_670_64,
+                ],
+            ),
+            called_with_likelihoods(&[0, 0], &[0.0, of_phred(0.2), of_phred(0.49)]),
+            called_with_likelihoods(&[0, 0], &[0.0, of_phred(0.2), of_phred(0.51)]),
+            called(&[0, 1], 40.0).with_rows_over(2),
+        ],
+    );
+    assert_eq!(
+        written_genotypes(&locus, diploid()),
+        ["./.", "./.", "0/0", "0/1"]
+    );
+}
+
+/// The rule at four copies, where a no-call is `./././.`.
+#[test]
+fn at_ploidy_four_a_pl_of_zero_throughout_is_a_no_call_too() {
+    let ploidy = Ploidy::try_new(4).expect("four copies");
+    let locus = locus_keeping_rows(
+        alleles(),
+        vec![
+            called_with_likelihoods(&[0, 0, 0, 1], &[-0.5, -0.51, -0.52, -0.53, -0.54]),
+            called(&[0, 0, 1, 1], 40.0).with_rows_over(2),
+        ],
+    );
+    assert_eq!(written_genotypes(&locus, ploidy), ["./././.", "0/0/1/1"]);
+}
+
+/// **The `PL` judged is the one written, over the alleles the record keeps.** The second sample's
+/// one read shows `G`, so its likelihoods tell the genotypes with `G` from the rest; but no sample is
+/// called with `G`, and over `A` and `T` its `PL` is `0,0,0`.
+///
+/// Genotypes in table order: `0/0, 0/1, 1/1, 0/2, 1/2, 2/2`.
+#[test]
+fn a_pl_left_flat_by_the_alternatives_dropped_is_a_no_call() {
+    let locus = locus_keeping_rows(
+        three_alleles(),
+        vec![
+            called(&[0, 1], 40.0).with_rows_over(3),
+            called_with_likelihoods(&[0, 0], &[-7.0, -7.0, -7.0, -0.7, -0.7, 0.0]),
+        ],
+    );
+    assert_eq!(written_genotypes(&locus, diploid()), ["0/1", "./."]);
+}
+
+/// **A no-call can take the last carrier of an alternative, and the alternative with it, which can
+/// leave another sample's `PL` flat.** The second sample alone is called with `G`, and its own reads
+/// say nothing; without `G` the third sample's `PL` is `0,0,0`.
+#[test]
+fn a_no_call_that_drops_an_alternative_can_make_another() {
+    let locus = locus_keeping_rows(
+        three_alleles(),
+        vec![
+            called(&[0, 1], 40.0).with_rows_over(3),
+            called_with_likelihoods(&[2, 2], &[-1e-13, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            called_with_likelihoods(&[0, 0], &[-7.0, -7.0, -7.0, -0.7, -0.7, 0.0]),
+        ],
+    );
+    assert_eq!(written_genotypes(&locus, diploid()), ["0/1", "./.", "./."]);
+    assert_eq!(candidates_the_record_writes(&locus), [0, 1]);
 }
 
 // ---------------------------------------------------------------------------
@@ -323,7 +456,7 @@ fn three_alleles() -> CandidateAlleles {
 
 fn locus_over_three(calls: Vec<SampleGenotypeCall>, copies: Vec<f64>) -> LocusInference {
     let table = three_alleles();
-    let calls = flat_rows(calls, table.len());
+    let calls = rows_over(calls, table.len());
     let expected = ExpectedAlleleCopies::new(copies, &table);
     LocusInference::new(
         region(),
@@ -391,7 +524,7 @@ fn an_alternative_no_sample_calls_is_dropped_and_its_reads_become_unexplained() 
     );
     assert_eq!(
         sample_columns(&record, diploid()),
-        "0/1:40:20:9,8:0,0,0:0.333,0.333,0.333",
+        "0/1:40:20:9,8:40,0,40:0.333,0.333,0.333",
         "the call is renumbered onto the surviving table, and DP still counts all 20 reads \
          with the dropped allele's three in DP − ΣAD",
     );
@@ -456,7 +589,7 @@ fn an_alternative_one_sample_calls_survives_for_the_whole_cohort() {
     );
     assert_eq!(
         sample_columns(&record, diploid()),
-        "0/1:40:17:9,8,0:0,0,0,0,0,0:0.167,0.167,0.167,0.167,0.167,0.167\t0/2:35:13:7,0,6:0,0,0,0,0,0:0.167,0.167,0.167,0.167,0.167,0.167",
+        "0/1:40:17:9,8,0:40,0,40,40,40,40:0.167,0.167,0.167,0.167,0.167,0.167\t0/2:35:13:7,0,6:40,40,40,0,40,40:0.167,0.167,0.167,0.167,0.167,0.167",
         "and neither sample's call is renumbered",
     );
 }
@@ -498,7 +631,7 @@ fn snp_and_deletion() -> CandidateAlleles {
 
 fn padded_record(calls: Vec<SampleGenotypeCall>, reads: Vec<u32>) -> VcfRecord {
     let table = snp_and_deletion();
-    let calls = flat_rows(calls, table.len());
+    let calls = rows_over(calls, table.len());
     let copies = vec![1.0; 3];
     let expected = ExpectedAlleleCopies::new(copies, &table);
     let locus = LocusInference::new(
