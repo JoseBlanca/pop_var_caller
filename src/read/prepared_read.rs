@@ -380,12 +380,10 @@ pub struct PreparedRead {
     /// **The error each stated base quality of this read is charged**, as a natural log: its read
     /// group's base-quality recalibration table
     /// (`doc/devel/ng/spec/base_quality_recalibration.md` §3.4). The walk converts a quality to an
-    /// error through it, and nowhere else ([`minted_ln_read_error`]).
+    /// error through it, and nowhere else (`pileup::open_record::minted_ln_read_error`).
     ///
     /// Shared, because every read of a read group carries the same table. A read prepared without
     /// one carries the identity table, which charges each quality exactly its stated error.
-    ///
-    /// [`minted_ln_read_error`]: crate::locus_generation::pileup::minted_ln_read_error
     pub quality_errors: std::sync::Arc<RecalibrationTable>,
     /// **`ln(1 − m)`, where `m` is the chance this read was placed here from another copy of its
     /// sequence** (`crate::read::misplacement`). Set when the misplacement look-ahead releases

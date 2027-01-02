@@ -19,8 +19,7 @@
 //!    [`DEFAULT_MIN_ALLELE_SUPPORT`]), and that one is a single base;
 //! 3. its reads showing the reference base count as reference and those showing that base as
 //!    alternative, per read group and class
-//!    ([`add_class_reads`](crate::parameter_estimation::misplacement_table::add_class_reads), the
-//!    function the first pass forms them with).
+//!    ([`add_class_reads`], the function the first pass forms them with).
 //!
 //! Each read group's sites are kept to a bound by the first pass's own [`SiteSample`], keyed by
 //! the first pass's own hash of the position, so a site both routes see is kept or dropped by

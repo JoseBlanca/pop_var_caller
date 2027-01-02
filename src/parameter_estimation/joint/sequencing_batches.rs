@@ -381,7 +381,7 @@ impl SequencingBatches {
 
     /// **A batching declared one batch a sample**, as `estimate-parameters
     /// --sequencing-batches` declares it: each sample's read groups all go in its batch, so the
-    /// refusal [`SequencingBatchError::SampleSequencedInSeveralBatches`] guards against cannot
+    /// refusal `SequencingBatchError::SampleSequencedInSeveralBatches` guards against cannot
     /// arise. `batch_of_sample` is in `groups`' sample order.
     ///
     /// # Panics
