@@ -539,6 +539,16 @@ windowed run (the default, §3.3) it is the posterior under the rate of the reco
 The
 ratio is written so that a run that drops can be audited against one that tags.
 
+**A `PARALOG_LR` below about −35 is rounding, not evidence.** The score of a duplication that only
+some samples carry needs the probability that at least one sample carries it, and the code takes one
+minus the probability that none does. When that second number is 1 to all the digits the computer
+keeps, what is left is rounding, about 10⁻¹⁶, whose logarithm is about −37. Six GIAB samples all
+`1/1` gave −37.3 where an exact sum gives −111, and the value changes with the order of the samples.
+So values in this range say only that a duplication explains the site far worse than a variant does;
+they do not rank sites. No call or filter changes, because the probability of a duplication is
+written as 0 either way
+([finding 6](../../reports/reviews/bug_hunt_by_running_2027-01.md)).
+
 **The header carries the run's calibration**, production's line with one addition:
 
 ```text
