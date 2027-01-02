@@ -91,6 +91,8 @@
 #![forbid(unsafe_code)]
 
 #[cfg(test)]
+pub(crate) mod damaged_text;
+#[cfg(test)]
 pub(crate) mod golden_catalog;
 
 #[cfg(test)]

@@ -7,13 +7,19 @@
 #            with GQ >= 20 may change. **Only at depth.** A candidate allele needs 2 reads, so at
 #            a few reads a position every single misread becomes a candidate once doubled; on
 #            the 3x tomato extract that added 109,698 records and set aside 15,635 confident
-#            calls (2026-11-01), while GIAB at 30x held. DOUBLED=measure reports it without
+#            calls (2026-11-01), while GIAB at 30x held. At 290 reads QUAL is near its limit of
+#            9,999 and only the penalties are left to grow. DOUBLED=measure reports it without
 #            failing, DOUBLED=skip leaves it out; the default is check.
 #   empty    one more sample, with a read group and no reads. Every other sample's calls, and every
 #            site field, must stay the same.
 #   strand   every read's strand flag flipped, and its mate's. Genotypes and SPPEN, the strand and
 #            read-position penalty, must stay the same. Run on copies of both sides without the
 #            pairs whose fragment is shorter than a read — see below.
+#            **Only at a few reads a position.** With enough mismatches to measure, pvc corrects
+#            a base's quality by the run of equal bases the sequencer read before it, and the
+#            flipped flag moves "before" to the other side. On GIAB at 290 reads that alone changed
+#            5 genotypes of 224 records (2027-01-02); with it switched off none changed.
+#            STRAND=measure reports it without failing; the default is check.
 #   alone    each sample called by itself, against the same sample in the cohort. A measurement:
 #            the differences are counted and characterised, never a failure.
 #
@@ -51,6 +57,8 @@ shift 4
 alignments=("$@")
 threads=${THREADS:-6}
 doubled_mode=${DOUBLED:-check}
+strand_mode=${STRAND:-check}
+case $strand_mode in check|measure) ;; *) echo "STRAND is check or measure" >&2; exit 2;; esac
 case $doubled_mode in check|measure|skip) ;; *) echo "DOUBLED is check, measure or skip" >&2; exit 2;; esac
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -85,11 +93,15 @@ check() {
 
 call() {
   local name=$1; shift
-  "$bin" call-from-alignments --reference "$reference" --catalog "$catalog" \
+  if ! "$bin" call-from-alignments --reference "$reference" --catalog "$catalog" \
     $(for f in "$@"; do printf -- '--alignment\n%s\n' "$f"; done) \
     --defaults --regions "$regions" --min-site-quality 0 --hidden-dup-tag \
     --threads "$threads" --output "$out/$name.vcf" --log "$out/$name.log" --force \
-    > "$out/$name.stdout" 2>&1
+    > "$out/$name.stdout" 2>&1; then
+    echo "FAILED     call-from-alignments for $name:" >&2
+    tail -3 "$out/$name.stdout" | sed 's/^/    /' >&2
+    exit 1
+  fi
 }
 
 # The sample a BAM's first read group names.
@@ -129,8 +141,11 @@ for bam in "${alignments[@]}"; do
 done
 
 # The empty sample: the first BAM's header with its read groups renamed, and no records.
+# awk and not sed: macOS's sed does not read \t as a tab inside brackets, and lost the library.
 samtools view -H "${alignments[0]}" |
-  sed -E '/^@RG/ { s/\tID:[^\t]*/\tID:EMPTY/; s/\tSM:[^\t]*/\tSM:EMPTY/; s/\tLB:[^\t]*/\tLB:EMPTY/; }' |
+  awk -F'\t' -v OFS='\t' '/^@RG/ {
+    for (i = 2; i <= NF; i++) if ($i ~ /^(ID|SM|LB):/) $i = substr($i, 1, 3) "EMPTY"
+  } { print }' |
   samtools view -b -o "$out/bam/empty.bam" -
 samtools index "$out/bam/empty.bam"
 
@@ -151,8 +166,13 @@ case $doubled_mode in
     echo "--- every read twice (a measurement: DOUBLED=measure)"
     "${compare[@]}" doubled "$out/base.vcf" "$out/doubled.vcf" || true ;;
 esac
-check "strands swapped, short fragments dropped on both sides" strand "$out/full_length.vcf" \
-  "$out/swapped.vcf"
+if [ "$strand_mode" = check ]; then
+  check "strands swapped, short fragments dropped on both sides" strand "$out/full_length.vcf" \
+    "$out/swapped.vcf"
+else
+  echo "--- strands swapped (a measurement: STRAND=measure)"
+  "${compare[@]}" strand "$out/full_length.vcf" "$out/swapped.vcf" || true
+fi
 short=0
 for bam in "${alignments[@]}"; do
   short=$((short + $(samtools view "$bam" |
