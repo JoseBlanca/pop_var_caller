@@ -1114,4 +1114,40 @@ mod sample_order {
         );
         assert_eq!(a.fst_between_groups(), b.fst_between_groups());
     }
+
+    /// **The closest two groups are the ones merged, and only they.** 48 samples in three groups
+    /// of 16; at 5,000 markers every group is 0.02 apart, and at 600 more the third is 0.25 from
+    /// the other two, which are alike there.
+    #[test]
+    fn two_groups_too_alike_are_merged_and_the_third_is_kept() {
+        let (alike, _) = drawn_cohort(&[16, 16, 16], 0.02, 3.0, 5_000, 21);
+        let (distant, truth) = drawn_cohort(&[32, 16], 0.25, 3.0, 600, 22);
+        let mut table = MarkerLikelihoods::new(48);
+        for part in [&alike, &distant] {
+            for marker in 0..part.markers() {
+                table.push(part.pooled(marker), part.of_marker(marker));
+            }
+        }
+        // Three groups to start from, whatever the noise: the merging is what is asked about.
+        let config = GroupFitConfig {
+            max_axes: 2,
+            noise_margin: 0.1,
+            ..GroupFitConfig::default()
+        };
+        let fit = fit_genetic_groups(&table, &config);
+        assert_eq!((fit.group_count(), fit.merged), (2, 1), "{:?}", fit.pairs);
+        let membership = fit.membership().expect("two groups");
+        let in_first = |i: usize| membership.shares_of(i)[0] > 0.5;
+        for i in 0..48 {
+            assert_eq!(in_first(i) == in_first(0), truth[i] == truth[0], "{i}");
+        }
+    }
+
+    /// **Groups are numbered from the lowest total frequency up**: 0.3, 0.9 and 0.6 over two
+    /// markers.
+    #[test]
+    fn groups_are_numbered_by_their_frequencies_lowest_first() {
+        let frequencies = [0.1, 0.5, 0.4, 0.2, 0.4, 0.2];
+        assert_eq!(order_by_frequencies(&frequencies, 3), [0, 2, 1]);
+    }
 }

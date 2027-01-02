@@ -779,3 +779,85 @@ fn four_alleles_follow_the_integral_over_every_frequency() {
         "two carriers of two rare alleles: largest difference {worst}"
     );
 }
+
+/// **Only the differences between a sample's log-likelihoods matter**, so a sample read at a
+/// depth whose likelihoods are all below `e^-2000` gets the posterior its differences give.
+#[test]
+fn log_likelihoods_far_below_the_smallest_number_change_nothing() {
+    let (logs, near) = one_group(&REFERENCE_MAJOR_COUNTS);
+    let deep: Vec<Vec<LogProb>> = logs
+        .iter()
+        .map(|row| row.iter().map(|l| LogProb(l.get() - 2_000.0)).collect())
+        .collect();
+    let far = run(&deep, 3, &vec![vec![1.0]; deep.len()], &[]);
+    for row in 0..deep.len() {
+        for (a, b) in near.posterior(row).iter().zip(far.posterior(row)) {
+            assert!((a - b).abs() < 1e-9, "row {row}: {a} against {b}");
+        }
+    }
+}
+
+/// **At four alleles too, swapping two of the minor alleles swaps the answer**: no allele is
+/// taken before another where a sample carries two of them.
+#[test]
+fn relabelling_two_of_three_minor_alleles_relabels_the_answer() {
+    let counts = [
+        [6, 0, 0, 0],
+        [3, 3, 0, 0],
+        [0, 2, 1, 1],
+        [4, 0, 0, 2],
+        [0, 0, 1, 1],
+    ];
+    let (_, scratch) = one_group(&counts);
+    let (_, other) = one_group(&counts.map(|[r, a, b, c]| [r, c, b, a]));
+    // Genotypes (0,0) (0,1) (1,1) (0,2) (1,2) (2,2) (0,3) (1,3) (2,3) (3,3), alleles 1 and 3
+    // swapped.
+    let map = [0, 6, 9, 3, 8, 5, 1, 7, 4, 2];
+    for row in 0..counts.len() {
+        for (g, &h) in map.iter().enumerate() {
+            let (a, b) = (scratch.posterior(row)[g], other.posterior(row)[h]);
+            assert!(
+                (a - b).abs() < 1e-12,
+                "row {row} genotype {g}: {a} against {b}"
+            );
+        }
+    }
+}
+
+/// **Two groups that hardly differ are called as one group is**, inbred samples with reads of
+/// both minor alleles among them: two copies identical by descent are one allele twice, in
+/// groups as without.
+#[test]
+fn two_groups_hardly_apart_are_called_as_one_group() {
+    let counts = [
+        [6, 0, 0],
+        [0, 2, 2],
+        [0, 2, 2],
+        [5, 0, 0],
+        [0, 1, 2],
+        [1, 0, 0],
+        [1, 1, 0],
+        [4, 0, 0],
+    ];
+    let (logs, one) = one_group(&counts);
+    let shares: Vec<Vec<f64>> = (0..counts.len())
+        .map(|row| {
+            if row < 4 {
+                vec![1.0, 0.0]
+            } else {
+                vec![0.0, 1.0]
+            }
+        })
+        .collect();
+    let split = run(&logs, 3, &shares, &[0.001, 0.001]);
+    let worst = (0..counts.len())
+        .flat_map(|row| {
+            one.posterior(row)
+                .iter()
+                .zip(split.posterior(row))
+                .map(|(a, b)| (a - b).abs())
+                .collect::<Vec<_>>()
+        })
+        .fold(0.0, f64::max);
+    assert!(worst < 0.01, "largest difference {worst}");
+}

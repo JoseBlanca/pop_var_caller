@@ -1208,6 +1208,17 @@ mod tests {
         );
     }
 
+    /// **An expected share of nine tenths is already skipped**: half the reads where the
+    /// genotypes expect 90 of 100 cost nothing, and where they expect 89 they are charged.
+    #[test]
+    fn an_expected_share_of_exactly_nine_tenths_is_skipped() {
+        assert_eq!(
+            allele_balance_penalty(&balanced_counts(50.0, 50.0, 90.0)).get(),
+            0.0
+        );
+        assert!(allele_balance_penalty(&balanced_counts(50.0, 50.0, 89.0)).get() > 100.0);
+    }
+
     /// **Reads nobody's genotype expects are charged nothing, and that is the deficit rule
     /// rather than a gap.**
     ///

@@ -283,3 +283,45 @@ fn the_first_pass_reads_no_samples_inbreeding_coefficient() {
     assert!(outbred.alternative_copies > 0.0 && outbred.copies_scored > 0.0);
     assert_eq!(first_pass_at(0.9), outbred);
 }
+
+/// **Each sample's likelihoods are written under its own place in the run**, also where a sample
+/// before it has none.
+#[test]
+fn the_samples_after_a_ruled_out_one_keep_their_own_first_pass_rows() {
+    let (alleles, _) = generic_locus(1);
+    let ruled_out = [observation(0, 0, 2, 1, 1)];
+    let reference = [observation(0, 1, 8, 4, 4)];
+    let alternative = [observation(1, 2, 6, 3, 3)];
+    let per_sample = [
+        GenericLocusSample {
+            evidence: GenericSampleEvidence::new(&ruled_out, 0.0, &[]),
+            genotype_must_be_missing: true,
+        },
+        called_sample(&reference),
+        called_sample(&alternative),
+    ];
+    let evidence = LocusEvidence::generic(locus_region(), &per_sample);
+    let calibration = [ReadGroupCalibration::unscaled(); 3];
+    let inbreeding = [outbred(); 3];
+    let strata = StratumFits::over(&[], std::collections::BTreeMap::new());
+    let site = two_allele_site_likelihoods(
+        &evidence,
+        &uncontaminated_run(
+            &calibration,
+            &inbreeding,
+            &strata,
+            &NO_SUBSTITUTION_RATES,
+            diploid(),
+        ),
+        &alleles,
+        &MarginalizedDirichletPrior,
+        &CallingLoopConfig::default(),
+        &mut worker_scratch(),
+    );
+    let rows = &site.log_likelihoods;
+    assert!(rows[0].is_none());
+    let reference = rows[1].expect("the second sample's row");
+    let alternative = rows[2].expect("the third sample's row");
+    assert!(reference[0] > reference[2], "{reference:?}");
+    assert!(alternative[2] > alternative[0], "{alternative:?}");
+}
