@@ -385,7 +385,7 @@ mod tests {
 
     /// **A thinned observation keeps the shared-difference masks of the read pairs it keeps, and
     /// no others**: the list is one mask a pair (`SequenceObservation::shared_difference_masks`),
-    /// and the share-of-pairs rule counts its entries as the allele's pairs. 4,000 pairs, every
+    /// so its length is the allele's count of pairs. 4,000 pairs, every
     /// even one carrying the shared difference, capped at 1,000; a second observation of the same
     /// bases names 100 of the same pairs again and so lists none of them.
     #[test]

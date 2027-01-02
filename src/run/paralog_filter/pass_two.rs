@@ -214,9 +214,9 @@ pub struct ParalogVerdicts {
     /// Where it is `Some`, pass three takes the verdict and `PARALOG_POST` from here rather than
     /// from [`Self::calibration`]; where it is `None`, the one run-wide rate decides.
     pub windowed: Option<WindowedVerdicts>,
-    /// **The shared-difference rule's gate, and where every record sits**, or `None` when the
-    /// rule is off ([`super::shared_differences`], spec §12).
-    pub shared_differences: Option<(f64, RecordPlaces)>,
+    /// **Where every record sits**, which the shared-difference rule asks
+    /// ([`super::shared_differences`], spec §12).
+    pub record_places: RecordPlaces,
 }
 
 impl ParalogVerdicts {
@@ -376,8 +376,8 @@ pub fn score_the_parked_records_and_resolve_the_cut(
 /// `score_the_parked_records_and_resolve_the_cut`, with a windowed duplication rate where
 /// `--hidden-dup-window` asked for one. `None` is the one run-wide rate.
 ///
-/// With a window, each record's contig and position are kept beside its ratio — 12 bytes a
-/// record, flat in the sample count — and handed to
+/// Each record's contig, position and `REF` length are kept beside its ratio — 16 bytes a
+/// record, flat in the sample count. With a window, the first two are handed to
 /// [`windowed_verdicts`] once every record is scored.
 ///
 /// # Errors
@@ -403,20 +403,14 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
     // instead, which costs time and never correctness.
     let mut ratios: Vec<f64> =
         Vec::with_capacity(usize::try_from(spill.entries_written()).unwrap_or(0));
-    // Where each record sits, in the same order as its ratio, filled only where the windowed
-    // duplication rate needs it — 12 bytes a record.
+    // Where each record sits, in the same order as its ratio: the contig and position for the
+    // windowed duplication rate and the shared-difference rule (spec §12), the `REF` length for
+    // the rule — 16 bytes a record.
     let mut contigs: Vec<u32> = Vec::new();
     let mut positions: Vec<u64> = Vec::new();
+    let mut ref_lens: Vec<u32> = Vec::new();
     // Each flank record's place in the spill, with its window record's.
     let mut flank_records: Vec<(usize, usize)> = Vec::new();
-    // The shared-difference rule's gate, and each record's `REF` length where it is on — 4 bytes
-    // a record, beside the contig and position the windowed rate keeps (spec §12).
-    // With the share-of-pairs rule on and the gated rule off, the places are kept at a gate no
-    // record reaches.
-    let shared_difference_gate = super::shared_differences::gate_in_force()
-        .or(super::shared_differences::share_action_in_force().map(|_| f64::INFINITY));
-    let keeps_places = windowed.is_some() || shared_difference_gate.is_some();
-    let mut ref_lens: Vec<u32> = Vec::new();
     // **Copy on one thread, unpack and score on the pool, fold on this thread.** The spill is a
     // stream of variable-length entries with no index, so nothing can seek into it: one thread
     // walks it. But that thread only copies each entry's compressed body off the stream, one
@@ -503,13 +497,9 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
                     }
                 }
                 ratios.push(ratio);
-                if keeps_places {
-                    contigs.push(contig);
-                    positions.push(position);
-                }
-                if shared_difference_gate.is_some() {
-                    ref_lens.push(ref_len);
-                }
+                contigs.push(contig);
+                positions.push(position);
+                ref_lens.push(ref_len);
             }
             if let Some(source) = batch.ended_with {
                 return Err(PassTwoError::Spill(spill.naming_this_file(source)));
@@ -560,24 +550,19 @@ pub fn score_the_parked_records_and_resolve_the_cut_windowed(
         )
     });
 
-    let shared_differences = shared_difference_gate.map(|gate| {
-        (
-            gate,
-            RecordPlaces {
-                contigs,
-                positions,
-                ref_lens,
-                flank_records,
-                // Set by the caller, which knows the regions the run walked.
-                walked: None,
-            },
-        )
-    });
+    let record_places = RecordPlaces {
+        contigs,
+        positions,
+        ref_lens,
+        flank_records,
+        // Set by the caller, which knows the regions the run walked.
+        walked: None,
+    };
 
     Ok(ParalogVerdicts {
         calibration,
         windowed,
-        shared_differences,
+        record_places,
         ratios,
         records_in_the_fit,
         ratios_outside_the_histogram,
